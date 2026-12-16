@@ -14,7 +14,7 @@ services:
     live: true
     live_since: 2026-12-07
     declared_by: owner
-    route: ansible-delivery.yml:ansible-hosts
+    route: release.yml:ansible-hosts
     content_paths_verified: false
     content_paths:
       - /var/lib/docker/volumes/stalwart_stalwart-data
@@ -27,7 +27,7 @@ services:
     live: true
     live_since: 2026-12-07
     declared_by: owner
-    route: ansible-delivery.yml:ansible-hosts
+    route: release.yml:ansible-hosts
     content_paths:
       - /var/lib/docker/volumes/nextcloud1_nextcloud-app
       - /var/lib/docker/volumes/nextcloud1_nextcloud-db
@@ -39,7 +39,7 @@ services:
     live: true
     live_since: 2026-12-07
     declared_by: owner
-    route: ansible-delivery.yml:ansible-hosts
+    route: release.yml:ansible-hosts
 
   - id: publicpress-website
     purpose: The public PublicPress website (promotional content for now).
@@ -48,7 +48,7 @@ services:
     live: true
     live_since: 2026-12-07
     declared_by: owner
-    route: ansible-delivery.yml:ansible-hosts
+    route: release.yml:ansible-hosts
 
   - id: edge
     purpose: The estate's one public front door (Caddy, CrowdSec, host firewall, NAT gateway); every live site is reached through it.
@@ -57,7 +57,7 @@ services:
     live: true
     live_since: 2026-12-07
     declared_by: owner
-    route: ansible-delivery.yml:ansible-hosts
+    route: release.yml:ansible-hosts
 
   - id: dns
     purpose: The branchleft.co.uk zone as code for Hetzner DNS; it has no host of its own.
@@ -75,7 +75,7 @@ services:
     live: true
     live_since: 2026-12-08
     declared_by: owner
-    route: ansible-delivery.yml:ansible-hosts
+    route: release.yml:ansible-hosts
 
   - id: blog
     purpose: The tenant-zero Ghost blog on app1, with the host's tenant deploy and promotion tooling.
@@ -84,7 +84,7 @@ services:
     live: true
     live_since: 2026-12-08
     declared_by: owner
-    route: ansible-delivery.yml:ansible-hosts
+    route: release.yml:ansible-hosts
 
   - id: shared-database
     purpose: The MySQL host for the Ghost tenants served from app1.
@@ -93,7 +93,7 @@ services:
     live: true
     live_since: 2026-12-08
     declared_by: owner
-    route: ansible-delivery.yml:ansible-hosts
+    route: release.yml:ansible-hosts
     content_paths:
       - /var/lib/docker/volumes/db_mysql-data
 
@@ -103,14 +103,14 @@ services:
     hosts: [edge1]
     data: [credentials, operational]
     live: false
-    route: ansible-delivery.yml:ansible-hosts
+    route: release.yml:ansible-hosts
 
   - id: mail-complaints-receiver
     purpose: Receives the mail provider's signed complaint callbacks; holds no hostname until the owner names one.
     hosts: [edge1]
     data: [personal-identifiers, credentials, operational]
     live: false
-    route: ansible-delivery.yml:ansible-hosts
+    route: release.yml:ansible-hosts
 
   # Deployed and functioning; becomes live when the PublicPress platform goes live.
   - id: control-plane
@@ -118,7 +118,7 @@ services:
     hosts: [ops1]
     data: [personal-identifiers, credentials, operational]
     live: false
-    route: ansible-delivery.yml:ansible-hosts
+    route: release.yml:ansible-hosts
 
   # Deployed and functioning; becomes live when the PublicPress platform goes live.
   - id: status-page
@@ -126,7 +126,7 @@ services:
     hosts: [ops1]
     data: [public, operational]
     live: false
-    route: ansible-delivery.yml:ansible-hosts
+    route: release.yml:ansible-hosts
 
   # Deployed and functioning; becomes live when the PublicPress platform goes live.
   - id: backups
@@ -134,14 +134,14 @@ services:
     hosts: [ops1, db1]
     data: [personal-content, personal-identifiers, credentials]
     live: false
-    route: ansible-delivery.yml:ansible-hosts
+    route: release.yml:ansible-hosts
 
   - id: mail-collector
     purpose: Drains each demo host's outbound mail spool and submits it; the spool volume is on the demo host.
     hosts: [ops1, demo1]
     data: [personal-content, personal-identifiers, credentials]
     live: false
-    route: ansible-delivery.yml:ansible-hosts
+    route: release.yml:ansible-hosts
     content_paths:
       - /var/lib/docker/volumes/branchleft-mail-spool-data
 
@@ -150,28 +150,28 @@ services:
     hosts: [ops1]
     data: [credentials, operational]
     live: false
-    route: ansible-delivery.yml:ansible-hosts
+    route: release.yml:ansible-hosts
 
   - id: warmup-controller
     purpose: The mail sending-IP warm-up controller.
     hosts: [ops1]
     data: [operational]
     live: false
-    route: ansible-delivery.yml:ansible-hosts
+    route: release.yml:ansible-hosts
 
   - id: demo-ring
     purpose: The demo host's broker, demo slots and mail spool; demo data only.
     hosts: [demo1]
     data: [credentials, operational]
     live: false
-    route: ansible-delivery.yml:ansible-hosts
+    route: release.yml:ansible-hosts
 
   - id: tenant-apps
     purpose: The tenant ring's app host, where each tenant's stack runs.
     hosts: [appt1]
     data: [personal-content, personal-identifiers, credentials, operational]
     live: false
-    route: ansible-delivery.yml:ansible-hosts
+    route: release.yml:ansible-hosts
     content_paths:
       - /var/lib/docker/volumes
 
@@ -180,7 +180,7 @@ services:
     hosts: [dbt1]
     data: [personal-content, personal-identifiers, credentials, operational]
     live: false
-    route: ansible-delivery.yml:ansible-hosts
+    route: release.yml:ansible-hosts
     content_paths:
       - /var/lib/docker/volumes/dbt1_mysql-data
 
@@ -189,7 +189,7 @@ services:
     hosts: [micros1]
     data: [personal-content, credentials, operational]
     live: false
-    route: ansible-delivery.yml:ansible-hosts
+    route: release.yml:ansible-hosts
     content_paths:
       - /var/lib/storage-gateway/spool
 
@@ -198,7 +198,7 @@ services:
     hosts: [edget]
     data: [personal-identifiers, credentials, operational]
     live: false
-    route: ansible-delivery.yml:ansible-hosts
+    route: release.yml:ansible-hosts
 
   - id: object-storage
     purpose: Hetzner object storage, with no host (the shared tenant media buckets with public reads, and the release-records bucket).

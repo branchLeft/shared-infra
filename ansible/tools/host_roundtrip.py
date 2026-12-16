@@ -33,6 +33,7 @@ from typing import Final
 import host_roundtrip_canary as canary
 import host_roundtrip_guard as guard
 import host_roundtrip_probe as scope
+import host_roundtrip_world as world
 import skipped_reach
 from ruamel.yaml import YAML
 
@@ -47,6 +48,14 @@ PLANT: Final = TOOLS_DIR / "host_roundtrip_plant.py"
 CALLBACK_DIR: Final = TOOLS_DIR / "host_roundtrip_callbacks"
 CALLBACK_NAME: Final = "roundtrip_failures"
 FAILURES_VARIABLE: Final = "HOST_ROUNDTRIP_FAILURES"
+# The interrupted case (`--interrupt notify`): the newer release is stopped by the callback of the
+# same name just after the first changed task that notifies a handler, before any handler runs.
+# The callback writes the handlers pending to the file named by INTERRUPT_FILE_VARIABLE.
+INTERRUPT_CALLBACK_NAME: Final = "roundtrip_interrupt"
+INTERRUPT_NOTIFY: Final = "notify"
+INTERRUPT_STEP: Final = "newer"
+INTERRUPT_MODE_VARIABLE: Final = "HOST_ROUNDTRIP_INTERRUPT"
+INTERRUPT_FILE_VARIABLE: Final = "HOST_ROUNDTRIP_INTERRUPT_FILE"
 IMAGE_SOURCE: Final = "roles/host_baseline/molecule/default/molecule.yml"
 IMAGE_PATTERN: Final = re.compile(r"^[a-z0-9./_-]+(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}\Z")
 CAPABILITY: Final = re.compile(r"[A-Z][A-Z_]+\Z")
@@ -105,6 +114,17 @@ ARMED_STATES: Final = frozenset({"active", "activating", "reloading"})
 NO_PROGRAM: Final = 127
 # What a stopped timer leaves in the capture: its name and its active state before it was stopped.
 QUIET_RECORD: Final = "quiesce:timer:"
+# units.json: the units and compose facts the newer release left, next to result.json. The keys are
+# the probe's own (see host_roundtrip_probe.units and compose_entries and container_entries).
+UNITS_FILE: Final = "units.json"
+# Why units.json was refused, in fixed words: the log is public, so no unit, container or
+# probe text is ever printed here.
+REFUSED_BEFORE_FIRST_APPLY: Final = "the container before the first apply could not be read"
+REFUSED_UNREADABLE_UNITS: Final = "the units of the two releases could not be compared"
+UNIT_KEY: Final = "unit:"
+COMPOSE_PROJECT_KEY: Final = "compose:"
+CONTAINER_KEY: Final = "container:"
+NOT_LISTED: Final = "none"
 CONTAINER_FIELDS: Final = (
     "{{.Name}}|{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}"
     "|{{.RestartCount}}|{{.State.StartedAt}}"
@@ -299,6 +319,9 @@ class Apply:
     rescued: int | None = None
     # The kind of runner trouble `guard.classify_apply` read from a failed apply, or empty.
     infrastructure: str = ""
+    # For the interrupted step: the handlers its callback found pending when it stopped the run;
+    # None when the run was not stopped at the stop point.
+    stopped_pending: list[str] | None = None
 
 
 @dataclass(frozen=True)
@@ -458,13 +481,28 @@ def host_roles(playbook: Path) -> list[str]:
     return [entry_name(e) for e in role_entries(load_playbook(playbook)[0])]
 
 
-def derive_playbook(source: Path, dest: Path, skip: Collection[str]) -> list[str]:
-    """Write the playbook without the skipped roles beside the original; return the kept roles."""
+def absent_role_notes(
+    side: str, skip: Collection[str], here: Collection[str], peer: Collection[str]
+) -> list[str]:
+    """Note each skipped role the other commit's playbook has and this one's does not."""
+    return [
+        f"{role}: role absent at {side}" for role in sorted((set(skip) & set(peer)) - set(here))
+    ]
+
+
+def derive_playbook(
+    source: Path, dest: Path, skip: Collection[str], peer: Collection[str] = ()
+) -> list[str]:
+    """Write the playbook without the skipped roles beside the original; return the kept roles.
+
+    A skipped role missing here is an error only when the other commit's playbook (`peer`) lacks
+    it too: a role the older commit does not yet have is skipped where it is present, not refused.
+    """
     yaml = YAML()
     yaml.width = 4096
     play = yaml.load(source.read_text(encoding="utf-8"))
     names = [entry_name(e) for e in role_entries(play[0])]
-    absent = sorted(set(skip) - set(names))
+    absent = sorted(set(skip) - set(names) - set(peer))
     if absent:
         raise RoundTripError(f"{source.name} has no role {absent} to skip")
     play[0]["roles"] = [e for e, n in zip(play[0]["roles"], names, strict=True) if n not in skip]
@@ -699,6 +737,17 @@ class Engine:
             raise InfrastructureError(kind, message) if kind else RoundTripError(message)
         _, size = self.docker(*shown, limit=60)
         return guard.Pull(seconds, guard.image_size(size), False)
+
+    def package_files(self, name: str, packages: Sequence[str]) -> frozenset[str] | None:
+        """Return the paths dpkg says the container holds of each package (`name:arch`), or None
+        when any of them cannot be listed: nothing is then said of what a package owns."""
+        found: set[str] = set()
+        for package in packages:
+            code, out = self.docker("exec", name, "dpkg", "-L", package, limit=60)
+            if code != 0:
+                return None
+            found.update(line for line in out.splitlines() if line.startswith("/"))
+        return frozenset(found)
 
     def data_root(self) -> Path | None:
         """Return the directory this machine's Docker keeps its data in, when it is a directory
@@ -1126,6 +1175,13 @@ class Engine:
         """Remove the run's network."""
         self.docker("network", "rm", self.network)
 
+    def read_prepared(self, name: str, policy: Mapping[str, object]) -> State:
+        """Read the container's state before its first apply, as `capture` reads it but without
+        stopping its timers: only the units and compose facts are taken from it, and a capture
+        that is not complete refuses only units.json, never the verdict."""
+        self.settle(name)
+        return self.probe(name, policy)
+
     def probe(self, name: str, policy: Mapping[str, object]) -> State:
         """Run the probe inside the container and return its state, or raise CaptureError."""
         try:
@@ -1435,6 +1491,30 @@ def failure_callback_env(failures: Path) -> dict[str, str]:
     }
 
 
+def interrupt_callback_env(marker: Path) -> dict[str, str]:
+    """The environment that loads the interrupt callback beside the failure one, and stops the
+    run after the first changed task that notifies a handler, writing the pending handlers to
+    `marker`."""
+    return {
+        "ANSIBLE_CALLBACKS_ENABLED": f"{CALLBACK_NAME},{INTERRUPT_CALLBACK_NAME}",
+        INTERRUPT_MODE_VARIABLE: INTERRUPT_NOTIFY,
+        INTERRUPT_FILE_VARIABLE: str(marker),
+    }
+
+
+def read_pending(marker: Path) -> list[str] | None:
+    """The handlers pending in the marker the interrupt callback wrote, or None when there is no
+    marker or it does not read as one. Names are printed; nothing else of the file is."""
+    try:
+        data = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    names = data.get("pending") if isinstance(data, dict) else None
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names) or not names:
+        return None
+    return list(names)
+
+
 def write_inventory(path: Path, host: str, container: str) -> None:
     """Write the one-host inventory: the logical host name, reached through the container."""
     path.write_text(
@@ -1464,6 +1544,8 @@ class Result:
     newer: str
     roles_applied: list[str] = field(default_factory=list)
     roles_skipped: dict[str, str] = field(default_factory=dict)
+    # A skipped role one commit's playbook does not have, the other's does: skipped where present.
+    role_notes: list[str] = field(default_factory=list)
     stand_in_play: str = ""
     applies: list[Apply] = field(default_factory=list)
     newer_changed_tasks: list[str] = field(default_factory=list)
@@ -1475,6 +1557,10 @@ class Result:
     exclusion_rules: list[tuple[str, str]] = field(default_factory=list)
     not_proven: str = ""
     seconds: float = 0.0
+    # `--interrupt notify`: the case this result is for, and the handlers pending when the newer
+    # release was stopped. Empty for the plain round trip.
+    interrupt: str = ""
+    interrupt_pending: list[str] = field(default_factory=list)
     # The canaries planted after the real verdict, to show the comparison would have seen a
     # leftover. A run that plants them is not proven unless every one was named.
     canary_required: bool = False
@@ -1497,6 +1583,12 @@ class Result:
     # results were made by the same tool on the same scenario.
     harness_hash: str = ""
     scenario_hash: str = ""
+    # The packages that explain every difference because the repository moved between the two
+    # containers (see host_roundtrip_world.py); when there are any the result is `not proven`.
+    world_moved: list[world.Moved] = field(default_factory=list)
+    # units.json: the document for the newer release as applied, or why there is none.
+    unit_document: dict[str, object] | None = None
+    unit_refusal: str = ""
 
     @property
     def failure_class(self) -> str:
@@ -1513,6 +1605,13 @@ class Result:
             return guard.CLASS_LEFTOVER
         if verdict != NOT_PROVEN:
             return guard.CLASS_NONE
+        if (
+            self.world_moved
+            and self.differences
+            and self.not_proven.startswith(f"{world.REASON}: ")
+            and self.captures_compared == CAPTURES_REQUIRED
+        ):
+            return guard.CLASS_WORLD_MOVED
         stopped_by_runner = (
             self.infrastructure_kind in guard.KINDS
             and self.not_proven.startswith(f"{self.infrastructure_kind}: ")
@@ -1643,6 +1742,9 @@ class Runner:
     # Sample the runner's disk and memory around each step, pull the image first and hold the disk
     # to the floor. `round_trip` turns it on; a runner built by hand leaves it off.
     watching: guard.Watch | None = None
+    # `INTERRUPT_NOTIFY` when the newer release is stopped part way (the interrupted case); None
+    # for the plain round trip. Set by `round_trip` from the option.
+    interrupt: str | None = None
 
     def __init__(
         self,
@@ -1661,12 +1763,21 @@ class Runner:
         self.result = Result(scenario.host, older.commit, newer.commit)
         self.names = ContainerNames()
         self.logs = 0
+        # The container's state before its first apply, for units.json; None until it is read.
+        self.prepared_state: State | None = None
 
     def playbook(self, tree: Tree) -> Path:
         """Derive the host playbook at a commit, without the skipped roles."""
         source = tree.ansible / "playbooks" / f"{self.scenario.host}.yml"
         dest = source.with_name(f"{self.scenario.host}.roundtrip.yml")
-        kept = derive_playbook(source, dest, set(self.scenario.skip_roles))
+        peer = self.newer if tree is self.older else self.older
+        peer_roles = host_roles(peer.ansible / "playbooks" / f"{self.scenario.host}.yml")
+        skip = set(self.scenario.skip_roles)
+        kept = derive_playbook(source, dest, skip, peer_roles)
+        side = "older" if tree is self.older else "newer"
+        for note in absent_role_notes(side, skip, host_roles(source), peer_roles):
+            if note not in self.result.role_notes:
+                self.result.role_notes.append(note)
         if tree is self.older:
             self.result.roles_applied = kept
         return dest
@@ -1705,9 +1816,16 @@ class Runner:
         failures = self.work / f"failures-{self.logs + 1:02d}.jsonl"
         guard.remove_record(failures, self.work)
         env.update(failure_callback_env(failures))
+        stopping = self.interrupting(step)
+        marker = self.work / f"interrupt-{self.logs + 1:02d}.json"
+        if stopping:
+            guard.remove_record(marker, self.work)
+            env.update(interrupt_callback_env(marker))
         try:
             code, out = sh(argv, tree.ansible, env, APPLY_SECONDS)
             done = parse_apply(step, out, code, time.monotonic() - started)
+            if stopping:
+                done.stopped_pending = read_pending(marker)
             done.infrastructure = (
                 guard.classify_apply(
                     guard.read_failures(failures),
@@ -1775,8 +1893,32 @@ class Runner:
         self.watch("after the stand-in play", floor=False)
         self.result.stand_in_play = self.scenario.prepare.name
 
+    def interrupting(self, step: str) -> bool:
+        """Whether this step is the one the interrupted case stops part way."""
+        return self.interrupt == INTERRUPT_NOTIFY and step == INTERRUPT_STEP
+
+    def apply_interrupted(self, step: str, tree: Tree) -> None:
+        """Apply the newer release and stop it just after the first changed task that notifies a
+        handler. The run must have stopped there, the process killed by its callback: a run that
+        finished, or stopped with no pending handler, did not reach the stop point, so the result
+        is not proven. A run that failed before the stop point is a failure, as any apply is."""
+        self.watch(f"before {step}")
+        done = self.play(step, tree, self.playbook(tree))
+        self.result.applies.append(done)
+        if done.stopped_pending is None or done.returncode != -signal.SIGKILL:
+            if done.returncode != 0:
+                self.fail_step(step, done)
+            raise RoundTripError(
+                f"{step} did not reach the stop point: no changed task notified a handler"
+            )
+        self.result.interrupt_pending = list(done.stopped_pending)
+        self.watch(f"after {step}", floor=False)
+
     def apply(self, step: str, tree: Tree) -> None:
         """Apply the whole playbook at a commit; a failure, or a run with no recap, ends the run."""
+        if self.interrupting(step):
+            self.apply_interrupted(step, tree)
+            return
         self.watch(f"before {step}")
         done = self.play(step, tree, self.playbook(tree))
         self.result.applies.append(done)
@@ -1825,12 +1967,14 @@ class Runner:
         steps: Sequence[tuple[str, Tree]],
         image: str,
         after: Callable[[str, list[State]], None] | None = None,
+        record_prepared: bool = False,
     ) -> list[State]:
         """Start a container from the prepared snapshot, apply each step, capture after each,
         remove it. Both sides start this way, so both go through the same boot. With a nested
         Docker daemon there is no snapshot: the container boots the raw image and prepares
         itself. `after` is called once with the captures, after the last, and before the
-        container is removed."""
+        container is removed. `record_prepared` reads the container's state before the first
+        apply, for units.json."""
         nested = bool(self.scenario.nested_docker)
         self.engine.start(name, None if nested else image)
         write_inventory(self.inventory, self.scenario.host, name)
@@ -1838,6 +1982,8 @@ class Runner:
         try:
             if nested:
                 self.prepare()
+            if record_prepared:
+                self.read_prepared_units(name)
             for step, tree in steps:
                 self.apply(step, tree)
                 states.append(capture(self.engine, name, self.scenario, self.names))
@@ -1847,6 +1993,35 @@ class Runner:
         finally:
             self.engine.remove(name)
         return states
+
+    def read_prepared_units(self, name: str) -> None:
+        """Read the container's state before its first apply, the baseline units.json compares
+        with. A failure here refuses units.json only: the verdict does not use this state."""
+        try:
+            policy = probe_policy(self.scenario, self.names)
+            self.prepared_state = self.engine.read_prepared(name, policy)
+        except Exception:  # noqa: BLE001 - units.json is refused, nothing else is
+            # The reason is fixed words: the error can carry a unit or container name from the
+            # container, and the log is public.
+            self.result.unit_refusal = REFUSED_BEFORE_FIRST_APPLY
+
+    def record_units(self, newer: State) -> None:
+        """Make the units.json document for the newer release as applied, or say why not."""
+        if self.interrupt is not None:
+            # The newer release was stopped part way: its state is not the release's, so no
+            # document describes the release.
+            self.result.unit_refusal = (
+                "the newer release was stopped part way, so no units were read"
+            )
+            return
+        if self.prepared_state is None:
+            if not self.result.unit_refusal:
+                self.result.unit_refusal = REFUSED_BEFORE_FIRST_APPLY
+            return
+        try:
+            self.result.unit_document = units_document(self.result, self.prepared_state, newer)
+        except RoundTripError:
+            self.result.unit_refusal = REFUSED_UNREADABLE_UNITS
 
     def canary_reading(self, last: State) -> canary.Reading:
         """What the comparison reads in this run, for planning the canaries."""
@@ -1919,9 +2094,37 @@ class Runner:
         finally:
             self.result.canary_pending = False
 
-    def real_verdict(self, run: tuple[State, State, State], control: State) -> None:
+    def package_world(self, first: State, container: str | None) -> None:
+        """Say, when the repository moved between the two containers, that nothing is proven.
+
+        Only when every difference is a package that the returned container still holds as its
+        first apply left it and the control holds at another version, with that package's own
+        files (`host_roundtrip_world`). The differences stay in the result, the result is
+        `not proven` (red, exit 3) and never clean, and any doubt, or a control that cannot be
+        asked, leaves the leftover as it is.
+        """
+        pairs = [(d.name, d.returned, d.control) for d in self.result.differences]
+        if container is None or not pairs:
+            return
+
+        def files_of(packages: Sequence[str]) -> frozenset[str] | None:
+            try:
+                return self.engine.package_files(container, packages)
+            except Exception:  # noqa: BLE001 - a control that cannot be asked proves nothing
+                return None
+
+        moved = world.moved_world(first, pairs, files_of)
+        if moved:
+            self.result.world_moved = moved
+            lines = "; ".join(m.line() for m in moved)
+            self.result.not_proven = f"{world.REASON}: {lines}"
+
+    def real_verdict(
+        self, run: tuple[State, State, State], control: State, container: str | None = None
+    ) -> None:
         """Make the real comparison: what the newer release changed, and what the returned host
-        has that the control does not."""
+        has that the control does not. `container` is the live control, asked which files a
+        package that moved between the two containers owns."""
         rules = self.result.exclusion_rules
         first, second, third = run
         self.result.newer_changed_state = len(compare(second, first, rules))
@@ -1939,6 +2142,7 @@ class Runner:
         ]
         self.result.differences = compare(third, control, rules)
         self.result.docker_layer = describe_layer(third, control)
+        self.package_world(first, container)
 
     def run(self) -> Result:
         """The round trip: older, newer, older again; then the control with only the older."""
@@ -1948,6 +2152,7 @@ class Runner:
         rules = self.scenario.excludes + DEFAULT_EXCLUDES
         try:
             self.result.roles_skipped = dict(self.scenario.skip_roles)
+            self.result.interrupt = self.interrupt or ""
             self.result.scope = scope_report(self.scenario)
             self.result.exclusion_rules = list(rules)
             self.playbook(self.older)
@@ -1968,12 +2173,14 @@ class Runner:
                 name,
                 [("older", self.older), ("newer", self.newer), ("older again", self.older)],
                 snapshot,
+                record_prepared=True,
             )
+            self.record_units(second)
 
             def after_control(where: str, captured: list[State]) -> None:
                 # The real verdict is complete before the first canary is planted; the control
                 # is the container for them because nothing else is waiting for it.
-                self.real_verdict((first, second, third), captured[-1])
+                self.real_verdict((first, second, third), captured[-1], where)
                 self.canary_pass(where, captured)
 
             self.container(name, [("control older", self.older)], snapshot, after=after_control)
@@ -1990,6 +2197,8 @@ class Runner:
         """Remove what the run made on the engine and stamp the time."""
         self.engine.remove_image(f"hostrt-{self.engine.run_id}-prepared")
         self.engine.remove_network()
+        if self.result.unit_document is None and not self.result.unit_refusal:
+            self.result.unit_refusal = "the newer release was not captured, so no units were read"
         with contextlib.suppress(Exception):
             self.watch("at the end", floor=False)
         self.result.seconds = time.monotonic() - started
@@ -2047,11 +2256,20 @@ def render(result: Result) -> str:
     lines.append(f"state names the newer release changed: {result.newer_changed_state}")
     lines.append(f"tasks the newer release changed: {len(result.newer_changed_tasks)}")
     lines += [f"  changed by the newer release: {task}" for task in result.newer_changed_tasks]
+    if result.interrupt:
+        # What the stop left behind: the newer release's changes are in the container, and these
+        # handlers are the ones it had queued and never ran. Whether a service runs the old file
+        # or the new one is not in the captures; see the README.
+        lines.append(
+            f"interrupted ({result.interrupt}) after a changed task, before handlers: "
+            f"pending, not run: {', '.join(result.interrupt_pending) or 'none'}"
+        )
     lines.append(f"roles applied: {', '.join(result.roles_applied)}")
     lines.append(f"roles skipped: {', '.join(result.roles_skipped) or 'none'}")
     lines += [
         f"not proven (skipped role) {role}: {why}" for role, why in result.roles_skipped.items()
     ]
+    lines += [f"role note: {note}" for note in result.role_notes]
     if result.stand_in_play:
         lines.append(f"stand-in play (not proven, see the file): {result.stand_in_play}")
     lines += [f"capture leaves out, {kind} {what}: {why}" for kind, what, why in result.scope]
@@ -2078,23 +2296,138 @@ def render_real(result: Result) -> str:
     return "\n".join(lines)
 
 
+def write_whole(out: Path, name: str, text: str) -> None:
+    """Write `text` as `out/name`, creating `out`, replacing an earlier file in one step."""
+    out.mkdir(parents=True, exist_ok=True)
+    # The text goes to a file of its own in the same directory and replaces the old file in one
+    # step, so a job cancelled while writing leaves the earlier file or this one, whole.
+    handle, temporary = tempfile.mkstemp(dir=out, prefix=f".{name}-", suffix=".tmp")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            stream.write(text)
+        # mkstemp makes the file private; the file is read by the job that uploads it.
+        Path(temporary).chmod(RESULT_FILE_MODE)
+        os.replace(temporary, out / name)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            Path(temporary).unlink()
+        raise
+
+
 def write_result(result: Result, out: Path | None) -> None:
-    """Write result.json in `out`, if one was asked for."""
+    """Write result.json, and units.json beside it, in `out`, if one was asked for."""
     if out is not None:
+        write_whole(out, "result.json", result_json(result))
+        write_units(result, out)
+
+
+def tokens(value: str) -> dict[str, str]:
+    """The `key=value` words of a probe value, by key."""
+    return dict(part.split("=", 1) for part in value.split() if "=" in part)
+
+
+def unit_triples(state: State) -> dict[str, tuple[str, str, str]]:
+    """Each unit as (enabled state, load, active state), by name.
+
+    A timer the quiet record says was active is read as active: the probe reads it while it is
+    stopped for the capture. A unit whose value does not name its enabled state cannot be read,
+    and that refuses the whole document.
+    """
+    found: dict[str, tuple[str, str, str]] = {}
+    for key, value in state.items():
+        if not key.startswith(UNIT_KEY):
+            continue
+        name = key[len(UNIT_KEY) :]
+        fields = tokens(value)
+        if "enabled-state" not in fields:
+            raise RoundTripError(f"unit {name} could not be read: {value!r}")
+        active = fields.get("active", NOT_LISTED).split("/", 1)[0]
+        recorded = state.get(f"{QUIET_RECORD}{name}")
+        if recorded is not None:
+            active = recorded.removeprefix("was ").split("/", 1)[0]
+        found[name] = (fields["enabled-state"], fields.get("load", NOT_LISTED), active)
+    return found
+
+
+def compose_projects(state: State) -> dict[str, str]:
+    """Each compose project's probe value, by project name."""
+    return {
+        key[len(COMPOSE_PROJECT_KEY) :]: value
+        for key, value in state.items()
+        if key.startswith(COMPOSE_PROJECT_KEY)
+    }
+
+
+def compose_containers(state: State) -> dict[str, dict[str, str]]:
+    """Each container that a compose project runs, with its project, service, state and health."""
+    found: dict[str, dict[str, str]] = {}
+    for key, value in state.items():
+        if not key.startswith(CONTAINER_KEY):
+            continue
+        fields = tokens(value)
+        project = fields.get("project", NOT_LISTED)
+        if project == NOT_LISTED:
+            continue
+        for word in ("service", "state", "health"):
+            if word not in fields:
+                raise RoundTripError(f"container {key} could not be read: no {word}")
+        found[key[len(CONTAINER_KEY) :]] = {
+            "project": project,
+            "service": fields["service"],
+            "state": fields["state"],
+            "health": fields["health"],
+        }
+    return found
+
+
+def services_of(value: str) -> list[str]:
+    """The service names in a compose project's probe value, sorted."""
+    services = tokens(value).get("services", NOT_LISTED)
+    return [] if services == NOT_LISTED else sorted(services.split(","))
+
+
+def units_document(result: Result, before: State, after: State) -> dict[str, object]:
+    """What the newer release left that the container did not have before its first apply, or had
+    in another state: units, compose projects and compose containers, sorted, with the roles
+    skipped and both commits. Nothing in it is a time or an address."""
+    prepared_units = unit_triples(before)
+    units = [
+        {"unit": name, "enabled": triple[0], "load": triple[1], "active": triple[2]}
+        for name, triple in sorted(unit_triples(after).items())
+        if prepared_units.get(name) != triple
+    ]
+    prepared_projects = compose_projects(before)
+    projects = [
+        {"project": project, "services": services_of(value)}
+        for project, value in sorted(compose_projects(after).items())
+        if prepared_projects.get(project) != value
+    ]
+    prepared_containers = compose_containers(before)
+    containers = [
+        {"container": name, **fields}
+        for name, fields in sorted(compose_containers(after).items())
+        if prepared_containers.get(name) != fields
+    ]
+    return {
+        "host": result.host,
+        "older": result.older,
+        "newer": result.newer,
+        "roles_skipped": dict(sorted(result.roles_skipped.items())),
+        "units": units,
+        "compose_projects": projects,
+        "compose_containers": containers,
+    }
+
+
+def write_units(result: Result, out: Path) -> None:
+    """Write units.json in `out`, or refuse it on stderr and leave no earlier copy of it."""
+    if result.unit_document is None:
         out.mkdir(parents=True, exist_ok=True)
-        # The text goes to a file of its own in the same directory and replaces the old file in
-        # one step, so a job cancelled while writing leaves the earlier file or this one, whole.
-        handle, temporary = tempfile.mkstemp(dir=out, prefix=".result-", suffix=".tmp")
-        try:
-            with os.fdopen(handle, "w", encoding="utf-8") as stream:
-                stream.write(result_json(result))
-            # mkstemp makes the file private; result.json is read by the job that uploads it.
-            Path(temporary).chmod(RESULT_FILE_MODE)
-            os.replace(temporary, out / "result.json")
-        except BaseException:
-            with contextlib.suppress(OSError):
-                Path(temporary).unlink()
-            raise
+        (out / UNITS_FILE).unlink(missing_ok=True)
+        reason = result.unit_refusal or "no units were read"
+        print(f"units.json refused: {reason}", file=sys.stderr)
+        return
+    write_whole(out, UNITS_FILE, json.dumps(result.unit_document, indent=2, sort_keys=True) + "\n")
 
 
 def result_json(result: Result) -> str:
@@ -2114,6 +2447,10 @@ def result_json(result: Result) -> str:
                 if result.failure_class == guard.CLASS_INFRASTRUCTURE
                 else ""
             ),
+            "world_moved": [
+                {"package": m.package, "returned": m.returned, "control": m.control}
+                for m in result.world_moved
+            ],
             "resources": {
                 "floor_mib": result.floor_mib,
                 "lowest_disk_free_mib": result.lowest_disk_free_mib,
@@ -2160,8 +2497,11 @@ def result_json(result: Result) -> str:
             },
             "docker_layer": result.docker_layer or "not read",
             "stand_in_play": result.stand_in_play,
+            "interrupt": result.interrupt,
+            "interrupt_pending": result.interrupt_pending,
             "roles_applied": result.roles_applied,
             "roles_skipped": result.roles_skipped,
+            "role_notes": result.role_notes,
             "newer_changed_tasks": result.newer_changed_tasks,
             "newer_changed_state": result.newer_changed_state,
             "capture_scope": [
@@ -2258,6 +2598,7 @@ def round_trip(
                 refuse_global_settings(tree, kept)
         driver = runner(engine, scenario, trees[0], trees[1], work, run_env)
         driver.canaries = True
+        driver.interrupt = getattr(args, "interrupt", None)
         driver.publish = publish
         driver.watching = guard.Watch(guard.Meter(lambda: watched_places(engine, work)), floor_mib)
         driver.result.harness_hash = guard.fingerprint(guard.harness_files(TOOLS_DIR), TOOLS_DIR)
@@ -2293,6 +2634,13 @@ def execute(
     parser.add_argument("--newer", required=True, help="the commit the release applies")
     parser.add_argument("--repo", type=Path, default=REPO_ROOT)
     parser.add_argument("--out", type=Path, help="where the logs and result.json go")
+    parser.add_argument(
+        "--interrupt",
+        choices=[INTERRUPT_NOTIFY],
+        help="the interrupted case: stop the newer release just after the first changed task that "
+        "notifies a handler, before any handler runs, then apply the older again and compare it "
+        "with the clean older as the plain round trip does",
+    )
     parser.add_argument(
         "--min-free-mib",
         type=int,

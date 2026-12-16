@@ -31,6 +31,12 @@ included. `check-capture` re-reads such a transcript, with no query at all, and
 exits 1 unless the zone file declares exactly what the transcript shows: the
 committed pair is the proof that no record was dropped on the way into the file.
 
+A zone file may list rrsets under `hetzner_only` (name and type): declared and
+applied at Hetzner, never made at the registrar. `check-capture` and the left
+(registrar) side of `compare` expect them absent there; the right side expects
+them present. The entry goes stale, and fails the check, once the registrar's
+transcript shows it. Each must be declared in `rrsets` and its name probed.
+
 Needs `dig` on PATH and nothing outside the standard library.
 
 Exit codes: 0 no differences, 1 differences, 2 a server did not answer

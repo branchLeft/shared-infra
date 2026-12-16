@@ -25,3 +25,5 @@ ansible/roles/db_t1_tenant_depart_entry/tests/unit/test_tenant_db_depart_entry.p
 # The planner that builds the statements for the ActivityPub database and its two accounts on the tenant database host (database provisioning, not application code), and the tests that hold the statements it builds (Refs branchLeft/workspace#4359).
 ansible/roles/activitypub_db_t1/files/activitypub_db_grants.py
 ansible/roles/activitypub_db_t1/tests/unit/test_activitypub_db_grants.py
+# The portal database look: one read-only query in the control-plane database container, run by host-look on ops1 (an operational check, not application code).
+ansible/tools/host_look.py

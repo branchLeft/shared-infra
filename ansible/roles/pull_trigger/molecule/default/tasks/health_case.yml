@@ -1,0 +1,43 @@
+---
+# One health-report case: write its configuration, apply its commit, and assert the exit status, the
+# summary line and the one line the report wrote to the log. The summary line is the one a host with
+# no report gives, so the report changes nothing a workflow reads. Takes the dictionary `case`: name,
+# commit (a key of the fixtures), rc, line (the log line that must be there) and optionally overrides.
+- name: 'Write the configuration: {{ case.name }}'
+  ansible.builtin.include_tasks: scene.yml
+  vars:
+    scene_name: '{{ case.name }}'
+    scene_overrides: "{{ {'health_report': true} | ansible.builtin.combine(case.overrides | default({})) }}"
+
+- name: 'Apply the commit: {{ case.name }}'
+  ansible.builtin.include_tasks: request.yml
+  vars:
+    request_name: '{{ case.name }}'
+    request_text: '{{ pull_trigger_fixtures.commits[case.commit] }}'
+    request_config: '/var/tmp/ptt/cfg/{{ case.name }}.json'
+
+- name: 'Keep the answer of: {{ case.name }}'
+  ansible.builtin.set_fact:
+    pull_trigger_case_rc: '{{ pull_trigger_request_result.rc }}'
+    pull_trigger_case_out: '{{ pull_trigger_request_result.stdout }}'
+
+- name: 'Read the log: {{ case.name }}'
+  ansible.builtin.slurp:
+    src: '/var/tmp/ptt/log-{{ case.name }}/pull-trigger.log'
+  register: pull_trigger_case_log
+
+- name: 'The exit status and the summary line are those of an apply with no report: {{ case.name }}'
+  ansible.builtin.assert:
+    that:
+      - pull_trigger_case_rc == 10
+      - "'verdict=applied exit=10 reason=ok mode=apply' in pull_trigger_case_out"
+      - "'health' not in pull_trigger_case_out"
+    fail_msg: 'the report changed the answer: rc={{ pull_trigger_case_rc }} {{ pull_trigger_case_out }}'
+    success_msg: the report changes no exit status and no summary line
+
+- name: 'The log holds the answer the gate gave: {{ case.name }}'
+  ansible.builtin.assert:
+    that:
+      - case.line in (pull_trigger_case_log.content | ansible.builtin.b64decode)
+    fail_msg: 'the log lacks {{ case.line }}'
+    success_msg: the log holds the report line

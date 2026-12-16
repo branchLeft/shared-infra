@@ -97,7 +97,7 @@ TRIGGER_ENTRY = "    - role: ../roles/pull_trigger # noqa: role-name[path]\n"
 # variables, so it follows), then the node exporter, mail_collector_inputs (it only reads),
 # mail_collector, spool_paths (it reads mail_collector's descriptors), ring_controller_host,
 # provisioning_controller_host, health_collector_host (inert until its host list is written), then
-# broker_tunnel_client last of all (inert until the owner seeds it), and demo1's broker_deploy
+# broker_tunnel_client last of all (inert until demo1's values are set), and demo1's broker_deploy
 # (first: demo1_build reads what it leaves behind), two build roles and
 # spool_path_account. ops1 and db1 also apply
 # deploy_tooling (class internal) straight after deploy_verifier, before the deploy wrapper roles.
@@ -107,6 +107,7 @@ APPLIED_ON_MAIN = {
         "host_inputs",
         "host_baseline",
         "host_look",
+        "owner_login_keys",
         "edge_firewall",
         "egress_nat",
         "ci_login",
@@ -129,6 +130,7 @@ APPLIED_ON_MAIN = {
         "ci_step_login",
         "egress_nat",
         "host_look",
+        "owner_login_keys",
         "breakglass_mint_host",
         "safety_service",
         "safety_channel_key",
@@ -140,6 +142,7 @@ APPLIED_ON_MAIN = {
         "status_page",
         "backup_worker",
         "backup_restore",
+        "control_plane_backup",
         "node_exporter",
         "mail_collector_inputs",
         "mail_collector",
@@ -154,6 +157,7 @@ APPLIED_ON_MAIN = {
         "host_inputs",
         "host_baseline",
         "host_look",
+        "owner_login_keys",
         "breakglass_grant_host",
         "deploy_verifier",
         "website_app1",
@@ -171,6 +175,7 @@ APPLIED_ON_MAIN = {
         "host_baseline",
         "egress_nat",
         "host_look",
+        "owner_login_keys",
         "deploy_verifier",
         "deploy_tooling",
         "db1_stack",
@@ -185,6 +190,7 @@ APPLIED_ON_MAIN = {
         "demo1_egress_spool",
         "spool_path_account",
         "host_look",
+        "owner_login_keys",
         "host_tls_identity",
         "node_exporter_public",
         "export_bundler",
@@ -195,6 +201,7 @@ PINNED_PLAY_VARS = {
     "edge1": (
         "    deploy_tooling_host_class: gateway\n    egress_nat_gateway_enabled: true\n"
         "    edge_firewall_nat_source: 10.20.1.0/24\n    edge_firewall_enforce: false\n"
+        "    edge_stack_generate_env: true\n"
     ),
     "app1": "    deploy_tooling_host_class: app\n    deploy_tooling_policy_variant: standard\n",
     "ops1": "    deploy_tooling_host_class: internal\n",
@@ -464,6 +471,7 @@ class HostRoleLists(unittest.TestCase):
                 "host_baseline",
                 "egress_nat",
                 "host_look",
+                "owner_login_keys",
                 "deploy_verifier",
                 "deploy_tooling",
                 "db1_stack",
@@ -497,6 +505,7 @@ class HostRoleLists(unittest.TestCase):
                 "host_inputs",
                 "host_baseline",
                 "host_look",
+                "owner_login_keys",
                 "edge_firewall",
                 "egress_nat",
                 "ci_login",
@@ -553,6 +562,7 @@ class HostRoleLists(unittest.TestCase):
                 "host_inputs",
                 "host_baseline",
                 "host_look",
+                "owner_login_keys",
                 "egress_nat",
                 "ci_jump",
                 "deploy_verifier",
@@ -591,6 +601,7 @@ class HostRoleLists(unittest.TestCase):
                 "ci_step_login",
                 "egress_nat",
                 "host_look",
+                "owner_login_keys",
                 "breakglass_mint_host",
                 "safety_service",
                 "safety_channel_key",
@@ -602,6 +613,7 @@ class HostRoleLists(unittest.TestCase):
                 "status_page",
                 "backup_worker",
                 "backup_restore",
+                "control_plane_backup",
                 "node_exporter",
                 "mail_collector_inputs",
                 "mail_collector",
@@ -716,6 +728,7 @@ class HostRoleLists(unittest.TestCase):
                 "host_inputs",
                 "host_baseline",
                 "host_look",
+                "owner_login_keys",
                 "breakglass_grant_host",
                 "deploy_verifier",
                 "website_app1",
@@ -770,6 +783,7 @@ class HostRoleLists(unittest.TestCase):
                 "demo1_egress_spool",
                 "spool_path_account",
                 "host_look",
+                "owner_login_keys",
                 "host_tls_identity",
                 "node_exporter_public",
                 "export_bundler",

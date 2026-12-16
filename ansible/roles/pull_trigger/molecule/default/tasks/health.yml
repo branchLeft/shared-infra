@@ -1,0 +1,57 @@
+---
+# The health report on the production release: a green gate, a red gate and a gate that hangs. Each is
+# asked after a good apply of its commit, and its answer is written to the log only. The installed
+# configuration holds no report key, so a host the role leaves alone keeps the configuration it had.
+- name: The installed configuration asks for no health report
+  ansible.builtin.assert:
+    that:
+      - "'health_report' not in pull_trigger_base_config"
+      - "'health_timeout_seconds' not in pull_trigger_base_config"
+    fail_msg: the role wrote a health key for a host that did not ask for one
+    success_msg: the installed configuration holds no health key
+
+- name: 'The report: a checkout with a gate and a list but no explained file is written down as none'
+  ansible.builtin.include_tasks: health_case.yml
+  vars:
+    case:
+      name: health-no-explained
+      commit: health_no_explained
+      line: 'health-report=none count=0 commit={{ pull_trigger_fixtures.commits.health_no_explained }} reason=no-list'
+
+- name: 'The report: a green gate is written down as green'
+  ansible.builtin.include_tasks: health_case.yml
+  vars:
+    case:
+      name: health-green
+      commit: health_green
+      line: 'health-report=green count=0 commit={{ pull_trigger_fixtures.commits.health_green }}'
+
+- name: 'The report: a red gate is written down as red with its count'
+  ansible.builtin.include_tasks: health_case.yml
+  vars:
+    case:
+      name: health-red
+      commit: health_red
+      line: 'health-report=red count=2 commit={{ pull_trigger_fixtures.commits.health_red }}'
+
+- name: 'The report: a gate that hangs is stopped at its limit and written down as none'
+  ansible.builtin.include_tasks: health_case.yml
+  vars:
+    case:
+      name: health-hang
+      commit: health_hang
+      overrides:
+        health_timeout_seconds: 3
+      line: 'health-report=none count=0 commit={{ pull_trigger_fixtures.commits.health_hang }} reason=timeout'
+
+- name: The gate ran from the checkout the apply made, not from anywhere else
+  ansible.builtin.slurp:
+    src: /var/tmp/ptt/health-marks.txt
+  register: pull_trigger_marks
+
+- name: The gate was run from inside the scenario's state directory
+  ansible.builtin.assert:
+    that:
+      - "'/var/tmp/ptt/st-health-green/work/' in (pull_trigger_marks.content | ansible.builtin.b64decode)"
+    fail_msg: the gate did not run from the checkout of the apply
+    success_msg: the gate ran from the checkout of the apply

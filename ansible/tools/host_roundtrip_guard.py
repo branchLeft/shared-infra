@@ -46,6 +46,9 @@ CLASS_NONE: Final = "none"
 CLASS_LEFTOVER: Final = "leftover"
 CLASS_NOT_PROVEN: Final = "not proven"
 CLASS_INFRASTRUCTURE: Final = "infrastructure"
+# A `not proven` result whose every difference is a package that the repository moved between the
+# two containers (see host_roundtrip_world.py). Like the others a label, never an excuse.
+CLASS_WORLD_MOVED: Final = "world moved"
 
 # The kinds of runner trouble, the only words a class of `infrastructure` can carry.
 KIND_DISK: Final = "disk"

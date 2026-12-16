@@ -1,0 +1,432 @@
+{
+  "schema": 1,
+  "entries": [
+    {
+      "host": "edge1",
+      "kind": "compose",
+      "name": "monitoring",
+      "reason": "not known from the repository: the monitoring role never enables branchleft-compose@monitoring.service; the unit is enabled only by the owner's first start (runbook step 7a), which nothing in the repository records; systemctl is-enabled branchleft-compose@monitoring.service on the host settles it",
+      "file": "ansible/roles/monitoring_stack/tasks/main.yml"
+    },
+    {
+      "host": "edge1",
+      "kind": "compose",
+      "name": "sweego-receiver",
+      "reason": "not known from the repository: the role enables this stack only after the owner has placed /etc/branchleft/sweego-receiver-signing-secret and /etc/branchleft/sweego-receiver-drain-token on edge1, and nothing in the repository says they are placed; ls -l on those two paths settles it",
+      "file": "ansible/roles/sweego_receiver/tasks/_owner_files.yml"
+    },
+    {
+      "host": "edge1",
+      "kind": "unit",
+      "name": "branchleft-docker-user-policy.service",
+      "reason": "not delivered on edge1: deploy_tooling installs the policy program and its unit only for deploy_tooling_host_class app, and edge1 is class gateway (ansible/playbooks/edge1.yml)",
+      "file": "ansible/roles/deploy_tooling/files/branchleft-docker-user-policy.service"
+    },
+    {
+      "host": "edge1",
+      "kind": "unit",
+      "name": "branchleft-docker-user-watch.service",
+      "reason": "not delivered on edge1: deploy_tooling writes the watch service and timer only for deploy_tooling_host_class app, and edge1 is class gateway (ansible/playbooks/edge1.yml)",
+      "file": "ansible/roles/deploy_tooling/templates/branchleft-docker-user-watch.service.j2"
+    },
+    {
+      "host": "edge1",
+      "kind": "unit",
+      "name": "branchleft-docker-user-watch.timer",
+      "reason": "not delivered on edge1: deploy_tooling writes the watch service and timer only for deploy_tooling_host_class app, and edge1 is class gateway (ansible/playbooks/edge1.yml)",
+      "file": "ansible/roles/deploy_tooling/templates/branchleft-docker-user-watch.timer.j2"
+    },
+    {
+      "host": "edge1",
+      "kind": "unit",
+      "name": "branchleft-edge-ban-owner.service",
+      "reason": "off on edge1: edge_ban_owner_enabled is false by the role default, and edge1's playbook and owner file do not set it; the role ends before it writes the unit",
+      "file": "ansible/roles/edge_ban_owner/defaults/main.yml"
+    },
+    {
+      "host": "edge1",
+      "kind": "unit",
+      "name": "branchleft-edge-ban-owner.timer",
+      "reason": "off on edge1: edge_ban_owner_enabled is false by the role default, and edge1's playbook and owner file do not set it; the role ends before it writes the timer",
+      "file": "ansible/roles/edge_ban_owner/defaults/main.yml"
+    },
+    {
+      "host": "edge1",
+      "kind": "unit",
+      "name": "branchleft-sweego-drain-rule.service",
+      "reason": "not known from the repository: the role writes and enables this oneshot only after the owner's two secret files are on edge1 (see the sweego-receiver stack); it has no timer and is enabled through multi-user.target",
+      "file": "ansible/roles/sweego_receiver/tasks/_rule.yml"
+    },
+    {
+      "host": "edge1",
+      "kind": "unit",
+      "name": "branchleft-tenant-scrape.service",
+      "reason": "off on edge1: the scraper unit is installed only when tenant_scrape_tunnel_target_host_key and tenant_scrape_tunnel_target_endpoint are both set; both are empty in the role defaults and in no owner file",
+      "file": "ansible/roles/tenant_scrape_tunnel/vars/main.yml"
+    },
+    {
+      "host": "edge1",
+      "kind": "unit",
+      "name": "node-exporter.service",
+      "reason": "the role installs this file under the destination name node_exporter.service, which the list names",
+      "file": "ansible/roles/node_exporter/files/node-exporter.service"
+    },
+    {
+      "host": "db1",
+      "kind": "unit",
+      "name": "branchleft-db-tunnel.service",
+      "reason": "not known from the repository: the pulled db1 playbook does not apply tunnel_account; the owner runs its db1 entry by hand, which starts this unit only once the owner has placed /etc/branchleft/db-tunnel/inputs/replica_host, replica_host_key and db1_subnet_prefix",
+      "file": "ansible/roles/tunnel_account/tasks/db1.yml"
+    },
+    {
+      "host": "db1",
+      "kind": "unit",
+      "name": "branchleft-docker-user-policy.service",
+      "reason": "not delivered on db1: deploy_tooling installs the policy program and its unit only for deploy_tooling_host_class app, and db1 is class internal (ansible/playbooks/db1.yml)",
+      "file": "ansible/roles/deploy_tooling/files/branchleft-docker-user-policy.service"
+    },
+    {
+      "host": "db1",
+      "kind": "unit",
+      "name": "branchleft-docker-user-watch.service",
+      "reason": "not delivered on db1: deploy_tooling writes the watch service and timer only for deploy_tooling_host_class app, and db1 is class internal (ansible/playbooks/db1.yml)",
+      "file": "ansible/roles/deploy_tooling/templates/branchleft-docker-user-watch.service.j2"
+    },
+    {
+      "host": "db1",
+      "kind": "unit",
+      "name": "branchleft-docker-user-watch.timer",
+      "reason": "not delivered on db1: deploy_tooling writes the watch service and timer only for deploy_tooling_host_class app, and db1 is class internal (ansible/playbooks/db1.yml)",
+      "file": "ansible/roles/deploy_tooling/templates/branchleft-docker-user-watch.timer.j2"
+    },
+    {
+      "host": "db1",
+      "kind": "unit",
+      "name": "branchleft-nat.service",
+      "reason": "off on db1: the egress_nat role starts branchleft-nat.service only on a host that is a gateway, and db1 is not one (its role default is off, and db1's playbook and owner file do not turn the gateway on)",
+      "file": "ansible/roles/egress_nat/tasks/main.yml"
+    },
+    {
+      "host": "db1",
+      "kind": "unit",
+      "name": "node-exporter.service",
+      "reason": "the role installs this file under the destination name node_exporter.service, which the list names",
+      "file": "ansible/roles/node_exporter/files/node-exporter.service"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-backup-worker-first-dump@.service",
+      "reason": "a template unit: the role downloads its template and does not install it, and no instance of it is named in the repository, so none is listed; each instance is started under its own name",
+      "file": "ansible/roles/backup_worker/defaults/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-backup-worker.service",
+      "reason": "off on ops1: backup_worker_timer_enabled defaults to false and owner_vars/ops1.yml does not set it, so its timer is held off and nothing else starts this service",
+      "file": "ansible/roles/backup_worker/defaults/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-backup-worker.timer",
+      "reason": "off on ops1: backup_worker_timer_enabled defaults to false and owner_vars/ops1.yml does not set it, so the timer is not enabled",
+      "file": "ansible/roles/backup_worker/defaults/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-broker-tunnel.service",
+      "reason": "not known from the repository: the role starts this unit (Type=exec, Restart=always) only once its ssh configuration is written and the owner's key is a regular file at /etc/branchleft/broker-tunnel/id_ed25519 (broker_tunnel_client/tasks/main.yml, Start the broker tunnel); ls -l on that path settles it",
+      "file": "ansible/roles/broker_tunnel_client/files/branchleft-broker-tunnel.service"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-docker-user-watch.service",
+      "reason": "not delivered on ops1: deploy_tooling writes the watch service and timer only for deploy_tooling_host_class app, and ops1 is class internal (ansible/playbooks/ops1.yml)",
+      "file": "ansible/roles/deploy_tooling/templates/branchleft-docker-user-watch.service.j2"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-docker-user-watch.timer",
+      "reason": "not delivered on ops1: deploy_tooling writes the watch service and timer only for deploy_tooling_host_class app, and ops1 is class internal (ansible/playbooks/ops1.yml)",
+      "file": "ansible/roles/deploy_tooling/templates/branchleft-docker-user-watch.timer.j2"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-nat.service",
+      "reason": "off on ops1: the egress_nat role starts branchleft-nat.service only on a host that is a gateway, and ops1 is not one (its role default is off, and ops1's playbook and owner file do not turn the gateway on)",
+      "file": "ansible/roles/egress_nat/tasks/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-restore-drill-failed.service",
+      "reason": "a oneshot with no timer: started by OnFailure= of branchleft-restore-drill.service when that drill fails, through the drop-in the backup_restore role writes",
+      "file": "ansible/roles/backup_restore/templates/restore-drill-failed.service.j2"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-restore-drill.service",
+      "reason": "off on ops1: backup_restore_drill_timer_enabled defaults to false and owner_vars/ops1.yml does not set it; the drill service runs only from its timer",
+      "file": "ansible/roles/backup_restore/defaults/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-restore-drill.timer",
+      "reason": "off on ops1: backup_restore_drill_timer_enabled defaults to false and owner_vars/ops1.yml does not set it, so the timer is not enabled",
+      "file": "ansible/roles/backup_restore/defaults/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-spool-path@.service",
+      "reason": "a template unit: its instances come from the owner's spool_paths_hosts input, which the repository leaves empty, so no instance is named and none is listed; each instance is started under its own name",
+      "file": "ansible/roles/spool_paths/files/branchleft-spool-path@.service"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-state-copy.service",
+      "reason": "off on ops1: backup_restore_state_copy_timer_enabled defaults to false and owner_vars/ops1.yml does not set it; the copy service runs only from its timer",
+      "file": "ansible/roles/backup_restore/defaults/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-state-copy.timer",
+      "reason": "off on ops1: backup_restore_state_copy_timer_enabled defaults to false and owner_vars/ops1.yml does not set it, so the timer is not enabled",
+      "file": "ansible/roles/backup_restore/defaults/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "uptime-collect.service",
+      "reason": "the role renders this template as branchleft-status-uptime-collect.service (status_page/tasks/_uptime.yml, dest), which the timers list names",
+      "file": "ansible/roles/status_page/templates/uptime-collect.service.j2"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "uptime-collect.timer",
+      "reason": "the role renders this template as branchleft-status-uptime-collect.timer (status_page/tasks/_uptime.yml, dest), which the timers list names",
+      "file": "ansible/roles/status_page/templates/uptime-collect.timer.j2"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "content-safety.service",
+      "reason": "off on ops1: the role holds the unit stopped and disabled unless its arachnid base URL and host list are set; both defaults are empty and owner_vars/ops1.yml does not set them",
+      "file": "ansible/roles/safety_service/tasks/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "mail-collector.service",
+      "reason": "off on ops1: mail_collector_run needs an image other than the placeholder and an SMTP host; the defaults hold the placeholder image and owner_vars/ops1.yml sets neither, so the unit is held stopped and disabled",
+      "file": "ansible/roles/mail_collector/tasks/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "node-exporter.service",
+      "reason": "the role installs this file under the destination name node_exporter.service, which the list names",
+      "file": "ansible/roles/node_exporter/files/node-exporter.service"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "provisioning-controller-relay.service",
+      "reason": "a oneshot with no RemainAfterExit: its path unit provisioning-controller-relay.path starts it on each change of the approvals file (provisioning_controller_host/tasks/main.yml), so it is inactive between runs and the gate would read it red; not listed",
+      "file": "ansible/roles/provisioning_controller_host/files/provisioning-controller-relay.service"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "restore-drill-failed.service",
+      "reason": "the role installs this template as branchleft-restore-drill-failed.service, the name the list does not use; this entry names the template's file, and the unit is started by OnFailure= of branchleft-restore-drill.service",
+      "file": "ansible/roles/backup_restore/templates/restore-drill-failed.service.j2"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "ring-controller.service",
+      "reason": "off on ops1: the ring controller timer is enabled only when ring_controller_host_bundle_sha256 is set, and owner_vars/ops1.yml leaves it empty; the service is started only by that timer",
+      "file": "ansible/roles/ring_controller_host/tasks/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "ring-controller.timer",
+      "reason": "off on ops1: the timer is enabled only when ring_controller_host_bundle_sha256 is set, and owner_vars/ops1.yml leaves it empty",
+      "file": "ansible/roles/ring_controller_host/tasks/main.yml"
+    },
+    {
+      "host": "app1",
+      "kind": "unit",
+      "name": "branchleft-promote.service",
+      "reason": "off on app1: the promote timer is enabled only when promote_host_ledger_url is set; the role default is empty and app1 has no owner file, so the service is never started",
+      "file": "ansible/roles/promote_host/tasks/main.yml"
+    },
+    {
+      "host": "app1",
+      "kind": "unit",
+      "name": "branchleft-promote.timer",
+      "reason": "off on app1: the timer is enabled only when promote_host_ledger_url is set; the role default is empty and app1 has no owner file, so the timer is not enabled",
+      "file": "ansible/roles/promote_host/tasks/main.yml"
+    },
+    {
+      "host": "app1",
+      "kind": "unit",
+      "name": "node-exporter.service",
+      "reason": "the role installs this file under the destination name node_exporter.service, which the list names",
+      "file": "ansible/roles/node_exporter/files/node-exporter.service"
+    },
+    {
+      "host": "demo1",
+      "kind": "unit",
+      "name": "prometheus-node-exporter.service",
+      "reason": "not known from the repository: the role installs and starts the exporter only when /etc/branchleft/node-exporter-tls/ca.crt, server.crt and server.key are all on demo1; ca.crt is written only from owner_vars/demo1.yml host_tls_identity_peer_cert, which is empty in the repository",
+      "file": "ansible/roles/node_exporter_public/tasks/main.yml"
+    },
+    {
+      "host": "edget",
+      "kind": "compose",
+      "name": "edge",
+      "reason": "off on edget: owner_vars/edget.yml sets edge_stack_enabled to false, so the role's edge stack tasks are skipped there",
+      "file": "ansible/owner_vars/edget.yml"
+    },
+    {
+      "host": "edget",
+      "kind": "unit",
+      "name": "branchleft-docker-user-policy.service",
+      "reason": "not delivered on edget: deploy_tooling installs the policy program and its unit only for deploy_tooling_host_class app, and edget is class internal (ansible/playbooks/edget.yml)",
+      "file": "ansible/roles/deploy_tooling/files/branchleft-docker-user-policy.service"
+    },
+    {
+      "host": "edget",
+      "kind": "unit",
+      "name": "branchleft-docker-user-watch.service",
+      "reason": "not delivered on edget: deploy_tooling writes the watch service and timer only for deploy_tooling_host_class app, and edget is class internal (ansible/playbooks/edget.yml)",
+      "file": "ansible/roles/deploy_tooling/templates/branchleft-docker-user-watch.service.j2"
+    },
+    {
+      "host": "edget",
+      "kind": "unit",
+      "name": "branchleft-docker-user-watch.timer",
+      "reason": "not delivered on edget: deploy_tooling writes the watch service and timer only for deploy_tooling_host_class app, and edget is class internal (ansible/playbooks/edget.yml)",
+      "file": "ansible/roles/deploy_tooling/templates/branchleft-docker-user-watch.timer.j2"
+    },
+    {
+      "host": "edget",
+      "kind": "unit",
+      "name": "branchleft-tenant-scrape.service",
+      "reason": "not delivered on edget: the scraper unit is installed on edge1 only, and only once its target key and endpoint are set; edget's half installs the tunnel account and sshd drop-in, not this unit",
+      "file": "ansible/roles/tenant_scrape_tunnel/tasks/_edge1_install.yml"
+    },
+    {
+      "host": "edget",
+      "kind": "unit",
+      "name": "node-exporter.service",
+      "reason": "the role installs this file under the destination name node_exporter.service, which the list names",
+      "file": "ansible/roles/node_exporter/files/node-exporter.service"
+    },
+    {
+      "host": "dbt1",
+      "kind": "unit",
+      "name": "branchleft-docker-user-policy.service",
+      "reason": "not delivered on dbt1: deploy_tooling installs the policy program and its unit only for deploy_tooling_host_class app, and dbt1 is class internal (ansible/playbooks/dbt1.yml)",
+      "file": "ansible/roles/deploy_tooling/files/branchleft-docker-user-policy.service"
+    },
+    {
+      "host": "dbt1",
+      "kind": "unit",
+      "name": "branchleft-docker-user-watch.service",
+      "reason": "not delivered on dbt1: deploy_tooling writes the watch service and timer only for deploy_tooling_host_class app, and dbt1 is class internal (ansible/playbooks/dbt1.yml)",
+      "file": "ansible/roles/deploy_tooling/templates/branchleft-docker-user-watch.service.j2"
+    },
+    {
+      "host": "dbt1",
+      "kind": "unit",
+      "name": "branchleft-docker-user-watch.timer",
+      "reason": "not delivered on dbt1: deploy_tooling writes the watch service and timer only for deploy_tooling_host_class app, and dbt1 is class internal (ansible/playbooks/dbt1.yml)",
+      "file": "ansible/roles/deploy_tooling/templates/branchleft-docker-user-watch.timer.j2"
+    },
+    {
+      "host": "dbt1",
+      "kind": "unit",
+      "name": "branchleft-nat.service",
+      "reason": "off on dbt1: the egress_nat role starts branchleft-nat.service only on a host that is a gateway, and dbt1 is not one (its role default is off, and dbt1's playbook does not turn the gateway on)",
+      "file": "ansible/roles/egress_nat/tasks/main.yml"
+    },
+    {
+      "host": "dbt1",
+      "kind": "unit",
+      "name": "node-exporter.service",
+      "reason": "the role installs this file under the destination name node_exporter.service, which the list names",
+      "file": "ansible/roles/node_exporter/files/node-exporter.service"
+    },
+    {
+      "host": "appt1",
+      "kind": "unit",
+      "name": "branchleft-docker-user-policy.service",
+      "reason": "not delivered on appt1: deploy_tooling installs the policy program and its unit only for deploy_tooling_host_class app, and appt1 is class internal (ansible/playbooks/appt1.yml)",
+      "file": "ansible/roles/deploy_tooling/files/branchleft-docker-user-policy.service"
+    },
+    {
+      "host": "appt1",
+      "kind": "unit",
+      "name": "branchleft-docker-user-watch.service",
+      "reason": "not delivered on appt1: deploy_tooling writes the watch service and timer only for deploy_tooling_host_class app, and appt1 is class internal (ansible/playbooks/appt1.yml)",
+      "file": "ansible/roles/deploy_tooling/templates/branchleft-docker-user-watch.service.j2"
+    },
+    {
+      "host": "appt1",
+      "kind": "unit",
+      "name": "branchleft-docker-user-watch.timer",
+      "reason": "not delivered on appt1: deploy_tooling writes the watch service and timer only for deploy_tooling_host_class app, and appt1 is class internal (ansible/playbooks/appt1.yml)",
+      "file": "ansible/roles/deploy_tooling/templates/branchleft-docker-user-watch.timer.j2"
+    },
+    {
+      "host": "appt1",
+      "kind": "unit",
+      "name": "branchleft-nat.service",
+      "reason": "off on appt1: the egress_nat role starts branchleft-nat.service only on a host that is a gateway, and appt1 is not one (its role default is off, and appt1's playbook does not turn the gateway on)",
+      "file": "ansible/roles/egress_nat/tasks/main.yml"
+    },
+    {
+      "host": "appt1",
+      "kind": "unit",
+      "name": "node-exporter.service",
+      "reason": "the role installs this file under the destination name node_exporter.service, which the list names",
+      "file": "ansible/roles/node_exporter/files/node-exporter.service"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-control-plane-backup.service",
+      "reason": "the nightly run the timer starts; the timer is off on ops1 (control_plane_backup_timer_enabled defaults to false and owner_vars/ops1.yml does not set it), so this service runs only when started by hand",
+      "file": "ansible/roles/control_plane_backup/tasks/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-control-plane-backup.timer",
+      "reason": "off on ops1: control_plane_backup_timer_enabled defaults to false and owner_vars/ops1.yml does not set it, so the timer is not enabled",
+      "file": "ansible/roles/control_plane_backup/defaults/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-control-plane-backup-failed.service",
+      "reason": "a oneshot with no timer: started by OnFailure= of branchleft-control-plane-backup.service when a nightly run fails",
+      "file": "ansible/roles/control_plane_backup/tasks/main.yml"
+    }
+  ]
+}

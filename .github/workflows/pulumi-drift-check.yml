@@ -59,14 +59,19 @@ jobs:
     outputs:
       mail: ${{ steps.guard.outputs.mail }}
       mail_run: ${{ steps.guard.outputs.mail_run }}
+      mail_reason: ${{ steps.guard.outputs.mail_reason }}
       network: ${{ steps.guard.outputs.network }}
       network_run: ${{ steps.guard.outputs.network_run }}
+      network_reason: ${{ steps.guard.outputs.network_reason }}
       estate: ${{ steps.guard.outputs.estate }}
       estate_run: ${{ steps.guard.outputs.estate_run }}
+      estate_reason: ${{ steps.guard.outputs.estate_reason }}
       dns: ${{ steps.guard.outputs.dns }}
       dns_run: ${{ steps.guard.outputs.dns_run }}
+      dns_reason: ${{ steps.guard.outputs.dns_reason }}
       tenants: ${{ steps.guard.outputs.tenants }}
       tenants_run: ${{ steps.guard.outputs.tenants_run }}
+      tenants_reason: ${{ steps.guard.outputs.tenants_reason }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -106,6 +111,8 @@ jobs:
     outputs:
       verdict: ${{ steps.verdict.outputs.verdict }}
       counts: ${{ steps.verdict.outputs.counts }}
+      reason: ${{ steps.verdict.outputs.reason }}
+      detail: ${{ steps.verdict.outputs.detail }}
 
     permissions:
       contents: read
@@ -116,11 +123,6 @@ jobs:
         working-directory: mail
 
     env:
-      PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_MAIL }}
-      PULUMI_SALT_MAIL: ${{ secrets.PULUMI_SALT_MAIL }}
-      HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_MAIL }}
-      AWS_ACCESS_KEY_ID: ${{ secrets.MAIL_S3_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.MAIL_S3_SECRET_ACCESS_KEY }}
       AWS_REGION: hel1
 
     steps:
@@ -151,6 +153,12 @@ jobs:
           pulumi-version: '3.278.0'
 
       - name: Verify the deploy secrets are present
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_MAIL }}
+          PULUMI_SALT_MAIL: ${{ secrets.PULUMI_SALT_MAIL }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_MAIL }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.MAIL_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.MAIL_S3_SECRET_ACCESS_KEY }}
         run: |
           fail=0
           [ -n "$PULUMI_CONFIG_PASSPHRASE" ] || { echo "::error::PULUMI_PASSPHRASE_MAIL is empty or unset" ; fail=1; }
@@ -164,6 +172,8 @@ jobs:
           exit "$fail"
 
       - name: Restore the stack's encryption salt
+        env:
+          PULUMI_SALT_MAIL: ${{ secrets.PULUMI_SALT_MAIL }}
         run: |
           printf '\nencryptionsalt: %s\n' "$PULUMI_SALT_MAIL" >> Pulumi.production.yaml
 
@@ -173,6 +183,12 @@ jobs:
       - name: Fingerprint the state before the previews
         id: before
         continue-on-error: true
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_MAIL }}
+          PULUMI_SALT_MAIL: ${{ secrets.PULUMI_SALT_MAIL }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_MAIL }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.MAIL_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.MAIL_S3_SECRET_ACCESS_KEY }}
         run: |
           set -euo pipefail
           sha=$(pulumi stack export --stack production | jq -S -c 'del(.deployment.manifest)' | sha256sum | cut -d ' ' -f 1)
@@ -184,14 +200,27 @@ jobs:
       - name: Preview the plan against the running resources
         id: preview
         continue-on-error: true
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_MAIL }}
+          PULUMI_SALT_MAIL: ${{ secrets.PULUMI_SALT_MAIL }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_MAIL }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.MAIL_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.MAIL_S3_SECRET_ACCESS_KEY }}
         run: pulumi preview --stack production --refresh --json > preview.json
 
       # The update plan is saved by a second preview, as the plan job does, for the
       # no-change check. If this version of the CLI refuses a plan saved with a refresh, the
       # plan is saved without one: the check then compares a refreshed preview with a plan
-      # from the stored state, and any difference reads as a change, never as clean.
+      # from the stored state. plan-has-changes' answer is a note on every stack except network and
+      # estate, where `true` with no changing step is DRIFT (pulumi_drift_verdict.md).
       - name: Save the update plan for the no-change check
         continue-on-error: true
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_MAIL }}
+          PULUMI_SALT_MAIL: ${{ secrets.PULUMI_SALT_MAIL }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_MAIL }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.MAIL_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.MAIL_S3_SECRET_ACCESS_KEY }}
         run: |
           pulumi preview --stack production --refresh --save-plan preview-plan.json > /dev/null \
             || pulumi preview --stack production --save-plan preview-plan.json > /dev/null
@@ -200,6 +229,12 @@ jobs:
         id: after
         if: always()
         continue-on-error: true
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_MAIL }}
+          PULUMI_SALT_MAIL: ${{ secrets.PULUMI_SALT_MAIL }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_MAIL }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.MAIL_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.MAIL_S3_SECRET_ACCESS_KEY }}
         run: |
           set -euo pipefail
           sha=$(pulumi stack export --stack production | jq -S -c 'del(.deployment.manifest)' | sha256sum | cut -d ' ' -f 1)
@@ -207,12 +242,19 @@ jobs:
 
       # The same action as the plan job's, which fails closed: only a plan that parsed
       # and is wholly unchanged is `false`.
+      # plan-has-changes returns at the first step that is not `same`, and a refresh step is one,
+      # so it is given the preview with its refresh steps taken out (pulumi_drift_verdict.md).
+      - name: Take the refresh steps out of the preview
+        if: always()
+        continue-on-error: true
+        run: python3 -I ../scripts/pulumi_drift_verdict.py filter --preview preview.json --out preview-no-refresh.json
+
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
         uses: branchLeft/github-workflows/.github/actions/plan-has-changes@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
         with:
-          preview-json: preview.json
+          preview-json: preview-no-refresh.json
           plan-file: preview-plan.json
           working-directory: mail
 
@@ -222,10 +264,11 @@ jobs:
         env:
           PREVIEW_OUTCOME: ${{ steps.preview.outcome }}
           HAS_CHANGES: ${{ steps.noop.outputs.has_changes }}
+          PLAN_SUMMARY: ${{ steps.noop.outputs.summary_file }}
           STATE_BEFORE: ${{ steps.before.outputs.sha }}
           STATE_AFTER: ${{ steps.after.outputs.sha }}
         run: |
-          python3 -I ../scripts/pulumi_drift_verdict.py check --stack mail --preview preview.json \
+          python3 -I ../scripts/pulumi_drift_verdict.py check --stack mail --preview preview.json --filtered preview-no-refresh.json \
             --github-output "$GITHUB_OUTPUT" --github-summary "$GITHUB_STEP_SUMMARY"
 
   network:
@@ -248,6 +291,8 @@ jobs:
     outputs:
       verdict: ${{ steps.verdict.outputs.verdict }}
       counts: ${{ steps.verdict.outputs.counts }}
+      reason: ${{ steps.verdict.outputs.reason }}
+      detail: ${{ steps.verdict.outputs.detail }}
 
     permissions:
       contents: read
@@ -258,11 +303,6 @@ jobs:
         working-directory: hetzner
 
     env:
-      PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_NETWORK }}
-      PULUMI_SALT_HETZNER_NETWORK: ${{ secrets.PULUMI_SALT_HETZNER_NETWORK }}
-      HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_ESTATE }}
-      AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
       AWS_REGION: hel1
 
     steps:
@@ -293,6 +333,12 @@ jobs:
           pulumi-version: '3.278.0'
 
       - name: Verify the deploy secrets are present
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_NETWORK }}
+          PULUMI_SALT_HETZNER_NETWORK: ${{ secrets.PULUMI_SALT_HETZNER_NETWORK }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_ESTATE }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: |
           fail=0
           [ -n "$PULUMI_CONFIG_PASSPHRASE" ] || { echo "::error::PULUMI_PASSPHRASE_HETZNER_NETWORK is empty or unset" ; fail=1; }
@@ -306,6 +352,8 @@ jobs:
           exit "$fail"
 
       - name: Restore the stack's encryption salt
+        env:
+          PULUMI_SALT_HETZNER_NETWORK: ${{ secrets.PULUMI_SALT_HETZNER_NETWORK }}
         run: |
           printf '\nencryptionsalt: %s\n' "$PULUMI_SALT_HETZNER_NETWORK" >> Pulumi.production.yaml
 
@@ -313,6 +361,12 @@ jobs:
       - name: Fingerprint the state before the previews
         id: before
         continue-on-error: true
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_NETWORK }}
+          PULUMI_SALT_HETZNER_NETWORK: ${{ secrets.PULUMI_SALT_HETZNER_NETWORK }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_ESTATE }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: |
           set -euo pipefail
           sha=$(pulumi stack export --stack production | jq -S -c 'del(.deployment.manifest)' | sha256sum | cut -d ' ' -f 1)
@@ -321,11 +375,23 @@ jobs:
       - name: Preview the plan against the running resources
         id: preview
         continue-on-error: true
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_NETWORK }}
+          PULUMI_SALT_HETZNER_NETWORK: ${{ secrets.PULUMI_SALT_HETZNER_NETWORK }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_ESTATE }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: pulumi preview --stack production --refresh --json > preview.json
 
       # See mail.
       - name: Save the update plan for the no-change check
         continue-on-error: true
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_NETWORK }}
+          PULUMI_SALT_HETZNER_NETWORK: ${{ secrets.PULUMI_SALT_HETZNER_NETWORK }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_ESTATE }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: |
           pulumi preview --stack production --refresh --save-plan preview-plan.json > /dev/null \
             || pulumi preview --stack production --save-plan preview-plan.json > /dev/null
@@ -334,17 +400,30 @@ jobs:
         id: after
         if: always()
         continue-on-error: true
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_NETWORK }}
+          PULUMI_SALT_HETZNER_NETWORK: ${{ secrets.PULUMI_SALT_HETZNER_NETWORK }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_ESTATE }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: |
           set -euo pipefail
           sha=$(pulumi stack export --stack production | jq -S -c 'del(.deployment.manifest)' | sha256sum | cut -d ' ' -f 1)
           echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+
+      # plan-has-changes returns at the first step that is not `same`, and a refresh step is one,
+      # so it is given the preview with its refresh steps taken out (pulumi_drift_verdict.md).
+      - name: Take the refresh steps out of the preview
+        if: always()
+        continue-on-error: true
+        run: python3 -I ../scripts/pulumi_drift_verdict.py filter --preview preview.json --out preview-no-refresh.json
 
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
         uses: branchLeft/github-workflows/.github/actions/plan-has-changes@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
         with:
-          preview-json: preview.json
+          preview-json: preview-no-refresh.json
           plan-file: preview-plan.json
           working-directory: hetzner
 
@@ -354,10 +433,11 @@ jobs:
         env:
           PREVIEW_OUTCOME: ${{ steps.preview.outcome }}
           HAS_CHANGES: ${{ steps.noop.outputs.has_changes }}
+          PLAN_SUMMARY: ${{ steps.noop.outputs.summary_file }}
           STATE_BEFORE: ${{ steps.before.outputs.sha }}
           STATE_AFTER: ${{ steps.after.outputs.sha }}
         run: |
-          python3 -I ../scripts/pulumi_drift_verdict.py check --stack network --preview preview.json \
+          python3 -I ../scripts/pulumi_drift_verdict.py check --stack network --preview preview.json --filtered preview-no-refresh.json \
             --github-output "$GITHUB_OUTPUT" --github-summary "$GITHUB_STEP_SUMMARY"
 
   estate:
@@ -379,6 +459,8 @@ jobs:
     outputs:
       verdict: ${{ steps.verdict.outputs.verdict }}
       counts: ${{ steps.verdict.outputs.counts }}
+      reason: ${{ steps.verdict.outputs.reason }}
+      detail: ${{ steps.verdict.outputs.detail }}
 
     permissions:
       contents: read
@@ -389,11 +471,6 @@ jobs:
         working-directory: hetzner/estate
 
     env:
-      PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_ESTATE }}
-      PULUMI_SALT_HETZNER_ESTATE: ${{ secrets.PULUMI_SALT_HETZNER_ESTATE }}
-      HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_ESTATE }}
-      AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
       AWS_REGION: hel1
 
     steps:
@@ -426,6 +503,12 @@ jobs:
           pulumi-version: '3.278.0'
 
       - name: Verify the deploy secrets are present
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_ESTATE }}
+          PULUMI_SALT_HETZNER_ESTATE: ${{ secrets.PULUMI_SALT_HETZNER_ESTATE }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_ESTATE }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: |
           fail=0
           [ -n "$PULUMI_CONFIG_PASSPHRASE" ] || { echo "::error::PULUMI_PASSPHRASE_HETZNER_ESTATE is empty or unset" ; fail=1; }
@@ -439,6 +522,8 @@ jobs:
           exit "$fail"
 
       - name: Restore the stack's encryption salt
+        env:
+          PULUMI_SALT_HETZNER_ESTATE: ${{ secrets.PULUMI_SALT_HETZNER_ESTATE }}
         run: |
           printf '\nencryptionsalt: %s\n' "$PULUMI_SALT_HETZNER_ESTATE" >> Pulumi.production.yaml
 
@@ -446,6 +531,12 @@ jobs:
       - name: Fingerprint the state before the previews
         id: before
         continue-on-error: true
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_ESTATE }}
+          PULUMI_SALT_HETZNER_ESTATE: ${{ secrets.PULUMI_SALT_HETZNER_ESTATE }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_ESTATE }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: |
           set -euo pipefail
           sha=$(pulumi stack export --stack production | jq -S -c 'del(.deployment.manifest)' | sha256sum | cut -d ' ' -f 1)
@@ -454,11 +545,23 @@ jobs:
       - name: Preview the plan against the running resources
         id: preview
         continue-on-error: true
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_ESTATE }}
+          PULUMI_SALT_HETZNER_ESTATE: ${{ secrets.PULUMI_SALT_HETZNER_ESTATE }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_ESTATE }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: pulumi preview --stack production --refresh --json > preview.json
 
       # See mail.
       - name: Save the update plan for the no-change check
         continue-on-error: true
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_ESTATE }}
+          PULUMI_SALT_HETZNER_ESTATE: ${{ secrets.PULUMI_SALT_HETZNER_ESTATE }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_ESTATE }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: |
           pulumi preview --stack production --refresh --save-plan preview-plan.json > /dev/null \
             || pulumi preview --stack production --save-plan preview-plan.json > /dev/null
@@ -467,17 +570,30 @@ jobs:
         id: after
         if: always()
         continue-on-error: true
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_ESTATE }}
+          PULUMI_SALT_HETZNER_ESTATE: ${{ secrets.PULUMI_SALT_HETZNER_ESTATE }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_ESTATE }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: |
           set -euo pipefail
           sha=$(pulumi stack export --stack production | jq -S -c 'del(.deployment.manifest)' | sha256sum | cut -d ' ' -f 1)
           echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+
+      # plan-has-changes returns at the first step that is not `same`, and a refresh step is one,
+      # so it is given the preview with its refresh steps taken out (pulumi_drift_verdict.md).
+      - name: Take the refresh steps out of the preview
+        if: always()
+        continue-on-error: true
+        run: python3 -I ../../scripts/pulumi_drift_verdict.py filter --preview preview.json --out preview-no-refresh.json
 
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
         uses: branchLeft/github-workflows/.github/actions/plan-has-changes@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
         with:
-          preview-json: preview.json
+          preview-json: preview-no-refresh.json
           plan-file: preview-plan.json
           working-directory: hetzner/estate
 
@@ -487,10 +603,11 @@ jobs:
         env:
           PREVIEW_OUTCOME: ${{ steps.preview.outcome }}
           HAS_CHANGES: ${{ steps.noop.outputs.has_changes }}
+          PLAN_SUMMARY: ${{ steps.noop.outputs.summary_file }}
           STATE_BEFORE: ${{ steps.before.outputs.sha }}
           STATE_AFTER: ${{ steps.after.outputs.sha }}
         run: |
-          python3 -I ../../scripts/pulumi_drift_verdict.py check --stack estate --preview preview.json \
+          python3 -I ../../scripts/pulumi_drift_verdict.py check --stack estate --preview preview.json --filtered preview-no-refresh.json \
             --github-output "$GITHUB_OUTPUT" --github-summary "$GITHUB_STEP_SUMMARY"
 
   dns:
@@ -501,7 +618,7 @@ jobs:
     # See mail.
     if: github.ref == 'refs/heads/main' && github.event.repository.fork == false && needs.guard.outputs.dns == 'proceed'
 
-    # The environment of hetzner-dns-plan in ci.yml, which holds the three DNS secrets with
+    # The environment of hetzner-dns-plan in ci.yml, which holds the DNS secrets with
     # the main-only policy. Never `production-dns`, the apply's.
     environment: dns-plan
 
@@ -513,6 +630,8 @@ jobs:
     outputs:
       verdict: ${{ steps.verdict.outputs.verdict }}
       counts: ${{ steps.verdict.outputs.counts }}
+      reason: ${{ steps.verdict.outputs.reason }}
+      detail: ${{ steps.verdict.outputs.detail }}
 
     permissions:
       contents: read
@@ -523,11 +642,6 @@ jobs:
         working-directory: hetzner/dns
 
     env:
-      PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_DNS }}
-      PULUMI_SALT_HETZNER_DNS: ${{ secrets.PULUMI_SALT_HETZNER_DNS }}
-      HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_DNS }}
-      AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
       AWS_REGION: hel1
 
     steps:
@@ -560,10 +674,18 @@ jobs:
           pulumi-version: '3.278.0'
 
       - name: Verify the deploy secrets are present
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_DNS }}
+          PULUMI_SALT_HETZNER_DNS: ${{ secrets.PULUMI_SALT_HETZNER_DNS }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_DNS }}
+          HCLOUD_TOKEN_DEMO_DNS: ${{ secrets.HCLOUD_TOKEN_DEMO_DNS }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: |
           fail=0
           [ -n "$PULUMI_CONFIG_PASSPHRASE" ] || { echo "::error::PULUMI_PASSPHRASE_HETZNER_DNS is empty or unset" ; fail=1; }
           [ -n "$HCLOUD_TOKEN" ] || { echo "::error::HCLOUD_TOKEN_DNS is empty or unset" ; fail=1; }
+          [ -n "$HCLOUD_TOKEN_DEMO_DNS" ] || { echo "::error::HCLOUD_TOKEN_DEMO_DNS is empty or unset" ; fail=1; }
           [ -n "$AWS_ACCESS_KEY_ID" ] || { echo "::error::HETZNER_S3_ACCESS_KEY_ID is empty or unset" ; fail=1; }
           [ -n "$AWS_SECRET_ACCESS_KEY" ] || { echo "::error::HETZNER_S3_SECRET_ACCESS_KEY is empty or unset" ; fail=1; }
           case "$PULUMI_SALT_HETZNER_DNS" in
@@ -573,6 +695,8 @@ jobs:
           exit "$fail"
 
       - name: Restore the stack's encryption salt
+        env:
+          PULUMI_SALT_HETZNER_DNS: ${{ secrets.PULUMI_SALT_HETZNER_DNS }}
         run: |
           printf '\nencryptionsalt: %s\n' "$PULUMI_SALT_HETZNER_DNS" >> Pulumi.production.yaml
 
@@ -580,6 +704,13 @@ jobs:
       - name: Fingerprint the state before the previews
         id: before
         continue-on-error: true
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_DNS }}
+          PULUMI_SALT_HETZNER_DNS: ${{ secrets.PULUMI_SALT_HETZNER_DNS }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_DNS }}
+          HCLOUD_TOKEN_DEMO_DNS: ${{ secrets.HCLOUD_TOKEN_DEMO_DNS }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: |
           set -euo pipefail
           sha=$(pulumi stack export --stack production | jq -S -c 'del(.deployment.manifest)' | sha256sum | cut -d ' ' -f 1)
@@ -588,11 +719,25 @@ jobs:
       - name: Preview the plan against the running resources
         id: preview
         continue-on-error: true
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_DNS }}
+          PULUMI_SALT_HETZNER_DNS: ${{ secrets.PULUMI_SALT_HETZNER_DNS }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_DNS }}
+          HCLOUD_TOKEN_DEMO_DNS: ${{ secrets.HCLOUD_TOKEN_DEMO_DNS }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: pulumi preview --stack production --refresh --json > preview.json
 
       # See mail.
       - name: Save the update plan for the no-change check
         continue-on-error: true
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_DNS }}
+          PULUMI_SALT_HETZNER_DNS: ${{ secrets.PULUMI_SALT_HETZNER_DNS }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_DNS }}
+          HCLOUD_TOKEN_DEMO_DNS: ${{ secrets.HCLOUD_TOKEN_DEMO_DNS }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: |
           pulumi preview --stack production --refresh --save-plan preview-plan.json > /dev/null \
             || pulumi preview --stack production --save-plan preview-plan.json > /dev/null
@@ -601,17 +746,31 @@ jobs:
         id: after
         if: always()
         continue-on-error: true
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_DNS }}
+          PULUMI_SALT_HETZNER_DNS: ${{ secrets.PULUMI_SALT_HETZNER_DNS }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_DNS }}
+          HCLOUD_TOKEN_DEMO_DNS: ${{ secrets.HCLOUD_TOKEN_DEMO_DNS }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: |
           set -euo pipefail
           sha=$(pulumi stack export --stack production | jq -S -c 'del(.deployment.manifest)' | sha256sum | cut -d ' ' -f 1)
           echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+
+      # plan-has-changes returns at the first step that is not `same`, and a refresh step is one,
+      # so it is given the preview with its refresh steps taken out (pulumi_drift_verdict.md).
+      - name: Take the refresh steps out of the preview
+        if: always()
+        continue-on-error: true
+        run: python3 -I ../../scripts/pulumi_drift_verdict.py filter --preview preview.json --out preview-no-refresh.json
 
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
         uses: branchLeft/github-workflows/.github/actions/plan-has-changes@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
         with:
-          preview-json: preview.json
+          preview-json: preview-no-refresh.json
           plan-file: preview-plan.json
           working-directory: hetzner/dns
 
@@ -621,10 +780,11 @@ jobs:
         env:
           PREVIEW_OUTCOME: ${{ steps.preview.outcome }}
           HAS_CHANGES: ${{ steps.noop.outputs.has_changes }}
+          PLAN_SUMMARY: ${{ steps.noop.outputs.summary_file }}
           STATE_BEFORE: ${{ steps.before.outputs.sha }}
           STATE_AFTER: ${{ steps.after.outputs.sha }}
         run: |
-          python3 -I ../../scripts/pulumi_drift_verdict.py check --stack dns --preview preview.json \
+          python3 -I ../../scripts/pulumi_drift_verdict.py check --stack dns --preview preview.json --filtered preview-no-refresh.json \
             --github-output "$GITHUB_OUTPUT" --github-summary "$GITHUB_STEP_SUMMARY"
 
   tenants:
@@ -647,6 +807,8 @@ jobs:
     outputs:
       verdict: ${{ steps.verdict.outputs.verdict }}
       counts: ${{ steps.verdict.outputs.counts }}
+      reason: ${{ steps.verdict.outputs.reason }}
+      detail: ${{ steps.verdict.outputs.detail }}
 
     permissions:
       contents: read
@@ -657,10 +819,6 @@ jobs:
         working-directory: hetzner/tenants
 
     env:
-      PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_TENANTS }}
-      HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_TENANTS }}
-      AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
       AWS_REGION: hel1
 
     steps:
@@ -693,6 +851,11 @@ jobs:
           pulumi-version: '3.278.0'
 
       - name: Verify the deploy secrets are present
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_TENANTS }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_TENANTS }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: |
           fail=0
           [ -n "$PULUMI_CONFIG_PASSPHRASE" ] || { echo "::error::PULUMI_PASSPHRASE_HETZNER_TENANTS is empty or unset" ; fail=1; }
@@ -704,6 +867,11 @@ jobs:
       # The salt is not a secret of ours: it is read from the stack's own state, as in the
       # tenants plan job.
       - name: Restore the stack's encryption salt
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_TENANTS }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_TENANTS }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: |
           set -euo pipefail
           salt=$(pulumi stack export --stack production | jq -r '.deployment.secrets_providers.state.salt // empty')
@@ -718,6 +886,11 @@ jobs:
       - name: Fingerprint the state before the previews
         id: before
         continue-on-error: true
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_TENANTS }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_TENANTS }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: |
           set -euo pipefail
           sha=$(pulumi stack export --stack production | jq -S -c 'del(.deployment.manifest)' | sha256sum | cut -d ' ' -f 1)
@@ -726,11 +899,21 @@ jobs:
       - name: Preview the plan against the running resources
         id: preview
         continue-on-error: true
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_TENANTS }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_TENANTS }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: pulumi preview --stack production --refresh --json > preview.json
 
       # See mail.
       - name: Save the update plan for the no-change check
         continue-on-error: true
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_TENANTS }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_TENANTS }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: |
           pulumi preview --stack production --refresh --save-plan preview-plan.json > /dev/null \
             || pulumi preview --stack production --save-plan preview-plan.json > /dev/null
@@ -739,17 +922,29 @@ jobs:
         id: after
         if: always()
         continue-on-error: true
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_TENANTS }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_TENANTS }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: |
           set -euo pipefail
           sha=$(pulumi stack export --stack production | jq -S -c 'del(.deployment.manifest)' | sha256sum | cut -d ' ' -f 1)
           echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+
+      # plan-has-changes returns at the first step that is not `same`, and a refresh step is one,
+      # so it is given the preview with its refresh steps taken out (pulumi_drift_verdict.md).
+      - name: Take the refresh steps out of the preview
+        if: always()
+        continue-on-error: true
+        run: python3 -I ../../scripts/pulumi_drift_verdict.py filter --preview preview.json --out preview-no-refresh.json
 
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
         uses: branchLeft/github-workflows/.github/actions/plan-has-changes@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
         with:
-          preview-json: preview.json
+          preview-json: preview-no-refresh.json
           plan-file: preview-plan.json
           working-directory: hetzner/tenants
 
@@ -759,10 +954,11 @@ jobs:
         env:
           PREVIEW_OUTCOME: ${{ steps.preview.outcome }}
           HAS_CHANGES: ${{ steps.noop.outputs.has_changes }}
+          PLAN_SUMMARY: ${{ steps.noop.outputs.summary_file }}
           STATE_BEFORE: ${{ steps.before.outputs.sha }}
           STATE_AFTER: ${{ steps.after.outputs.sha }}
         run: |
-          python3 -I ../../scripts/pulumi_drift_verdict.py check --stack tenants --preview preview.json \
+          python3 -I ../../scripts/pulumi_drift_verdict.py check --stack tenants --preview preview.json --filtered preview-no-refresh.json \
             --github-output "$GITHUB_OUTPUT" --github-summary "$GITHUB_STEP_SUMMARY"
 
   # One table over every stack, and the run's red signal. It runs whatever the other jobs
@@ -781,29 +977,44 @@ jobs:
     env:
       MAIL_GUARD: ${{ needs.guard.outputs.mail }}
       MAIL_DEFERRED: ${{ needs.guard.outputs.mail_run }}
+      MAIL_GUARD_REASON: ${{ needs.guard.outputs.mail_reason }}
       MAIL_VERDICT: ${{ needs.mail.outputs.verdict }}
       MAIL_COUNTS: ${{ needs.mail.outputs.counts }}
       MAIL_RESULT: ${{ needs.mail.result }}
+      MAIL_REASON: ${{ needs.mail.outputs.reason }}
+      MAIL_DETAIL: ${{ needs.mail.outputs.detail }}
       NETWORK_GUARD: ${{ needs.guard.outputs.network }}
       NETWORK_DEFERRED: ${{ needs.guard.outputs.network_run }}
+      NETWORK_GUARD_REASON: ${{ needs.guard.outputs.network_reason }}
       NETWORK_VERDICT: ${{ needs.network.outputs.verdict }}
       NETWORK_COUNTS: ${{ needs.network.outputs.counts }}
       NETWORK_RESULT: ${{ needs.network.result }}
+      NETWORK_REASON: ${{ needs.network.outputs.reason }}
+      NETWORK_DETAIL: ${{ needs.network.outputs.detail }}
       ESTATE_GUARD: ${{ needs.guard.outputs.estate }}
       ESTATE_DEFERRED: ${{ needs.guard.outputs.estate_run }}
+      ESTATE_GUARD_REASON: ${{ needs.guard.outputs.estate_reason }}
       ESTATE_VERDICT: ${{ needs.estate.outputs.verdict }}
       ESTATE_COUNTS: ${{ needs.estate.outputs.counts }}
       ESTATE_RESULT: ${{ needs.estate.result }}
+      ESTATE_REASON: ${{ needs.estate.outputs.reason }}
+      ESTATE_DETAIL: ${{ needs.estate.outputs.detail }}
       DNS_GUARD: ${{ needs.guard.outputs.dns }}
       DNS_DEFERRED: ${{ needs.guard.outputs.dns_run }}
+      DNS_GUARD_REASON: ${{ needs.guard.outputs.dns_reason }}
       DNS_VERDICT: ${{ needs.dns.outputs.verdict }}
       DNS_COUNTS: ${{ needs.dns.outputs.counts }}
       DNS_RESULT: ${{ needs.dns.result }}
+      DNS_REASON: ${{ needs.dns.outputs.reason }}
+      DNS_DETAIL: ${{ needs.dns.outputs.detail }}
       TENANTS_GUARD: ${{ needs.guard.outputs.tenants }}
       TENANTS_DEFERRED: ${{ needs.guard.outputs.tenants_run }}
+      TENANTS_GUARD_REASON: ${{ needs.guard.outputs.tenants_reason }}
       TENANTS_VERDICT: ${{ needs.tenants.outputs.verdict }}
       TENANTS_COUNTS: ${{ needs.tenants.outputs.counts }}
       TENANTS_RESULT: ${{ needs.tenants.result }}
+      TENANTS_REASON: ${{ needs.tenants.outputs.reason }}
+      TENANTS_DETAIL: ${{ needs.tenants.outputs.detail }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

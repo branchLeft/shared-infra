@@ -36,12 +36,14 @@ on:
           - demo1
           - edge1
           - edget
+          - micros1
           - ops1
       check:
         description: The read-only check to run.
         required: true
         type: choice
         options:
+          - backup-status
           - container-health
           - containers
           - controller-pass
@@ -56,6 +58,7 @@ on:
           - journal-ssh
           - journal-ssh-keys
           - listeners
+          - resources
           - ssh-effective
           - unit-status
           - units

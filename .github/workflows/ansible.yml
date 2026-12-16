@@ -73,9 +73,11 @@ on:
   # moved, so once a day every shard runs on `main` as it stands, each one deciding
   # this run's result. Only the default branch is scheduled, so this is also the run whose
   # cache every other run can read. The minute is off the hour so it does not queue with
-  # every other job that starts on it. It replaces the weekly sweep.
+  # every other job that starts on it. It replaces the weekly sweep. The time is 17:20 UTC,
+  # not an early hour: GitHub starts scheduled runs 8 to 17 hours late, and a late start from
+  # 17:20 lands in the idle stretch (00:00 to 12:00 UTC), not in the busy evening.
   schedule:
-    - cron: '41 2 * * *'
+    - cron: '20 17 * * *'
   # The same sweep by hand, to seed the cache or to check a drift report.
   workflow_dispatch:
 
@@ -201,7 +203,7 @@ jobs:
             .ansible-lint
             .yamllint
             .github/workflows/ansible.yml
-            .github/workflows/ansible-delivery.yml
+            .github/workflows/release.yml
             hetzner-host/addressPlan.ts
             hetzner-host/cloudInit.ts
             hetzner-host/pullBootstrapFixed.json
@@ -328,7 +330,9 @@ jobs:
   # the longest leg and not the sum. In one job its steps ran one after the other for 15 to 20
   # minutes (ansible-lint about 4, the checks' tests 6 to 9, the role unit tests about 4) and a
   # slow runner reached the 20 minute limit. The tests of the checks alone took 7 to 12 minutes
-  # in one leg, so they run in two (`checks` and `slow`, see run_check_tests.py). Each leg restores the same tool environment; a
+  # in one leg, so they run in two (`checks` and `slow`, see run_check_tests.py). The two legs
+  # take about the same time: `slow` runs the modules that run_check_tests.py names and the step
+  # "Test the tools" (about two minutes). Each leg restores the same tool environment; a
   # step carries `if: matrix.part == '<leg>'` and a step with no condition runs in every leg.
   # test_ci_gate_order.py holds every condition to a leg of the matrix, so a typo cannot
   # skip a step in all of them. `needs.lint.result` is success only when every leg is.
@@ -348,6 +352,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The full history, as the change-detection job takes it: test_return_never_record.py
+          # records the equality sample again from the commits behind its base, and a shallow
+          # checkout lacks them (the test then clones origin, which it should not need to).
+          fetch-depth: 0
 
       # The environment below is the same for the lint and for every shard, and it
       # costs a minute or more to install, 36 times in a full run. It is restored from the
@@ -446,9 +454,10 @@ jobs:
       # tests run the role's own configuration task with this job's ansible-playbook and
       # compare bytes, and read hetzner-host/cloudInit.ts and the fixed values it shares with
       # the tool, hetzner-host/pullBootstrapFixed.json; the filter above names both.
-      # The interpreter is the venv's, so ansible-playbook is found beside it.
+      # The interpreter is the venv's, so ansible-playbook is found beside it. It runs in the
+      # `slow` leg, which the checks leg's modules are balanced against.
       - name: Test the tools
-        if: matrix.part == 'checks'
+        if: matrix.part == 'slow'
         run: '"$RUNNER_TEMP/ansible-venv/bin/python" -m unittest discover -b -s ansible/tools -p "test_*.py"'
 
       # A role that ships a program in files/ names that directory as the mypy_path of its
@@ -596,10 +605,10 @@ jobs:
       github.event_name != 'merge_group'
     strategy:
       fail-fast: false
-      # A pull request runs at most 6 shards at once, so one large PR cannot take the whole
-      # org-wide pool of CI runners. The schedule and a manual run keep every shard at once:
-      # 256 is GitHub's matrix ceiling.
-      max-parallel: ${{ github.event_name == 'pull_request' && 6 || 256 }}
+      # Every repository in the organisation shares one small pool of CI runners, so one run
+      # must not take all of it. A pull request runs at most 6 shards at once, and a scheduled
+      # or manual run at most 10: every shard still runs, but in batches, and the run is slower.
+      max-parallel: ${{ github.event_name == 'pull_request' && 6 || 10 }}
       matrix: ${{ fromJSON(needs.discover.outputs.blocking_matrix) }}
     # Pinned until the harness is verified on the next Ubuntu LTS image.
     runs-on: ubuntu-24.04

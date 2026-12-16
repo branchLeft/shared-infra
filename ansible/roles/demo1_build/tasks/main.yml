@@ -72,6 +72,10 @@
 - name: Write the drain sidecar's pinned image reference
   ansible.builtin.include_tasks: _sidecar_pin.yml
 
+# Before the candidate, which looks at this file: a delivery that carries it is judged in the same apply.
+- name: Place the DNS-01 file the delivery brought
+  ansible.builtin.include_tasks: _dns_file_delivery.yml
+
 - name: Stage the candidate edge fragment and the wildcard Caddyfile
   ansible.builtin.include_tasks: _candidate.yml
 

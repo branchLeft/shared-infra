@@ -19,6 +19,7 @@ import re
 import tempfile
 import unittest
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest import mock
 
@@ -70,7 +71,10 @@ class TableTests(unittest.TestCase):
         for steps in look.CHECKS.values():
             for step in steps:
                 # The one exception: the exact volume listing, allowed by exact match.
-                if isinstance(step, look.Run) and step.argv != look.VOLUME_LS_ARGV:
+                if isinstance(step, look.Run) and step.argv not in (
+                    *look.PORTAL_DB_ARGVS,
+                    look.VOLUME_LS_ARGV,
+                ):
                     for word in step.argv[1:]:
                         self.assertNotIn(word, look._FORBIDDEN_WORDS)
 
@@ -526,6 +530,7 @@ CONTROLLER_MESSAGES = (
 )
 DIGEST_A = "a" * 64
 # A volume listing: two of the demo slots' fixed names, and volumes named for a tenant and a secret.
+DB_OUT = "12|2026-12-14T21:12:03Z|1|1|0\n"
 VOLUME_LIST = (
     f"ghost-slot-0-content\nghost-demo-30001-data\nghost-{TENANT}-content\n{SECRET_FILE}\n"
     f"{CONTAINER}-data\n"
@@ -592,6 +597,8 @@ def hostile_runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
         return 0, f"27.5.1+{TENANT}\n"
     if program == look.DOCKER and rest[:2] == ("image", "inspect"):
         return 0, f"{REVISION}\n"
+    if tuple(argv) == look.PORTAL_DB_ARGV:
+        return 0, DB_OUT
     if program == look.DOCKER and rest[:2] == ("volume", "ls"):
         return 0, VOLUME_LIST
     if program == look.DOCKER:
@@ -771,6 +778,14 @@ class HostileFiles(look.Files):
             "resolver": ("ok", RESOLV_CONF),
             "owners": OWNER_LINES,
             "jump-keys": ("ok", JUMP_KEY_FILE_TEXT),
+            "backup-status": ("ok", BACKUP_METRICS, "ok", BACKUP_FAILURE),
+            "resources": (
+                "ok",
+                f"MemTotal: {TENANT} kB\nMemAvailable:    {IP} kB\nSwapTotal: 4096 kB\n",
+                f"ok 1073741824 {TENANT}",
+                "unreadable none none",
+                f"ok 2147483648 {SECRET_PATH}",
+            ),
         }
         return look.Raw(0, texts[name])
 
@@ -889,6 +904,26 @@ class FieldTests(unittest.TestCase):
             self.assertIn("_exit: 1\n", text)
             for plant in PLANTS:
                 self.assertNotIn(plant, text)
+
+    def test_the_health_line_is_not_a_run_and_its_newest_shows_as_its_own_fields(self) -> None:
+        run = "verdict=unchanged exit=0 reason=ok mode=apply commit=" + "a" * 40
+        health_old = "health-report=red count=2 commit=" + "b" * 40
+        health_new = "health-report=known-red count=1 commit=" + "c" * 40 + " reason=none"
+
+        class LogFiles(HostileFiles):
+            """The hostile files, with a delivery log of two runs and two health lines."""
+
+            def tail(self, path: str) -> look.Raw:
+                if path.endswith("pull-trigger.log"):
+                    return look.Raw(0, (run, health_old, run, health_new))
+                return super().tail(path)
+
+        text = look.run_check("delivery", hostile_runner, LogFiles())
+        got = dict(allowed_lines("delivery", text))
+        self.assertEqual(got["runs_logged"], "2")
+        self.assertEqual(got["health_report_last_word"], "known-red")
+        self.assertEqual(got["health_report_last_count"], "1")
+        self.assertEqual(got["health_report_last_commit"], "c" * 12)
 
     def test_delivery_names_the_floor_the_last_runs_and_the_digests(self) -> None:
         got = self.fields("delivery")
@@ -1270,6 +1305,8 @@ class FieldSabotageTests(unittest.TestCase):
                     raw_text += hostile_runner(step.argv, 1)[1]
                 elif isinstance(step, look.EachContainer):
                     raw_text += hostile_runner((look.DOCKER, "ps", "--format", "{{.Names}}"), 1)[1]
+                elif isinstance(step, look.Fact):
+                    raw_text += "".join(HostileFiles().fact(step.name).lines)
             if check not in ("delivery", "files-sha256", "etc-branchleft"):
                 self.assertTrue(any(plant in raw_text for plant in PLANTS), check)
 
@@ -1472,6 +1509,112 @@ class ClientTests(unittest.TestCase):
         ):
             client.main()
         self.assertTrue(out.getvalue().startswith("::add-mask::ansible-look@198.51.100.7\n"))
+
+
+class PortalDatabaseTests(unittest.TestCase):
+    """The portal database's migrations, approval table and controller roles, by one fixed query.
+
+    The read runs inside the database container as the server's own superuser login, with the
+    password taken from the container's environment by name (never its value), and the session is
+    forced read-only by the server. Red then green: the exec guard widened lets a write script
+    through, and the real guard refuses it.
+    """
+
+    def test_the_read_is_one_fixed_argument_list_into_the_database_container(self) -> None:
+        self.assertEqual(
+            look.PORTAL_DB_ARGV,
+            (
+                look.DOCKER,
+                "exec",
+                look.CONTROL_PLANE_DB_CONTAINER,
+                "sh",
+                "-c",
+                look.PORTAL_DB_SCRIPT,
+            ),
+        )
+        self.assertEqual(look.CONTROL_PLANE_DB_CONTAINER, "control-plane-db-1")
+
+    def test_the_script_asks_the_server_for_a_read_only_session_and_names_no_write(self) -> None:
+        self.assertIn("default_transaction_read_only=on", look.PORTAL_DB_SCRIPT)
+        writes = re.compile(r"\b(insert|update|delete|create|alter|drop|grant|truncate)\b", re.I)
+        self.assertIsNone(writes.search(look.PORTAL_DB_SCRIPT))
+
+    def test_the_password_is_named_by_its_variable_and_its_value_is_never_in_the_script(
+        self,
+    ) -> None:
+        self.assertIn('"$POSTGRES_PASSWORD"', look.PORTAL_DB_SCRIPT)
+        self.assertNotIn("PGPASSWORD=sk", look.PORTAL_DB_SCRIPT)
+
+    def test_any_other_exec_is_refused(self) -> None:
+        for argv in (
+            (look.DOCKER, "exec", "other-container", "sh", "-c", look.PORTAL_DB_SCRIPT),
+            (look.DOCKER, "exec", "-i", look.CONTROL_PLANE_DB_CONTAINER, "sh", "-s"),
+            (
+                look.DOCKER,
+                "exec",
+                look.CONTROL_PLANE_DB_CONTAINER,
+                "sh",
+                "-c",
+                look.PORTAL_DB_SCRIPT + "; psql -c 'drop table portal.approval'",
+            ),
+        ):
+            with self.subTest(argv=argv[2:4]), self.assertRaises(look.NotReadOnly):
+                look.assert_read_only(look.Run(argv))
+
+    def test_the_answer_prints_counts_a_time_and_flags_and_nothing_else(self) -> None:
+        out = look.Out(look.SCHEMAS["controller-pass"])
+        look.fmt_portal_database(out, look.Raw(0, (DB_OUT.strip(),)))
+        got = dict(allowed_lines("controller-pass", out.text()))
+        self.assertEqual(got["database_status"], "read")
+        self.assertEqual(got["database_migrations_applied"], "12")
+        self.assertEqual(got["database_migrations_last_applied"], "2026-12-14T21:12:03Z")
+        self.assertEqual(got["database_approval_table"], "true")
+        self.assertEqual(got["database_controller_role"], "true")
+        self.assertEqual(got["database_controller_login"], "false")
+
+    def test_an_error_or_an_odd_answer_prints_unreadable_and_no_text(self) -> None:
+        for answer in (
+            "",
+            "ERROR: password authentication failed for user postgres",
+            "12|not-a-time|1|1|1",
+            "12|2026-12-14T21:12:03Z|1|1",
+        ):
+            with self.subTest(answer=answer[:20]):
+                out = look.Out(look.SCHEMAS["controller-pass"])
+                look.fmt_portal_database(out, look.Raw(0, (answer,)) if answer else look.Raw(1))
+                text = out.text()
+                self.assertIn("database_status: unreadable", text)
+                self.assertNotIn("database_migrations_applied", text)
+                self.assertNotIn("password", text)
+                self.assertNotIn("ERROR", text)
+
+    def test_the_read_reaches_the_controller_pass_output_through_its_one_step(self) -> None:
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if tuple(argv) == look.PORTAL_DB_ARGV:
+                return 0, DB_OUT
+            return hostile_runner(argv, timeout)
+
+        text = look.run_check("controller-pass", runner, HostileFiles())
+        self.assertIn("database_controller_role: true\n", text)
+        self.assertIn("database_migrations_applied: 12\n", text)
+
+    def test_red_then_green_an_exec_guard_that_allows_any_exec_lets_a_write_script_through(
+        self,
+    ) -> None:
+        write = (
+            look.DOCKER,
+            "exec",
+            look.CONTROL_PLANE_DB_CONTAINER,
+            "sh",
+            "-c",
+            "psql -c 'drop table portal.approval'",
+        )
+        # Red: with the guard widened to take the write, the write is accepted.
+        with mock.patch.object(look, "PORTAL_DB_ARGVS", look.PORTAL_DB_ARGVS | {write}):
+            look.assert_read_only(look.Run(write))
+        # Green: the real guard refuses it.
+        with self.assertRaises(look.NotReadOnly):
+            look.assert_read_only(look.Run(write))
 
 
 class WorkflowTests(unittest.TestCase):
@@ -1795,6 +1938,12 @@ SLOT_FIELDS = tuple(
 NEW_FIELDS: dict[str, tuple[str, ...]] = {
     "controller-pass": (
         "tenant_ids_controller_status",
+        "database_status",
+        "database_migrations_applied",
+        "database_migrations_last_applied",
+        "database_approval_table",
+        "database_controller_role",
+        "database_controller_login",
         "tenant_ids_controller_parse",
         "tenant_ids_controller_entries",
         "tenant_ids_controller_demo_slot_entries",
@@ -2044,6 +2193,30 @@ class NewFieldTests(unittest.TestCase):
             self.assertIn(unit, look.UNITS)
             self.assertRegex(unit, look.UNIT_NAME)
 
+    def test_the_demo_tenant_slot_unit_is_read_for_its_three_states(self) -> None:
+        unit = "branchleft-compose@demo-tenant.service"
+        self.assertIn(unit, look.UNITS)
+        self.assertRegex(unit, look.UNIT_NAME)
+        got = _fields("unit-status")
+        slug = look._slug(unit)
+        self.assertEqual(got[f"unit_{slug}_load"], "loaded")
+        self.assertEqual(got[f"unit_{slug}_active"], "active")
+        self.assertEqual(got[f"unit_{slug}_sub"], "running")
+
+    def test_a_host_without_the_demo_tenant_unit_reads_not_found_and_inactive(self) -> None:
+        unit = "branchleft-compose@demo-tenant.service"
+        absent = "LoadState=not-found\nActiveState=inactive\nSubState=dead\nUnitFileState=\n"
+
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if argv[-1] == unit and look.SYSTEMCTL in argv and "show" in argv:
+                return 0, absent
+            return hostile_runner(argv, timeout)
+
+        got = _fields("unit-status", runner=runner)
+        slug = look._slug(unit)
+        self.assertEqual(got[f"unit_{slug}_load"], "not-found")
+        self.assertEqual(got[f"unit_{slug}_active"], "inactive")
+
     def test_the_broker_sandbox_is_counts_and_two_facts_never_a_path(self) -> None:
         got = _fields("unit-status")
         self.assertEqual(got["broker_sandbox_protect_system"], "strict")
@@ -2281,6 +2454,11 @@ class NamedReadGuardTests(unittest.TestCase):
             "/run/branchleft",
         ),
         "jump-keys": ("/etc/ssh/authorized_keys.d/branchleft-jump",),
+        "backup-status": (
+            "/var/lib/branchleft/backup-worker-exporter/control_plane_backup.prom",
+            "/var/lib/branchleft/backup-worker-exporter/control_plane_backup_failed.prom",
+        ),
+        "resources": ("/proc/meminfo", "/", "/var/backups", "/var/lib/docker"),
     }
 
     def test_the_files_the_program_may_read_are_exactly_these(self) -> None:
@@ -4766,6 +4944,371 @@ class CommittedHostKeyTests(unittest.TestCase):
         self.assertIsNotNone(shape)
         assert shape is not None  # noqa: S101 (narrows the type for mypy)
         self.assertEqual(client.KEY_SHAPE, shape.group(1))
+
+
+# The last controller run, one record per step place (ws#4173): the record of a run is the closed
+# step list of the controller, and a step key of any other name is never printed.
+LAST_RUN = {
+    "status": "stopped",
+    "approvalId": "a3",
+    "tenantId": TENANT,
+    "ran": [f"{TENANT}/confirm-register-assignment", f"{TENANT}/{SECRET_FILE}"],
+    "skipped": [f"{TENANT}/escrow-stack-passphrase"],
+    "notApplicable": [f"{TENANT}/create-database"],
+    "stoppedAt": {"key": f"{TENANT}/render-host-secrets", "reason": "step-failed"},
+    "reportFailures": 0,
+}
+
+
+def _controller_output(records: Sequence[dict[str, object]]) -> str:
+    text = _journal_text("provisioning-controller.service", [json.dumps(r) for r in records])
+
+    def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+        if argv[0] == look.JOURNALCTL and argv[2] == "provisioning-controller.service":
+            return 0, text
+        return hostile_runner(argv, timeout)
+
+    return look.run_check("controller-pass", runner, HostileFiles())
+
+
+# The provisioning service's container, read for one fact (ws#4749): whether the owner login's
+# secret file is mounted in it. The inspect answers with the format's own words, or with nothing.
+PROVISIONING = look.PORTAL_STACK_CONTAINERS["provisioning"]
+
+
+def _secret_runner(*, running: bool, answer: str, code: int = 0) -> look.Runner:
+    def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+        if tuple(argv) == (look.DOCKER, "ps", "--format", "{{.Names}}"):
+            return 0, (f"{PROVISIONING}\n" if running else "")
+        if tuple(argv[:2]) == (look.DOCKER, "inspect") and look.OWNER_SECRET_FORMAT in argv:
+            return code, answer
+        return hostile_runner(argv, timeout)
+
+    return runner
+
+
+def _secret_fields(runner: look.Runner) -> dict[str, str]:
+    text = look.run_check("container-health", runner, HostileFiles())
+    return dict(allowed_lines("container-health", text))
+
+
+class Town2FactTests(unittest.TestCase):
+    """The facts added for the Town 2 issues. Each is red before its change, green after."""
+
+    def test_the_last_run_gives_each_known_step_its_place(self) -> None:
+        got = dict(allowed_lines("controller-pass", _controller_output([RUN_COMPLETE, LAST_RUN])))
+        self.assertEqual(got["controller_last_run_step_confirm_register_assignment"], "ran")
+        self.assertEqual(got["controller_last_run_step_escrow_stack_passphrase"], "skipped")
+        self.assertEqual(got["controller_last_run_step_create_database"], "not-applicable")
+        self.assertEqual(got["controller_last_run_step_render_host_secrets"], "stopped")
+        self.assertEqual(got["controller_last_run_step_publish_mail_dns"], "not-reached")
+
+    def test_only_the_last_run_is_reported(self) -> None:
+        got = dict(allowed_lines("controller-pass", _controller_output([LAST_RUN, RUN_COMPLETE])))
+        self.assertEqual(got["controller_last_run_step_confirm_register_assignment"], "not-reached")
+        self.assertEqual(got["controller_last_run_step_create_database"], "not-reached")
+
+    def test_no_run_prints_no_step_place(self) -> None:
+        text = _controller_output([])
+        self.assertNotIn("controller_last_run_step_", text)
+
+    def test_a_step_key_outside_the_list_is_never_printed(self) -> None:
+        text = _controller_output([LAST_RUN])
+        self.assertNotIn(TENANT, text)
+        self.assertNotIn(SECRET_FILE, text)
+
+    def test_every_step_place_is_a_field_of_the_check(self) -> None:
+        text = _controller_output([LAST_RUN])
+        for step in look.CONTROLLER_STEPS:
+            self.assertIn(f"controller_last_run_step_{look._slug(step)}: ", text)
+
+    def test_the_secret_mount_is_yes_when_the_destination_is_mounted(self) -> None:
+        got = _secret_fields(_secret_runner(running=True, answer="checked owner-secret\n"))
+        self.assertEqual(got["provisioning_owner_login_secret_mounted"], "yes")
+
+    def test_the_secret_mount_is_no_when_the_destination_is_not_mounted(self) -> None:
+        got = _secret_fields(_secret_runner(running=True, answer="checked\n"))
+        self.assertEqual(got["provisioning_owner_login_secret_mounted"], "no")
+
+    def test_the_secret_mount_is_not_running_when_the_container_is_not(self) -> None:
+        got = _secret_fields(_secret_runner(running=False, answer=""))
+        self.assertEqual(got["provisioning_owner_login_secret_mounted"], "not-running")
+
+    def test_an_inspect_that_fails_is_unreadable(self) -> None:
+        got = _secret_fields(_secret_runner(running=True, answer="", code=1))
+        self.assertEqual(got["provisioning_owner_login_secret_mounted"], "unreadable")
+
+    def test_text_that_is_not_the_format_is_unreadable_and_never_printed(self) -> None:
+        hostile = "checked owner-secret " + " ".join(PLANTS)
+        text = look.run_check(
+            "container-health",
+            _secret_runner(running=True, answer=hostile + "\n"),
+            HostileFiles(),
+        )
+        self.assertIn("provisioning_owner_login_secret_mounted: unreadable", text)
+        for plant in PLANTS:
+            self.assertNotIn(plant, text)
+
+    def test_the_format_reads_the_destination_of_mounts_and_nothing_else(self) -> None:
+        fmt = look.OWNER_SECRET_FORMAT
+        self.assertIn(".Mounts", fmt)
+        self.assertIn(".Destination", fmt)
+        self.assertIn(look.OWNER_FILE_MOUNT, fmt)
+        for forbidden in (".Source", ".Name", ".Env", ".Labels", ".HostConfig", ".Config"):
+            self.assertNotIn(forbidden, fmt)
+        look.assert_read_only(look.NamedContainers(fmt))
+
+    def test_the_guard_accepts_only_the_exact_format_words(self) -> None:
+        self.assertIsNotNone(look._OWNER_SECRET_LINE.fullmatch("checked"))
+        self.assertIsNotNone(look._OWNER_SECRET_LINE.fullmatch("checked owner-secret"))
+        self.assertIsNone(look._OWNER_SECRET_LINE.fullmatch("checked owner-secret PLANT"))
+
+
+SHIPPED_AT = 1765700000
+VERIFIED_AT = 1765699000
+FAILED_AT = 1765600000
+BACKUP_METRICS = (
+    "# HELP control_plane_backup_last_success_timestamp_seconds Unix time of the last success.\n"
+    "# TYPE control_plane_backup_last_success_timestamp_seconds gauge\n"
+    f'control_plane_backup_last_success_timestamp_seconds{{stage="shipped_offsite"}} {SHIPPED_AT}\n'
+    "control_plane_backup_last_success_timestamp_seconds"
+    f'{{stage="verified_on_host"}} {VERIFIED_AT}\n'
+    f'control_plane_backup_last_success_timestamp_seconds{{stage="{TENANT}"}} 1\n'
+)
+BACKUP_FAILURE = (
+    "# HELP control_plane_backup_last_failure_timestamp_seconds Unix time of a failure.\n"
+    "# TYPE control_plane_backup_last_failure_timestamp_seconds gauge\n"
+    f"control_plane_backup_last_failure_timestamp_seconds {FAILED_AT}\n"
+)
+
+
+def _stamp(seconds: int) -> str:
+    return datetime.fromtimestamp(seconds, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _backup_fields(metrics: tuple[str, str], now: float) -> dict[str, str]:
+    out = look.Out(look.SCHEMAS["backup-status"])
+    look._backup_status(out, look.Raw(0, ("ok", metrics[0], "ok", metrics[1])), now)
+    return dict(allowed_lines("backup-status", out.text()))
+
+
+class BackupStatusTests(unittest.TestCase):
+    """The newest stored portal copy's age and the backup timer's last results, read from the
+    program's own metric files on ops1. Red before the check, green after."""
+
+    def test_the_check_reads_exactly_the_two_metric_files(self) -> None:
+        self.assertEqual(
+            look.FACT_FILES["backup-status"],
+            (
+                f"{look.BACKUP_METRICS_DIR}/control_plane_backup.prom",
+                f"{look.BACKUP_METRICS_DIR}/control_plane_backup_failed.prom",
+            ),
+        )
+        for path in look.FACT_FILES["backup-status"]:
+            look.assert_fact_path(path, "backup-status")
+
+    def test_the_program_writes_the_two_files_this_check_reads(self) -> None:
+        files_dir = ROOT / "ansible" / "roles" / "control_plane_backup" / "files"
+        program = (files_dir / "branchleft_control_plane_backup.py").read_text()
+        self.assertIn(f'METRICS_DIR = pathlib.Path("{look.BACKUP_METRICS_DIR}")', program)
+        self.assertIn('METRICS_FILE = "control_plane_backup.prom"', program)
+        self.assertIn('FAILED_METRICS_FILE = "control_plane_backup_failed.prom"', program)
+        success = "control_plane_backup_last_success_timestamp_seconds"
+        failure = "control_plane_backup_last_failure_timestamp_seconds"
+        self.assertIn(f'SUCCESS_METRIC = "{success}"', program)
+        self.assertIn(f'FAILURE_METRIC = "{failure}"', program)
+
+    def test_the_check_is_one_named_read_and_no_command(self) -> None:
+        self.assertEqual(look.CHECKS["backup-status"], (look.Fact("backup-status"),))
+
+    def test_the_age_of_the_newest_copy_is_whole_hours_from_its_ship_time(self) -> None:
+        now = SHIPPED_AT + 5 * 3600 + 1800
+        got = _backup_fields((BACKUP_METRICS, BACKUP_FAILURE), now)
+        self.assertEqual(got["backup_metrics_status"], "ok")
+        self.assertEqual(got["backup_shipped_offsite_last"], _stamp(SHIPPED_AT))
+        self.assertEqual(got["backup_shipped_offsite_age_hours"], "5")
+        self.assertEqual(got["backup_verified_on_host_last"], _stamp(VERIFIED_AT))
+        self.assertEqual(got["backup_failure_status"], "ok")
+        self.assertEqual(got["backup_failure_last"], _stamp(FAILED_AT))
+        self.assertEqual(got["backup_failed_after_last_ship"], "false")
+
+    def test_a_failure_after_the_last_copy_is_flagged(self) -> None:
+        later = f"control_plane_backup_last_failure_timestamp_seconds {SHIPPED_AT + 60}\n"
+        got = _backup_fields((BACKUP_METRICS, later), SHIPPED_AT + 3600)
+        self.assertEqual(got["backup_failed_after_last_ship"], "true")
+
+    def test_absent_metric_files_print_their_state_and_no_time(self) -> None:
+        out = look.Out(look.SCHEMAS["backup-status"])
+        look._backup_status(out, look.Raw(0, ("absent", "", "absent", "")), SHIPPED_AT)
+        got = dict(allowed_lines("backup-status", out.text()))
+        self.assertEqual(
+            got, {"backup_metrics_status": "absent", "backup_failure_status": "absent"}
+        )
+
+    def test_no_shipped_copy_prints_none_and_no_age(self) -> None:
+        only_verified = "".join(
+            line for line in BACKUP_METRICS.splitlines(True) if "shipped_offsite" not in line
+        )
+        got = _backup_fields((only_verified, ""), SHIPPED_AT + 3600)
+        self.assertEqual(got["backup_shipped_offsite_last"], "none")
+        self.assertNotIn("backup_shipped_offsite_age_hours", got)
+
+    def test_text_outside_the_two_metric_lines_is_never_printed(self) -> None:
+        out = look.Out(look.SCHEMAS["backup-status"])
+        look._backup_status(
+            out, look.Raw(0, ("ok", BACKUP_METRICS, "ok", BACKUP_FAILURE)), SHIPPED_AT
+        )
+        text = out.text()
+        self.assertNotIn(TENANT, text)
+        self.assertNotIn("stage=", text)
+
+    def test_the_check_runs_through_run_check_with_the_planted_files(self) -> None:
+        class Planted(look.Files):
+            def fact(self, name: str) -> look.Raw:
+                if name != "backup-status":
+                    raise AssertionError(name)
+                return look.Raw(0, ("ok", BACKUP_METRICS, "ok", BACKUP_FAILURE))
+
+        text = look.run_check("backup-status", hostile_runner, Planted())
+        self.assertIn("backup_shipped_offsite_last: ", text)
+        for line in text.splitlines():
+            name, _, value = line.partition(": ")
+            self.assertTrue(look.field_ok(look.SCHEMAS["backup-status"], name, value), line)
+
+
+MEMINFO = (
+    "MemTotal:       16384000 kB\n"
+    "MemFree:          100000 kB\n"
+    "MemAvailable:    8192000 kB\n"
+    "SwapTotal:       2097148 kB\n"
+    "SwapFree:        2097000 kB\n"
+    "HugePages_Total:       0\n"
+)
+GIB = 1024**3
+
+
+class ResourcesTests(unittest.TestCase):
+    """Memory, swap and the three filesystems' totals and free bytes, read by one named read with
+    no command. Red before the check, green after."""
+
+    def _fields(self, raw: look.Raw) -> dict[str, str]:
+        out = look.Out(look.SCHEMAS["resources"])
+        look._resources(out, raw)
+        return dict(allowed_lines("resources", out.text()))
+
+    def test_the_check_reads_meminfo_and_the_three_filesystems_only(self) -> None:
+        self.assertEqual(
+            look.FACT_FILES["resources"],
+            ("/proc/meminfo", "/", "/var/backups", "/var/lib/docker"),
+        )
+        for path in look.FACT_FILES["resources"]:
+            look.assert_fact_path(path, "resources")
+
+    def test_the_check_is_one_named_read_and_no_command(self) -> None:
+        self.assertEqual(look.CHECKS["resources"], (look.Fact("resources"),))
+
+    def test_the_root_path_is_allowed_for_this_read_only(self) -> None:
+        look.assert_fact_path("/", "resources")
+        for name in ("", "backup-status", "owners"):
+            with self.subTest(name), self.assertRaises(look.NotReadOnly):
+                look.assert_fact_path("/", name)
+
+    def test_memory_and_swap_are_whole_mib_from_kib(self) -> None:
+        raw = look.Raw(
+            0,
+            (
+                "ok",
+                MEMINFO,
+                f"ok {100 * GIB} {50 * GIB}",
+                f"ok {10 * GIB} {GIB}",
+                f"ok {20 * GIB} {2 * GIB}",
+            ),
+        )
+        got = self._fields(raw)
+        self.assertEqual(got["mem_total_mib"], "16000")
+        self.assertEqual(got["mem_available_mib"], "8000")
+        self.assertEqual(got["swap_total_mib"], "2047")
+        self.assertEqual(got["swap_free_mib"], "2047")
+        self.assertEqual(got["disk_root_total_mib"], str(100 * 1024))
+        self.assertEqual(got["disk_root_free_mib"], str(50 * 1024))
+        self.assertEqual(got["disk_var_backups_total_mib"], str(10 * 1024))
+        self.assertEqual(got["disk_var_backups_free_mib"], "1024")
+        self.assertEqual(got["disk_var_lib_docker_total_mib"], str(20 * 1024))
+        self.assertEqual(got["disk_var_lib_docker_free_mib"], "2048")
+
+    def test_an_absent_path_prints_absent_and_no_number(self) -> None:
+        raw = look.Raw(
+            0,
+            (
+                "ok",
+                MEMINFO,
+                f"ok {GIB} {GIB}",
+                "absent none none",
+                "unreadable none none",
+            ),
+        )
+        got = self._fields(raw)
+        self.assertEqual(got["disk_var_backups_total_mib"], "absent")
+        self.assertEqual(got["disk_var_backups_free_mib"], "absent")
+        self.assertEqual(got["disk_var_lib_docker_total_mib"], "absent")
+        self.assertEqual(got["disk_var_lib_docker_free_mib"], "absent")
+
+    def test_an_unreadable_meminfo_prints_absent_for_its_four_keys(self) -> None:
+        raw = look.Raw(0, ("absent", "", f"ok {GIB} {GIB}", "absent none none", "absent none none"))
+        got = self._fields(raw)
+        for key in ("mem_total_mib", "mem_available_mib", "swap_total_mib", "swap_free_mib"):
+            self.assertEqual(got[key], "absent")
+
+    def test_text_outside_the_fixed_fields_is_never_printed(self) -> None:
+        hostile = look.Raw(
+            0,
+            (
+                "ok",
+                f"MemTotal: {TENANT} kB\nMemAvailable: {IP} kB\n{SECRET_PATH}\n",
+                f"ok {GIB} {TENANT}",
+                f"ok {GIB} {GIB}",
+                f"ok {GIB} {GIB}",
+            ),
+        )
+        out = look.Out(look.SCHEMAS["resources"])
+        look._resources(out, hostile)
+        text = out.text()
+        for planted in (TENANT, IP, SECRET_PATH):
+            self.assertNotIn(planted, text)
+        self.assertIn("mem_total_mib: absent", text)
+
+    def test_the_check_runs_through_run_check_with_planted_files(self) -> None:
+        class Planted(look.Files):
+            def fact(self, name: str) -> look.Raw:
+                if name != "resources":
+                    raise AssertionError(name)
+                return look.Raw(
+                    0,
+                    ("ok", MEMINFO, f"ok {GIB} {GIB}", "absent none none", "absent none none"),
+                )
+
+        text = look.run_check("resources", hostile_runner, Planted())
+        self.assertIn("mem_total_mib: 16000", text)
+        for line in text.splitlines():
+            name, _, value = line.partition(": ")
+            self.assertTrue(look.field_ok(look.SCHEMAS["resources"], name, value), line)
+
+    def test_a_real_read_gives_integers_or_absent_for_a_missing_path(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as scratch:
+            meminfo = Path(scratch) / "meminfo"
+            meminfo.write_text(MEMINFO)
+            missing = str(Path(scratch) / "no-such-directory")
+            with mock.patch.dict(
+                look.FACT_FILES,
+                {"resources": (str(meminfo), scratch, missing, scratch)},
+            ):
+                raw = look.Files().fact("resources")
+        self.assertEqual(raw.lines[0], "ok")
+        self.assertIn("MemTotal:", raw.lines[1])
+        self.assertEqual(raw.lines[3], "absent none none")
+        self.assertRegex(raw.lines[4], r"^ok \d+ \d+$")
 
 
 if __name__ == "__main__":

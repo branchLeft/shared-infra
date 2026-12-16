@@ -107,3 +107,9 @@ health_collector_host_hosts:
 # on, through the broker_tunnel_client forward. It is Docker's default bridge address on ops1, which no
 # other host or public side routes to. Public text, not a secret.
 demo_lifecycle_broker_url: 'http://172.17.0.1:18090'
+#
+# The broker tunnel (the broker_tunnel_client role): demo1's public IPv4 address and its sshd host
+# key, 'ssh-ed25519 <base64>' with no comment. Both are public. Empty text keeps the tunnel off; set
+# them together. The host key is the delivery look demo1-ssh-host-key.
+broker_tunnel_client_demo1_address: ''
+broker_tunnel_client_demo1_host_key: ''

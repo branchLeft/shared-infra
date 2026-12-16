@@ -1,0 +1,10 @@
+---
+argument_specs:
+  main:
+    short_description: Add the owner's public login keys to root's authorised keys, removing no line
+    description: >-
+      Adds each key in owner_login_keys_public_keys to root's authorised keys on the host and
+      removes nothing: the file is written additively (exclusive false), so the owner's existing
+      key and every other line stay. The keys are fixed in the role's vars, not set by a caller.
+    author: branchLeft
+    options: {}

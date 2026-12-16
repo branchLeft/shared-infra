@@ -1,0 +1,11 @@
+# The steps this scenario's shard leaves out, one per line; a line that starts with # is
+# a comment. The harness reads it (ansible/README.md, "Sharing steps between scenarios").
+#
+# Every case here applies the role to a host it has first put in a state of its own (delivered,
+# with no record, with a broken configuration), and a check run or a second converge would only
+# repeat that for nothing: the default scenario runs the role in check mode and for idempotence on
+# the delivered host, with the new tasks in the role. The cases are the removal cases.
+check-fresh
+check-configured
+molecule-check
+idempotence

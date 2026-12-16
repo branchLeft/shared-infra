@@ -1,0 +1,42 @@
+---
+# Ask the gate once and check its whole answer. The caller sets ask_commit, ask_manifest, ask_rc
+# and ask_out (the exact line, or a description of it when ask_out_regex is set), and may set
+# ask_mode. The register is emptied first: a case that reuses a name must
+# never read the case before it (the lesson of the refusal cases in the other patterns).
+- name: Empty the answer of the case before
+  ansible.builtin.set_fact:
+    health_gate_answer: {}
+
+- name: Ask the gate
+  ansible.builtin.command:
+    argv:
+      - python3
+      - /usr/local/lib/health_gate_pattern/health_gate.py
+      - --mode
+      - '{{ ask_mode | default("apply") }}'
+      - --commit
+      - '{{ ask_commit }}'
+      - --manifest
+      - '{{ ask_manifest }}'
+      - --state-dir
+      - /var/lib/health_gate_pattern/state
+      - --tenants-file
+      - /nonexistent/tenants.json
+  register: health_gate_answer
+  changed_when: false
+  failed_when: false
+
+# The gate answers on standard output with the one line and nothing else, and writes nothing to
+# standard error, where a name could reach a log: the names are in the journal only. A case may
+# give ask_out_regex in place of ask_out where the count depends on timing (a flapping unit).
+- name: Assert the exit status, the one line and the empty error stream
+  ansible.builtin.assert:
+    that:
+      - health_gate_answer.rc == ask_rc
+      - (health_gate_answer.stdout is match(ask_out_regex)) if ask_out_regex is defined else (health_gate_answer.stdout == ask_out)
+      - health_gate_answer.stderr == ''
+    fail_msg: >-
+      The gate answered status {{ health_gate_answer.rc | default('none') }} and
+      '{{ health_gate_answer.stdout | default('') }}' where status {{ ask_rc }} and
+      '{{ ask_out }}' were expected.
+    quiet: true

@@ -9,8 +9,8 @@
 - name: Say whether this run is the host's first delivery
   ansible.builtin.include_tasks: _first_look.yml
 
-# Generation is the owner's opt-in (README, "Generated secrets file"): edge-t's playbook sets
-# edge_stack_generate_env, and edge1 leaves it false, so the include is skipped on edge1 entirely.
+# Generation is the owner's opt-in (README, "Generated secrets file"): the edge-t and edge1
+# playbooks set edge_stack_generate_env; a host that leaves it false skips the include entirely.
 - name: Generate the secrets file on a host that opted in, when it is absent
   ansible.builtin.include_tasks: _generate_env.yml
   when: edge_stack_generate_env | bool

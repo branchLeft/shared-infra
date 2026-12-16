@@ -139,6 +139,103 @@
     - name: Assert the extra key is gone and the host is as the converge left it
       ansible.builtin.include_tasks: tasks/assert_state.yml
 
+    # A release that declares no key takes away the key file an earlier release wrote, which is
+    # what returning a host to an older release needs. The converge above recorded the key file, so
+    # the record lists it. Another file of the account's .ssh is not the role's and stays, and so
+    # does the directory that holds it.
+    - name: Place a file of the account's .ssh that the role did not write
+      ansible.builtin.copy:
+        content: "PLACEHOLDER not a key of the role\n"
+        dest: '{{ scenario_home }}/.ssh/authorized_keys2'
+        owner: '{{ scenario_user }}'
+        mode: '0600'
+
+    - name: Plan a release that declares no key, in check mode
+      ansible.builtin.include_role:
+        name: branchleft.host_look
+        apply:
+          check_mode: true
+      vars:
+        host_look_public_key: ''
+
+    - name: Look at the key file after the plan
+      ansible.builtin.stat:
+        path: '{{ scenario_home }}/.ssh/authorized_keys'
+      register: host_look_verify_planned
+
+    - name: Assert the plan removed nothing
+      ansible.builtin.assert:
+        that:
+          - host_look_verify_planned.stat.exists
+        quiet: true
+
+    - name: Apply a release that declares no key
+      ansible.builtin.include_role:
+        name: branchleft.host_look
+      vars:
+        host_look_public_key: ''
+
+    - name: Look at the account's .ssh after the release with no key
+      ansible.builtin.find:
+        paths: '{{ scenario_home }}/.ssh'
+        hidden: true
+        file_type: any
+      register: host_look_verify_dir
+
+    - name: Assert the key file went, the other file and the directory stayed
+      ansible.builtin.assert:
+        that:
+          - host_look_verify_dir.files | map(attribute='path') | list == [scenario_home ~ '/.ssh/authorized_keys2']
+        quiet: true
+
+    - name: Take away the file that is not the role's, and put the key back
+      ansible.builtin.file:
+        path: '{{ scenario_home }}/.ssh/authorized_keys2'
+        state: absent
+
+    - name: Apply the release that declares the key again
+      ansible.builtin.include_role:
+        name: branchleft.host_look
+      vars:
+        host_look_public_key: '{{ scenario_look_public }}'
+
+    - name: Assert the host is as the converge left it
+      ansible.builtin.include_tasks: tasks/assert_state.yml
+
+    - name: Apply a release that declares no key, with nothing else in the directory
+      ansible.builtin.include_role:
+        name: branchleft.host_look
+      vars:
+        host_look_public_key: ''
+
+    - name: Look at the account's .ssh and the rest of what the role keeps
+      ansible.builtin.stat:
+        path: '{{ item }}'
+      loop:
+        - '{{ scenario_home }}/.ssh'
+        - '{{ scenario_home }}/.ssh/authorized_keys'
+        - '{{ scenario_program }}'
+        - '{{ scenario_sudoers_path }}'
+      register: host_look_verify_after
+
+    - name: Assert the key file and the directory are gone and the rest is kept
+      ansible.builtin.assert:
+        that:
+          - host_look_verify_after.results | map(attribute='stat.exists') | list == [false, false, true, true]
+        quiet: true
+
+    - name: Apply a release that declares no key again, which changes nothing
+      ansible.builtin.include_role:
+        name: branchleft.host_look
+      vars:
+        host_look_public_key: ''
+
+    - name: Put the key back for the cases that follow
+      ansible.builtin.include_role:
+        name: branchleft.host_look
+      vars:
+        host_look_public_key: '{{ scenario_look_public }}'
+
     # The committed host keys (ansible/tools/look_known_hosts) are held to the host's own key.
     # A line that is not the host's key must stop the run, in a plan (check mode) as in an apply; a
     # host with no line only prints the line to commit; a host the playbook does not name is left

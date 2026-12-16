@@ -1,7 +1,7 @@
 ---
 # Test scaffolding, not role tasks. The pinned test image has no OpenSSH server, so
 # this installs a stand-in sshd and a stand-in ssh.service (files/sshd-stub), then
-# places ops1's tunnel key the way the owner does: one root-only file in a root-only
+# places ops1's tunnel key as the role writes it: one root-only file in a root-only
 # directory. The key is a fixed test key, the one the golden files were rendered with.
 - name: Prepare
   hosts: all

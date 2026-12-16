@@ -62,6 +62,8 @@ It does these, in order:
 8. Installs the DOCKER-USER isolation reconciler (a Python program) and its unit byte for
    byte, through links in `files/` to the `deploy_tooling` role's own copies (the one home
    of each), enables the unit, and restarts it only when the reconciler or the unit changed.
+9. Where `control_plane_identity_enabled` is set, runs the identity reconciler once the stack is up
+   (`tasks/_identity.yml`; see "The identity reconciler"). Off by default.
 
 The role never removes a volume, an environment file, a master key or a container, and
 removes one file only: the access rules at their old place, once the stack runs on the
@@ -92,12 +94,27 @@ hand step:
    check and the reload) form one block. The copy is made with Ansible's own backup, which
    keeps the file it replaces, beside it in `postgres/`, only when the new file differs. If
    any step of the block fails, the rescue copies that file back, reloads the database on
-   it, removes the kept copy and then fails the apply with `control_plane[hba-undone]`. So
+   it, removes the kept copy and then fails the apply with `control_plane[delivery-undone]`. So
    the file on disk is the one the server holds, and the next start of the database reads a
    file that loads. When the block goes through, its last task removes the kept copy. A run
    that changes nothing makes no kept copy, so a second apply of one commit reports zero
    changes. A first deploy has no file to keep: nothing is put back there, and the apply
    still fails.
+
+   The compose files and the interpolation file (`.env`) are kept the same way, in the
+   project directory, and the block removes those copies as its last task. The rescue puts
+   them back first, then clears the stack unit's failed state and start limit and starts the
+   unit on them, with `failed_when: false`, and the refusal says whether the start was
+   accepted. Why: the deploy wrapper restores only the image pin when a start fails. On 8 Dec
+   the new compose file named a secret file that was not on the host, the start failed, the
+   previous pin went back, and the previous image failed to start on the new compose file too:
+   the console answered 502 for about four hours (8 Dec 2026). Only a start that did not go
+   through is undone (`control_plane_stack_start_failed`: the wrapper did not exit 0, or did
+   not run). If the wrapper exited clean and a later step fails (the rules' reload, the unit
+   check), the stack is up on the delivered files and the new pin: the run ends red, the kept
+   copies are removed, and the running stack and its files are left alone. The results the
+   rescue reads are reset at the start of the run, because a registered result outlives a run of
+   the role for the rest of the play.
 
 The reload runs on every apply, not only when the file changed, so a run interrupted after
 the copy is finished by the next one. A run killed inside the block never reaches the rescue:
@@ -189,15 +206,79 @@ user gets no directory and no file. Nothing reads the file yet: the route that d
 (404) until a later change mounts it. The journey directory is also made by the `control_plane_db`
 role's identity step; both make it `root:root 0700`, and a test holds the two paths equal.
 
+### The identity reconciler
+
+With `control_plane_identity_enabled` set, the apply runs the identity reconciler (`tasks/_identity.yml`,
+imported once from `tasks/main.yml`, after the isolation policy and before the Nextcloud comparison) in
+place of the owner's hand run over SSH. It runs in the applications image, as a one-off container on the
+host's network, against the sign-in service's loopback listener on port 8300, and brings the
+organisations, project, roles and applications to what the configuration declares. The configuration is
+the play's own variables `control_plane_db_identity_hostnames` (four hostnames), `..._tenants` and
+`..._journey_user` in the owner's file for the host: the `control_plane_db` role reads the same
+variables, so the two cannot disagree, and this role adds no second home for them.
+
+- **The token** is the sign-in service's own `reconciler.pat` (`0600`, in a `0700` directory). The role
+  stats it and refuses (`control_plane[identity-token]`) unless it is a regular file of uid 1000 at
+  `0600` in a `0700` directory. It is mounted read-only into the container and the reconciler reads it
+  itself. The role never reads, copies or widens it, passes only its path, and the task that runs the
+  container has `no_log`. A canary token in the scenario is looked for in every argument, every recorded
+  call and the run's whole log.
+- **What the log shows.** One line for each object: `created`, `updated`, `unchanged` or `drift`, then its
+  kind and its name, and nothing else. The reconciler follows some lines with a detail in brackets (a role
+  list, the redirect addresses that differ); the role cuts it off, and any other line of the reconciler's
+  output is withheld, because it may quote a request. A second apply of one commit shows `unchanged` for
+  every object and reports no change. To read what drifted, read the sign-in service itself.
+- **A failure does not stop the rest of the run, and does end it red.** Drift
+  (`control_plane[identity-drift]`, naming the drifted objects), any other failure of the reconciler
+  (`control_plane[identity-failed]`), a refusal of the token or the hostnames, or any other failed task of
+  the step is recorded in the host fact `control_plane_identity_problem` as one plain message
+  (`control_plane[identity-step]`, the failed task, its refusal). The identifiers file is left as it was,
+  the roles after this one run, and the last task of the host's play fails on that fact, so the run ends
+  red and is seen without holding anything else back. The reconciler never overwrites what it reports as
+  drift. Drift is a person's change to the sign-in service; the way out is to read it, put the service or
+  the configuration right and apply again.
+- **The identifiers** are installed at `/etc/branchleft/control-plane/identity-outputs.json`, `root:1000`
+  mode `0640`, from the reconciler's outputs. They hold identifiers only. The file changes only when its
+  content does.
+- **An identifiers file that drops a tenant is refused, not written** (`control_plane[identity-tenants]`).
+  The reconciler writes the tenant list of the configuration, so a host whose play declares no tenants
+  (`control_plane_db_identity_tenants`) makes it write `tenantOrgIds` empty, and the portal would forget the
+  tenants of the file a hand run made. Before the install the role reads the tenant keys of the installed
+  file and of the new one (the two files hold identifiers and no secret; both reads have `no_log`; only the
+  counts are kept and printed, never a tenant's name) and refuses when any tenant of the installed file is
+  absent from the new one, an empty list included. With no installed file, nothing is lost and the new
+  file is written. The way out is to declare the tenants.
+- **A changed file reaches the portal and the console.** `copy` replaces the file by rename, and a
+  container that was started on the old file keeps it (Compose mounts the one file as a secret), so the role
+  restarts the portal and the console (`docker restart control-plane-portal-1 control-plane-console-1`)
+  when, and only when, the install changed the file. A repeat apply on the same identifiers restarts
+  nothing. If the restart fails, the failure is recorded like any other and the run ends red.
+- **The journey test user's password**, when the play declares a user, is written by the reconciler into
+  the scratch directory on the run that creates the user, and installed root-only (`0400`) at
+  `/var/lib/branchleft/control-plane/journey/test-password`, never over an installed file. A scratch
+  directory a killed run left behind is cleared at the next run, after its password (if any) is installed:
+  no hand step.
+- **What a plan shows.** The reconciler has no dry run, so a plan starts nothing and writes nothing; it
+  prints one line saying the reconciler would run (a debug line, not a change), and still refuses missing
+  hostnames. The plan cannot show which objects a run would create.
+- **The scratch directory** (`/var/lib/branchleft/control-plane/identity-work`, `1000:1000`, `0700`) is made
+  and removed inside one run and reports no change, because it is not state of the host: a second apply
+  would otherwise never report none. It holds the configuration, the outputs and, once, a journey password.
+
+The reconciler runs on every apply, not only when something changed: that is how a drift is found, and it is
+why a drift ends every later apply of this host red until it is dealt with (a named limit below). The
+`control_plane_db` role keeps its guarded `identity` step; it writes the same identifiers file with the
+same content, and the owner never needs it once this is on.
+
 ### What the role does not do
 
 - It does not generate the secrets. The runbook generated them on the host with
   `openssl`. Here they are inputs, so the value that reaches the host is the one
   the gated run was given. Where those values come from is a decision for the
   secrets pattern (`ansible/patterns/secrets_and_no_log`), not this role.
-- It does not render or write the identity outputs file, the mail provider
-  configuration, the identity reconciler or the owner's own sign-in. Those are
-  later steps of the runbook and are not in this role.
+- It does not configure the mail provider or the owner's own sign-in. The identity reconciler and
+  its outputs file are in this role, off until `control_plane_identity_enabled` is set (next section
+  but one).
 - It does not install the deploy wrapper, the shared Compose unit template
   `branchleft-compose@.service`, or the Docker engine. Those are the deploy
   tooling and host baseline roles. The role calls the wrapper and enables the
@@ -296,6 +377,20 @@ An empty string counts as not given.
   directory, file or container is touched. The message names the input and the
   path and never a value. A host that already runs the stack needs neither input.
   A fresh host needs both, once.
+- **Every compose secret file must exist before a start.** The role reads the top-level
+  `secrets:` of the `compose.yml` it delivers (`control_plane_compose_secret_files`, one
+  expression, no second list) and stats each file. With the units on, an apply that finds any
+  absent stops with `control_plane[secret-file-missing]` before the compose files are delivered,
+  naming the paths and no value, so the running stack and its compose file stay as they were.
+  On 8 Dec a compose file mounted a file ops1 did not have, the start failed inside the deploy
+  wrapper (which restores only the image pin) and the console was down for four hours. Check mode
+  skips the refusal, because a plan makes no file and an absent one may be made by the apply
+  (`control_plane_db` writes the URL files and the identity outputs when its steps run); so a
+  plan on a host that lacks one is not red, and the apply is. A run with the units off is not
+  refused, and neither is a host whose stack is not deployed (no portal container): the database
+  URLs and the identity outputs are made by `control_plane_db` steps that need the database and
+  the sign-in service, which on a fresh host only this role's bring-up starts, after the check.
+  Refused there, the first apply could never get the host to where those steps run.
 - **The image** is not a secret. When `control_plane_app_image` is given it is used
   as given: it is the way to upgrade. When it is not given, the role takes the digest
   in the deploy wrapper's record of its last pin, `/etc/branchleft/control-plane.image.env`
@@ -322,6 +417,11 @@ An empty string counts as not given.
   reading the file as an environment file, the last. A record with more than one `IMAGE=` line
   stops the run with `control_plane[image-record-duplicate]`, naming the file. It is read only
   when no pin is given; the deploy wrapper rewrites the whole file when it deploys a pin.
+
+- **The identity reconciler** is off unless `control_plane_identity_enabled` is true. On, the four
+  hostnames of `control_plane_db_identity_hostnames` must be set, or the step is recorded as not
+  completed with `control_plane[identity-hostname]`, in a plan too, before anything runs. The image it
+  runs in is the one the stack runs (the effective image above).
 
 ### A host where the stack already runs
 
@@ -386,6 +486,10 @@ keeps the running image unless `control_plane_app_image` is given. On ops1 that 
 - `/usr/local/sbin/branchleft-docker-user-policy` (`0755`) and
   `/etc/systemd/system/branchleft-docker-user-policy.service` (`0644`). The
   policy is applied when either changed, and at every boot after.
+- With the reconciler enabled: `/etc/branchleft/control-plane/identity-outputs.json` (`root:1000`, `0640`),
+  the sign-in service's own objects (through the reconciler, never a drifted one), and, for a declared
+  journey test user, `/var/lib/branchleft/control-plane/journey/test-password` (`root:root`, `0400`, once).
+  One one-off container runs per apply and leaves nothing (`--rm`).
 
 ### Writing a secret without an exposure window
 
@@ -492,7 +596,36 @@ with the old single-file mount. `tests/unit/` pins the task's place (after the w
 after the delivery), its gate (`control_plane_start_units` and nothing else) and that no
 command of the role can remove a container or a volume.
 
+The scenario in `molecule/identity/` is the second shard: the same container with a stand-in `docker`
+that answers the reconciler's one call (`files/fake_docker.py`) and a throwaway token. It proves the
+first apply creates and the second reports `unchanged`; the token is a read-only mounted path in every
+call and a canary of it is nowhere in the log; the identifiers file is `root:1000` `0640`; drift and a
+failure are recorded by name, leave the identifiers as they were and do not stop a task after the role;
+a play shaped like the host's (`molecule/identity/deferred.yml`) goes on to the later role and then ends
+red with the plain message; the bracketed detail of a status line never reaches the log; changed
+identifiers restart the portal and the console once and the same identifiers restart nothing; identifiers
+that name no tenant are refused by name when the installed ones name one; a plan runs nothing and writes
+nothing; a token open to others, a missing hostname and a switched-off role run nothing; and a scratch
+directory left by a killed run is cleared after its journey password is kept.
+`tests/unit/test_control_plane_identity.py` holds the file's order, its `no_log` and `diff: false` (on both
+copies of the journey password), its patterns and the constants it shares with `control_plane_db`.
+
 ## Named limits
+
+- **The reconciler is not exercised against a real sign-in service.** The scenario's stand-in prints the
+  status lines the program prints and exits as it does. The first live apply is the proof, and what is
+  seen there is the log's status lines, a second apply reporting `unchanged`, and the identifiers file.
+- **Drift ends every later apply of the host red.** The reconciler runs on every apply and a drift is
+  recorded and fails the play's last task, so each run is red until the drift is dealt with. The roles after
+  this one are not held back. The ending is a task the host's play carries (`post_tasks`, one pinned
+  include that the enrolment check of `ansible/checks` allows); until a host's play carries it, a
+  recorded problem is only printed, and the run ends green.
+- **The restart is not exercised against a real engine.** The scenario's stand-in records the call. That
+  `docker restart` picks up a replaced single file is Docker's documented behaviour for a bind mount, and
+  the first live apply that changes the file is the proof.
+- **A plan cannot show the reconciler's changes.** It has no dry run.
+- **The identity step of `control_plane_db` still exists** and duplicates this file's logic, because a
+  role imports no role. A test holds the constants they share equal. Retiring the step is its own change.
 
 - **The Docker bring-up is not exercised.** No container of the stack is started
   in the test, and the reads of the running stack are answered by a stand-in, so

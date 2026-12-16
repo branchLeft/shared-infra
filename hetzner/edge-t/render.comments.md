@@ -26,8 +26,8 @@ listeners, one metrics listener, and the one catch-all. The catch-all answers
 every request whose Host no tenant block claims with `UNKNOWN_HOST_STATUS`,
 behind the throttle and the CrowdSec bouncer so a scanner walking names is
 counted and banned, and not behind AppSec, which has nothing to inspect on a
-request that is refused. Tenant site blocks are data the edge reconciles
-from the tenant hostname descriptors and are not rendered here.
+request that is refused. A name the routes file holds is redirected to HTTPS.
+The tenant site (tenants.ts) is one block with no name; what it serves is data.
 ```
 
 ## Block 4 (above `export function renderTenantAdminProbingScenario(): string {`)
@@ -45,4 +45,24 @@ Every generated file of the tenant stack, by its path under `stack/`. The
 hand-written files (`compose.yml`, `crowdsec/config.yaml.local`) are not here.
 `ansible/roles/edge_stack` classifies the same paths
 (`edge_stack_tenant_crowdsec_files`), and its unit test holds the two lists equal.
+```
+
+## Block 6 (above `export function tenantGlobalOptions(askUrl: string = TENANT_ASK_URL): string[] {`)
+
+```text
+The global options the tenant site needs. On-demand certificates are asked of the
+certificate check before any order is made, and an unreachable check is a refusal.
+The one HTTPS server is named, and a request whose Host differs from the name the
+handshake asked for is refused with 421, so a certificate for one tenant's name never
+carries a request for another's.
+```
+
+## Block 7 (above `export function renderTenantHttpsBlock(posture: EdgePosture): Block {`)
+
+```text
+The one HTTPS site: a certificate is issued on demand for a name the check admits, and
+a request is proxied only to the backend the routes file holds for its Host. A name with
+no route is answered 503 after the same throttle, bouncer and AppSec as a routed one.
+Everything the estate's Ghost sites carry that does not depend on the tenant is carried
+here; what does (the content policy, the gate, the body limit) is data and not yet read.
 ```

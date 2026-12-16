@@ -780,8 +780,8 @@
       vars:
         sabotage_name: no-floor-test
         sabotage_edits:
-          - regexp: '^(\s+)if floor is None:\n\s+raise NoFloorError\(Why\.FLOOR_ABSENT\)\n\s+if floor != commit and not \($'
-            replace: '\1if floor is not None and floor != commit and not ('
+          - regexp: '^(\s+)if floor is None:\n\s+raise NoFloorError\(Why\.FLOOR_ABSENT\)\n\s+if \($'
+            replace: '\1if (\n\1    floor is not None\n\1    and'
 
     - name: Without the no-floor test a host with no floor applies, as the pull route does
       ansible.builtin.include_tasks: tasks/red.yml
@@ -845,8 +845,8 @@
       vars:
         sabotage_name: no-floor-compare
         sabotage_edits:
-          - regexp: '^(\s+)if floor != commit and not \($'
-            replace: '\1if False and not ('
+          - regexp: '^(\s+)and floor != commit$'
+            replace: '\1and False'
 
     - name: Without the comparison a commit that does not descend from the floor is applied
       ansible.builtin.include_tasks: tasks/red.yml

@@ -4,7 +4,13 @@ import * as path from 'node:path';
 import * as pulumi from '@pulumi/pulumi';
 import { beforeAll, describe, expect, it } from 'vitest';
 
-import { rrsetResourceName, ZONE_FILES } from './dnsZone';
+import {
+  DEMO_DNS_TOKEN_VARIABLE,
+  rrsetImportId,
+  rrsetResourceName,
+  zoneImportId,
+  ZONE_FILES,
+} from './dnsZone';
 
 /** See dns.test.comments.md, block 1. */
 
@@ -16,9 +22,14 @@ const zoneFiles = ZONE_FILES.map((zoneFile) => ({
   },
 }));
 
+const DEMO_ZONE = 'trypublicpress.co.uk';
+const DEMO_TOKEN = 'test-demo-dns-token';
+
 interface Registered {
   type: string;
   name: string;
+  id?: string;
+  provider?: string;
   inputs: Record<string, unknown>;
 }
 
@@ -48,16 +59,27 @@ describe('dns.ts, as Pulumi resolves it', () => {
       }));
 
   beforeAll(async () => {
+    process.env[DEMO_DNS_TOKEN_VARIABLE] = DEMO_TOKEN;
     pulumi.runtime.setMocks(
       {
         newResource(args: pulumi.runtime.MockResourceArgs) {
-          registered.push({ type: args.type, name: args.name, inputs: args.inputs });
-          return { id: `${args.name}-id`, state: args.inputs };
+          registered.push({
+            type: args.type,
+            name: args.name,
+            id: args.id,
+            provider: args.provider,
+            inputs: args.inputs,
+          });
+          return { id: args.id ?? `${args.name}-id`, state: args.inputs };
         },
         call(args: pulumi.runtime.MockCallArgs) {
           if (args.token === 'hcloud:index/getServers:getServers') return { servers: [] };
           if (args.token === 'hcloud:index/getFirewalls:getFirewalls') {
-            return { firewalls: [{ name: 'project-marker-dns' }] };
+            // Each project's token sees its own marker and nobody else's.
+            const own = args.provider?.includes('demo-dns')
+              ? 'project-marker-demo-dns'
+              : 'project-marker-dns';
+            return { firewalls: [{ name: own }] };
           }
           return {};
         },
@@ -74,16 +96,27 @@ describe('dns.ts, as Pulumi resolves it', () => {
   });
 
   it('builds one zone per zone file, in order', () => {
-    expect(program.zones.map((z) => z.name)).toEqual(['branchleft.co.uk', 'publicpress.co.uk']);
+    expect(program.zones.map((z) => z.name)).toEqual([
+      'branchleft.co.uk',
+      'publicpress.co.uk',
+      DEMO_ZONE,
+    ]);
   });
 
-  it('creates each zone as a primary zone, protected in both places', () => {
+  it('creates each zone as a primary zone, protected in Pulumi and, once adopted, at Hetzner', () => {
     const zones = registered.filter((r) => r.type === 'hcloud:index/zone:Zone');
-    expect(zones.map((z) => z.name)).toEqual(['branchleft-co-uk', 'publicpress-co-uk']);
-    for (const zone of zones) {
-      expect(zone.inputs).toMatchObject({ mode: 'primary', deleteProtection: true });
+    expect(zones.map((z) => z.name).sort()).toEqual(
+      ['branchleft-co-uk', 'publicpress-co-uk', 'trypublicpress-co-uk'].sort()
+    );
+    for (const zone of zones) expect(zone.inputs).toMatchObject({ mode: 'primary' });
+    for (const zone of zones.filter((z) => z.name !== 'trypublicpress-co-uk')) {
+      expect(zone.inputs).toMatchObject({ deleteProtection: true });
     }
-    expect(zones.map((z) => z.inputs.name)).toEqual(['branchleft.co.uk', 'publicpress.co.uk']);
+    // The zone was made by hand with Hetzner's protection off, and an import
+    // that declared otherwise would stop on the difference.
+    expect(zones.find((z) => z.name === 'trypublicpress-co-uk')?.inputs).toMatchObject({
+      deleteProtection: false,
+    });
     for (const built of program.zones) expect(resolvedProtect(built.zone)).toBe(true);
   });
 
@@ -104,18 +137,18 @@ describe('dns.ts, as Pulumi resolves it', () => {
     const total = zoneFiles.reduce((sum, { data }) => sum + data.rrsets.length, 0);
     expect(rrsets).toHaveLength(total);
     expect(new Set(rrsets.map((r) => r.inputs.zone))).toEqual(
-      new Set(['branchleft.co.uk', 'publicpress.co.uk'])
+      new Set(['branchleft.co.uk', 'publicpress.co.uk', DEMO_ZONE])
     );
   });
 
-  it("keeps branchleft.co.uk's resource names byte for byte, and prefixes publicpress.co.uk's", () => {
+  it("keeps branchleft.co.uk's resource names byte for byte, and prefixes every later zone's", () => {
     // Registration order is not file order (the mock resolves asynchronously).
     const names = (zone: string) =>
       registered
         .filter((r) => r.type === 'hcloud:index/zoneRrset:ZoneRrset' && r.inputs.zone === zone)
         .map((r) => r.name)
         .sort();
-    const [first, second] = zoneFiles;
+    const [first, second, third] = zoneFiles;
     expect(names('branchleft.co.uk')).toEqual(
       first.data.rrsets.map((r) => rrsetResourceName(r, undefined)).sort()
     );
@@ -124,6 +157,10 @@ describe('dns.ts, as Pulumi resolves it', () => {
       second.data.rrsets.map((r) => rrsetResourceName(r, 'publicpress-co-uk')).sort()
     );
     for (const name of names('publicpress.co.uk')) expect(name).toMatch(/^publicpress-co-uk-/);
+    expect(names(DEMO_ZONE)).toEqual(
+      third.data.rrsets.map((r) => rrsetResourceName(r, 'trypublicpress-co-uk')).sort()
+    );
+    for (const name of names(DEMO_ZONE)) expect(name).toMatch(/^trypublicpress-co-uk-/);
   });
 
   it('leaves rrsets unprotected, so removing one from a zone file can delete it', () => {
@@ -132,5 +169,55 @@ describe('dns.ts, as Pulumi resolves it', () => {
       expect(built.rrsets.length).toBeGreaterThan(0);
       for (const rrset of built.rrsets) expect(resolvedProtect(rrset)).not.toBe(true);
     }
+  });
+
+  describe('the demo zone, adopted from the Hetzner Console', () => {
+    it('imports the zone by its name and creates nothing new', () => {
+      const [zone] = registered.filter(
+        (r) => r.type === 'hcloud:index/zone:Zone' && r.name === 'trypublicpress-co-uk'
+      );
+      expect(zone.id).toBe(zoneImportId(DEMO_ZONE));
+      expect(zone.id).toBe(DEMO_ZONE);
+    });
+
+    it('imports every rrset by <zone>/<owner>/<type>, none of them without an ID', () => {
+      const rrsets = registered.filter(
+        (r) => r.type === 'hcloud:index/zoneRrset:ZoneRrset' && r.inputs.zone === DEMO_ZONE
+      );
+      const demo = zoneFiles.find((z) => z.data.zone === DEMO_ZONE);
+      expect(rrsets.length).toBe(demo?.data.rrsets.length);
+      expect(rrsets.map((r) => r.id).sort()).toEqual(
+        [
+          'trypublicpress.co.uk/@/MX',
+          'trypublicpress.co.uk/@/TXT',
+          'trypublicpress.co.uk/_dmarc/TXT',
+          'trypublicpress.co.uk/bl._domainkey/TXT',
+        ].sort()
+      );
+      for (const r of rrsets) {
+        expect(r.id).toBe(
+          rrsetImportId(DEMO_ZONE, { name: String(r.inputs.name), type: String(r.inputs.type) })
+        );
+      }
+    });
+
+    it('imports nothing outside the demo zone: the company zones are still created from their files', () => {
+      const imported = registered.filter(
+        (r) => Boolean(r.id) && r.type.startsWith('hcloud:index/zone')
+      );
+      expect(imported.length).toBeGreaterThan(0);
+      for (const r of imported) expect(String(r.inputs.zone ?? r.inputs.name)).toBe(DEMO_ZONE);
+    });
+
+    it('reaches the zone through its own provider, holding the demo token, and no other zone does', () => {
+      const [provider] = registered.filter((r) => r.type === 'pulumi:providers:hcloud');
+      expect(provider.name).toBe('demo-dns');
+      // A secret reaches the engine wrapped, so the token is never in plain state.
+      expect(provider.inputs.token).toMatchObject({ value: DEMO_TOKEN });
+      for (const r of registered.filter((x) => x.type.startsWith('hcloud:index/zone'))) {
+        const demo = String(r.inputs.zone ?? r.inputs.name) === DEMO_ZONE;
+        expect(Boolean(r.provider?.includes('::demo-dns::'))).toBe(demo);
+      }
+    });
   });
 });

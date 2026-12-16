@@ -298,6 +298,7 @@ class TheRoleIsEdge1Alone(unittest.TestCase):
             {
                 "deploy_tooling_host_class": "gateway",
                 "egress_nat_gateway_enabled": True,
+                "edge_stack_generate_env": True,
                 **PINNED,
             },
             HOST_PLAY_VARS[GATEWAY_HOST],

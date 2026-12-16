@@ -1,0 +1,14 @@
+---
+# Only what the step under test needs: the configuration directory, and the directory
+# pull_trigger holds a delivery in. The values are stand-ins and not credentials.
+- name: Prepare a host that has taken no delivery
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Make the configuration directory
+      ansible.builtin.file:
+        path: /etc/branchleft
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'

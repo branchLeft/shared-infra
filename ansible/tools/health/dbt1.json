@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "host": "dbt1",
+  "units": [
+    "node_exporter.service",
+    "branchleft-host-egress.service",
+    "branchleft-dbt1-listener-rule.service"
+  ],
+  "timers": [
+    {
+      "timer": "branchleft-host-egress.timer",
+      "service": "branchleft-host-egress.service"
+    },
+    {
+      "timer": "branchleft-docker-image-prune.timer",
+      "service": "branchleft-docker-image-prune.service"
+    }
+  ],
+  "compose": [
+    {
+      "instance": "dbt1",
+      "services": ["mysql", "mysqld-exporter", "exporter-account"]
+    }
+  ],
+  "ports": [],
+  "tenants": false,
+  "removed": {
+    "compose": [],
+    "timers": [],
+    "units": [],
+    "ports": []
+  }
+}

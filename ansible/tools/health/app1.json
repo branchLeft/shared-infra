@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "host": "app1",
+  "units": ["node_exporter.service", "branchleft-docker-user-policy.service"],
+  "timers": [
+    {
+      "timer": "branchleft-break-glass-expire.timer",
+      "service": "branchleft-break-glass-expire.service"
+    },
+    {
+      "timer": "branchleft-break-glass-textfile.timer",
+      "service": "branchleft-break-glass-textfile.service"
+    },
+    {
+      "timer": "branchleft-slot-image-textfile.timer",
+      "service": "branchleft-slot-image-textfile.service"
+    },
+    {
+      "timer": "branchleft-docker-image-prune.timer",
+      "service": "branchleft-docker-image-prune.service"
+    },
+    {
+      "timer": "branchleft-docker-user-watch.timer",
+      "service": "branchleft-docker-user-watch.service"
+    }
+  ],
+  "compose": [
+    {
+      "instance": "website",
+      "services": ["website", "website-metrics", "contact-metrics"]
+    },
+    {
+      "instance": "publicpress-website",
+      "services": ["publicpress-website"]
+    }
+  ],
+  "ports": [],
+  "tenants": false,
+  "removed": {
+    "compose": [],
+    "timers": [],
+    "units": [],
+    "ports": []
+  }
+}

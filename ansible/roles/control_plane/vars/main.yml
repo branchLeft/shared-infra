@@ -67,6 +67,15 @@ control_plane_secret_files:
     group: '1000'
     mode: '0400'
 
+# The host path of every file the stack's compose file names under its top-level `secrets:`,
+# read from the compose file the role delivers, so no second list can drift from it. The role
+# refuses to start the stack while any of them is absent (control_plane[secret-file-missing]).
+# This is a different set from control_plane_secret_files above: those two files the role
+# writes, these are all the files compose mounts, some written by control_plane_db.
+control_plane_compose_secret_files: >-
+  {{ (lookup('ansible.builtin.file', 'stack/compose.yml') | ansible.builtin.from_yaml).secrets
+     | ansible.builtin.dict2items | map(attribute='value.file', default='') | select | list }}
+
 # The entry for each secret file, found by path. The create-empty and fill tasks use
 # these, so a reordered list cannot give a file another file's owner, group or mode.
 # A file with no entry fails the lookup (first on an empty list), loudly.
@@ -187,6 +196,11 @@ control_plane_legacy_hba_file: '{{ control_plane_project_dir }}/pg_hba.conf'
 # server in it after every deploy.
 control_plane_db_container: control-plane-db-1
 
+# The portal and the console, named the same way. Both read the identifiers file as a Compose
+# secret, which is a bind mount of that one file, and are restarted when the file changes.
+control_plane_portal_container: control-plane-portal-1
+control_plane_console_container: control-plane-console-1
+
 # The files above whose diff the plan does not show: both set environment variables named
 # like passwords from other variables, which the plan's secret scan would withhold the whole
 # plan of the host over. The rest are delivered by a task that shows its diff.
@@ -195,6 +209,22 @@ control_plane_db_container: control-plane-db-1
 control_plane_stack_files_hidden:
   - compose.yml
   - compose.init.yml
+
+# The copies this run kept of the files it replaced (the compose files and the interpolation file),
+# each with its path and its copy. A file that was not replaced has no copy and is not listed, and
+# nothing is listed on a first deploy, in check mode or when a second apply changes nothing. The
+# registers are the two delivery tasks'; the loops of the block and its rescue read this list.
+control_plane_kept_stack_copies: >-
+  {{ ((control_plane_compose_delivery | default({})).results | default([])
+      + [control_plane_env_delivery | default({})])
+     | selectattr('backup_file', 'defined') | list }}
+
+# True unless the deploy wrapper ran and exited 0: the start did not go through. The rescue puts the
+# kept stack files back and starts the unit again only then. A step that fails after a clean wrapper
+# leaves the healthy stack and its files alone. No register (a step before the wrapper failed) or a
+# skipped wrapper (units off) counts as a start that did not go through.
+control_plane_stack_start_failed: >-
+  {{ (control_plane_wrapper_start | default({})).rc | default(1) != 0 }}
 
 control_plane_stack_unit: branchleft-compose@control-plane.service
 control_plane_deploy_wrapper: /usr/local/sbin/branchleft-deploy

@@ -1,0 +1,45 @@
+{
+  "$comment": [
+    "The trypublicpress.co.uk zone, record for record: the demo domain's zone, in the",
+    "`demo-dns` Hetzner project (its own project, so the demo host's DNS-01 token reaches",
+    "this zone and nothing else). The owner created it by hand in the Hetzner Console;",
+    "the program (../dns.ts) IMPORTS it, record by record, and creates, changes and",
+    "deletes nothing in it. Every value below is therefore what the zone serves live,",
+    "read with `dig +norec @hydrogen.ns.hetzner.com`, not what anyone intends it to serve:",
+    "an import whose declared value differs from the live one stops the plan.",
+    "",
+    "The apex NS and SOA are absent on purpose: Hetzner serves its own.",
+    "Values are in zone-file presentation form, which is also what the Hetzner API takes:",
+    "absolute names end in a dot, TXT is one or more quoted strings of at most 255",
+    "characters each."
+  ],
+  "zone": "trypublicpress.co.uk",
+  "rrsets": [
+    {
+      "name": "@",
+      "type": "MX",
+      "ttl": 60,
+      "values": ["10 mx1.branchleft.co.uk."]
+    },
+    {
+      "name": "@",
+      "type": "TXT",
+      "ttl": 60,
+      "values": ["\"v=spf1 mx -all\""]
+    },
+    {
+      "name": "_dmarc",
+      "type": "TXT",
+      "ttl": 60,
+      "values": ["\"v=DMARC1; p=none; adkim=s; aspf=s\""]
+    },
+    {
+      "name": "bl._domainkey",
+      "type": "TXT",
+      "ttl": 60,
+      "values": [
+        "\"v=DKIM1; k=rsa; h=sha256; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0yACEz2vhAtjw2gPFd6U2eKVppuOyjQImPsy8YK3vrqwkTNwz5k8AuHK3tYZsMRBHajQwARhUqZTD3+2bv7pMolN+7EWz7+wtpnrdkPpJVSWTDPcEI5aQmadLh06/E4qflwjaEORZ47UnaQ0T/wZGHlyrbfR0+ToIDgg53qJ4ktHAjFOmYCr1/V\" \"1VUdBirjP4TGgrebdocnu7T8H9CrOC90fIvK5DBw2AXYQ/Q73P32cMrksRoVwY2j/PMctSxIiK0+N85QHFMcJebSEfddofyUOyU63z9GnCXaFAYOvcthxEOl1/rjNDo6WMKEaXXz0gusHtMffTxkV0tKCh9F42wIDAQAB\""
+      ]
+    }
+  ]
+}

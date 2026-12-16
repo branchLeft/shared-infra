@@ -1189,6 +1189,11 @@ class SshPublicKeyTests(unittest.TestCase):
 
     def test_only_the_exact_path_is_accepted(self) -> None:
         self.assertEqual([], refusals_of(declaration(SSH_FACT)))
+        for allowed_path in (
+            "/etc/branchleft/broker-tunnel/id_ed25519.pub",
+            "/etc/ssh/ssh_host_ed25519_key.pub",
+        ):
+            self.assertEqual([], refusals_of(declaration(with_fact(SSH_FACT, path=allowed_path))))
         hostile = [
             "/etc/branchleft/provisioning-controller/other.pub",
             "/etc/branchleft/provisioning-controller/*",
@@ -1198,6 +1203,8 @@ class SshPublicKeyTests(unittest.TestCase):
             "/etc/branchleft/provisioning-controller/ssh.pub\n",
             "/etc/branchleft/host-inputs.json",
             "/etc/branchleft/provisioning-controller/../ssh.pub",
+            "/etc/branchleft/broker-tunnel/id_ed25519",
+            "/etc/ssh/ssh_host_ed25519_key",
             "",
             7,
         ]
@@ -1266,12 +1273,13 @@ class SshPublicKeyTests(unittest.TestCase):
                     lines = self.looker().lines(parsed, PLAY)
                 self.assertIn(f"result={word}", lines[0])
 
-    def test_the_list_of_readable_key_files_is_closed_to_two_public_keys(self) -> None:
-        """The controller's key and the host's own ed25519 host key, each a `.pub`, nothing else."""
+    def test_the_list_of_readable_key_files_is_closed_to_three_public_keys(self) -> None:
+        """The controller's key, ops1's broker tunnel key and the host's ed25519 key, all `.pub`."""
         self.assertEqual(
             frozenset(
                 {
                     "/etc/branchleft/provisioning-controller/ssh.pub",
+                    "/etc/branchleft/broker-tunnel/id_ed25519.pub",
                     "/etc/ssh/ssh_host_ed25519_key.pub",
                 }
             ),
@@ -1343,7 +1351,8 @@ class SshPublicKeyTests(unittest.TestCase):
                 self.assertEqual(f"ansible/playbooks/{host}.yml", declared[0].playbook)
                 self.assertEqual("/etc/ssh/ssh_host_ed25519_key.pub", declared[0].path)
         keyed = [f for f in facts if f.kind is trigger.LookKind.SSH_PUBLIC_KEY]
-        self.assertEqual(len(hosts) + 1, len(keyed))
+        # The eight host keys, the provisioning controller's key and ops1's broker tunnel key.
+        self.assertEqual(len(hosts) + 2, len(keyed))
 
 
 UPTIME_FACT = {

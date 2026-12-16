@@ -5,6 +5,8 @@ pull request records both). The relay is imported as a module and runs as the te
 the ownership it hands the ledger to is that user's, and the source's owner is passed in.
 """
 
+import contextlib
+import io
 import json
 import os
 import stat
@@ -92,6 +94,112 @@ class CopyTests(Case):
         self.write(self.source, {"approvals": [approval("a-1")]})
         self.assertEqual(self.run_relay().added, 1)
         self.assertEqual(self.ledger_ids(), ["a-1"])
+
+
+def departure(
+    approval_id: str, tenant: str = "tenant-a", at: str = "2026-11-02T10:00:00Z"
+) -> dict[str, object]:
+    """Return one departure approval as the API records it: the one scope `departure`, alone."""
+    return {
+        "approvalId": approval_id,
+        "tenantId": tenant,
+        "approvedAt": at,
+        "scopes": ["departure"],
+    }
+
+
+class DepartureTests(Case):
+    """A recorded departure is left out of the ledger and does not stop the other approvals."""
+
+    def test_a_departure_beside_an_onboarding_does_not_stop_the_onboarding(self) -> None:
+        self.write(self.source, {"approvals": [departure("d-1"), approval("a-1")]})
+        outcome = self.run_relay()
+        self.assertEqual((outcome.added, outcome.held, outcome.departures), (1, 0, 1))
+        self.assertEqual(self.ledger_ids(), ["a-1"])
+
+    def test_a_departure_is_never_written_to_the_ledger(self) -> None:
+        self.write(self.source, {"approvals": [approval("a-1"), departure("d-1")]})
+        self.run_relay()
+        text = self.ledger.read_text(encoding="utf-8")
+        self.assertNotIn("d-1", text)
+        self.assertNotIn("departure", text)
+
+    def test_a_source_of_departures_alone_writes_nothing_at_all(self) -> None:
+        self.write(self.source, {"approvals": [departure("d-1"), departure("d-2")]})
+        outcome = self.run_relay()
+        self.assertEqual((outcome.added, outcome.held, outcome.departures), (0, 0, 2))
+        self.assertFalse(self.ledger.exists())
+
+    def test_a_departure_added_later_leaves_the_ledger_untouched(self) -> None:
+        """The ledger keeps its inode and bytes, so the controller's path unit does not fire."""
+        self.write(self.ledger, {"approvals": [approval("a-1")]})
+        self.write(self.source, {"approvals": [approval("a-1"), departure("d-1")]})
+        before = self.ledger.stat().st_ino
+        text = self.ledger.read_text(encoding="utf-8")
+        self.assertEqual(self.run_relay().added, 0)
+        self.assertEqual(self.ledger.stat().st_ino, before)
+        self.assertEqual(self.ledger.read_text(encoding="utf-8"), text)
+
+    def test_the_onboardings_around_a_departure_all_relay_in_order(self) -> None:
+        self.write(
+            self.source,
+            {"approvals": [approval("a-1"), departure("d-1"), approval("a-2"), departure("d-2")]},
+        )
+        self.assertEqual(self.run_relay().added, 2)
+        self.assertEqual(self.ledger_ids(), ["a-1", "a-2"])
+
+    def test_a_departure_is_held_to_the_shape_of_every_other_entry(self) -> None:
+        cases = [
+            {**departure("d-1"), "scopes": ["departure", "setup"]},
+            {**departure("d-1"), "scopes": ["setup", "departure"]},
+            {**departure("d-1"), "scopes": ["departure", "departure"]},
+            {**departure("../x")},
+            {**departure("d-1"), "tenantId": ""},
+            {**departure("d-1"), "approvedAt": None},
+        ]
+        for entry in cases:
+            with self.subTest(entry):
+                self.write(self.source, {"approvals": [approval("a-1"), entry]})
+                with self.assertRaises(relay.RefusalError) as caught:
+                    self.run_relay()
+                self.assertEqual(caught.exception.code, "E-ENTRY")
+                self.assertFalse(self.ledger.exists())
+
+    def test_a_departure_id_that_repeats_an_onboarding_id_is_refused(self) -> None:
+        self.write(self.source, {"approvals": [approval("x-1"), departure("x-1")]})
+        with self.assertRaises(relay.RefusalError) as caught:
+            self.run_relay()
+        self.assertEqual(caught.exception.code, "E-DUPLICATE")
+
+    def test_a_departure_in_the_ledger_is_still_refused(self) -> None:
+        """The ledger is the onboarding queue: the relay never writes a departure there."""
+        self.write(self.ledger, {"approvals": [departure("d-1")]})
+        self.write(self.source, {"approvals": [approval("a-1")]})
+        with self.assertRaises(relay.RefusalError) as caught:
+            self.run_relay()
+        self.assertEqual(caught.exception.code, "E-ENTRY")
+
+    def test_the_run_says_how_many_departures_it_left_out_and_never_which(self) -> None:
+        self.write(self.source, {"approvals": [approval("a-1"), departure("d-secret")]})
+        out = io.StringIO()
+        with (
+            mock.patch.object(relay, "account_ids", return_value=(self.uid, self.gid)),
+            contextlib.redirect_stdout(out),
+        ):
+            code = relay.main(
+                [
+                    "--source",
+                    str(self.source),
+                    "--ledger",
+                    str(self.ledger),
+                    "--source-uid",
+                    str(self.uid),
+                ]
+            )
+        self.assertEqual(code, relay.EXIT_OK)
+        self.assertIn("1 new approval(s) added", out.getvalue())
+        self.assertIn("1 departure(s) left out", out.getvalue())
+        self.assertNotIn("d-secret", out.getvalue())
 
 
 class WriteTests(Case):
@@ -271,3 +379,157 @@ class ExitTests(Case):
                 ),
                 relay.EXIT_OK,
             )
+
+
+OWNER_A = "owner-a@example.com"
+OWNER_B = "owner-b@example.com"
+
+
+def owners(*pairs: tuple[str, str]) -> dict[str, object]:
+    """Return an owners file as the API writes it."""
+    return {"owners": [{"tenantId": t, "address": a} for t, a in pairs]}
+
+
+class OwnersTests(Case):
+    """The owners file: copied whole, held to the controller's rules, and never printed."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.source = self.root / "owners.json"
+        self.target = self.root / "inputs" / "owners.json"
+        self.target.parent.mkdir()
+
+    def run_owners(self, source_uid: int | None = None) -> int:
+        with mock.patch.object(relay, "account_ids", return_value=(self.uid, self.gid)):
+            return relay.relay_owners(
+                str(self.source), str(self.target), "ignored", source_uid or self.uid
+            )
+
+    def target_document(self) -> object:
+        return json.loads(self.target.read_text(encoding="utf-8"))
+
+    def assert_refused(self, code: str, source_uid: int | None = None) -> None:
+        before = self.target.read_bytes() if self.target.exists() else None
+        with self.assertRaises(relay.RefusalError) as caught:
+            self.run_owners(source_uid)
+        self.assertEqual(caught.exception.code, code)
+        after = self.target.read_bytes() if self.target.exists() else None
+        self.assertEqual(before, after)
+
+    def test_the_whole_file_is_copied_with_mode_0600_owned_by_the_account(self) -> None:
+        self.write(self.source, owners(("demo-tenant", OWNER_A)), mode=0o600)
+        self.assertEqual(self.run_owners(), 1)
+        self.assertEqual(self.target_document(), owners(("demo-tenant", OWNER_A)))
+        info = self.target.stat()
+        self.assertEqual(stat.S_IMODE(info.st_mode), 0o600)
+        self.assertEqual((info.st_uid, info.st_gid), (self.uid, self.gid))
+
+    def test_an_absent_source_writes_nothing_and_leaves_the_target_alone(self) -> None:
+        self.assertEqual(self.run_owners(), 0)
+        self.assertFalse(self.target.exists())
+        self.write(self.target, owners(("t", OWNER_A)), mode=0o600)
+        self.assertEqual(self.run_owners(), 0)
+        self.assertEqual(self.target_document(), owners(("t", OWNER_A)))
+
+    def test_a_second_run_with_the_same_file_writes_nothing(self) -> None:
+        """Idempotence: the target keeps its inode and bytes, so nothing downstream fires."""
+        self.write(self.source, owners(("demo-tenant", OWNER_A)), mode=0o600)
+        self.run_owners()
+        inode = self.target.stat().st_ino
+        text = self.target.read_text(encoding="utf-8")
+        self.run_owners()
+        self.assertEqual(self.target.stat().st_ino, inode)
+        self.assertEqual(self.target.read_text(encoding="utf-8"), text)
+
+    def test_a_changed_source_replaces_the_copy(self) -> None:
+        self.write(self.source, owners(("a", OWNER_A)), mode=0o600)
+        self.run_owners()
+        self.write(self.source, owners(("a", OWNER_A), ("b", OWNER_B)), mode=0o600)
+        self.run_owners()
+        self.assertEqual(len(self.target_document()["owners"]), 2)  # type: ignore[index]
+
+    def test_a_copy_with_the_wrong_mode_is_put_right_on_the_next_run(self) -> None:
+        self.write(self.source, owners(("a", OWNER_A)), mode=0o600)
+        self.write(self.target, owners(("a", OWNER_A)), mode=0o644)
+        self.run_owners()
+        self.assertEqual(stat.S_IMODE(self.target.stat().st_mode), 0o600)
+
+    def test_a_source_another_uid_owns_is_refused(self) -> None:
+        self.write(self.source, owners(("a", OWNER_A)), mode=0o600)
+        self.assert_refused("E-OWNER", source_uid=API_UID)
+
+    def test_a_source_readable_or_writable_by_others_is_refused(self) -> None:
+        for mode in (0o644, 0o640, 0o620, 0o604):
+            with self.subTest(oct(mode)):
+                self.write(self.source, owners(("a", OWNER_A)), mode=mode)
+                self.assert_refused("E-MODE")
+
+    def test_a_source_that_is_a_link_is_refused(self) -> None:
+        real = self.root / "real.json"
+        self.write(real, owners(("a", OWNER_A)), mode=0o600)
+        self.source.symlink_to(real)
+        self.assert_refused("E-SYMLINK")
+
+    def test_an_entry_with_extra_fields_or_no_address_is_refused(self) -> None:
+        cases: list[dict[str, object]] = [
+            {"owners": [{"tenantId": "a", "address": OWNER_A, "name": "x"}]},
+            {"owners": [{"tenantId": "a"}]},
+            {"owners": [{"tenantId": "", "address": OWNER_A}]},
+            {"owners": [{"tenantId": "a", "address": None}]},
+            {"owners": [], "extra": 1},
+        ]
+        for body in cases:
+            with self.subTest(body):
+                self.write(self.source, body, mode=0o600)
+                self.assert_refused("E-FORM" if "extra" in body else "E-ENTRY")
+
+    def test_an_address_that_is_not_one_plain_address_is_refused(self) -> None:
+        for bad in ("a b@example.com", "x@y.com>", "<x@y.com>", "x@y.com,z@y.com", "x@", "@y.com"):
+            with self.subTest(bad):
+                self.write(self.source, owners(("a", bad)), mode=0o600)
+                self.assert_refused("E-ENTRY")
+
+    def test_a_tenant_appearing_twice_is_refused(self) -> None:
+        self.write(self.source, owners(("a", OWNER_A), ("a", OWNER_B)), mode=0o600)
+        self.assert_refused("E-DUPLICATE")
+
+    def test_the_program_output_never_holds_an_address(self) -> None:
+        """No value in a log: the success line and every refusal print no address."""
+        cases: list[tuple[str, object, int | None]] = [
+            ("ok", owners(("demo-tenant", OWNER_A)), None),
+            ("bad-entry", owners(("a", OWNER_A), ("a", OWNER_B)), None),
+            ("bad-mode", owners(("a", OWNER_A)), None),
+        ]
+        for label, body, _ in cases:
+            with self.subTest(label):
+                self.write(self.source, body, mode=0o600 if label != "bad-mode" else 0o644)
+                out, err = io.StringIO(), io.StringIO()
+                with (
+                    mock.patch.object(relay, "account_ids", return_value=(self.uid, self.gid)),
+                    contextlib.redirect_stdout(out),
+                    contextlib.redirect_stderr(err),
+                ):
+                    relay.main(
+                        [
+                            "--owners",
+                            "--source",
+                            str(self.source),
+                            "--target",
+                            str(self.target),
+                            "--source-uid",
+                            str(self.uid),
+                        ]
+                    )
+                for text in (out.getvalue(), err.getvalue()):
+                    self.assertNotIn(OWNER_A, text)
+                    self.assertNotIn(OWNER_B, text)
+                    self.assertNotIn("owner-a", text)
+
+    def test_the_target_is_written_by_the_same_atomic_path_as_the_ledger(self) -> None:
+        self.write(self.source, owners(("a", OWNER_A)), mode=0o600)
+        with mock.patch.object(os, "replace", side_effect=OSError("disk gone")):
+            with self.assertRaises(relay.RefusalError) as caught:
+                self.run_owners()
+        self.assertEqual(caught.exception.code, "E-WRITE")
+        self.assertFalse(self.target.exists())
+        self.assertEqual([p.name for p in self.target.parent.iterdir()], [])

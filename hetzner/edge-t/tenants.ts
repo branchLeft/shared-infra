@@ -1,0 +1,112 @@
+import { blockedPageErrorBlock } from '../edge/blockedPage';
+import type { EdgePosture } from '../edge/posture';
+import {
+  ACCESS_LOG,
+  breakGlassStrip,
+  breakGlassStripMatcher,
+  ghostSetupMatcher,
+  ghostSetupRefusal,
+  hstsDirective,
+  logDirective,
+  membersMagicLinkMatcher,
+  nosniffDirective,
+  protectionChain,
+  tlsDirective,
+  uploadGuard,
+  type Block,
+} from '../edge/render';
+
+// Why: the tenant edge's names are data, never text in this repository. Pure strings,
+// spliced into the tenant Caddyfile. See render.md, "Tenant names are data".
+
+/** Where the host puts what the descriptors decide, mounted read-only into Caddy. */
+export const TENANT_DATA_DIR = '/etc/caddy-tenants';
+/** One `<hostname> <address>:<port>` pair per line, written only by `branchleft-edge-entry`. */
+export const TENANT_ROUTES_GLOB = `${TENANT_DATA_DIR}/*.map`;
+/** The certificate check on the Compose network (services/odask in ghost-platform). */
+export const TENANT_ASK_URL = 'http://odask:9000/';
+export const TENANT_SERVER = 'tenant_https';
+export const TENANT_UPSTREAM = 'tenant_upstream';
+export const TENANT_ROUTED = 'tenant_routed';
+/** The throttle zone of the one tenant site, apart from the catch-all's and the probes'. */
+const TENANT_ZONE = 'tenant_per_ip';
+/** The bound on one request body until a tenant's own limit is data (render.md). */
+export const TENANT_REQUEST_BODY_MAX = '64MiB';
+
+/** See render.comments.md, block 6. */
+export function tenantGlobalOptions(askUrl: string = TENANT_ASK_URL): string[] {
+  return [
+    '\ton_demand_tls {',
+    `\t\task ${askUrl}`,
+    '\t}',
+    `\tservers :443 {`,
+    `\t\tname ${TENANT_SERVER}`,
+    '\t\tstrict_sni_host on',
+    '\t\tprotocols h1 h2',
+    '\t\tmetrics',
+    '\t}',
+  ];
+}
+
+/**
+ * The lookup both ports use: the Host the request names, mapped to a backend the host's
+ * routes file holds, or to nothing. Nothing is what every other name gets.
+ */
+export function tenantRouteLookup(): string[] {
+  return [
+    `map {http.request.host} {${TENANT_UPSTREAM}} {`,
+    '\tdefault ""',
+    `\timport ${TENANT_ROUTES_GLOB}`,
+    '}',
+    `@${TENANT_ROUTED} expression \`{${TENANT_UPSTREAM}} != ""\``,
+  ];
+}
+
+/** The proxy and the refusal after it; the proxy is reachable only through the lookup's match. */
+export function tenantProxyLines(): string[] {
+  return [
+    `handle @${TENANT_ROUTED} {`,
+    `\treverse_proxy {${TENANT_UPSTREAM}}`,
+    '}',
+    'respond "No site is served at this name." 503',
+  ];
+}
+
+/** See render.comments.md, block 7. */
+export function renderTenantHttpsBlock(posture: EdgePosture): Block {
+  const tls = tlsDirective();
+  const body: string[] = [
+    ...logDirective(ACCESS_LOG),
+    tls[0] as string,
+    '\ton_demand',
+    ...tls.slice(1),
+    ...(posture.membersMagicLinkRateLimit === 'enforcing' ? membersMagicLinkMatcher() : []),
+    ...ghostSetupMatcher(),
+    ...breakGlassStripMatcher(),
+    'route {',
+    ...hstsDirective().map((line) => `\t${line}`),
+    ...nosniffDirective().map((line) => `\t${line}`),
+    `\t${breakGlassStrip()}`,
+    '\trequest_body {',
+    `\t\tmax_size ${TENANT_REQUEST_BODY_MAX}`,
+    '\t}',
+    ...protectionChain(posture, TENANT_ZONE, { appsec: 'all', membersMagicLink: true }).map(
+      (line) => `\t${line}`
+    ),
+    `\t${ghostSetupRefusal()}`,
+    ...uploadGuard().map((line) => `\t${line}`),
+    ...tenantRouteLookup().map((line) => `\t${line}`),
+    ...tenantProxyLines().map((line) => `\t${line}`),
+    '}',
+    ...blockedPageErrorBlock({ nosniff: true }),
+  ];
+  return { addresses: [':443'], body };
+}
+
+/** What a plain-HTTP request for a name this edge routes is told: use HTTPS. */
+export function tenantRedirectLines(): string[] {
+  return [
+    ...tenantRouteLookup(),
+    `redir @${TENANT_ROUTED} https://{http.request.host}{http.request.uri} 308`,
+  ];
+}

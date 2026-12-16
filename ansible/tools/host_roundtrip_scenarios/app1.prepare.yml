@@ -36,6 +36,26 @@
           - iproute2
         state: present
 
+    # The look role holds the committed line for this host to the host's own public key. A
+    # container's key is made at random when the packages above are installed, so it can never be
+    # the committed one, and the role refuses it. The committed line is public data in the older
+    # commit's tree, the very file the role reads (the controller's role path leads into that tree),
+    # so the host's public key file is written from it: the stand-in for a host whose key the owner
+    # read off it and committed. Nothing is written when the older commit holds no line for the host.
+    - name: Give the host the public key the older commit's look file commits for it
+      ansible.builtin.copy:
+        content: '{{ prepare_committed_hostkey.split(" ")[1:3] | join(" ") }} roundtrip-fixture{{ "\n" }}'
+        dest: /etc/ssh/ssh_host_ed25519_key.pub
+        owner: root
+        group: root
+        mode: '0644'
+      when: prepare_committed_hostkey | length > 0
+      vars:
+        prepare_committed_hostkey: >-
+          {{ lookup('ansible.builtin.pipe', 'cat "' ~ lookup('ansible.builtin.env', 'ANSIBLE_ROLES_PATH')
+          ~ '/branchleft.host_look/../../tools/look_known_hosts" 2>/dev/null || true').splitlines()
+          | select('match', '^app1 ssh-ed25519 ') | list | first | default('') }}
+
     - name: Make the CI deploy account, as the host's first boot does
       ansible.builtin.user:
         name: deploy

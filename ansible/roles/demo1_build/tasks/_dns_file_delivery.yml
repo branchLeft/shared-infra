@@ -1,0 +1,69 @@
+---
+# Internal to the role. This file's name holds none of the plan scan's words (see _holder_scan.yml).
+#
+# Places the DNS-01 file from what the gated delivery brought. The value is a CI environment secret:
+# the apply sends it in front of the commit's bundle, and pull_trigger holds it, for that apply only,
+# as a root-only file on a memory filesystem (demo1_build_dns_delivered_file). Nothing here reads it
+# into a variable: the copy runs on the host, from one file to the other, and is hidden (ANS-16).
+#
+# No delivered file, or an empty one, changes nothing: the file on the host is never removed or
+# emptied. A check run is never sent the value, so a plan does not show this step.
+- name: Look for a DNS file the delivery brought, without reading it
+  ansible.builtin.stat:
+    path: '{{ demo1_build_dns_delivered_file }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: demo1_build_dns_delivered_stat
+
+- name: Place the delivered DNS file
+  when:
+    - demo1_build_dns_delivered_stat.stat.exists
+    - demo1_build_dns_delivered_stat.stat.isreg
+    - demo1_build_dns_delivered_stat.stat.size > 0
+  block:
+    - name: Look at the DNS file on the host, without reading it
+      ansible.builtin.stat:
+        path: '{{ demo1_build_dns_token_file }}'
+        follow: false
+        get_checksum: false
+        get_mime: false
+        get_attributes: false
+      register: demo1_build_dns_placed_stat
+
+    - name: Refuse to write over a DNS path that is not a plain file
+      ansible.builtin.assert:
+        that:
+          - not demo1_build_dns_placed_stat.stat.exists or demo1_build_dns_placed_stat.stat.isreg
+        quiet: true
+        fail_msg: >-
+          {{ demo1_build_dns_token_file }} is a link or is not a regular file, so nothing is written
+          there. Remove it, and the next delivery places the file.
+
+    - name: Make the root-only directory the DNS file lives in
+      ansible.builtin.file:
+        path: '{{ demo1_build_dns_token_file | dirname }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+
+    # copy does not keep the group and mode of a file it replaces, so both are stated. A file
+    # _dns_file.yml has already given to the edge image's group stays so; any other, a new one
+    # included, is root's alone.
+    - name: Copy the delivered DNS file into place, root-only unless it is already converged
+      vars:
+        demo1_build_dns_converged: >-
+          {{ demo1_build_dns_placed_stat.stat.exists
+             and demo1_build_dns_placed_stat.stat.gid == demo1_build_dns_token_gid
+             and demo1_build_dns_placed_stat.stat.mode == demo1_build_dns_token_mode }}
+      ansible.builtin.copy:
+        src: '{{ demo1_build_dns_delivered_file }}'
+        remote_src: true
+        dest: '{{ demo1_build_dns_token_file }}'
+        owner: root
+        group: '{{ demo1_build_dns_token_gid if demo1_build_dns_converged else 0 }}'
+        mode: "{{ demo1_build_dns_token_mode if demo1_build_dns_converged else '0600' }}"
+      no_log: true
+      diff: false

@@ -14,7 +14,7 @@ import service_register as sr
 import yaml  # type: ignore[import-untyped]
 
 TODAY = date(2026, 12, 8)
-WORKFLOW = "ansible-delivery.yml"
+WORKFLOW = "release.yml"
 ENVIRONMENT = "ansible-hosts"
 
 

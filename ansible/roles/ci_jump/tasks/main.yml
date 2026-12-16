@@ -1,7 +1,8 @@
 ---
 # Order matters. The report always runs and only reads, so the plan of a host shows what its key
-# files hold before anything is enabled. With the flag false that is all the role does: it writes
-# nothing, and every task reports no change. With the flag true the inputs and the host are
+# files hold before anything is enabled. With the flag false the role writes nothing; it only
+# removes what an earlier release recorded as delivered and this one does not declare (_retire.yml),
+# and on a host with nothing of the kind every task reports no change. With the flag true the inputs and the host are
 # judged first (_guards.yml), then the root-owned key file and the sshd drop-in are written,
 # checked, reloaded and read back (_write.yml, which includes _readback.yml). Both files are
 # made from the one destination list, ci_jump_destinations. The second account, when its own flag
@@ -38,6 +39,13 @@
   ansible.builtin.import_tasks: _guards_spool.yml
   when: ci_jump_spool_manage_keys | bool
 
+# What an earlier release delivered and this one does not is taken away here, before the writes and
+# after every guard, whatever the flags say: a flag turned off declares nothing, so the files its
+# release placed go (_retire.yml, and README, "What it removes when a release stops managing the
+# keys"). Inert on a host where nothing is recorded as delivered and not declared.
+- name: Remove what an earlier release delivered and this one does not, check sshd and reload it
+  ansible.builtin.import_tasks: _retire.yml
+
 - name: Write the key file and the sshd drop-in, check them, reload sshd and read them back
   ansible.builtin.import_tasks: _write.yml
   when: ci_jump_manage_keys | bool
@@ -45,3 +53,7 @@
 - name: Write the spool account's key file and sshd drop-in, check them, reload sshd and read them back
   ansible.builtin.import_tasks: _write_spool.yml
   when: ci_jump_spool_manage_keys | bool
+
+# Last: the record says what this release delivered, once everything above has succeeded.
+- name: Record what the present release delivered
+  ansible.builtin.import_tasks: _record.yml

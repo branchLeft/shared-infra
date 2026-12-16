@@ -1,13 +1,14 @@
 ---
 # Generates /etc/branchleft/edge.env on a host whose owner turned generation on (README,
 # "Generated secrets file"). _run.yml includes this file only when edge_stack_generate_env is
-# true, so edge1, which leaves it false, never runs a task here. It runs only when the file is
+# true, so a host that leaves it false never runs a task here. It runs only when the file is
 # absent: a file that is there, of any content, is never regenerated, and _assert.yml still
 # refuses a wrong owner, mode or kind of file.
 #
 # No task prints a value. The key is made on the host and held in one no_log register that only
 # the copy reads, and the copy is no_log and diff: false. The mailbox is checked before anything
-# is made, so an empty placeholder in owner_vars/edget.yml stops the run with nothing written.
+# is made, so an empty placeholder in owner_vars/edget.yml or owner_vars/edge1.yml stops the run
+# with nothing written.
 
 - name: Look for the secrets file before anything is generated
   ansible.builtin.stat:
@@ -27,7 +28,8 @@
       - edge_stack_acme_email is match('^[^@\s]+@[^@\s]+\.[^@\s]+\Z')
     quiet: true
     fail_msg: >-
-      edge_stack_acme_email in owner_vars/edget.yml must be the owner's mailbox before
+      edge_stack_acme_email in owner_vars/edget.yml or owner_vars/edge1.yml must be the owner's
+      mailbox before
       {{ edge_stack_env_file }} can be generated. Nothing was written.
   when: edge_stack_env_generate_due | bool
 

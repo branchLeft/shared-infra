@@ -526,7 +526,9 @@
 # The account's name is the host's one optional input (host_inputs_optional_by_host): the file may
 # leave it out until the owner has seeded it, which is what lets the plan that delivers the
 # seeding tool pass. So the role has to be inert without it and has to refuse a flag that
-# is on without it. Neither case is given a name at all, so the variable is undefined.
+# is on without it. Neither case is given a name at all, so the variable is undefined. With the
+# flag off the role removes what its record says it delivered (the first play recorded it), so
+# the case ends by delivering the files again for the checks that follow.
 - name: Run the role with no account name set
   hosts: all
   gather_facts: false
@@ -534,21 +536,24 @@
   tags: [molecule-idempotence-notest]
   vars:
     unseeded_key_file: /etc/ssh/authorized_keys.d/branchleft-jump
+    unseeded_dropin: /etc/ssh/sshd_config.d/40-branchleft-jump.conf
   tasks:
     - name: No account name, flag off, then flag on
       when: not ansible_check_mode
       block:
-        - name: Look at the delivered key file
-          ansible.builtin.stat:
-            path: '{{ unseeded_key_file }}'
-            checksum_algorithm: sha256
-          register: ci_jump_unseeded_before
-
-        - name: With the flag off the role reports and goes on, whatever the name is
+        - name: With the flag off the role reports, removes what it recorded and goes on, whatever the name is
           ansible.builtin.include_role:
             name: branchleft.ci_jump
           vars:
             ci_jump_manage_keys: false
+
+        - name: Look at the key file and the drop-in the flag off removed
+          ansible.builtin.stat:
+            path: '{{ item }}'
+          loop:
+            - '{{ unseeded_key_file }}'
+            - '{{ unseeded_dropin }}'
+          register: ci_jump_unseeded_before
 
         - name: With the flag on and no name the role stops with its own code
           block:
@@ -575,16 +580,27 @@
                   The flag on with no account name did not stop at ci_jump[user-missing]:
                   {{ ansible_failed_result | to_json }}
 
-        - name: Look at the delivered key file again
+        - name: Look at the key file and the drop-in again
           ansible.builtin.stat:
-            path: '{{ unseeded_key_file }}'
-            checksum_algorithm: sha256
+            path: '{{ item }}'
+          loop:
+            - '{{ unseeded_key_file }}'
+            - '{{ unseeded_dropin }}'
           register: ci_jump_unseeded_after
 
-        - name: Assert neither run touched the host, and no name was ever set
+        - name: Assert the flag off removed both files, the flag on without a name wrote nothing, and no name was set
           ansible.builtin.assert:
             that:
-              - ci_jump_unseeded_before.stat.checksum == ci_jump_unseeded_after.stat.checksum
+              - not ci_jump_unseeded_before.results[0].stat.exists
+              - not ci_jump_unseeded_before.results[1].stat.exists
+              - not ci_jump_unseeded_after.results[0].stat.exists
+              - not ci_jump_unseeded_after.results[1].stat.exists
               - ci_jump_user is not defined
             quiet: true
-            fail_msg: A run with no account name changed the key file or set a name.
+            fail_msg: >-
+              The flag off left a file the record lists, or the flag on without a name wrote one,
+              or a name was set.
+
+        # The checks that follow read the delivered files.
+        - name: Deliver the files again with the scenario's values
+          ansible.builtin.include_tasks: '{{ playbook_dir }}/../default/tasks/apply_role.yml'

@@ -1,0 +1,13 @@
+---
+# Last of the run, so the record says what the host holds once everything above has succeeded: the
+# paths the present release declares, each with the sha256 it has now. A run that failed before
+# this point records nothing, and the next run does the sweep again from the record it has. On a
+# host with no record the first run adopts what the release places and removes nothing (the
+# module's own rule): a key file an earlier release wrote becomes recorded here while a key is
+# declared. Check mode writes nothing.
+- name: Record what the present release delivered
+  owned_paths:
+    state: record
+    owner: '{{ host_look_owner }}'
+    roots: '{{ host_look_roots }}'
+    declared: '{{ host_look_declared }}'

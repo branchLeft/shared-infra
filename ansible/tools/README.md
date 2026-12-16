@@ -118,14 +118,10 @@ step that adds the twelfth key, as root on the host:
 `python3 -I seed_host_inputs.py --host edge1 --set ci_jump_user`. Do not run the fill step with `--replace` between a `--set` and the apply that delivers it:
 the fill reads the live files, which still hold the old value.
 
-The broker tunnel's two ops1 inputs (`broker_tunnel_client_demo1_address`,
-`broker_tunnel_client_demo1_host_key`) are optional and set-only: the fill never asks for them,
-and the owner adds each once with `--host ops1 --set KEY` when the tunnel is turned on.
-
 The provisioning controller's two jump account names on ops1
 (`provisioning_controller_host_edge1_jump_user`, `provisioning_controller_host_edget_jump_user`) and
 the address of the demo tenant's Ghost owner (`provisioning_controller_host_demo_tenant_owner_email`)
-are optional and set-only in the same way. The fill never asks for them; each is typed once, at a hidden
+are optional and set-only. The fill never asks for them; each is typed once, at a hidden
 prompt, with `--host ops1 --set KEY` (run as root on ops1, after the apply that delivers this tool and
 the loader row). Each name is never printed. Run them one at a time:
 
@@ -359,7 +355,7 @@ check's fixed steps, then prints named fields from them. The answer is in the jo
 world-readable because this repository is public, so it holds fixed fields and nothing else (below).
 
 **One home.** `host_look.py` holds the list of hosts (`app1`, `appt1`, `db1`, `dbt1`, `demo1`,
-`edge1`, `edget`, `ops1`; never `mx1`), the table of checks and the schema of the fields
+`edge1`, `edget`, `micros1`, `ops1`; never `mx1`), the table of checks and the schema of the fields
 each may print. The jump chain is cut by host name: `edge1` connects with no jump, `edget` connects
 through `edge1` alone, and every other host through the full chain. The target's address must be the one
 its own jump secret names (`SSH_JUMP_HOST` for `edge1`, `SSH_JUMP2_HOST` for `edget`); a mismatch is
@@ -546,6 +542,29 @@ the controller's journal. A number is a non-negative integer of at most nine dig
 in `fields_rejected`. No line, row, id, tenant or database message is printed. A journal with no such
 line prints no field (a controller that does not print it yet).
 
+`controller-pass` also reads the portal database once, by `docker exec` of a fixed `sh -c` script into
+`control-plane-db-1` (the one `docker exec` the look runs; `PORTAL_DB_ARGVS` holds it by exact match).
+The script passes the password by its variable name inside the container, asks the server for a
+read-only session, and prints one line that is read, never shown: `database_migrations_applied` (the
+count in drizzle's migration table), `database_migrations_last_applied` (its last UTC time), and the
+flags `database_approval_table`, `database_controller_role` (`portal_controller`) and
+`database_controller_login` (`portal_controller_login`). drizzle keeps no migration names, only a
+hash and a time, so names cannot be printed. Any other answer prints `database_status: unreadable`
+and nothing else.
+
+`backup-status` (ops1) is one named read, no command: the two metric
+files the control-plane backup program writes in `/var/lib/branchleft/backup-worker-exporter`. It
+prints the metric file states, the UTC times of the last `shipped_offsite` and `verified_on_host`
+stages, the age of the newest stored copy in whole hours (`backup_shipped_offsite_age_hours`), the
+last failure time, and `backup_failed_after_last_ship`. A file that is not `ok` prints its state word
+and no time. The program records no restore or offsite-check result on the host, so none is printed.
+
+`resources` (any host) is one named read, no command: `/proc/meminfo` and `statvfs` of `/`,
+`/var/backups` and `/var/lib/docker`. It prints `mem_total_mib`, `mem_available_mib`, `swap_total_mib`
+and `swap_free_mib` (MiB), and for each filesystem its `_total_mib` and `_free_mib`, where free is the
+space an unprivileged user may use. A value that cannot be read, and a path that does not exist, prints
+`absent`; no path is printed. `/` is allowed for this read alone.
+
 Second batch, the same rules (no new check name). `delivery` (demo1) prints `demo_content_volumes`,
 `demo_content_media_files` and `demo_content_media_capped`: the file count under `images`, `media`
 and `files` of each `ghost-<slug>-content` volume's data (a `size` directory under `images` left out,
@@ -678,6 +697,146 @@ the `backup_worker` role); wiring a host to call this tool is a separate change.
 alone (the Professional site is not first, red) and against the tool (first, green). The tests also
 hold the default window to 7 and a wider window to be a parameter, not a constant.
 
+## health_gate.py: is the host healthy after a release?
+
+    health_gate.py --mode apply|step|return|check --commit SHA --manifest FILE --state-dir DIR
+                   [--tenants-file FILE]
+
+Runs on the host, from the checkout being applied, after a release. The pull program calls it only on a
+host whose `pull_trigger_health` is `report` (see `ansible/roles/pull_trigger/README.md`, "The health
+report"), and it writes the answer to its log and changes nothing else. No host sets that yet. Standard
+library only, no network.
+
+**The answer.** Standard output is exactly one line, `health=green|red|known-red count=N`. Only
+`health=green` with exit status 0 is healthy: a missing line, a usage error, a timeout, a crash or
+an answer the gate cannot read is never green. `--help`, a mistyped option or a missing one prints
+nothing on standard output (argparse's usage goes to standard error) and exits 2. Exit status: 0
+green, 10 known-red, 30 red, 20 refused (`--mode check`: the gate never runs in a plan, prints
+nothing and touches nothing), 2 usage. `count` is the number of new reds for red, the number of
+known reds for known-red, 0 for green. Every name goes to the journal (syslog tag `health-gate`), a
+tenant stack only as `tenant#INDEX`.
+
+**How it judges.** The gate reads what the host must be running from the manifest, and reads the host
+through one small interface (systemctl, the compose and Docker reads, the socket table). Green needs
+three good reads in a row and sixty seconds in which no restart count rose above its value at the
+first read. A line of host output the reader cannot parse is red.
+
+The baseline is the red set held in the host's last-good record, never the host as it is now. A red
+is `known-red` only if the record holds the same name and the same failure signature. With no
+record every red is red. A compose instance or timer the record holds and the host lacks now is red
+unless a committed removal list (or, for a tenant stack, the file `tenant_compose` writes) names
+it, as is a unit, a port or any name the record holds that the new manifest no longer lists.
+
+The verdict is stored per commit when the host was really observed; a stored red is never turned
+green, and a stored green is replayed only while the last-good record names that same commit. A
+return re-reads the host, never lifts a stored red, and records only the commit the record already
+names.
+
+**The manifest** (`--manifest`, JSON, schema 1, unknown keys refused), repo-public names only. It
+is read without following a link, at most 1 MiB, and only if no one but its owner can write it. An
+empty manifest (no unit, timer, compose instance and port) is refused, since it would pass any host.
+
+- `schema` (1), `host` (a short name), `tenants` (true where the host runs tenant stacks).
+- `units`: services that must be active. `timers`: `{timer, service}` pairs, the timer active and
+  the service's last run not failed. `ports`: TCP ports that must be listening.
+- `compose`: `{instance, services}`, one `branchleft-compose@INSTANCE` unit active and each listed
+  service running and not unhealthy (an empty list judges every container of the instance).
+- `removed`: `{compose, timers, units, ports}`, all four lists required (they may be empty): the
+  committed list that lets a name the record holds be gone from the manifest. A removed name may
+  not also be declared.
+- `window_seconds` (optional, 70 to 120, default 120): how long reads may go on while looking for
+  the quiet minute and three good reads.
+
+**What it reads, and what is red.** One small interface (`Reader`) over `systemctl show`,
+`systemctl list-units`, `docker ps` and `docker inspect` by compose project label,
+`docker compose config --services`, and `ss`; the tests use a fake and the real one is
+`SystemReader`. Red: a declared unit, timer, instance or service missing, not active, failed,
+unhealthy or not running; a port closed; a failed unit nobody declared; a failed compose unit
+nobody declared (an undeclared stopped one is ignored); a restart count that moved; and any line
+of a `systemctl` listing the reader cannot parse (for example a failed unit whose name has an
+escaped character), which is counted and named only in the journal.
+
+**Tenant stacks** are the file `tenant_compose` writes (`--tenants-file`, default
+`/etc/branchleft/tenant-compose-desired.json`): JSON `{"schema": 1, "slugs": [...], "removed":
+[...]}`, root-only. Where the manifest says the host has tenants, a missing or unreadable file is
+red; otherwise it is not read. An instance is good only when every service its compose file
+defines (read by Compose itself from the stack's directory) has a container that is running and
+not unhealthy. A container that exited 0 is good only where that service's restart policy is
+`no`; a service defined and never created is red; a compose file that defines no service is red.
+
+**Green** is three good reads in a row, five seconds apart, after a fifteen second settle, and at
+least 60 seconds with no restart count above its value at the first read after the settle. Any
+change of a count starts that minute again (the new value then holds), so a unit that restarts
+every 20 seconds is red though no two reads in a row catch it twice. A red read starts the count
+of good reads again; the window ends the reading, and a window without both is red. The whole gate
+has 150 seconds (the program that asks it stops it at 170, so it ends with its own answer first). Each read is a command in its own process group and is killed with it when its
+time is spent; the real entry also arms a signal backstop just past the deadline that answers red
+and leaves. A timeout is red. **A service that restarts less often than once a minute is not
+seen**: one that restarts every two minutes can pass.
+
+**The record** is `DIR/health-record.json`, one root-only file, written whole and durably (a
+synced temporary file renamed over it) and only for a green or known-red verdict:
+`{"schema", "commit", "red": [{"name", "signature"}], "present": ["compose:X", "tenant:X",
+"timer:X", "unit:X", "port:N"]}`. `present` holds every unit, timer, compose instance, tenant
+stack and port the release judged. The baseline of a release is the record's `red` set and
+nothing else, never the host as it is. A red is `known-red` only with the same name and the same
+failure signature (a unit's is `ActiveState.SubState.Result` and its exit status); with no record
+every red is red; a damaged record is red and is left alone. A name in `present` that the new
+manifest no longer judges, or the host lacks now, is red (`absent`, never known) unless `removed`
+or, for a tenant stack, the tenant file's `removed` names it. So a release cannot hide a break by
+dropping the thing from its own manifest.
+
+**The verdict** is `DIR/health-verdicts/COMMIT.json`, written before the record. A red that was
+seen on the host is kept: asking again about that commit gets the same red, so a cut session
+asked twice cannot turn a red green. A red that is the gate's own trouble (an unreadable manifest
+or record, a timeout, a crash, a return to a commit the record does not name) is answered red but
+not kept, and the commit may be judged again. If a run ends in a timeout or an unreadable read and
+its latest complete read was red, that red is kept with the trouble; a red seen early and followed
+by complete good reads is a slow start and is not. A stored green or known-red is replayed only
+while the last-good record exists, reads cleanly and names that same commit; otherwise the host
+is judged again, and the older verdict of that commit is deleted before the new judging starts (if
+the deletion fails the answer is red), so a crash, timeout or kill later leaves nothing to
+replay. The verdict is written first and the record second, so a write that fails between
+them (a full disk, a kill) leaves a green no record names, which is never replayed. `--mode return`
+reads the host again and never lifts a stored red, and it records last good only for the commit
+the record already names; a return to any other commit is red and records nothing. A damaged
+verdict file is red. Files are mode 0600 in a directory of mode 0700 owned by the user running the
+gate; a link, another owner or any group or other bit is refused. One file lock serialises the gate.
+
+**Standing faults: strict, and no way to admit one.** A host with a fault that was there before
+the gate (a failed unit, a closed port) is red until the fault is fixed; only a record already
+holding the same name and signature makes it known-red, and no flag or file admits one. So before
+the pull program acts on the answer, the gate runs on each host in **report-only mode** (called
+after an apply, its answer logged and ignored), so standing faults are found and fixed first.
+
+**For the wiring change** (the pull program calls the gate): call it only after an apply of that
+exact commit succeeded; treat anything other than exit 0 plus the exact line `health=green
+count=0` as red; ask again at most once; put the manifests and their `removed` lists under
+CODEOWNERS, since a release that edits its own manifest chooses what is judged; and measure, on a
+real host with tenants, how long `docker compose config --services` takes per read, reading it
+once per run instead if it is slow.
+
+**How the record fits the pull program.** The pull program keeps `last-good` in the same kind of
+private directory, but as a bare commit it captures when the _next_ apply starts, from a release
+that proved itself with a clean second pass. The gate's record is written at the end of an apply by
+the gate, holds the red set and the present names, and is a separate file; the pull program does
+not read it and the gate does not read `last-good`.
+
+**What a container run cannot show here.** The `docker` and `systemctl` argument lists and the
+shape of what they print are read from the tool's own tests with canned answers; the pattern
+`ansible/patterns/health_gate` runs the gate against a real systemd. `docker compose config
+--services` run from the stack's directory with its image pin file is not run against a real
+tenant stack.
+
+**Sabotage.** `test_health_gate.py` breaks one mechanism at a time and requires the test that
+guards it to go red: a baseline read from live state, a vanished tenant stack ignored, a hung read
+left running, a re-ask that reads again, a name on standard output, one good read counted as
+green, a baseline that compares names only, a crash loop passing on three reads, unreadable lines
+dropped, a green replayed with no record naming it, a return that records another commit, a clean
+exit counted good whatever the policy, only the containers that exist judged, a manifest that
+hides a break or is empty, help on standard output, a manifest read through a link, and a crash
+kept as a permanent red.
+
 ## service_register.py: the check of the service register
 
     service_register.py check [--register FILE]
@@ -686,6 +845,90 @@ hold the default window to 7 and a wider window to be a parameter, not a constan
 Checks `ansible/service_register.yml` and prints each host's computed protection. It reads the
 inventory, the playbooks and the workflows and changes nothing. The fields, the rules and the way a
 service goes live are in `docs/service-register.md`.
+
+## health_lists.py: do the health lists match what the roles deliver?
+
+    health_lists.py check [--units FILE --round-trip OUTCOME [--if-present]]
+
+Each host has a list, `ansible/tools/health/HOST.json`, in the schema `health_gate.py` reads (the reader
+is imported, not copied). `ansible/tools/health/explained.json` says why a unit or compose stack that a
+role delivers is not in its host's list, with the file the reason rests on. The check reads each
+host's roles (`ansible/checks/host_roles`), the unit files those roles ship and the unit and compose
+names in their tasks, variables and handlers. It exits 1 and names the host, role and name for: a
+delivered name neither listed nor explained; a listed or explained name that no role delivers; a name
+both listed and explained; an explained file that is missing. With `--units FILE` (a container's
+`units.json`) it also goes red for a unit or timer the container shows active that the list does not
+name.
+
+In the nightly round trip, each leg of `.github/workflows/host-roundtrip.yml` runs
+`health_lists.py check --host HOST --units units.json --if-present --round-trip OUTCOME` after its round
+trip, whatever the round trip found, since its red is about going back and this is about the list. The
+output goes to the job log and the job summary alike (`tee -a`, with `pipefail`, so a red fails the
+step), headed apart from the round trip's. Its first line says what was judged, by counts only: how many
+active units and timers the container shows, how many the list or the explained file covers, and how many
+are new. A container with no active unit or timer compared nothing and is red. With no `units.json`, the
+step stays green and says the comparison was not made only when the round trip did not succeed; when the
+round trip succeeded and wrote none, it is red. A host with no list (micros1) is said to be not compared.
+The units file is judged only for its own host: a file for another host, an empty file, or one with no
+`units` list goes red.
+
+The container's units are read as the round trip's `units.json` writes them: the units the newer release
+left that the prepared container did not have, or had in another state. A unit active before the first
+apply and still active after is not in the file, so it is not judged. A unit the container shows active
+that the list does not name is red and named only when a role of the host delivers it; otherwise its name
+is withheld, because the log is public and such a name can be a tenant's, and the summary says how many. An instance of a template that a role delivers (`X@N.service` with `X@.service` shipped) is shown as `X@(withheld).service`, with the count of its instances, unless the repository names that instance literally.
+A listed name the container does not show active is not red: the container starts no compose stack and
+skips some role and host pairs, so the run prints one note with the count.
+
+It also refuses: a listed instance of a template (`X@N.service`) that no role of the host names
+literally or names as `X@{{ ... }}`; a oneshot listed under `units` whose shipped unit file lacks
+`RemainAfterExit=yes`; and an explained entry whose reason begins `off on HOST:` while a role of that
+host starts the unit in a task with no `when`. The third rule reads literal unit names only, so it
+does not see a start whose name is a variable; a role that starts an explained unit that way is not
+caught.
+
+What it does not read: names in comments, names a task computes, the system's own units (docker,
+nftables, ssh), `.path` units, because the gate's schema holds only services and timers, and the
+Docker label key `com.docker.compose.service` (a label, not a unit). The stack template
+`branchleft-compose@.service` is not a delivery of any one role.
+
+### Timers whose last run is not read
+
+A timer in a host's list may carry `"last_run": "outside"` (any other value is a manifest error).
+For such a timer the gate reads its last run no further than its service being loaded. The check
+refuses the key unless this table names the timer and why. The check reads the timer names from it.
+
+| Timer                  | Why its last run is not read                                                                                                                                                                                                                                                                                                                                             |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `snds-collector.timer` | Its service exits non-zero on any run where an outside SNDS feed is down, so a failed last run says nothing about the host. Its health file (`snds_collector_health.prom`) and the alerts `SNDSCollectorFailing` (last run failed for an hour) and `SNDSCollectorStale` (no success for 36 hours), in `hetzner/monitoring/stack/prometheus/alerts.yml`, report the feed. |
+
+Premises the lists rest on, read from the roles and owner inputs today:
+
+- `ops1`, `control-plane`: `portal`, `console` and `provisioning` carry `profiles: [apps]` in
+  `ansible/roles/control_plane/files/stack/compose.yml`. No role or owner input in the repository
+  sets `COMPOSE_PROFILES`, so those three services start only where the stack's environment file
+  carries it, which no role writes. Where it is absent they stay down and the gate reads them
+  inactive. The list names them regardless.
+- `ops1`, `ports: [8303]`: the status page publishes its port on the listen address its role sets
+  (`status_page_listen_address`). The gate reads `ss -ltn` and matches the port alone, whatever the
+  address. The status page's compose project is started by its role with no unit, so no list names
+  it; the port stands in for it.
+- `app1` and `appt1`, `"tenants": false`: nothing in the repository writes
+  `/etc/branchleft/tenant-compose-desired.json`, and the gate reads a missing file as red. Set this to
+  `true` in the same change that makes a role write that file. Until the file exists, the gate does
+  not see a stopped tenant stack on appt1.
+- `dbt1`, `exporter-account`: a long-running compose service (`restart: unless-stopped`, and its
+  program ends in `sleep infinity`), so it is listed with the other two services.
+- `edge1`, `branchleft-firewall.service`: a oneshot with `RemainAfterExit=yes`, enabled by
+  `edge_firewall` and wanted by `branchleft-nat.service`, which the role starts on this host.
+- `edge1`, `snds-collector.timer`: listed with `"last_run": "outside"` and its service. The timer must
+  be loaded and active and its service loaded; that service's failed last run is not a finding,
+  because its row in the table below gives the reason.
+
+When a role gains or loses a service, change the host's list (a unit or timer, or a compose stack
+with its services) or add or remove an explained entry with its reason and file, then run the check.
+Both files change in the same pull request as the role. Nothing on a host reads these lists yet: no
+tool writes a host's manifest from them, and `health_gate.py` runs on no host.
 
 ## host_roundtrip.py: is a commit pair returnable for a host playbook?
 
@@ -699,6 +942,8 @@ record that copies the verdict cannot lose that. It decides nothing by itself: i
 prove.
 
     host_roundtrip.py --host micros1 --older OLDER --newer NEWER [--out DIR]
+
+`--interrupt notify` is the interrupted case: the newer apply is stopped just after the first changed task that notifies a handler, before any handler runs, then the older is applied again and compared as above. The pending names it prints are the `notify` values as written, which may be a `listen` topic rather than a handler name.
 
 Result and exit code:
 
@@ -793,7 +1038,10 @@ from a template variable or a string join; a `#` line that is content of a file 
 (a comment in a template is skipped though the rendered file may keep it as a line that names a
 path); and files named in a dynamic `vars_files` entry, which is refused outright.
 
-A host needs `host_roundtrip_scenarios/HOST.yml`: `skip_roles`, `capabilities`, `extra_vars`,
+A skipped role that one commit's host playbook does not have, but the other commit's does, is not
+an error: it is skipped where it is present, and the result records `role note: NAME: role absent
+at older` (or `newer`). A skipped role that neither commit's playbook has is still refused, which
+catches a typo in the scenario. A host needs `host_roundtrip_scenarios/HOST.yml`: `skip_roles`, `capabilities`, `extra_vars`,
 `excludes` (state-name patterns), `excluded_trees` and `names_only_trees`, each with its reason (an
 item without one is refused), and optionally `HOST.prepare.yml`, the stand-in play that makes the
 container look like the provisioned host (packages first boot installs, accounts it makes,
@@ -824,6 +1072,19 @@ was (`docker layer:` in the text, `docker_layer` in the JSON), and what a contai
 Schema 2 of `result.json` (`"schema": 2`) only adds keys, each described in the next section; no
 key of schema 1 changed its name or its meaning, so a reader of the earlier file reads this one.
 
+### Accepted gaps
+
+A host listed here has no automatic return, and a result for it is never counted as a return
+proven. The list is `ansible/checks/accepted_gaps.json`, one entry per host with its reason;
+`ansible/checks/test_accepted_gaps.py` holds this section equal to it, holds the set of hosts to
+the one named in the test, and fails when a host with an entry is counted as return-proven. A
+host is added or taken off only by editing the list, this section and that test together. What
+reads the list is described in `ansible/checks/accepted_gaps.md`.
+
+- `demo1`: no automatic return; container apply and re-apply test only; a push-route return can
+  be added later. Why: the host never fetches its release (a bundle of it is pushed to the host
+  through edge1) and no return route exists for the push route.
+
 ### The runner guard: room, the pull, and whose fault a failure is
 
 `host_roundtrip_guard.py` (standard library only) holds what keeps a hosted runner's trouble from
@@ -848,14 +1109,28 @@ F MiB; the step was not begun`, before an apply can fail for want of space. `--m
 (fetched)`) and written under `image_pull`. A nested pull inside a container is not measured.
   There is no retry in the tool: a pull that fails is classed below, and a caller that re-runs on
   the class follows the rule that comes after the list of what the class holds.
-- **The class.** `failure_class` is `none` (clean), `leftover`, `not proven` or `infrastructure`,
-  with `infrastructure` naming one of the kinds below. `infrastructure` is given only to a
+- **The class.** `failure_class` is `none` (clean), `leftover`, `not proven`, `world moved` (below)
+  or `infrastructure`, with `infrastructure` naming one of the kinds below. `infrastructure` is given only to a
   `not proven` result that stopped before the comparison was complete, by the table below, and
   where there is any doubt the class is `not proven`. A job that retries on `infrastructure` retries
   a failed night, never one with a difference in it. `schema`, `harness_hash` and `scenario_hash`
   (sha256 of the harness files, the callback included, and of the host's scenario and stand-in
   play) say which tool and which scenario made the result, so a count of nights can restart when
   either changes. `return_changed_tasks` lists the tasks the return's own apply changed.
+- **The world moved.** The returned container and the control container are applied minutes apart
+  from package repositories that are not ours, so a repository can publish a release between them.
+  When every difference is a package that the returned container still holds as its first apply
+  left it (its first capture) and the control holds at another version, together with that
+  package's own files (`dpkg -L` asked of the control), its `dpkg` bookkeeping files under
+  `/var/lib/dpkg/info` and `dpkg`'s `status` and `status-old` held as the first capture had them,
+  the result is `not proven: package world moved: NAME:ARCH VERSION (returned) / VERSION (control)`,
+  class `world moved`, red (exit 3), and never clean. The differences stay listed and
+  `world_moved` in the file names the packages and both versions, nothing else. It is a reading of
+  doubt that only ever turns a `leftover` into `not proven`: one difference nothing explains, a
+  package the newer release upgraded and the return left upgraded (its returned version is not the
+  first capture's), a package on one side only, or a control that cannot be asked, and the result
+  stays `leftover`. It is made before the canary pass, which is unchanged. The fix is to run the
+  night again; the same repository state in both containers is not promised.
 
 **The rule for any reader of the class.** `infrastructure` is a label on a result that is red
 already. It changes no verdict and no exit code, and it must never excuse a run. A reader that acts
@@ -1197,7 +1472,7 @@ meant is read by no canary, and review of the rule list remains the control for 
 ### Nightly and on demand: `.github/workflows/host-roundtrip.yml`
 
 The workflow runs the tool on GitHub-hosted x86-64 runners (`ubuntu-24.04`, the image the other
-Ansible workflows hold; see "The CI runner image pin" in `ansible/README.md`) at 01:27 UTC each day
+Ansible workflows hold; see "The CI runner image pin" in `ansible/README.md`) at 16:27 UTC each day
 and on `workflow_dispatch`. It has no `pull_request` or `push` trigger, is not a required check and
 gates nothing. It has a read-only token, no secret and no environment.
 
@@ -1206,10 +1481,92 @@ only) lists the `NAME.yml` files under `host_roundtrip_scenarios/` when the run 
 `NAME.prepare.yml`, so a scenario added to the repository is covered the next night with no list to
 keep. The round trip is then a matrix of one leg per scenario, each on its own runner with a 45
 minute limit and its own job summary; `fail-fast` is off, so one leg's leftover does not hide the
-others, and the run is red if any leg is. A dispatch covers the one `host` it names (required, no
-default, and refused if it is not a scenario), with `older` and `newer`; with no commits given the
-pair is the commit before the latest change under `ansible/` -> the tip of the branch the run is on,
-chosen in each leg.
+others, and the run is red if any leg is. A dispatch covers every scenario when `host` is empty (the
+default, as the schedule does) and the one scenario it names otherwise; a name that is not a
+scenario is refused before any leg starts, and there is never a silent single default. `older` and
+`newer` name the pair and are run as named (an empty `newer` is the tip, an empty `older` the commit
+before the latest change under `ansible/`). With neither given, each leg chooses its own pair, as
+below.
+
+#### Which pair a night runs: `host_roundtrip_pick.py`
+
+A pair is two adjacent commits of the first-parent history of the branch the run is on (the older
+is the newer's first parent). Each leg reads the newest `SCAN_LIMIT` (60) pairs, newest first, for
+its own host, and runs the first that is worth running:
+
+- `empty`: the newer release changes no role the host applies (and nothing it loads): passed over.
+  The test is the reach reader the round trip itself uses (`skipped_reach.py`), asked about the
+  roles the host applies as well as the roles its scenario skips, in one reading. It is not the
+  whole of what the round trip reads: first, a pre-filter (`git diff -- ansible`) drops at once, as
+  `empty`, any pair that changes no path under `ansible/`. The reach reader also credits a role
+  with a file outside `ansible/` that the role names (the `deploy_verifier` role names this
+  workflow file), so a pair that changes only such a file is `empty` here though the round trip
+  would see a change. The pick can therefore under-count the pairs that change a host, and never
+  runs a pair the harness would refuse for what the pre-filter dropped.
+- `refused`: the pair changes a role the scenario skips, or cannot be read, so the round trip would
+  end `not proven` before a container starts: passed over.
+- `too old`: the host playbook is missing at either commit, a role the scenario skips is in
+  neither playbook, or the older commit is before the commit that added the scenario file: passed
+  over.
+- `beyond`: the newer commit landed before the tip the oldest run read ran on, so an earlier night
+  may have tested it and the record of that is gone: passed over (see the limit below).
+- `tested`: an earlier night gave a verdict on this pair (below): passed over, for at most
+  `CANDIDATE_LIMIT` (5) pairs that would have run. If all of those are tested, or none exists in 60
+  pairs, the leg has no pair: it says so in its summary, starts no container, writes the standing
+  `no pair` and proves nothing (a notice "Nothing proven tonight"; the leg is green).
+- `tried`: a leg picked this pair and gave no verdict (below) twice: passed over.
+
+Successive nights therefore cover different releases. A pair that finished with any verdict about
+the host (clean, changed nothing, or left something behind) is tested and the schedule never picks
+it again: a pair is two fixed commits, so another run could only say the same. The night that finds
+a leftover goes red, and that is the finding. A leg that gave no verdict (an infrastructure failure,
+a scenario or harness fault, not proven) is not tested: its pair is picked again, and after two
+such tries in the records read it is passed over, so it cannot block the host.
+
+How an earlier night's pair is known: the pick step prints a notice (title `Round trip pair
+picked`, message `older=ID newer=ID`), and a leg that returned clean, or whose pair changed
+nothing, prints another (title `Round trip pair tested`, message `standing=... older=ID newer=ID`;
+a leg that found a leftover prints one with `standing=leftover`). GitHub keeps both on the job. The
+next night's leg lists the last 10 completed scheduled runs of this workflow, reads its own host's
+legs (green or red) and their notices through the run's own read-only token. These are public run
+records, so no permission, secret or action is added; the one use of `github.token` is that step's
+environment, and a pin test holds it there. Artifacts are not used: downloading one needs the
+`actions: read` permission. A date-derived rotation was not used either: it would repeat or miss
+releases as commits land. If the records cannot be read the leg runs the newest pair and its
+record says `not read`, so a repeat is visible rather than silent.
+
+The limit of the records: a verdict is forgotten when its run is more than 10 runs old. A pair
+whose newer commit is not after the tip the oldest of those 10 runs ran on could have been tested
+before then, so it is passed over (`beyond`) rather than picked as if new. Every pair weighed
+therefore landed since then, and no run before then could have picked it. The cost is that on a
+quiet stretch the legs say "Nothing proven tonight" rather than reach back to older releases. At
+the pace of the last 30 days (24 first-parent commits a day on average; 120 in the quietest 10
+days) the 60 pairs scanned span about two and a half days, so the horizon seldom binds; it is what
+keeps this true on a quiet week.
+
+Coverage is said per host, because one pair is tested a night and most are not. The pick step's
+summary and the last job each print, for every host, how many pairs that change it were seen since
+last night's run (the pairs after the tip of the newest completed scheduled run; when that tip is not
+among the 60 pairs scanned, the newest 60 are counted and the line says so) and how many of those
+are not tested, counting the pair run tonight as tested. On ops1 at the time of writing, 57 of the
+newest 240 pairs change the host, about 5.7 a day against one test a night, so about four in five are
+never tested; nothing here changes that, it is now stated each night.
+
+A cancelled leg is never read as a verdict, but a leg that printed the `picked` notice and ended
+`cancelled` (a pair that hangs until `timeout-minutes` ends so) counts as one try, so a hanging
+pair is passed over after two nights. Only completed scheduled runs of this workflow on `main` are
+read: the query asks for them, and each run listed is checked for its event, status, branch and
+workflow path again. A reply cut short or malformed is treated as unreadable history: the leg runs
+the newest pair and its record says `not read`. The link on a leftover line must be a run of this
+repository, or the record is not read.
+
+For every leftover notice in the runs it reads, a leg records the host, pair and run, and the last
+job prints one line for each: `left something behind; not re-run, the commits are fixed`. That line
+alone does not make the run red.
+
+The last job prints, for each host, the pair that ran and why: how many newer pairs were passed
+over and why, and whether the history was read. A host is named there by its scenario file's name,
+which is in this repository; no value is printed.
 
 Every run is its own concurrency group (`github.workflow` and the run id), and nothing is
 cancelled. A group shared by runs would let a newer pending run replace an older pending one,
@@ -1227,12 +1584,38 @@ repository is public. The full tool output is in the job log. A line of a kind i
 listed as unreadable under a red alert and never dropped. A verdict it does not know, or a clean
 verdict that lists a difference or a canary not seen, prints "result not understood", never
 "matched", and the summary step exits non-zero, as it does for a missing or unreadable result file.
-A pair whose newer release changed nothing on the host prints that nothing was proven tonight.
+No leg's summary says the host matched the control: a clean return says it left no difference in
+what the capture reads, and a result describes a playbook in containers, not a machine.
 Every leg's summary names the pair it ran (the older and newer commit, short ids, taken from the
 result or else from the pair the workflow chose, so a leg that stopped before it wrote a result
-still names it) and has one line, "Proved that night", saying what the leg proved: the return
-matched the control, a leftover was found, or nothing. The canary reason (`canaries.reason`) is
-shown whenever there is one, beside a `leftover` as well as under `not proven`.
+still names it) and has one line, "Proved that night", saying what the leg proved: no difference
+from the control, a leftover, or nothing. The canary reason (`canaries.reason`) is shown whenever
+there is one, beside a `leftover` as well as under `not proven`.
+
+A leg that proved nothing is visible outside its summary text. A pair whose newer release changed
+nothing on the host leaves the leg green, with a notice annotation ("Nothing proven tonight"), and
+the heading of its summary says nothing was proven tonight; so does the heading of a leg that is
+not proven, left no result or left one the summary did not understand (those legs are red). Each
+leg keeps a one-line proof file, and the last job (`tally`) says "N of M legs proved something",
+where M is the number of legs the matrix started. A leg proves something only if it returned clean
+or found a leftover. A night where no leg proved anything is green when no leg is red and says so
+in one prominent line; it never names a leg, and it never decides whether the run is red.
+
+The summary reads `result.json` schema 2. A `failure_class` other than `none` is shown with its
+kind (`infrastructure` has one of: disk, image pull, Docker daemon, download refused by the
+server, package mirror, registry reply) in plain words, with the rule beside it: the class is a
+label for whoever decides what to do about it, the run is red, and nothing is excused. A class or
+kind the summary does not know is shown as the tool wrote it, never dropped, and a field it does
+not know is ignored. A `not proven` shows every line of the reason as the tool printed it, the
+runner's lowest free disk beside its floor, and how long the image pull took.
+
+The tool itself prints no values; hiding in the summary is a second lock, because the repository is
+public. It hides IPv4 and IPv6 addresses (any textual form: compressed, bracketed with a port, with
+a zone), long encoded values (a run of 32 or more letters and digits that is mixed case or hex; a
+`/` ends a run, so a path stays readable) and the scenario's name (as a whole word, so
+`/opt/app1/bin/app1-run` prints as `/opt/[host]/bin/[host]-run` and `myapp1` is left alone). It does
+not hide a host name other than the scenario's, a short key, a MAC address, a time or a `::` in a
+C++ or Ansible name; an eight-group string of hex pairs reads as an IPv6 address and is hidden.
 
 `workflow_dispatch` appears in the Actions tab only once the file is on the default branch, so the
 workflow cannot be run from a branch before it merges.

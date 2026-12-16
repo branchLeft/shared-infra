@@ -19,14 +19,14 @@ delivered by the same role, `ansible/roles/edge_stack`, selected by
    (`hetzner/edge/render.md`, "Host scope of the Ghost files"). `render.test.ts` scans every
    rendered and every committed file for every name the estate registry serves or
    redirects, and for the estate's domain, and fails on one.
-2. **One catch-all and no site.** The Caddyfile has the same global options and probe
-   listeners as the estate's, a metrics listener, and one block on `:80` that answers
-   every request no tenant block claims with 503 (the throttle and the bouncer in front,
-   no AppSec, which has nothing to inspect on a refused request). With no tenant block
-   the edge therefore answers 503 for every name and serves nothing. Tenant blocks and
-   on-demand certificates are #1802 and #3823; the catch-all is what an unregistered
-   name keeps getting after they land. No `:443` block is rendered, so a TLS handshake for
-   a name with no certificate fails and nothing is issued for it.
+2. **One catch-all, and one tenant site that holds no name.** The Caddyfile has the same
+   global options and probe listeners as the estate's, a metrics listener, one block on `:80`
+   that answers every request no route claims with 503 (the throttle and the bouncer in
+   front, no AppSec, which has nothing to inspect on a refused request), and one block on
+   `:443`, the tenant site. Both read the routes file the host holds (see "Tenant names are
+   data"); with no route the edge answers 503 for every name, redirects none and serves
+   nothing. The `:80` catch-all is what an unregistered name keeps getting, and the tenant
+   site completes a handshake only for a name the certificate check admits.
 3. **Fewer CrowdSec files.** The Nextcloud profile and the verified-session whitelist are
    the estate's and have no tenant counterpart yet: nothing on this edge is Nextcloud, and
    no site here verifies sessions with the edge. Compose does not mount a `parsers`
@@ -36,6 +36,65 @@ delivered by the same role, `ansible/roles/edge_stack`, selected by
 
 The posture is spelled out in `TENANT_POSTURE`, with the estate's values today, so a
 posture change on one edge does not move the other.
+
+## Tenant names are data
+
+No file here holds a tenant's name or backend. Two things the host holds decide what this edge
+serves, and both are written by one program, `branchleft-edge-entry`
+(`hetzner/edge-t/entry/`), under one lock, from the same descriptor files:
+
+- **The descriptor directory** (`/var/lib/branchleft/edge-descriptors`, one `<slug>.json` per
+  published tenant). The certificate check reads it and admits a name only if a descriptor
+  serves it.
+- **The routes file** (`/etc/branchleft/edge-tenants/routes.map`, Compose mounts the directory
+  read-only at `/etc/caddy-tenants`). One `<hostname> <address>:<port>` line per published
+  tenant. Caddy `map`s the request's Host to the backend on it. A Host it does not hold maps to
+  nothing and is answered 503; the proxy is reachable only through the match on a found backend.
+  The program writes a line only after it has checked the hostname and backend against the
+  patterns below, so the file is never Caddyfile text a descriptor could choose.
+
+A request is admitted, and routed, in this order:
+
+1. **TLS.** The handshake names a host (SNI). Caddy asks the certificate check
+   (`http://odask:9000/`, the compose service that part of the work adds) whether it is served,
+   before any order. A refusal, or no answer, fails the handshake and nothing is issued. No
+   check is running today, so no handshake completes and no certificate is ordered.
+2. **Strict SNI.** The server `tenant_https` refuses with 421 a request whose Host is not the name
+   the handshake asked for, so a certificate for one tenant's name never carries a request for
+   another's backend.
+3. **The route.** The Host is looked up in the routes file; a name admitted by the check and
+   missing from the file is 503, and so is a spelling the file does not hold (upper case).
+4. **The protections.** Throttle, bouncer, AppSec, the Ghost setup refusal, the break-glass strip,
+   the upload guard and the blocked page are the estate's own lines for a Ghost site. What the
+   estate takes from its registry per site, and this edge will take from the descriptor, is not
+   read yet: the content policy and its script hashes, the passphrase gate, the request body limit
+   (`TENANT_REQUEST_BODY_MAX`, one value for every tenant until then) and the path exemptions.
+   Until the first of those lands no tenant name is to be published.
+
+### What the program refuses
+
+`publish SLUG` takes one descriptor on stdin (64 KiB at most) and writes nothing unless all of
+these hold: the slug matches `^[a-z0-9-]{1,63}$` and the descriptor's `slug`; `kind` is `tenant`;
+the hostname is a plain name by render-core's own rules (`ours`: a label under the platform zone;
+`theirs`: a name outside every domain the estate owns, no upper case, no trailing dot, no
+numeric last label); `siteUrl` is exactly `https://` and that name; `appHostIp` is an RFC 1918
+address and `ports.a` a whole number from 1024 to 65535; and **no other tenant's descriptor
+already holds the name or the backend** (the estate renderer's two checks, one hostname and one
+backend per site, applied to data). It stores only what the edge reads (`kind`, `slug`, `siteUrl`,
+the hostname's own fields, `appHostIp`, `ports.a`, `version`): the file is world-readable, so an owner's
+address or a database setting in the descriptor it was given never lands. Exit codes: 0 done; 1 refused, permanent; 2 usage; 3 failed
+on the host (the zone file or a directory is missing, a write failed), which a retry heals.
+
+Two descriptors that share a name or a backend despite that (a file placed by hand) are served
+to neither: the routes file leaves both out, and the certificate check, which has no such rule
+today, still admits the name. Closing that is the check's own change.
+
+### What the host supplies
+
+`/etc/branchleft/edge-zones.json`: `{"platformZone": "...", "ownedDomains": ["..."]}`, the two
+values the certificate check also takes. The directories above and the program's install, its
+account and its forced-command key line are the roles' (not in this change); the program
+refuses with exit 3 while the zone file is absent.
 
 ## What is held equal to the estate's, and how
 

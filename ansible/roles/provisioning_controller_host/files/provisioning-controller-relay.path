@@ -1,4 +1,5 @@
-# Starts the approvals relay when the provisioning API changes its ledger of recorded approvals.
+# Starts the relay when the provisioning API changes its ledger of recorded approvals or its owners
+# file (the owner address the controller reads at the secrets step; the API writes it before the ledger).
 # Installed and enabled by the provisioning_controller_host role. It is on whether or not the
 # controller's digest is set: the relay only copies entries into the controller's ledger, and the
 # controller's own pass stays held until its digest is set.
@@ -7,6 +8,7 @@ Description=Provisioning approvals relay, the API's ledger changed
 
 [Path]
 PathChanged=/var/lib/branchleft/control-plane/provisioning/approvals.json
+PathChanged=/var/lib/branchleft/control-plane/provisioning/owners.json
 Unit=provisioning-controller-relay.service
 
 [Install]

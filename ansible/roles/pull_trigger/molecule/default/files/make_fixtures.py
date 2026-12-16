@@ -75,6 +75,30 @@ def playbook(marker: str, fail: bool = False) -> str:
     return f"{header}{task}{step_tasks()}"
 
 
+GATE_PATH = "ansible/tools/health_gate.py"
+HEALTH_LIST_PATH = "ansible/tools/health/host.json"
+HEALTH_EXPLAINED_PATH = "ansible/tools/health/explained.json"
+# Where each stand-in gate records that it ran, and the checkout it ran from.
+GATE_MARK = "/var/tmp/ptt/health-marks.txt"  # noqa: S108 - a fixture of the test container only
+
+
+def gate(word: str, count: int, code: int, hang: bool = False) -> str:
+    """Return a stand-in health gate: it records the file it ran from, then prints the answer.
+
+    A hanging gate sleeps far longer than the scenario's limit, so the program must kill it.
+    """
+    wait = "time.sleep(120)\n" if hang else ""
+    return (
+        "#!/usr/bin/python3\n"
+        "import sys, time\n"
+        f"with open({GATE_MARK!r}, 'a', encoding='utf-8') as handle:\n"
+        "    handle.write(__file__ + '\\n')\n"
+        f"{wait}"
+        f"print('health={word} count={count}')\n"
+        f"sys.exit({code})\n"
+    )
+
+
 class Signer:
     """How one commit is signed: an SSH key file, an OpenPGP key, or not at all."""
 
@@ -230,7 +254,58 @@ def main(push: bool = False) -> int:
     ids["broken"] = commit(
         work, {PLAYBOOK: playbook("BROKEN", fail=True)}, ids["dir_link_outside"], "broken", a
     )
-    ids["tip"] = commit(work, {PLAYBOOK: playbook(markers["tip"])}, ids["broken"], "tip", a)
+    # The health report: a stand-in gate and a list for the host, then a commit with the list but no
+    # explained file, then a green, a red and a gate that hangs, each with the explained file. The
+    # commit with no explained file sits first, so the three that follow carry the file explicitly.
+    # They sit below the tip, so main still holds every earlier commit.
+    ids["health_no_explained"] = commit(
+        work,
+        {
+            PLAYBOOK: playbook("HEALTH_NO_EXPLAINED"),
+            GATE_PATH: gate("green", 0, 0),
+            HEALTH_LIST_PATH: "{}\n",
+        },
+        ids["broken"],
+        "health without explained",
+        a,
+    )
+    ids["health_green"] = commit(
+        work,
+        {
+            PLAYBOOK: playbook("HEALTH_GREEN"),
+            GATE_PATH: gate("green", 0, 0),
+            HEALTH_LIST_PATH: "{}\n",
+            HEALTH_EXPLAINED_PATH: "{}\n",
+        },
+        ids["health_no_explained"],
+        "health green",
+        a,
+    )
+    ids["health_red"] = commit(
+        work,
+        {
+            PLAYBOOK: playbook("HEALTH_RED"),
+            GATE_PATH: gate("red", 2, 30),
+            HEALTH_LIST_PATH: "{}\n",
+            HEALTH_EXPLAINED_PATH: "{}\n",
+        },
+        ids["health_green"],
+        "health red",
+        a,
+    )
+    ids["health_hang"] = commit(
+        work,
+        {
+            PLAYBOOK: playbook("HEALTH_HANG"),
+            GATE_PATH: gate("green", 0, 0, hang=True),
+            HEALTH_LIST_PATH: "{}\n",
+            HEALTH_EXPLAINED_PATH: "{}\n",
+        },
+        ids["health_red"],
+        "health hang",
+        a,
+    )
+    ids["tip"] = commit(work, {PLAYBOOK: playbook(markers["tip"])}, ids["health_hang"], "tip", a)
     ids["side"] = commit(work, {PLAYBOOK: playbook("SIDE")}, ids["good"], "side", a)
     for branch, sha in (("main", ids["tip"]), ("side", ids["side"])):
         run(["git", "push", "-q", "--force", str(remote), f"{sha}:refs/heads/{branch}"], cwd=work)

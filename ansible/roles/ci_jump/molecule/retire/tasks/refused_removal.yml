@@ -1,0 +1,20 @@
+---
+# Test scaffolding. One try of the removal over a configuration sshd refuses: it must stop at the
+# check, so a try that goes on is a failure of the case.
+- name: Apply the role with the flag false over a configuration sshd refuses
+  block:
+    - name: Apply the role with the flag false
+      ansible.builtin.include_tasks: '{{ playbook_dir }}/tasks/flag_off.yml'
+
+    - name: Fail if the role went on over a configuration sshd refuses
+      ansible.builtin.fail:
+        msg: The role removed its files and went on over a configuration sshd refuses.
+  rescue:
+    - name: Assert the try stopped at the check, with the previous files restored
+      ansible.builtin.assert:
+        that:
+          - "'previous files restored' in (ansible_failed_result.msg | default(''))"
+        quiet: true
+        fail_msg: >-
+          The try did not stop at the check with the previous files restored:
+          {{ ansible_failed_result | to_json }}

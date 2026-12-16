@@ -6,9 +6,11 @@ See test_workflow_concurrency.comments.md, block 1.
 
 from __future__ import annotations
 
+import ast
 import pathlib
 import re
 import unittest
+from collections.abc import Iterator
 
 import yaml
 
@@ -236,8 +238,11 @@ def job_problems(
     top_group: object,
     workflow_label: str,
     others: tuple[tuple[str, object, str], ...] = (),
+    cancel_ok: bool = False,
 ) -> list[str]:
     """A job never cancels, and never takes the workflow's own group or another workflow's.
+
+    cancel_ok is set only by approve_cancel_problems, for the one job it accepts.
 
     See test_workflow_concurrency.comments.md, block 5.
     """
@@ -265,10 +270,115 @@ def job_problems(
                     f"so the two workflows' runs would queue on one another: {group!r}"
                 )
                 break
-    problem = cancel_problem(where, config)
+    problem = None if cancel_ok else cancel_problem(where, config)
     if problem:
         found.append(f"{name}: {problem}")
     return found
+
+
+RELEASE_FILE = "release.yml"
+RELEASE_APPROVE_JOB = "approve"
+RELEASE_APPROVE_GROUP = "release-approve"
+FOLLOW_ON_JOBS = frozenset({"follow-on", "follow-on-held"})
+FOLLOW_ON_STEP = "python3 ansible/checks/release_steps.py follow-on"
+DELIVER_SUCCESS = "needs.deliver.result == 'success'"
+
+
+def group_of(config: object) -> object:
+    """The group a job or workflow concurrency value names, or ABSENT."""
+    if isinstance(config, str):
+        return config
+    if isinstance(config, dict):
+        return config.get("group", ABSENT)
+    return ABSENT
+
+
+def group_holders(documents: list[tuple[str, str]], group: str) -> list[str]:
+    """Every workflow and job, in any document, whose group is the one named (ignoring case)."""
+    holders = []
+    for name, text in documents:
+        try:
+            data = load(text)
+        except yaml.YAMLError:
+            continue
+        if not isinstance(data, dict):
+            continue
+        top = data.get("concurrency")
+        if top is not None and isinstance(group_of(top), str) and group_of(top).strip().casefold() == group:
+            holders.append(f"{name}: workflow")
+        jobs = data.get("jobs")
+        for job_name, job in (jobs.items() if isinstance(jobs, dict) else []):
+            if isinstance(job, dict) and "concurrency" in job:
+                value = group_of(job["concurrency"])
+                if isinstance(value, str) and value.strip().casefold() == group:
+                    holders.append(f"{name}: job {job_name}")
+    return holders
+
+
+def success_operand(condition: object) -> bool:
+    """True when the if: is the expression with the delivery's success as one && operand."""
+    if not isinstance(condition, str):
+        return False
+    text = " ".join(condition.split())
+    if text.startswith("${{") and text.endswith("}}"):
+        text = text[3:-2]
+    return DELIVER_SUCCESS in [" ".join(part.split()) for part in text.split("&&")]
+
+
+def approve_cancel_problems(name: str, job_name: str, job: dict, documents: list[tuple[str, str]]) -> list[str]:
+    """Why the job may not be the one cancel-in-progress: true. Empty when it may.
+
+    It is accepted on release.yml's approve job only: the one job in group release-approve, not a
+    reusable call, holding only read tokens, after deliver, and only when deliver succeeded. The
+    approve job reaches no host, so a newer release that needs the owner replaces an older one
+    still waiting for the owner, and nothing else is cancelled. See
+    test_workflow_concurrency.comments.md, block 8.
+    """
+    if name != RELEASE_FILE or job_name != RELEASE_APPROVE_JOB:
+        return [f"{name}: job {job_name} is not release.yml's {RELEASE_APPROVE_JOB} job"]
+    problems = []
+    config = job.get("concurrency")
+    if not isinstance(config, dict) or config.get("group") != RELEASE_APPROVE_GROUP:
+        problems.append(f"the group is not exactly {RELEASE_APPROVE_GROUP!r}")
+    if group_holders(documents, RELEASE_APPROVE_GROUP) != [f"{RELEASE_FILE}: job {RELEASE_APPROVE_JOB}"]:
+        problems.append("another job or workflow is in the group")
+    if "uses" in job:
+        problems.append("the job is a call of a reusable workflow")
+    if job.get("permissions") != {"contents": "read", "actions": "read"}:
+        problems.append("the job does not hold only contents: read and actions: read")
+    needs = job.get("needs")
+    needs_list = [needs] if isinstance(needs, str) else needs if isinstance(needs, list) else []
+    if "deliver" not in needs_list:
+        problems.append("the job does not need deliver")
+    if not success_operand(job.get("if")):
+        problems.append(f"its if: does not hold {DELIVER_SUCCESS} as an && operand")
+    return problems
+
+
+def follow_on_problems(job_name: str, job: dict) -> list[str]:
+    """Why a release.yml job may not hold actions: write. Empty when it is one of the two follow-ons.
+
+    Each holds only the checkout and the one follow-on step, with no environment and no secret:
+    the job's own token is the one it uses. See test_workflow_concurrency.comments.md, block 8.
+    """
+    if job_name not in FOLLOW_ON_JOBS:
+        return [f"job {job_name} holds actions: write, which only follow-on jobs may"]
+    problems = []
+    if job.get("permissions") != {"contents": "read", "actions": "write"}:
+        problems.append(f"job {job_name} does not hold only contents: read and actions: write")
+    if "environment" in job:
+        problems.append(f"job {job_name} has an environment")
+    if "uses" in job or "secrets." in str(job):
+        problems.append(f"job {job_name} is a reusable call or names a secret")
+    steps = job.get("steps")
+    if not isinstance(steps, list) or len(steps) != 2:
+        return problems + [f"job {job_name} does not have exactly two steps"]
+    checkout, follow = steps
+    if not (isinstance(checkout, dict) and str(checkout.get("uses", "")).startswith("actions/checkout@")):
+        problems.append(f"job {job_name} first step is not the checkout")
+    if not (isinstance(follow, dict) and "uses" not in follow and str(follow.get("run", "")).strip() == FOLLOW_ON_STEP):
+        problems.append(f"job {job_name} second step is not the follow-on step")
+    return problems
 
 
 def workflow_label(name: str, data: dict) -> str:
@@ -299,8 +409,16 @@ def others_for(name: str, documents: list[tuple[str, str]]) -> tuple[tuple[str, 
     return tuple(group for group in top_groups(documents) if group[0] != name)
 
 
-def violations(name: str, text: str, others: tuple[tuple[str, object, str], ...] = ()) -> list[str]:
+def violations(
+    name: str,
+    text: str,
+    others: tuple[tuple[str, object, str], ...] = (),
+    documents: list[tuple[str, str]] | None = None,
+) -> list[str]:
     """Every rule break in one workflow's text, or [] for a file that passes.
+
+    documents, when given, is the whole tree: it lets the one accepted cancel (approve_cancel_problems)
+    read every group. Without it no cancel is accepted.
 
     See test_workflow_concurrency.comments.md, block 6.
     """
@@ -349,7 +467,13 @@ def violations(name: str, text: str, others: tuple[tuple[str, object, str], ...]
         if not isinstance(job, dict):
             found.append(f"{name}: job {job_name} is not a mapping")
         elif "concurrency" in job:
-            found += job_problems(name, job_name, job, top_group, label, others)
+            may_cancel = (
+                documents is not None
+                and isinstance(job["concurrency"], dict)
+                and job["concurrency"].get("cancel-in-progress") is True
+                and not approve_cancel_problems(name, job_name, job, documents)
+            )
+            found += job_problems(name, job_name, job, top_group, label, others, cancel_ok=may_cancel)
     return found
 
 
@@ -369,7 +493,7 @@ class WorkflowConcurrencyTests(unittest.TestCase):
         documents = [(path.name, path.read_text(encoding="utf-8")) for path in workflow_files()]
         for name, text in documents:
             with self.subTest(workflow=name):
-                self.assertEqual(violations(name, text, others_for(name, documents)), [])
+                self.assertEqual(violations(name, text, others_for(name, documents), documents), [])
 
     def test_the_rules_are_not_vacuous_on_the_real_tree(self):
         # A walk that found no pull_request or merge_group workflow would pass
@@ -1037,80 +1161,6 @@ class RealTreeMutationTests(unittest.TestCase):
         self.assert_refused("ci.yml", broken, "not the run-keyed block")
 
 
-DELIVERY_YML = WORKFLOWS / "ansible-delivery.yml"
-
-
-def delivery_problems(text: str) -> list[str]:
-    """What would let the delivery workflow skip or cancel a delivery; empty when it is as pinned.
-
-    See test_workflow_concurrency.comments.md, block 7.
-    """
-    data = load(text)
-    problems = []
-    if trigger_names(data) != {"push"}:
-        problems.append("the delivery runs on a trigger other than a push")
-    push = data["on"]["push"] if isinstance(data["on"], dict) else None
-    if not isinstance(push, dict) or push.get("branches") != ["main"]:
-        problems.append("the push trigger is not exactly the main branch")
-    elif set(push) - {"branches"}:
-        problems.append(f"the push trigger carries a filter that could skip a delivery: {sorted(set(push) - {'branches'})}")
-    if "concurrency" in data:
-        problems.append("a top-level group would queue a newer run behind one waiting for approval")
-    for job_name, job in data.get("jobs", {}).items():
-        if "concurrency" in job:
-            problems.append(f"job {job_name} sets a group of its own")
-        gated_apply = "branchLeft/github-workflows/.github/workflows/ansible-gated-apply.yml@"
-        if "uses" in job and not str(job["uses"]).startswith(gated_apply):
-            problems.append(f"job {job_name} calls a workflow other than the gated apply")
-    return problems
-
-
-class DeliveryWorkflowTests(unittest.TestCase):
-    """The delivery workflow never skips and is never cancelled by anything this caller adds."""
-
-    def read(self) -> str:
-        return DELIVERY_YML.read_text(encoding="utf-8")
-
-    def test_the_real_delivery_workflow_is_as_pinned(self):
-        self.assertEqual([], delivery_problems(self.read()))
-
-    def test_the_gated_apply_is_still_called(self):
-        data = load(self.read())
-        self.assertIn("ansible-gated-apply.yml@", data["jobs"]["delivery"]["uses"])
-
-    def test_a_paths_filter_on_the_push_is_refused(self):
-        text = self.read()
-        self.assertIn("    branches: [main]\n", text)
-        broken = text.replace("    branches: [main]\n", "    branches: [main]\n    paths:\n      - ansible/**\n", 1)
-        self.assertTrue(any("filter that could skip" in p for p in delivery_problems(broken)))
-
-    def test_a_paths_ignore_filter_on_the_push_is_refused(self):
-        text = self.read()
-        broken = text.replace("    branches: [main]\n", "    branches: [main]\n    paths-ignore:\n      - docs/**\n", 1)
-        self.assertTrue(any("filter that could skip" in p for p in delivery_problems(broken)))
-
-    def test_a_pull_request_trigger_is_refused(self):
-        text = self.read()
-        broken = text.replace("on:\n  push:\n", "on:\n  pull_request:\n  push:\n", 1)
-        self.assertNotEqual(text, broken)
-        self.assertTrue(any("trigger other than a push" in p for p in delivery_problems(broken)))
-
-    def test_a_top_level_group_is_refused_cancelling_or_not(self):
-        text = self.read()
-        for cancel in ("true", "false"):
-            with self.subTest(cancel=cancel):
-                block = f"concurrency:\n  group: ansible-delivery\n  cancel-in-progress: {cancel}\n\njobs:\n"
-                broken = text.replace("jobs:\n", block, 1)
-                self.assertNotEqual(text, broken)
-                self.assertTrue(any("top-level group" in p for p in delivery_problems(broken)))
-
-    def test_the_concurrency_rules_also_refuse_a_top_level_group_on_the_real_file(self):
-        text = self.read()
-        block = "concurrency:\n  group: ansible-delivery\n  cancel-in-progress: false\n\njobs:\n"
-        found = violations("ansible-delivery.yml", text.replace("jobs:\n", block, 1))
-        self.assertTrue(found, "the run-keyed rule no longer refuses a literal group on a push-only workflow")
-
-
 class WaitingDeliveryIsNeverCancelledTests(unittest.TestCase):
     """No workflow cancels an Ansible delivery that waits for approval (owner ruling).
 
@@ -1130,12 +1180,15 @@ class WaitingDeliveryIsNeverCancelledTests(unittest.TestCase):
         for job_name, job in (data.get("jobs") or {}).items():
             perms = job.get("permissions")
             if perms == "write-all" or (isinstance(perms, dict) and perms.get("actions") == "write"):
-                found.append(f"{name}: job {job_name} holds actions: write")
+                if name == RELEASE_FILE:
+                    found += [f"{name}: {problem}" for problem in follow_on_problems(job_name, job)]
+                else:
+                    found.append(f"{name}: job {job_name} holds actions: write")
         return found
 
     def test_no_workflow_but_ci_holds_actions_write(self):
         problems = []
-        for path in sorted(WORKFLOWS.glob("*.yml")):
+        for path in workflow_files():
             if path.name in self.ACTIONS_WRITE_ALLOWED:
                 continue
             problems += self.write_holders(path.name, path.read_text(encoding="utf-8"))
@@ -1157,6 +1210,580 @@ class WaitingDeliveryIsNeverCancelledTests(unittest.TestCase):
             "    steps:\n      - run: gh run cancel 1\n"
         )
         self.assertTrue(self.write_holders("cancel.yml", text))
+
+
+class ReleaseExemptionTests(unittest.TestCase):
+    """The one accepted cancel and the two follow-on writes hold on the real release.yml only.
+
+    Each condition has one sabotage on the real text, which must be refused for it.
+    See test_workflow_concurrency.comments.md, block 8.
+    """
+
+    def setUp(self):
+        self.documents = [(path.name, path.read_text(encoding="utf-8")) for path in workflow_files()]
+        self.release = dict(self.documents)[RELEASE_FILE]
+
+    def refusals(self, text: str, extra: tuple[tuple[str, str], ...] = ()) -> list[str]:
+        documents = [(n, text if n == RELEASE_FILE else t) for n, t in self.documents] + list(extra)
+        return violations(RELEASE_FILE, text, others_for(RELEASE_FILE, documents), documents)
+
+    def test_the_real_release_file_passes_with_its_accepted_cancel_and_writes(self):
+        self.assertEqual(self.refusals(self.release), [])
+        data = load(self.release)
+        for job_name in FOLLOW_ON_JOBS:
+            with self.subTest(job=job_name):
+                self.assertEqual(follow_on_problems(job_name, data["jobs"][job_name]), [])
+        self.assertEqual(group_holders(self.documents, RELEASE_APPROVE_GROUP), [f"{RELEASE_FILE}: job approve"])
+
+    def test_each_condition_of_the_accepted_cancel_has_a_refused_sabotage(self):
+        twin_start = self.release.index("\n  approve:\n") + 1
+        twin_end = self.release.index("  deliver-held:\n")
+        twin = self.release[twin_start:twin_end].replace("  approve:\n", "  approve-twin:\n", 1)
+        no_cancel_ok = "cancel-in-progress is True"
+        approve_block = "      group: release-approve\n      cancel-in-progress: true\n"
+        cases = [
+            ("group is not exactly release-approve",
+             approve_block, "      group: release-approve-two\n      cancel-in-progress: true\n", no_cancel_ok),
+            ("cancel-in-progress is an expression, not true",
+             approve_block, "      group: release-approve\n      cancel-in-progress: ${{ github.event_name == 'push' }}\n",
+             "cancel-in-progress is"),
+            ("a second job in the group",
+             "  deliver-held:\n", twin + "  deliver-held:\n", no_cancel_ok),
+            ("a workflow other than release.yml in the group",
+             None, None, no_cancel_ok),
+            ("the job is a reusable call",
+             "    name: Wait for the owner, then re-check the held hosts\n",
+             "    name: Wait for the owner, then re-check the held hosts\n    uses: ./.github/workflows/x.yml\n", no_cancel_ok),
+            ("the job holds a permission beyond read",
+             approve_block + "    permissions:\n      contents: read\n      actions: read\n",
+             approve_block + "    permissions:\n      contents: read\n      actions: read\n      pull-requests: read\n",
+             no_cancel_ok),
+            (
+                "the job does not need deliver",
+                ("    needs: [decide, deliver]\n    if: >-\n      needs.decide.outputs.switch == 'on'\n"
+                 "      && github.run_attempt == 1\n      && needs.decide.outputs.changes == 'yes'\n"
+                 "      && needs.decide.outputs.window == 'day'"),
+                ("    needs: [decide]\n    if: >-\n      needs.decide.outputs.switch == 'on'\n"
+                 "      && github.run_attempt == 1\n      && needs.decide.outputs.changes == 'yes'\n"
+                 "      && needs.decide.outputs.window == 'day'"),
+                no_cancel_ok,
+            ),
+            ("the if: lacks deliver's success",
+             "      && needs.deliver.result == 'success'\n", "", no_cancel_ok),
+            ("deliver's success is an || operand, not an && operand",
+             "      && needs.deliver.result == 'success'\n", "      || needs.deliver.result == 'success'\n", no_cancel_ok),
+            ("a second job cancels",
+             "      group: release-cut\n      cancel-in-progress: false\n",
+             "      group: release-cut\n      cancel-in-progress: true\n", "cancel-in-progress is True"),
+        ]
+        for label, old, new, fragment in cases:
+            with self.subTest(sabotage=label):
+                if old is None:
+                    self.assertTrue(
+                        any(fragment in line for line in self.refusals(
+                            self.release, extra=(("other.yml", OTHER_GROUP_WORKFLOW),))),
+                    )
+                    continue
+                self.assertIn(old, self.release)
+                text = self.release.replace(old, new, 1)
+                self.assertNotEqual(text, self.release)
+                found = self.refusals(text)
+                self.assertTrue(any(fragment in line for line in found), f"{fragment!r} not in {found!r}")
+
+    def test_each_condition_of_the_follow_on_writes_has_a_refused_sabotage(self):
+        cases = [
+            ("follow-on has an environment",
+             "    needs: [decide, deliver, cut]\n", "    needs: [decide, deliver, cut]\n    environment: release-cut\n",
+             "has an environment"),
+            ("follow-on-held has an environment",
+             "    needs: [decide, approve, deliver-held, cut-held]\n",
+             "    needs: [decide, approve, deliver-held, cut-held]\n    environment: release-cut\n",
+             "has an environment"),
+            ("follow-on names a secret",
+             "          REPOSITORY: ${{ github.repository }}\n        run: python3 ansible/checks/release_steps.py follow-on\n",
+             ("          REPOSITORY: ${{ github.repository }}\n          TAG_TOKEN: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}\n"
+              "        run: python3 ansible/checks/release_steps.py follow-on\n"),
+             "names a secret"),
+            ("follow-on has a third step",
+             "      - name: Start the next release if main moved on\n",
+             "      - name: Extra\n        run: echo hi\n      - name: Start the next release if main moved on\n",
+             "exactly two steps"),
+            ("follow-on runs another command",
+             "run: python3 ansible/checks/release_steps.py follow-on\n",
+             "run: python3 ansible/checks/release_steps.py cancel\n",
+             "second step is not the follow-on step"),
+            ("decide holds actions: write",
+             "      actions: read\n      pull-requests: read\n",
+             "      actions: write\n      pull-requests: read\n",
+             "holds actions: write, which only follow-on jobs may"),
+        ]
+        for label, old, new, fragment in cases:
+            with self.subTest(sabotage=label):
+                self.assertIn(old, self.release)
+                text = self.release.replace(old, new, 1)
+                self.assertNotEqual(text, self.release)
+                found = WaitingDeliveryIsNeverCancelledTests.write_holders(RELEASE_FILE, text)
+                self.assertTrue(any(fragment in line for line in found), f"{fragment!r} not in {found!r}")
+
+
+OTHER_GROUP_WORKFLOW = (
+    "name: Other\non:\n  push:\n    branches: [main]\njobs:\n  other:\n    runs-on: ubuntu-24.04\n"
+    "    concurrency:\n      group: release-approve\n      cancel-in-progress: false\n"
+    "    steps:\n      - run: echo ok\n"
+)
+
+
+GH_WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+GH_FIELD_FLAGS = frozenset({"-f", "-F", "--field", "--raw-field"})
+GH_BODY_FLAG = "--input"
+GH_METHOD_FLAGS = frozenset({"-X", "--method"})
+GH_VALUE_FLAGS = frozenset({"-H", "--header", "-q", "--jq", "-t", "--template", "-p", "--preview"})
+GH_NO_VALUE_FLAGS = frozenset({"--paginate", "--slurp", "-i", "--include"})
+# The only calls of GitHub that write, each as (method, path template). The two tag writes are
+# those of a cut; the dispatch is the one that starts release.yml.
+KNOWN_GH_WRITES = frozenset(
+    {
+        ("POST", "repos/{repository}/git/tags"),
+        ("POST", "repos/{repository}/git/refs"),
+        ("POST", "repos/{repository}/actions/workflows/{RELEASE_WORKFLOW}/dispatches"),
+    }
+)
+
+
+def literal_text(node: ast.expr) -> str | None:
+    """Return the text of a string literal, or None for any other expression."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    return None
+
+
+def path_template(node: ast.expr) -> str | None:
+    """Return a path as a template: literal text, with each formatted value named; None if unreadable."""
+    text = literal_text(node)
+    if text is not None:
+        return text
+    if not isinstance(node, ast.JoinedStr):
+        return None
+    parts: list[str] = []
+    for part in node.values:
+        if isinstance(part, ast.FormattedValue):
+            parts.append("{" + ast.unparse(part.value) + "}")
+        elif isinstance(part, ast.Constant) and isinstance(part.value, str):
+            parts.append(part.value)
+        else:
+            return None
+    return "".join(parts)
+
+
+# Modules that reach a host by themselves, and the calls that start a program or evaluate text.
+OUTSIDE_MODULES = frozenset(
+    {
+        "urllib",
+        "http",
+        "socket",
+        "ssl",
+        "ftplib",
+        "smtplib",
+        "requests",
+        "httpx",
+        "urllib3",
+        "aiohttp",
+        "pty",
+        "ctypes",
+    }
+)
+OUTSIDE_CALLS = frozenset(
+    {
+        "os.system",
+        "os.popen",
+        "os.posix_spawn",
+        "os.posix_spawnp",
+        "__import__",
+        "eval",
+        "exec",
+        "importlib.import_module",
+    }
+)
+# The one function that starts a program, and the calls that hand it an argument list.
+SUBPROCESS_HOME = "run_command"
+RUNNER_CALLS = frozenset({"run", "run_command"})
+ARGV_MUTATORS = frozenset({"append", "extend", "insert", "remove", "pop", "clear"})
+GIT_WRITE_SUBCOMMANDS = frozenset({"push"})
+
+
+def dotted_name(node: ast.expr) -> str | None:
+    """Return a name or a dotted attribute chain (``os.path``), else None."""
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        base = dotted_name(node.value)
+        return None if base is None else f"{base}.{node.attr}"
+    return None
+
+
+def calls_in_functions(tree: ast.AST) -> Iterator[tuple[ast.Call, str]]:
+    """Yield each call with the name of the function it sits in ('' at module level)."""
+
+    def walk(node: ast.AST, where: str) -> Iterator[tuple[ast.Call, str]]:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.Call):
+                yield child, where
+            inner = child.name if isinstance(child, ast.FunctionDef) else where
+            yield from walk(child, inner)
+
+    yield from walk(tree, "")
+
+
+def outside_findings(tree: ast.AST) -> list[str]:
+    """Return every way ``tree`` reaches a host or starts a program other than run_command."""
+    findings: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                root = alias.name.split(".")[0]
+                if root in OUTSIDE_MODULES:
+                    findings.append(f"imports {alias.name}, a way to reach a host outside gh")
+                elif root in {"os", "subprocess"} and alias.asname is not None:
+                    findings.append(f"imports {alias.name} as {alias.asname}, which hides its calls")
+        elif isinstance(node, ast.ImportFrom):
+            root = (node.module or "").split(".")[0]
+            if root in OUTSIDE_MODULES or root in {"os", "subprocess"}:
+                findings.append(f"imports from {node.module}, which this checker does not read")
+    for call, where in calls_in_functions(tree):
+        dotted = dotted_name(call.func)
+        if dotted is None:
+            continue
+        if dotted in OUTSIDE_CALLS or dotted.startswith(("os.exec", "os.spawn")):
+            findings.append(f"calls {dotted}, a way to run a program outside gh: {ast.unparse(call)}")
+        elif dotted.startswith("subprocess.") and where != SUBPROCESS_HOME:
+            findings.append(
+                f"calls {dotted} outside {SUBPROCESS_HOME}, the one place a program is started: "
+                f"{ast.unparse(call)}"
+            )
+        elif dotted == "getattr":
+            findings.append(f"calls getattr, which hides the function it names: {ast.unparse(call)}")
+    return findings
+
+
+def is_interpreter(node: ast.expr) -> bool:
+    """Return True for ``sys.executable``, the interpreter the repository runs its own tools with."""
+    return dotted_name(node) == "sys.executable"
+
+
+class ArgvContext:
+    """What the checker reads once: each name's values by function, the names changed after, the functions."""
+
+    def __init__(self, tree: ast.AST) -> None:
+        # The values a name is given, by (function, name): a name means its own function's value.
+        self.values: dict[tuple[str, str], list[ast.expr]] = {}
+        self.mutated: set[str] = set()
+        self.functions: dict[str, ast.FunctionDef] = {}
+        self.judged: set[ast.AST] = set()
+        self.found: list[tuple[str, str]] = []
+        if isinstance(tree, ast.Module):
+            for statement in tree.body:
+                self.record_assignments("", statement)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef):
+                self.functions[node.name] = node
+                for inner in ast.walk(node):
+                    self.record_assignments(node.name, inner)
+            elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
+                self.mutated.add(node.target.id)
+            elif (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr in ARGV_MUTATORS
+                and isinstance(node.func.value, ast.Name)
+            ):
+                self.mutated.add(node.func.value.id)
+
+    def record_assignments(self, scope: str, node: ast.AST) -> None:
+        """Record ``node`` when it assigns a name, under the function (or '' at module level) it is in."""
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    self.values.setdefault((scope, target.id), []).append(node.value)
+
+
+def argv_findings(node: ast.expr, context: ArgvContext, scope: str, depth: int = 0) -> list[str]:
+    """Return why the argument list ``node`` of a runner call in ``scope`` cannot be read, or nothing."""
+    where = ast.unparse(node)
+    if depth > 4:
+        return [f"the argument list is named through too many names: {where}"]
+    if isinstance(node, ast.List):
+        context.judged.add(node)
+        return list_findings(node, context, scope)
+    if isinstance(node, ast.Name):
+        if node.id in context.mutated:
+            return [f"{node.id} is changed after it is made, so its argument list cannot be read"]
+        assigned = context.values.get((scope, node.id), [])
+        if not assigned:
+            return [f"{node.id} is not made in its function, so its argument list cannot be read"]
+        findings: list[str] = []
+        for value in assigned:
+            findings.extend(argv_findings(value, context, scope, depth + 1))
+        return findings
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in context.functions:
+        # A returned list is made in the function that returns it.
+        returns = [
+            item.value
+            for item in ast.walk(context.functions[node.func.id])
+            if isinstance(item, ast.Return) and item.value is not None
+        ]
+        if not returns:
+            return [f"{node.func.id} returns no argument list: {where}"]
+        findings = []
+        for value in returns:
+            findings.extend(argv_findings(value, context, node.func.id, depth + 1))
+        return findings
+    return [f"the argument list cannot be read, so it is refused: {where}"]
+
+
+def list_findings(node: ast.List, context: ArgvContext, scope: str) -> list[str]:
+    """Return the findings of one argument list, by its program: gh, git, or the interpreter."""
+    where = ast.unparse(node)
+    first = node.elts[0]
+    if isinstance(first, ast.Starred):
+        values = (
+            context.values.get((scope, first.value.id), [])
+            if isinstance(first.value, ast.Name)
+            else []
+        )
+        if values and all(
+            isinstance(value, ast.List) and value.elts and is_interpreter(value.elts[0])
+            for value in values
+        ):
+            return []
+        return [f"the program of this argument list cannot be read: {where}"]
+    program = literal_text(first)
+    if program is None:
+        if is_interpreter(first):
+            if any(literal_text(element) == "-c" for element in node.elts):
+                return [f"runs an inline program (-c), which cannot be read: {where}"]
+            return []
+        return [f"the program of this argument list cannot be read: {where}"]
+    if program.casefold() == "gh":
+        return gh_findings(node, context.found)
+    if program == "git":
+        if any(literal_text(element) in GIT_WRITE_SUBCOMMANDS for element in node.elts):
+            return [f"git push writes to a remote, a way to GitHub outside gh: {where}"]
+        return []
+    return [f"runs another program, {program!r}, which is not gh or git: {where}"]
+
+
+def gh_findings(node: ast.List, found: list[tuple[str, str]]) -> list[str]:
+    """Return what one gh argument list does that is not a known read or known write.
+
+    Its method and path must be readable: a literal, or an f-string whose names are shown in braces.
+    A call writes when it names a write method, or a field or body flag (which gh sends as a write).
+    Every write must be one of KNOWN_GH_WRITES. A read may name its path through a variable, because
+    a read names no method and no field, so it cannot write; each unreadable method is refused.
+    A method is read in any case, so ``post`` is ``POST``.
+    """
+    where = ast.unparse(node)
+    elts = node.elts
+    if len(elts) < 2 or literal_text(elts[1]) != "api":
+        return [f"a gh call is not the literal api subcommand, so it cannot be read: {where}"]
+    method: ast.expr | None = None
+    path: ast.expr | None = None
+    write = False
+    index = 2
+    while index < len(elts):
+        item = elts[index]
+        if isinstance(item, ast.Starred):
+            return [f"a gh api call has an unpacked item, so it cannot be read: {where}"]
+        flag = literal_text(item)
+        if flag is None or not flag.startswith("-"):
+            if path is not None:
+                return [f"a gh api call names more than one path: {where}"]
+            path = item
+            index += 1
+            continue
+        if flag in GH_METHOD_FLAGS:
+            if index + 1 >= len(elts):
+                return [f"a gh api call names a method flag with no method: {where}"]
+            method = elts[index + 1]
+            index += 2
+        elif flag in GH_FIELD_FLAGS or flag == GH_BODY_FLAG:
+            write = True
+            index += 2
+        elif flag in GH_VALUE_FLAGS:
+            index += 2
+        elif flag in GH_NO_VALUE_FLAGS:
+            index += 1
+        else:
+            return [f"a gh api call uses a flag that is not known, {flag!r}: {where}"]
+    verb = "POST" if write and method is None else None
+    if method is not None:
+        spelled = literal_text(method)
+        if spelled is None:
+            return [f"the method of this gh api call cannot be read: {where}"]
+        verb = spelled.strip().upper()
+    if verb in GH_WRITE_METHODS:
+        write = True
+    if path is None:
+        return [f"a gh api call names no path: {where}"]
+    if not write:
+        return []
+    template = path_template(path)
+    if template is None:
+        return [f"the path of this gh write cannot be read: {where}"]
+    found.append((verb or "POST", template))
+    if (verb, template) not in KNOWN_GH_WRITES:
+        return [f"gh writes {verb} {template}, which is not a known write: {where}"]
+    return []
+
+
+def gh_api_findings(source: str) -> list[str]:
+    """Return what the GitHub calls and other outside reaches of ``source`` do that is not known.
+
+    Every argument list handed to a runner call is read: its program is gh, git, or the interpreter,
+    and a name or a returned list is followed to the list it was made from. Anything that cannot be
+    read is refused, never passed: a list joined with ``+``, grown after it is made, a tuple, a
+    starred item in the program, a variable program, a list that is not passed to a runner, and
+    a module that reaches a host or starts a program outside run_command. See gh_findings for
+    the gh calls themselves.
+    """
+    tree = ast.parse(source)
+    findings = outside_findings(tree)
+    context = ArgvContext(tree)
+    for call, scope in calls_in_functions(tree):
+        if dotted_name(call.func) not in RUNNER_CALLS:
+            continue
+        if not call.args:
+            findings.append(
+                f"a runner call has no argument list, so it cannot be read: {ast.unparse(call)}"
+            )
+            continue
+        findings.extend(argv_findings(call.args[0], context, scope))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Tuple) and node.elts and literal_text(node.elts[0]) == "gh":
+            findings.append(f"a gh call is a tuple, which cannot be read: {ast.unparse(node)}")
+        elif (
+            isinstance(node, ast.List)
+            and node.elts
+            and (literal_text(node.elts[0]) or "").casefold() == "gh"
+            and node not in context.judged
+        ):
+            findings.append(
+                "a gh list is not passed to a runner straight, so it cannot be read: "
+                f"{ast.unparse(node)}"
+            )
+    if sorted(set(context.found)) != sorted(KNOWN_GH_WRITES):
+        findings.append(f"the writes found are {sorted(set(context.found))}, not the known writes")
+    return findings
+
+
+class ReleaseStepsActionsTests(unittest.TestCase):
+    """release_steps.py cancels, reruns and deletes no run, and its writes are the known list."""
+
+    SCRIPT = ROOT / "ansible" / "checks" / "release_steps.py"
+    RUN_ACTIONS = ("/cancel", "/rerun", "/force-cancel", "/delete", "/pending_deployments")
+
+    @staticmethod
+    def constant(node: ast.AST) -> object:
+        return node.value if isinstance(node, ast.Constant) else None
+
+    def tree(self) -> ast.AST:
+        return ast.parse(self.SCRIPT.read_text(encoding="utf-8"))
+
+    def script(self) -> str:
+        return self.SCRIPT.read_text(encoding="utf-8")
+
+    def test_no_call_cancels_reruns_rejects_or_deletes_a_run(self):
+        for node in ast.walk(self.tree()):
+            value = self.constant(node)
+            if isinstance(value, str) and ("repos/" in value or "/actions/" in value):
+                for fragment in self.RUN_ACTIONS:
+                    self.assertNotIn(fragment, value)
+            if isinstance(node, ast.List) and node.elts and self.constant(node.elts[0]) == "gh":
+                words = {self.constant(element) for element in node.elts}
+                self.assertFalse(words & {"cancel", "rerun", "delete"}, ast.unparse(node))
+
+    def test_the_script_makes_only_the_known_writes_and_reads_the_rest(self):
+        self.assertEqual([], gh_api_findings(self.script()))
+
+    def test_sabotage_an_appended_cancel_call_is_red(self):
+        # The call and its arguments are read, not its spelling: an f-string path is not a known write.
+        appended = (
+            '\n\ndef _sabotage(run, env, r, id):\n'
+            '    return run(["gh", "api", "-X", "POST", f"repos/{r}/actions/runs/{id}/cancel"], env)\n'
+        )
+        findings = gh_api_findings(self.script() + appended)
+        self.assertTrue(any("cancel" in finding for finding in findings), findings)
+
+    def test_sabotage_a_verb_built_from_pieces_is_red(self):
+        built_subcommand = '\n\ndef _sabotage(run, env):\n    return run(["gh", "run", "re" + "run", "1"], env)\n'
+        built_method = (
+            '\n\ndef _sabotage(run, env):\n'
+            '    return run(["gh", "api", "-X", "PO" + "ST", "repos/x/git/tags"], env)\n'
+        )
+        for appended in (built_subcommand, built_method):
+            with self.subTest(appended=appended):
+                findings = gh_api_findings(self.script() + appended)
+                self.assertTrue(findings, "a verb built from pieces was not refused")
+        self.assertIn("cannot be read", gh_api_findings(self.script() + built_method)[0])
+
+    def test_sabotage_each_unreadable_gh_argument_form_is_refused(self):
+        # A list joined, grown, tupled, held in a variable or given a variable program, or with the
+        # method in lower case, must be refused: the checker cannot read what it is given.
+        forms = {
+            "joined with plus": (
+                '\n\ndef _sabotage(run, env):\n'
+                '    return run(["gh", "api", "repos/x/git/tags"] + ["-X", "POST"], env)\n'
+            ),
+            "grown by extend": (
+                '\n\ndef _sabotage(run, env):\n'
+                '    cmd = ["gh", "api", "repos/x/git/tags"]\n'
+                '    cmd.extend(["-X", "POST"])\n'
+                '    return run(cmd, env)\n'
+            ),
+            "a tuple": (
+                '\n\ndef _sabotage(run, env):\n'
+                '    return run(("gh", "api", "-X", "POST", "repos/x/git/tags"), env)\n'
+            ),
+            "a variable argument list": (
+                '\n\ndef _sabotage(run, env, args):\n    return run(args, env)\n'
+            ),
+            "a variable program": (
+                '\n\ndef _sabotage(run, env):\n'
+                '    prog = "gh"\n'
+                '    return run([prog, "api", "-X", "POST", "repos/x/git/tags"], env)\n'
+            ),
+            "a starred item": (
+                '\n\ndef _sabotage(run, env, args):\n    return run(["gh", "api", *args], env)\n'
+            ),
+            "a lower-case method": (
+                '\n\ndef _sabotage(run, env):\n'
+                '    return run(["gh", "api", "-X", "post", "repos/x/git/tags"], env)\n'
+            ),
+        }
+        for label, appended in forms.items():
+            with self.subTest(form=label):
+                findings = gh_api_findings(self.script() + appended)
+                self.assertTrue(findings, f"{label} was not refused")
+
+    def test_sabotage_another_program_that_reaches_out_is_refused(self):
+        forms = {
+            "subprocess with curl": (
+                '\n\ndef _sabotage():\n    import subprocess\n'
+                '    return subprocess.run(["curl", "https://api.github.com/repos/x"])\n'
+            ),
+            "os.system": (
+                '\n\ndef _sabotage():\n    import os\n'
+                '    return os.system("gh api -X POST repos/x/git/tags")\n'
+            ),
+            "urllib": "\n\nimport urllib.request\n",
+            "git push": (
+                '\n\ndef _sabotage(run, env):\n'
+                '    return run(["git", "push", "origin", "HEAD:main"], env)\n'
+            ),
+        }
+        for label, appended in forms.items():
+            with self.subTest(form=label):
+                findings = gh_api_findings(self.script() + appended)
+                self.assertTrue(findings, f"{label} was not refused")
 
 
 class ScriptsSuiteDependencyTests(unittest.TestCase):
