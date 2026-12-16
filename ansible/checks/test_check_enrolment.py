@@ -1277,6 +1277,7 @@ class Sabotage(unittest.TestCase):
             f"ci_jump_keys:\n  - key: {key} c\n  - key: {key} d\n    destinations: [db-t1]\n"
             "sweego_receiver_port: 18080\nsweego_receiver_drain_port: 18081\n"
             "host_tls_identity_peer_cert: ''\n"
+            "edge_stack_acme_email: 'acme@branchleft.co.uk'\n"
         )
         self.assertEqual(check(self.root), [])
 
@@ -1363,16 +1364,24 @@ class Sabotage(unittest.TestCase):
     # peer's public certificate, and it must be text. The role holds every other shape rule.
     def test_r10_the_real_demo1_owner_vars_file_passes(self) -> None:
         self.assertEqual(check(self.root), [])
-        self.assertEqual(OWNER_VARS_KEYS["demo1"], frozenset((HOST_TLS_KEY,)))
+        self.assertEqual(
+            OWNER_VARS_KEYS["demo1"],
+            frozenset((HOST_TLS_KEY, "demo1_build_tunnel_ops1_public_key")),
+        )
 
     def test_r10_demo1_owner_vars_lacks_the_peer_certificate(self) -> None:
-        self._write("owner_vars/demo1.yml", "---\n")
+        self._edit("owner_vars/demo1.yml", "host_tls_identity_peer_cert: ''\n", "")
         self._assert_one(
-            "R10 owner_vars/demo1.yml: must hold exactly ['host_tls_identity_peer_cert']"
+            "R10 owner_vars/demo1.yml: must hold exactly "
+            "['demo1_build_tunnel_ops1_public_key', 'host_tls_identity_peer_cert']"
         )
 
     def test_r10_demo1_owner_vars_peer_certificate_is_not_text(self) -> None:
-        self._write("owner_vars/demo1.yml", "---\nhost_tls_identity_peer_cert: 5\n")
+        self._edit(
+            "owner_vars/demo1.yml",
+            "host_tls_identity_peer_cert: ''",
+            "host_tls_identity_peer_cert: 5",
+        )
         self._assert_one("R10 owner_vars/demo1.yml: host_tls_identity_peer_cert must be text")
 
     def test_r10_demo1_owner_vars_holds_an_extra_key(self) -> None:
@@ -1702,6 +1711,8 @@ class Sabotage(unittest.TestCase):
                     "control_plane_app_image",
                     "control_plane_db_apps_image",
                     CONTROL_PLANE_BACKUP_TIMER_KEY,
+                    "broker_tunnel_client_demo1_address",
+                    "broker_tunnel_client_demo1_host_key",
                     CONTROL_PLANE_PROVISIONING_KEY,
                     HEALTH_COLLECTOR_HOSTS_KEY,
                     JOURNEY_USER_KEY,
@@ -1900,11 +1911,8 @@ class Sabotage(unittest.TestCase):
         )
         self._assert_one("R10 owner_vars/edget.yml: edge_stack_acme_email must be text")
 
-    def test_r10_edge1_may_not_set_the_acme_mailbox(self) -> None:
-        path = self.ansible / "owner_vars" / "edge1.yml"
-        path.write_text(
-            path.read_text(encoding="utf-8") + "edge_stack_acme_email: ''\n", encoding="utf-8"
-        )
+    def test_r10_edge1_must_hold_the_acme_mailbox(self) -> None:
+        self._edit("owner_vars/edge1.yml", "edge_stack_acme_email: 'acme@branchleft.co.uk'\n", "")
         self._assert_one("R10 owner_vars/edge1.yml: must hold exactly")
 
     def test_r10_edge1_may_not_set_the_first_image(self) -> None:

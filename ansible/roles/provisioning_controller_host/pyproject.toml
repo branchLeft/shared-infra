@@ -22,3 +22,8 @@ ignore_missing_imports = true
 # The repository's ruff policy (ansible/pyproject.toml), with this role's Python floor.
 extend = "../../pyproject.toml"
 target-version = "py313"
+# The copy of ghost-platform's placement recorder is linted where ghost-platform lints it. It is
+# held to its sha256 pin by the role and by check_vendored_ghost_platform.py, so it is not
+# re-linted here (the same as the health collector's vendored program, which this role has no
+# top-level files/*.py to lint).
+extend-exclude = ["files/ghost-platform"]

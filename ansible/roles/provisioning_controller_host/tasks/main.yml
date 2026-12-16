@@ -426,6 +426,34 @@
   loop_control:
     label: '{{ item.dest }}'
 
+# --- The placement recorder. Its bytes are held to the pin in vars/main.yml before anything is
+# written, and it is installed root's and closed to everyone else. No unit runs it yet.
+- name: Hash the placement recorder where the role runs
+  ansible.builtin.stat:
+    path: '{{ role_path }}/files/{{ provisioning_controller_host_recorder_source }}'
+    follow: false
+    checksum_algorithm: sha256
+  delegate_to: localhost
+  become: false
+  register: provisioning_controller_host_recorder_stat
+
+- name: Refuse a placement recorder that is missing or does not have its pinned sha256
+  ansible.builtin.assert:
+    that:
+      - provisioning_controller_host_recorder_stat.stat.exists
+      - provisioning_controller_host_recorder_stat.stat.isreg
+      - provisioning_controller_host_recorder_stat.stat.checksum == provisioning_controller_host_recorder_sha256
+    quiet: true
+    fail_msg: The placement recorder in the role's files does not match its pinned sha256. Nothing has been written to the host.
+
+- name: Install the placement recorder, root's and closed to everyone else
+  ansible.builtin.copy:
+    src: '{{ provisioning_controller_host_recorder_source }}'
+    dest: '{{ provisioning_controller_host_recorder_program }}'
+    owner: root
+    group: root
+    mode: '0700'
+
 # --- The controller's files. The controller refuses a configuration, ledger or register that
 # another user owns, so each is the account's. The configuration holds the jump accounts' names
 # (the owner holds them out of the repository), so it is closed to everyone else and its task is

@@ -1,0 +1,8 @@
+# The steps this scenario's shard leaves out, one per line; a line that starts with # is
+# a comment. The harness reads it (ansible/README.md, "Sharing steps between scenarios").
+#
+# A check run is never sent a delivery, so the step does nothing in a plan; the plan
+# scenario runs the whole role in check mode.
+check-fresh
+check-configured
+molecule-check

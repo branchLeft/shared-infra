@@ -118,14 +118,10 @@ step that adds the twelfth key, as root on the host:
 `python3 -I seed_host_inputs.py --host edge1 --set ci_jump_user`. Do not run the fill step with `--replace` between a `--set` and the apply that delivers it:
 the fill reads the live files, which still hold the old value.
 
-The broker tunnel's two ops1 inputs (`broker_tunnel_client_demo1_address`,
-`broker_tunnel_client_demo1_host_key`) are optional and set-only: the fill never asks for them,
-and the owner adds each once with `--host ops1 --set KEY` when the tunnel is turned on.
-
 The provisioning controller's two jump account names on ops1
 (`provisioning_controller_host_edge1_jump_user`, `provisioning_controller_host_edget_jump_user`) and
 the address of the demo tenant's Ghost owner (`provisioning_controller_host_demo_tenant_owner_email`)
-are optional and set-only in the same way. The fill never asks for them; each is typed once, at a hidden
+are optional and set-only. The fill never asks for them; each is typed once, at a hidden
 prompt, with `--host ops1 --set KEY` (run as root on ops1, after the apply that delivers this tool and
 the loader row). Each name is never printed. Run them one at a time:
 
@@ -562,6 +558,12 @@ prints the metric file states, the UTC times of the last `shipped_offsite` and `
 stages, the age of the newest stored copy in whole hours (`backup_shipped_offsite_age_hours`), the
 last failure time, and `backup_failed_after_last_ship`. A file that is not `ok` prints its state word
 and no time. The program records no restore or offsite-check result on the host, so none is printed.
+
+`resources` (any host) is one named read, no command: `/proc/meminfo` and `statvfs` of `/`,
+`/var/backups` and `/var/lib/docker`. It prints `mem_total_mib`, `mem_available_mib`, `swap_total_mib`
+and `swap_free_mib` (MiB), and for each filesystem its `_total_mib` and `_free_mib`, where free is the
+space an unprivileged user may use. A value that cannot be read, and a path that does not exist, prints
+`absent`; no path is printed. `/` is allowed for this read alone.
 
 Second batch, the same rules (no new check name). `delivery` (demo1) prints `demo_content_volumes`,
 `demo_content_media_files` and `demo_content_media_capped`: the file count under `images`, `media`

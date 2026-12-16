@@ -241,7 +241,7 @@ unit test and the harness both show it).
 | Summary and log    | `mode=step` and a last field `step=ID` (or `step=-` when the id was not found on the allow-list).        |
 | Refusals (exit 20) | `bad-request` (the shape), `step-mode-only`, `step-not-allowed`, `confirm-mismatch`.                     |
 
-The step key's two lines (placeholder values; the `sudoers_and_keys` pattern writes
+The step key's two lines (placeholder values; the `ci_step_login` role writes
 them), alongside the apply key's and the plan key's:
 
 ```text
@@ -333,14 +333,19 @@ is not read as a step. The amendment that says this in the standard is open for 
 in the standards repository, and the workflow that prints the three lines is its own
 change in the workflows repository.
 
-**What the owner does on a host, once.** None of this is done by the role or by an
-agent. It is listed so that the owner's steps are in one place:
+**What the owner does on a host, once.** The `ci_step_login` role writes the step
+account, its sudoers file and its key line; no agent does any of it. The owner's steps
+are listed here so that they are in one place. The role applies to ops1 only (it is
+listed in `ansible/checks/host_roles/ops1.yml`), so a new host needs it added to that
+list before its step account exists:
 
 1. Make the step key pair, and put the private half in the `control-plane-step`
-   environment's secret. The public half goes in the host's `authorized_keys`, on the
-   step account, with the line above.
-2. Add the step account and its sudoers lines (above) through the `sudoers_and_keys`
-   pattern, and add the host's known-hosts entry to the environment.
+   environment's secret. Give the public half to the playbook as `ci_step_login_key` in
+   `ansible/owner_vars/ops1.yml`; the `ci_step_login` role writes the key line into the
+   step account's `authorized_keys`.
+2. Add the host's known-hosts entry to the environment. The step account and its
+   sudoers file are not added by hand: the `ci_step_login` role writes them (its
+   README, and `ansible/README.md`), so the owner does not write the sudoers lines.
 3. Create the GitHub environment `control-plane-step` with a required reviewer, and
    with deployment limited to the `main` branch. These are
    settings of the environment and cannot be tested from the repository.
@@ -396,6 +401,24 @@ The first word is `apply` or `check` and must equal the mode fixed on the key's
 from standard input, so a key that may only check cannot be made to apply. The third
 word must be the host's configured playbook, which must be on the allowlist
 (`playbook-not-allowed` otherwise). The step mode is not offered on this source.
+
+**A delivery in front of the bundle.** CI may hold one value that a role on the host
+installs. The pushing workflow puts it on standard input, before the bundle, of an apply:
+
+```text
+# branchleft delivery v1 <name> <length>
+<length bytes of printable ASCII with no space>
+<the git bundle>
+```
+
+The name is on a closed list in the program (`demo1-dns-token`), the length is at most
+4096, and a check that carries a delivery, or any other shape, is refused as `bad-bundle`.
+The value is held in memory, never in the spool, and is written as
+`/run/pull-trigger-delivery/<name>` (root, `0600`) under the host lock only for the length
+of that request; the directory is removed on every way out, and what a killed run left is
+removed before the next request runs. It is never printed or logged. The program writes it
+whatever the commit turns out to be, but only the playbook of a commit that passes every
+check below runs, and only it reads the file.
 
 The order of the checks on this source, each before the next and none after a change:
 
@@ -510,13 +533,13 @@ Every entry has `issue` (a workspace issue number), `name` (a lowercase word of 
 and hyphen, unique in the file), `playbook` (the host's playbook; only that host looks) and
 `kind`, then the fields of its kind:
 
-| Kind             | Fields                                                                                                                 | Result printed                                                                                                                                                                                                                                                                                                                    |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `file_sha256`    | `path`                                                                                                                 | the SHA-256 of the file, or `absent`, `not-regular`, `outside-root`, `too-large` or `unreadable`                                                                                                                                                                                                                                  |
-| `unit_active`    | `unit`                                                                                                                 | what `systemctl is-active` says: `active`, `inactive`, `failed`, `activating`, `deactivating`, `reloading`, `maintenance`, else `unknown`                                                                                                                                                                                         |
-| `http_status`    | `port`, `url_path`, optional `host`                                                                                    | the three-digit status of one `GET` to `127.0.0.1`, or `unreachable` or `timeout`; no body or header is read, no redirect is followed                                                                                                                                                                                             |
-| `ssh_public_key` | `path`, which must be exactly `/etc/branchleft/provisioning-controller/ssh.pub` or `/etc/ssh/ssh_host_ed25519_key.pub` | the key type and base64 key of the file's first line (`ssh-ed25519`, `ssh-rsa`, `ecdsa-sha2-nistp256/384/521`), or `absent`, `not-regular`, `unreadable`, `too-large` or `not-ssh-key`; the comment after the key is dropped                                                                                                      |
-| `uptime_90d`     | `path`, which must be exactly `/var/lib/branchleft/status-uptime/report.json`                                          | each endpoint's key and `uptime_percent` to four decimals as `key=figure` (sorted by key), then the report's `generated_at`; or `absent`, `not-regular`, `unreadable`, `too-large`, or `not-report` (not the collector's shape, or a key outside `[a-z0-9_-]{1,64}`, or a duplicate key); no other field of the report is printed |
+| Kind             | Fields                                                                        | Result printed                                                                                                                                                                                                                                                                                                                    |
+| ---------------- | ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `file_sha256`    | `path`                                                                        | the SHA-256 of the file, or `absent`, `not-regular`, `outside-root`, `too-large` or `unreadable`                                                                                                                                                                                                                                  |
+| `unit_active`    | `unit`                                                                        | what `systemctl is-active` says: `active`, `inactive`, `failed`, `activating`, `deactivating`, `reloading`, `maintenance`, else `unknown`                                                                                                                                                                                         |
+| `http_status`    | `port`, `url_path`, optional `host`                                           | the three-digit status of one `GET` to `127.0.0.1`, or `unreachable` or `timeout`; no body or header is read, no redirect is followed                                                                                                                                                                                             |
+| `ssh_public_key` | `path`, one of the three public key files named under the table               | the key type and base64 key of the file's first line (`ssh-ed25519`, `ssh-rsa`, `ecdsa-sha2-nistp256/384/521`), or `absent`, `not-regular`, `unreadable`, `too-large` or `not-ssh-key`; the comment after the key is dropped                                                                                                      |
+| `uptime_90d`     | `path`, which must be exactly `/var/lib/branchleft/status-uptime/report.json` | each endpoint's key and `uptime_percent` to four decimals as `key=figure` (sorted by key), then the report's `generated_at`; or `absent`, `not-regular`, `unreadable`, `too-large`, or `not-report` (not the collector's shape, or a key outside `[a-z0-9_-]{1,64}`, or a duplicate key); no other field of the report is printed |
 
 A file fact reads only below `/etc/systemd/system/`, `/usr/local/bin/`, `/usr/local/lib/`,
 `/usr/local/sbin/` and `/opt/branchleft/monitoring/` (the places the roles put programs and unit
@@ -562,7 +585,7 @@ the run is as it would have been without it).
 Every value on a line is a number from the file's `issue`, a name that passed its pattern, a
 digest, a three-digit status or a word from the lists above, and a final check admits only
 that shape, so nothing a host holds can reach the log. One exception, owner-reviewed: the
-`ssh_public_key` kind prints the key type and public key of one of two exact files (`LOOK_SSH_PUBLIC_KEY_PATHS`): the provisioning controller's public key and the host's own ed25519 host key, `.pub` only. Both are public by
+`ssh_public_key` kind prints the key type and public key of one of three exact files (`LOOK_SSH_PUBLIC_KEY_PATHS`): the provisioning controller's public key, the public half of ops1's broker tunnel key (`/etc/branchleft/broker-tunnel/id_ed25519.pub`) and the host's own ed25519 host key, `.pub` only. All are public by
 design, and no private key's path is on the list; no other file's content can reach a line. The
 `uptime_90d` kind prints each endpoint's key and percentage and the report's time from one exact report
 the status page writes, which is public by design. A unit's reply that is not a known word
@@ -1172,7 +1195,7 @@ the refusals is a change to a root program, and the owner reviews it.
 
 The `command=` text and the key restrictions of the step key are reviewed, not tested
 (no SSH server in the harness). A9 proves the sudo lines in this README, not the file
-the `sudoers_and_keys` pattern writes on a host.
+the `ci_step_login` role writes on a host.
 
 ### The controls of the push receiver, and how each is shown to fail
 

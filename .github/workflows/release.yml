@@ -162,7 +162,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    uses: branchLeft/github-workflows/.github/workflows/ansible-gated-apply.yml@v1.9.0
+    uses: branchLeft/github-workflows/.github/workflows/ansible-gated-apply.yml@v2.1.0
     with:
       environment: ansible-hosts
       plan-environment: ansible-plan
@@ -174,7 +174,7 @@ jobs:
       role-test-command: harness/run_harness.py
       run-shards-on-delivery: false
       skip-failed-hosts: true
-      continue-past-failed-apply: true
+      continue-past-failed-apply: false
       only-hosts: ${{ needs.decide.outputs.routine_only }}
     secrets:
       ssh_hosts: ${{ secrets.SSH_HOSTS }}
@@ -240,7 +240,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    uses: branchLeft/github-workflows/.github/workflows/ansible-gated-apply.yml@v1.9.0
+    uses: branchLeft/github-workflows/.github/workflows/ansible-gated-apply.yml@v2.1.0
     with:
       environment: ansible-hosts
       plan-environment: ansible-plan
@@ -252,7 +252,7 @@ jobs:
       role-test-command: harness/run_harness.py
       run-shards-on-delivery: false
       skip-failed-hosts: true
-      continue-past-failed-apply: true
+      continue-past-failed-apply: false
       only-hosts: ${{ needs.decide.outputs.held_only }}
     secrets:
       ssh_hosts: ${{ secrets.SSH_HOSTS }}
