@@ -92,6 +92,46 @@
     quiet: true
   when: control_plane_backup_timer_enabled | bool
 
+# The program refuses an empty or incomplete file, but only at 02:40. The plan checks
+# the names here, in check mode too. The file's content is read to find which names
+# hold a value, so every task that touches it is no_log: no value is ever printed.
+# Only variable names reach the output.
+- name: Read the state-copy environment file to find which variables hold a value
+  ansible.builtin.slurp:
+    src: '{{ control_plane_backup_env_file }}'
+  register: control_plane_backup_env_content
+  no_log: true
+  when: control_plane_backup_timer_enabled | bool
+
+# The block's always section runs after the assert, also when the assert fails, and
+# replaces the registered file content with an empty value (the pattern backup_restore
+# uses for its secret read). The file's secret text is not kept in play memory after the check.
+- name: Check the state-copy variables, then forget the file's content
+  when: control_plane_backup_timer_enabled | bool
+  block:
+    - name: List the state-copy variables the program needs that hold no value
+      ansible.builtin.set_fact:
+        control_plane_backup_env_missing: >-
+          {{ control_plane_backup_env_required
+             | difference(((control_plane_backup_env_content.content | b64decode)
+                            | regex_findall('^\s*(STATE_COPY_[A-Z0-9_]+)=\S', multiline=true))) }}
+      no_log: true
+
+    - name: Refuse the timer while a state-copy variable the program needs holds no value
+      ansible.builtin.assert:
+        that:
+          - control_plane_backup_env_missing | length == 0
+        fail_msg: >-
+          control_plane_backup refused to enable the timer: the state-copy environment file
+          has no value for {{ control_plane_backup_env_missing | join(', ') }}. Names only;
+          no value is shown. Apply backup_restore with its inputs and secret files in place.
+        quiet: true
+  always:
+    - name: Forget the state-copy environment content
+      ansible.builtin.set_fact:
+        control_plane_backup_env_content: {}
+      no_log: true
+
 # A timer the host already has on is left alone unless control_plane_backup_timer_may_disable
 # is true: with the defaults this task does nothing, so a first apply cannot stop
 # nightly backups that were enabled by hand.
