@@ -29,7 +29,11 @@
         that:
           - (host_age_identity_verify_public.content | b64decode | trim) is match('^age1[a-z0-9]{58}$')
         quiet: true
-        fail_msg: The published public half is not one age public key.
+        # Public facts only: the length and the first four characters of what was published.
+        fail_msg: >-
+          The published public half is not one age public key: it has
+          {{ host_age_identity_verify_public.content | b64decode | length }} bytes and starts with
+          {{ (host_age_identity_verify_public.content | b64decode)[:4] }}.
 
     - name: Read the identity's mode and owner
       ansible.builtin.stat:
