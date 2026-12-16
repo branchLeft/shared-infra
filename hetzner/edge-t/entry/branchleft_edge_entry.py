@@ -49,6 +49,8 @@ MAX_FQDN = 253
 # exporter, a database or a service of the host's own, and no name may be routed to it.
 MIN_PORT = 40000
 MAX_PORT = 40999
+# The two colours of a tenant's slot. The descriptor's `live` names the one the edge routes to.
+LIVE_COLOURS = ("a", "b")
 # RFC 1918 only: Python's is_private also admits 0.0.0.0, loopback and link-local ranges.
 PRIVATE_NETWORKS = tuple(
     ipaddress.IPv4Network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
@@ -218,6 +220,14 @@ def served_hostname(descriptor: Dict[str, Any], zones: Zones) -> str:
     raise EntryError("hostname.kind must be ours or theirs")
 
 
+def live_colour(descriptor: Dict[str, Any]) -> str:
+    """The colour the name is served from: the descriptor's `live`, and `a` when it has none."""
+    live = descriptor.get("live", "a")
+    if not isinstance(live, str) or live not in LIVE_COLOURS:
+        raise EntryError("live must be a or b")
+    return live
+
+
 def backend_of(descriptor: Dict[str, Any], zones: Zones) -> str:
     ip = descriptor.get("appHostIp")
     try:
@@ -229,10 +239,13 @@ def backend_of(descriptor: Dict[str, Any], zones: Zones) -> str:
     # Private is not enough: the edge's own address answers with Caddy's metrics.
     if str(address) not in zones.app_hosts:
         raise EntryError("appHostIp is not the tenant address of an app host")
+    live = live_colour(descriptor)
     ports = descriptor.get("ports")
-    port = ports.get("a") if isinstance(ports, dict) else None
+    if not isinstance(ports, dict) or live not in ports:
+        raise EntryError(f"ports.{live} is missing")
+    port = ports[live]
     if not isinstance(port, int) or isinstance(port, bool) or not MIN_PORT <= port <= MAX_PORT:
-        raise EntryError("ports.a must be a whole number from 40000 to 40999")
+        raise EntryError(f"ports.{live} must be a whole number from 40000 to 40999")
     return f"{address}:{port}"
 
 
@@ -478,14 +491,22 @@ def stored_form(descriptor: Dict[str, Any]) -> Dict[str, Any]:
     """Only what the edge reads. The file is world-readable, so the rest of a descriptor never lands."""
     spec = descriptor["hostname"]
     kept_host = {key: spec[key] for key in ("kind", "sub", "fqdn") if key in spec}
+    # Colour a's port is kept whenever it is given; the live colour's port is always required by claim_of.
+    ports: Dict[str, Any] = {"a": descriptor["ports"]["a"]} if "a" in descriptor["ports"] else {}
     out: Dict[str, Any] = {
         "kind": descriptor["kind"],
         "slug": descriptor["slug"],
         "siteUrl": descriptor["siteUrl"],
         "hostname": kept_host,
         "appHostIp": descriptor["appHostIp"],
-        "ports": {"a": descriptor["ports"]["a"]},
+        "ports": ports,
     }
+    # `live` is kept only when the descriptor names it, so a descriptor without it stores as it always has.
+    # Colour b's port is kept only when b is live: it is the one port the edge routes to.
+    if "live" in descriptor:
+        out["live"] = descriptor["live"]
+    if descriptor.get("live") == "b":
+        ports["b"] = descriptor["ports"]["b"]
     if isinstance(descriptor.get("version"), int) and not isinstance(descriptor.get("version"), bool):
         out["version"] = descriptor["version"]
     return out

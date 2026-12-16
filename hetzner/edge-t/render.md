@@ -79,13 +79,16 @@ the hostname is a plain name by render-core's own rules (`ours`: a label under t
 `theirs`: a name outside every domain the estate owns, no upper case, no trailing dot, no
 numeric last label); `siteUrl` is exactly `https://` and that name; `appHostIp` is **the tenant
 address of an app host, one the host's addresses file (below) holds** and not merely a private one
-(this edge's own address answers with Caddy's metrics, under a customer's name), and `ports.a` a
-whole number from 40000 to 40999, the ports the app host's claim gives to customer sites (250
-blocks of four from 40000; colour a and colour b of any block are inside it), so no name is
-routed to an exporter, a database or a service of the host's own; and **no other tenant's descriptor
+(this edge's own address answers with Caddy's metrics, under a customer's name), and the port of the
+live colour a whole number from 40000 to 40999, the ports the app host's claim gives to customer sites
+(250 blocks of four from 40000; colour a and colour b of any block are inside it), so no name is
+routed to an exporter, a database or a service of the host's own. **`live`** names the colour the name
+is served from, `a` or `b`; a descriptor without it is `a`, and any other value is refused. The name
+routes to `ports[live]`, so a swap to colour b moves the name with the container. The port of the
+live colour is required; with `live` of `b` `ports.a` need not be given, and is stored when it is. **No other tenant's descriptor
 already holds the name or the backend** (the estate renderer's two checks, one hostname and one
-backend per site, applied to data). It stores only what the edge reads (`kind`, `slug`, `siteUrl`,
-the hostname's own fields, `appHostIp`, `ports.a`, `version`): the file is world-readable, so an owner's
+backend per site, applied to data; the backend is the live port). It stores only what the edge reads (`kind`, `slug`, `siteUrl`,
+the hostname's own fields, `appHostIp`, `ports.a`, and `live` and `ports.b` when `live` is `b`, `version`): the file is world-readable, so an owner's
 address or a database setting in the descriptor it was given never lands. Exit codes: 0 done, and
 **Caddy is serving the result**; 1 refused, permanent; 2 usage; 3 failed on the host (a host file or
 directory is missing, a write failed, Caddy is down or did not take the change), which a retry heals.
