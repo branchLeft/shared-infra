@@ -81,7 +81,8 @@ no task run and no message under a named tag, so the person believes the step ra
 That case is not refused by this role; the calling playbook must use one of the two
 forms above.
 
-The commands, with a placeholder step id:
+The form the approved workflow requests a step in, with a placeholder step id (see
+"How it is delivered"; no person runs it from a terminal):
 
 ```text
 ansible-playbook -i INVENTORY_FILE PLAYBOOK_FILE --tags oneoff_guarded_tasks_step_one -e oneoff_guarded_tasks_confirm=EXAMPLE_STEP_ONE
