@@ -66,3 +66,13 @@ no route is answered 503 after the same throttle, bouncer and AppSec as a routed
 Everything the estate's Ghost sites carry that does not depend on the tenant is carried
 here; what does (the content policy, the gate, the body limit) is data and not yet read.
 ```
+
+## Block 8 (above `export function tenantAdminOption(): string[] {`)
+
+```text
+Caddy reads the routes file only when its configuration is loaded, so the entry program loads
+it through Caddy's admin interface after every change. The interface is a unix socket in a
+directory only root can enter, not a TCP address: nothing on the network, no tenant, and no
+other container on the Compose network can reach it, and no port is published for it. The
+directory is mounted from the host at /run/caddy-admin; the program holds the host's end.
+```

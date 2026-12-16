@@ -11,10 +11,13 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import http.client
 import ipaddress
 import json
 import os
 import re
+import socket
+import stat
 import sys
 import tempfile
 from dataclasses import dataclass
@@ -23,6 +26,9 @@ from typing import Any, BinaryIO, Dict, Iterator, List, Optional, Sequence, Tupl
 DESCRIPTOR_DIR = "/var/lib/branchleft/edge-descriptors"
 ROUTES_DIR = "/etc/branchleft/edge-tenants"
 ZONES_FILE = "/etc/branchleft/edge-zones.json"
+TARGETS_FILE = "/etc/branchleft/edge-targets.json"
+ADMIN_SOCKET = "/var/lib/branchleft/edge-admin/admin.sock"
+CADDYFILE = "/opt/branchleft/edge/caddy/Caddyfile"
 ROUTES_NAME = "routes.map"
 LOCK_NAME = ".lock"
 
@@ -37,15 +43,29 @@ SLUG = re.compile(r"\A[a-z0-9-]{1,63}\Z")
 LABEL = re.compile(r"\A[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\Z")
 NUMERIC_LAST_LABEL = re.compile(r"\A(0x[0-9a-f]+|[0-9]+)\Z", re.IGNORECASE)
 MAX_FQDN = 253
-# A tenant's backend ports start at 40000 on the app host; nothing below 1024 is one.
-MIN_PORT = 1024
-MAX_PORT = 65535
+# The ports the app host's claim gives to customer sites: 250 blocks of four from 40000, so 40000 to
+# 40999 (the tenant_entry role's PORT_BASE, PORT_BLOCKS and PORT_BLOCK_SIZE, which a test holds this
+# equal to). Colour a and colour b of any block are inside it. Any other port on an app host is an
+# exporter, a database or a service of the host's own, and no name may be routed to it.
+MIN_PORT = 40000
+MAX_PORT = 40999
 # RFC 1918 only: Python's is_private also admits 0.0.0.0, loopback and link-local ranges.
 PRIVATE_NETWORKS = tuple(
     ipaddress.IPv4Network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
 )
 # The only shape a route line may take, checked again as each line is made.
 ROUTE_LINE = re.compile(r"\A[a-z0-9.-]+ [0-9.]+:[0-9]+\Z")
+# The addresses file is a short list of hosts; more than this is a mistake, not a fleet.
+MAX_TARGETS = 256
+# What the Caddyfile's lookup maps a Host to (hetzner/edge-t/tenants.ts, TENANT_UPSTREAM). The running
+# configuration is read by this name to see which routes Caddy is serving.
+UPSTREAM_PLACEHOLDER = "{tenant_upstream}"
+# The running configuration grows with the tenants, the Caddyfile does not.
+ADMIN_RESPONSE_LIMIT = 32 * 1024 * 1024
+CADDYFILE_LIMIT = 8 * 1024 * 1024
+ADMIN_READ_SECONDS = 10.0
+# A load adapts, provisions and swaps the configuration; the old servers stop in the background.
+ADMIN_LOAD_SECONDS = 60.0
 
 VERBS = ("publish", "withdraw", "routes")
 
@@ -66,10 +86,20 @@ class HostError(Exception):
     """The host is not set up to take the request. Nothing is written."""
 
 
+class ServeError(HostError):
+    """Caddy did not take the routes, or did not show it did. The files are put back as they were."""
+
+
 @dataclass(frozen=True)
 class Zones:
+    """What the host's two files supply: the zones, and the tenant addresses of its app hosts.
+
+    An empty `app_hosts` names no address, so every descriptor is refused.
+    """
+
     platform_zone: str
     owned_domains: Tuple[str, ...]
+    app_hosts: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -90,7 +120,45 @@ def is_fqdn(value: Any) -> bool:
     return NUMERIC_LAST_LABEL.match(labels[-1]) is None
 
 
-def load_zones(path: str) -> Zones:
+def load_targets(path: str) -> Tuple[str, ...]:
+    """The tenant addresses of the app hosts, from the one file the host delivers: {"appHostIps": [...]}.
+
+    Only root may be able to write it, because every route this program makes points at one of them.
+    A missing or unusable file is the host's fault (exit 3) and stops every verb, so a bad file never
+    empties the routes.
+    """
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            body = handle.read(STDIN_LIMIT + 1)
+    except OSError:
+        raise HostError("targets file is missing or unreadable") from None
+    # The program's own user is let through so the tests can run it; it runs as root.
+    if not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, os.geteuid()) or info.st_mode & 0o022:
+        raise HostError("targets file is not a file that only root can write")
+    try:
+        raw = json.loads(body.decode("utf-8"))
+    except ValueError:
+        raw = None
+    hosts = raw.get("appHostIps") if isinstance(raw, dict) and set(raw) == {"appHostIps"} else None
+    usable = isinstance(hosts, list) and 0 < len(hosts) <= MAX_TARGETS
+    found: List[str] = []
+    for item in hosts if usable and isinstance(hosts, list) else []:
+        try:
+            address = ipaddress.IPv4Address(item) if isinstance(item, str) else None
+        except ValueError:
+            address = None
+        if address is None or str(address) != item or not any(address in n for n in PRIVATE_NETWORKS):
+            usable = False
+            break
+        found.append(item)
+    if not usable:
+        raise HostError("targets file is not usable")
+    return tuple(sorted(set(found)))
+
+
+def load_zones(path: str, targets_path: str) -> Zones:
     try:
         with open(path, "rb") as handle:
             raw = json.loads(handle.read(STDIN_LIMIT).decode("utf-8"))
@@ -105,7 +173,7 @@ def load_zones(path: str) -> Zones:
         or not all(is_fqdn(domain) for domain in owned)
     ):
         raise HostError("zone configuration is not usable")
-    return Zones(zone, tuple(owned))
+    return Zones(zone, tuple(owned), load_targets(targets_path))
 
 
 def validate_slug(slug: str) -> str:
@@ -150,7 +218,7 @@ def served_hostname(descriptor: Dict[str, Any], zones: Zones) -> str:
     raise EntryError("hostname.kind must be ours or theirs")
 
 
-def backend_of(descriptor: Dict[str, Any]) -> str:
+def backend_of(descriptor: Dict[str, Any], zones: Zones) -> str:
     ip = descriptor.get("appHostIp")
     try:
         address = ipaddress.IPv4Address(ip) if isinstance(ip, str) else None
@@ -158,10 +226,13 @@ def backend_of(descriptor: Dict[str, Any]) -> str:
         address = None
     if address is None or not any(address in network for network in PRIVATE_NETWORKS):
         raise EntryError("appHostIp must be a private IPv4 address")
+    # Private is not enough: the edge's own address answers with Caddy's metrics.
+    if str(address) not in zones.app_hosts:
+        raise EntryError("appHostIp is not the tenant address of an app host")
     ports = descriptor.get("ports")
     port = ports.get("a") if isinstance(ports, dict) else None
     if not isinstance(port, int) or isinstance(port, bool) or not MIN_PORT <= port <= MAX_PORT:
-        raise EntryError("ports.a must be a whole number from 1024 to 65535")
+        raise EntryError("ports.a must be a whole number from 40000 to 40999")
     return f"{address}:{port}"
 
 
@@ -172,7 +243,7 @@ def claim_of(slug: str, descriptor: Dict[str, Any], zones: Zones) -> Claim:
     hostname = served_hostname(descriptor, zones)
     if descriptor.get("siteUrl") not in (f"https://{hostname}", f"https://{hostname}/"):
         raise EntryError("siteUrl must be exactly https:// and the served hostname")
-    upstream = backend_of(descriptor)
+    upstream = backend_of(descriptor, zones)
     if not ROUTE_LINE.match(f"{hostname} {upstream}"):
         raise EntryError("hostname or backend has a shape no route may carry")
     return Claim(slug, hostname, upstream)
@@ -226,23 +297,179 @@ def write_atomic(directory: str, name: str, body: bytes) -> str:
     return target
 
 
+class _AdminConnection(http.client.HTTPConnection):
+    """HTTP over Caddy's admin socket. The socket is a file only root can open; no address is listened on."""
+
+    def __init__(self, path: str, timeout: float) -> None:
+        super().__init__("localhost", timeout=timeout)
+        self._path = path
+
+    def connect(self) -> None:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            sock.settimeout(self.timeout)
+            sock.connect(self._path)
+        except BaseException:
+            sock.close()
+            raise
+        self.sock = sock
+
+
+def admin_request(
+    method: str,
+    path: str,
+    body: Optional[bytes] = None,
+    content_type: Optional[str] = None,
+    timeout: float = ADMIN_READ_SECONDS,
+) -> Tuple[int, bytes]:
+    """One request to Caddy's admin socket: the status and the body. Any failure to get an answer is a ServeError."""
+    connection = _AdminConnection(ADMIN_SOCKET, timeout)
+    try:
+        connection.request(method, path, body, {"Content-Type": content_type} if content_type else {})
+        response = connection.getresponse()
+        data = response.read(ADMIN_RESPONSE_LIMIT + 1)
+    except (OSError, http.client.HTTPException):
+        raise ServeError("Caddy's admin socket gave no answer") from None
+    finally:
+        connection.close()
+    if len(data) > ADMIN_RESPONSE_LIMIT:
+        raise ServeError("Caddy's admin socket gave an answer too large to read")
+    return response.status, data
+
+
+def served_routes() -> List[Dict[str, str]]:
+    """The routes Caddy is serving now, one table per place the lookup appears in its configuration."""
+    status, data = admin_request("GET", "/config/")
+    if status != 200:
+        raise ServeError(f"Caddy's admin socket answered {status} to a read of the configuration")
+    try:
+        config = json.loads(data.decode("utf-8"))
+    except ValueError:
+        raise ServeError("Caddy's configuration is not readable") from None
+    tables: List[Dict[str, str]] = []
+    pending: List[Any] = [config]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, dict):
+            if node.get("handler") == "map" and node.get("destinations") == [UPSTREAM_PLACEHOLDER]:
+                table: Dict[str, str] = {}
+                for entry in node.get("mappings") or []:
+                    outputs = entry.get("outputs") if isinstance(entry, dict) else None
+                    key, value = (entry.get("input"), outputs[0]) if isinstance(outputs, list) and len(outputs) == 1 else (None, None)
+                    # A shape this program never writes counts as a difference, never as a route.
+                    table[key if isinstance(key, str) else "?"] = value if isinstance(value, str) else "?"
+                tables.append(table)
+            pending.extend(node.values())
+        elif isinstance(node, list):
+            pending.extend(node)
+    return tables
+
+
+def is_served(expected: Dict[str, str]) -> bool:
+    """True when every place Caddy looks a Host up holds exactly the expected routes, and there is one."""
+    tables = served_routes()
+    return bool(tables) and all(table == expected for table in tables)
+
+
+def reload_caddy(expected: Dict[str, str]) -> None:
+    """Load the Caddyfile (which imports the routes file) and read the configuration back. Caddy adapts
+    and starts the new one before it stops the old, so a configuration it refuses leaves the old
+    serving; connections in flight finish on the servers they began on."""
+    try:
+        with open(CADDYFILE, "rb") as handle:
+            text = handle.read(CADDYFILE_LIMIT + 1)
+    except OSError:
+        raise ServeError("the Caddyfile is missing or unreadable") from None
+    if not text or len(text) > CADDYFILE_LIMIT:
+        raise ServeError("the Caddyfile is empty or too large")
+    status, data = admin_request("POST", "/load", text, "text/caddyfile", ADMIN_LOAD_SECONDS)
+    if status != 200:
+        detail = ""
+        with contextlib.suppress(ValueError, AttributeError):
+            detail = str(json.loads(data.decode("utf-8")).get("error", ""))[:300]
+        raise ServeError(f"Caddy refused the configuration (HTTP {status}) {detail}".rstrip())
+    if not is_served(expected):
+        raise ServeError("Caddy took the configuration but is not serving the routes file")
+
+
+def read_if_there(path: str) -> Optional[bytes]:
+    try:
+        with open(path, "rb") as handle:
+            return handle.read()
+    except FileNotFoundError:
+        return None
+
+
 def write_routes(directory: str, routes_dir: str, zones: Zones) -> None:
+    """Write the routes file from the descriptors, then make Caddy serve it, or put the file back.
+
+    Caddy reads the file only when it loads its configuration, so this does not return until it has
+    been read back from Caddy. Caddy is asked first, so a run that cannot reach it writes nothing, and
+    asked again before any load, so a run that finds the file already served reloads nothing and a run
+    that finds it written and not served (the one before it died between the two) serves it.
+    """
     claims = stored_claims(directory, zones)
     refused = contested(claims)
-    lines = sorted(f"{c.hostname} {c.upstream}" for c in claims if c.slug not in refused)
+    served = {c.hostname: c.upstream for c in claims if c.slug not in refused}
+    lines = sorted(f"{host} {upstream}" for host, upstream in served.items())
     if refused:
         print(f"routes: {len(refused)} descriptor(s) share a name or backend and are not served", file=sys.stderr)
     text = "\n".join([ROUTES_HEADER, *lines]) + "\n"
-    write_atomic(routes_dir, ROUTES_NAME, text.encode("ascii"))
+    already = is_served(served)
+    target = os.path.join(routes_dir, ROUTES_NAME)
+    before = read_if_there(target)
+    if before != text.encode("ascii"):
+        write_atomic(routes_dir, ROUTES_NAME, text.encode("ascii"))
+    if already:
+        return
+    try:
+        reload_caddy(served)
+    except ServeError:
+        with contextlib.suppress(OSError):
+            if before is None:
+                os.unlink(target)
+            else:
+                write_atomic(routes_dir, ROUTES_NAME, before)
+        raise
+
+
+def descriptor_files(directory: str) -> Dict[str, bytes]:
+    held: Dict[str, bytes] = {}
+    for name in os.listdir(directory):
+        if name.endswith(".json") and not name.startswith("."):
+            with open(os.path.join(directory, name), "rb") as handle:
+                held[name] = handle.read()
+    return held
+
+
+def put_descriptors_back(directory: str, held: Dict[str, bytes]) -> None:
+    now = descriptor_files(directory)
+    for name in now.keys() - held.keys():
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(os.path.join(directory, name))
+    for name, body in held.items():
+        if now.get(name) != body:
+            write_atomic(directory, name, body)
 
 
 @contextlib.contextmanager
 def locked(directory: str) -> Iterator[None]:
-    """One writer at a time, so a check and the write it allows cannot interleave with another's."""
+    """One writer at a time, so a check and the write it allows cannot interleave with another's.
+
+    Held until Caddy has been read back, so a second run starts from what the first left served. A
+    run that fails on the host leaves the descriptors as it found them; one that is killed leaves
+    what it had written, and the next run's own check against Caddy mends it.
+    """
     fd = os.open(os.path.join(directory, LOCK_NAME), os.O_CREAT | os.O_RDWR, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
+        held = descriptor_files(directory)
+        try:
+            yield
+        except (HostError, OSError):
+            with contextlib.suppress(OSError):
+                put_descriptors_back(directory, held)
+            raise
     finally:
         os.close(fd)
 
@@ -292,7 +519,7 @@ def main(
         print(USAGE, file=sys.stderr)
         return 2
     try:
-        zones = load_zones(zones_file)
+        zones = load_zones(zones_file, TARGETS_FILE)
         if verb == "publish":
             slug = validate_slug(argv[2])
             descriptor = read_descriptor(stdin)

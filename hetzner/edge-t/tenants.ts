@@ -33,6 +33,15 @@ const TENANT_ZONE = 'tenant_per_ip';
 /** The bound on one request body until a tenant's own limit is data (render.md). */
 export const TENANT_REQUEST_BODY_MAX = '64MiB';
 
+/** Where Caddy's admin socket is, inside its container; the host's end is held equal to the entry program's. */
+export const TENANT_ADMIN_DIR = '/run/caddy-admin';
+export const TENANT_ADMIN_SOCKET = `${TENANT_ADMIN_DIR}/admin.sock`;
+
+/** See render.comments.md, block 8. */
+export function tenantAdminOption(): string[] {
+  return [`\tadmin unix/${TENANT_ADMIN_SOCKET}|0600`];
+}
+
 /** See render.comments.md, block 6. */
 export function tenantGlobalOptions(askUrl: string = TENANT_ASK_URL): string[] {
   return [

@@ -6,13 +6,20 @@ another's hostname or backend, are covered here and not left to a live host.
 """
 
 import contextlib
+import http.server
 import io
 import json
 import os
+import re
+import shutil
+import socketserver
 import stat
 import tempfile
+import threading
+import time
 import unittest
 from typing import Any, Dict, Optional, Tuple
+from unittest import mock
 
 import branchleft_edge_entry as bee
 
@@ -54,6 +61,93 @@ def encode(value: Any) -> bytes:
     return json.dumps(value).encode()
 
 
+CADDYFILE_TEXT = b"# the edge's Caddyfile, as the host holds it\n"
+APP_HOST = "10.20.1.201"
+
+
+class FakeCaddy:
+    """Caddy's admin socket, as far as the program uses it, for the cases a live Caddy cannot be made to show.
+
+    The live test (tenants.reload.live.test.ts) proves the same requests against the real thing. A load
+    adopts the routes file the way Caddy's `import` does, so what is "served" is what the file holds
+    at the moment of the load.
+    """
+
+    def __init__(self, path: str, routes_dir: str, caddyfile: bytes) -> None:
+        self.path = path
+        self.routes_dir = routes_dir
+        self.caddyfile = caddyfile
+        self.running: Dict[str, str] = {}
+        self.loads = 0
+        self.active = 0
+        self.most_active = 0
+        self.reject = False  # answer a load 400 and keep what runs, as Caddy does
+        self.ignore = False  # answer a load 200 and change nothing
+        self.delay = 0.0
+        self.bodies: list = []
+        self._guard = threading.Lock()
+        self.server: Optional[socketserver.BaseServer] = None
+
+    def start(self) -> None:
+        fake = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args: Any) -> None:
+                pass
+
+            def reply(self, status: int, body: bytes = b"") -> None:
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self) -> None:
+                if self.path != "/config/":
+                    return self.reply(404)
+                maps = {"handler": "map", "destinations": ["{tenant_upstream}"], "source": "{http.request.host}"}
+                if fake.running:
+                    maps["mappings"] = [{"input": k, "outputs": [v]} for k, v in sorted(fake.running.items())]
+                config = {"apps": {"http": {"servers": {s: {"routes": [{"handle": [{"handler": "subroute", "routes": [{"handle": [maps]}]}]}]} for s in ("srv0", "tenant_https")}}}}
+                self.reply(200, json.dumps(config).encode())
+
+            def do_POST(self) -> None:
+                body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                if self.path != "/load" or self.headers.get("Content-Type") != "text/caddyfile":
+                    return self.reply(400, b"{}")
+                with fake._guard:
+                    fake.loads += 1
+                    fake.active += 1
+                    fake.most_active = max(fake.most_active, fake.active)
+                    fake.bodies.append(body)
+                time.sleep(fake.delay)
+                try:
+                    if fake.reject or body != fake.caddyfile:
+                        return self.reply(400, b'{"error":"adapting config: refused"}')
+                    if not fake.ignore:
+                        fake.running = fake.read_routes()
+                    self.reply(200)
+                finally:
+                    with fake._guard:
+                        fake.active -= 1
+
+        self.server = socketserver.ThreadingUnixStreamServer(self.path, Handler)
+        self.server.daemon_threads = True
+        threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
+
+    def stop(self) -> None:
+        if self.server is not None:
+            self.server.shutdown()
+            self.server.server_close()
+            self.server = None
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(self.path)
+
+    def read_routes(self) -> Dict[str, str]:
+        with open(os.path.join(self.routes_dir, bee.ROUTES_NAME), encoding="utf-8") as handle:
+            pairs = [line.split(" ") for line in handle.read().splitlines() if line and not line.startswith("#")]
+        return {host: upstream for host, upstream in pairs}
+
+
 class Base(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -61,12 +155,36 @@ class Base(unittest.TestCase):
         self.dir = os.path.join(root, "descriptors")
         self.routes_dir = os.path.join(root, "tenants")
         self.zones_file = os.path.join(root, "zones.json")
+        self.targets_file = os.path.join(root, "targets.json")
+        self.caddyfile = os.path.join(root, "Caddyfile")
         os.mkdir(self.dir)
         os.mkdir(self.routes_dir)
         self.write_zones(ZONES)
+        self.write_targets([APP_HOST])
+        with open(self.caddyfile, "wb") as handle:
+            handle.write(CADDYFILE_TEXT)
+        # A unix socket's path is limited to about 100 bytes, which a temporary directory's is not.
+        self._sockets = tempfile.mkdtemp(dir="/tmp")
+        self.addCleanup(shutil.rmtree, self._sockets, True)
+        self.caddy = FakeCaddy(os.path.join(self._sockets, "admin.sock"), self.routes_dir, CADDYFILE_TEXT)
+        self.caddy.start()
+        self.addCleanup(self.caddy.stop)
+        for name, value in (
+            ("TARGETS_FILE", self.targets_file),
+            ("ADMIN_SOCKET", self.caddy.path),
+            ("CADDYFILE", self.caddyfile),
+        ):
+            patcher = mock.patch.object(bee, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
+
+    def write_targets(self, hosts: Any) -> None:
+        with open(self.targets_file, "w", encoding="utf-8") as handle:
+            json.dump({"appHostIps": hosts}, handle)
+        os.chmod(self.targets_file, 0o644)
 
     def write_zones(self, value: Any) -> None:
         with open(self.zones_file, "w", encoding="utf-8") as handle:
@@ -97,6 +215,237 @@ class Base(unittest.TestCase):
             return []
         with open(path, encoding="utf-8") as handle:
             return [line for line in handle.read().splitlines() if line and not line.startswith("#")]
+
+
+class TargetTests(Base):
+    """A route may point only at an app host's tenant address, and the host's file is the only list of them."""
+
+    def routes_bytes(self) -> bytes:
+        with open(os.path.join(self.routes_dir, bee.ROUTES_NAME), "rb") as handle:
+            return handle.read()
+
+    def test_an_address_the_file_does_not_hold_is_refused_even_when_it_is_private(self) -> None:
+        # 10.20.1.210 is the tenant edge's own address: Caddy's metrics answer there, under a tenant's name.
+        for ip in ("10.20.1.210", "10.20.1.202", "10.20.1.10", "192.168.1.5", "172.16.0.9", "10.0.0.1"):
+            with self.subTest(ip=ip):
+                code, err = self.publish("blog", descriptor("blog", ip=ip))
+                self.assertEqual(code, 1, err)
+                self.assertIn("appHostIp", err)
+                self.assertEqual(self.listing(), [])
+                self.assertEqual(self.caddy.running, {})
+
+    def test_a_new_app_host_is_one_line_in_the_file_and_no_code_change(self) -> None:
+        self.assertEqual(self.publish("blog", descriptor("blog", ip="10.20.1.202"))[0], 1)
+        self.write_targets([APP_HOST, "10.20.1.202"])
+        self.assertEqual(self.publish("blog", descriptor("blog", ip="10.20.1.202"))[0], 0)
+        self.assertEqual(self.caddy.running, {"blog.sites.example.test": "10.20.1.202:40000"})
+
+    def test_a_missing_or_unusable_file_refuses_every_verb_and_changes_nothing(self) -> None:
+        self.assertEqual(self.publish("blog", descriptor("blog"))[0], 0)
+        kept = self.routes_bytes()
+        bad: list = [
+            None,
+            "not json",
+            "[]",
+            "{}",
+            {"appHostIps": []},
+            {"appHostIps": "10.20.1.201"},
+            {"appHostIps": [APP_HOST], "also": 1},
+            {"appHostIps": [7]},
+            {"appHostIps": ["10.20.1.201 "]},
+            {"appHostIps": ["10.020.1.201"]},
+            {"appHostIps": ["8.8.8.8"]},
+            {"appHostIps": ["127.0.0.1"]},
+            {"appHostIps": ["0.0.0.0"]},
+            {"appHostIps": ["::1"]},
+            {"appHostIps": [APP_HOST, "not-an-address"]},
+        ]
+        for value in bad:
+            with self.subTest(value=value):
+                if value is None:
+                    os.unlink(self.targets_file)
+                elif isinstance(value, str):
+                    with open(self.targets_file, "w", encoding="utf-8") as handle:
+                        handle.write(value)
+                else:
+                    with open(self.targets_file, "w", encoding="utf-8") as handle:
+                        json.dump(value, handle)
+                    os.chmod(self.targets_file, 0o644)
+                for argv in (["publish", "other"], ["withdraw", "blog"], ["routes"]):
+                    code, err = self.run_entry(argv, encode(descriptor("other", port=40010)))
+                    self.assertEqual(code, 3, err)
+                    self.assertIn("failed", err)
+                self.assertEqual(self.listing(), ["blog.json"])
+                self.assertEqual(self.routes_bytes(), kept)
+                self.assertEqual(self.caddy.running, {"blog.sites.example.test": "10.20.1.201:40000"})
+                self.write_targets([APP_HOST])
+
+    def test_a_file_anyone_else_can_write_is_not_believed(self) -> None:
+        os.chmod(self.targets_file, 0o666)
+        self.assertEqual(self.publish("blog", descriptor("blog"))[0], 3)
+        os.chmod(self.targets_file, 0o664)
+        self.assertEqual(self.publish("blog", descriptor("blog"))[0], 3)
+        os.chmod(self.targets_file, 0o644)
+        self.assertEqual(self.publish("blog", descriptor("blog"))[0], 0)
+
+    def test_a_link_in_place_of_the_file_is_not_followed(self) -> None:
+        real = self.targets_file + ".real"
+        os.rename(self.targets_file, real)
+        os.symlink(real, self.targets_file)
+        self.assertEqual(self.publish("blog", descriptor("blog"))[0], 3)
+
+    def test_an_address_taken_out_of_the_file_stops_being_served_at_the_next_run(self) -> None:
+        self.write_targets([APP_HOST, "10.20.1.202"])
+        self.assertEqual(self.publish("a", descriptor("a", ip="10.20.1.202", port=40010))[0], 0)
+        self.assertEqual(self.publish("b", descriptor("b"))[0], 0)
+        self.write_targets([APP_HOST])
+        self.assertEqual(self.run_entry(["routes"])[0], 0)
+        self.assertEqual(self.caddy.running, {"b.sites.example.test": "10.20.1.201:40000"})
+
+
+class ServingTests(Base):
+    """A run that exits 0 has left Caddy serving what the descriptors say; one that does not has left nothing changed."""
+
+    def routes_bytes(self) -> bytes:
+        with open(os.path.join(self.routes_dir, bee.ROUTES_NAME), "rb") as handle:
+            return handle.read()
+
+    def test_publish_ends_with_the_name_served(self) -> None:
+        self.assertEqual(self.publish("blog", descriptor("blog"))[0], 0)
+        self.assertEqual(self.caddy.running, {"blog.sites.example.test": "10.20.1.201:40000"})
+        self.assertEqual(self.caddy.bodies, [CADDYFILE_TEXT])
+
+    def test_withdraw_ends_with_the_name_no_longer_served(self) -> None:
+        self.publish("blog", descriptor("blog"))
+        self.publish("shop", descriptor("shop", port=40010))
+        self.assertEqual(self.run_entry(["withdraw", "blog"])[0], 0)
+        self.assertEqual(self.caddy.running, {"shop.sites.example.test": "10.20.1.201:40010"})
+
+    def test_a_withdraw_of_a_name_already_gone_is_done_and_reloads_nothing(self) -> None:
+        self.publish("blog", descriptor("blog"))
+        self.run_entry(["withdraw", "blog"])
+        loads = self.caddy.loads
+        self.assertEqual(self.run_entry(["withdraw", "blog"])[0], 0)
+        self.assertEqual(self.run_entry(["withdraw", "never-was"])[0], 0)
+        self.assertEqual(self.caddy.loads, loads)
+        self.assertEqual(self.caddy.running, {})
+
+    def test_a_withdraw_of_a_name_already_gone_still_repairs_what_a_dead_run_left(self) -> None:
+        self.publish("blog", descriptor("blog"))
+        os.unlink(os.path.join(self.dir, "blog.json"))  # a run that removed the file and died
+        self.assertEqual(self.caddy.running, {"blog.sites.example.test": "10.20.1.201:40000"})
+        self.assertEqual(self.run_entry(["withdraw", "blog"])[0], 0)
+        self.assertEqual(self.caddy.running, {})
+
+    def test_publishing_what_is_already_served_reloads_nothing(self) -> None:
+        self.publish("blog", descriptor("blog"))
+        loads = self.caddy.loads
+        self.assertEqual(self.publish("blog", descriptor("blog"))[0], 0)
+        self.assertEqual(self.caddy.loads, loads)
+
+    def test_a_refused_configuration_leaves_the_old_routes_on_disk_and_in_memory(self) -> None:
+        self.publish("blog", descriptor("blog"))
+        on_disk, serving, listed = self.routes_bytes(), dict(self.caddy.running), self.listing()
+        self.caddy.reject = True
+        code, err = self.publish("shop", descriptor("shop", port=40010))
+        self.assertEqual(code, 3, err)
+        self.assertIn("failed", err)
+        self.assertEqual(self.routes_bytes(), on_disk)
+        self.assertEqual(self.caddy.running, serving)
+        self.assertEqual(self.listing(), listed)
+
+    def test_a_refused_withdraw_leaves_the_name_served_and_its_descriptor_held(self) -> None:
+        self.publish("blog", descriptor("blog"))
+        on_disk = self.routes_bytes()
+        self.caddy.reject = True
+        self.assertEqual(self.run_entry(["withdraw", "blog"])[0], 3)
+        self.assertEqual(self.routes_bytes(), on_disk)
+        self.assertEqual(self.listing(), ["blog.json"])
+        self.caddy.reject = False
+        self.assertEqual(self.run_entry(["withdraw", "blog"])[0], 0)
+        self.assertEqual(self.caddy.running, {})
+
+    def test_a_load_that_did_not_take_is_a_failure_and_is_put_back(self) -> None:
+        self.publish("blog", descriptor("blog"))
+        on_disk = self.routes_bytes()
+        self.caddy.ignore = True
+        self.assertEqual(self.publish("shop", descriptor("shop", port=40010))[0], 3)
+        self.assertEqual(self.routes_bytes(), on_disk)
+        self.assertEqual(self.listing(), ["blog.json"])
+        self.caddy.ignore = False
+        self.assertEqual(self.publish("shop", descriptor("shop", port=40010))[0], 0)
+        self.assertEqual(len(self.caddy.running), 2)
+
+    def test_caddy_down_is_a_failure_that_changes_nothing_and_the_next_run_completes_it(self) -> None:
+        self.publish("blog", descriptor("blog"))
+        on_disk, listed = self.routes_bytes(), self.listing()
+        self.caddy.stop()
+        code, err = self.publish("shop", descriptor("shop", port=40010))
+        self.assertEqual(code, 3, err)
+        self.assertIn("failed", err)
+        self.assertEqual(self.run_entry(["withdraw", "blog"])[0], 3)
+        self.assertEqual(self.run_entry(["routes"])[0], 3)
+        self.assertEqual(self.routes_bytes(), on_disk)
+        self.assertEqual(self.listing(), listed)
+        self.caddy.start()
+        self.assertEqual(self.publish("shop", descriptor("shop", port=40010))[0], 0)
+        self.assertEqual(len(self.caddy.running), 2)
+
+    def test_a_run_killed_between_the_write_and_the_reload_is_repaired_by_the_next_run(self) -> None:
+        class Killed(BaseException):
+            """What a SIGKILL is to the program: nothing after it runs, no clean-up included."""
+
+        self.publish("blog", descriptor("blog"))
+        real = bee.admin_request
+
+        def die_at_the_load(method: str, path: str, *args: Any, **kwargs: Any) -> Any:
+            if path == "/load":
+                raise Killed()
+            return real(method, path, *args, **kwargs)
+
+        with mock.patch.object(bee, "admin_request", die_at_the_load), self.assertRaises(Killed):
+            self.publish("shop", descriptor("shop", port=40010))
+        self.assertEqual(self.listing(), ["blog.json", "shop.json"])
+        self.assertIn(b"shop.sites.example.test", self.routes_bytes())
+        self.assertEqual(self.caddy.running, {"blog.sites.example.test": "10.20.1.201:40000"})
+        # Any later run mends it, whoever's it is and even when it has nothing of its own to change.
+        self.assertEqual(self.run_entry(["routes"])[0], 0)
+        self.assertEqual(len(self.caddy.running), 2)
+
+    def test_the_next_run_of_another_tenant_also_repairs_it(self) -> None:
+        self.publish("blog", descriptor("blog"))
+        os.unlink(os.path.join(self.routes_dir, bee.ROUTES_NAME))
+        self.caddy.running = {}
+        self.assertEqual(self.publish("shop", descriptor("shop", port=40010))[0], 0)
+        self.assertEqual(len(self.caddy.running), 2)
+
+    def test_two_runs_at_once_are_served_one_after_the_other_and_both_end_served(self) -> None:
+        self.caddy.delay = 0.3
+        results: Dict[str, int] = {}
+
+        def run(slug: str, port: int) -> None:
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                results[slug] = bee.main(
+                    ["x", "publish", slug],
+                    stdin=io.BytesIO(encode(descriptor(slug, port=port))),
+                    directory=self.dir,
+                    routes_dir=self.routes_dir,
+                    zones_file=self.zones_file,
+                )
+
+        threads = [threading.Thread(target=run, args=(slug, 40000 + 10 * i)) for i, slug in enumerate(("a", "b", "c"))]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(results, {"a": 0, "b": 0, "c": 0})
+        self.assertEqual(self.caddy.most_active, 1)
+        self.assertEqual(sorted(self.caddy.running), [f"{s}.sites.example.test" for s in "abc"])
+
+    def test_the_admin_socket_is_never_a_network_address(self) -> None:
+        self.assertTrue(os.path.isabs(bee.ADMIN_SOCKET))
+        self.assertNotIn(":", bee.ADMIN_SOCKET)
 
 
 class PublishTests(Base):
@@ -360,6 +709,37 @@ class RefusalTests(Base):
                 value = descriptor("blog")
                 value["ports"]["a"] = port
                 self.refused("blog", value, "ports")
+
+    def test_only_the_ports_the_platform_gives_to_customer_sites_are_routed(self) -> None:
+        # An exporter, a database, one below and one past the range, and the ends of the old 1024 to 65535.
+        for port in (9100, 5432, 2368, 1024, 39999, 41000, 65535):
+            with self.subTest(port=port):
+                value = descriptor("blog", port=port)
+                self.refused("blog", value, "ports.a")
+        for port in (40000, 40999):
+            with self.subTest(port=port):
+                self.assertEqual(self.publish("blog", descriptor("blog", port=port))[0], 0)
+                self.assertEqual(self.caddy.running, {"blog.sites.example.test": f"10.20.1.201:{port}"})
+
+    def test_the_range_is_the_one_the_host_allocator_gives_out(self) -> None:
+        # The allocator on the app host is the one definition: a base, a number of blocks and a block size.
+        entry = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            *[".."] * 3,
+            "ansible",
+            "roles",
+            "tenant_entry",
+            "files",
+            "branchleft_tenant_entry.py",
+        )
+        with open(entry, encoding="utf-8") as handle:
+            source = handle.read()
+        found = {
+            name: int(re.search(rf"^{name}: Final = (\d+)$", source, re.M).group(1))  # type: ignore[union-attr]
+            for name in ("PORT_BASE", "PORT_BLOCKS", "PORT_BLOCK_SIZE")
+        }
+        self.assertEqual(bee.MIN_PORT, found["PORT_BASE"])
+        self.assertEqual(bee.MAX_PORT, found["PORT_BASE"] + found["PORT_BLOCKS"] * found["PORT_BLOCK_SIZE"] - 1)
 
     def test_missing_or_misshapen_fields_are_refused(self) -> None:
         for key in ("kind", "slug", "siteUrl", "hostname", "appHostIp", "ports"):
