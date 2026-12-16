@@ -484,7 +484,7 @@ class RedactionTests(unittest.TestCase):
         # The line is cut at SUMMARY_LIMIT (240) characters: a secret redacted only after the cut would leave its first
         # characters, which are too short to match a run.
         secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
-        reason = self.failed("step " * 47 + "k" + secret)
+        reason = self.failed("step " * 46 + "key " + secret)
         self.assertNotIn(secret[:10], reason)
         self.assertNotIn("wJalrX", reason)
 
