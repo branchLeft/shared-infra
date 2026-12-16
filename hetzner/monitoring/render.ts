@@ -1,6 +1,7 @@
 import { APP_HOST_IPS, HOST_IPS, TENANTS_HOST_IPS } from '@branchleft/hetzner-host';
 
 import type { EdgeSite } from '../../siteTypes';
+import { unservedHostnames } from '../dns/hetznerOnly';
 import {
   PAGE_RECEIVER_NAME,
   PAGE_REGISTER,
@@ -259,15 +260,23 @@ function tunnelRelabelRule(tunnel: TunnelledHost): string[] {
 /** Every hostname in the registry, in registry order -- both a site's serving
  * hostnames and its redirect sources, since a redirect is still a public
  * endpoint someone can hit and expect a 2xx-after-redirect chain from. */
-export function blackboxTargets(sites: readonly EdgeSite[]): string[] {
+export function blackboxTargets(
+  sites: readonly EdgeSite[],
+  // A hostname whose A record is declared for Hetzner only (the zone's `hetzner_only`
+  // list) has no answer from the registrar's name servers until the DNS cutover, so a
+  // probe of it can only fail. Its probe returns once the marker is removed.
+  unserved: ReadonlySet<string> = unservedHostnames()
+): string[] {
   return sites.flatMap((site) =>
     // A signed object gateway answers 404 at `/` by design; its health path is
     // the one the edge forwards for a probe. A site with a public path allow-list
     // names its own probe path for the same reason.
-    site.hostnames.map(
-      (hostname) =>
-        `https://${hostname}${site.probePath ?? (site.signedObjectGateway === true ? '/healthz' : '')}`
-    )
+    site.hostnames
+      .filter((hostname) => !unserved.has(hostname))
+      .map(
+        (hostname) =>
+          `https://${hostname}${site.probePath ?? (site.signedObjectGateway === true ? '/healthz' : '')}`
+      )
   );
 }
 

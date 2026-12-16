@@ -44,6 +44,8 @@ import {
 } from './render';
 import { EDGE_RULES, HOST_IPS, INTERNAL_RULES, TENANTS_HOST_IPS } from '@branchleft/hetzner-host';
 import { PAGE_REGISTER } from './pageRegister';
+import { unservedHostnames } from '../dns/hetznerOnly';
+import { renderStatusConfig } from '../status/render';
 
 /** See render.test.comments.md, block 1. */
 
@@ -90,19 +92,34 @@ describe('blackboxTargets', () => {
   it('leaves the real registry renderable whatever it currently declares', () => {
     expect(() => renderPrometheusConfig(sites)).not.toThrow();
     const targets = blackboxTargets(sites);
-    for (const hostname of sites.flatMap((entry) => entry.hostnames)) {
+    const served = sites
+      .flatMap((entry) => entry.hostnames)
+      .filter((hostname) => !unservedHostnames().has(hostname));
+    for (const hostname of served) {
       expect(targets.some((target) => new URL(target).hostname === hostname)).toBe(true);
     }
   });
 });
 
-describe("the front door's probe", () => {
-  // Signed out, the front door's root answers 401, which a probe that wants a status below 300
-  // reads as down for good. Its health path answers 200 to anyone, by design.
-  it('is the health path, on the external probe and on the status page alike', () => {
-    expect(blackboxTargets(sites)).toContain('https://start.publicpress.co.uk/healthz');
-    expect(blackboxTargets(sites)).not.toContain('https://start.publicpress.co.uk');
-    expect(renderPrometheusConfig(sites)).toContain('https://start.publicpress.co.uk/healthz');
+describe('a hostname declared hetzner_only', () => {
+  // start.publicpress.co.uk's A record is in the zone's hetzner_only list until the DNS cutover:
+  // the registrar's name servers do not answer it, so no probe may name it. The probe returns
+  // once the marker is removed from the zone file, with no change to this code.
+  it('is marked unserved by the zone file while the marker stands', () => {
+    expect(unservedHostnames().has('start.publicpress.co.uk')).toBe(true);
+  });
+
+  it('produces no blackbox target on the external probe, the Prometheus config or the status page', () => {
+    const targets = blackboxTargets(sites);
+    expect(targets.some((target) => target.includes('start.publicpress.co.uk'))).toBe(false);
+    expect(renderPrometheusConfig(sites)).not.toContain('start.publicpress.co.uk');
+    expect(renderStatusConfig(sites)).not.toContain('start.publicpress.co.uk');
+  });
+
+  it('produces no target when it is passed as unserved, and one when it is not', () => {
+    const entries = [site({ hostnames: ['a.test', 'b.test'] })];
+    expect(blackboxTargets(entries, new Set(['b.test']))).toEqual(['https://a.test']);
+    expect(blackboxTargets(entries, new Set())).toEqual(['https://a.test', 'https://b.test']);
   });
 });
 
@@ -237,7 +254,11 @@ describe('the rendered Prometheus config', () => {
     expect(rendered).toContain('target_label: __param_target');
     expect(rendered).toContain("replacement: 'blackbox-exporter:9115'");
     for (const hostname of sites.flatMap((entry) => entry.hostnames)) {
-      expect(rendered).toContain(`- https://${hostname}`);
+      if (unservedHostnames().has(hostname)) {
+        expect(rendered).not.toContain(`- https://${hostname}`);
+      } else {
+        expect(rendered).toContain(`- https://${hostname}`);
+      }
     }
   });
 
