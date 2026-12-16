@@ -262,9 +262,13 @@ variables, so the two cannot disagree, and this role adds no second home for the
   `/var/lib/branchleft/control-plane/journey/test-password`, never over an installed file. A scratch
   directory a killed run left behind is cleared at the next run, after its password (if any) is installed:
   no hand step.
-- **What a plan shows.** The reconciler has no dry run, so a plan starts nothing and writes nothing; it
-  prints one line saying the reconciler would run (a debug line, not a change), and still refuses missing
-  hostnames. The plan cannot show which objects a run would create.
+- **What a plan shows.** Without `control_plane_identity_check_supported`, a plan starts nothing and writes
+  nothing; it prints one line saying the reconciler would run (a debug line, not a change), and still refuses
+  missing hostnames. With it (the pin that has `--check`), a plan runs the reconciler's read-only `--check`:
+  the configuration goes on stdin, so no file is written to the host, the token is mounted read-only, and each
+  object prints as `as-wanted`, `would-create` or `differs` with its kind and name. Exit 3 (drift or an object to
+  create) fails the plan; any other non-zero exit fails it too. Nothing changes until both
+  `control_plane_identity_enabled` and `control_plane_identity_check_supported` are set.
 - **The scratch directory** (`/var/lib/branchleft/control-plane/identity-work`, `1000:1000`, `0700`) is made
   and removed inside one run and reports no change, because it is not state of the host: a second apply
   would otherwise never report none. It holds the configuration, the outputs and, once, a journey password.

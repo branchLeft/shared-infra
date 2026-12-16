@@ -35,12 +35,40 @@ JOURNEY_COPIES = (
 INCLUDE = "Run the identity reconciler"
 COMPARE = "Record Nextcloud after the deploy and fail if it changed"
 ISOLATION = "Apply the isolation policy when its reconciler or its unit changed"
+CHECK_BLOCK = (
+    "Check the identity configuration against the sign-in service, in a plan on a supported image"
+)
+CHECK_RUN = "Run the identity reconciler's --check on the configuration it reads on stdin"
+CHECK_SHOW = "Show what the identity check finds for each object"
+CHECK_DRIFT = "Refuse a plan that finds drift or an object the reconciler would create"
+CHECK_FAILED = "Refuse a plan whose identity check did not run clean"
+CHECK_GATE = "Check the identity configuration only when its image is on the host"
+CHECK_IMAGE = "Look for the check image on this host"
+CHECK_IMAGE_SKIP = "Say that the check is skipped because its image is not on the host"
+CHECK_JOURNEY_STAT = "Look for the installed journey password file, for the plan's check"
+APPLY_BLOCK = (
+    "Reconcile the identity configuration, then clear the scratch directory and the run's output"
+)
+APPLY_JOURNEY_STAT = "Look for the installed journey password file"
+WRITE_CONFIG = "Write the reconciler's configuration"
+EARLIER_INSTALL = (
+    "Install a journey password an earlier run left, root-only, never over an installed one"
+)
+PAT_REFUSAL = (
+    "Refuse a service account token that is absent, a link, not the image user's, or open to others"
+)
+PRE_CHECKS_WHEN = (
+    "not ansible_check_mode or control_plane_identity_check_supported | ansible.builtin.bool"
+)
 # The tasks that make and remove the scratch directory report no change, because it is not state of
-# the host. No other task of the file may.
+# the host. The plan's check run reads the instance and changes nothing, so it reports no change
+# either. No other task of the file may.
 QUIET = {
     "Make the scratch directory for the reconciler's configuration and outputs",
     "Write the reconciler's configuration",
     "Remove the scratch directory",
+    CHECK_RUN,
+    CHECK_IMAGE,
 }
 
 
@@ -330,7 +358,11 @@ class PlanTests(unittest.TestCase):
     def test_a_plan_runs_nothing_and_says_so(self) -> None:
         by_name = _by_name()
         says = by_name["Say that a plan does not run the identity reconciler"]
-        self.assertEqual(says["when"], "ansible_check_mode")
+        self.assertEqual(
+            says["when"],
+            "ansible_check_mode and not control_plane_identity_check_supported"
+            " | ansible.builtin.bool",
+        )
         work = by_name[
             "Reconcile the identity configuration, then clear the scratch directory "
             "and the run's output"
@@ -343,6 +375,203 @@ class PlanTests(unittest.TestCase):
         ]
         self.assertNotIn("when", refusal)
         self.assertIn("control_plane[identity-hostname]", str(refusal["ansible.builtin.assert"]))
+
+
+def _block_names(name: str) -> list[str]:
+    """Return the names of the tasks in the block named `name`, in file order."""
+    block = next(task for task in _flat(_tasks(IDENTITY)) if task.get("name") == name)
+    nested = block["block"]
+    assert isinstance(nested, list)  # noqa: S101
+    return [str(task.get("name")) for task in _flat([t for t in nested if isinstance(t, dict)])]
+
+
+class CheckPlanTests(unittest.TestCase):
+    """A plan runs the reconciler's read-only --check on a supported image, reading its config on
+    stdin, and writes nothing to the host. Without the switch a plan runs nothing."""
+
+    def test_the_check_switch_is_off_by_default_and_documented(self) -> None:
+        defaults = _load(ROLE / "defaults" / "main.yml")
+        assert isinstance(defaults, Mapping)  # noqa: S101
+        self.assertIs(defaults["control_plane_identity_check_supported"], False)
+        specs = _load(ROLE / "meta" / "argument_specs.yml")
+        assert isinstance(specs, Mapping)  # noqa: S101
+        options = specs["argument_specs"]["main"]["options"]
+        option = options["control_plane_identity_check_supported"]
+        self.assertEqual(option["type"], "bool")
+        self.assertIs(option["default"], False)
+
+    def test_the_check_block_runs_only_in_a_plan_on_a_supported_image(self) -> None:
+        block = next(task for task in _flat(_tasks(IDENTITY)) if task.get("name") == CHECK_BLOCK)
+        self.assertEqual(
+            block["when"],
+            "ansible_check_mode and control_plane_identity_check_supported | ansible.builtin.bool",
+        )
+        self.assertEqual(
+            _block_names(CHECK_BLOCK),
+            [
+                CHECK_IMAGE,
+                CHECK_IMAGE_SKIP,
+                CHECK_JOURNEY_STAT,
+                CHECK_GATE,
+                CHECK_RUN,
+                CHECK_SHOW,
+                CHECK_DRIFT,
+                CHECK_FAILED,
+            ],
+        )
+        names = list(_by_name())
+        self.assertLess(names.index(CHECK_BLOCK), names.index(RUN))
+
+    def test_the_check_run_is_read_only_and_reads_its_configuration_on_stdin(self) -> None:
+        check = _by_name()[CHECK_RUN]
+        self.assertIs(check["check_mode"], False)
+        self.assertIs(check["changed_when"], False)
+        self.assertIs(check["failed_when"], False)
+        self.assertIs(check["no_log"], True)
+        command = _section(check, "ansible.builtin.command")
+        self.assertEqual(
+            command["stdin"],
+            "{{ control_plane_identity_config | ansible.builtin.to_json(sort_keys=True) }}",
+        )
+        run = str(command)
+        self.assertIn("'-i'", run)
+        self.assertIn("'--check'", run)
+        self.assertIn("'/dev/stdin'", run)
+        self.assertIn("control_plane_identity_pat_file ~ ':/state/reconciler.pat:ro'", run)
+        self.assertIn("'ZITADEL_TOKEN_FILE=/state/reconciler.pat'", run)
+        self.assertNotIn("ZITADEL_TOKEN=", run)
+        # --check refuses an outputs path, and the scratch directory is not part of a plan.
+        self.assertNotIn("outputs.json", run)
+        self.assertNotIn("/work", run)
+        self.assertNotIn("control_plane_identity_work_dir", run)
+        self.assertIn("'--cap-drop', 'ALL'", run)
+        self.assertIn("'--pull', 'never'", run)
+
+    def test_the_check_block_writes_nothing_to_the_host_and_skips_install_and_restart(self) -> None:
+        for name in (
+            "Make the scratch directory for the reconciler's configuration and outputs",
+            "Write the reconciler's configuration",
+            INSTALL,
+            RESTART,
+            "Read the identifiers the reconciler wrote (identifiers only, no secret)",
+            "Reconcile the identity configuration, then clear the scratch directory and the run's "
+            "output",
+        ):
+            self.assertNotIn(name, _block_names(CHECK_BLOCK), name)
+        modules = ("ansible.builtin.copy", "ansible.builtin.file", "ansible.builtin.template")
+        for task in _flat(_tasks(IDENTITY)):
+            if task.get("name") in _block_names(CHECK_BLOCK):
+                for module in modules:
+                    self.assertNotIn(module, task, task.get("name"))
+
+    def test_the_check_refusals_judge_the_exit_status_and_name_their_codes(self) -> None:
+        by_name = _by_name()
+        drift = by_name[CHECK_DRIFT]["ansible.builtin.assert"]
+        failed = by_name[CHECK_FAILED]["ansible.builtin.assert"]
+        assert isinstance(drift, Mapping)  # noqa: S101
+        assert isinstance(failed, Mapping)  # noqa: S101
+        self.assertEqual(drift["that"], ["control_plane_identity_check.rc | default(-1) != 3"])
+        self.assertEqual(failed["that"], ["control_plane_identity_check.rc | default(-1) == 0"])
+        self.assertIn("control_plane[identity-drift]", str(drift["fail_msg"]))
+        self.assertIn("control_plane[identity-check]", str(failed["fail_msg"]))
+        self.assertNotIn("no_log", by_name[CHECK_DRIFT])
+
+    def test_the_check_lines_are_the_three_words_and_the_summary(self) -> None:
+        pattern = _pattern("control_plane_identity_check_pattern")
+        for line in (
+            "as-wanted organisation owner",
+            "would-create application portal",
+            "differs grant tenant-demo-tenant",
+            "summary 3 as-wanted, 0 would-create, 1 differs",
+        ):
+            self.assertTrue(pattern.match(line), line)
+        for line in (
+            "unchanged application portal",
+            "created organisation owner",
+            "drift application portal",
+            "request failed: as-wanted",
+            "",
+        ):
+            self.assertFalse(pattern.match(line), line)
+
+    def test_the_check_shows_only_its_status_lines(self) -> None:
+        shown = _by_name()[CHECK_SHOW]["ansible.builtin.debug"]
+        assert isinstance(shown, Mapping)  # noqa: S101
+        self.assertEqual(shown["msg"], "{{ control_plane_identity_check_lines }}")
+
+    def test_the_token_and_journey_reads_run_in_a_plan_only_when_the_check_is_supported(
+        self,
+    ) -> None:
+        by_name = _by_name()
+        self.assertEqual(by_name[PAT_REFUSAL]["when"], PRE_CHECKS_WHEN)
+        names = list(by_name)
+        self.assertLess(names.index(PAT_REFUSAL), names.index(CHECK_BLOCK))
+        self.assertLess(names.index(PAT_REFUSAL), names.index(RUN))
+
+
+class OrderingAndImageTests(unittest.TestCase):
+    """The apply's journey reads keep their main order; the plan's check has its own read, its
+    image is checked first, and the runs keep the flags that keep them safe."""
+
+    def test_the_apply_reads_the_installed_journey_file_after_the_earlier_install(self) -> None:
+        names = _block_names(APPLY_BLOCK)
+        self.assertIn(APPLY_JOURNEY_STAT, names)
+        self.assertLess(names.index(WRITE_CONFIG), names.index(APPLY_JOURNEY_STAT))
+        self.assertLess(names.index(EARLIER_INSTALL), names.index(APPLY_JOURNEY_STAT))
+        self.assertLess(names.index(APPLY_JOURNEY_STAT), names.index(RUN))
+
+    def test_the_apply_journey_stat_is_not_at_the_outer_level(self) -> None:
+        outer_block = _tasks(IDENTITY)[0].get("block")
+        assert isinstance(outer_block, list)  # noqa: S101
+        outer = [str(task.get("name")) for task in outer_block if isinstance(task, dict)]
+        self.assertNotIn(APPLY_JOURNEY_STAT, outer)
+
+    def test_the_plan_reads_the_installed_journey_file_with_its_own_stat(self) -> None:
+        self.assertIn(CHECK_JOURNEY_STAT, _block_names(CHECK_BLOCK))
+        self.assertNotIn(CHECK_JOURNEY_STAT, _block_names(APPLY_BLOCK))
+        check_run = str(_section(_by_name()[CHECK_RUN], "ansible.builtin.command"))
+        apply_run = str(_section(_by_name()[RUN], "ansible.builtin.command"))
+        self.assertIn("control_plane_identity_check_journey_stat.stat.exists", check_run)
+        self.assertNotIn("control_plane_identity_journey_installed_stat", check_run)
+        self.assertIn("control_plane_identity_journey_installed_stat.stat.exists", apply_run)
+
+    def test_the_check_image_is_inspected_first_and_read_only(self) -> None:
+        image = _section(_by_name()[CHECK_IMAGE], "ansible.builtin.command")
+        self.assertEqual(
+            image["argv"], ["docker", "image", "inspect", "{{ control_plane_effective_image }}"]
+        )
+        self.assertIs(_by_name()[CHECK_IMAGE]["check_mode"], False)
+        self.assertIs(_by_name()[CHECK_IMAGE]["changed_when"], False)
+        self.assertIs(_by_name()[CHECK_IMAGE]["failed_when"], False)
+        names = _block_names(CHECK_BLOCK)
+        self.assertLess(names.index(CHECK_IMAGE), names.index(CHECK_RUN))
+
+    def test_a_missing_image_skips_the_check_and_does_not_fail_the_plan(self) -> None:
+        skip = _by_name()[CHECK_IMAGE_SKIP]
+        self.assertEqual(skip["when"], "control_plane_identity_check_image.rc | default(-1) != 0")
+        self.assertEqual(
+            _section(_by_name()[CHECK_IMAGE_SKIP], "ansible.builtin.debug")["msg"],
+            "check skipped: image not on host",
+        )
+        gate = next(task for task in _flat(_tasks(IDENTITY)) if task.get("name") == CHECK_GATE)
+        self.assertEqual(gate["when"], "control_plane_identity_check_image.rc | default(-1) == 0")
+        self.assertEqual(
+            _block_names(CHECK_GATE), [CHECK_RUN, CHECK_SHOW, CHECK_DRIFT, CHECK_FAILED]
+        )
+
+    def test_the_runs_remove_their_container_and_join_the_host_network(self) -> None:
+        for name in (RUN, CHECK_RUN):
+            run = str(_section(_by_name()[name], "ansible.builtin.command"))
+            self.assertIn("'--rm'", run, name)
+            self.assertIn("'--network', 'host'", run, name)
+
+    def test_the_journey_password_is_mounted_read_only_in_both_runs(self) -> None:
+        mount = (
+            "control_plane_identity_journey_password_file ~ ':/journey/' "
+            "~ control_plane_identity_journey_password_name ~ ':ro'"
+        )
+        for name in (RUN, CHECK_RUN):
+            self.assertIn(mount, str(_section(_by_name()[name], "ansible.builtin.command")), name)
 
 
 class ConstantsTests(unittest.TestCase):

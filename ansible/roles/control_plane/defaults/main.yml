@@ -20,3 +20,9 @@ control_plane_allow_unhealthy_nextcloud: false
 # role never starts it. The owner turns it on in owner_vars/ops1.yml, with the four public hostnames
 # (control_plane_db_identity_hostnames) the reconciler is configured with.
 control_plane_identity_enabled: false
+
+# Whether the image the stack runs has the reconciler's --check (ghost-platform services/identity). Off, a
+# plan says the reconciler would run and runs nothing. On, a plan runs the read-only check instead, and
+# drift fails the plan. Set only with the pin that has --check (shared-infra#1515); it changes nothing
+# until control_plane_identity_enabled is also set.
+control_plane_identity_check_supported: false
