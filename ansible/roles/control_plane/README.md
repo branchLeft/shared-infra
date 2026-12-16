@@ -351,19 +351,22 @@ secret files and nothing else: the identity outputs file and the prospect login'
   delivery, which also sets the file to `root:1000 0640` so the container's user reads it through the group
   (that role's README, "The front door's credential"). `pg_hba.conf` admits the login to the `portal` database
   only. This role makes neither.
-- **What it refuses.** A service that cannot start fails the whole stack's start, and the deploy wrapper then
-  puts the old pin back after the portal and the console were stopped. So on a host whose stack is already
-  deployed, the apply stops before it writes anything, with `control_plane[frontdoor-inputs-missing]`, when the
-  credential file is absent or is not group 1000 mode 0640, or the identity outputs file is absent or names no
-  prospect application and organisation (the owner's identity step writes them, with the front door's hostname
-  among those it is configured with). The refusal names the path and what is wrong, never a value; only file
-  attributes and the shape of the outputs text are read. A plan (check mode) fails on the same two
-  things the owner's steps make, an absent credential and outputs naming no prospect application, because
-  no plan can be approved past them. It only warns where the credential exists but is not yet group 1000
-  mode 0640: the database role earlier in the same apply sets that, after the plan has read it, so refusing
-  there would hold back the apply that makes it true. A host with no stack yet is the owner's first deploy and
-  is asked nothing here. The path, group and mode are copies of `control_plane_db`'s (a role imports no role),
-  held equal by a unit test.
+- **Held alone while an input is missing.** The front door cannot start without its credential and the identity
+  outputs file, and a service that cannot start fails the whole stack's start. So while the credential file is
+  absent, or the outputs file is absent or names no prospect application and organisation (the owner's identity
+  step writes it), the role writes `FRONTDOOR_SCALE=0` into `.env`. The `frontdoor` service then runs no container,
+  every other service plans and applies as usual, and the run prints one line,
+  `control_plane[frontdoor-held]`, that names what is missing. When both are there the role writes
+  `FRONTDOOR_SCALE=1` and the front door starts. No value is printed; only file attributes and the shape of the
+  outputs text are read.
+- **Still refused.** The credential file's group and mode are the one thing the role refuses outright: an apply
+  stops before it writes anything, with `control_plane[frontdoor-credential-unsafe]`, when the file exists but is
+  not group 1000 mode 0640. A plan only warns, because the database role earlier in the same apply sets the group
+  and mode after the plan has read them. The identity outputs file is also named by the portal and the console,
+  so when it is absent the existing `control_plane[secret-file-missing]` refusal still stops the whole stack. A
+  missing prospect credential does not do that: the front door alone is held. A host with no stack yet is the
+  owner's first deploy and is asked nothing for the held state. The path, group and mode are copies of
+  `control_plane_db`'s (a role imports no role), held equal by a unit test.
 - **The health route.** Signed out, every route of the front door but `/healthz` answers 401, a redirect or
   404, so the external probes (the status page and the Prometheus blackbox target, from `sites.ts`'s `probePath`)
   read `/healthz`, which answers 200 to anyone. The container's own probe asks for the form page and accepts
