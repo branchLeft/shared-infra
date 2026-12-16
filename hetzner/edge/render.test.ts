@@ -1874,13 +1874,7 @@ describe('the owner console and tenant portal routes', () => {
   it('exposes no other upstream port on ops1 and gives each app its own port', () => {
     const ops1 = sites.filter((entry) => entry.privateUpstream?.host === 'ops1');
     const names = ops1.map((entry) => entry.name).sort();
-    expect(names).toEqual([
-      'identity',
-      'nextcloud1',
-      'owner-console',
-      'status',
-      'tenant-portal',
-    ]);
+    expect(names).toEqual(['identity', 'nextcloud1', 'owner-console', 'status', 'tenant-portal']);
     const ports = ops1.map((entry) => entry.privateUpstream?.port);
     expect(new Set(ports).size).toBe(ports.length);
   });
