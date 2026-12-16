@@ -78,7 +78,7 @@ class TableTests(unittest.TestCase):
                     for word in step.argv[1:]:
                         self.assertNotIn(word, look._FORBIDDEN_WORDS)
 
-    def test_only_five_programs_are_ever_started(self) -> None:
+    def test_only_six_programs_are_ever_started(self) -> None:
         programs = {
             step.argv[0]
             for steps in look.CHECKS.values()
@@ -86,7 +86,8 @@ class TableTests(unittest.TestCase):
             if isinstance(step, look.Run)
         }
         self.assertEqual(
-            programs, {look.SYSTEMCTL, look.DOCKER, look.JOURNALCTL, look.SS, look.SSHD}
+            programs,
+            {look.SYSTEMCTL, look.DOCKER, look.JOURNALCTL, look.SS, look.SSHD, look.IPTABLES},
         )
 
     def test_a_journal_read_is_bounded_and_not_a_follow(self) -> None:
@@ -5309,6 +5310,89 @@ class ResourcesTests(unittest.TestCase):
         self.assertIn("MemTotal:", raw.lines[1])
         self.assertEqual(raw.lines[3], "absent none none")
         self.assertRegex(raw.lines[4], r"^ok \d+ \d+$")
+
+
+class DockerUserChainTests(unittest.TestCase):
+    """The docker-user-chain check: the policy unit is watched, and the verdict is the checks
+    module's own. Red is a chain that lacks an owned rule; green is the policy's own listing."""
+
+    POLICY = (
+        Path(__file__).resolve().parents[1]
+        / "roles/deploy_tooling/files/branchleft_docker_user_policy.py"
+    )
+    CHECKS = (
+        Path(__file__).resolve().parents[1] / "roles/deploy_tooling/library/deploy_tooling_chain.py"
+    )
+
+    def _listing(self, drop: int | None = None, variant: str = "standard") -> str:
+        """The DOCKER-USER listing the policy's own rules give, one rule optionally left out."""
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("deploy_tooling_chain", self.CHECKS)
+        self.assertIsNotNone(spec)
+        self.assertIsNotNone(spec.loader)
+        checks = importlib.util.module_from_spec(spec)
+        import sys
+
+        sys.modules["deploy_tooling_chain"] = checks
+        spec.loader.exec_module(checks)  # type: ignore[union-attr]
+        literals = checks.read_literals(self.POLICY.read_text(encoding="utf-8"))
+        chain = next(
+            item
+            for item in checks.policies(literals, variant)
+            if item.family == "iptables" and item.chain == "DOCKER-USER"
+        )
+        lines = ["-N DOCKER-USER"]
+        for index, owned in enumerate(chain.owned):
+            if index != drop:
+                lines.append(f"-A DOCKER-USER {checks.render(owned.rule)}")
+        return "\n".join(lines) + "\n"
+
+    def _verdict(self, listing: str, code: int = 0) -> dict[str, str]:
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            self.assertEqual(tuple(argv), look.DOCKER_USER_ARGV)
+            return code, listing
+
+        with (
+            mock.patch.object(look, "POLICY_PROGRAM_PATH", str(self.POLICY)),
+            mock.patch.object(look, "CHAIN_MODULE_PATH", str(self.CHECKS)),
+        ):
+            text = look.run_check("docker-user-chain", runner)
+        return dict(line.split(": ", 1) for line in text.splitlines() if ": " in line)
+
+    def test_the_unit_and_the_chain_listing_are_the_closed_ones(self) -> None:
+        self.assertIn("branchleft-docker-user-policy.service", look.UNITS)
+        self.assertEqual(
+            look.DOCKER_USER_ARGV, (look.IPTABLES, "-t", "filter", "-S", "DOCKER-USER")
+        )
+        self.assertIn("docker-user-chain", look.CHECKS)
+
+    def test_a_listing_with_no_docker_user_rule_missing_is_intact(self) -> None:
+        got = self._verdict(self._listing())
+        self.assertEqual(got["docker_user_chain"], "intact")
+        self.assertEqual(got["docker_user_variant"], "standard")
+
+    def test_sabotage_a_chain_missing_the_policy_is_red(self) -> None:
+        # Sabotage: the first owned rule (the established accept) is left out: reopened.
+        listing = self._listing(drop=0)
+        got = self._verdict(listing)
+        self.assertNotEqual(got["docker_user_chain"], "intact")
+        self.assertEqual(got["docker_user_chain"], "reopened")
+
+    def test_a_failed_listing_is_cannot_check_and_no_rule_text_is_printed(self) -> None:
+        got = self._verdict("", code=1)
+        self.assertEqual(got["docker_user_chain"], "cannot-check")
+        self.assertEqual(got["docker_user_listing_exit"], "1")
+        self.assertEqual(
+            set(got),
+            {
+                "docker_user_listing_exit",
+                "docker_user_chain",
+                "docker_user_variant",
+                "docker_user_policy_rules",
+                "docker_user_foreign_rules",
+            },
+        )
 
 
 if __name__ == "__main__":

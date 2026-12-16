@@ -24,6 +24,7 @@ import base64
 import binascii
 import hashlib
 import http.client
+import importlib.util
 import ipaddress
 import json
 import os
@@ -36,6 +37,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import islice
 from pathlib import Path
+from types import ModuleType
 from typing import Final
 
 # The hosts a look may be asked of. mx1 (live mail) is never here, and a test holds it out. edge1
@@ -118,6 +120,10 @@ UNITS: Final[tuple[str, ...]] = (
     # appt1: the public demo tenant's compose stack (its slot unit). A host without it reads
     # "not-found" and "inactive", as any absent unit does.
     "branchleft-compose@demo-tenant.service",
+    # The app hosts' DOCKER-USER isolation policy, reasserted at boot (the deploy_tooling role's
+    # policy unit, `ansible/roles/deploy_tooling/vars/main.yml`). A host without it reads
+    # "inactive" or "not-found", as any absent unit does.
+    "branchleft-docker-user-policy.service",
 )
 BROKER_UNIT: Final = "branchleft-broker.service"
 # Syslog identifiers the two tenant entry points write under (not lines of any unit).
@@ -597,6 +603,36 @@ Step = (
 
 SYSTEMCTL: Final = "/usr/bin/systemctl"
 DOCKER: Final = "/usr/bin/docker"
+IPTABLES: Final = "/usr/sbin/iptables"
+# The one firewall listing the docker-user-chain check makes: the DOCKER-USER chain of the filter
+# table, read as root (the look runs under sudo), never with a rule printed.
+DOCKER_USER_ARGV: Final = (IPTABLES, "-t", "filter", "-S", "DOCKER-USER")
+# The policy program the deploy_tooling role installs, and the checks module the watch installs
+# beside it. The verdict is that module's own check, so there is one definition of "in place".
+POLICY_PROGRAM_PATH: Final = "/usr/local/sbin/branchleft-docker-user-policy"
+CHAIN_MODULE_PATH: Final = "/usr/local/lib/deploy_tooling_chain.py"
+CHAIN_MODULE_NAME: Final = "deploy_tooling_chain"
+POLICY_TEXT_LIMIT: Final = 65536
+# The variants a host may carry. The look is not told which one a host is, so it accepts the
+# listing if either variant's rules are all there, and prints the variant that matched.
+DOCKER_USER_VARIANTS: Final[tuple[str, ...]] = ("standard", "protected_no_db")
+DOCKER_USER_VERDICTS: Final[tuple[str, ...]] = (
+    "intact",
+    "reopened",
+    "cannot-check",
+    "not-installed",
+)
+# The checks module's refusals that mean the policy is not in force (the watch's own list).
+REOPENED_ERRORS: Final[frozenset[str]] = frozenset(
+    {
+        "ChainAbsentError",
+        "RuleMissingError",
+        "RuleMisplacedError",
+        "RuleForbiddenError",
+        "RuleBypassError",
+        "ForwardBypassError",
+    }
+)
 JOURNALCTL: Final = "/usr/bin/journalctl"
 SS: Final = "/usr/bin/ss"
 SSHD: Final = "/usr/sbin/sshd"
@@ -785,6 +821,10 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # Memory, swap and the three filesystems' totals and free space, from `FACT_FILES["resources"]`.
     # One named read, no command and no input.
     "resources": (Fact("resources"),),
+    # The app host's DOCKER-USER chain read back against the isolation policy: one verdict word, the
+    # variant that matched, and the counts of the policy's rules and of the other rules. No rule and
+    # no error text is printed.
+    "docker-user-chain": (Run(DOCKER_USER_ARGV),),
 }
 
 # --- the read-only rules, held against every step before it runs -----------------------------
@@ -903,6 +943,9 @@ def _assert_command(argv: Sequence[str]) -> None:
         _assert_docker(args)
     elif program == JOURNALCTL:
         _assert_journalctl(args)
+    elif program == IPTABLES:
+        if tuple(argv) != DOCKER_USER_ARGV:
+            raise NotReadOnly("iptables-takes-the-one-docker-user-listing")
     elif program == SS:
         if tuple(args) != ("-H", "-l", "-t", "-n"):
             raise NotReadOnly("ss-takes-its-one-fixed-argument-list")
@@ -1568,6 +1611,15 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "timers_listed": _INT,
             "timers_exit": _INT,
         },
+    ),
+    "docker-user-chain": _schema(
+        {
+            "docker_user_listing_exit": _INT,
+            "docker_user_chain": _enum(*DOCKER_USER_VERDICTS),
+            "docker_user_variant": _enum(*DOCKER_USER_VARIANTS, "none"),
+            "docker_user_policy_rules": _INT,
+            "docker_user_foreign_rules": _INT,
+        }
     ),
     "unit-status": _schema(
         {key: _enum(*UNIT_LOAD, "unknown") for key in _unit_keys("load")},
@@ -3425,6 +3477,69 @@ def fmt_resources(out: Out, results: Sequence[Raw]) -> None:
     _resources(out, results[0])
 
 
+def _load_chain_checks() -> ModuleType | None:
+    """The checks module the watch installs beside this file, loaded by its path; None when absent
+    or not loadable (a host that is not an app host has no policy to check)."""
+    loaded = sys.modules.get(CHAIN_MODULE_NAME)
+    if loaded is not None:
+        return loaded
+    path = Path(CHAIN_MODULE_PATH)
+    spec = importlib.util.spec_from_file_location(CHAIN_MODULE_NAME, path)
+    if spec is None or spec.loader is None or not path.is_file():
+        return None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[CHAIN_MODULE_NAME] = module
+    try:
+        spec.loader.exec_module(module)
+    except Exception:  # noqa: BLE001 (any failure to load is "cannot check", never a traceback)
+        sys.modules.pop(CHAIN_MODULE_NAME, None)
+        return None
+    return module
+
+
+def _docker_user_verdict(listing: Raw) -> tuple[str, str, int, int]:
+    """The verdict word, the variant that matched, and the policy and foreign rule counts of
+    the DOCKER-USER chain, by the checks module's own `check_chain`. Only words and counts leave."""
+    policy = _read_small(POLICY_PROGRAM_PATH, POLICY_TEXT_LIMIT)
+    if isinstance(policy, Raw):
+        return "not-installed", "none", 0, 0
+    checks = _load_chain_checks()
+    if listing.code != 0 or checks is None:
+        return "cannot-check", "none", 0, 0
+    try:
+        literals = checks.read_literals(policy)
+        table = checks.parse_listing("\n".join(listing.lines) + "\n")
+    except Exception:  # noqa: BLE001 (a refusal of the read or the parse is "cannot check")
+        return "cannot-check", "none", 0, 0
+    verdicts: list[str] = []
+    for variant in DOCKER_USER_VARIANTS:
+        try:
+            chain_policy = next(
+                item
+                for item in checks.policies(literals, variant)
+                if item.family == "iptables" and item.chain == "DOCKER-USER"
+            )
+            found = checks.check_chain(chain_policy, table, variant, frozenset())
+        except Exception as error:  # noqa: BLE001 (only the refusal's class name is kept)
+            name = type(error).__name__
+            verdicts.append("reopened" if name in REOPENED_ERRORS else "cannot-check")
+            continue
+        return "intact", variant, found.owned_rules, found.foreign_rules
+    verdict = "reopened" if all(word == "reopened" for word in verdicts) else "cannot-check"
+    return verdict, "none", 0, 0
+
+
+def fmt_docker_user_chain(out: Out, results: Sequence[Raw]) -> None:
+    """The DOCKER-USER chain's verdict word, the variant that matched and the rule counts."""
+    (listing,) = results
+    _exit(out, "docker_user_listing_exit", listing)
+    verdict, variant, owned, foreign = _docker_user_verdict(listing)
+    out.put("docker_user_chain", verdict)
+    out.put("docker_user_variant", variant)
+    out.put("docker_user_policy_rules", owned)
+    out.put("docker_user_foreign_rules", foreign)
+
+
 def fmt_controller_pass(out: Out, results: Sequence[Raw]) -> None:
     """The controller's runs by position and the counts of each journal that shows its pass."""
     unit, relay, entry, db_entry, ssh, tenant_ids, run_state, portal_db = results
@@ -3666,6 +3781,7 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "delivery": fmt_delivery,
     "units": fmt_units,
     "unit-status": fmt_unit_status,
+    "docker-user-chain": fmt_docker_user_chain,
     "containers": fmt_containers,
     "container-health": fmt_container_health,
     "image-digests": fmt_image_digests,
