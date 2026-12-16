@@ -22,7 +22,14 @@ SWITCH = "tenant_depart_entry_enabled"
 ROLE_NAME = "tenant_depart_entry"
 # Modules that create or write something on the host. While the switch is off none may run.
 CREATING_MODULES = frozenset(
-    ("user", "copy", "template", "ansible.builtin.user", "ansible.builtin.copy", "ansible.builtin.template")
+    (
+        "user",
+        "copy",
+        "template",
+        "ansible.builtin.user",
+        "ansible.builtin.copy",
+        "ansible.builtin.template",
+    )
 )
 
 
@@ -35,7 +42,7 @@ def load_list(path: Path) -> list[str]:
 def load_mapping(path: Path) -> dict[str, object]:
     parsed: object = yaml.safe_load(path.read_text(encoding="utf-8"))
     if not isinstance(parsed, dict):
-        raise AssertionError(f"not a mapping: {path}")
+        raise TypeError(path)
     return {str(key): value for key, value in parsed.items()}
 
 
