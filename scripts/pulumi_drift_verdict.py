@@ -83,7 +83,7 @@ DEFERRED_PATTERN = re.compile(r"^([a-z-]+\.yml):([0-9]{1,15})$")
 JOB_RESULTS = frozenset({"success", "failure", "cancelled", "skipped"})
 OTHER_OP = "other"
 ANSI_PATTERN = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-SUMMARY_LIMIT = 120
+SUMMARY_LIMIT = 240
 # The failed read's status and message, as the overview's Why column shows them.
 GUARD_REASON_LIMIT = 100
 
@@ -154,7 +154,7 @@ def summary_line(message: object) -> str:
 
     Only the first line (the summary) is kept, escape codes are dropped, anything but
     printable ASCII and anything that could break a table or a link becomes `?`, and it
-    is cut at 120 characters.
+    is cut at SUMMARY_LIMIT characters.
     """
     if not isinstance(message, str):
         return "no message"

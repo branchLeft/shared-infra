@@ -252,7 +252,7 @@ jobs:
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
-        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
+        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@53b0166d2f3c114a78c21eeb1c9d3f762fab63c4 # v2.1.0
         with:
           preview-json: preview-no-refresh.json
           plan-file: preview-plan.json
@@ -421,7 +421,7 @@ jobs:
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
-        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
+        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@53b0166d2f3c114a78c21eeb1c9d3f762fab63c4 # v2.1.0
         with:
           preview-json: preview-no-refresh.json
           plan-file: preview-plan.json
@@ -591,7 +591,7 @@ jobs:
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
-        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
+        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@53b0166d2f3c114a78c21eeb1c9d3f762fab63c4 # v2.1.0
         with:
           preview-json: preview-no-refresh.json
           plan-file: preview-plan.json
@@ -768,7 +768,7 @@ jobs:
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
-        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
+        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@53b0166d2f3c114a78c21eeb1c9d3f762fab63c4 # v2.1.0
         with:
           preview-json: preview-no-refresh.json
           plan-file: preview-plan.json
@@ -942,7 +942,7 @@ jobs:
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
-        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
+        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@53b0166d2f3c114a78c21eeb1c9d3f762fab63c4 # v2.1.0
         with:
           preview-json: preview-no-refresh.json
           plan-file: preview-plan.json
