@@ -253,6 +253,24 @@ class LocalTlsTestCase(unittest.TestCase):
         return code, out.getvalue(), err.getvalue()
 
 
+# The public names in the registry (sites.ts), before any hetzner_only filter.
+REGISTRY_PUBLIC_NAMES = 12
+
+
+def expected_status_names() -> int:
+    """The names the generated status config holds: the registry less its Hetzner-only A records.
+
+    A hetzner_only A record has no answer from the registrar until the DNS cutover, so the
+    renderer leaves its probe out (hetzner/dns/hetznerOnly.ts). Counting the same records here
+    means the expected count follows the marker: removing it at cutover needs no edit to this test.
+    """
+    unserved = 0
+    for file in ("zone.json", "publicpress.co.uk.json", "trypublicpress.co.uk.json"):
+        doc = json.loads((REPO_ROOT / "hetzner" / "dns" / file).read_text(encoding="utf-8"))
+        unserved += sum(1 for entry in doc.get("hetzner_only", []) if entry.get("type") == "A")
+    return REGISTRY_PUBLIC_NAMES - unserved
+
+
 class ConfigTests(unittest.TestCase):
     def setUp(self) -> None:
         work = tempfile.TemporaryDirectory()
@@ -268,11 +286,11 @@ class ConfigTests(unittest.TestCase):
         endpoints = tool.load_endpoints(tool.DEFAULT_CONFIG)
         names = [endpoint.name for endpoint in endpoints]
         self.assertNotIn("TEST", names)
-        self.assertEqual(len(names), 12)
+        self.assertEqual(len(names), expected_status_names())
 
-    def test_the_real_config_holds_the_expected_twelve_names(self) -> None:
+    def test_the_real_config_holds_the_expected_names(self) -> None:
         endpoints = tool.load_endpoints(tool.DEFAULT_CONFIG)
-        tool.check_names(endpoints, 12)
+        tool.check_names(endpoints, expected_status_names())
 
     def test_default_config_is_the_generated_file_on_main(self) -> None:
         self.assertEqual(tool.DEFAULT_CONFIG, REPO_ROOT / "hetzner/status/stack/config.yaml")
