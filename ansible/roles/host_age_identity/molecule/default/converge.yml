@@ -43,16 +43,32 @@
     # The orphan case: the identity is gone but the public half remains. The role must refuse, write
     # no new identity, and leave the public half as it was. The original identity is then put back
     # byte for byte, so verify.yml checks the one the first run made. No task prints the identity.
+    # cp -p keeps the mode and bytes. creates: makes a second run leave an existing backup alone.
     - name: Keep the identity aside for the orphan case
-      ansible.builtin.copy:
-        src: /etc/branchleft/host-age/identity.txt
-        dest: /root/host-age-identity.bak
-        owner: root
-        group: root
-        mode: '0600'
-        remote_src: true
+      ansible.builtin.command:
+        argv:
+          - cp
+          - -p
+          - /etc/branchleft/host-age/identity.txt
+          - /root/host-age-identity.bak
+        creates: /root/host-age-identity.bak
+      register: host_age_identity_aside
+      changed_when: host_age_identity_aside.rc == 0
       no_log: true
       diff: false
+
+    - name: Read the aside copy, without its bytes
+      ansible.builtin.stat:
+        path: /root/host-age-identity.bak
+      register: host_age_identity_aside_stat
+
+    - name: Check the aside copy exists and is root-only mode 0600
+      ansible.builtin.assert:
+        that:
+          - host_age_identity_aside_stat.stat.exists
+          - host_age_identity_aside_stat.stat.mode == '0600'
+        quiet: true
+        fail_msg: The identity could not be kept aside before the orphan case; nothing was removed.
 
     - name: Remove the identity, leaving the public half in place
       ansible.builtin.file:
@@ -91,15 +107,28 @@
         fail_msg: A new identity was written beside the published public half.
 
     - name: Put the original identity back byte for byte
-      ansible.builtin.copy:
-        src: /root/host-age-identity.bak
-        dest: /etc/branchleft/host-age/identity.txt
-        owner: root
-        group: root
-        mode: '0600'
-        remote_src: true
+      ansible.builtin.command:
+        argv:
+          - cp
+          - -p
+          - /root/host-age-identity.bak
+          - /etc/branchleft/host-age/identity.txt
+      changed_when: true
       no_log: true
       diff: false
+
+    - name: Check the restored identity exists and is root-only mode 0600
+      ansible.builtin.stat:
+        path: /etc/branchleft/host-age/identity.txt
+      register: host_age_identity_restored
+
+    - name: Refuse a restore that left the identity missing or open
+      ansible.builtin.assert:
+        that:
+          - host_age_identity_restored.stat.exists
+          - host_age_identity_restored.stat.mode == '0600'
+        quiet: true
+        fail_msg: The identity was not restored root-only after the orphan case.
 
     - name: Remove the backup
       ansible.builtin.file:
