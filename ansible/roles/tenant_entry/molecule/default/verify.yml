@@ -205,7 +205,7 @@
     - name: Assert the claim took the first uid and ports and wrote a closed marker
       ansible.builtin.assert:
         that:
-          - tenant_entry_verify_claim_run.stdout_lines == ['claimed uid=30000 port_a=40000 port_b=40001 port_health=40002']
+          - tenant_entry_verify_claim_run.stdout_lines == ['claimed uid=30000 port_a=40000 port_b=40001 port_health=40002 port_front=40003']
           - tenant_entry_verify_marker.stat.pw_name == 'root'
           - tenant_entry_verify_marker.stat.mode == '0600'
           - tenant_entry_verify_claims.stdout_lines == ['example-tenant=30000']
