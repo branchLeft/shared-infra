@@ -41,6 +41,11 @@ platforms:
       branchleft.role-test-run: '${ROLE_TEST_RUN_ID}'
 provisioner:
   name: ansible
+  inventory:
+    group_vars:
+      all:
+        # verify.yml reads this log to scan it for the secret; it must name the same file as the env below.
+        scenario_log_path: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/ansible.log"
   env:
     # Every Ansible run of this scenario appends its output to one log on the controller. Verbosity 3
     # prints each task's result with the arguments it was given, so a task that handled a private
