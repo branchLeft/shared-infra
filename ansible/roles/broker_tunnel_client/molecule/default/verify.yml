@@ -1,8 +1,8 @@
 ---
 # Reads the host back: the directory, the configuration with its one forward, the
-# pinned host key and the unit. Then the refusal cases. First of all, before verify
-# itself handles the test address, it scans the log of every earlier Ansible run of
-# the scenario (converge, idempotence and the check runs with --diff) for it (ANS-16).
+# pinned host key, the keypair and the unit. Then that a second run keeps the key, and
+# the refusal cases. First of all it scans the log of every earlier Ansible run of the
+# scenario for the private key's header (ANS-16).
 - name: Verify
   hosts: all
   gather_facts: false
@@ -15,16 +15,15 @@
         broker_tunnel_client_log: "{{ lookup('ansible.builtin.file', lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') ~ '/ansible.log') }}"
       no_log: true
 
-    # The scan counts only if the log holds what it should: the task that renders the
-    # address, by name, and the pinned host key the role writes in the clear.
-    - name: Assert the log holds the role's runs and never demo1's address
+    # The scan counts only if the log holds what it should: the task that makes the key,
+    # by name. The header is written in two parts so this file does not hold it.
+    - name: Assert the log holds the role's runs and no private key
       ansible.builtin.assert:
         that:
-          - "'Write the ssh client configuration of the broker tunnel' in broker_tunnel_client_log"
-          - "'Pin demo1' in broker_tunnel_client_log"
-          - test_address not in broker_tunnel_client_log
+          - "'Make the broker tunnel' in broker_tunnel_client_log"
+          - ('BEGIN OPENSSH ' ~ 'PRIVATE KEY') not in broker_tunnel_client_log
         quiet: true
-        fail_msg: The scenario's log does not hold the role's runs, or it holds demo1's address.
+        fail_msg: The scenario's log does not hold the role's runs, or it holds a private key.
       no_log: true
 
     - name: Look at the broker tunnel's directory and files
@@ -37,6 +36,8 @@
         - /etc/branchleft/broker-tunnel/demo1.conf
         - /etc/branchleft/broker-tunnel/known_hosts
         - /etc/systemd/system/branchleft-broker-tunnel.service
+        - /etc/branchleft/broker-tunnel/id_ed25519
+        - /etc/branchleft/broker-tunnel/id_ed25519.pub
       register: broker_tunnel_client_stats
 
     - name: Assert the owner and mode of each
@@ -46,7 +47,7 @@
           - item.0.stat.pw_name == 'root'
           - item.0.stat.gr_name == 'root'
           - item.0.stat.mode == item.1
-      loop: "{{ broker_tunnel_client_stats.results | zip(['0700', '0600', '0644', '0644']) | list }}"
+      loop: "{{ broker_tunnel_client_stats.results | zip(['0700', '0600', '0644', '0644', '0600', '0600']) | list }}"
       loop_control:
         label: '{{ item.0.item }}'
 
@@ -87,13 +88,37 @@
       register: broker_tunnel_client_show
       changed_when: false
 
-    # The owner's key is not placed, so the unit is enabled and loaded, and not started.
-    - name: Assert the unit is enabled, loaded and inactive without the owner's key
+    - name: Assert the unit is enabled, loaded and started once the role has made the key
       ansible.builtin.assert:
         that:
           - "'UnitFileState=enabled' in broker_tunnel_client_show.stdout_lines"
           - "'LoadState=loaded' in broker_tunnel_client_show.stdout_lines"
-          - "'ActiveState=inactive' in broker_tunnel_client_show.stdout_lines"
+          - "'ActiveState=active' in broker_tunnel_client_show.stdout_lines"
+
+    - name: Read the public half the role made
+      ansible.builtin.slurp:
+        src: /etc/branchleft/broker-tunnel/id_ed25519.pub
+      register: broker_tunnel_client_pub_before
+
+    - name: Apply the role again
+      ansible.builtin.include_role:
+        name: branchleft.broker_tunnel_client
+      vars:
+        broker_tunnel_client_demo1_address: '{{ test_address }}'
+        broker_tunnel_client_demo1_host_key: '{{ test_host_key }}'
+
+    - name: Read the public half again
+      ansible.builtin.slurp:
+        src: /etc/branchleft/broker-tunnel/id_ed25519.pub
+      register: broker_tunnel_client_pub_after
+
+    - name: Assert the key was kept and its public half is one demo1 accepts
+      ansible.builtin.assert:
+        that:
+          - broker_tunnel_client_pub_before.content == broker_tunnel_client_pub_after.content
+          - >-
+            (broker_tunnel_client_pub_after.content | b64decode | trim)
+            is match('^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43} ops1-broker-tunnel\\Z')
 
     - name: Run each refusal case
       ansible.builtin.include_tasks: tasks/refused.yml

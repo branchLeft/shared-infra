@@ -5,12 +5,23 @@
 # else. The grant is ghost-platform's demo-host/provision/render_broker_tunnel.py;
 # the templates render what it renders (README, "The broker tunnel").
 #
-# The one input is ops1's public key, which the owner places. Without it nothing is
-# installed and the run says so in a visible line: a stated skip (ANS-10), so a host
-# whose key is not yet placed still delivers the rest of the role.
+# The one input is ops1's public key. The delivery carries it: it is made on ops1, pinned in
+# owner_vars/demo1.yml and written here into a root-only file. A swapped value would show in
+# that file's diff and in the plan the approval releases. Without a key nothing is installed
+# and the run says so in a visible line: a stated skip (ANS-10).
 #
-# The directory the key goes into is made here when it is absent, root's and 0700. An
-# existing one is left alone: the install below refuses one that is not root's own.
+# The format is checked before anything is written, and the directory before the key goes in.
+- name: Refuse a delivered ops1 key that is not one ed25519 line with no options
+  ansible.builtin.assert:
+    that:
+      - demo1_build_tunnel_ops1_public_key is match(demo1_build_tunnel_ed25519_pattern)
+    quiet: true
+    fail_msg: >-
+      demo1_build_tunnel_ops1_public_key must be one line, 'ssh-ed25519 <base64>' with an
+      optional comment and nothing in front.
+  when: demo1_build_tunnel_ops1_public_key | length > 0
+
+# Made when absent, root's and 0700. An existing one is left alone and judged below.
 - name: Look at the broker tunnel's inputs directory before it is made
   ansible.builtin.stat:
     path: '{{ demo1_build_tunnel_inputs_dir }}'
@@ -30,6 +41,48 @@
     mode: '0700'
   when: not demo1_build_tunnel_inputs_dir_before.stat.exists
 
+- name: Look at the broker tunnel's inputs directory
+  ansible.builtin.stat:
+    path: '{{ demo1_build_tunnel_inputs_dir }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: demo1_build_tunnel_inputs_dir_stat
+  check_mode: false
+
+# Absent here only in a check run on a host where the task above would make it.
+- name: Refuse an inputs directory that is not root's own
+  ansible.builtin.assert:
+    that:
+      - demo1_build_tunnel_inputs_dir_stat.stat.isdir | default(false)
+      - not (demo1_build_tunnel_inputs_dir_stat.stat.islnk | default(true))
+      - demo1_build_tunnel_inputs_dir_stat.stat.uid == 0
+      - demo1_build_tunnel_inputs_dir_stat.stat.gid == 0
+      - demo1_build_tunnel_inputs_dir_stat.stat.mode == '0700'
+    quiet: true
+    fail_msg: '{{ demo1_build_tunnel_inputs_dir }} must be a directory, not a link, root:root, mode 0700.'
+  when: demo1_build_tunnel_inputs_dir_stat.stat.exists
+
+- name: Write ops1's delivered public key
+  ansible.builtin.copy:
+    content: "{{ demo1_build_tunnel_ops1_public_key }}\n"
+    dest: '{{ demo1_build_tunnel_key_input }}'
+    owner: root
+    group: root
+    mode: '0600'
+  when:
+    - demo1_build_tunnel_ops1_public_key | length > 0
+    - demo1_build_tunnel_inputs_dir_stat.stat.exists
+
+- name: Say that ops1's delivered key would be written once the directory is made
+  ansible.builtin.debug:
+    msg: "ops1's delivered public key would be written to {{ demo1_build_tunnel_key_input }}."
+  changed_when: true
+  when:
+    - demo1_build_tunnel_ops1_public_key | length > 0
+    - not demo1_build_tunnel_inputs_dir_stat.stat.exists
+
 - name: Look at the broker tunnel's key input
   ansible.builtin.stat:
     path: '{{ demo1_build_tunnel_key_input }}'
@@ -40,7 +93,7 @@
   register: demo1_build_tunnel_input_stat
   check_mode: false
 
-- name: Say that the broker tunnel is NOT installed while ops1's key is not placed
+- name: Say that the broker tunnel is NOT installed while ops1's key is not there
   ansible.builtin.debug:
     msg: >-
       Broker tunnel NOT installed: no ops1 public key at {{ demo1_build_tunnel_key_input }}.
