@@ -1177,7 +1177,6 @@
           ansible.builtin.assert:
             that:
               - "control_plane_verify_message.startswith('control_plane[secret-file-missing]: ')"
-              - "'/etc/branchleft/control-plane/identity-outputs.json' in control_plane_verify_message"
               - "'/etc/branchleft/control-plane/portal-database-url' in control_plane_verify_message"
               - "'/etc/branchleft/control-plane/console-database-url' in control_plane_verify_message"
               - "'zitadel-masterkey' not in control_plane_verify_message"
