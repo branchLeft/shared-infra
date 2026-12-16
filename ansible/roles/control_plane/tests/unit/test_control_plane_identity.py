@@ -499,7 +499,7 @@ class CheckPlanTests(unittest.TestCase):
 
 
 class OrderingAndImageTests(unittest.TestCase):
-    """The plan's check has its image checked first, and the runs keep the flags that keep them safe."""
+    """The plan's check inspects its image first; the runs keep the flags that keep them safe."""
 
     def test_the_check_image_is_inspected_first_and_read_only(self) -> None:
         image = _section(_by_name()[CHECK_IMAGE], "ansible.builtin.command")
