@@ -783,6 +783,7 @@ class HostileFiles(look.Files):
             "jump-keys": ("ok", JUMP_KEY_FILE_TEXT),
             "backup-status": ("ok", BACKUP_METRICS, "ok", BACKUP_FAILURE),
             "host-age-public": ("ok", AGE_PUBLIC_KEY + "\n"),
+            "edge-live-colours": ("ok", f"{TENANT}.sites.example.test b 40000 40001\n"),
             "resources": (
                 "ok",
                 f"MemTotal: {TENANT} kB\nMemAvailable:    {IP} kB\nSwapTotal: 4096 kB\n",
@@ -2465,6 +2466,7 @@ class NamedReadGuardTests(unittest.TestCase):
         ),
         "resources": ("/proc/meminfo", "/", "/var/backups", "/var/lib/docker"),
         "host-age-public": ("/etc/branchleft/host-age.pub",),
+        "edge-live-colours": ("/etc/branchleft/edge-tenants/live-colours.map",),
     }
 
     def test_the_files_the_program_may_read_are_exactly_these(self) -> None:
@@ -5358,3 +5360,85 @@ class HostAgeKeyTests(unittest.TestCase):
     def test_the_published_path_is_the_roles_default(self) -> None:
         text = ROLE_DEFAULTS.read_text(encoding="utf-8")
         self.assertIn(f"host_age_identity_public_file: {look.HOST_AGE_PUBLIC_FILE}", text)
+
+
+class EdgeLiveColourTests(unittest.TestCase):
+    """The edge-live-colour check prints, per tenant name, a short hash of the name, the live
+    colour, the port routes.map sends it to, the live colour's port and whether they agree; then the
+    counts. A name is never printed."""
+
+    class OneFile(look.Files):
+        """A Files whose one named read is the given state and text, and nothing else."""
+
+        def __init__(self, state: str, text: str) -> None:
+            self.state = state
+            self.text = text
+
+        def fact(self, name: str) -> look.Raw:
+            return look.Raw(0, (self.state, self.text))
+
+    @staticmethod
+    def hashed(name: str) -> str:
+        return hashlib.sha256(name.encode("ascii")).hexdigest()[:12]
+
+    def run_with(self, state: str, text: str) -> tuple[str, dict[str, str]]:
+        raw_out = look.run_check("edge-live-colour", hostile_runner, self.OneFile(state, text))
+        return raw_out, dict(allowed_lines("edge-live-colour", raw_out))
+
+    def test_a_route_that_agrees_with_its_live_colour_passes(self) -> None:
+        text = "alpha.sites.example.test b 40001 40001\nbeta.sites.example.test a 40000 40000\n"
+        _, got = self.run_with("ok", text)
+        expected = {
+            "edge_live_status": "ok",
+            "edge_live_1_hash": self.hashed("alpha.sites.example.test"),
+            "edge_live_1_colour": "b",
+            "edge_live_1_port": "40001",
+            "edge_live_1_live_port": "40001",
+            "edge_live_1_agree": "yes",
+            "edge_live_2_hash": self.hashed("beta.sites.example.test"),
+            "edge_live_2_colour": "a",
+            "edge_live_2_port": "40000",
+            "edge_live_2_live_port": "40000",
+            "edge_live_2_agree": "yes",
+            "edge_live_tenants": "2",
+            "edge_live_agree": "2",
+        }
+        self.assertEqual(expected, got)
+
+    def test_a_route_to_port_a_while_b_is_live_reports_agree_no(self) -> None:
+        # The route goes to ports.a (40000) but the live colour is b, whose port is 40001.
+        _, got = self.run_with("ok", "alpha.sites.example.test b 40000 40001\n")
+        self.assertEqual("no", got["edge_live_1_agree"])
+        self.assertEqual("0", got["edge_live_agree"])
+        self.assertEqual("1", got["edge_live_tenants"])
+
+    def test_a_tenant_name_is_never_printed(self) -> None:
+        raw_out, _ = self.run_with("ok", f"{TENANT}.sites.example.test b 40001 40001\n")
+        self.assertNotIn(TENANT, raw_out)
+        self.assertNotIn("sites.example.test", raw_out)
+
+    def test_the_count_line_comes_last(self) -> None:
+        raw_out, _ = self.run_with("ok", "alpha.sites.example.test a 40000 40000\n")
+        self.assertTrue(raw_out.splitlines()[-1].startswith("edge_live_agree: "), raw_out)
+
+    def test_a_missing_file_prints_its_status_and_nothing_else(self) -> None:
+        _, got = self.run_with("absent", "")
+        self.assertEqual({"edge_live_status": "absent"}, got)
+
+    def test_a_line_that_is_not_four_fields_is_malformed_and_never_printed(self) -> None:
+        raw_out, got = self.run_with("ok", f"{TENANT}.sites.example.test b 40000\n")
+        self.assertEqual({"edge_live_status": "malformed"}, got)
+        self.assertNotIn(TENANT, raw_out)
+
+    def test_more_tenants_than_the_index_allows_is_too_many(self) -> None:
+        text = "".join(f"h{number}.example a 40000 40000\n" for number in range(1000))
+        _, got = self.run_with("ok", text)
+        self.assertEqual({"edge_live_status": "too-many"}, got)
+
+    def test_the_file_is_the_one_the_entry_program_writes_beside_routes_map(self) -> None:
+        entry = (ROOT / "hetzner" / "edge-t" / "entry" / "branchleft_edge_entry.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn('ROUTES_DIR = "/etc/branchleft/edge-tenants"', entry)
+        self.assertIn('LIVE_COLOURS_NAME = "live-colours.map"', entry)
+        self.assertEqual(look.EDGE_LIVE_COLOURS_FILE, f"{look.EDGE_ROUTES_DIR}/live-colours.map")

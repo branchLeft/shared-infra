@@ -48,6 +48,7 @@ on:
           - containers
           - controller-pass
           - delivery
+          - edge-live-colour
           - etc-branchleft
           - files-sha256
           - host-age-key

@@ -208,6 +208,12 @@ class Base(unittest.TestCase):
     def listing(self) -> list:
         return sorted(name for name in os.listdir(self.dir) if not name.startswith("."))
 
+    def live_colours(self) -> list:
+        """The lines of the live-colours file, comments dropped."""
+        path = os.path.join(self.routes_dir, bee.LIVE_COLOURS_NAME)
+        with open(path, encoding="utf-8") as handle:
+            return [line for line in handle.read().splitlines() if line and not line.startswith("#")]
+
     def routes(self) -> list:
         """The route lines the edge's Caddy would read, comments dropped."""
         path = os.path.join(self.routes_dir, bee.ROUTES_NAME)
@@ -478,6 +484,21 @@ class PublishTests(Base):
         self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o644)
         with open(path, encoding="utf-8") as handle:
             self.assertEqual(handle.readline().rstrip("\n"), HEADER)
+
+    def test_the_live_colours_file_names_colour_b_and_its_port_when_b_is_live(self) -> None:
+        self.assertEqual(self.publish("blog", descriptor("blog", live="b"))[0], 0)
+        self.assertEqual(self.live_colours(), ["blog.sites.example.test b 40001 40001"])
+
+    def test_the_live_colours_file_names_colour_a_when_a_is_live(self) -> None:
+        self.assertEqual(self.publish("blog", descriptor("blog", live="a"))[0], 0)
+        self.assertEqual(self.live_colours(), ["blog.sites.example.test a 40000 40000"])
+
+    def test_the_live_colours_file_is_world_readable_and_starts_with_its_header(self) -> None:
+        self.publish("blog", descriptor("blog"))
+        path = os.path.join(self.routes_dir, bee.LIVE_COLOURS_NAME)
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o644)
+        with open(path, encoding="utf-8") as handle:
+            self.assertEqual(handle.readline().rstrip("\n"), bee.LIVE_COLOURS_HEADER)
 
     def test_a_custom_domain_is_routed_under_its_own_name(self) -> None:
         code, _ = self.publish("shop", descriptor("shop", fqdn="shop.customer.test"))
