@@ -40,8 +40,9 @@ sweego_receiver_drain_port: 18081
 # (the host_tls_identity role checks it and writes it as ca.crt). Empty until the owner has read it off
 # demo1; roles/host_tls_identity/README.md, "Owner steps", says how. It is public data, never a key.
 host_tls_identity_peer_cert: ''
-# The mailbox Let's Encrypt attaches edge1's account to and sends expiry warnings to: the ACME_EMAIL
-# the edge_stack role writes into /etc/branchleft/edge.env when that file is absent (generate-once;
-# roles/edge_stack, "Generated secrets file"). It is the same estate ACME mailbox as owner_vars/edget.yml,
-# not a personal address. The role refuses to generate while this is empty.
+# The mailbox Let's Encrypt attaches edge1's account to and sends expiry warnings to: the
+# ACME_EMAIL the edge_stack role writes into /etc/branchleft/edge.env when that file is absent
+# (generate-once; roles/edge_stack, "Generated secrets file"). It is the same estate ACME
+# mailbox as owner_vars/edget.yml, not a personal address. The role refuses to generate
+# while this is empty.
 edge_stack_acme_email: 'acme@branchleft.co.uk'
