@@ -201,6 +201,7 @@ PINNED_PLAY_VARS = {
     "edge1": (
         "    deploy_tooling_host_class: gateway\n    egress_nat_gateway_enabled: true\n"
         "    edge_firewall_nat_source: 10.20.1.0/24\n    edge_firewall_enforce: false\n"
+        "    edge_stack_generate_env: true\n"
     ),
     "app1": "    deploy_tooling_host_class: app\n    deploy_tooling_policy_variant: standard\n",
     "ops1": "    deploy_tooling_host_class: internal\n",

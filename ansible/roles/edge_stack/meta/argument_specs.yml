@@ -70,14 +70,16 @@ argument_specs:
         type: bool
         description: >-
           The owner's opt-in to generating /etc/branchleft/edge.env on this host. false (the default)
-          leaves the file to the owner, as on edge1. true makes it, when it is absent, with a strong
-          bouncer key made on the host and the owner's edge_stack_acme_email; a file that is there is
-          never rewritten. edge-t's playbook sets it true.
+          leaves the file to the owner, who places it by hand (RUNBOOK-edge step 3). true makes it,
+          when it is absent, with a strong bouncer key made on the host and the owner's
+          edge_stack_acme_email; a file that is there is never rewritten. edge-t's and edge1's
+          playbooks set it true.
         default: false
       edge_stack_acme_email:
         type: str
         description: >-
-          The mailbox for the generated file's ACME_EMAIL, the owner's value in owner_vars/edget.yml.
+          The mailbox for the generated file's ACME_EMAIL, the owner's value in owner_vars/edget.yml
+          and owner_vars/edge1.yml.
           Read only when the file is generated; empty is refused then, and nothing is written. Not a
           secret.
         default: ''

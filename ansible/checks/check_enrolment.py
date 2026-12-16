@@ -80,7 +80,7 @@ EDGE_STACK_SWITCH_KEY = "edge_stack_enabled"
 # The mailbox for the ACME_EMAIL the role generates into edge-t's secrets file (roles/edge_stack,
 # "Generated secrets file"). Required on edget, where the file ships it empty until the owner writes
 # it; text only, and the role refuses an empty or malformed value before it writes anything. edge1
-# has no such key.
+# holds the same mailbox (owner_vars/edge1.yml), with its own generate-once opt-in in the playbook.
 EDGE_STACK_ACME_EMAIL_KEY = "edge_stack_acme_email"
 APPS_IMAGE_KEY = "control_plane_db_apps_image"
 # See check_enrolment.comments.md, block 4.
@@ -181,7 +181,7 @@ PROVISIONING_CONTROLLER_TEXT_KEYS = frozenset(
     )
 )
 _BASE_OWNER_KEYS = {
-    "edge1": CI_LOGIN_VARS | SWEEGO_RECEIVER_PORT_KEYS,
+    "edge1": CI_LOGIN_VARS | SWEEGO_RECEIVER_PORT_KEYS | frozenset((EDGE_STACK_ACME_EMAIL_KEY,)),
     "edget": frozenset(
         (EDGE_STACK_FIRST_IMAGE_KEY, EDGE_STACK_SWITCH_KEY, EDGE_STACK_ACME_EMAIL_KEY)
     ),
@@ -286,6 +286,7 @@ HOST_PLAY_VARS: dict[str, dict[str, str | bool | int]] = {
         "egress_nat_gateway_enabled": True,
         "edge_firewall_nat_source": "10.20.1.0/24",
         "edge_firewall_enforce": False,
+        "edge_stack_generate_env": True,
     },
     "edget": {
         "egress_nat_gateway_enabled": True,
