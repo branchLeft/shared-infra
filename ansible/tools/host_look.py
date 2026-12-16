@@ -24,6 +24,7 @@ import base64
 import binascii
 import hashlib
 import http.client
+import importlib.util
 import ipaddress
 import json
 import os
@@ -36,6 +37,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import islice
 from pathlib import Path
+from types import ModuleType
 from typing import Final
 
 # The hosts a look may be asked of. mx1 (live mail) is never here, and a test holds it out. edge1
@@ -118,6 +120,10 @@ UNITS: Final[tuple[str, ...]] = (
     # appt1: the public demo tenant's compose stack (its slot unit). A host without it reads
     # "not-found" and "inactive", as any absent unit does.
     "branchleft-compose@demo-tenant.service",
+    # The app hosts' DOCKER-USER isolation policy, reasserted at boot (the deploy_tooling role's
+    # policy unit, `ansible/roles/deploy_tooling/vars/main.yml`). A host without it reads
+    # "inactive" or "not-found", as any absent unit does.
+    "branchleft-docker-user-policy.service",
 )
 BROKER_UNIT: Final = "branchleft-broker.service"
 # Syslog identifiers the two tenant entry points write under (not lines of any unit).
@@ -603,6 +609,36 @@ Step = (
 
 SYSTEMCTL: Final = "/usr/bin/systemctl"
 DOCKER: Final = "/usr/bin/docker"
+IPTABLES: Final = "/usr/sbin/iptables"
+# The one firewall listing the docker-user-chain check makes: the DOCKER-USER chain of the filter
+# table, read as root (the look runs under sudo), never with a rule printed.
+DOCKER_USER_ARGV: Final = (IPTABLES, "-t", "filter", "-S", "DOCKER-USER")
+# The policy program the deploy_tooling role installs, and the checks module the watch installs
+# beside it. The verdict is that module's own check, so there is one definition of "in place".
+POLICY_PROGRAM_PATH: Final = "/usr/local/sbin/branchleft-docker-user-policy"
+CHAIN_MODULE_PATH: Final = "/usr/local/lib/deploy_tooling_chain.py"
+CHAIN_MODULE_NAME: Final = "deploy_tooling_chain"
+POLICY_TEXT_LIMIT: Final = 65536
+# The variants a host may carry. The look is not told which one a host is, so it accepts the
+# listing if either variant's rules are all there, and prints the variant that matched.
+DOCKER_USER_VARIANTS: Final[tuple[str, ...]] = ("standard", "protected_no_db")
+DOCKER_USER_VERDICTS: Final[tuple[str, ...]] = (
+    "intact",
+    "reopened",
+    "cannot-check",
+    "not-installed",
+)
+# The checks module's refusals that mean the policy is not in force (the watch's own list).
+REOPENED_ERRORS: Final[frozenset[str]] = frozenset(
+    {
+        "ChainAbsentError",
+        "RuleMissingError",
+        "RuleMisplacedError",
+        "RuleForbiddenError",
+        "RuleBypassError",
+        "ForwardBypassError",
+    }
+)
 JOURNALCTL: Final = "/usr/bin/journalctl"
 SS: Final = "/usr/bin/ss"
 SSHD: Final = "/usr/sbin/sshd"
@@ -644,7 +680,72 @@ PORTAL_DB_ARGV: Final[tuple[str, ...]] = (
     "-c",
     PORTAL_DB_SCRIPT,
 )
-PORTAL_DB_ARGVS: Final[frozenset[tuple[str, ...]]] = frozenset({PORTAL_DB_ARGV})
+
+# The portal settings reads (`portal-settings`): the same fixed container, session and script
+# shape as the migrations read, with two queries. The first answers in one line, `|`-separated:
+# whether the migration that added the settings, placement and history is recorded (drizzle keeps
+# the sha256 of the migration file's bytes), how many of the register's nine settings and placement
+# columns exist, whether the history table exists, and whether the tenant role holds UPDATE or
+# DELETE on it, column grants included. `to_regclass` and a `pg_roles` row give 0 for a table or
+# role that is not there, so a missing object is an answer and never an error. The second is the
+# history's row count, read only when the first says the table exists. Neither names a tenant, a
+# value or a role's password.
+SETTINGS_MIGRATION_HASH: Final = "8862404c302a9cfba32cf7b636a8a2498a2e1042740a96e342dbbcb5aa517ea0"
+SETTINGS_COLUMNS: Final[tuple[str, ...]] = (
+    "tier",
+    "limit_storage_mb",
+    "limit_monthly_mail",
+    "limit_memory_mb",
+    "mail_domain",
+    "mail_dkim_selector",
+    "ring",
+    "host",
+    "slot",
+)
+HISTORY_TENANT_ROLE: Final = "portal_tenant"
+_SETTINGS_COLUMN_LIST: Final = ", ".join(f"'{name}'" for name in SETTINGS_COLUMNS)
+_HISTORY_PRIVILEGE: Final = (
+    "(SELECT count(*) FROM pg_roles r WHERE r.rolname = '{role}'"
+    " AND has_any_column_privilege(r.rolname, to_regclass('portal.tenant_history'), '{priv}'))"
+)
+PORTAL_SETTINGS_QUERY: Final = (
+    "SELECT (SELECT count(*) FROM drizzle.__drizzle_migrations WHERE hash = '"  # noqa: S608 (constant)
+    f"{SETTINGS_MIGRATION_HASH}')"
+    " || '|' || (SELECT count(*) FROM pg_attribute a"
+    " JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace"
+    " WHERE n.nspname = 'portal' AND c.relname = 'tenant_register' AND NOT a.attisdropped"
+    f" AND a.attname IN ({_SETTINGS_COLUMN_LIST}))"
+    " || '|' || (SELECT count(*) FROM pg_tables"
+    " WHERE schemaname = 'portal' AND tablename = 'tenant_history')"
+    " || '|' || (SELECT count(*) FROM pg_roles WHERE rolname = '"
+    f"{HISTORY_TENANT_ROLE}')"
+    " || '|' || "
+    + _HISTORY_PRIVILEGE.format(role=HISTORY_TENANT_ROLE, priv="UPDATE")
+    + " || '|' || "
+    + _HISTORY_PRIVILEGE.format(role=HISTORY_TENANT_ROLE, priv="DELETE")
+)
+PORTAL_HISTORY_QUERY: Final = "SELECT count(*) FROM portal.tenant_history"
+
+
+def _portal_db_argv(query: str) -> tuple[str, ...]:
+    """The fixed exec of one read: the migrations read's container, session and script shape."""
+    script = (
+        'PGOPTIONS="-c default_transaction_read_only=on" PGPASSWORD="$POSTGRES_PASSWORD" '
+        "psql --username=postgres --dbname=portal --no-password --no-psqlrc -X -q -t -A "
+        f'--set=ON_ERROR_STOP=1 --command="{query}"'
+    )
+    return (DOCKER, "exec", CONTROL_PLANE_DB_CONTAINER, "sh", "-c", script)
+
+
+PORTAL_SETTINGS_ARGV: Final[tuple[str, ...]] = _portal_db_argv(PORTAL_SETTINGS_QUERY)
+PORTAL_HISTORY_ARGV: Final[tuple[str, ...]] = _portal_db_argv(PORTAL_HISTORY_QUERY)
+PORTAL_DB_ARGVS: Final[frozenset[tuple[str, ...]]] = frozenset(
+    {PORTAL_DB_ARGV, PORTAL_SETTINGS_ARGV, PORTAL_HISTORY_ARGV}
+)
+_PORTAL_SETTINGS_LINE: Final = re.compile(
+    r"(\d{1,3})\|(\d{1,2})\|([01])\|(\d{1,3})\|(\d{1,3})\|(\d{1,3})\Z"
+)
+_PORTAL_HISTORY_LINE: Final = re.compile(r"\d{1,12}\Z")
 _PORTAL_DB_LINE: Final = re.compile(
     r"(\d{1,9})\|(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z|none)\|([01])\|([01])\|([01])\Z"
 )
@@ -790,8 +891,16 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     "backup-status": (Fact("backup-status"),),
     # Memory, swap and the three filesystems' totals and free space, from `FACT_FILES["resources"]`.
     # One named read, no command and no input.
+    # The portal database's settings, placement and history read (`fmt_portal_settings`): whether
+    # the migration is recorded, the tables and the tenant role's grants, and the history's row
+    # count. Two fixed reads of the one container; no input and no tenant data.
+    "portal-settings": (Run(PORTAL_SETTINGS_ARGV), Run(PORTAL_HISTORY_ARGV)),
     "resources": (Fact("resources"),),
     "host-age-key": (Fact("host-age-public"),),
+    # The app host's DOCKER-USER chain read back against the isolation policy: one verdict word, the
+    # variant that matched, and the counts of the policy's rules and of the other rules. No rule and
+    # no error text is printed.
+    "docker-user-chain": (Run(DOCKER_USER_ARGV),),
 }
 
 # --- the read-only rules, held against every step before it runs -----------------------------
@@ -910,6 +1019,9 @@ def _assert_command(argv: Sequence[str]) -> None:
         _assert_docker(args)
     elif program == JOURNALCTL:
         _assert_journalctl(args)
+    elif program == IPTABLES:
+        if tuple(argv) != DOCKER_USER_ARGV:
+            raise NotReadOnly("iptables-takes-the-one-docker-user-listing")
     elif program == SS:
         if tuple(args) != ("-H", "-l", "-t", "-n"):
             raise NotReadOnly("ss-takes-its-one-fixed-argument-list")
@@ -1517,6 +1629,18 @@ _PORTAL_DATABASE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "database_controller_login": _BOOL,
 }
 
+_PORTAL_SETTINGS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "portal_settings_status": _enum("read", "unreadable"),
+    "portal_settings_migration_recorded": _BOOL,
+    "portal_settings_columns_present": _INT,
+    "portal_history_table": _BOOL,
+    "portal_history_status": _enum("read", "absent", "unreadable"),
+    "portal_history_rows": _INT,
+    "portal_tenant_role": _BOOL,
+    "portal_tenant_history_update": _BOOL,
+    "portal_tenant_history_delete": _BOOL,
+}
+
 _BACKUP_STATUS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "backup_metrics_status": _enum(*READ_STATUS),
     "backup_shipped_offsite_last": _TS,
@@ -1583,6 +1707,15 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "timers_listed": _INT,
             "timers_exit": _INT,
         },
+    ),
+    "docker-user-chain": _schema(
+        {
+            "docker_user_listing_exit": _INT,
+            "docker_user_chain": _enum(*DOCKER_USER_VERDICTS),
+            "docker_user_variant": _enum(*DOCKER_USER_VARIANTS, "none"),
+            "docker_user_policy_rules": _INT,
+            "docker_user_foreign_rules": _INT,
+        }
     ),
     "unit-status": _schema(
         {key: _enum(*UNIT_LOAD, "unknown") for key in _unit_keys("load")},
@@ -1760,6 +1893,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
         _PORTAL_DATABASE_SCHEMA,
     ),
     "backup-status": _schema(_BACKUP_STATUS_SCHEMA),
+    "portal-settings": _schema(_PORTAL_SETTINGS_SCHEMA),
     "resources": _schema(_RESOURCES_SCHEMA),
     "host-age-key": _schema(_HOST_AGE_SCHEMA),
 }
@@ -3448,9 +3582,106 @@ def fmt_host_age_key(out: Out, results: Sequence[Raw]) -> None:
     out.put("host_age_public_status", "malformed" if state == "ok" else state)
 
 
+def fmt_portal_settings(out: Out, results: Sequence[Raw]) -> None:
+    """The portal database's settings, placement and history: whether the migration that added them
+    is recorded, the tables and the tenant role's grants on the history, and its row count.
+
+    A failed or odd answer prints `portal_settings_status: unreadable` and nothing of the answer.
+    The history count is printed only when the first read says the table exists; if the count is
+    not one number the history status is `unreadable`, and nothing of the answer is printed.
+    """
+    flags, history = results
+    single = flags.code == 0 and len(flags.lines) == 1
+    match = _PORTAL_SETTINGS_LINE.fullmatch(flags.lines[0]) if single else None
+    if match is None:
+        out.put("portal_settings_status", "unreadable")
+        out.put("portal_history_status", "unreadable")
+        return
+    migration, columns, table, role, update, delete = match.groups()
+    out.put("portal_settings_status", "read")
+    out.put("portal_settings_migration_recorded", migration != "0")
+    out.put("portal_settings_columns_present", columns)
+    out.put("portal_history_table", table == "1")
+    out.put("portal_tenant_role", role != "0")
+    out.put("portal_tenant_history_update", update != "0")
+    out.put("portal_tenant_history_delete", delete != "0")
+    if table != "1":
+        out.put("portal_history_status", "absent")
+        return
+    counted = history.code == 0 and len(history.lines) == 1
+    if counted and _PORTAL_HISTORY_LINE.fullmatch(history.lines[0]):
+        out.put("portal_history_status", "read")
+        out.put("portal_history_rows", history.lines[0])
+    else:
+        out.put("portal_history_status", "unreadable")
+
+
 def fmt_resources(out: Out, results: Sequence[Raw]) -> None:
     """Memory, swap and the filesystems' totals and free MiB, read at the moment of the look."""
     _resources(out, results[0])
+
+
+def _load_chain_checks() -> ModuleType | None:
+    """The checks module the watch installs beside this file, loaded by its path; None when absent
+    or not loadable (a host that is not an app host has no policy to check)."""
+    loaded = sys.modules.get(CHAIN_MODULE_NAME)
+    if loaded is not None:
+        return loaded
+    path = Path(CHAIN_MODULE_PATH)
+    spec = importlib.util.spec_from_file_location(CHAIN_MODULE_NAME, path)
+    if spec is None or spec.loader is None or not path.is_file():
+        return None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[CHAIN_MODULE_NAME] = module
+    try:
+        spec.loader.exec_module(module)
+    except Exception:  # noqa: BLE001 (any failure to load is "cannot check", never a traceback)
+        sys.modules.pop(CHAIN_MODULE_NAME, None)
+        return None
+    return module
+
+
+def _docker_user_verdict(listing: Raw) -> tuple[str, str, int, int]:
+    """The verdict word, the variant that matched, and the policy and foreign rule counts of
+    the DOCKER-USER chain, by the checks module's own `check_chain`. Only words and counts leave."""
+    policy = _read_small(POLICY_PROGRAM_PATH, POLICY_TEXT_LIMIT)
+    if isinstance(policy, Raw):
+        return "not-installed", "none", 0, 0
+    checks = _load_chain_checks()
+    if listing.code != 0 or checks is None:
+        return "cannot-check", "none", 0, 0
+    try:
+        literals = checks.read_literals(policy)
+        table = checks.parse_listing("\n".join(listing.lines) + "\n")
+    except Exception:  # noqa: BLE001 (a refusal of the read or the parse is "cannot check")
+        return "cannot-check", "none", 0, 0
+    verdicts: list[str] = []
+    for variant in DOCKER_USER_VARIANTS:
+        try:
+            chain_policy = next(
+                item
+                for item in checks.policies(literals, variant)
+                if item.family == "iptables" and item.chain == "DOCKER-USER"
+            )
+            found = checks.check_chain(chain_policy, table, variant, frozenset())
+        except Exception as error:  # noqa: BLE001 (only the refusal's class name is kept)
+            name = type(error).__name__
+            verdicts.append("reopened" if name in REOPENED_ERRORS else "cannot-check")
+            continue
+        return "intact", variant, found.owned_rules, found.foreign_rules
+    verdict = "reopened" if all(word == "reopened" for word in verdicts) else "cannot-check"
+    return verdict, "none", 0, 0
+
+
+def fmt_docker_user_chain(out: Out, results: Sequence[Raw]) -> None:
+    """The DOCKER-USER chain's verdict word, the variant that matched and the rule counts."""
+    (listing,) = results
+    _exit(out, "docker_user_listing_exit", listing)
+    verdict, variant, owned, foreign = _docker_user_verdict(listing)
+    out.put("docker_user_chain", verdict)
+    out.put("docker_user_variant", variant)
+    out.put("docker_user_policy_rules", owned)
+    out.put("docker_user_foreign_rules", foreign)
 
 
 def fmt_controller_pass(out: Out, results: Sequence[Raw]) -> None:
@@ -3694,6 +3925,7 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "delivery": fmt_delivery,
     "units": fmt_units,
     "unit-status": fmt_unit_status,
+    "docker-user-chain": fmt_docker_user_chain,
     "containers": fmt_containers,
     "container-health": fmt_container_health,
     "image-digests": fmt_image_digests,
@@ -3709,6 +3941,7 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "journal-ring": _journal_formatter("journal_ring"),
     "controller-pass": fmt_controller_pass,
     "backup-status": fmt_backup_status,
+    "portal-settings": fmt_portal_settings,
     "resources": fmt_resources,
     "host-age-key": fmt_host_age_key,
 }
