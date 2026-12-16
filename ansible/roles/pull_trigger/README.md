@@ -241,7 +241,7 @@ unit test and the harness both show it).
 | Summary and log    | `mode=step` and a last field `step=ID` (or `step=-` when the id was not found on the allow-list).        |
 | Refusals (exit 20) | `bad-request` (the shape), `step-mode-only`, `step-not-allowed`, `confirm-mismatch`.                     |
 
-The step key's two lines (placeholder values; the `sudoers_and_keys` pattern writes
+The step key's two lines (placeholder values; the `ci_step_login` role writes
 them), alongside the apply key's and the plan key's:
 
 ```text
@@ -333,12 +333,16 @@ is not read as a step. The amendment that says this in the standard is open for 
 in the standards repository, and the workflow that prints the three lines is its own
 change in the workflows repository.
 
-**What the owner does on a host, once.** None of this is done by the role or by an
-agent. It is listed so that the owner's steps are in one place:
+**What the owner does on a host, once.** The `ci_step_login` role writes the step
+account, its sudoers file and its key line; no agent does any of it. The owner's steps
+are listed here so that they are in one place. The role applies to ops1 only (it is
+listed in `ansible/checks/host_roles/ops1.yml`), so a new host needs it added to that
+list before its step account exists:
 
 1. Make the step key pair, and put the private half in the `control-plane-step`
-   environment's secret. The public half goes in the host's `authorized_keys`, on the
-   step account, with the line above.
+   environment's secret. Give the public half to the playbook as `ci_step_login_key` in
+   `ansible/owner_vars/ops1.yml`; the `ci_step_login` role writes the key line into the
+   step account's `authorized_keys`.
 2. Add the host's known-hosts entry to the environment. The step account and its
    sudoers file are not added by hand: the `ci_step_login` role writes them (its
    README, and `ansible/README.md`), so the owner does not write the sudoers lines.
@@ -1191,7 +1195,7 @@ the refusals is a change to a root program, and the owner reviews it.
 
 The `command=` text and the key restrictions of the step key are reviewed, not tested
 (no SSH server in the harness). A9 proves the sudo lines in this README, not the file
-the `sudoers_and_keys` pattern writes on a host.
+the `ci_step_login` role writes on a host.
 
 ### The controls of the push receiver, and how each is shown to fail
 
