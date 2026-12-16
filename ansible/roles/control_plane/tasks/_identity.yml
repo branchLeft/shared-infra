@@ -28,7 +28,7 @@
 #   fails the plan. Without the switch a plan says that it would run, with a debug line that is not a change
 #   (README, "What a plan shows").
 #
-# The hostnames, the tenant list and the journey test user are the play's own variables in the
+# The hostnames and the tenant list are the play's own variables in the
 # owner's file for the host (the names the control_plane_db role takes), so the two roles read one
 # value and cannot disagree. Off unless control_plane_identity_enabled is set.
 
@@ -49,11 +49,8 @@
                         | map(attribute='key') | list)
          | list }}
     control_plane_identity_tenants: '{{ control_plane_db_identity_tenants | default([]) }}'
-    control_plane_identity_journey_user: '{{ control_plane_db_identity_journey_user | default(none) }}'
     control_plane_identity_config: >-
-      {{ {'hostnames': control_plane_identity_hostnames, 'tenants': control_plane_identity_tenants}
-         | combine({'journeyTestUser': control_plane_identity_journey_user}
-                   if control_plane_identity_journey_user is not none else {}) }}
+      {{ {'hostnames': control_plane_identity_hostnames, 'tenants': control_plane_identity_tenants} }}
     control_plane_identity_state_dir: /var/lib/branchleft/control-plane
     control_plane_identity_pat_dir: '{{ control_plane_identity_state_dir }}/zitadel-state'
     control_plane_identity_pat_file: '{{ control_plane_identity_pat_dir }}/reconciler.pat'
@@ -61,9 +58,6 @@
     control_plane_identity_outputs_file: /etc/branchleft/control-plane/identity-outputs.json
     control_plane_identity_port: 8300
     control_plane_identity_image_user: '1000:1000'
-    control_plane_identity_journey_password_name: test-password
-    control_plane_identity_journey_password_file: '{{ control_plane_journey_dir }}/{{ control_plane_identity_journey_password_name }}'
-    control_plane_identity_journey_staged_file: '{{ control_plane_identity_work_dir }}/{{ control_plane_identity_journey_password_name }}'
     # A line the reconciler prints for one object: its status, its kind and its name, then a detail in
     # brackets that may name a role list or a redirect address. Any other line of its output (an error
     # text, a stack trace) is withheld, because it may quote a request. What is printed of a line is
@@ -162,15 +156,6 @@
             msg: 'check skipped: image not on host'
           when: control_plane_identity_check_image.rc | default(-1) != 0
 
-        # The plan's own read of the installed journey password file. The apply reads its own, after the
-        # earlier run's install, in the apply block.
-        - name: Look for the installed journey password file, for the plan's check
-          ansible.builtin.stat:
-            path: '{{ control_plane_identity_journey_password_file }}'
-            get_checksum: false
-          register: control_plane_identity_check_journey_stat
-          when: control_plane_identity_journey_user is not none
-
         - name: Check the identity configuration only when its image is on the host
           when: control_plane_identity_check_image.rc | default(-1) == 0
           block:
@@ -186,11 +171,6 @@
                       '-v', control_plane_identity_pat_file ~ ':/state/reconciler.pat:ro',
                       '-e', 'ZITADEL_URL=http://' ~ control_plane_identity_hostnames.identity ~ ':' ~ control_plane_identity_port,
                       '-e', 'ZITADEL_TOKEN_FILE=/state/reconciler.pat']
-                     + (['-v', control_plane_identity_journey_password_file ~ ':/journey/' ~ control_plane_identity_journey_password_name ~ ':ro']
-                        if control_plane_identity_journey_user is not none and control_plane_identity_check_journey_stat.stat.exists
-                        else [])
-                     + (['-e', 'ZITADEL_JOURNEY_PASSWORD_FILE=/journey/' ~ control_plane_identity_journey_password_name]
-                        if control_plane_identity_journey_user is not none else [])
                      + [control_plane_effective_image, 'node', 'dist/cli.js', '--check', '/dev/stdin'] }}
                 stdin: '{{ control_plane_identity_config | ansible.builtin.to_json(sort_keys=True) }}'
               register: control_plane_identity_check
@@ -230,39 +210,12 @@
     - name: Reconcile the identity configuration, then clear the scratch directory and the run's output
       when: not ansible_check_mode
       block:
-        # A killed run can leave the scratch directory behind. It may hold the journey password the
-        # reconciler wrote before the kill, which cannot be recovered from the service, so the password
-        # is installed first (never over an installed one) and the directory then removed. No hand step.
+        # A killed run can leave the scratch directory behind; it is removed, not reused.
         - name: Look at the scratch directory an earlier run may have left
           ansible.builtin.stat:
             path: '{{ control_plane_identity_work_dir }}'
             get_checksum: false
           register: control_plane_identity_left_stat
-
-        - name: Look for a journey password in the scratch directory an earlier run left
-          ansible.builtin.stat:
-            path: '{{ control_plane_identity_journey_staged_file }}'
-            get_checksum: false
-          register: control_plane_identity_left_password_stat
-          when:
-            - control_plane_identity_journey_user is not none
-            - control_plane_identity_left_stat.stat.exists
-
-        - name: Install a journey password an earlier run left, root-only, never over an installed one
-          ansible.builtin.copy:
-            src: '{{ control_plane_identity_journey_staged_file }}'
-            dest: '{{ control_plane_identity_journey_password_file }}'
-            remote_src: true
-            owner: root
-            group: root
-            mode: '0400'
-            force: false
-          diff: false
-          no_log: true
-          when:
-            - control_plane_identity_journey_user is not none
-            - control_plane_identity_left_stat.stat.exists
-            - control_plane_identity_left_password_stat.stat.exists
 
         - name: Remove the scratch directory an earlier run left
           ansible.builtin.file:
@@ -291,15 +244,6 @@
             mode: '0600'
           changed_when: false
 
-        # The installed journey file is read here, after the earlier run's install above and before the
-        # reconciler's run, as on main, so the run mounts or names the file the earlier run installed.
-        - name: Look for the installed journey password file
-          ansible.builtin.stat:
-            path: '{{ control_plane_identity_journey_password_file }}'
-            get_checksum: false
-          register: control_plane_identity_journey_installed_stat
-          when: control_plane_identity_journey_user is not none
-
         # The token is a mounted file the reconciler reads itself: the argument names the path and the
         # environment names the path in the container, never the value. no_log hides the whole result
         # (the reconciler's text may quote a request), the rc is judged below, and only status lines
@@ -318,11 +262,6 @@
                   '-v', control_plane_identity_work_dir ~ ':/work',
                   '-e', 'ZITADEL_URL=http://' ~ control_plane_identity_hostnames.identity ~ ':' ~ control_plane_identity_port,
                   '-e', 'ZITADEL_TOKEN_FILE=/state/reconciler.pat']
-                 + (['-v', control_plane_identity_journey_password_file ~ ':/journey/' ~ control_plane_identity_journey_password_name ~ ':ro',
-                     '-e', 'ZITADEL_JOURNEY_PASSWORD_FILE=/journey/' ~ control_plane_identity_journey_password_name]
-                    if control_plane_identity_journey_user is not none and control_plane_identity_journey_installed_stat.stat.exists
-                    else (['-e', 'ZITADEL_JOURNEY_PASSWORD_FILE=/work/' ~ control_plane_identity_journey_password_name]
-                          if control_plane_identity_journey_user is not none else []))
                  + [control_plane_effective_image, 'node', 'dist/cli.js', '/work/config.json', '/work/outputs.json'] }}
           register: control_plane_identity_run
           environment:
@@ -338,30 +277,6 @@
         - name: Show what the reconciler did to each object
           ansible.builtin.debug:
             msg: '{{ control_plane_identity_status_lines }}'
-
-        # Before the refusal, so a password the reconciler wrote before it failed is kept. force false:
-        # an installed file is never replaced, so a password is never rotated here.
-        - name: Look for the journey password file the reconciler wrote
-          ansible.builtin.stat:
-            path: '{{ control_plane_identity_journey_staged_file }}'
-            get_checksum: false
-          register: control_plane_identity_journey_staged_stat
-          when: control_plane_identity_journey_user is not none
-
-        - name: Install the journey password file root-only
-          ansible.builtin.copy:
-            src: '{{ control_plane_identity_journey_staged_file }}'
-            dest: '{{ control_plane_identity_journey_password_file }}'
-            remote_src: true
-            owner: root
-            group: root
-            mode: '0400'
-            force: false
-          diff: false
-          no_log: true
-          when:
-            - control_plane_identity_journey_user is not none
-            - control_plane_identity_journey_staged_stat.stat.exists
 
         # Drift is someone's manual change to the sign-in service. It is reported and the run stops
         # here, before the identifiers are installed: the file the stack reads stays the last good one.

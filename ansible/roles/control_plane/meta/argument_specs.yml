@@ -91,7 +91,7 @@ argument_specs:
           Whether the apply runs the identity reconciler once the stack is up, in place of the owner's
           hand run. On, the role records a problem unless the four hostnames in
           control_plane_db_identity_hostnames (the play's own variable, the one the control_plane_db role
-          takes; also its tenant list and journey test user) are set, runs the reconciler in the
+          takes; also its tenant list) are set, runs the reconciler in the
           applications image against the sign-in service on this host with the service account's own 0600
           token file mounted read-only (the role never reads, copies or prints it), prints the status,
           kind and name of each object, on drift or any failure leaves the identifiers as they were and
