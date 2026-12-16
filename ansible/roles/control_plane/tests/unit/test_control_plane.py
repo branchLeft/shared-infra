@@ -1788,10 +1788,12 @@ class FrontDoorInputTests(unittest.TestCase):
         self.assertTrue(rendered.endswith("PROVISIONING_SCALE=0\nFRONTDOOR_SCALE=0\n"), rendered)
 
     def test_the_env_content_puts_the_front_door_line_on_its_own_line_with_no_space(self) -> None:
-        content = str(_section(self.by_name[WRITE_INTERPOLATION], "ansible.builtin.copy")["content"])
+        copy = _section(self.by_name[WRITE_INTERPOLATION], "ansible.builtin.copy")
+        content = str(copy["content"])
+        console_line = "CONSOLE_PROVISIONING_CREDENTIAL_FILE=/run/provisioning/owner/credential"
         for enabled, held, expected in (
             (False, True, "PROVISIONING_SCALE=0\nFRONTDOOR_SCALE=0\n"),
-            (True, False, "CONSOLE_PROVISIONING_CREDENTIAL_FILE=/run/provisioning/owner/credential\nFRONTDOOR_SCALE=1\n"),
+            (True, False, console_line + "\nFRONTDOOR_SCALE=1\n"),
         ):
             with self.subTest(enabled=enabled, held=held):
                 rendered = (
