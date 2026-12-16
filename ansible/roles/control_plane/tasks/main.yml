@@ -246,7 +246,7 @@
     get_checksum: false
   loop:
     - '{{ control_plane_frontdoor_credential_file }}'
-    - '{{ control_plane_identity_outputs_file }}'
+    - '{{ control_plane_frontdoor_outputs_file }}'
   register: control_plane_frontdoor_input_stats
   when:
     - control_plane_start_units | ansible.builtin.bool
@@ -254,7 +254,7 @@
 
 - name: Read the identity outputs file, which names the prospect application
   ansible.builtin.slurp:
-    src: '{{ control_plane_identity_outputs_file }}'
+    src: '{{ control_plane_frontdoor_outputs_file }}'
   register: control_plane_frontdoor_outputs
   no_log: true
   when:
@@ -276,9 +276,9 @@
       {%- set _ = missing.append(control_plane_frontdoor_credential_file ~ ' is not readable to the image user (want ' ~ want ~ ')') -%}
       {%- endif -%}
       {%- if not outputs.exists -%}
-      {%- set _ = missing.append(control_plane_identity_outputs_file ~ ' is absent') -%}
+      {%- set _ = missing.append(control_plane_frontdoor_outputs_file ~ ' is absent') -%}
       {%- elif text is not ansible.builtin.search(control_plane_frontdoor_outputs_pattern) -%}
-      {%- set _ = missing.append(control_plane_identity_outputs_file ~ ' names no prospect application or organisation') -%}
+      {%- set _ = missing.append(control_plane_frontdoor_outputs_file ~ ' names no prospect application or organisation') -%}
       {%- endif -%}
       {{ missing }}
   no_log: true

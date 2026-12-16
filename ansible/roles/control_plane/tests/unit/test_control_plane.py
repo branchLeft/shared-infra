@@ -1790,7 +1790,7 @@ class FrontDoorInputTests(unittest.TestCase):
         )
         self.assertEqual(
             secrets["identity-outputs"]["file"],
-            self.variables["control_plane_identity_outputs_file"],
+            self.variables["control_plane_frontdoor_outputs_file"],
         )
         frontdoor = compose["services"]["frontdoor"]
         self.assertEqual(frontdoor["secrets"], ["identity-outputs", "prospect-database-url"])

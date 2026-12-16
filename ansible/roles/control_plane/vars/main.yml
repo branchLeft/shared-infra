@@ -99,7 +99,7 @@ control_plane_project_dir: /opt/branchleft/control-plane
 control_plane_frontdoor_credential_file: /etc/branchleft/control-plane/prospect-database-url
 control_plane_frontdoor_credential_gid: 1000
 control_plane_frontdoor_credential_mode: '0640'
-control_plane_identity_outputs_file: /etc/branchleft/control-plane/identity-outputs.json
+control_plane_frontdoor_outputs_file: /etc/branchleft/control-plane/identity-outputs.json
 control_plane_frontdoor_outputs_pattern: '(?s)\A(?=.*"prospectOrgId"\s*:\s*"[^"]+")(?=.*"prospect"\s*:\s*"[^"]+")'
 
 # ----- The provisioning API, off until the owner enables it -----
