@@ -105,6 +105,15 @@ control_plane_db_migrator_login: portal_migrator_login
 # holds, and a new password would take that copy from them.
 control_plane_db_prospect_login: portal_prospect_login
 control_plane_db_documents_reader_login: portal_documents_reader_login
+# The prospect login's credential is the one this role keeps that a container reads: the front door
+# (control-plane compose service `frontdoor`) mounts it as a secret and its user, the image's user, reads it
+# through the group, as it reads the console's connection file. The module makes it root:root 0600; the plain
+# apply then sets it to the owner, group and mode below, on every apply, so a credential made before the front
+# door existed is brought to the same state. The other kept credentials stay root-only and are never mounted.
+control_plane_db_prospect_credential_file: '{{ control_plane_db_config_dir }}/prospect-database-url'
+control_plane_db_prospect_credential_owner: root
+control_plane_db_prospect_credential_group: '1000'
+control_plane_db_prospect_credential_mode: '0640'
 control_plane_db_new_logins:
   - login: '{{ control_plane_db_provisioner_login }}'
     credential: '{{ control_plane_db_config_dir }}/provisioner-database-url'
@@ -112,7 +121,7 @@ control_plane_db_new_logins:
     staged: '{{ control_plane_db_input_dir }}/provisioner-new-password'
     env: PORTAL_PROVISIONER_PASSWORD_FILE
   - login: '{{ control_plane_db_prospect_login }}'
-    credential: '{{ control_plane_db_config_dir }}/prospect-database-url'
+    credential: '{{ control_plane_db_prospect_credential_file }}'
     staged_name: prospect-new-password
     staged: '{{ control_plane_db_input_dir }}/prospect-new-password'
     env: PORTAL_PROSPECT_PASSWORD_FILE
@@ -155,14 +164,15 @@ control_plane_db_hba_logins:
   - '{{ control_plane_db_provisioner_login }}'
   - '{{ control_plane_db_migrator_login }}'
   - '{{ control_plane_db_documents_reader_login }}'
+  - '{{ control_plane_db_prospect_login }}'
 # The logins the delivery's own migration needs the running rules to admit (_deliver.yml): the four it
 # has always checked. The delivery runs before the control_plane role, which is what delivers a changed
 # pg_hba.conf, so a login whose rule is newly added to the file cannot be in the host's copy yet, and
 # checking it here would refuse every apply that carries both the new rule and an image to migrate. The
-# documents reader is left out because nothing the delivery runs connects as it: the principals mode
-# creates it as the administrator and only observes that no portal login gets into another database.
-# The service that connects as it starts after the control_plane role has delivered the file. The
-# provision step still checks all five (control_plane_db_hba_logins above).
+# documents reader and the prospect login are left out because nothing the delivery runs connects as them:
+# the principals mode creates the documents reader as the administrator and only observes that no portal
+# login gets into another database. The services that connect as them start after the control_plane role
+# has delivered the file. The provision step still checks all six (control_plane_db_hba_logins above).
 control_plane_db_hba_delivery_logins:
   - '{{ control_plane_db_tenant_login }}'
   - '{{ control_plane_db_owner_login }}'

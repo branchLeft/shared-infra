@@ -71,6 +71,30 @@
     - control_plane_db_delivery_image | length > 0
     - control_plane_db_delivery_image == control_plane_db_apps_image
 
+# The front door's container reads its login's credential through the group, so the file the delivery keeps
+# root-only is brought to the owner, group and mode in vars/main.yml. It is looked at on every plain apply, whether
+# or not a migration ran, so a credential made before the front door existed, or by a delivery of an earlier
+# digest, is fixed by the next apply and a second apply changes nothing. An absent file is left absent: the
+# delivery above makes it only when the database lacks the login, and the control_plane role refuses to start the
+# front door without it. Only attributes are set; the content is never read.
+- name: Look at the credential the front door reads
+  ansible.builtin.stat:
+    path: '{{ control_plane_db_prospect_credential_file }}'
+    get_checksum: false
+  register: control_plane_db_prospect_credential_stat
+  when: control_plane_db_plain_apply | ansible.builtin.bool
+
+- name: Let the front door's container read its login's credential through the group
+  ansible.builtin.file:
+    path: '{{ control_plane_db_prospect_credential_file }}'
+    state: file
+    owner: '{{ control_plane_db_prospect_credential_owner }}'
+    group: '{{ control_plane_db_prospect_credential_group }}'
+    mode: '{{ control_plane_db_prospect_credential_mode }}'
+  when:
+    - control_plane_db_plain_apply | ansible.builtin.bool
+    - control_plane_db_prospect_credential_stat.stat.exists
+
 - name: Guarded step migrate
   ansible.builtin.import_tasks: _migrate.yml
   tags:
