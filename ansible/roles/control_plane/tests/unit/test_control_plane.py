@@ -1278,9 +1278,10 @@ class ComposeSecretFilesPreflightTests(unittest.TestCase):
         present: list[bool],
         deployed: bool = True,
     ) -> bool:
-        results = [
-            {"item": f"/etc/branchleft/control-plane/f{index}", "stat": {"exists": exists}}
+        missing = [
+            f"/etc/branchleft/control-plane/f{index}"
             for index, exists in enumerate(present)
+            if not exists
         ]
         environment = self._environment()
         for condition in self._refusal_conditions():
@@ -1288,7 +1289,7 @@ class ComposeSecretFilesPreflightTests(unittest.TestCase):
                 ansible_check_mode=check_mode,
                 control_plane_start_units=start_units,
                 control_plane_deployed=deployed,
-                **{COMPOSE_STATS_VAR: {"results": results}},
+                control_plane_compose_secret_missing=missing,
             )
             if rendered.strip() != "True":
                 return False
@@ -1339,15 +1340,15 @@ class ComposeSecretFilesPreflightTests(unittest.TestCase):
         task = self.by_name[REFUSE_ABSENT_MOUNT]
         message = str(_section(task, "ansible.builtin.fail")["msg"])
         self.assertIn("control_plane[secret-file-missing]", message)
-        results = [
-            {"item": "/etc/branchleft/control-plane/a", "stat": {"exists": False}},
-            {"item": "/etc/branchleft/control-plane/b", "stat": {"exists": True}},
-            {"item": "/etc/branchleft/control-plane/c", "stat": {"exists": False}},
-        ]
         rendered = (
             self._environment()
             .from_string(message)
-            .render(**{COMPOSE_STATS_VAR: {"results": results}})
+            .render(
+                control_plane_compose_secret_missing=[
+                    "/etc/branchleft/control-plane/a",
+                    "/etc/branchleft/control-plane/c",
+                ]
+            )
         )
         self.assertIn("/etc/branchleft/control-plane/a", rendered)
         self.assertIn("/etc/branchleft/control-plane/c", rendered)
@@ -1548,10 +1549,16 @@ class StackFilesUndoneOnlyForAFailedStartTests(unittest.TestCase):
 
 FRONTDOOR_LOOK = "Look at the front door's database credential and the identity outputs file"
 FRONTDOOR_READ = "Read the identity outputs file, which names the prospect application"
-FRONTDOOR_WORK = "Work out what the front door lacks"
-FRONTDOOR_REFUSE = "Refuse to start the stack while the front door lacks an input"
-FRONTDOOR_BLOCKERS = "Work out what a plan cannot approve past"
-FRONTDOOR_PLAN_FAIL = "Fail a plan that cannot be applied, whatever else the apply would do first"
+FRONTDOOR_UNSAFE = "Work out whether the front door's credential is readable to the image user"
+FRONTDOOR_WORK = "Work out which of the front door's inputs are missing"
+FRONTDOOR_HELD = "Hold the front door alone while one of its inputs is missing"
+FRONTDOOR_SAY = "Say in one line what holds the front door, which no value appears in"
+SECRETS_MISSING_FACT = (
+    "Work out which secret files the stack names are absent, less the front door's while it is held"
+)
+FRONTDOOR_REFUSE = (
+    "Refuse to start the stack while the front door's credential is not readable to the image user"
+)
 FRONTDOOR_WARN = (
     "Warn in a plan that the front door's credential is not yet readable to the image user"
 )
@@ -1568,6 +1575,7 @@ NO_PROSPECT_OUTPUTS = (
 def _frontdoor_environment() -> Environment:
     """Return a Jinja environment with the Ansible filters and tests the front door's list uses."""
     environment = _expression_environment()
+    environment.filters["ansible.builtin.bool"] = lambda value: value in (True, "True", "true", 1)
     environment.filters["ansible.builtin.b64decode"] = lambda value: base64.b64decode(
         str(value)
     ).decode("utf-8")
@@ -1592,12 +1600,30 @@ class FrontDoorInputTests(unittest.TestCase):
         outputs: Mapping[str, object] | None = None,
         outputs_text: str = GOOD_OUTPUTS,
     ) -> list[str]:
-        """Evaluate the role's own expression for one state of the two files."""
-        good_credential = {"exists": True, "gid": 1000, "mode": "0640"}
-        task = self.by_name[FRONTDOOR_WORK]
-        expression = str(
-            _section(task, "ansible.builtin.set_fact")["control_plane_frontdoor_missing"]
+        """Every input the front door lacks, and the credential the image user cannot read."""
+        missing = self._evaluate(
+            "missing", credential=credential, outputs=outputs, outputs_text=outputs_text
         )
+        unsafe = self._evaluate(
+            "unsafe", credential=credential, outputs=outputs, outputs_text=outputs_text
+        )
+        return missing + unsafe
+
+    def _evaluate(
+        self,
+        fact: str,
+        *,
+        credential: Mapping[str, object] | None = None,
+        outputs: Mapping[str, object] | None = None,
+        outputs_text: str = GOOD_OUTPUTS,
+    ) -> list[str]:
+        """Evaluate one of the role's own front-door expressions for one state of the two files."""
+        good_credential = {"exists": True, "gid": 1000, "mode": "0640"}
+        if fact == "missing":
+            task, variable = self.by_name[FRONTDOOR_WORK], "control_plane_frontdoor_unconfigured"
+        else:
+            task, variable = self.by_name[FRONTDOOR_UNSAFE], "control_plane_frontdoor_unsafe"
+        expression = str(_section(task, "ansible.builtin.set_fact")[variable])
         context = {
             **self.variables,
             "control_plane_frontdoor_input_stats": {
@@ -1670,79 +1696,153 @@ class FrontDoorInputTests(unittest.TestCase):
             "Work out whether the stack is deployed and which image this run uses",
             FRONTDOOR_LOOK,
             FRONTDOOR_READ,
+            FRONTDOOR_UNSAFE,
             FRONTDOOR_WORK,
+            FRONTDOOR_HELD,
+            FRONTDOOR_SAY,
             FRONTDOOR_REFUSE,
-            FRONTDOOR_BLOCKERS,
-            FRONTDOOR_PLAN_FAIL,
             FRONTDOOR_WARN,
             FIRST_WRITE,
         ]
         positions = [self.names.index(name) for name in order]
         self.assertEqual(positions, sorted(positions))
 
-    def test_an_apply_refuses_on_the_whole_list_and_a_plan_fails_only_on_what_no_earlier_role_fixes(
-        self,
-    ) -> None:
+    def test_an_unsafe_credential_is_refused_in_an_apply_and_only_warned_in_a_plan(self) -> None:
         refuse = self.by_name[FRONTDOOR_REFUSE]
-        plan_fail = self.by_name[FRONTDOOR_PLAN_FAIL]
         warn = self.by_name[FRONTDOOR_WARN]
-        for task in (refuse, plan_fail):
-            self.assertIn(
-                "control_plane[frontdoor-inputs-missing]",
-                str(_section(task, "ansible.builtin.assert")["fail_msg"]),
-            )
         self.assertEqual(
             _section(refuse, "ansible.builtin.assert")["that"],
-            ["control_plane_frontdoor_missing | default([]) | length == 0"],
+            ["control_plane_frontdoor_unsafe | default([]) | length == 0"],
         )
-        self.assertEqual(
-            _section(plan_fail, "ansible.builtin.assert")["that"],
-            ["control_plane_frontdoor_blockers | default([]) | length == 0"],
+        self.assertIn(
+            "control_plane[frontdoor-credential-unsafe]",
+            str(_section(refuse, "ansible.builtin.assert")["fail_msg"]),
         )
-        for task in (refuse, plan_fail, warn, self.by_name[FRONTDOOR_BLOCKERS]):
-            conditions = _conditions(task)
-            self.assertIn("control_plane_deployed | ansible.builtin.bool", conditions)
-            self.assertIn("control_plane_start_units | ansible.builtin.bool", conditions)
+        self.assertIn("control_plane_start_units | ansible.builtin.bool", _conditions(refuse))
         self.assertIn("not ansible_check_mode", _conditions(refuse))
-        for task in (plan_fail, warn, self.by_name[FRONTDOOR_BLOCKERS]):
-            self.assertIn("ansible_check_mode", _conditions(task))
+        self.assertIn("ansible_check_mode", _conditions(warn))
         self.assertNotIn("failed_when", warn)
+        self.assertNotIn("ansible.builtin.assert", warn)
 
-    def _blockers(self, missing: list[str]) -> list[str]:
-        """Evaluate the role's own expression for what a plan cannot approve past."""
-        task = self.by_name[FRONTDOOR_BLOCKERS]
-        expression = str(
-            _section(task, "ansible.builtin.set_fact")["control_plane_frontdoor_blockers"]
+    def test_no_front_door_assert_runs_in_a_plan_and_none_names_the_old_refusal(self) -> None:
+        """A plan never fails over the front door: the only assert is the apply's unsafe refusal."""
+        asserts = [
+            task
+            for task in self.by_name.values()
+            if "ansible.builtin.assert" in task and "front door" in str(task.get("name", ""))
+        ]
+        self.assertEqual([str(task["name"]) for task in asserts], [FRONTDOOR_REFUSE])
+        for task in asserts:
+            self.assertIn("not ansible_check_mode", _conditions(task))
+            self.assertNotIn("frontdoor-inputs-missing", str(task))
+
+    def test_a_missing_input_holds_the_front_door_and_nothing_else(self) -> None:
+        held = self._held
+        self.assertTrue(held(credential={"exists": False}))
+        self.assertTrue(held(outputs={"exists": False}))
+        self.assertTrue(held(outputs_text=NO_PROSPECT_OUTPUTS))
+        self.assertFalse(held())
+
+    def test_an_unsafe_credential_does_not_hold_the_front_door_alone(self) -> None:
+        # It is refused, which stops the apply before it writes; it is not a missing input.
+        self.assertFalse(self._held(credential={"exists": True, "gid": 0, "mode": "0600"}))
+
+    def _held(
+        self,
+        *,
+        credential: Mapping[str, object] | None = None,
+        outputs: Mapping[str, object] | None = None,
+        outputs_text: str = GOOD_OUTPUTS,
+    ) -> bool:
+        """Evaluate the held decision the way the role does: any missing input holds it."""
+        task = self.by_name[FRONTDOOR_HELD]
+        expression = str(_section(task, "ansible.builtin.set_fact")["control_plane_frontdoor_held"])
+        unconfigured = self._evaluate(
+            "missing", credential=credential, outputs=outputs, outputs_text=outputs_text
         )
+        rendered = (
+            _frontdoor_environment()
+            .from_string(expression)
+            .render(control_plane_frontdoor_unconfigured=unconfigured)
+        )
+        return rendered.strip() == "True"
+
+    def test_the_interpolation_file_says_the_front_door_runs_only_when_it_is_not_held(self) -> None:
+        expression = str(_vars()["control_plane_project_env_frontdoor"])
+        self.assertIn("FRONTDOOR_SCALE=", expression)
         environment = _frontdoor_environment()
-        rendered = environment.from_string(expression).render(
-            control_plane_frontdoor_missing=missing
+        for held, value in ((True, "0"), (False, "1")):
+            with self.subTest(held=held):
+                rendered = environment.from_string(expression).render(
+                    control_plane_frontdoor_held=held
+                )
+                self.assertEqual(rendered, f"FRONTDOOR_SCALE={value}")
+        content = (
+            "{{ control_plane_project_env_disabled }}{{ control_plane_project_env_frontdoor }}"
+            '{{ "\\n" }}'
         )
-        found = ast.literal_eval(rendered.strip())
-        self.assertIsInstance(found, list)
-        return [str(item) for item in found]
+        rendered = environment.from_string(content).render(
+            control_plane_project_env_disabled=str(_vars()["control_plane_project_env_disabled"]),
+            control_plane_project_env_frontdoor="FRONTDOOR_SCALE=0",
+        )
+        self.assertTrue(rendered.endswith("PROVISIONING_SCALE=0\nFRONTDOOR_SCALE=0\n"), rendered)
 
-    def test_a_plan_fails_on_an_absent_credential_and_on_outputs_without_a_prospect(self) -> None:
-        for kwargs in (
-            {"credential": {"exists": False}},
-            {"outputs": {"exists": False}},
-            {"outputs_text": NO_PROSPECT_OUTPUTS},
+    def test_the_env_content_puts_the_front_door_line_on_its_own_line_with_no_space(self) -> None:
+        copy = _section(self.by_name[WRITE_INTERPOLATION], "ansible.builtin.copy")
+        content = str(copy["content"])
+        console_line = "CONSOLE_PROVISIONING_CREDENTIAL_FILE=/run/provisioning/owner/credential"
+        for enabled, held, expected in (
+            (False, True, "PROVISIONING_SCALE=0\nFRONTDOOR_SCALE=0\n"),
+            (True, False, console_line + "\nFRONTDOOR_SCALE=1\n"),
         ):
-            with self.subTest(kwargs=kwargs):
-                missing = self._missing(**kwargs)
-                self.assertEqual(self._blockers(missing), missing)
+            with self.subTest(enabled=enabled, held=held):
+                rendered = (
+                    _frontdoor_environment()
+                    .from_string(content)
+                    .render(
+                        control_plane_provisioning_enabled=enabled,
+                        control_plane_project_env_enabled=str(
+                            self.variables["control_plane_project_env_enabled"]
+                        ),
+                        control_plane_project_env_disabled=str(
+                            self.variables["control_plane_project_env_disabled"]
+                        ),
+                        control_plane_project_env_frontdoor=(
+                            "FRONTDOOR_SCALE=" + ("0" if held else "1")
+                        ),
+                    )
+                )
+                self.assertTrue(rendered.endswith(expected), repr(rendered))
+                self.assertNotIn(" FRONTDOOR", rendered)
 
-    def test_a_plan_only_warns_where_the_database_role_sets_group_and_mode_first(self) -> None:
-        missing = self._missing(credential={"exists": True, "gid": 0, "mode": "0600"})
-        self.assertEqual(len(missing), 1)
-        self.assertEqual(self._blockers(missing), [])
+    def test_the_front_door_is_scaled_by_that_line_and_is_off_without_it(self) -> None:
+        compose = _load(STACK / "compose.yml")
+        if not isinstance(compose, Mapping):
+            self.fail("compose.yml is not a mapping")
+        self.assertEqual(compose["services"]["frontdoor"]["scale"], "${FRONTDOOR_SCALE:-0}")
 
-    def test_a_plan_fails_on_the_blocker_when_the_unfixed_mode_is_also_present(self) -> None:
-        missing = self._missing(
-            credential={"exists": True, "gid": 0, "mode": "0600"}, outputs={"exists": False}
+    def test_a_held_front_door_leaves_its_own_credential_out_of_the_secret_refusal(self) -> None:
+        task = self.by_name[SECRETS_MISSING_FACT]
+        expression = str(
+            _section(task, "ansible.builtin.set_fact")["control_plane_compose_secret_missing"]
         )
-        self.assertEqual(len(missing), 2)
-        self.assertEqual(len(self._blockers(missing)), 1)
+        credential = str(self.variables["control_plane_frontdoor_credential_file"])
+        outputs = str(self.variables["control_plane_frontdoor_outputs_file"])
+        stats = {
+            "results": [
+                {"item": credential, "stat": {"exists": False}},
+                {"item": outputs, "stat": {"exists": False}},
+            ]
+        }
+        environment = _frontdoor_environment()
+        for held, expected in ((True, [outputs]), (False, [credential, outputs])):
+            with self.subTest(held=held):
+                rendered = environment.from_string(expression).render(
+                    control_plane_compose_secret_stats=stats,
+                    control_plane_frontdoor_only_secret_files=[credential],
+                    control_plane_frontdoor_held=held,
+                )
+                self.assertEqual(ast.literal_eval(rendered.strip()), expected)
 
     def test_the_two_reads_change_nothing_and_the_file_content_is_not_logged(self) -> None:
         look = self.by_name[FRONTDOOR_LOOK]

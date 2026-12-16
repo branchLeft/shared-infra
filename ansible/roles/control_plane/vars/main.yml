@@ -101,6 +101,10 @@ control_plane_frontdoor_credential_gid: 1000
 control_plane_frontdoor_credential_mode: '0640'
 control_plane_frontdoor_outputs_file: /etc/branchleft/control-plane/identity-outputs.json
 control_plane_frontdoor_outputs_pattern: '(?s)\A(?=.*"prospectOrgId"\s*:\s*"[^"]+")(?=.*"prospect"\s*:\s*"[^"]+")'
+# The one secret file only the front door mounts. While the front door is held, the secret-file refusal does
+# not count it. identity-outputs is not listed: portal and console mount it too, so it stays a refusal.
+control_plane_frontdoor_only_secret_files:
+  - '{{ control_plane_frontdoor_credential_file }}'
 
 # ----- The provisioning API, off until the owner enables it -----
 # The owner credential and the estate tenant key: the role makes each one on the host when it is absent (tasks/main.yml), and
@@ -148,6 +152,10 @@ control_plane_project_env_enabled: |
 control_plane_project_env_disabled: |
   # Written by the control_plane role. The provisioning API is not enabled on this host.
   PROVISIONING_SCALE=0
+# The front door's line, appended to whichever of the two above applies. The front door runs only when both of
+# its inputs are there. Its newline is added by the copy task, not here: Jinja drops the trailing newline of a
+# templated value, which would join this line to the one before it.
+control_plane_project_env_frontdoor: "FRONTDOOR_SCALE={{ '0' if (control_plane_frontdoor_held | ansible.builtin.bool) else '1' }}"
 
 # The Compose project of the stack: the `name:` of compose.yml, which the unit and
 # the deploy wrapper also use. The labels Compose puts on a container are read with it.
