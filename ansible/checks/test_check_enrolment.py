@@ -17,6 +17,7 @@ from check_enrolment import (
     _BASE_LOADER,
     _PARSED,
     CONTROL_PLANE_PROVISIONING_KEY,
+    DEMO_LIFECYCLE_BROKER_URL_KEY,
     HEALTH_COLLECTOR_HOSTS_KEY,
     HOST_TLS_HOSTS,
     HOST_TLS_KEY,
@@ -1712,6 +1713,7 @@ class Sabotage(unittest.TestCase):
                     "broker_tunnel_client_demo1_address",
                     "broker_tunnel_client_demo1_host_key",
                     CONTROL_PLANE_PROVISIONING_KEY,
+                    DEMO_LIFECYCLE_BROKER_URL_KEY,
                     HEALTH_COLLECTOR_HOSTS_KEY,
                     JOURNEY_USER_KEY,
                     "pull_trigger_steps",
@@ -1721,6 +1723,16 @@ class Sabotage(unittest.TestCase):
             ),
             sorted(self._ops1_keys()),
         )
+
+    # The demo lifecycle broker URL is public text on ops1 alone. A non-text value is refused by
+    # name, and the key is required there, so a file that drops it is refused as an inexact key set.
+    def test_r10_ops1_demo_lifecycle_broker_url_must_be_text(self) -> None:
+        self._edit(
+            "owner_vars/ops1.yml",
+            "demo_lifecycle_broker_url: 'http",
+            "demo_lifecycle_broker_url: 7\n#",
+        )
+        self._assert_one(f"R10 owner_vars/ops1.yml: {DEMO_LIFECYCLE_BROKER_URL_KEY} must be text")
 
     # The step account's two values are public text and a list of text, read by type only (the
     # role holds the shapes). Each wrong type is refused by name, each missing key is refused as a

@@ -56,6 +56,11 @@ control_plane_app_image: 'ghcr.io/branchleft/portal-apps@sha256:35fc4f3267721529
 # the apply makes the two provisioning credentials on the host when their files are absent. Absent or false keeps the API off.
 control_plane_provisioning_enabled: true
 #
+# The demo lifecycle worker's broker address: the address a container on ops1 reaches the demo broker
+# on, through the broker_tunnel_client forward. It is Docker's default bridge address on ops1, which no
+# other host or public side routes to. Public text, not a secret.
+demo_lifecycle_broker_url: 'http://172.17.0.1:18090'
+#
 # The step account's route (the ci_step_login role). ci_step_login_key is the public half of the
 # step key the owner's deployment environment holds the private half of; the host keeps it as the
 # one key of the step account, restricted to the trigger program in step mode. ci_step_login_from
