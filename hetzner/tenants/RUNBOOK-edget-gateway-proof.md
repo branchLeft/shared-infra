@@ -32,7 +32,7 @@ resolver on TCP 53; `--target IPV4:PORT` changes it) from each:
 
 | Control                               | Source                | GREEN means                                                                                                                                                                         |
 | ------------------------------------- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `inside-subnet-egress-via-masquerade` | `10.20.1.254`, inside | A reply came back, and the packet counters of the masquerade rule and of both accepts in `DOCKER-USER` (rules of the `egress_nat` role)       all rose.                             |
+| `inside-subnet-egress-via-masquerade` | `10.20.1.254`, inside | A reply came back, and the packet counters of the masquerade rule and of both accepts in `DOCKER-USER` (rules of the `egress_nat` role) all rose.                                   |
 | `outside-subnet-no-reply`             | `192.0.2.1`, outside  | No reply, the host's veth did receive the packets (so the silence is the gateway's), and no gateway counter moved. It counts only when the inside control is GREEN in the same run. |
 
 A private source address cannot be answered by the internet, so a reply to the
