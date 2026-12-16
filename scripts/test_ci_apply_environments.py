@@ -420,9 +420,9 @@ class StructureTests(unittest.TestCase):
         # reads them without an approval and a branch cannot read them at all.
         self.assertEqual(environment_of(plan), "dns-plan")
         self.assertIn("      has_changes: ${{ steps.noop.outputs.has_changes }}\n", plan)
-        self.assertEqual(
-            job_env_value(plan, "HCLOUD_TOKEN"), "${{ secrets.HCLOUD_TOKEN_DNS }}"
-        )
+        # Step-scoped (piece 1 of #5050): the token sits on the pulumi steps, not the job.
+        self.assertIsNone(job_env_value(plan, "HCLOUD_TOKEN"))
+        self.assertIn("          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_DNS }}\n", plan)
 
     def test_dns_apply_has_its_own_concurrency_group_that_never_cancels(self):
         block = job_block(self.text, DNS_APPLY)
@@ -2158,8 +2158,10 @@ class TenantsStructureTests(unittest.TestCase):
         for block in (plan, apply):
             self.assertIn("      run:\n        working-directory: hetzner/tenants\n", block)
         self.assertIn("working-directory: hetzner/tenants\n", step(plan, "Decide whether the plan changes anything"))
-        self.assertEqual(job_env_value(plan, "HCLOUD_TOKEN"), "${{ secrets.HCLOUD_TOKEN_TENANTS }}")
-        self.assertEqual(job_env_value(apply, "HCLOUD_TOKEN"), "${{ secrets.HCLOUD_TOKEN_TENANTS }}")
+        # Step-scoped (piece 1 of #5050): the token sits on the pulumi steps, not the job.
+        for block in (plan, apply):
+            self.assertIsNone(job_env_value(block, "HCLOUD_TOKEN"))
+            self.assertIn("          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_TENANTS }}\n", block)
 
     def test_the_tenants_jobs_install_from_the_shared_package_root(self):
         # The tenants project's `main` is ../tenants.ts, so its dependencies are
