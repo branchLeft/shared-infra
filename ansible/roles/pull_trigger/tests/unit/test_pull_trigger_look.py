@@ -1395,8 +1395,11 @@ def uptime_report(**changes: object) -> dict[str, object]:
     return report
 
 
-class UptimeReportTests(unittest.TestCase):
-    """The figures a uptime_90d fact may print: each endpoint's key and percentage, and the time."""
+class UptimeFixtures(unittest.TestCase):
+    """Shared fixtures for the uptime look tests: a report directory, sample files and look lines.
+
+    Holds no tests itself, so each test below runs exactly once, in the class that owns it.
+    """
 
     def setUp(self) -> None:
         """Make a directory for the report files and a stand-in systemctl."""
@@ -1443,6 +1446,10 @@ class UptimeReportTests(unittest.TestCase):
     def write(self, body: str) -> None:
         """Write the report file with the given text."""
         self.report.write_text(body, encoding="utf-8")
+
+
+class UptimeReportTests(UptimeFixtures):
+    """The figures a uptime_90d fact may print: each endpoint's key and percentage, and the time."""
 
     def test_only_the_exact_report_path_is_accepted(self) -> None:
         self.assertEqual([], refusals_of(declaration(UPTIME_FACT)))
@@ -1640,14 +1647,8 @@ COVERAGE_FACT = {**UPTIME_FACT, "name": "ops1-uptime-coverage", "kind": "uptime_
 FULL_WINDOW = 129_600  # 90 days at one probe a minute
 
 
-class UptimeCoverageTests(unittest.TestCase):
+class UptimeCoverageTests(UptimeFixtures):
     """The samples the look counted over the samples a full window holds, per endpoint."""
-
-    # The same fixtures as UptimeReportTests, shared rather than inherited so no test runs twice.
-    setUp = UptimeReportTests.setUp
-    write_samples = UptimeReportTests.write_samples
-    lines_for = UptimeReportTests.lines_for
-    write = UptimeReportTests.write
 
     def test_coverage_prints_counted_over_expected_and_the_time(self) -> None:
         self.write(json.dumps(uptime_report()))
