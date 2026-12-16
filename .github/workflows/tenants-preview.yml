@@ -114,6 +114,15 @@ jobs:
         id: preview
         run: pulumi preview --stack production --json > preview.json
 
+      # A failed preview's JSON stays out of the log, which is public. The masked first lines of
+      # its error diagnostics are shown instead; then preview.json is removed, so the job summary
+      # prints no raw plan. See scripts/pulumi_plan_error.py.
+      - name: Show why the preview failed
+        if: failure() && steps.preview.outcome == 'failure'
+        run: |
+          python3 "$GITHUB_WORKSPACE/scripts/pulumi_plan_error.py" preview.json "Preview the plan"
+          rm -f preview.json
+
       # See mail-plan: a second preview saves the update plan, best effort.
       - name: Save the update plan for the no-change check
         continue-on-error: true
