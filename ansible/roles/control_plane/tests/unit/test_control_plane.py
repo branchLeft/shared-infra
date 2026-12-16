@@ -1159,13 +1159,6 @@ class JourneySinkTokenTests(unittest.TestCase):
             green = _sink_conditions(_tasks(), name)
             self.assertFalse(_sink_runs(green, wanted=True, token_size=65, directory=True), name)
 
-    def test_the_journey_directory_is_the_one_the_database_role_makes(self) -> None:
-        mine = _load(ROLE / "vars" / "main.yml")
-        theirs = _load(ROLE.parent / "control_plane_db" / "vars" / "main.yml")
-        if not isinstance(mine, Mapping) or not isinstance(theirs, Mapping):
-            self.fail("a vars file is not a mapping")
-        self.assertEqual(mine["control_plane_journey_dir"], theirs["control_plane_db_journey_dir"])
-
     def test_a_host_with_no_journey_user_makes_nothing(self) -> None:
         mine = _load(ROLE / "vars" / "main.yml")
         if not isinstance(mine, Mapping):

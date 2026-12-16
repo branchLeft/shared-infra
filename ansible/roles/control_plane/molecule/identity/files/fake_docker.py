@@ -3,8 +3,7 @@
 
 It answers the one call the role makes in this scenario, the identity reconciler's one-off
 container, the way the reconciler does: it reads the configuration and the service account's token
-through the mounts it is given, prints one status line per object, writes the identifiers and, for a
-journey test user it has not made, a password file. It records every call as one JSON line, with the
+through the mounts it is given, prints one status line per object and writes the identifiers. It records every call as one JSON line, with the
 state of what it mounted at the moment of the call, and never the token. It starts no container and
 opens no network connection.
 
@@ -138,9 +137,6 @@ def objects(config: dict[str, object]) -> list[tuple[str, str]]:
     tenants = config.get("tenants")
     if isinstance(tenants, list):
         found += [("organisation", f"tenant-{t['slug']}") for t in tenants]
-    user = config.get("journeyTestUser")
-    if isinstance(user, dict):
-        found.append(("user", str(user["username"])))
     return found
 
 
@@ -182,11 +178,6 @@ def run(args: list[str]) -> int:
             status = "updated"
             suffix = f" {DETAIL}"
         printed.append(f"{status.ljust(9)} {kind} {name}{suffix}")
-    user = config.get("journeyTestUser")
-    if isinstance(user, dict) and f"user {user['username']}" not in done:
-        password_path = host_path(mounts, env.get("ZITADEL_JOURNEY_PASSWORD_FILE", ""))
-        if password_path is not None and not mounts.get("/journey/test-password", ("", False))[1]:
-            password_path.write_text(f"JOURNEYPW-{token}\n", encoding="utf-8")
     entry["printed"] = printed
     log(entry)
     if current == "fail":
