@@ -26,6 +26,25 @@
     get_checksum: false
   register: host_age_identity_before
 
+- name: Look for the published public half before anything is made
+  ansible.builtin.stat:
+    path: '{{ host_age_identity_public_file }}'
+    follow: false
+    get_checksum: false
+  register: host_age_identity_public_before
+
+# A missing identity beside a published public half means the old identity is gone. A new one would
+# orphan every value encrypted to the old key, so the run stops here and writes nothing.
+- name: Refuse to make a new identity beside a published public half
+  ansible.builtin.assert:
+    that:
+      - host_age_identity_before.stat.exists or not host_age_identity_public_before.stat.exists
+    quiet: true
+    fail_msg: >-
+      {{ host_age_identity_file }} is missing but {{ host_age_identity_public_file }} exists. A new
+      identity would orphan every value encrypted to the old one, so nothing was written. Restore
+      the identity from its backup.
+
 - name: Make the identity once, when there is none
   ansible.builtin.command:
     argv:
