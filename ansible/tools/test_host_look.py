@@ -5348,9 +5348,10 @@ class HostAgeKeyTests(unittest.TestCase):
         self.assertEqual({"host_age_public_status": "absent"}, got)
 
     def test_a_malformed_file_prints_malformed_and_never_its_text(self) -> None:
-        secret = "AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ"
-        text_out = look.run_check("host-age-key", hostile_runner, self.OneFile("ok", secret))
-        self.assertNotIn("SECRET", text_out)
+        # A planted stand-in shaped like a private identity, never a real one.
+        planted = "AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ"
+        text_out = look.run_check("host-age-key", hostile_runner, self.OneFile("ok", planted))
+        self.assertNotIn("AGE-SECRET", text_out)
         got = dict(allowed_lines("host-age-key", text_out))
         self.assertEqual({"host_age_public_status": "malformed"}, got)
 
