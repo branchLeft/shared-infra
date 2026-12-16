@@ -16,6 +16,7 @@ import yaml  # type: ignore[import-untyped]
 from check_enrolment import (
     _BASE_LOADER,
     _PARSED,
+    CONTROL_PLANE_BACKUP_TIMER_KEY,
     CONTROL_PLANE_PROVISIONING_KEY,
     HEALTH_COLLECTOR_HOSTS_KEY,
     HOST_TLS_HOSTS,
@@ -1825,6 +1826,7 @@ class Sabotage(unittest.TestCase):
                 "ops1": frozenset(
                     (
                         "control_plane_app_image",
+                        CONTROL_PLANE_BACKUP_TIMER_KEY,
                         CONTROL_PLANE_PROVISIONING_KEY,
                         HEALTH_COLLECTOR_HOSTS_KEY,
                         JOURNEY_USER_KEY,
