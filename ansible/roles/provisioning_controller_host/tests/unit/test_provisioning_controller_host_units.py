@@ -36,11 +36,23 @@ HOST_INPUT_NAMES = (
     PREFIX + "demo_tenant_owner_email",
 )
 
+# The database source's inputs, as the owner sets them with the switch on. The password file is the
+# role's default path, so it is not repeated here.
+DATABASE_ON: dict[str, object] = {
+    PREFIX + "database_enabled": True,
+    PREFIX + "database_host": "db.internal.example",
+    PREFIX + "database_name": "portal",
+    PREFIX + "database_user": "portal_controller",
+}
+
 # The keys the controller's run configuration accepts, copied from `runConfig.ts` and
 # `sshEntryConfig.ts` in branchLeft/ghost-platform (services/provisioning-controller). The
 # controller refuses a key it does not know, so a key outside these would stop every run.
+# `source` and `database` are present only with the database switch on.
 TOP_KEYS = {
     "stateFile",
+    "source",
+    "database",
     "approvalsFile",
     "registerFile",
     "hosts",
@@ -449,14 +461,57 @@ class ConfigTests(unittest.TestCase):
     """The controller's configuration, as the role renders it."""
 
     @staticmethod
-    def rendered() -> dict[str, object]:
-        """Render the configuration with made-up route inputs."""
+    def rendered(overrides: dict[str, object] | None = None) -> dict[str, object]:
+        """Render the configuration with made-up route inputs and any overrides."""
         values = {
             **role_vars(),
             PREFIX + "edge1_jump_user": "jumpone",
             PREFIX + "edget_jump_user": "jumptwo",
+            **(overrides or {}),
         }
         return cast(dict[str, object], json.loads(render(CONFIG_TEMPLATE, values)))
+
+    def test_the_database_switch_is_off_and_the_config_names_the_two_files(self) -> None:
+        values = role_vars()
+        self.assertIs(False, values[PREFIX + "database_enabled"])
+        config = self.rendered()
+        self.assertNotIn("source", config)
+        self.assertNotIn("database", config)
+        self.assertEqual(config["approvalsFile"], values[PREFIX + "approvals_file"])
+        self.assertEqual(config["registerFile"], values[PREFIX + "register_file"])
+
+    def test_switched_on_the_config_names_the_database_and_neither_file(self) -> None:
+        values = role_vars()
+        config = self.rendered(DATABASE_ON)
+        self.assertTrue(set(config) <= TOP_KEYS)
+        self.assertEqual(config["source"], "database")
+        self.assertEqual(
+            config["database"],
+            {
+                "host": DATABASE_ON[PREFIX + "database_host"],
+                "port": values[PREFIX + "database_port"],
+                "name": DATABASE_ON[PREFIX + "database_name"],
+                "user": DATABASE_ON[PREFIX + "database_user"],
+                "passwordFile": values[PREFIX + "database_password_file"],
+                "tls": {},
+            },
+        )
+        self.assertNotIn("approvalsFile", config)
+        self.assertNotIn("registerFile", config)
+
+    def test_switched_on_with_a_ca_file_names_it_under_tls(self) -> None:
+        config = self.rendered(
+            {**DATABASE_ON, PREFIX + "database_tls_ca_file": "/etc/branchleft/ca.pem"}
+        )
+        database = cast(dict[str, object], config["database"])
+        self.assertEqual(database["tls"], {"caFile": "/etc/branchleft/ca.pem"})
+
+    def test_switched_on_only_the_source_and_the_two_files_change(self) -> None:
+        off = self.rendered()
+        on = self.rendered(DATABASE_ON)
+        for key in set(off) - {"approvalsFile", "registerFile"}:
+            with self.subTest(key=key):
+                self.assertEqual(on[key], off[key])
 
     def test_it_is_json_with_only_keys_the_controller_accepts(self) -> None:
         config = self.rendered()
@@ -574,6 +629,121 @@ class ConfigTests(unittest.TestCase):
             str(Path(str(role_vars()[PREFIX + "handover_dir"])).parent),
             role_vars()[PREFIX + "state_dir"],
         )
+
+
+def database_refusals() -> list[dict[str, object]]:
+    """Return the role's assertions that concern the database switch, by their names."""
+    return [
+        task
+        for task in tasks()
+        if "ansible.builtin.assert" in task and "database" in str(task.get("name", "")).lower()
+    ]
+
+
+def refuses(task: dict[str, object], scope: dict[str, object]) -> bool:
+    """Return whether the task's assertion stops the run in this scope.
+
+    As Ansible does: the task's `when` is read first, then its `that` statements in order, and the
+    first one that reads false refuses. A statement after a failed one is not evaluated.
+    """
+    env = jinja2.Environment(undefined=jinja2.StrictUndefined)  # noqa: S701 - text, not HTML
+    when = task.get("when")
+    if when is not None and not bool(env.compile_expression(str(when))(**scope)):
+        return False
+    spec = cast(dict[str, object], task["ansible.builtin.assert"])
+    that = spec["that"]
+    statements = (
+        [str(that)] if isinstance(that, str) else [str(s) for s in cast(list[object], that)]
+    )
+    return not all(bool(env.compile_expression(s)(**scope)) for s in statements)
+
+
+class DatabaseSwitchTests(unittest.TestCase):
+    """The database switch's refusals, evaluated from the real task files."""
+
+    base: dict[str, object]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.base = role_vars()
+
+    def scope(self, overrides: dict[str, object] | None = None) -> dict[str, object]:
+        """The role's variables with the switch on and every input set, then the overrides."""
+        stat = {"stat": {"exists": True, "isreg": True}}
+        return {
+            **self.base,
+            **DATABASE_ON,
+            "provisioning_controller_host_database_secret_stat": stat,
+            **(overrides or {}),
+        }
+
+    def refusing(self, scope: dict[str, object]) -> list[dict[str, object]]:
+        """Return the database assertions that refuse in this scope."""
+        return [task for task in database_refusals() if refuses(task, scope)]
+
+    @staticmethod
+    def fail_msg(task: dict[str, object]) -> str:
+        return str(cast(dict[str, object], task["ansible.builtin.assert"])["fail_msg"])
+
+    def test_the_refusals_are_present_and_none_of_them_is_no_log(self) -> None:
+        found = database_refusals()
+        self.assertGreaterEqual(len(found), 6)
+        for task in found:
+            with self.subTest(name=task.get("name")):
+                self.assertIsNot(True, task.get("no_log"))
+
+    def test_switched_on_with_every_input_set_nothing_refuses(self) -> None:
+        self.assertEqual([], self.refusing(self.scope()))
+
+    def test_switched_off_with_no_input_set_nothing_refuses(self) -> None:
+        scope = self.scope(
+            {
+                PREFIX + "database_enabled": False,
+                PREFIX + "database_host": "",
+                PREFIX + "database_name": "",
+                PREFIX + "database_user": "",
+                PREFIX + "database_port": 0,
+                PREFIX + "database_password_file": "",
+                "provisioning_controller_host_database_secret_stat": {
+                    "stat": {"exists": False, "isreg": False}
+                },
+            }
+        )
+        self.assertEqual([], self.refusing(scope))
+
+    def test_each_unset_or_bad_connection_input_is_refused_and_named(self) -> None:
+        cases: list[tuple[str, object]] = [
+            (PREFIX + "database_host", ""),
+            (PREFIX + "database_name", ""),
+            (PREFIX + "database_user", ""),
+            (PREFIX + "database_port", 0),
+            (PREFIX + "database_port", 65536),
+            (PREFIX + "database_port", "5432"),
+            (PREFIX + "database_password_file", ""),
+        ]
+        for name, bad in cases:
+            with self.subTest(name=name, value=bad):
+                refusing = self.refusing(self.scope({name: bad}))
+                self.assertEqual(1, len(refusing))
+                self.assertIn(name, self.fail_msg(refusing[0]))
+
+    def test_a_missing_or_non_regular_secret_file_is_refused_and_a_present_one_is_not(
+        self,
+    ) -> None:
+        missing = {"stat": {"exists": False, "isreg": False}}
+        a_directory = {"stat": {"exists": True, "isreg": False}}
+        for stat in (missing, a_directory):
+            with self.subTest(stat=stat):
+                refusing = self.refusing(
+                    self.scope({"provisioning_controller_host_database_secret_stat": stat})
+                )
+                self.assertEqual(1, len(refusing))
+                self.assertIn("secret file", self.fail_msg(refusing[0]))
+
+    def test_a_switch_that_is_not_true_or_false_is_refused(self) -> None:
+        refusing = self.refusing(self.scope({PREFIX + "database_enabled": "yes"}))
+        self.assertEqual(1, len(refusing))
+        self.assertIn(PREFIX + "database_enabled", self.fail_msg(refusing[0]))
 
 
 class RegisterTests(unittest.TestCase):
