@@ -210,7 +210,7 @@ _OCCUPANCY_RECORD_READ_BYTES = 64
 # broker's `BROKER_DEMO_MAIL_DOMAIN` (shared-infra's broker env template), and
 # `start` refuses a slot whose compose file names another one, so a drift is a
 # refusal and never a silent 401 on every send.
-DEMO_MAIL_DOMAIN = "demo.trypublicpress.co.uk"
+DEMO_MAIL_DOMAIN = "trypublicpress.co.uk"
 # The compose file's own environment file, which holds the spool's drain token,
 # so `docker compose` can read the file at all. Never the slot's key.
 SPOOL_ENV_PATH = "/etc/branchleft/mail-spool.env"
@@ -230,8 +230,6 @@ _COMPOSE_MAIL_DOMAIN = re.compile(
 _COMPOSE_MAIL_FROM = re.compile(
     r"^[ \t]+mail__from:[ \t]*(['\"]?)([^'\"\s]+)\1[ \t]*$", re.MULTILINE
 )
-# The From local part the shim can bind a credential to (`LOCAL_PART_PATTERN`).
-_LOCAL_PART = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9])?")
 
 
 class EmailBatchCheckError(RuntimeError):
@@ -1130,13 +1128,22 @@ def _mail_credential_domain(slot: str) -> str:
     return f"slot-{_slot_uid(slot)}.{DEMO_MAIL_DOMAIN}"
 
 
+def _slot_local_part(slot: str) -> str:
+    """The only From local part a slot may send as: its own folder name,
+    `demo-<slot>`, which is the `localPart` the broker's demo descriptor gives
+    the slot. At the bare demo domain, any other local part (postmaster@,
+    abuse@, another slot's name) would be a From on the domain itself."""
+    return f"demo-{slot}"
+
+
 def _mail_local_part(compose_text: str, slot: str) -> str | None:
     """The From local part the slot's `compose.yml` sends as, or None when it
     names none. The text is written by the broker, so it is input to a root
     process: the credential domain it names must be the slot's own, and the
-    From address must be a plain local part at `DEMO_MAIL_DOMAIN`, or this
-    raises `RefusedOccupancy` rather than register anything. Two different
-    values for either (the file renders both colours) are refused too."""
+    From address must be the slot's own local part (`_slot_local_part`) at
+    `DEMO_MAIL_DOMAIN`, or this raises `RefusedOccupancy` rather than register
+    anything. Two different values for either (the file renders both colours)
+    are refused too."""
     expected = _mail_credential_domain(slot)
     domains = {match.group(2) for match in _COMPOSE_MAIL_DOMAIN.finditer(compose_text)}
     if ("bulkEmail__mailgun__domain:" in compose_text) != bool(domains):
@@ -1154,10 +1161,10 @@ def _mail_local_part(compose_text: str, slot: str) -> str | None:
     if len(senders) > 1:
         raise RefusedOccupancy("refused: the slot's compose.yml names more than one mail From address")
     local, _, domain = next(iter(senders)).partition("@")
-    if domain != DEMO_MAIL_DOMAIN or _LOCAL_PART.fullmatch(local) is None:
+    if domain != DEMO_MAIL_DOMAIN or local != _slot_local_part(slot):
         raise RefusedOccupancy(
-            f"refused: the slot's compose.yml sends mail as an address that is not a "
-            f"plain local part at {DEMO_MAIL_DOMAIN!r}"
+            f"refused: the slot's compose.yml sends mail as an address that is not "
+            f"the slot's own local part {_slot_local_part(slot)!r} at {DEMO_MAIL_DOMAIN!r}"
         )
     return local
 
