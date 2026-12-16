@@ -1276,6 +1276,7 @@ class Sabotage(unittest.TestCase):
             f"ci_jump_keys:\n  - key: {key} c\n  - key: {key} d\n    destinations: [db-t1]\n"
             "sweego_receiver_port: 18080\nsweego_receiver_drain_port: 18081\n"
             "host_tls_identity_peer_cert: ''\n"
+            "edge_stack_acme_email: 'acme@branchleft.co.uk'\n"
         )
         self.assertEqual(check(self.root), [])
 
@@ -1897,11 +1898,8 @@ class Sabotage(unittest.TestCase):
         )
         self._assert_one("R10 owner_vars/edget.yml: edge_stack_acme_email must be text")
 
-    def test_r10_edge1_may_not_set_the_acme_mailbox(self) -> None:
-        path = self.ansible / "owner_vars" / "edge1.yml"
-        path.write_text(
-            path.read_text(encoding="utf-8") + "edge_stack_acme_email: ''\n", encoding="utf-8"
-        )
+    def test_r10_edge1_must_hold_the_acme_mailbox(self) -> None:
+        self._edit("owner_vars/edge1.yml", "edge_stack_acme_email: 'acme@branchleft.co.uk'\n", "")
         self._assert_one("R10 owner_vars/edge1.yml: must hold exactly")
 
     def test_r10_edge1_may_not_set_the_first_image(self) -> None:
