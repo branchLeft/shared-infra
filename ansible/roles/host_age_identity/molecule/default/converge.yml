@@ -17,6 +17,7 @@
         path: /etc/branchleft/host-age/identity.txt
         checksum_algorithm: sha256
       register: host_age_identity_first
+      when: not ansible_check_mode
 
     - name: Apply the role a second time
       ansible.builtin.include_role:
@@ -29,6 +30,7 @@
         path: /etc/branchleft/host-age/identity.txt
         checksum_algorithm: sha256
       register: host_age_identity_second
+      when: not ansible_check_mode
 
     - name: Refuse a second run that changed the existing identity
       ansible.builtin.assert:
@@ -36,3 +38,4 @@
           - host_age_identity_second.stat.checksum == host_age_identity_first.stat.checksum
         quiet: true
         fail_msg: The existing identity changed on the second run.
+      when: not ansible_check_mode
