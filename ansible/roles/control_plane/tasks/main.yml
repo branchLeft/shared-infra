@@ -258,9 +258,13 @@
     control_plane_frontdoor_unsafe: >-
       {%- set credential = control_plane_frontdoor_input_stats.results[0].stat -%}
       {%- set unsafe = [] -%}
-      {%- if credential.exists and (credential.gid != control_plane_frontdoor_credential_gid | int or credential.mode != control_plane_frontdoor_credential_mode) -%}
+      {%- if credential.exists -%}
+      {%- set wrong_owner = credential.gid != control_plane_frontdoor_credential_gid | int -%}
+      {%- set wrong_mode = credential.mode != control_plane_frontdoor_credential_mode -%}
+      {%- if wrong_owner or wrong_mode -%}
       {%- set want = 'group ' ~ control_plane_frontdoor_credential_gid ~ ', mode ' ~ control_plane_frontdoor_credential_mode -%}
       {%- set _ = unsafe.append(control_plane_frontdoor_credential_file ~ ' is not readable to the image user (want ' ~ want ~ ')') -%}
+      {%- endif -%}
       {%- endif -%}
       {{ unsafe }}
   no_log: true
@@ -536,7 +540,11 @@
 # starts the stack.
 - name: Write the stack's interpolation file from whether the provisioning API is enabled
   ansible.builtin.copy:
-    content: '{{ control_plane_project_env_enabled if (control_plane_provisioning_enabled | ansible.builtin.bool) else control_plane_project_env_disabled }}{{ control_plane_project_env_frontdoor }}{{ "\n" }}'
+    content: >-
+      {{ control_plane_project_env_enabled if (control_plane_provisioning_enabled | ansible.builtin.bool)
+         else control_plane_project_env_disabled }}
+      {{- control_plane_project_env_frontdoor -}}
+      {{- "\n" }}
     dest: '{{ control_plane_project_env_file }}'
     owner: root
     group: root

@@ -1787,6 +1787,32 @@ class FrontDoorInputTests(unittest.TestCase):
         )
         self.assertTrue(rendered.endswith("PROVISIONING_SCALE=0\nFRONTDOOR_SCALE=0\n"), rendered)
 
+    def test_the_env_content_puts_the_front_door_line_on_its_own_line_with_no_space(self) -> None:
+        content = str(_section(self.by_name[WRITE_INTERPOLATION], "ansible.builtin.copy")["content"])
+        for enabled, held, expected in (
+            (False, True, "PROVISIONING_SCALE=0\nFRONTDOOR_SCALE=0\n"),
+            (True, False, "CONSOLE_PROVISIONING_CREDENTIAL_FILE=/run/provisioning/owner/credential\nFRONTDOOR_SCALE=1\n"),
+        ):
+            with self.subTest(enabled=enabled, held=held):
+                rendered = (
+                    _frontdoor_environment()
+                    .from_string(content)
+                    .render(
+                        control_plane_provisioning_enabled=enabled,
+                        control_plane_project_env_enabled=str(
+                            self.variables["control_plane_project_env_enabled"]
+                        ),
+                        control_plane_project_env_disabled=str(
+                            self.variables["control_plane_project_env_disabled"]
+                        ),
+                        control_plane_project_env_frontdoor=(
+                            "FRONTDOOR_SCALE=" + ("0" if held else "1")
+                        ),
+                    )
+                )
+                self.assertTrue(rendered.endswith(expected), repr(rendered))
+                self.assertNotIn(" FRONTDOOR", rendered)
+
     def test_the_front_door_is_scaled_by_that_line_and_is_off_without_it(self) -> None:
         compose = _load(STACK / "compose.yml")
         if not isinstance(compose, Mapping):
