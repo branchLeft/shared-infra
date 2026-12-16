@@ -109,7 +109,7 @@ class EgressNatSingleGateway(unittest.TestCase):
         )
         self.assertEqual(
             set(row) - {CLASS_KEY, SWITCH},
-            {"edge_firewall_nat_source", "edge_firewall_enforce"},
+            {"edge_firewall_nat_source", "edge_firewall_enforce", "edge_stack_generate_env"},
         )
 
     def test_the_checker_table_pins_edget_to_the_switch_its_tooling_class_and_the_rest(
@@ -117,7 +117,7 @@ class EgressNatSingleGateway(unittest.TestCase):
     ) -> None:
         # The switch and the journal retention are the gateway's; the tooling class is internal
         # (only edge1 names gateway) and the edge stack's profile is the tenant's. The generated
-        # secrets file opt-in (edge_stack_generate_env) is edge-t's alone: edge1 leaves it unset.
+        # secrets file opt-in (edge_stack_generate_env) is on edge-t and edge1 alike (the row above).
         self.assertEqual(
             HOST_PLAY_VARS["edget"],
             {
