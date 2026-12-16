@@ -166,3 +166,20 @@
           - control_plane_backup_verify_mark_stat.stat.mode == '0644'
         quiet: true
         fail_msg: The failure unit did not leave the one gauge line the alert rule reads, or left it unreadable.
+
+    # The defaults leave the timer off, so the switch the alert rule reads is 0: the file exists
+    # from the first apply, before any run, and says what the variable asks for.
+    - name: Read the timer switch the alert rule reads
+      ansible.builtin.slurp:
+        src: /var/lib/branchleft/backup-worker-exporter/control_plane_backup_enabled.prom
+      register: control_plane_backup_verify_switch
+
+    - name: Assert the switch reads zero with the timer off by default
+      ansible.builtin.assert:
+        that:
+          - >-
+            (control_plane_backup_verify_switch.content | b64decode).splitlines()
+            | select('match', '^control_plane_backup_enabled [01]$')
+            | list == ['control_plane_backup_enabled 0']
+        quiet: true
+        fail_msg: The timer switch file is missing or does not read 0 with the defaults.

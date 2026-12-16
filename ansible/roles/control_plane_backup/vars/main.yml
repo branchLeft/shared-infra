@@ -27,3 +27,8 @@ control_plane_backup_service_unit: branchleft-control-plane-backup.service
 control_plane_backup_timer_unit: branchleft-control-plane-backup.timer
 # Started by the service's OnFailure=: it writes the failure time the alert rule reads.
 control_plane_backup_failed_unit: branchleft-control-plane-backup-failed.service
+
+# The textfile directory the node exporter reads on ops1 (the program's METRICS_DIR, pinned by a
+# unit test), and the file this role writes its timer switch to.
+control_plane_backup_metrics_dir: /var/lib/branchleft/backup-worker-exporter
+control_plane_backup_enabled_file: control_plane_backup_enabled.prom
