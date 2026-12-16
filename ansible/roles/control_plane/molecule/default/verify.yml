@@ -1115,6 +1115,26 @@
             group: root
             mode: '0644'
 
+        - name: Make the front door's inputs, as the database delivery and the identity step do
+          ansible.builtin.copy:
+            content: '{{ item.content }}'
+            dest: '/etc/branchleft/control-plane/{{ item.name }}'
+            owner: root
+            group: '{{ item.group }}'
+            mode: '{{ item.mode }}'
+          loop:
+            - name: prospect-database-url
+              content: "postgres://example.invalid/portal\n"
+              group: '1000'
+              mode: '0640'
+            - name: identity-outputs.json
+              content: '{"prospectOrgId": "1", "clientIds": {"prospect": "2"}}'
+              group: root
+              mode: '0600'
+          loop_control:
+            label: '{{ item.name }}'
+          no_log: true
+
         # The three compose secret files the role does not write are absent on the instance, as on
         # a host whose database steps have not run. The stand-in answers the portal container's
         # id, so the stack is deployed: 8 Dec's case (the login existed, its file did not). The
@@ -1236,6 +1256,14 @@
             - /etc/branchleft/control-plane/identity-outputs.json
             - /etc/branchleft/control-plane/portal-database-url
             - /etc/branchleft/control-plane/console-database-url
+
+        - name: Remove the front door's inputs, so the run below finds them absent
+          ansible.builtin.file:
+            path: '/etc/branchleft/control-plane/{{ item }}'
+            state: absent
+          loop:
+            - prospect-database-url
+            - identity-outputs.json
 
         # The front door cannot start without its credential and the identity outputs, and a service
         # that cannot start fails the whole stack's start. With neither present the role refuses
