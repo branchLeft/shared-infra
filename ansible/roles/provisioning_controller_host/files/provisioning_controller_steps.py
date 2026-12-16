@@ -13,8 +13,10 @@ secret value) and settles it by its exit status alone, which is all the controll
 It serves two steps and refuses every other, so a step nobody planned for acts on nothing:
 
 - `confirm-register-assignment` checks that the tenant's entry is in the register file once, and
-  that its slot, port, uid, media bucket and media folder are what the step was planned from and
-  are shared with no other entry.
+  that its slot, media bucket and media folder are what the step was planned from and are shared
+  with no other entry. The host's port and uid are the app host's to allocate, so a controller that
+  plans without them is not refused for it: one that still sends them is held to them, and two
+  entries are refused for sharing a port or uid only when both hold one.
 - `escrow-stack-passphrase` makes the tenant's stack passphrase from the operating system's random
   source the first time, holds it in a file only this account can read, and never makes it again.
 
@@ -42,11 +44,12 @@ GROUP_OR_OTHER_WRITE = 0o022
 PASSPHRASE_BYTES = 32
 FIELDS = (
     ("slot", "appHostSlot"),
-    ("port", "appHostPort"),
-    ("uid", "appHostUid"),
     ("bucket", "mediaBucket"),
     ("folder", "mediaFolder"),
 )
+# What the host allocates: checked only when the step names it (an earlier controller does), and
+# never required. A register entry that holds none yet is not shared with another that holds none.
+HOST_FIELDS = (("port", "appHostPort"), ("uid", "appHostUid"))
 # What no two entries may share: each is one thing on one host.
 UNIQUE = ("appHostSlot", "appHostPort", "appHostUid", "mediaBucket", "mediaFolder", "stateFolder")
 
@@ -99,7 +102,13 @@ def confirm_register_assignment(inputs: dict[str, object], register_path: str) -
     for name, field in FIELDS:
         if inputs.get(name) != entry.get(field):
             raise RefusedError(field)
+    for name, field in HOST_FIELDS:
+        if name in inputs and inputs[name] != entry.get(field):
+            raise RefusedError(field)
+    host_allocated = {field for _, field in HOST_FIELDS}
     for field in UNIQUE:
+        if field in host_allocated and entry.get(field) is None:
+            continue
         values = [e.get(field) for e in entries]
         if values.count(entry.get(field)) != 1:
             raise RefusedError(field)
