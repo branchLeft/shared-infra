@@ -5329,13 +5329,13 @@ class DockerUserChainTests(unittest.TestCase):
         import importlib.util
 
         spec = importlib.util.spec_from_file_location("deploy_tooling_chain", self.CHECKS)
-        self.assertIsNotNone(spec)
-        self.assertIsNotNone(spec.loader)
+        if spec is None or spec.loader is None:
+            self.fail("the checks module cannot be loaded from its file")
         checks = importlib.util.module_from_spec(spec)
         import sys
 
         sys.modules["deploy_tooling_chain"] = checks
-        spec.loader.exec_module(checks)  # type: ignore[union-attr]
+        spec.loader.exec_module(checks)
         literals = checks.read_literals(self.POLICY.read_text(encoding="utf-8"))
         chain = next(
             item
