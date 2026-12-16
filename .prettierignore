@@ -78,3 +78,8 @@ hetzner/provision/fixtures/offline-attestation/manifest.json
 # test_return_never_record.py records it again and fails unless it is byte for byte the
 # recorder's output; Prettier's pretty-printing would turn 365 lines into over 8,000.
 ansible/checks/return_never_sample.json
+
+# Written by `caddy adapt` (a no-network container, not by hand). test_front_caddy.py reads it
+# back to pin the key facts Caddy derives from the front Caddyfile. A formatter would change the
+# record of what Caddy produced.
+ansible/roles/tenant_entry/tests/unit/golden/front_caddy_18083_18081.adapted.json
