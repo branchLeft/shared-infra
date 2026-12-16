@@ -5358,4 +5358,3 @@ class HostAgeKeyTests(unittest.TestCase):
     def test_the_published_path_is_the_roles_default(self) -> None:
         text = ROLE_DEFAULTS.read_text(encoding="utf-8")
         self.assertIn(f"host_age_identity_public_file: {look.HOST_AGE_PUBLIC_FILE}", text)
-

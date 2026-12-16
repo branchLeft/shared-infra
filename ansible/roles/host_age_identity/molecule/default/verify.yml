@@ -1,22 +1,35 @@
 ---
-# The published public half is an age key, and the identity is root-only and never published.
+# The published public half is one age public key, and the identity is root-only. The public key is
+# public by design, so these tasks are not no_log; the identity itself is never read here.
 - name: Verify
   hosts: all
   gather_facts: false
   tasks:
     - name: Read the public half
+      ansible.builtin.stat:
+        path: /etc/branchleft/host-age.pub
+      register: host_age_identity_verify_public_stat
+
+    - name: Check the public half exists, is world-readable and is owned by root
+      ansible.builtin.assert:
+        that:
+          - host_age_identity_verify_public_stat.stat.exists
+          - host_age_identity_verify_public_stat.stat.mode == '0644'
+          - host_age_identity_verify_public_stat.stat.pw_name == 'root'
+        quiet: true
+        fail_msg: The public half is missing, not mode 0644, or not owned by root.
+
+    - name: Read the public half's text
       ansible.builtin.slurp:
         src: /etc/branchleft/host-age.pub
       register: host_age_identity_verify_public
-      no_log: true
 
-    - name: Check the public half is one age public key and no private key
+    - name: Check the public half is one age public key
       ansible.builtin.assert:
         that:
           - (host_age_identity_verify_public.content | b64decode | trim) is match('^age1[a-z0-9]{58}$')
         quiet: true
         fail_msg: The published public half is not one age public key.
-      no_log: true
 
     - name: Read the identity's mode and owner
       ansible.builtin.stat:
