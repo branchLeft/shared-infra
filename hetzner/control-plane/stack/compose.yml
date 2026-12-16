@@ -312,8 +312,10 @@ services:
   # columns of the demo-request tables, and reach nothing else) and none of the owner's or the tenants'. The
   # control_plane_db role's delivery makes that file and sets it readable to the image's user; this service
   # cannot start without it, and the control_plane role refuses the apply by name when it is absent. The front
-  # door has no /healthz of its own: the probe below asks for the form page and accepts any answer that is
-  # not a server error (a signed-out request is 401 by design), and does not follow a redirect off the host.
+  # door's /healthz is the one path that answers a signed-out caller with success, and the external probes
+  # (sites.ts probePath) read it. The probe below asks for the form page and accepts any answer that is not a
+  # server error (a signed-out request is 401 by design), so an image built before /healthz existed still
+  # starts, and a stack is never rolled back over a probe; it does not follow a redirect off the host.
   # The memory limit is counted in the stack's total, which test_control_plane_stack.py holds under the
   # host's headroom.
   frontdoor:
