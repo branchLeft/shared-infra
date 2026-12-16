@@ -11,7 +11,6 @@
     control_plane_verify_pat: /var/lib/branchleft/control-plane/zitadel-state/reconciler.pat
     control_plane_verify_outputs: /etc/branchleft/control-plane/identity-outputs.json
     control_plane_verify_work: /var/lib/branchleft/control-plane/identity-work
-    control_plane_verify_journey_password: /var/lib/branchleft/control-plane/journey/test-password
     control_plane_verify_mode_file: /var/tmp/fake-docker/mode
     control_plane_verify_hostnames:
       console: console.example.invalid
@@ -23,11 +22,6 @@
       tenants:
         - slug: demo-tenant
           displayName: Demo Tenant
-      journeyTestUser:
-        username: journey-test
-        givenName: Journey
-        familyName: Test
-        email: journey-test@example.invalid
     control_plane_verify_expected_outputs:
       console: { clientId: id-console }
       portal: { clientId: id-portal }
@@ -63,7 +57,6 @@
       ansible.builtin.assert:
         that:
           - control_plane_case_runs[0].printed | reject('match', '^created ') | list | length == 0
-          - control_plane_case_runs[0].printed | select('search', 'user journey-test') | list | length == 1
           - control_plane_case_runs[1].printed | reject('match', '^unchanged ') | list | length == 0
           - control_plane_case_runs[1].printed | length == control_plane_case_runs[0].printed | length
         quiet: true
@@ -84,7 +77,7 @@
           - item.work_mount.mode == '0700'
           - item.work_mount.uid == 1000
           - control_plane_verify_token not in (item.argv | join(' '))
-          - item.env_names | sort == ['ZITADEL_JOURNEY_PASSWORD_FILE', 'ZITADEL_TOKEN_FILE', 'ZITADEL_URL']
+          - item.env_names | sort == ['ZITADEL_TOKEN_FILE', 'ZITADEL_URL']
           - item.config | ansible.builtin.from_json == control_plane_verify_expected_config
         quiet: true
         fail_msg: A call gave the reconciler its token or its configuration in the wrong way.
@@ -110,21 +103,6 @@
           - not control_plane_case_stats.results[1].stat.exists
         quiet: true
         fail_msg: The identifiers file is not root:1000 0640 with the reconciler's identifiers, or the scratch directory is left.
-
-    - name: Look at the journey password the reconciler wrote
-      ansible.builtin.stat:
-        path: '{{ control_plane_verify_journey_password }}'
-        get_checksum: false
-      register: control_plane_verify_journey_stat
-
-    - name: Assert the journey password is installed root-only
-      ansible.builtin.assert:
-        that:
-          - control_plane_verify_journey_stat.stat.exists
-          - control_plane_verify_journey_stat.stat.pw_name == 'root'
-          - control_plane_verify_journey_stat.stat.mode == '0400'
-        quiet: true
-        fail_msg: The journey password is absent or not root:root 0400.
 
     # ----- Drift is reported, is never overwritten, and does not stop the rest of the run -----
     - name: Put the stand-in in the drift behaviour
@@ -449,12 +427,7 @@
         quiet: true
         fail_msg: A host that did not enable the reconciler ran it.
 
-    # ----- A scratch directory a killed run left holds the only copy of a journey password -----
-    - name: Remove the installed journey password, as if the killed run was the first
-      ansible.builtin.file:
-        path: '{{ control_plane_verify_journey_password }}'
-        state: absent
-
+    # ----- A scratch directory a killed run left is removed, and the apply goes on -----
     - name: Leave a scratch directory, as a killed run does
       ansible.builtin.file:
         path: '{{ control_plane_verify_work }}'
@@ -463,45 +436,23 @@
         group: '1000'
         mode: '0700'
 
-    - name: Leave the journey password in the scratch directory
-      ansible.builtin.copy:
-        content: "SALVAGED-{{ control_plane_verify_run }}\n"
-        dest: '{{ control_plane_verify_work }}/test-password'
-        owner: '1000'
-        group: '1000'
-        mode: '0600'
-      no_log: true
-
     - name: Apply the role over the left scratch directory
       ansible.builtin.include_tasks: tasks/run_role.yml
 
-    - name: Read the journey password the apply installed
-      ansible.builtin.slurp:
-        src: '{{ control_plane_verify_journey_password }}'
-      register: control_plane_verify_salvaged
-      no_log: true
-
-    - name: Look at the installed password and the scratch directory
+    - name: Look at the scratch directory
       ansible.builtin.stat:
-        path: '{{ item }}'
+        path: '{{ control_plane_verify_work }}'
         get_checksum: false
-      loop:
-        - '{{ control_plane_verify_journey_password }}'
-        - '{{ control_plane_verify_work }}'
-      register: control_plane_verify_salvage_stats
+      register: control_plane_verify_salvage_stat
 
-    - name: Assert the left password was installed root-only, the directory removed and the apply went on
+    - name: Assert the left directory was removed and the apply went on
       ansible.builtin.assert:
         that:
           - not control_plane_case_failed
           - control_plane_case_problem == ''
-          - (control_plane_verify_salvaged.content | ansible.builtin.b64decode).startswith('SALVAGED-')
-          - control_plane_verify_salvage_stats.results[0].stat.pw_name == 'root'
-          - control_plane_verify_salvage_stats.results[0].stat.mode == '0400'
-          - not control_plane_verify_salvage_stats.results[1].stat.exists
+          - not control_plane_verify_salvage_stat.stat.exists
         quiet: true
-        fail_msg: A scratch directory left by a killed run stopped the apply or lost the journey password it held.
-      no_log: true
+        fail_msg: A scratch directory left by a killed run stopped the apply or was not removed.
 
     # ----- The log -----
     # Last, so the log holds every apply above. The positive check first: the log holds the
@@ -526,8 +477,6 @@
           - "'application portal' in (control_plane_verify_log.content | ansible.builtin.b64decode)"
           - "'THROWAWAY-' not in (control_plane_verify_log.content | ansible.builtin.b64decode)"
           - "'DETAIL-ROLE-LIST' not in (control_plane_verify_log.content | ansible.builtin.b64decode)"
-          - "'JOURNEYPW-' not in (control_plane_verify_log.content | ansible.builtin.b64decode)"
-          - "'SALVAGED-' not in (control_plane_verify_log.content | ansible.builtin.b64decode)"
           - "'THROWAWAY-' not in (control_plane_verify_calls_file.content | ansible.builtin.b64decode)"
         quiet: true
         fail_msg: The log lacks the reconciler's status lines, or a token or password appears in the log or the calls.

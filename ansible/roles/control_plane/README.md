@@ -253,17 +253,16 @@ variables, so the two cannot disagree, and this role adds no second home for the
   restarts the portal and the console (`docker restart control-plane-portal-1 control-plane-console-1`)
   when, and only when, the install changed the file. A repeat apply on the same identifiers restarts
   nothing. If the restart fails, the failure is recorded like any other and the run ends red.
-- **The journey test user's password**, when the play declares a user, is written by the reconciler into
-  the scratch directory on the run that creates the user, and installed root-only (`0400`) at
-  `/var/lib/branchleft/control-plane/journey/test-password`, never over an installed file. A scratch
-  directory a killed run left behind is cleared at the next run, after its password (if any) is installed:
-  no hand step.
+- **No journey test user.** The reconciler creates no sign-in user and takes no password file; the
+  journey test user was removed from production identity (`branchLeft/workspace#3730`). A user left on
+  the live instance by an earlier run is not removed by this role.
+- **A scratch directory a killed run left behind** is removed at the next run; it is never reused.
 - **What a plan shows.** The reconciler has no dry run, so a plan starts nothing and writes nothing; it
   prints one line saying the reconciler would run (a debug line, not a change), and still refuses missing
   hostnames. The plan cannot show which objects a run would create.
 - **The scratch directory** (`/var/lib/branchleft/control-plane/identity-work`, `1000:1000`, `0700`) is made
   and removed inside one run and reports no change, because it is not state of the host: a second apply
-  would otherwise never report none. It holds the configuration, the outputs and, once, a journey password.
+  would otherwise never report none. It holds the configuration and the outputs.
 
 The reconciler runs on every apply, not only when something changed: that is how a drift is found, and it is
 why a drift ends every later apply of this host red until it is dealt with (a named limit below). The
@@ -487,8 +486,7 @@ keeps the running image unless `control_plane_app_image` is given. On ops1 that 
   `/etc/systemd/system/branchleft-docker-user-policy.service` (`0644`). The
   policy is applied when either changed, and at every boot after.
 - With the reconciler enabled: `/etc/branchleft/control-plane/identity-outputs.json` (`root:1000`, `0640`),
-  the sign-in service's own objects (through the reconciler, never a drifted one), and, for a declared
-  journey test user, `/var/lib/branchleft/control-plane/journey/test-password` (`root:root`, `0400`, once).
+  the sign-in service's own objects (through the reconciler, never a drifted one).
   One one-off container runs per apply and leaves nothing (`--rm`).
 
 ### Writing a secret without an exposure window
@@ -606,9 +604,9 @@ red with the plain message; the bracketed detail of a status line never reaches 
 identifiers restart the portal and the console once and the same identifiers restart nothing; identifiers
 that name no tenant are refused by name when the installed ones name one; a plan runs nothing and writes
 nothing; a token open to others, a missing hostname and a switched-off role run nothing; and a scratch
-directory left by a killed run is cleared after its journey password is kept.
-`tests/unit/test_control_plane_identity.py` holds the file's order, its `no_log` and `diff: false` (on both
-copies of the journey password), its patterns and the constants it shares with `control_plane_db`.
+directory left by a killed run is cleared.
+`tests/unit/test_control_plane_identity.py` holds the file's order, its patterns and the constants it shares
+with `control_plane_db`.
 
 ## Named limits
 

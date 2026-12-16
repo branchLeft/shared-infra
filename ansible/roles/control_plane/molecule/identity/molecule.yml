@@ -70,10 +70,5 @@ provisioner:
         control_plane_db_identity_tenants:
           - slug: demo-tenant
             displayName: Demo Tenant
-        control_plane_db_identity_journey_user:
-          username: journey-test
-          givenName: Journey
-          familyName: Test
-          email: journey-test@example.invalid
 verifier:
   name: ansible

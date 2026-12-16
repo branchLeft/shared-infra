@@ -28,10 +28,6 @@ INSTALL = "Install the identifiers the stack reads"
 RESTART = "Restart the portal and the console on the identifiers, only when the file changed"
 TENANTS = "Refuse identifiers that would drop a tenant the installed identifiers name"
 RECORD = "Record that the identity step did not complete, so the run ends red after the other roles"
-JOURNEY_COPIES = (
-    "Install a journey password an earlier run left, root-only, never over an installed one",
-    "Install the journey password file root-only",
-)
 INCLUDE = "Run the identity reconciler"
 COMPARE = "Record Nextcloud after the deploy and fail if it changed"
 ISOLATION = "Apply the isolation policy when its reconciler or its unit changed"
@@ -168,7 +164,7 @@ class TokenTests(unittest.TestCase):
         for needle in ("lookup(", "ansible.builtin.shell", "ansible.builtin.raw"):
             self.assertNotIn(needle, text)
         # The only file this role reads is the identifiers file, before and after the run, for
-        # its tenant list. Never the token, the journey password or the reconciler's output.
+        # its tenant list. Never the token or the reconciler's output.
         slurps = [task for task in _flat(_tasks(IDENTITY)) if "ansible.builtin.slurp" in task]
         self.assertEqual(len(slurps), 2)
         for task in slurps:
@@ -382,20 +378,13 @@ class ConstantsTests(unittest.TestCase):
             "{{ control_plane_db_config_dir }}/identity-outputs.json",
         )
 
-    def test_the_port_the_user_the_journey_password_and_the_hostname_pattern_match(self) -> None:
+    def test_the_port_the_user_and_the_hostname_pattern_match(self) -> None:
         for mine, theirs in (
             ("control_plane_identity_port", "control_plane_db_identity_port"),
             ("control_plane_identity_image_user", "control_plane_db_image_user"),
-            (
-                "control_plane_identity_journey_password_name",
-                "control_plane_db_journey_password_name",
-            ),
             ("control_plane_identity_hostname_pattern", "control_plane_db_hostname_pattern"),
         ):
             self.assertEqual(self.constants[mine], self.db[theirs], mine)
-        self.assertEqual(
-            self.control["control_plane_journey_dir"], self.db["control_plane_db_journey_dir"]
-        )
 
     def test_the_port_is_the_one_the_stack_publishes_for_the_sign_in_service(self) -> None:
         compose = (
@@ -413,7 +402,6 @@ class ConstantsTests(unittest.TestCase):
         for name in (
             "control_plane_db_identity_hostnames",
             "control_plane_db_identity_tenants",
-            "control_plane_db_identity_journey_user",
         ):
             self.assertIn(name, str(_vars()))
 
@@ -483,26 +471,3 @@ class RestartTests(unittest.TestCase):
             self.assertNotIn("state': 'restarted'", text, task.get("name"))
             self.assertNotIn("'up'", text, task.get("name"))
 
-
-class JourneyPasswordTests(unittest.TestCase):
-    """Both copies of the journey test user's password hide it from the log and from a diff."""
-
-    def test_both_copies_have_no_log_and_no_diff(self) -> None:
-        by_name = _by_name()
-        for name in JOURNEY_COPIES:
-            task = by_name[name]
-            self.assertIs(task.get("no_log"), True, f"{name}: no_log was removed")
-            self.assertIs(task.get("diff"), False, f"{name}: diff: false was removed")
-
-    def test_no_other_task_copies_a_journey_password(self) -> None:
-        copies = [
-            str(task.get("name"))
-            for task in _flat(_tasks(IDENTITY))
-            if "ansible.builtin.copy" in task
-            and "journey_password_file" in str(_section(task, "ansible.builtin.copy").get("dest"))
-        ]
-        self.assertEqual(sorted(copies), sorted(JOURNEY_COPIES))
-        for task in _flat(_tasks(IDENTITY)):
-            module = task.get("ansible.builtin.copy")
-            if isinstance(module, Mapping) and "journey" in str(module.get("src", "")):
-                self.assertIn(task.get("name"), JOURNEY_COPIES)
