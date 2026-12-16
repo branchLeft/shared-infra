@@ -4,7 +4,8 @@
   "units": [
     "node_exporter.service",
     "branchleft-host-egress.service",
-    "branchleft-docker-user-policy.service"
+    "branchleft-docker-user-policy.service",
+    "branchleft-sink-reader.service"
   ],
   "timers": [
     {
