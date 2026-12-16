@@ -133,8 +133,9 @@ it is (see above).
   before anything is written and before the environment file is templated: while a release is carried,
   an empty value, or one that is not a plain address, stops the run and prints no value. The environment
   file task and the restart decision that reads its result hide their output (`no_log`, `diff: false`).
-  It is the owner's to place. It is not yet fed from the host's inputs file: demo1 has no `host_inputs`
-  row, so the value has to reach the role by a route the owner decides (see "Steps the role does not take").
+  It is the owner's to place. The host's inputs file feeds it: demo1's `host_inputs` row names it
+  (`ansible/roles/host_inputs/vars/main.yml`, demo1), and the loader passes it to the role. The owner writes
+  the value into that file (see "Steps the role does not take").
 
 [`meta/argument_specs.yml`](meta/argument_specs.yml) documents all of them. None
 of them is a secret. The private half of the key never reaches the role.
