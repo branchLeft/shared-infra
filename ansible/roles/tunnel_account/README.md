@@ -208,8 +208,8 @@ check. Verify does these things, in order:
   on arm64 Docker Desktop. Other architectures are not separately proven.
 - The second run's zero-change result and the nightly drift check need the live hosts.
 - Teardown leaves the key directory itself, because it holds the inputs.
-- The unit file carries a header comment that names the legacy installer
-  (`45-install-db-tunnel.sh`) until that installer is retired. The legacy copies
+- The unit file carries a header comment that names the hand installer this role
+  replaces on db1, until that installer is retired. The legacy copies
   stay live until the follow-up retirement ticket. That ticket also removes the
   byte comparison in `verify` against `hetzner/provision/branchleft-db-tunnel.service`.
 - The pin on the unit file's sha256 catches an accidental edit when the role
