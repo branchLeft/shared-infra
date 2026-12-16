@@ -26,11 +26,11 @@ the owner does per host.
 
 ## Files, per host
 
-| Path                                    | Owner | Mode | Holds                          |
-| --------------------------------------- | ----- | ---- | ------------------------------ |
-| `/etc/branchleft/host-age`              | root  | 0700 | the directory                  |
+| Path                                    | Owner | Mode | Holds                                       |
+| --------------------------------------- | ----- | ---- | ------------------------------------------- |
+| `/etc/branchleft/host-age`              | root  | 0700 | the directory                               |
 | `/etc/branchleft/host-age/identity.txt` | root  | 0600 | the private identity, never leaves the host |
-| `/etc/branchleft/host-age.pub`          | root  | 0644 | the public key only            |
+| `/etc/branchleft/host-age.pub`          | root  | 0644 | the public key only                         |
 
 ## Variables
 

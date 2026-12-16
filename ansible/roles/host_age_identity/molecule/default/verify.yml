@@ -1,0 +1,32 @@
+---
+# The published public half is an age key, and the identity is root-only and never published.
+- name: Verify
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Read the public half
+      ansible.builtin.slurp:
+        src: /etc/branchleft/host-age.pub
+      register: host_age_identity_verify_public
+      no_log: true
+
+    - name: Check the public half is one age public key and no private key
+      ansible.builtin.assert:
+        that:
+          - (host_age_identity_verify_public.content | b64decode | trim) is match('^age1[a-z0-9]{58}$')
+        quiet: true
+        fail_msg: The published public half is not one age public key.
+      no_log: true
+
+    - name: Read the identity's mode and owner
+      ansible.builtin.stat:
+        path: /etc/branchleft/host-age/identity.txt
+      register: host_age_identity_verify_identity
+
+    - name: Check the identity is root-only
+      ansible.builtin.assert:
+        that:
+          - host_age_identity_verify_identity.stat.mode == '0600'
+          - host_age_identity_verify_identity.stat.pw_name == 'root'
+        quiet: true
+        fail_msg: The identity is not root-only mode 0600.

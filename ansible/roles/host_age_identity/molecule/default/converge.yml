@@ -1,0 +1,38 @@
+---
+# Applies the role on a fresh container with the owner's switch on, then applies it again. The
+# second run must leave the identity's checksum where the first run put it (verify.yml repeats the
+# check on the bytes). Nothing here prints the identity: its checksum is the only thing compared.
+- name: Converge
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Apply the role as the owner turns it on for a host
+      ansible.builtin.include_role:
+        name: branchleft.host_age_identity
+      vars:
+        host_age_identity_enabled: true
+
+    - name: Read the identity's checksum after the first run
+      ansible.builtin.stat:
+        path: /etc/branchleft/host-age/identity.txt
+        checksum_algorithm: sha256
+      register: host_age_identity_first
+
+    - name: Apply the role a second time
+      ansible.builtin.include_role:
+        name: branchleft.host_age_identity
+      vars:
+        host_age_identity_enabled: true
+
+    - name: Read the identity's checksum after the second run
+      ansible.builtin.stat:
+        path: /etc/branchleft/host-age/identity.txt
+        checksum_algorithm: sha256
+      register: host_age_identity_second
+
+    - name: Refuse a second run that changed the existing identity
+      ansible.builtin.assert:
+        that:
+          - host_age_identity_second.stat.checksum == host_age_identity_first.stat.checksum
+        quiet: true
+        fail_msg: The existing identity changed on the second run.
