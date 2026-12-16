@@ -1636,5 +1636,64 @@ class UptimeReportTests(unittest.TestCase):
         self.assertNotIn("-0", line)
 
 
+COVERAGE_FACT = {**UPTIME_FACT, "name": "ops1-uptime-coverage", "kind": "uptime_coverage"}
+FULL_WINDOW = 129_600  # 90 days at one probe a minute
+
+
+class UptimeCoverageTests(unittest.TestCase):
+    """The samples the look counted over the samples a full window holds, per endpoint."""
+
+    # The same fixtures as UptimeReportTests, shared rather than inherited so no test runs twice.
+    setUp = UptimeReportTests.setUp
+    write_samples = UptimeReportTests.write_samples
+    lines_for = UptimeReportTests.lines_for
+    write = UptimeReportTests.write
+
+    def test_coverage_prints_counted_over_expected_and_the_time(self) -> None:
+        self.write(json.dumps(uptime_report()))
+        line = self.lines_for(COVERAGE_FACT, self.report)[0]
+        self.assertEqual(
+            "look issue=2103 name=ops1-uptime-coverage kind=uptime_coverage "
+            f"result=sites_example-site=9/{FULL_WINDOW} test_test=4/{FULL_WINDOW} {GENERATED}",
+            line,
+        )
+
+    def test_a_seeded_gap_prints_reduced_coverage(self) -> None:
+        # A control: one endpoint with a 600-probe gap (10 hours) inside its 90-day window. The
+        # report and the look's count agree on 129000 samples, so the look prints 129000 of 129600.
+        generated = calendar.timegm(time.strptime(GENERATED, "%Y-%m-%dT%H:%M:%SZ"))
+        lines = [
+            f"{generated - 60 * n}\t1"
+            for n in range(FULL_WINDOW)
+            if not 1000 <= n < 1600
+        ]
+        report = uptime_report()
+        report["endpoints"][0].update(  # type: ignore[index]
+            samples=len(lines), successes=len(lines), uptime_percent=100.0
+        )
+        self.write_samples(report, test_test=lines)
+        self.write(json.dumps(report))
+        line = self.lines_for(COVERAGE_FACT, self.report)[0]
+        self.assertIn(f"test_test={len(lines)}/{FULL_WINDOW}", line)
+        self.assertNotIn(f"test_test={FULL_WINDOW}/{FULL_WINDOW}", line)
+
+    def test_no_gap_prints_full_coverage(self) -> None:
+        generated = calendar.timegm(time.strptime(GENERATED, "%Y-%m-%dT%H:%M:%SZ"))
+        lines = [f"{generated - 60 * n}\t1" for n in range(FULL_WINDOW)]
+        report = uptime_report()
+        report["endpoints"][0].update(  # type: ignore[index]
+            samples=FULL_WINDOW, successes=FULL_WINDOW, uptime_percent=100.0
+        )
+        self.write_samples(report, test_test=lines)
+        self.write(json.dumps(report))
+        line = self.lines_for(COVERAGE_FACT, self.report)[0]
+        self.assertIn(f"test_test={FULL_WINDOW}/{FULL_WINDOW}", line)
+
+    def test_a_report_expected_count_other_than_a_full_window_is_a_mismatch(self) -> None:
+        one = uptime_report()["endpoints"][0]  # type: ignore[index]
+        self.write(json.dumps(uptime_report(endpoints=[{**one, "expected_samples": 60}])))
+        self.assertIn("result=count-mismatch", self.lines_for(COVERAGE_FACT, self.report)[0])
+
+
 if __name__ == "__main__":
     unittest.main()

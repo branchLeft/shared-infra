@@ -328,19 +328,29 @@ LOOK_UPTIME_MAX_ENDPOINTS: Final = 64
 # prints a figure only when its count agrees with the report's; a file it cannot count gives a word.
 LOOK_UPTIME_SAMPLES_DIR: Final = "/var/lib/branchleft/status-uptime/samples"
 LOOK_UPTIME_SAMPLE_WINDOW_SECONDS: Final = LOOK_UPTIME_WINDOW_DAYS * 86_400
+# The status page probes every 60 seconds, so a full window holds this many samples. The look
+# states the number itself; a report that says otherwise is a count-mismatch.
+LOOK_UPTIME_PROBE_INTERVAL_SECONDS: Final = 60
+LOOK_UPTIME_EXPECTED_SAMPLES: Final = LOOK_UPTIME_SAMPLE_WINDOW_SECONDS // (
+    LOOK_UPTIME_PROBE_INTERVAL_SECONDS
+)
 LOOK_MAX_SAMPLE_BYTES: Final = 16_777_216
 LOOK_REPORT_KEY: Final = r"[a-z0-9_-]{1,64}"
 LOOK_REPORT_KEY_RE: Final = re.compile(LOOK_REPORT_KEY)
 LOOK_UPTIME_FIGURE: Final = r"[0-9]{1,3}\.[0-9]{4}"
 LOOK_UPTIME_PAIR: Final = rf"{LOOK_REPORT_KEY}={LOOK_UPTIME_FIGURE}"
+# uptime_coverage prints, per endpoint, the samples the look counted in the window over the
+# samples a full window holds: `key=<counted>/<expected>`.
+LOOK_COVERAGE_PAIR: Final = rf"{LOOK_REPORT_KEY}=[0-9]{{1,7}}/[0-9]{{1,7}}"
 LOOK_UTC_TIME: Final = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"
 LOOK_UTC_TIME_RE: Final = re.compile(LOOK_UTC_TIME)
 # The only shape a fact line may have. A line that does not match is never printed.
 LOOK_LINE: Final = re.compile(
     r"look issue=[0-9]{1,8} name=[a-z][a-z0-9-]{0,47} "
-    r"kind=(?:file_sha256|unit_active|http_status|ssh_public_key|uptime_90d) "
+    r"kind=(?:file_sha256|unit_active|http_status|ssh_public_key|uptime_90d|uptime_coverage) "
     rf"result=(?:[0-9a-f]{{64}}|[0-9]{{3}}|[a-z]+(?:-[a-z]+)*|(?:{LOOK_SSH_KEY_TYPE_PATTERN}) "
-    rf"{LOOK_SSH_KEY_BLOB}|(?:{LOOK_UPTIME_PAIR} )*{LOOK_UTC_TIME})"
+    rf"{LOOK_SSH_KEY_BLOB}|(?:{LOOK_UPTIME_PAIR} )*{LOOK_UTC_TIME}"
+    rf"|(?:{LOOK_COVERAGE_PAIR} )*{LOOK_UTC_TIME})"
 )
 
 # The health report: after an apply that ended with success, and only when the configuration says
@@ -414,6 +424,15 @@ def _count_samples(key: str, now: int) -> tuple[int, int] | None:
             held += 1
             passed += 1 if flag == "1" else 0
     return held, passed
+
+
+@dataclasses.dataclass(frozen=True)
+class _CountedEndpoint:
+    """One endpoint of the uptime report, checked against the look's own count of its samples."""
+
+    key: str
+    figure: float
+    held: int
 
 
 class Exit(enum.IntEnum):
@@ -593,6 +612,7 @@ class LookKind(enum.Enum):
     HTTP_STATUS = "http_status"
     SSH_PUBLIC_KEY = "ssh_public_key"
     UPTIME_90D = "uptime_90d"
+    UPTIME_COVERAGE = "uptime_coverage"
 
 
 class LookWhy(enum.Enum):
@@ -635,9 +655,11 @@ LOOK_KIND_FIELDS: Final[Mapping[LookKind, frozenset[str]]] = {
     LookKind.HTTP_STATUS: frozenset({"port", "url_path"}),
     LookKind.SSH_PUBLIC_KEY: frozenset({"path"}),
     LookKind.UPTIME_90D: frozenset({"path"}),
+    LookKind.UPTIME_COVERAGE: frozenset({"path"}),
 }
 LOOK_OPTIONAL_FIELDS: Final[Mapping[LookKind, frozenset[str]]] = {
     LookKind.UPTIME_90D: frozenset(),
+    LookKind.UPTIME_COVERAGE: frozenset(),
     LookKind.FILE_SHA256: frozenset(),
     LookKind.UNIT_ACTIVE: frozenset(),
     LookKind.HTTP_STATUS: frozenset({"host"}),
@@ -765,7 +787,7 @@ def _kind_problem(  # noqa: PLR0911 - one answer per field of a kind
         return LookWhy.PATH_NOT_ALLOWED
     if kind is LookKind.SSH_PUBLIC_KEY and entry["path"] not in LOOK_SSH_PUBLIC_KEY_PATHS:
         return LookWhy.PATH_NOT_ALLOWED
-    if kind is LookKind.UPTIME_90D:
+    if kind in (LookKind.UPTIME_90D, LookKind.UPTIME_COVERAGE):
         if entry["path"] != LOOK_UPTIME_REPORT_PATH:
             return LookWhy.PATH_NOT_ALLOWED
     if kind is LookKind.UNIT_ACTIVE and not _text_matching(entry["unit"], LOOK_UNIT_PATTERN, 128):
@@ -3126,16 +3148,17 @@ class Looker:
             return self._ssh_public_key(fact.path)
         if fact.kind is LookKind.UPTIME_90D:
             return self._uptime_90d(fact.path)
+        if fact.kind is LookKind.UPTIME_COVERAGE:
+            return self._uptime_coverage(fact.path)
         return self._http_status(fact)
 
     @staticmethod
-    def _uptime_90d(path: str) -> str:
-        """Return every endpoint's 90-day uptime as ``key=figure`` pairs and the report's time.
+    def _read_uptime_report(path: str) -> tuple[str, list[_CountedEndpoint]] | str:
+        """Read the one exact report and count each endpoint's samples.
 
-        The report is opened without following a link and read whole, up to a size cap. Only each
-        endpoint's key and percentage and the generated-at time are printed; every other field is
-        dropped. A report that does not have the expected shape, or a key outside the strict shape,
-        gives the word not-report.
+        Return the report's time and the endpoints sorted by key, or the word that refuses it.
+        Every endpoint's count must agree with the report's samples, successes, and expected
+        samples, and with its percentage.
         """
         if path != LOOK_UPTIME_REPORT_PATH:
             return LookWhy.PATH_NOT_ALLOWED.value
@@ -3175,14 +3198,14 @@ class Looker:
         generated_at = int(
             datetime.strptime(generated, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC).timestamp()
         )
-        pairs: dict[str, str] = {}
+        counted: dict[str, _CountedEndpoint] = {}
         for item in endpoints:
             if not isinstance(item, dict):
                 return "not-report"
             key = item.get("endpoint_key")
             if not isinstance(key, str) or LOOK_REPORT_KEY_RE.fullmatch(key) is None:
                 return "not-report"
-            if key in pairs:
+            if key in counted:
                 return "not-report"
             figure = item.get("uptime_percent")
             if isinstance(figure, bool) or not isinstance(figure, (int, float)):
@@ -3193,16 +3216,50 @@ class Looker:
                 return "not-report"
             if not 0 <= figure <= 100:
                 return "not-report"
-            counted = _count_samples(key, generated_at)
-            if counted is None:
+            found = _count_samples(key, generated_at)
+            if found is None:
                 return "not-counted"
-            held, passed = counted
+            held, passed = found
             if held == 0 or held != item.get("samples") or passed != item.get("successes"):
+                return "count-mismatch"
+            if item.get("expected_samples") != LOOK_UPTIME_EXPECTED_SAMPLES:
                 return "count-mismatch"
             if round(100 * passed / held, 4) != round(float(figure), 4):
                 return "count-mismatch"
-            pairs[key] = f"{key}={float(figure) + 0.0:.4f}"
-        return " ".join([*(pairs[key] for key in sorted(pairs)), generated])
+            counted[key] = _CountedEndpoint(key=key, figure=float(figure), held=held)
+        return generated, [counted[key] for key in sorted(counted)]
+
+
+    @staticmethod
+    def _uptime_90d(path: str) -> str:
+        """Return every endpoint's 90-day uptime as ``key=figure`` pairs and the report's time.
+
+        Only each endpoint's key and percentage and the generated-at time are printed. Every other
+        field is dropped, and a report that fails the shared checks gives its word.
+        """
+        counted = Looker._read_uptime_report(path)
+        if isinstance(counted, str):
+            return counted
+        generated, endpoints = counted
+        return " ".join([*(f"{item.key}={item.figure + 0.0:.4f}" for item in endpoints), generated])
+
+    @staticmethod
+    def _uptime_coverage(path: str) -> str:
+        """Return each endpoint's counted samples over the expected count, and the report's time.
+
+        The count is the look's own count of the sample file, already agreed with the report. A
+        stretch with no sample lowers the first number and nothing else is printed.
+        """
+        counted = Looker._read_uptime_report(path)
+        if isinstance(counted, str):
+            return counted
+        generated, endpoints = counted
+        return " ".join(
+            [
+                *(f"{item.key}={item.held}/{LOOK_UPTIME_EXPECTED_SAMPLES}" for item in endpoints),
+                generated,
+            ]
+        )
 
     @staticmethod
     def _ssh_public_key(path: str) -> str:

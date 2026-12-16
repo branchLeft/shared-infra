@@ -540,6 +540,7 @@ and hyphen, unique in the file), `playbook` (the host's playbook; only that host
 | `http_status`    | `port`, `url_path`, optional `host`                                           | the three-digit status of one `GET` to `127.0.0.1`, or `unreachable` or `timeout`; no body or header is read, no redirect is followed                                                                                                                                                                                             |
 | `ssh_public_key` | `path`, one of the three public key files named under the table               | the key type and base64 key of the file's first line (`ssh-ed25519`, `ssh-rsa`, `ecdsa-sha2-nistp256/384/521`), or `absent`, `not-regular`, `unreadable`, `too-large` or `not-ssh-key`; the comment after the key is dropped                                                                                                      |
 | `uptime_90d`     | `path`, which must be exactly `/var/lib/branchleft/status-uptime/report.json` | each endpoint's key and `uptime_percent` to four decimals as `key=figure` (sorted by key), then the report's `generated_at`; or `absent`, `not-regular`, `unreadable`, `too-large`, or `not-report` (not the collector's shape, or a key outside `[a-z0-9_-]{1,64}`, or a duplicate key); no other field of the report is printed |
+| `uptime_coverage` | `path`, which must be exactly `/var/lib/branchleft/status-uptime/report.json` | each endpoint's key and `counted/expected` as `key=N/129600`: the samples this look counted in the 90-day window from the endpoint's sample file, over the samples a full window holds (one per 60 seconds); the report's `generated_at` follows. The same checks as `uptime_90d` apply, and any disagreement with the report (its counts, successes, expected count or figure) prints `count-mismatch` instead; or the same words as `uptime_90d` |
 
 A file fact reads only below `/etc/systemd/system/`, `/usr/local/bin/`, `/usr/local/lib/`,
 `/usr/local/sbin/` and `/opt/branchleft/monitoring/` (the places the roles put programs and unit
@@ -570,7 +571,7 @@ Refusals, each a fixed word that repeats nothing from the file. Of the whole fil
 (not JSON, or a key repeated), `file-shape` (not exactly `{"facts": [...]}`), `file-too-large`
 (over 64 KiB), `file-too-many` (over 64 entries), `file-not-regular` (the path is a link or a
 directory in the commit) and `file-unreadable` (git could not give it). Of one entry, the others
-standing: `entry-shape`, `unknown-kind` (not one of the five), `unknown-field` (a field the kind
+standing: `entry-shape`, `unknown-kind` (not one of the six), `unknown-field` (a field the kind
 does not name: `run`, `command`, `args` and the like), `missing-field`, `bad-issue`, `bad-name`
 (also a name holding a word the plan job's secret scan reads, which would fail the plan of every
 host), `duplicate-name`, `bad-playbook`, `path-not-allowed` (relative, not normalised, outside the
