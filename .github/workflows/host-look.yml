@@ -49,6 +49,7 @@ on:
           - controller-pass
           - delivery
           - docker-user-chain
+          - edge-live-colour
           - etc-branchleft
           - files-sha256
           - host-age-key

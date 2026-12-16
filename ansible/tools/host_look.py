@@ -399,6 +399,10 @@ BACKUP_FAILED_FILE: Final = f"{BACKUP_METRICS_DIR}/control_plane_backup_failed.p
 # The age public key the `host_age_identity` role publishes (ansible/roles/host_age_identity). It is
 # public by design; the role's defaults hold the same path, and a test pins the two together.
 HOST_AGE_PUBLIC_FILE: Final = "/etc/branchleft/host-age.pub"
+# The live colour of each tenant name on edge-t, written beside routes.map by branchleft-edge-entry
+# (hetzner/edge-t/entry). One exact path; a test pins it to the entry program's directory and name.
+EDGE_ROUTES_DIR: Final = "/etc/branchleft/edge-tenants"
+EDGE_LIVE_COLOURS_FILE: Final = f"{EDGE_ROUTES_DIR}/live-colours.txt"
 # The named reads: a fixed list of files whose text this program reads and prints only as counts,
 # booleans and closed words (never a line, an id, an address or a path). A read is a name; its files
 # are fixed here, one exact path each, never a directory and never a pattern. `assert_fact_path`
@@ -448,6 +452,9 @@ FACT_FILES: Final[Mapping[str, tuple[str, ...]]] = {
     # Every host: the age public key the `host_age_identity` role publishes. Only the key is
     # printed, and only when the file holds exactly one well-formed age public key.
     "host-age-public": (HOST_AGE_PUBLIC_FILE,),
+    # edge-t: the live colour, routed port and live colour's port of each tenant name, one line
+    # each. Read for the agreement of the two ports; only hashes, colours and ports are printed.
+    "edge-live-colours": (EDGE_LIVE_COLOURS_FILE,),
 }
 # The one named read that may hold a path the secret rule would refuse, and that exact path. The
 # directory of the file is named `authorized_keys.d`, which `SECRET_FILE_NAME` matches. The rule
@@ -901,6 +908,7 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # variant that matched, and the counts of the policy's rules and of the other rules. No rule and
     # no error text is printed.
     "docker-user-chain": (Run(DOCKER_USER_ARGV),),
+    "edge-live-colour": (Fact("edge-live-colours"),),
 }
 
 # --- the read-only rules, held against every step before it runs -----------------------------
@@ -1660,6 +1668,26 @@ _HOST_AGE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     ),
     "host_age_public_key": _AGE_PUBLIC_KEY,
 }
+_EDGE_COUNT: Final = re.compile(r"\d{1,3}")
+_EDGE_PORT: Final = re.compile(r"40\d{3}")
+# One line of the live-colours file: a tenant name, its live colour, the port routes.map sends it
+# to, and the live colour's own port. The name is only ever hashed (`fmt_edge_live_colour`).
+_EDGE_LIVE_LINE: Final = re.compile(
+    r"(?P<host>[a-z0-9.-]{1,253}) (?P<colour>[ab]) (?P<routed>40\d{3}) (?P<live>40\d{3})"
+)
+# A check's per-tenant fields are numbered (`edge_live_1_hash`, ...); the schema holds each once.
+_EDGE_LIVE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "edge_live_status": _enum(
+        "ok", "absent", "unreadable", "not-regular", "too-large", "malformed", "too-many"
+    ),
+    "edge_live_tenants": _EDGE_COUNT,
+    "edge_live_agree": _EDGE_COUNT,
+    "edge_live_#_hash": re.compile(r"[0-9a-f]{12}"),
+    "edge_live_#_colour": _enum("a", "b"),
+    "edge_live_#_port": _EDGE_PORT,
+    "edge_live_#_live_port": _EDGE_PORT,
+    "edge_live_#_agree": _enum("yes", "no"),
+}
 _RESOURCES_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     name: _MIB_OR_ABSENT
     for name in (
@@ -1896,6 +1924,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     "portal-settings": _schema(_PORTAL_SETTINGS_SCHEMA),
     "resources": _schema(_RESOURCES_SCHEMA),
     "host-age-key": _schema(_HOST_AGE_SCHEMA),
+    "edge-live-colour": _schema(_EDGE_LIVE_SCHEMA),
 }
 
 HEADER: Final = re.compile(r"host-look check=[a-z][a-z0-9-]{0,31}\Z")
@@ -3616,6 +3645,46 @@ def fmt_portal_settings(out: Out, results: Sequence[Raw]) -> None:
         out.put("portal_history_status", "unreadable")
 
 
+_EDGE_LIVE_LIMIT: Final = 999
+
+
+def fmt_edge_live_colour(out: Out, results: Sequence[Raw]) -> None:
+    """Each tenant name's route on the edge: a short hash of the name (never the name), the live
+    colour, the port routes.map sends it to, the live colour's port, and whether those two agree.
+
+    A line that is not one of those four fields, or a file with more than the limit, prints only
+    its status. The counts are the tenants and the agreeing ones.
+    """
+    (raw,) = results
+    state = raw.lines[0] if raw.lines else "absent"
+    text = raw.lines[1] if len(raw.lines) > 1 else ""
+    if state != "ok":
+        out.put("edge_live_status", state)
+        return
+    rows = [row for row in text.splitlines() if row and not row.startswith("#")]
+    matches = [_EDGE_LIVE_LINE.fullmatch(row) for row in rows]
+    found = [match for match in matches if match is not None]
+    if len(found) != len(matches):
+        out.put("edge_live_status", "malformed")
+        return
+    if len(found) > _EDGE_LIVE_LIMIT:
+        out.put("edge_live_status", "too-many")
+        return
+    out.put("edge_live_status", "ok")
+    agreeing = 0
+    for index, match in enumerate(found, start=1):
+        agree = match.group("routed") == match.group("live")
+        agreeing += agree
+        name_hash = hashlib.sha256(match.group("host").encode("ascii")).hexdigest()[:12]
+        out.put(f"edge_live_{index}_hash", name_hash)
+        out.put(f"edge_live_{index}_colour", match.group("colour"))
+        out.put(f"edge_live_{index}_port", match.group("routed"))
+        out.put(f"edge_live_{index}_live_port", match.group("live"))
+        out.put(f"edge_live_{index}_agree", "yes" if agree else "no")
+    out.put("edge_live_tenants", len(found))
+    out.put("edge_live_agree", agreeing)
+
+
 def fmt_resources(out: Out, results: Sequence[Raw]) -> None:
     """Memory, swap and the filesystems' totals and free MiB, read at the moment of the look."""
     _resources(out, results[0])
@@ -3944,6 +4013,7 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "portal-settings": fmt_portal_settings,
     "resources": fmt_resources,
     "host-age-key": fmt_host_age_key,
+    "edge-live-colour": fmt_edge_live_colour,
 }
 
 
