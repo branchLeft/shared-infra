@@ -721,6 +721,65 @@ class RefusalTests(Base):
                 self.assertEqual(self.publish("blog", descriptor("blog", port=port))[0], 0)
                 self.assertEqual(self.caddy.running, {"blog.sites.example.test": f"10.20.1.201:{port}"})
 
+    def test_no_live_colour_routes_the_name_to_port_a(self) -> None:
+        self.assertEqual(self.publish("blog", descriptor("blog"))[0], 0)
+        self.assertEqual(self.caddy.running, {"blog.sites.example.test": "10.20.1.201:40000"})
+
+    def test_live_a_routes_to_port_a(self) -> None:
+        self.assertEqual(self.publish("blog", descriptor("blog", live="a"))[0], 0)
+        self.assertEqual(self.caddy.running, {"blog.sites.example.test": "10.20.1.201:40000"})
+
+    def test_live_b_routes_the_name_to_port_b_and_not_port_a(self) -> None:
+        self.assertEqual(self.publish("blog", descriptor("blog", live="b"))[0], 0)
+        self.assertEqual(self.routes(), ["blog.sites.example.test 10.20.1.201:40001"])
+        self.assertEqual(self.caddy.running, {"blog.sites.example.test": "10.20.1.201:40001"})
+
+    def test_an_invalid_live_colour_is_refused_and_nothing_is_written(self) -> None:
+        for live in ("c", "A", "", " b", None, 1, ["a"], True):
+            with self.subTest(live=live):
+                self.refused("blog", descriptor("blog", live=live), "live must be a or b")
+
+    def test_live_b_without_port_b_is_refused_and_nothing_is_written(self) -> None:
+        value = descriptor("blog", live="b")
+        del value["ports"]["b"]
+        self.refused("blog", value, "ports.b is missing")
+
+    def test_live_b_without_port_a_is_routed_and_stored_without_it(self) -> None:
+        value = descriptor("blog", live="b")
+        del value["ports"]["a"]
+        self.assertEqual(self.publish("blog", value)[0], 0)
+        self.assertEqual(self.routes(), ["blog.sites.example.test 10.20.1.201:40001"])
+        with open(os.path.join(self.dir, "blog.json"), encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle)["ports"], {"b": 40001})
+
+    def test_live_a_without_port_a_is_refused_and_nothing_is_written(self) -> None:
+        value = descriptor("blog")
+        del value["ports"]["a"]
+        self.refused("blog", value, "ports.a is missing")
+
+    def test_live_b_port_b_must_be_a_port_in_the_range(self) -> None:
+        for port in (9100, 41000, True, "40001"):
+            with self.subTest(port=port):
+                value = descriptor("blog", live="b")
+                value["ports"]["b"] = port
+                self.refused("blog", value, "ports.b")
+
+    def test_live_b_is_stored_with_port_b_and_is_routed_after_a_reread(self) -> None:
+        self.assertEqual(self.publish("blog", descriptor("blog", live="b"))[0], 0)
+        with open(os.path.join(self.dir, "blog.json"), encoding="utf-8") as handle:
+            stored = json.load(handle)
+        self.assertEqual(stored["live"], "b")
+        self.assertEqual(stored["ports"], {"a": 40000, "b": 40001})
+        self.assertEqual(self.run_entry(["routes"])[0], 0)
+        self.assertEqual(self.routes(), ["blog.sites.example.test 10.20.1.201:40001"])
+
+    def test_a_descriptor_without_live_stores_as_it_always_has(self) -> None:
+        self.assertEqual(self.publish("blog", descriptor("blog"))[0], 0)
+        with open(os.path.join(self.dir, "blog.json"), encoding="utf-8") as handle:
+            stored = json.load(handle)
+        self.assertNotIn("live", stored)
+        self.assertEqual(stored["ports"], {"a": 40000})
+
     def test_the_range_is_the_one_the_host_allocator_gives_out(self) -> None:
         # The allocator on the app host is the one definition: a base, a number of blocks and a block size.
         entry = os.path.join(
