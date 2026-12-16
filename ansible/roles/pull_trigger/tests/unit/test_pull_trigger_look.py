@@ -1662,11 +1662,7 @@ class UptimeCoverageTests(unittest.TestCase):
         # A control: one endpoint with a 600-probe gap (10 hours) inside its 90-day window. The
         # report and the look's count agree on 129000 samples, so the look prints 129000 of 129600.
         generated = calendar.timegm(time.strptime(GENERATED, "%Y-%m-%dT%H:%M:%SZ"))
-        lines = [
-            f"{generated - 60 * n}\t1"
-            for n in range(FULL_WINDOW)
-            if not 1000 <= n < 1600
-        ]
+        lines = [f"{generated - 60 * n}\t1" for n in range(FULL_WINDOW) if not 1000 <= n < 1600]
         report = uptime_report()
         report["endpoints"][0].update(  # type: ignore[index]
             samples=len(lines), successes=len(lines), uptime_percent=100.0

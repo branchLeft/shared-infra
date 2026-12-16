@@ -3229,7 +3229,6 @@ class Looker:
             counted[key] = _CountedEndpoint(key=key, figure=float(figure), held=held)
         return generated, [counted[key] for key in sorted(counted)]
 
-
     @staticmethod
     def _uptime_90d(path: str) -> str:
         """Return every endpoint's 90-day uptime as ``key=figure`` pairs and the report's time.
