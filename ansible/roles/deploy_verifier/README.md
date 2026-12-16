@@ -73,7 +73,7 @@ The role is applied by the playbooks of every host that runs the deploy wrapper:
 `db1` (before `db1_stack`). `test_deploy_verifier_coverage.py` fails when a playbook applies a
 wrapper-calling role without applying this one first.
 
-A host that gets the wrapper from the hand-run `30-install-deploy-tooling.sh` and not from a role
+A host that gets the wrapper from a hand installer and not from the `deploy_tooling` role
 has no verifier until this role runs there. Such a host refuses every registered image and still
 deploys unregistered ones.
 
