@@ -396,7 +396,7 @@ HOST_AGE_PUBLIC_FILE: Final = "/etc/branchleft/host-age.pub"
 # The live colour of each tenant name on edge-t, written beside routes.map by branchleft-edge-entry
 # (hetzner/edge-t/entry). One exact path; a test pins it to the entry program's directory and name.
 EDGE_ROUTES_DIR: Final = "/etc/branchleft/edge-tenants"
-EDGE_LIVE_COLOURS_FILE: Final = f"{EDGE_ROUTES_DIR}/live-colours.map"
+EDGE_LIVE_COLOURS_FILE: Final = f"{EDGE_ROUTES_DIR}/live-colours.txt"
 # The named reads: a fixed list of files whose text this program reads and prints only as counts,
 # booleans and closed words (never a line, an id, an address or a path). A read is a name; its files
 # are fixed here, one exact path each, never a directory and never a pattern. `assert_fact_path`

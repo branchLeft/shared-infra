@@ -2466,7 +2466,7 @@ class NamedReadGuardTests(unittest.TestCase):
         ),
         "resources": ("/proc/meminfo", "/", "/var/backups", "/var/lib/docker"),
         "host-age-public": ("/etc/branchleft/host-age.pub",),
-        "edge-live-colours": ("/etc/branchleft/edge-tenants/live-colours.map",),
+        "edge-live-colours": ("/etc/branchleft/edge-tenants/live-colours.txt",),
     }
 
     def test_the_files_the_program_may_read_are_exactly_these(self) -> None:
@@ -5440,5 +5440,5 @@ class EdgeLiveColourTests(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertIn('ROUTES_DIR = "/etc/branchleft/edge-tenants"', entry)
-        self.assertIn('LIVE_COLOURS_NAME = "live-colours.map"', entry)
-        self.assertEqual(look.EDGE_LIVE_COLOURS_FILE, f"{look.EDGE_ROUTES_DIR}/live-colours.map")
+        self.assertIn('LIVE_COLOURS_NAME = "live-colours.txt"', entry)
+        self.assertEqual(look.EDGE_LIVE_COLOURS_FILE, f"{look.EDGE_ROUTES_DIR}/live-colours.txt")

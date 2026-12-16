@@ -32,7 +32,9 @@ CADDYFILE = "/opt/branchleft/edge/caddy/Caddyfile"
 ROUTES_NAME = "routes.map"
 # One line per served tenant: host, live colour, the port routes.map sends the name to, and the live
 # colour's own port. The host-look check `edge-live-colour` reads it; it is written with routes.map.
-LIVE_COLOURS_NAME = "live-colours.map"
+# Not `*.map`: Caddy imports every `*.map` in this directory as a route map (tenants.ts), so a map
+# named this way would be read as routes and refuse the whole configuration.
+LIVE_COLOURS_NAME = "live-colours.txt"
 LOCK_NAME = ".lock"
 
 # Read at most one byte past the limit, so an oversize body is detected

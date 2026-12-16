@@ -6,6 +6,7 @@ another's hostname or backend, are covered here and not left to a live host.
 """
 
 import contextlib
+import fnmatch
 import http.server
 import io
 import json
@@ -492,6 +493,10 @@ class PublishTests(Base):
     def test_the_live_colours_file_names_colour_a_when_a_is_live(self) -> None:
         self.assertEqual(self.publish("blog", descriptor("blog", live="a"))[0], 0)
         self.assertEqual(self.live_colours(), ["blog.sites.example.test a 40000 40000"])
+
+    def test_the_live_colours_file_is_not_a_route_map_that_caddy_imports(self) -> None:
+        # Caddy's configuration imports /etc/caddy-tenants/*.map; this file must not match it.
+        self.assertFalse(fnmatch.fnmatch(bee.LIVE_COLOURS_NAME, "*.map"))
 
     def test_the_live_colours_file_is_world_readable_and_starts_with_its_header(self) -> None:
         self.publish("blog", descriptor("blog"))
