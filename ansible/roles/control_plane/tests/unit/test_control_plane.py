@@ -354,6 +354,7 @@ class ImageDriftTests(unittest.TestCase):
 
 
 WRAPPER = "Start the stack through the deploy wrapper with the pinned image"
+SHOW_WRAPPER_TAIL = "Show the last lines the deploy wrapper printed, with anything secret-shaped withheld"
 UNIT_ACTIVE = "Refuse a stack unit that is not active after the deploy"
 DELIVER_OTHER = "Deliver the stack's other files"
 DELIVER_COMPOSE = "Deliver the stack's compose files"
@@ -1397,6 +1398,7 @@ class StackFilesKeptOnFailedStartTests(unittest.TestCase):
         self.assertEqual(
             _names(self.block.get("rescue")),
             [
+                SHOW_WRAPPER_TAIL,
                 RESTORE_STACK,
                 RESTORE,
                 CLEAR_UNIT,
@@ -1910,3 +1912,49 @@ class FrontDoorInputTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WrapperTailTests(unittest.TestCase):
+    """The rescue prints the wrapper's last lines, with anything secret-shaped withheld."""
+
+    def setUp(self) -> None:
+        self.by_name = {str(task.get("name")): task for task in _flat_tasks(_tasks())}
+
+    def _rendered(self, registered: dict[str, object]) -> str:
+        expression = str(_section(self.by_name[SHOW_WRAPPER_TAIL], "ansible.builtin.debug")["msg"])
+        environment = _frontdoor_environment()
+        environment.filters["regex_replace"] = lambda value, pattern, repl: re.sub(
+            pattern, repl, str(value)
+        )
+        return environment.from_string(expression).render(
+            control_plane_wrapper_start=registered
+        ).strip()
+
+    def test_the_tail_is_only_printed_for_a_start_that_failed(self) -> None:
+        task = self.by_name[SHOW_WRAPPER_TAIL]
+        self.assertEqual(task["when"], "control_plane_stack_start_failed | ansible.builtin.bool")
+
+    def test_a_secret_shaped_line_is_withheld_and_an_ordinary_line_is_kept(self) -> None:
+        rendered = self._rendered(
+            {
+                "stdout_lines": [],
+                "stderr_lines": [
+                    "branchleft-deploy: control-plane pinned to sha256:abc",
+                    "DATABASE_PASSWORD=hunter2hunter2",
+                    "fetching postgres://user:pw@db:5432/x",
+                    "frontdoor: unhealthy after 30s",
+                ],
+            }
+        )
+        self.assertIn("branchleft-deploy: control-plane pinned to sha256:abc", rendered)
+        self.assertIn("frontdoor: unhealthy after 30s", rendered)
+        self.assertNotIn("hunter2", rendered)
+        self.assertNotIn("pw@db", rendered)
+        self.assertEqual(rendered.count("<withheld>"), 2)
+
+    def test_only_the_last_twelve_lines_are_printed_and_each_is_cut_short(self) -> None:
+        lines = [f"line {number}" for number in range(20)] + ["x" * 500]
+        rendered = self._rendered({"stdout_lines": [], "stderr_lines": lines})
+        self.assertEqual(len(rendered.splitlines()), 12)
+        self.assertNotIn("line 7", rendered)
+        self.assertTrue(all(len(line) <= 200 for line in rendered.splitlines()))
