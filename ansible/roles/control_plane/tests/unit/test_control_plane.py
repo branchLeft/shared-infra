@@ -1928,9 +1928,11 @@ class WrapperTailTests(unittest.TestCase):
         environment.filters["regex_replace"] = lambda value, pattern, repl: re.sub(
             pattern, repl, str(value)
         )
-        return environment.from_string(expression).render(
-            control_plane_wrapper_start=registered
-        ).strip()
+        return (
+            environment.from_string(expression)
+            .render(control_plane_wrapper_start=registered)
+            .strip()
+        )
 
     def test_the_tail_is_only_printed_for_a_start_that_failed(self) -> None:
         task = self.by_name[SHOW_WRAPPER_TAIL]
