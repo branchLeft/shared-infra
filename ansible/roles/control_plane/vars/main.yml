@@ -155,7 +155,8 @@ control_plane_project_env_disabled: |
 # The front door's line, appended to whichever of the two above applies. The front door runs only when both of
 # its inputs are there. Its newline is added by the copy task, not here: Jinja drops the trailing newline of a
 # templated value, which would join this line to the one before it.
-control_plane_project_env_frontdoor: "FRONTDOOR_SCALE={{ '0' if (control_plane_frontdoor_held | ansible.builtin.bool) else '1' }}"
+# Removed until switch-on (owner ruling): always 0, whatever the inputs.
+control_plane_project_env_frontdoor: 'FRONTDOOR_SCALE=0'
 
 # The Compose project of the stack: the `name:` of compose.yml, which the unit and
 # the deploy wrapper also use. The labels Compose puts on a container are read with it.
