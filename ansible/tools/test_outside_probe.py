@@ -268,11 +268,11 @@ class ConfigTests(unittest.TestCase):
         endpoints = tool.load_endpoints(tool.DEFAULT_CONFIG)
         names = [endpoint.name for endpoint in endpoints]
         self.assertNotIn("TEST", names)
-        self.assertEqual(len(names), 12)
+        self.assertEqual(len(names), 11)
 
-    def test_the_real_config_holds_the_expected_twelve_names(self) -> None:
+    def test_the_real_config_holds_the_expected_eleven_names(self) -> None:
         endpoints = tool.load_endpoints(tool.DEFAULT_CONFIG)
-        tool.check_names(endpoints, 12)
+        tool.check_names(endpoints, 11)
 
     def test_default_config_is_the_generated_file_on_main(self) -> None:
         self.assertEqual(tool.DEFAULT_CONFIG, REPO_ROOT / "hetzner/status/stack/config.yaml")
