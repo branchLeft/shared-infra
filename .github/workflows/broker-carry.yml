@@ -1,0 +1,180 @@
+name: Broker release carry
+
+# Carries the newest signed broker release from branchLeft/ghost-platform into the
+# broker_deploy role, so the owner no longer runs the carry by hand. Steps 1 and 2 of
+# ansible/tools/README.md (the attestation check and the dry run) and step 3 (the write)
+# run here; the result is a pull request for the normal review and gated apply.
+#
+# It never merges, never signs and never touches a host. The owner still signs the
+# broker-vX.Y.Z tag; this workflow only reads what that tag published.
+#
+# Fail closed: the release's attestation must verify with the release workflow and the
+# tag's source ref, and the attested digest must equal the sha256 of the tarball as
+# downloaded. Anything else stops the run before a branch is pushed.
+#
+# A pull request this workflow opens uses the run's own token, and such a pull request
+# starts no workflow run of its own: see the note in the runbook before it is merged.
+
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Each scheduled or manual run is its own group and is never cancelled part way, because a
+# cancelled run could leave a pushed branch with no pull request. A second run while a
+# carry is open stops at the open-pull-request check instead.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  carry:
+    name: Verify and carry the newest broker release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: true
+
+      - name: Find the newest broker release and the pinned one
+        id: pick
+        run: |
+          NEWEST="$(gh api --paginate 'repos/branchLeft/ghost-platform/tags?per_page=100' --jq '.[].name' | grep -E '^broker-v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^broker-v//' | sort -V | tail -n1)"
+          PINNED="$(sed -n "s/^broker_deploy_release_version: '\(.*\)'$/\1/p" ansible/roles/broker_deploy/defaults/main.yml)"
+          if [ -z "$NEWEST" ] || [ -z "$PINNED" ]; then
+            echo "::error::could not read the newest release or the pinned version"
+            exit 1
+          fi
+          HIGHER="$(printf '%s\n%s\n' "$PINNED" "$NEWEST" | sort -V | tail -n1)"
+          CARRY=false
+          if [ "$NEWEST" != "$PINNED" ] && [ "$HIGHER" = "$NEWEST" ]; then
+            CARRY=true
+          fi
+          {
+            echo "newest=${NEWEST}"
+            echo "pinned=${PINNED}"
+            echo "carry=${CARRY}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Stop if a carry pull request for this version is already open
+        id: open
+        if: steps.pick.outputs.carry == 'true'
+        env:
+          VERSION: ${{ steps.pick.outputs.newest }}
+        run: |
+          OPEN="$(gh pr list --repo "$GITHUB_REPOSITORY" --head "broker-carry-${VERSION}" --state open --json number --jq 'length')"
+          if [ "$OPEN" != "0" ]; then
+            echo "A carry pull request for ${VERSION} is already open; nothing to do."
+            echo "carry=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "carry=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download the release
+        if: steps.pick.outputs.carry == 'true' && steps.open.outputs.carry == 'true'
+        env:
+          VERSION: ${{ steps.pick.outputs.newest }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/release"
+          gh release download "broker-v${VERSION}" --repo branchLeft/ghost-platform \
+            --pattern "broker-bundle-${VERSION}.tar.gz*" --dir "$RUNNER_TEMP/release"
+
+      # Step 1 of ansible/tools/README.md: the attestation, verified with the signer
+      # workflow and the tag's source ref, as the runbook prints it.
+      - name: Verify the attestation
+        if: steps.pick.outputs.carry == 'true' && steps.open.outputs.carry == 'true'
+        env:
+          VERSION: ${{ steps.pick.outputs.newest }}
+        run: |
+          cd "$RUNNER_TEMP/release"
+          gh attestation trusted-root > trusted_root.jsonl
+          gh attestation verify "broker-bundle-${VERSION}.tar.gz" \
+            --bundle "broker-bundle-${VERSION}.tar.gz.sigstore.json" \
+            --repo branchLeft/ghost-platform \
+            --signer-workflow branchLeft/ghost-platform/.github/workflows/broker-release.yml \
+            --source-ref "refs/tags/broker-v${VERSION}" \
+            --deny-self-hosted-runners \
+            --custom-trusted-root trusted_root.jsonl \
+            --format json > verified.json
+
+      # The digest is taken from the tarball file itself, not from the release's .sha256
+      # file, and the check refuses unless the attested subject is that same digest.
+      - name: Check the attested digest against the tarball
+        id: digest
+        if: steps.pick.outputs.carry == 'true' && steps.open.outputs.carry == 'true'
+        env:
+          VERSION: ${{ steps.pick.outputs.newest }}
+        run: |
+          cd "$RUNNER_TEMP/release"
+          DIGEST="$(sha256sum "broker-bundle-${VERSION}.tar.gz" | cut -d' ' -f1)"
+          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+          python3 -I "$GITHUB_WORKSPACE/ansible/tools/check_broker_attestation.py" \
+            --version "$VERSION" \
+            --tarball "broker-bundle-${VERSION}.tar.gz" \
+            --tarball-sha256 "$DIGEST" \
+            --verified verified.json
+
+      # Step 2 of ansible/tools/README.md: the dry run, which changes nothing.
+      - name: Dry run of the carry
+        if: steps.pick.outputs.carry == 'true' && steps.open.outputs.carry == 'true'
+        env:
+          VERSION: ${{ steps.pick.outputs.newest }}
+          DIGEST: ${{ steps.digest.outputs.digest }}
+        run: |
+          /usr/bin/python3 -I ansible/tools/carry_broker_release.py \
+            --version "$VERSION" \
+            --tarball "$RUNNER_TEMP/release/broker-bundle-${VERSION}.tar.gz" \
+            --tarball-sha256 "$DIGEST"
+
+      # Step 3: the write, into a branch of this run's own checkout.
+      - name: Carry the release into the role
+        if: steps.pick.outputs.carry == 'true' && steps.open.outputs.carry == 'true'
+        env:
+          VERSION: ${{ steps.pick.outputs.newest }}
+          DIGEST: ${{ steps.digest.outputs.digest }}
+        run: |
+          /usr/bin/python3 -I ansible/tools/carry_broker_release.py \
+            --version "$VERSION" \
+            --tarball "$RUNNER_TEMP/release/broker-bundle-${VERSION}.tar.gz" \
+            --tarball-sha256 "$DIGEST" \
+            --write
+
+      - name: Open the carry pull request
+        if: steps.pick.outputs.carry == 'true' && steps.open.outputs.carry == 'true'
+        env:
+          VERSION: ${{ steps.pick.outputs.newest }}
+          PINNED: ${{ steps.pick.outputs.pinned }}
+          DIGEST: ${{ steps.digest.outputs.digest }}
+        run: |
+          BRANCH="broker-carry-${VERSION}"
+          git switch -c "$BRANCH"
+          git add ansible/roles/broker_deploy
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -m "broker_deploy: carry broker ${VERSION} (Refs branchLeft/workspace#5159)"
+          git push -u origin "$BRANCH"
+          cat > "$RUNNER_TEMP/pr-body.md" <<EOF
+          ## Needs your attention
+
+          - Routine: the attested broker ${VERSION} release files and the pin move from ${PINNED} to ${VERSION}. Written by the carry workflow, not by hand.
+          - Check: the attestation verified with the release workflow and tag broker-v${VERSION}, and its subject digest is \`${DIGEST}\`.
+          - You still sign the tag and approve the gated apply. Nothing here is merged or applied.
+
+          ## Plan
+
+          - Files: \`ansible/roles/broker_deploy/files/releases/${VERSION}/\` and \`ansible/roles/broker_deploy/defaults/main.yml\`.
+          - Source: \`ansible/tools/carry_broker_release.py\`, run with \`--write\` after the attestation check passed.
+          - Refs branchLeft/workspace#5159
+          EOF
+          gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" \
+            --title "broker_deploy: carry broker ${VERSION} (Refs branchLeft/workspace#5159)" \
+            --body-file "$RUNNER_TEMP/pr-body.md"
