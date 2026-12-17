@@ -354,7 +354,9 @@ class ImageDriftTests(unittest.TestCase):
 
 
 WRAPPER = "Start the stack through the deploy wrapper with the pinned image"
-SHOW_WRAPPER_TAIL = "Show the last lines the deploy wrapper printed, with anything secret-shaped withheld"
+SHOW_WRAPPER_TAIL = (
+    "Show the last lines the deploy wrapper printed, with anything secret-shaped withheld"
+)
 UNIT_ACTIVE = "Refuse a stack unit that is not active after the deploy"
 DELIVER_OTHER = "Deliver the stack's other files"
 DELIVER_COMPOSE = "Deliver the stack's compose files"
