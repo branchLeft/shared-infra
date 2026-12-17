@@ -1760,8 +1760,10 @@ class FrontDoorInputTests(unittest.TestCase):
         )
         return rendered.strip() == "True"
 
-    def test_the_front_door_is_not_rendered_in_the_interpolation_file_whatever_the_inputs(self) -> None:
-        # Removed until switch-on (owner ruling): the line is FRONTDOOR_SCALE=0 for every state of the inputs.
+    def test_the_front_door_is_not_rendered_in_the_interpolation_file_whatever_the_inputs(
+        self,
+    ) -> None:
+        # Removed until switch-on (owner ruling): the line is FRONTDOOR_SCALE=0 whatever the inputs.
         expression = str(_vars()["control_plane_project_env_frontdoor"])
         self.assertEqual(expression, "FRONTDOOR_SCALE=0")
         environment = _frontdoor_environment()
@@ -1811,7 +1813,7 @@ class FrontDoorInputTests(unittest.TestCase):
         compose = _load(STACK / "compose.yml")
         if not isinstance(compose, Mapping):
             self.fail("compose.yml is not a mapping")
-        # Removed until switch-on: zero replicas, so the front door's service is defined but runs no container.
+        # Removed until switch-on: zero replicas, so the service is defined but runs no container.
         self.assertEqual(compose["services"]["frontdoor"]["scale"], 0)
         self.assertNotIn("FRONTDOOR_SCALE", (STACK / "compose.yml").read_text())
 
