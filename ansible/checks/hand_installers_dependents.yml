@@ -248,8 +248,6 @@ hetzner/scripts/prove_spool_bridge_egress.py:
   - hetzner/provision/branchleft_docker_user_policy.sh
 hetzner/scripts/test_probe_edget_gateway.py:
   - hetzner/provision/branchleft_nat.sh
-hetzner/tenants/RUNBOOK-edget-gateway-proof.md:
-  - hetzner/provision/branchleft_nat.sh
 mail/RUNBOOK-mx1-disaster-recovery.md:
   - hetzner/provision/run-all.sh
   - mail/provision/30-deploy-stalwart.sh
