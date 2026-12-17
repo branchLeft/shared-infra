@@ -1010,17 +1010,18 @@
         label: '{{ item.dest }}'
   rescue:
     # The last lines the deploy wrapper printed, so the job log shows why it refused or failed. The
-    # verdict masks the host's own error text, so this is the only place it appears. Each line is cut to
-    # 200 characters, and any line that names a credential, a key, a token or a URL with a user part is
-    # replaced by a fixed word, so no secret value reaches the log. A start that went through prints nothing.
+    # verdict masks the host's own error text, so this is the only place it appears. The filter is
+    # fail-closed: a line is printed only when every token has a known-safe shape, and anything else
+    # is withheld (filter_plugins/wrapper_tail.py). A start that went through prints nothing.
+    # ignore_errors: a failure of this print must not stop the rescue from restoring the stack files
+    # and starting the unit below.
     - name: Show the last lines the deploy wrapper printed, with anything secret-shaped withheld
       ansible.builtin.debug:
         msg: >-
-          {{ ((control_plane_wrapper_start.stdout_lines | default([])) + (control_plane_wrapper_start.stderr_lines | default([])))[-12:]
-             | map('regex_replace', '^(.{0,200}).*$', '\\1')
-             | map('regex_replace', '(?i).*(pass|secret|token|key|credential|cookie|authoriz|://).*', '<withheld>')
-             | list | join('\n') }}
+          {{ ((control_plane_wrapper_start.stdout_lines | default([])) + (control_plane_wrapper_start.stderr_lines | default([])))
+             | wrapper_tail_for_log }}
       when: control_plane_stack_start_failed | ansible.builtin.bool
+      ignore_errors: true
 
     # First: the stack's unit reads these files, and every later step of the rescue that needs
     # the database needs the stack running on them. The loop is empty on a first deploy and on a

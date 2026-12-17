@@ -1912,53 +1912,93 @@ class FrontDoorInputTests(unittest.TestCase):
         )
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class WrapperTailTests(unittest.TestCase):
-    """The rescue prints the wrapper's last lines, with anything secret-shaped withheld."""
+    """The rescue prints the wrapper's last lines through a fail-closed filter."""
 
     def setUp(self) -> None:
         self.by_name = {str(task.get("name")): task for task in _flat_tasks(_tasks())}
+        spec = importlib.util.spec_from_file_location(
+            "wrapper_tail", ROLE / "filter_plugins" / "wrapper_tail.py"
+        )
+        self.assertIsNotNone(spec)
+        self.filter_module = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+        spec.loader.exec_module(self.filter_module)  # type: ignore[union-attr]
 
     def _rendered(self, registered: dict[str, object]) -> str:
         expression = str(_section(self.by_name[SHOW_WRAPPER_TAIL], "ansible.builtin.debug")["msg"])
         environment = _frontdoor_environment()
-        environment.filters["regex_replace"] = lambda value, pattern, repl: re.sub(
-            pattern, repl, str(value)
-        )
+        environment.filters["wrapper_tail_for_log"] = self.filter_module.wrapper_tail_for_log
         return (
             environment.from_string(expression)
             .render(control_plane_wrapper_start=registered)
             .strip()
         )
 
+    def _withheld(self, line: str) -> bool:
+        return self.filter_module.wrapper_tail_for_log([line]) == "<withheld>"
+
     def test_the_tail_is_only_printed_for_a_start_that_failed(self) -> None:
         task = self.by_name[SHOW_WRAPPER_TAIL]
         self.assertEqual(task["when"], "control_plane_stack_start_failed | ansible.builtin.bool")
 
-    def test_a_secret_shaped_line_is_withheld_and_an_ordinary_line_is_kept(self) -> None:
-        rendered = self._rendered(
-            {
-                "stdout_lines": [],
-                "stderr_lines": [
-                    "branchleft-deploy: control-plane pinned to sha256:abc",
-                    "DATABASE_PASSWORD=hunter2hunter2",
-                    "fetching postgres://user:pw@db:5432/x",
-                    "frontdoor: unhealthy after 30s",
-                ],
-            }
-        )
-        self.assertIn("branchleft-deploy: control-plane pinned to sha256:abc", rendered)
-        self.assertIn("frontdoor: unhealthy after 30s", rendered)
-        self.assertNotIn("hunter2", rendered)
-        self.assertNotIn("pw@db", rendered)
-        self.assertEqual(rendered.count("<withheld>"), 2)
+    def test_a_failure_of_the_print_does_not_stop_the_rescue(self) -> None:
+        self.assertIs(self.by_name[SHOW_WRAPPER_TAIL].get("ignore_errors"), True)
 
-    def test_only_the_last_twelve_lines_are_printed_and_each_is_cut_short(self) -> None:
-        lines = [f"line {number}" for number in range(20)] + ["x" * 500]
+    def test_each_blacklist_keyword_is_withheld(self) -> None:
+        samples = {
+            "pass": "branchleft-deploy: passed the check",
+            "secret": "branchleft-deploy: secret rotated",
+            "token": "branchleft-deploy: token refused",
+            "key": "branchleft-deploy: key missing",
+            "credential": "branchleft-deploy: credential refused",
+            "cookie": "branchleft-deploy: cookie refused",
+            "authoriz": "branchleft-deploy: authorized refused",
+            "bearer": "branchleft-deploy: bearer refused",
+            "jwt": "branchleft-deploy: jwt refused",
+            "pw": "branchleft-deploy: pw refused",
+            "://": "branchleft-deploy: fetch ://host refused",
+        }
+        self.assertEqual(set(samples), set(self.filter_module.KEYWORD_NAMES))
+        for keyword, line in samples.items():
+            with self.subTest(keyword=keyword):
+                self.assertTrue(self._withheld(line))
+
+    def test_each_leak_example_is_withheld(self) -> None:
+        leaks = [
+            "SMTP_PW=hunter2hunter2",
+            "ZITADEL_DB_USER_PWD=hunter2hunter2",
+            "JWT=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.c2ln",
+            "Bearer abcdefghijklmnop",
+            "postgres://app:pw=hunter2@db:5432/x",
+            'Error response from daemon: invalid value "abc123xyz"',
+            "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7",
+            "opaque 9fA3kQz7LmP2xR8T",
+            "-----BEGIN PRIVATE KEY-----",
+        ]
+        for line in leaks:
+            with self.subTest(line=line):
+                self.assertTrue(self._withheld(line))
+
+    def test_a_line_of_known_safe_shape_is_printed(self) -> None:
+        safe = [
+            "branchleft-deploy: control-plane pinned to sha256:" + "a" * 64,
+            "exit code 1",
+            "Container branchleft-portal-1 Running",
+        ]
+        for line in safe:
+            with self.subTest(line=line):
+                self.assertEqual(self.filter_module.wrapper_tail_for_log([line]), line)
+
+    def test_withheld_lines_count_toward_the_last_twelve(self) -> None:
+        lines = [f"line {number}" for number in range(20)] + ["JWT=secret-value"] + ["x" * 500]
         rendered = self._rendered({"stdout_lines": [], "stderr_lines": lines})
-        self.assertEqual(len(rendered.splitlines()), 12)
-        self.assertNotIn("line 7", rendered)
-        self.assertTrue(all(len(line) <= 200 for line in rendered.splitlines()))
+        printed = rendered.splitlines()
+        self.assertEqual(len(printed), 12)
+        self.assertNotIn("line 8", rendered)
+        self.assertEqual(printed[-2], "<withheld>")
+        self.assertTrue(all(len(line) <= 200 for line in printed))
+        self.assertNotIn("secret-value", rendered)
+
+
+if __name__ == "__main__":
+    unittest.main()
