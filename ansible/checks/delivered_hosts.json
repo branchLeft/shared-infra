@@ -7,11 +7,11 @@
     "dbt1": "pull",
     "demo1": "push",
     "edge1": "pull",
-    "edget": "pull",
-    "ops1": "pull"
+    "edget": "pull"
   },
   "excluded": {
-    "mx1": "excluded from releases by rule; its delivery is approved by the owner"
+    "mx1": "excluded from releases by rule; its delivery is approved by the owner",
+    "ops1": "held out of the routine release until branchLeft/workspace#5151 is fixed: its control_plane apply fails at Start the stack through the deploy wrapper (exit 30), and that stops every later host. The owner puts ops1 back under delivered (pull) once #5151 is fixed; the one line restores it"
   },
   "not_enrolled": {
     "micros1": "not enrolled for delivery yet; enrolling it adds one line to delivered"
