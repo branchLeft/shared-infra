@@ -48,6 +48,7 @@ on:
           - containers
           - controller-pass
           - delivery
+          - demo-export-manifest
           - docker-user-chain
           - edge-live-colour
           - etc-branchleft
