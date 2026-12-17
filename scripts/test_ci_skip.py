@@ -43,8 +43,10 @@ RULED_ALWAYS_RUN = {"scripts-tests", "pulumi-inventory-audit"}
 READERS = {
     "mail/index.ts": {"mail-typecheck", "mail-provision-checks"},
     "mail/provision/check_shim_image_starts.py": {"mail-typecheck", "mail-provision-checks", "shim-image-starts"},
-    "hetzner/dns/zone.json": {"mail-provision-checks"},
-    "hetzner/dns/publicpress.co.uk.json": {"mail-provision-checks"},
+    "hetzner/dns/zone.json": {"mail-provision-checks", "monitoring-config-validate"},
+    "hetzner/dns/publicpress.co.uk.json": {"mail-provision-checks", "monitoring-config-validate"},
+    "hetzner/dns/trypublicpress.co.uk.json": {"monitoring-config-validate"},
+    "hetzner/status/stack/config.yaml": {"monitoring-config-validate"},
     "hetzner/edge/render.ts": {"edge-config-validate"},
     "hetzner/edge/stack/Caddyfile": {"edge-config-validate"},
     "hetzner/monitoring/render.ts": {"monitoring-config-validate"},
