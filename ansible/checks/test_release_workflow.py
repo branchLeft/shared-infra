@@ -652,6 +652,21 @@ class ReleaseWorkflowTests(unittest.TestCase):
             )
         self.assertEqual([], self.findings())
 
+    def test_the_demo1_calls_send_the_dns_token_under_its_one_name(self) -> None:
+        # Issue branchLeft/workspace#5158: the demo1 DNS-01 token reaches the gated apply only if
+        # both calls pass the secret and the name the receiver files it by.
+        for name in check_delivery.CALL_JOBS:
+            with self.subTest(job=name):
+                call = job(committed(), name)
+                self.assertEqual(
+                    "demo1-dns-token",
+                    mapping(call["with"]).get("push-delivery-name"),
+                )
+                self.assertEqual(
+                    "${{ secrets.SSH_PUSH_DELIVERY }}",
+                    mapping(call["secrets"]).get("ssh_push_delivery"),
+                )
+
     def test_sabotage_a_job_or_a_key_that_is_not_in_the_design(self) -> None:
         def extra_job(document: dict[str, object]) -> None:
             mapping(document["jobs"])["notify"] = {"runs-on": "ubuntu-24.04"}

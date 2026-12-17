@@ -45,6 +45,9 @@ PLAN_ENVIRONMENT = "ansible-plan"
 # every pushed host (the workflow takes one path), held here once: both callers pass it and the
 # drift caller's test imports it.
 PUSH_PLAYBOOK = "ansible/playbooks/demo1.yml"
+# The one name the delivery's value may go to a pushed host under: the receiver files it by name
+# (issue branchLeft/workspace#5158). Both release calls pass it with the secret below.
+PUSH_DELIVERY_NAME = "demo1-dns-token"
 # The role-directories input both release calls pass: every role and pattern. Each call sets
 # run-shards-on-delivery to false, so no shard runs with these globs; they state the full set.
 ROLE_DIRECTORIES = ["roles/*", "patterns/*"]
@@ -82,6 +85,8 @@ SECRETS = {
     "ssh_jump2_hosts": "${{ secrets.SSH_JUMP2_HOSTS }}",
     "ssh_apply_key": "${{ secrets.SSH_APPLY_KEY }}",
     "ssh_host_apply_keys": "${{ secrets.SSH_HOST_APPLY_KEYS }}",
+    # demo1's DNS-01 token, sent to the pushed host by the apply job alone.
+    "ssh_push_delivery": "${{ secrets.SSH_PUSH_DELIVERY }}",
 }
 APPLY_KEY = "ssh_apply_key"
 # The environment must hold the per-host apply map too. The reusable workflow treats it as
@@ -594,6 +599,7 @@ RELEASE_INPUT_KEYS = frozenset(
         "environment",
         PLAN_ENVIRONMENT_INPUT,
         "push-playbook",
+        "push-delivery-name",
         "role-directories",
         "python-paths",
         "role-test-command",
@@ -908,6 +914,7 @@ def release_call_findings(name: str, job: dict[str, object]) -> list[str]:
         "environment": ENVIRONMENT,
         PLAN_ENVIRONMENT_INPUT: PLAN_ENVIRONMENT,
         "push-playbook": PUSH_PLAYBOOK,
+        "push-delivery-name": PUSH_DELIVERY_NAME,
         "python-paths": PYTHON_PATHS,
         "role-test-command": ROLE_TEST_COMMAND,
     }
