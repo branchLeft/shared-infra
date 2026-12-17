@@ -3418,7 +3418,8 @@ class BatchTwoTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as root:
             out, volumes = self._export_root(Path(root))
-            self._manifest(out, "a.manifest.json", '{"tenantId": "demo-1", "mediaFiles": {"treeFileCount": 9, "carried": 9}}', 1.0)
+            old = '{"tenantId": "demo-1", "mediaFiles": {"treeFileCount": 9, "carried": 9}}'
+            self._manifest(out, "a.manifest.json", old, 1.0)
             self._manifest(
                 out,
                 "b.manifest.json",
@@ -3448,7 +3449,9 @@ class BatchTwoTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             out, volumes = self._export_root(Path(root))
             target = Path(root) / "elsewhere.json"
-            target.write_text('{"tenantId": "demo-1", "mediaFiles": {"treeFileCount": 1, "carried": 1}}')
+            target.write_text(
+                '{"tenantId": "demo-1", "mediaFiles": {"treeFileCount": 1, "carried": 1}}'
+            )
             (out / "x.manifest.json").symlink_to(target)
             with (
                 mock.patch.object(look, "EXPORT_OUT_DIR", out),
@@ -3468,7 +3471,8 @@ class BatchTwoTests(unittest.TestCase):
                 mock.patch.object(look, "EXPORT_OUT_DIR", out),
                 mock.patch.object(look, "DOCKER_VOLUME_ROOT", volumes),
             ):
-                self.assertEqual(_fields("demo-export-manifest", files=look.Files())["export_manifest_status"], "absent")
+                first = dict(_fields("demo-export-manifest", files=look.Files()))
+                self.assertEqual(first["export_manifest_status"], "absent")
                 self._manifest(out, "c.manifest.json", '{"tenantId": "demo-3"}', 1.0)
                 values = dict(_fields("demo-export-manifest", files=look.Files()))
         self.assertEqual(values["export_manifest_status"], "no-media")
