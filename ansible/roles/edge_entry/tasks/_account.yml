@@ -1,0 +1,31 @@
+---
+# The role owns this account, so a password or a shell that a person changed is put back. The
+# password field is '*': no password can match it, and, unlike a '!'-locked field, sshd accepts the
+# account's key on a host that does not use PAM as well as on one that does.
+- name: Make the account the controller's key logs in as
+  ansible.builtin.user:
+    name: '{{ edge_entry_user }}'
+    comment: Tenant edge entry, forced command
+    system: true
+    shell: '{{ edge_entry_shell }}'
+    create_home: false
+    home: '{{ edge_entry_home }}'
+    password: '*'
+  no_log: true
+
+# Root's and not writable by the account (see vars/main.yml).
+- name: Make the account's home directory, root's and not writable by it
+  ansible.builtin.file:
+    path: '{{ edge_entry_home }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Make the account's .ssh directory, root's and not writable by it
+  ansible.builtin.file:
+    path: '{{ edge_entry_ssh_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'

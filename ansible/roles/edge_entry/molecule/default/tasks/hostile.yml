@@ -1,0 +1,35 @@
+---
+# One request the controller's key must never get through: the real sshd, the real key line, sudo
+# and the program. It must exit non-zero, leave both directories as they were and make no marker.
+# The marker is what a request that reached a shell would make.
+- name: Take the directories as they are
+  ansible.builtin.include_tasks: snapshot.yml
+
+- name: Keep that as the before
+  ansible.builtin.set_fact:
+    edge_entry_before: '{{ edge_entry_snapshot }}'
+
+- name: Send the request
+  ansible.builtin.include_tasks: ssh.yml
+  vars:
+    ssh_request: '{{ hostile_request }}'
+    ssh_stdin: '{{ hostile_stdin | default("") }}'
+
+- name: Take the directories again
+  ansible.builtin.include_tasks: snapshot.yml
+
+- name: Look for the marker a request that reached a shell would make
+  ansible.builtin.stat:
+    path: '{{ scenario_marker }}'
+  register: edge_entry_marker_stat
+
+- name: Assert the request was refused, wrote nothing and ran nothing else
+  ansible.builtin.assert:
+    that:
+      - edge_entry_ssh.rc != 0
+      - edge_entry_snapshot == edge_entry_before
+      - not edge_entry_marker_stat.stat.exists
+    quiet: true
+    fail_msg: >-
+      A hostile request was not refused or changed something. rc={{ edge_entry_ssh.rc }},
+      stderr={{ edge_entry_ssh.stderr }}, marker={{ edge_entry_marker_stat.stat.exists }}.
