@@ -185,6 +185,7 @@ class ProfileSwitch(unittest.TestCase):
                 "_first.yml",
                 "_decide.yml",
                 "_deliver.yml",
+                "_tenant_entry.yml",
             ],
             [t["ansible.builtin.include_tasks"] for t in run if isinstance(t, dict)],
         )
