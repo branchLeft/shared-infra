@@ -99,6 +99,78 @@ host_inputs_required_by_host:
     - broker_deploy_owner_due_diligence_email
     - export_bundler_controller_key
 
+# The escrow class of each input of host_inputs_required_by_host, under its host, one line per
+# row name and no other (checks/test_host_inputs_registry.py fails when they disagree). "all" means
+# the owner's ruling of workspace#5039: the host secret has an escrow copy kept outside its host. The
+# only value the check allows today is all.
+host_inputs_escrow_by_host:
+  edge1:
+    monitoring_stack_smtp_username: all
+    monitoring_stack_smtp_password: all
+    monitoring_stack_healthchecks_ping_url: all
+    monitoring_stack_alert_recipient_email: all
+    monitoring_stack_mailhost_ping_url: all
+    monitoring_stack_grafana_admin_password: all
+    monitoring_stack_snds_data_url: all
+    ntfy_pager_pager_token: all
+    ntfy_pager_watcher_token: all
+    ntfy_pager_owner_password_hash: all
+    ntfy_pager_machine_password_hash: all
+    ntfy_pager_mx1_token: all
+    ci_jump_user: all
+  edget:
+    ci_jump_user: all
+    ci_jump_spool_user: all
+  ops1:
+    backup_worker_db_host: all
+    backup_worker_db_user: all
+    backup_worker_db_password: all
+    backup_worker_db_ca_pem: all
+    backup_worker_bucket: all
+    backup_worker_s3_endpoint: all
+    backup_worker_s3_region: all
+    backup_worker_s3_access_key_id: all
+    backup_worker_s3_secret_access_key: all
+    backup_worker_tenants: all
+    backup_restore_state_copy_recipient: all
+    backup_restore_state_copy_dest_access_key_id: all
+    backup_restore_state_copy_estate_bucket: all
+    backup_restore_state_copy_estate_endpoint: all
+    backup_restore_state_copy_estate_region: all
+    backup_restore_state_copy_estate_access_key_id: all
+    backup_restore_state_copy_tenant_bucket: all
+    backup_restore_state_copy_tenant_endpoint: all
+    backup_restore_state_copy_tenant_region: all
+    backup_restore_state_copy_tenant_access_key_id: all
+    control_plane_portal_support_smtp_password: all
+    provisioning_controller_host_edge1_jump_user: all
+    provisioning_controller_host_edget_jump_user: all
+    provisioning_controller_host_demo_tenant_owner_email: all
+    ring_controller_host_ledger_writer_key: all
+  db1:
+    db1_stack_exporter_password: all
+    db1_grants_tenants: all
+    db1_grants_ops1_host: all
+  app1:
+    website_app1_smtp_host: all
+    website_app1_smtp_port: all
+    website_app1_smtp_user: all
+    website_app1_smtp_password: all
+    deploy_slot_keys_slots: all
+  appt1:
+    tenant_entry_key: all
+    tenant_entry_from: all
+    tenant_entry_bind_address: all
+  dbt1:
+    db_t1_tenant_entry_controller_key: all
+    db_t1_tenant_entry_controller_address: all
+  mx1:
+    mx1_abuse_page_token: all
+  demo1:
+    broker_deploy_owner_due_diligence_email: all
+    export_bundler_controller_key: all
+
+
 # The inputs of a row that the file may leave out. Each is a name from the same host's row above
 # (checks/test_host_inputs_registry.py), and each feeds a role that does nothing with it until the
 # owner turns that role on: the role refuses by itself when its switch is on and the input is
