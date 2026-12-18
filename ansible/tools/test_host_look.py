@@ -5685,7 +5685,11 @@ DEPLOY_PREFIX_ONLY = re.compile(r"service PLACEHOLDER: PLACEHOLDER")
 
 
 def _message_text(node: ast.expr) -> str:
-    """A raise's message as the program writes it, each `{...}` replaced by the word PLACEHOLDER."""
+    """A raise's message as the program writes it, each `{...}` replaced by the word PLACEHOLDER.
+
+    Raises:
+        AssertionError: when the message is built any other way than a literal or an f-string.
+    """
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
     if isinstance(node, ast.JoinedStr):
@@ -5710,12 +5714,12 @@ def _deploy_raise_texts() -> list[str]:
     tree = ast.parse(DEPLOY_SOURCE.read_text(encoding="utf-8"))
     texts = []
     for node in ast.walk(tree):
-        if isinstance(node, ast.Raise) and _is_deploy_error(node.exc):
-            assert isinstance(node.exc, ast.Call)
-            texts.append(_message_text(node.exc.args[0]))
-        elif isinstance(node, ast.Return) and _is_deploy_error(node.value):
-            assert isinstance(node.value, ast.Call)
-            texts.append(_message_text(node.value.args[0]))
+        if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call):
+            if _is_deploy_error(node.exc):
+                texts.append(_message_text(node.exc.args[0]))
+        elif isinstance(node, ast.Return) and isinstance(node.value, ast.Call):
+            if _is_deploy_error(node.value):
+                texts.append(_message_text(node.value.args[0]))
     return texts
 
 
@@ -5811,4 +5815,5 @@ class DeployRefusalTests(unittest.TestCase):
     def test_a_refusal_word_is_a_closed_word_in_the_schema(self) -> None:
         for word in look.DEPLOY_REFUSAL_CLASSES:
             self.assertRegex(word, r"[a-z_]+\Z")
-        self.assertIn(look.OTHER, look.SCHEMAS["journal-deploy"]["journal_deploy_refusal_#_class"].pattern)
+        schema = look.SCHEMAS["journal-deploy"]
+        self.assertIn(look.OTHER, schema["journal_deploy_refusal_#_class"].pattern)
