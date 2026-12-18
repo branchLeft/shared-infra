@@ -30,6 +30,13 @@ PLAIN_PATH = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*\Z")
 # raw bytes. Both are public. A change to either, or to the carried file, is a change of key.
 OWNER_VERIFY_KEY_HEX = "8c982742f57d3cac32e06fc01c263dfd3654b268ae4ac2bf653553a5c4bd9b21"
 OWNER_VERIFY_KEY_SHA256 = "9647c37c09ae127cc30d175210245706b87fdb23df606c2fa2bf64deb3d48c22"
+# The demo gate's real-traffic counter, which the broker's pre-stop check reads. ghost-platform's
+# services/broker/systemd/broker.env.example and demo-host/provision/state-dirs.golden.json name
+# the same path, and its stateDirsGolden test holds the example to the golden. Another repo, so
+# the copy stays and this holds the template to it. Unset, the check reads zero and refuses every stop.
+TRAFFIC_COUNTER_DIR = "/var/lib/branchleft/demo-gate/traffic"
+# The unit keys systemd reads only under [Unit]. Under [Service] systemd ignores them.
+START_LIMIT_KEYS = ("StartLimitIntervalSec", "StartLimitBurst")
 # Modules that only read, decide or refuse: a task of any other module is a write to the host.
 READ_ONLY_MODULES = frozenset(
     {
@@ -221,6 +228,11 @@ class Agreements(unittest.TestCase):
         self.assertEqual(len(values), 1)
         self.assertTrue(30_000 < int(values[0]) <= 300_000)
 
+    def test_the_traffic_counter_dir_is_set_to_the_gates_counter(self) -> None:
+        template = (ROLE / "templates" / "broker.env.j2").read_text(encoding="utf-8")
+        values = re.findall(r"^BROKER_TRAFFIC_COUNTER_DIR=(\S+)$", template, re.MULTILINE)
+        self.assertEqual(values, [TRAFFIC_COUNTER_DIR])
+
     def test_the_readiness_port_is_the_environment_files_port(self) -> None:
         constants = mapping(ROLE / "vars" / "main.yml")
         template = (ROLE / "templates" / "broker.env.j2").read_text(encoding="utf-8")
@@ -242,6 +254,26 @@ class Agreements(unittest.TestCase):
         unit_path = Path(str(defaults["broker_deploy_unit_path"]))
         self.assertEqual(constants["broker_deploy_unit_name"], unit_path.name)
         self.assertTrue((ROLE / "files" / str(constants["broker_deploy_unit_name"])).is_file())
+
+
+class Unit(unittest.TestCase):
+    """The unit file puts each key in the section systemd reads it from."""
+
+    def test_the_start_limits_are_under_the_unit_section(self) -> None:
+        section: str | None = None
+        found: dict[str, list[str | None]] = {}
+        unit = (ROLE / "files" / "branchleft-broker.service").read_text(encoding="utf-8")
+        for line in unit.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("[") and stripped.endswith("]"):
+                section = stripped[1:-1]
+                continue
+            key = stripped.split("=", 1)[0]
+            if key in START_LIMIT_KEYS:
+                found.setdefault(key, []).append(section)
+        for key in START_LIMIT_KEYS:
+            with self.subTest(key=key):
+                self.assertEqual(found.get(key), ["Unit"])
 
 
 class Order(unittest.TestCase):
