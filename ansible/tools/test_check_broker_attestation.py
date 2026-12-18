@@ -14,7 +14,6 @@ import os
 import tempfile
 import unittest
 from collections.abc import Callable
-from typing import Any
 from pathlib import Path
 
 import check_broker_attestation as tool
@@ -53,6 +52,25 @@ def good_result() -> list[dict[str, object]]:
     ]
 
 
+def as_object(value: object) -> dict[str, object]:
+    """Return the value itself, not a copy, so a test's change reaches the result."""
+    assert isinstance(value, dict)
+    return value
+
+
+def certificate_of(result: dict[str, object]) -> dict[str, object]:
+    """Return the certificate object of one attestation result, for a test to change."""
+    return as_object(tool.field(result, "verificationResult", "signature", "certificate"))
+
+
+def subjects_of(result: dict[str, object]) -> list[object]:
+    """Return the subject list of one attestation result, for a test to change."""
+    statement = as_object(tool.field(result, "verificationResult", "statement"))
+    subjects = statement["subject"]
+    assert isinstance(subjects, list)
+    return subjects
+
+
 class CheckBrokerAttestationTest(unittest.TestCase):
     """Runs the check's command-line entry point on files written to a temporary directory."""
 
@@ -76,14 +94,14 @@ class CheckBrokerAttestationTest(unittest.TestCase):
         else:
             self.verified.write_text(json.dumps(result))
 
-    def run_check(self, digest: str = DIGEST) -> tuple[int, str]:
+    def run_check(self, digest: str = DIGEST, version: str = VERSION) -> tuple[int, str]:
         """Run the check and return its exit status and printed verdict line."""
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             status = tool.main(
                 [
                     "--version",
-                    VERSION,
+                    version,
                     "--tarball",
                     str(self.tarball),
                     "--tarball-sha256",
@@ -94,15 +112,15 @@ class CheckBrokerAttestationTest(unittest.TestCase):
             )
         return status, out.getvalue().strip()
 
-    def mutate(self, change: Callable[[dict[str, Any]], None]) -> None:
+    def mutate(self, change: Callable[[dict[str, object]], None]) -> None:
         """Change the first result in place, then write it back."""
         result = good_result()
         change(result[0])
         self.write_result(result)
 
-    def assert_refused(self, reason: str) -> None:
+    def assert_refused(self, reason: str, digest: str = DIGEST, version: str = VERSION) -> None:
         """Assert the check refused with exactly the named reason."""
-        status, verdict = self.run_check()
+        status, verdict = self.run_check(digest=digest, version=version)
         self.assertEqual(status, 1, verdict)
         self.assertEqual(verdict, f"attestation=REFUSED reason={reason}")
 
@@ -120,59 +138,64 @@ class CheckBrokerAttestationTest(unittest.TestCase):
     def test_attested_digest_for_other_bytes_refuses(self) -> None:
         """An attestation whose subject names another digest refuses."""
         other = "0" * 64
-        self.mutate(
-            lambda r: r["verificationResult"]["statement"]["subject"][0]["digest"].update(
-                sha256=other
-            )
-        )
-        status, verdict = self.run_check()
-        self.assertEqual(status, 1, verdict)
-        self.assertEqual(verdict, "attestation=REFUSED reason=subject_digest_differs")
+
+        def change(result: dict[str, object]) -> None:
+            as_object(as_object(subjects_of(result)[0])["digest"]).update(sha256=other)
+
+        self.mutate(change)
+        self.assert_refused("subject_digest_differs")
 
     def test_subject_name_for_other_file_refuses(self) -> None:
         """An attestation that names another file refuses."""
-        self.mutate(
-            lambda r: r["verificationResult"]["statement"]["subject"][0].update(
-                name="broker-bundle-0.2.1.tar.gz"
-            )
-        )
+        other_name = "broker-bundle-0.2.1.tar.gz"
+        self.mutate(lambda r: as_object(subjects_of(r)[0]).update(name=other_name))
         self.assert_refused("subject_name_differs")
+
+    def test_subject_count_refuses(self) -> None:
+        """An attestation with two subjects refuses rather than choosing one."""
+
+        def change(result: dict[str, object]) -> None:
+            subjects = subjects_of(result)
+            subjects.append(subjects[0])
+
+        self.mutate(change)
+        self.assert_refused("subject_count")
 
     def test_signer_from_other_workflow_refuses(self) -> None:
         """A signer that is not the release workflow refuses."""
-        self.mutate(
-            lambda r: r["verificationResult"]["signature"]["certificate"].update(
-                buildSignerURI=f"https://github.com/branchLeft/ghost-platform/.github/workflows/ci.yml@refs/tags/{TAG}"
-            )
+        ci_signer = (
+            "https://github.com/branchLeft/ghost-platform/.github/workflows/ci.yml"
+            f"@refs/tags/{TAG}"
         )
+        self.mutate(lambda r: certificate_of(r).update(buildSignerURI=ci_signer))
         self.assert_refused("signer_differs")
 
     def test_source_ref_from_other_tag_refuses(self) -> None:
         """A result built from another tag refuses."""
-        self.mutate(
-            lambda r: r["verificationResult"]["signature"]["certificate"].update(
-                sourceRepositoryRef="refs/tags/broker-v0.2.1"
-            )
-        )
+        other_ref = "refs/tags/broker-v0.2.1"
+        self.mutate(lambda r: certificate_of(r).update(sourceRepositoryRef=other_ref))
         self.assert_refused("source_ref_differs")
 
     def test_source_repository_refuses(self) -> None:
         """A result built from another repository refuses."""
-        self.mutate(
-            lambda r: r["verificationResult"]["signature"]["certificate"].update(
-                sourceRepositoryURI="https://github.com/branchLeft/other"
-            )
-        )
+        other_repo = "https://github.com/branchLeft/other"
+        self.mutate(lambda r: certificate_of(r).update(sourceRepositoryURI=other_repo))
         self.assert_refused("source_repo_differs")
+
+    def test_source_digest_malformed_refuses(self) -> None:
+        """A source commit that is not a 40-character lowercase hex value refuses."""
+        self.mutate(lambda r: certificate_of(r).update(sourceRepositoryDigest="not-a-commit"))
+        self.assert_refused("source_digest_malformed")
 
     def test_non_push_trigger_refuses(self) -> None:
         """A build not triggered by a tag push refuses."""
-        self.mutate(
-            lambda r: r["verificationResult"]["signature"]["certificate"].update(
-                buildTrigger="workflow_dispatch"
-            )
-        )
+        self.mutate(lambda r: certificate_of(r).update(buildTrigger="workflow_dispatch"))
         self.assert_refused("trigger_differs")
+
+    def test_runner_differs_refuses(self) -> None:
+        """A build that ran on a self-hosted runner refuses."""
+        self.mutate(lambda r: certificate_of(r).update(runnerEnvironment="self-hosted"))
+        self.assert_refused("runner_differs")
 
     def test_two_results_refuse(self) -> None:
         """More than one attestation result refuses rather than choosing one."""
@@ -183,6 +206,14 @@ class CheckBrokerAttestationTest(unittest.TestCase):
         """A verified result that is not JSON refuses."""
         self.write_result("not json at all")
         self.assert_refused("verified_not_json")
+
+    def test_version_pattern_refuses(self) -> None:
+        """A version that is not MAJOR.MINOR.PATCH refuses before any file is read."""
+        self.assert_refused("version_not_major_minor_patch", version="0.2")
+
+    def test_digest_pattern_refuses(self) -> None:
+        """A digest that is not 64 lowercase hex digits refuses before any file is read."""
+        self.assert_refused("digest_not_64_lower_hex", digest=DIGEST.upper())
 
     def test_tarball_symlink_refuses(self) -> None:
         """A tarball given as a link refuses, even when its target is the attested file."""
