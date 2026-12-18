@@ -5784,9 +5784,7 @@ class DeployRefusalTests(unittest.TestCase):
 
     def test_only_refusals_are_counted_a_rollback_line_is_not_one(self) -> None:
         got = self.fields(
-            _journal_deploy_line(
-                "'ops1': automatic rollback from a to b -- restart failed"
-            )
+            _journal_deploy_line("'ops1': automatic rollback from a to b -- restart failed")
             + "\n"
             + _journal_deploy_line("'ops1': refused: no compose file at /opt/x")
             + "\n"
