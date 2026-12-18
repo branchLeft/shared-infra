@@ -130,3 +130,11 @@ edge_stack_entry_zones:
   ownedDomains:
     - trypublicpress.co.uk
     - publicpress.co.uk
+# The tenant app hosts the routes point at, read by the program from this file and refused unless it
+# is root's and not writable by others. The values are the address plan's TENANTS_HOST_IPS entries
+# named appT*, held equal by tests/unit/test_tenant_entry_files.py (hetzner-host/addressPlan.ts is
+# their one home; the role cannot import it).
+edge_stack_entry_targets_file: /etc/branchleft/edge-targets.json
+edge_stack_entry_targets:
+  appHostIps:
+    - 10.20.1.201
