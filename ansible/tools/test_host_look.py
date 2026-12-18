@@ -5409,9 +5409,10 @@ HISTORY_OUT = "12\n"
 
 
 class PortalDbLookTests(unittest.TestCase):
-    """The `portal-db-look` check: the migration count, the UTC time of the last migration and whether the
-    approval table exists, read as the `look` login by one fixed statement. The password is read by psql
-    from the file the stack mounts (PGPASSFILE), never from an argument, and no row data is printed."""
+    """The `portal-db-look` check: the migration count, the UTC time of the last migration and
+    whether the approval table exists, read as the `look` login by one fixed statement. The
+    password is read by psql from the file the stack mounts (PGPASSFILE), never from an argument,
+    and no row data is printed."""
 
     ANSWER = "9|2026-12-06T06:57:59Z|1"
 

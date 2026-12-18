@@ -746,12 +746,13 @@ def _portal_db_argv(query: str) -> tuple[str, ...]:
 
 PORTAL_SETTINGS_ARGV: Final[tuple[str, ...]] = _portal_db_argv(PORTAL_SETTINGS_QUERY)
 PORTAL_HISTORY_ARGV: Final[tuple[str, ...]] = _portal_db_argv(PORTAL_HISTORY_QUERY)
-# The look login's read (`portal-db-look`): the portal database's migration level and counts, as the
-# read-only `look` login (control_plane_db_look_login). The login holds SELECT on the migration table
-# and nothing else, and its password is never in an argument: psql reads it from the password file the
-# stack mounts in the container, named by PGPASSFILE (a path, not a secret). The query prints one line:
-# the count of applied migrations, the UTC time of the last one (or `none`), and whether the approval
-# table exists. The argument list is held to exactly this tuple (`PORTAL_DB_LOOK_ARGV`).
+# The look login's read (`portal-db-look`): the portal database's migration level and counts,
+# as the read-only `look` login (control_plane_db_look_login). The login holds SELECT on the
+# migration table
+# and nothing else. Its password is never in an argument: psql reads it from the password file the
+# stack mounts in the container, named by PGPASSFILE (a path, not a secret). The query prints one
+# line: the count of applied migrations, the UTC time of the last one (or `none`), and whether the
+# approval table exists. The argument list is held to exactly this tuple (`PORTAL_DB_LOOK_ARGV`).
 PORTAL_DB_LOOK_QUERY: Final = (
     "SELECT (SELECT count(*) FROM drizzle.__drizzle_migrations)"
     " || '|' || coalesce((SELECT to_char(t, 'YYYY-MM-DD') || 'T' || to_char(t, 'HH24:MI:SS') || 'Z'"
@@ -933,7 +934,8 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # the migration is recorded, the tables and the tenant role's grants, and the history's row
     # count. Two fixed reads of the one container; no input and no tenant data.
     "portal-settings": (Run(PORTAL_SETTINGS_ARGV), Run(PORTAL_HISTORY_ARGV)),
-    # The portal database's migration level and counts, read as the look login (`fmt_portal_db_look`).
+    # The portal database's migration level and counts, read as the look login
+    # (`fmt_portal_db_look`).
     # One fixed read of the one container; no input, no row data and no password.
     "portal-db-look": (Run(PORTAL_DB_LOOK_ARGV),),
     "resources": (Fact("resources"),),
