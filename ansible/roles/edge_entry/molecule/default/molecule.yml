@@ -41,6 +41,8 @@ platforms:
     image: caddy:2.11.9-alpine@sha256:0bbb055bda6793c999bde78b1b5ce3e89f829fb031af2cf50056ea1246559fee
     pre_build_image: true
     keep_volumes: false
+    # The image has no bash, which the driver's default command needs; Caddy itself is the process.
+    command: caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
     volumes:
       - '${MOLECULE_EPHEMERAL_DIRECTORY}/edge-admin:/run/caddy-admin'
       - '${MOLECULE_EPHEMERAL_DIRECTORY}/edge-tenants:/etc/caddy-tenants:ro'
