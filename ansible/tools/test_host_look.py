@@ -5408,6 +5408,77 @@ SETTINGS_OUT = "1|9|1|1|0|0\n"
 HISTORY_OUT = "12\n"
 
 
+class PortalDbLookTests(unittest.TestCase):
+    """The `portal-db-look` check: the migration count, the UTC time of the last migration and whether the
+    approval table exists, read as the `look` login by one fixed statement. The password is read by psql
+    from the file the stack mounts (PGPASSFILE), never from an argument, and no row data is printed."""
+
+    ANSWER = "9|2026-12-06T06:57:59Z|1"
+
+    def test_the_argument_list_is_the_fixed_read_as_the_look_login(self) -> None:
+        argv = look.PORTAL_DB_LOOK_ARGV
+        self.assertIn(argv, look.PORTAL_DB_ARGVS)
+        self.assertIn("--username=look", argv)
+        self.assertIn("PGPASSFILE=/run/look/pgpass", argv)
+        self.assertIn("--user", argv)
+        self.assertEqual(argv[argv.index("--user") + 1], "postgres")
+        self.assertNotIn("postgres", [a for a in argv if a.startswith("--username")])
+        joined = " ".join(argv)
+        self.assertNotIn("POSTGRES_PASSWORD", joined)
+        self.assertNotRegex(joined, r"(?i)password=(?!/run/look/pgpass)")
+
+    def test_the_query_reads_only_the_migration_table_and_the_catalog(self) -> None:
+        query = look.PORTAL_DB_LOOK_QUERY.lower()
+        self.assertIsNone(re.search(r"\b(insert|update|delete|create|alter|grant)\b", query))
+        self.assertIn("drizzle.__drizzle_migrations", query)
+
+    def test_the_answer_prints_the_level_the_time_and_the_table_flag(self) -> None:
+        out = look.Out(look.SCHEMAS["portal-db-look"])
+        look.fmt_portal_db_look(out, (look.Raw(0, (self.ANSWER,)),))
+        self.assertEqual(
+            out.text(),
+            "portal_db_look_status: read\n"
+            "portal_db_look_migrations: 9\n"
+            "portal_db_look_last_migration: 2026-12-06T06:57:59Z\n"
+            "portal_db_look_approval_table: true\n",
+        )
+
+    def test_a_row_value_or_an_odd_answer_prints_unreadable_and_nothing_of_it(self) -> None:
+        for answer in ("9|2026-12-06T06:57:59Z|1|Jane Example", "ERROR: x", "9|none"):
+            with self.subTest(answer=answer):
+                out = look.Out(look.SCHEMAS["portal-db-look"])
+                look.fmt_portal_db_look(out, (look.Raw(0, (answer,)),))
+                self.assertEqual(out.text(), "portal_db_look_status: unreadable\n")
+                self.assertNotIn("Jane", out.text())
+
+    def test_the_check_prints_only_its_allowed_fields(self) -> None:
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if tuple(argv) == look.PORTAL_DB_LOOK_ARGV:
+                return 0, self.ANSWER + "\n"
+            return hostile_runner(argv, timeout)
+
+        text = look.run_check("portal-db-look", runner, HostileFiles())
+        self.assertNotIn("fields_rejected", text)
+        self.assertEqual(
+            {name for name, _ in allowed_lines("portal-db-look", text)},
+            {
+                "portal_db_look_status",
+                "portal_db_look_migrations",
+                "portal_db_look_last_migration",
+                "portal_db_look_approval_table",
+            },
+        )
+
+    # Sabotage: a row value reaching the output is what the output-schema test must refuse.
+
+    def test_sabotage_a_row_value_in_the_answer_is_refused_by_the_schema(self) -> None:
+        out = look.Out(look.SCHEMAS["portal-db-look"])
+        out.put("portal_db_look_status", "read")
+        out.put("portal_db_look_migrations", "Jane Example")
+        self.assertEqual(out.rejected, 1)
+        self.assertNotIn("Jane", out.text())
+
+
 class PortalSettingsTests(unittest.TestCase):
     """The `portal-settings` check: the migration, the settings columns, the history table, its
     row count and the tenant role's grants on it, read by two fixed statements in the database
