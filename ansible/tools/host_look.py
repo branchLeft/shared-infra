@@ -624,6 +624,12 @@ class MediaTrees:
     """The file counts of the media directories of each content volume: counts, never a name."""
 
 
+@dataclass(frozen=True)
+class ExportManifest:
+    """The newest export's sidecar manifest, and the media count of the content volume its tenant
+    names: counts and a short hash of the tenant, never a name, a path or a file in the manifest."""
+
+
 Step = (
     Run
     | EachContainer
@@ -640,6 +646,7 @@ Step = (
     | RegistryConfig
     | Answer
     | MediaTrees
+    | ExportManifest
 )
 
 SYSTEMCTL: Final = "/usr/bin/systemctl"
@@ -959,6 +966,7 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     "edge-live-colour": (Fact("edge-live-colours"),),
     # The mode, owner, group and age of each listed secret file, from its metadata alone.
     "secret-file-mode": tuple(SecretStat(path) for _slug, path in SECRET_STAT_FILES),
+    "demo-export-manifest": (ExportManifest(),),
 }
 
 # --- the read-only rules, held against every step before it runs -----------------------------
@@ -1055,7 +1063,7 @@ def assert_read_only(step: Step) -> None:
     elif isinstance(step, Answer):
         if step.slot not in SLOT_NAMES or step.colour not in COLOURS:
             raise NotReadOnly("answer-not-a-slot-and-colour-of-the-table")
-    elif isinstance(step, MediaTrees):
+    elif isinstance(step, MediaTrees | ExportManifest):
         return
     else:
         _assert_command(step.argv)
@@ -1339,6 +1347,13 @@ DOCKER_VOLUME_ROOT: Final = Path("/var/lib/docker/volumes")
 CONTENT_VOLUME: Final = re.compile(r"ghost-[a-z0-9-]{1,63}-content\Z")
 MEDIA_DIRECTORIES: Final[tuple[str, ...]] = ("images", "media", "files")
 TREE_ENTRY_LIMIT: Final = 200000
+# The sidecar manifest each export writes in the clear beside its archive (ghost-platform's
+# services/export-bundler, the export's `out` directory under its state directory). The newest one
+# by modification time is read: its tenant's name (hashed, never printed) and its media counts.
+EXPORT_OUT_DIR: Final = Path("/root/export-bundler-state/out")
+EXPORT_MANIFEST_SUFFIX: Final = ".manifest.json"
+EXPORT_MANIFEST_LIMIT: Final = 65536
+TENANT_SLUG: Final = re.compile(r"[a-z0-9-]{1,63}\Z")
 OTHER: Final = "other"
 # What a named read says of a file: it was read, or one word for why it was not.
 READ_STATUS: Final = ("ok", "absent", "unreadable", "not-regular", "too-large")
@@ -1553,6 +1568,19 @@ _MEDIA_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "demo_content_volumes": _INT,
     "demo_content_media_files": _INT,
     "demo_content_media_capped": _BOOL,
+}
+# The newest export's manifest against the served tree of its tenant's content volume.
+_EXPORT_MANIFEST_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "export_manifest_status": _enum(
+        "ok", "absent", "unreadable", "not-regular", "too-large", "malformed", "no-media", "other"
+    ),
+    "export_manifest_tenant": re.compile(r"[0-9a-f]{12}"),
+    "export_manifest_tree_files": _INT,
+    "export_manifest_carried": _INT,
+    "export_manifest_served_status": _enum("ok", "absent"),
+    "export_manifest_served_files": _INT,
+    "export_manifest_served_capped": _BOOL,
+    "export_manifest_agree": _enum("yes", "no"),
 }
 # Each slot's colour units and its router: load, active and sub state; a colour's health answer.
 _SLOT_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
@@ -2068,6 +2096,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     "host-age-key": _schema(_HOST_AGE_SCHEMA),
     "secret-file-mode": _schema(_SECRET_STAT_SCHEMA),
     "edge-live-colour": _schema(_EDGE_LIVE_SCHEMA),
+    "demo-export-manifest": _schema(_EXPORT_MANIFEST_SCHEMA),
 }
 
 HEADER: Final = re.compile(r"host-look check=[a-z][a-z0-9-]{0,31}\Z")
@@ -2359,6 +2388,86 @@ class Files:
                 lines.append(f"{total} {int(capped)}")
         return Raw(0, tuple(lines))
 
+    def export_manifest(self) -> Raw:
+        """The newest sidecar manifest in the export's output directory, by modification time, read
+        without following a link; then the status, a hash of its tenant, its media count and carried
+        count, and the media count of that tenant's content volume. Codes: 1 no export yet, 2
+        unreadable, 3 not a regular file, 4 too large. No name or path is returned."""
+        try:
+            entries = list(os.scandir(EXPORT_OUT_DIR))
+        except FileNotFoundError:
+            return Raw(1)
+        except OSError:
+            return Raw(2)
+        newest: tuple[float, str] | None = None
+        for entry in entries:
+            if not entry.name.endswith(EXPORT_MANIFEST_SUFFIX):
+                continue
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except OSError:
+                return Raw(2)
+            if not stat.S_ISREG(info.st_mode):
+                return Raw(3)
+            if newest is None or info.st_mtime > newest[0]:
+                newest = (info.st_mtime, entry.path)
+        if newest is None:
+            return Raw(1)
+        try:
+            fd = os.open(newest[1], os.O_RDONLY | os.O_NOFOLLOW)
+        except OSError:
+            return Raw(2)
+        try:
+            chunks: list[bytes] = []
+            size = 0
+            while True:
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > EXPORT_MANIFEST_LIMIT:
+                    return Raw(4)
+                chunks.append(chunk)
+        except OSError:
+            return Raw(2)
+        finally:
+            os.close(fd)
+        try:
+            manifest = json.loads(b"".join(chunks).decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return Raw(0, ("malformed",))
+        if not isinstance(manifest, dict):
+            return Raw(0, ("malformed",))
+        tenant = manifest.get("tenantId")
+        if not isinstance(tenant, str) or TENANT_SLUG.fullmatch(tenant) is None:
+            return Raw(0, ("malformed",))
+        media = manifest.get("mediaFiles")
+        if not isinstance(media, dict):
+            return Raw(0, ("no-media",))
+        tree = media.get("treeFileCount")
+        carried = media.get("carried")
+        if not all(isinstance(n, int) and not isinstance(n, bool) and n >= 0 for n in (tree, carried)):
+            return Raw(0, ("malformed",))
+        tenant_hash = hashlib.sha256(tenant.encode("ascii")).hexdigest()[:12]
+        volume = DOCKER_VOLUME_ROOT / f"ghost-{tenant}-content" / "_data"
+        try:
+            served_ok = stat.S_ISDIR(volume.lstat().st_mode)
+        except OSError:
+            served_ok = False
+        served, capped = _count_media(volume) if served_ok else (0, False)
+        return Raw(
+            0,
+            (
+                "ok",
+                tenant_hash,
+                str(tree),
+                str(carried),
+                "ok" if served_ok else "absent",
+                str(served),
+                "1" if capped else "0",
+            ),
+        )
+
     def document(self, path: str) -> Raw:
         """The mode and owner of one allowed document, then its text. Codes: 1 absent, 2 unreadable,
         3 not a regular file (a link counts as one), 4 too large. The text is never printed."""
@@ -2539,6 +2648,8 @@ def run_step(step: Step, runner: Runner, files: Files) -> Raw:
         return files.answer(step.slot, step.colour)
     if isinstance(step, MediaTrees):
         return files.media_trees()
+    if isinstance(step, ExportManifest):
+        return files.export_manifest()
     return files.names(step.directory)
 
 
@@ -3883,6 +3994,36 @@ def fmt_edge_live_colour(out: Out, results: Sequence[Raw]) -> None:
     out.put("edge_live_agree", agreeing)
 
 
+_EXPORT_MANIFEST_CODES: Final[Mapping[int, str]] = {
+    1: "absent",
+    2: "unreadable",
+    3: "not-regular",
+    4: "too-large",
+}
+
+
+def fmt_demo_export_manifest(out: Out, results: Sequence[Raw]) -> None:
+    """The newest export's manifest: its media count against the served tree of its tenant's
+    content volume. Counts, a short hash of the tenant and the agreement; no name, path or file."""
+    (raw,) = results
+    if raw.code != 0:
+        out.put("export_manifest_status", _EXPORT_MANIFEST_CODES.get(raw.code, "other"))
+        return
+    status = raw.lines[0] if raw.lines else "other"
+    out.put("export_manifest_status", status)
+    if status != "ok" or len(raw.lines) != 7:
+        return
+    _, tenant_hash, tree, carried, served_status, served, capped = raw.lines
+    out.put("export_manifest_tenant", tenant_hash)
+    out.put("export_manifest_tree_files", tree)
+    out.put("export_manifest_carried", carried)
+    out.put("export_manifest_served_status", served_status)
+    out.put("export_manifest_served_files", served)
+    out.put("export_manifest_served_capped", capped == "1")
+    agree = served_status == "ok" and capped == "0" and int(tree) == int(served)
+    out.put("export_manifest_agree", "yes" if agree else "no")
+
+
 def fmt_resources(out: Out, results: Sequence[Raw]) -> None:
     """Memory, swap and the filesystems' totals and free MiB, read at the moment of the look."""
     _resources(out, results[0])
@@ -4214,6 +4355,7 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "host-age-key": fmt_host_age_key,
     "secret-file-mode": fmt_secret_file_mode,
     "edge-live-colour": fmt_edge_live_colour,
+    "demo-export-manifest": fmt_demo_export_manifest,
 }
 
 
