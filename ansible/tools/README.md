@@ -517,6 +517,18 @@ jump account's name is held out of this public repository, so a login as it prin
 Each host shows its own sshd: app-t1 and db-t1 show the controller's key arriving from `edget`, and
 edge1 and edge-t show it accepted by the jump account (printed as `other`, as its name is held out).
 
+**`journal-deploy`** (ops1) reads the deploy wrapper's refusals. `branchleft_deploy.py` writes each
+refused or failed deploy to the journal under the tag `branchleft-deploy` as `'<stack>': refused:
+<error>`. The check is `journalctl -t branchleft-deploy -n 20 --since=-14d`: the newest 20 entries in
+the last 14 days. It prints the usual journal counts, then `journal_deploy_refusals` and, for each
+refusal in those entries, `journal_deploy_refusal_<n>_at` (UTC), `_stack` (the stack when it is a
+valid stack name, else `other`) and `_class`, one closed word for the message. The message is never
+printed. `DEPLOY_REFUSAL_WORDS` in `host_look.py` holds one pattern per distinct message the wrapper
+can raise, and `other` is any text no pattern matches. Two raises with the same text share a word
+(`login_needed`), and a raise that only adds a prefix to another's message carries that message's
+word. `DeployRefusalTests` reads every raise in the wrapper's source and holds each to a word, so a
+new raise without a pattern fails the tests. A rollback line is not a refusal and is not counted.
+
 The same check reads the jump hosts' key file (the named read `jump-keys`) and prints the
 controller's line of it, and nothing else of the file: `jump_keys_state` (`ok`, `absent`,
 `unreadable`, `not-regular` or `too-large`; every host but edge1 and edge-t has no such file, so

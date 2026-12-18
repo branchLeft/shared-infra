@@ -10,6 +10,7 @@ input of every check and holds that none reaches its output.
 
 from __future__ import annotations
 
+import ast
 import base64
 import hashlib
 import io
@@ -5673,3 +5674,144 @@ class EdgeLiveColourTests(unittest.TestCase):
         self.assertIn('ROUTES_DIR = "/etc/branchleft/edge-tenants"', entry)
         self.assertIn('LIVE_COLOURS_NAME = "live-colours.txt"', entry)
         self.assertEqual(look.EDGE_LIVE_COLOURS_FILE, f"{look.EDGE_ROUTES_DIR}/live-colours.txt")
+
+
+# The deploy wrapper's source, read for its raise sites: the words must cover every message it can
+# raise, so a new raise without a pattern fails here rather than printing `other` on the host.
+DEPLOY_SOURCE = ROOT / "hetzner" / "provision" / "branchleft_deploy.py"
+# A raise that only adds the stack or service in front of another's message (its own word is the
+# inner one's); the text of such a raise is this, with each `{...}` written as PLACEHOLDER.
+DEPLOY_PREFIX_ONLY = re.compile(r"service PLACEHOLDER: PLACEHOLDER")
+
+
+def _message_text(node: ast.expr) -> str:
+    """A raise's message as the program writes it, each `{...}` replaced by the word PLACEHOLDER.
+
+    Raises:
+        AssertionError: when the message is built any other way than a literal or an f-string.
+    """
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.JoinedStr):
+        return "".join(
+            str(part.value) if isinstance(part, ast.Constant) else "PLACEHOLDER"
+            for part in node.values
+        )
+    raise AssertionError(ast.dump(node))
+
+
+def _is_deploy_error(node: ast.AST | None) -> bool:
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "DeployError"
+    )
+
+
+def _deploy_raise_texts() -> list[str]:
+    """Every message the wrapper builds as a DeployError: raised here, or returned for a raise
+    elsewhere (`_refuse_offline` returns its error, and each caller raises it)."""
+    tree = ast.parse(DEPLOY_SOURCE.read_text(encoding="utf-8"))
+    texts = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call):
+            if _is_deploy_error(node.exc):
+                texts.append(_message_text(node.exc.args[0]))
+        elif isinstance(node, ast.Return) and isinstance(node.value, ast.Call):
+            if _is_deploy_error(node.value):
+                texts.append(_message_text(node.value.args[0]))
+    return texts
+
+
+def _journal_deploy_line(message: str) -> str:
+    return f"2026-12-17T12:05:00+0000 ops1 branchleft-deploy: {message}"
+
+
+class DeployRefusalTests(unittest.TestCase):
+    """The journal check `journal-deploy`: one stack and one closed word per refusal, no text."""
+
+    def fields(self, lines: str) -> dict[str, str]:
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            return 0, lines
+
+        return dict(allowed_lines("journal-deploy", look.run_check("journal-deploy", runner)))
+
+    def test_every_message_the_wrapper_raises_has_a_word_other_than_other(self) -> None:
+        # Forty messages today: a new DeployError in the wrapper changes this count on purpose, so
+        # that its word is added with it.
+        texts = [t for t in _deploy_raise_texts() if not DEPLOY_PREFIX_ONLY.fullmatch(t)]
+        self.assertEqual(len(texts), 40)
+        for text in texts:
+            with self.subTest(text=text[:70]):
+                self.assertNotEqual(look.deploy_refusal_word(text), look.OTHER)
+
+    def test_every_word_is_the_message_of_some_raise_in_the_wrapper(self) -> None:
+        texts = [t for t in _deploy_raise_texts() if not DEPLOY_PREFIX_ONLY.fullmatch(t)]
+        reached = {look.deploy_refusal_word(text) for text in texts}
+        self.assertEqual(set(look.DEPLOY_REFUSAL_CLASSES) - reached, set())
+
+    def test_a_prefix_only_raise_is_the_two_known_ones(self) -> None:
+        prefixed = [t for t in _deploy_raise_texts() if DEPLOY_PREFIX_ONLY.fullmatch(t)]
+        self.assertEqual(len(prefixed), 2)
+
+    def test_a_refusal_prints_its_time_stack_and_word_and_never_its_message(self) -> None:
+        digest = "ghcr.io/branchleft/x@sha256:" + "a" * 64
+        got = self.fields(
+            _journal_deploy_line(
+                "'control-plane': refused: restart of branchleft-compose@control-plane "
+                f"failed; rolled back to {digest}"
+            )
+            + "\n"
+        )
+        self.assertEqual(got["journal_deploy_refusals"], "1")
+        self.assertEqual(got["journal_deploy_refusal_1_at"], "2026-12-17T12:05:00Z")
+        self.assertEqual(got["journal_deploy_refusal_1_stack"], "control-plane")
+        self.assertEqual(got["journal_deploy_refusal_1_class"], "rolled_back")
+
+    def test_a_stack_that_is_not_a_valid_name_is_other_and_no_planted_value_prints(self) -> None:
+        text = self.fields(
+            _journal_deploy_line(f"'{TENANT} {IP}': refused: invalid stack name: '{LOGIN}'") + "\n"
+        )
+        self.assertEqual(text["journal_deploy_refusal_1_stack"], "other")
+        self.assertEqual(text["journal_deploy_refusal_1_class"], "stack_name")
+        rendered = "\n".join(f"{k}: {v}" for k, v in text.items())
+        for plant in (TENANT, IP, LOGIN):
+            self.assertNotIn(plant, rendered)
+
+    def test_a_message_no_pattern_matches_is_other(self) -> None:
+        got = self.fields(_journal_deploy_line("'ops1': refused: something new") + "\n")
+        self.assertEqual(got["journal_deploy_refusal_1_class"], "other")
+
+    def test_only_refusals_are_counted_a_rollback_line_is_not_one(self) -> None:
+        got = self.fields(
+            _journal_deploy_line("'ops1': automatic rollback from a to b -- restart failed")
+            + "\n"
+            + _journal_deploy_line("'ops1': refused: no compose file at /opt/x")
+            + "\n"
+        )
+        self.assertEqual(got["journal_deploy_entries"], "2")
+        self.assertEqual(got["journal_deploy_refusals"], "1")
+        self.assertEqual(got["journal_deploy_refusal_1_class"], "no_compose_file")
+
+    def test_the_read_is_the_newest_twenty_since_a_fixed_bound(self) -> None:
+        calls: list[tuple[str, ...]] = []
+
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            calls.append(tuple(argv))
+            return 0, ""
+
+        look.run_check("journal-deploy", runner)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(
+            calls[0][1:],
+            (
+                "-t", "branchleft-deploy", "-n", "20", "--no-pager", "-o", "short-iso",
+                "--since=-14d",
+            ),
+        )  # fmt: skip
+
+    def test_a_refusal_word_is_a_closed_word_in_the_schema(self) -> None:
+        for word in look.DEPLOY_REFUSAL_CLASSES:
+            self.assertRegex(word, r"[a-z_]+\Z")
+        schema = look.SCHEMAS["journal-deploy"]
+        self.assertIn(look.OTHER, schema["journal_deploy_refusal_#_class"].pattern)
