@@ -61,6 +61,7 @@ on:
           - journal-ssh
           - journal-ssh-keys
           - listeners
+          - portal-db-look
           - portal-settings
           - resources
           - ssh-effective
