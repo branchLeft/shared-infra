@@ -12,7 +12,12 @@
       "service": "branchleft-docker-image-prune.service"
     }
   ],
-  "compose": [],
+  "compose": [
+    {
+      "instance": "edge",
+      "services": ["caddy", "crowdsec", "media-cache"]
+    }
+  ],
   "ports": [],
   "tenants": false,
   "removed": {
