@@ -118,7 +118,7 @@ def check(version: str, tarball: Path, tarball_sha256: str, verified: Path) -> s
     if field(subject, "digest", "sha256") != tarball_sha256:
         raise Refused("subject_digest_differs")
 
-    certificate = field(verification, "signature", "certificate")
+    certificate = as_dict(field(verification, "signature", "certificate"))
     tag = f"broker-v{version}"
     if field(certificate, "buildSignerURI") != f"{REPO_URI}{SIGNER_PATH}@refs/tags/{tag}":
         raise Refused("signer_differs")

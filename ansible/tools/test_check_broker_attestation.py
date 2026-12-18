@@ -14,6 +14,7 @@ import os
 import tempfile
 import unittest
 from collections.abc import Callable
+from typing import Any
 from pathlib import Path
 
 import check_broker_attestation as tool
@@ -93,7 +94,7 @@ class CheckBrokerAttestationTest(unittest.TestCase):
             )
         return status, out.getvalue().strip()
 
-    def mutate(self, change: Callable[[dict[str, object]], None]) -> None:
+    def mutate(self, change: Callable[[dict[str, Any]], None]) -> None:
         """Change the first result in place, then write it back."""
         result = good_result()
         change(result[0])
@@ -120,7 +121,7 @@ class CheckBrokerAttestationTest(unittest.TestCase):
         """An attestation whose subject names another digest refuses."""
         other = "0" * 64
         self.mutate(
-            lambda r: r["verificationResult"]["statement"]["subject"][0]["digest"].update(  # type: ignore[index, call-overload]
+            lambda r: r["verificationResult"]["statement"]["subject"][0]["digest"].update(
                 sha256=other
             )
         )
@@ -131,7 +132,7 @@ class CheckBrokerAttestationTest(unittest.TestCase):
     def test_subject_name_for_other_file_refuses(self) -> None:
         """An attestation that names another file refuses."""
         self.mutate(
-            lambda r: r["verificationResult"]["statement"]["subject"][0].update(  # type: ignore[index, call-overload]
+            lambda r: r["verificationResult"]["statement"]["subject"][0].update(
                 name="broker-bundle-0.2.1.tar.gz"
             )
         )
@@ -140,7 +141,7 @@ class CheckBrokerAttestationTest(unittest.TestCase):
     def test_signer_from_other_workflow_refuses(self) -> None:
         """A signer that is not the release workflow refuses."""
         self.mutate(
-            lambda r: r["verificationResult"]["signature"]["certificate"].update(  # type: ignore[index, call-overload]
+            lambda r: r["verificationResult"]["signature"]["certificate"].update(
                 buildSignerURI=f"https://github.com/branchLeft/ghost-platform/.github/workflows/ci.yml@refs/tags/{TAG}"
             )
         )
@@ -149,7 +150,7 @@ class CheckBrokerAttestationTest(unittest.TestCase):
     def test_source_ref_from_other_tag_refuses(self) -> None:
         """A result built from another tag refuses."""
         self.mutate(
-            lambda r: r["verificationResult"]["signature"]["certificate"].update(  # type: ignore[index, call-overload]
+            lambda r: r["verificationResult"]["signature"]["certificate"].update(
                 sourceRepositoryRef="refs/tags/broker-v0.2.1"
             )
         )
@@ -158,7 +159,7 @@ class CheckBrokerAttestationTest(unittest.TestCase):
     def test_source_repository_refuses(self) -> None:
         """A result built from another repository refuses."""
         self.mutate(
-            lambda r: r["verificationResult"]["signature"]["certificate"].update(  # type: ignore[index, call-overload]
+            lambda r: r["verificationResult"]["signature"]["certificate"].update(
                 sourceRepositoryURI="https://github.com/branchLeft/other"
             )
         )
@@ -167,7 +168,7 @@ class CheckBrokerAttestationTest(unittest.TestCase):
     def test_non_push_trigger_refuses(self) -> None:
         """A build not triggered by a tag push refuses."""
         self.mutate(
-            lambda r: r["verificationResult"]["signature"]["certificate"].update(  # type: ignore[index, call-overload]
+            lambda r: r["verificationResult"]["signature"]["certificate"].update(
                 buildTrigger="workflow_dispatch"
             )
         )
