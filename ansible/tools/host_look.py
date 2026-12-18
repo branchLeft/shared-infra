@@ -338,6 +338,21 @@ COMMIT_FILE_LIMIT: Final = 256
 DEMO_REGISTER_PATH: Final = "/etc/branchleft/control-plane/provisioning/demos/demos.json"
 PENDING_STORE_PATH: Final = "/var/lib/branchleft/control-plane/provisioning/state.json"
 DOCUMENT_PATHS: Final[tuple[str, ...]] = (DEMO_REGISTER_PATH, PENDING_STORE_PATH)
+# The host-only secret files the roles write once, each on the host that uses it (issue 5040): a
+# generated value that is never printed. Only the metadata of each is read (`SecretStat`), so the
+# names trip `SECRET_FILE_NAME` by design; this list is the one exemption from that rule, and only
+# for these exact paths. A host without a file prints `absent` for it.
+SECRET_STAT_FILES: Final[tuple[tuple[str, str], ...]] = (
+    ("control_plane_env", "/etc/branchleft/control-plane.env"),  # ops1
+    ("control_plane_masterkey", "/etc/branchleft/control-plane/zitadel-masterkey"),  # ops1
+    ("channel_key", "/etc/branchleft/content-safety/channel-signing.key"),  # ops1
+    ("db_exporter", "/etc/branchleft/db-exporter.my.cnf"),  # db1
+    ("db_tunnel_key", "/etc/branchleft/db-tunnel/id_ed25519"),  # db1
+    ("dbt1_env", "/etc/branchleft/dbt1.env"),  # dbt1
+    ("edge_env", "/etc/branchleft/edge.env"),  # edge1
+    ("broker_tunnel_key", "/etc/branchleft/broker-tunnel/id_ed25519"),  # demo1
+)
+SECRET_STAT_PATHS: Final[frozenset[str]] = frozenset(path for _slug, path in SECRET_STAT_FILES)
 # The only directories a digested file may sit in, and the file names never digested whatever the
 # directory: a credential, an environment file, a key. `assert_read_only` holds every digest step to
 # both, so a path added to `DIGEST_FIELDS` by mistake stops the program and no check runs.
@@ -564,6 +579,14 @@ class Document:
 
 
 @dataclass(frozen=True)
+class SecretStat:
+    """The mode, owner, group and modification time of one listed secret file, from its metadata
+    only. The file is never opened: its text is not read at all (`SECRET_STAT_FILES`)."""
+
+    path: str
+
+
+@dataclass(frozen=True)
 class NamedContainers:
     """`docker inspect --format F NAME` for each running container of `PORTAL_STACK_CONTAINERS`."""
 
@@ -608,6 +631,7 @@ Step = (
     | EachImage
     | Fact
     | Document
+    | SecretStat
     | Pin
     | RegistryConfig
     | Answer
@@ -909,6 +933,8 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # no error text is printed.
     "docker-user-chain": (Run(DOCKER_USER_ARGV),),
     "edge-live-colour": (Fact("edge-live-colours"),),
+    # The mode, owner, group and age of each listed secret file, from its metadata alone.
+    "secret-file-mode": tuple(SecretStat(path) for _slug, path in SECRET_STAT_FILES),
 }
 
 # --- the read-only rules, held against every step before it runs -----------------------------
@@ -988,6 +1014,9 @@ def assert_read_only(step: Step) -> None:
             raise NotReadOnly("fact-not-on-the-list")
         for path in FACT_FILES[step.name]:
             assert_fact_path(path, step.name)
+    elif isinstance(step, SecretStat):
+        if step.path not in SECRET_STAT_PATHS:
+            raise NotReadOnly("secret-stat-path-not-allowed")
     elif isinstance(step, NamedContainers):
         if step.format not in CONFIG_IMAGE_FORMATS:
             raise NotReadOnly("inspect-format-not-allowed")
@@ -1668,6 +1697,19 @@ _HOST_AGE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     ),
     "host_age_public_key": _AGE_PUBLIC_KEY,
 }
+# Each listed secret file: its state, then (when present) its mode, owner and group ids, and its age
+# in whole days. Never its name beyond the fixed slug, never its text.
+_SECRET_STAT_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    field: pattern
+    for slug, _path in SECRET_STAT_FILES
+    for field, pattern in (
+        (f"secret_{slug}_state", _enum("present", "absent", "not-regular", "unreadable")),
+        (f"secret_{slug}_mode", _MODE),
+        (f"secret_{slug}_owner", _INT),
+        (f"secret_{slug}_group", _INT),
+        (f"secret_{slug}_age_days", _INT),
+    )
+}
 _EDGE_COUNT: Final = re.compile(r"\d{1,3}")
 _EDGE_PORT: Final = re.compile(r"40\d{3}")
 # One line of the live-colours file: a tenant name, its live colour, the port routes.map sends it
@@ -1924,6 +1966,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     "portal-settings": _schema(_PORTAL_SETTINGS_SCHEMA),
     "resources": _schema(_RESOURCES_SCHEMA),
     "host-age-key": _schema(_HOST_AGE_SCHEMA),
+    "secret-file-mode": _schema(_SECRET_STAT_SCHEMA),
     "edge-live-colour": _schema(_EDGE_LIVE_SCHEMA),
 }
 
@@ -2236,6 +2279,21 @@ class Files:
             return Raw(2)
         return Raw(0, (f"{info.st_mode & 0o7777:04o} {info.st_uid} {info.st_gid}", text))
 
+    def secret_stat(self, path: str) -> Raw:
+        """The mode, owner, group and modification time (whole seconds) of one listed secret file,
+        read from its metadata as `lstat` returns it; the file is never opened. Codes: 1 absent,
+        2 unreadable, 3 not a regular file (a link counts as one)."""
+        try:
+            info = Path(path).lstat()
+        except FileNotFoundError:
+            return Raw(1)
+        except OSError:
+            return Raw(2)
+        if (info.st_mode & 0o170000) != 0o100000:
+            return Raw(3)
+        mode = f"{info.st_mode & 0o7777:04o} {info.st_uid} {info.st_gid} {int(info.st_mtime)}"
+        return Raw(0, (mode,))
+
     def pin(self, path: str) -> Raw:
         """The digest one allowed pin file names, as the only line. Codes: 1 absent, 2 unreadable,
         3 not a regular file, 4 too large. The image name in the line is never kept."""
@@ -2371,6 +2429,8 @@ def run_step(step: Step, runner: Runner, files: Files) -> Raw:
         return files.commit(step.path)
     if isinstance(step, Document):
         return files.document(step.path)
+    if isinstance(step, SecretStat):
+        return files.secret_stat(step.path)
     if isinstance(step, Pin):
         return files.pin(step.path)
     if isinstance(step, RegistryConfig):
@@ -3611,6 +3671,22 @@ def fmt_host_age_key(out: Out, results: Sequence[Raw]) -> None:
     out.put("host_age_public_status", "malformed" if state == "ok" else state)
 
 
+def fmt_secret_file_mode(out: Out, results: Sequence[Raw]) -> None:
+    """Each listed secret file's state, mode, owner and group ids, and age in whole days, from its
+    metadata. No file is opened and no name or text is printed."""
+    now = datetime.now(UTC).timestamp()
+    for (slug, _path), raw in zip(SECRET_STAT_FILES, results, strict=True):
+        state = {0: "present", 1: "absent", 3: "not-regular"}.get(raw.code, "unreadable")
+        out.put(f"secret_{slug}_state", state)
+        if raw.code != 0:
+            continue
+        mode, uid, gid, mtime = raw.lines[0].split()
+        out.put(f"secret_{slug}_mode", mode)
+        out.put(f"secret_{slug}_owner", uid)
+        out.put(f"secret_{slug}_group", gid)
+        out.put(f"secret_{slug}_age_days", max(0, int(now - int(mtime))) // 86400)
+
+
 def fmt_portal_settings(out: Out, results: Sequence[Raw]) -> None:
     """The portal database's settings, placement and history: whether the migration that added them
     is recorded, the tables and the tenant role's grants on the history, and its row count.
@@ -4013,6 +4089,7 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "portal-settings": fmt_portal_settings,
     "resources": fmt_resources,
     "host-age-key": fmt_host_age_key,
+    "secret-file-mode": fmt_secret_file_mode,
     "edge-live-colour": fmt_edge_live_colour,
 }
 
