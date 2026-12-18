@@ -5715,9 +5715,7 @@ class CaddyConfigTests(unittest.TestCase):
             patch.stop()
         self.tmp.cleanup()
 
-    def fake(
-        self, ps: str, inspect: str, pid: str, calls: list[tuple[str, ...]]
-    ) -> look.Runner:
+    def fake(self, ps: str, inspect: str, pid: str, calls: list[tuple[str, ...]]) -> look.Runner:
         def run(argv: Sequence[str], timeout: int) -> tuple[int, str]:
             calls.append(tuple(argv))
             if tuple(argv) == look.CADDY_PS_ARGV:
