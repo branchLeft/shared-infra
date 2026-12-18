@@ -7,11 +7,11 @@
     "dbt1": "pull",
     "demo1": "push",
     "edge1": "pull",
-    "edget": "pull"
+    "edget": "pull",
+    "ops1": "pull"
   },
   "excluded": {
-    "mx1": "excluded from releases by rule; its delivery is approved by the owner",
-    "ops1": "held out of the routine release while its control_plane apply fails at Start the stack through the deploy wrapper (exit 30), which stops every later host; the owner puts ops1 back under delivered (pull) once that apply is fixed"
+    "mx1": "excluded from releases by rule; its delivery is approved by the owner"
   },
   "not_enrolled": {
     "micros1": "not enrolled for delivery yet; enrolling it adds one line to delivered"
