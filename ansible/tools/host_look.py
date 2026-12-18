@@ -774,8 +774,40 @@ def _portal_db_argv(query: str) -> tuple[str, ...]:
 
 PORTAL_SETTINGS_ARGV: Final[tuple[str, ...]] = _portal_db_argv(PORTAL_SETTINGS_QUERY)
 PORTAL_HISTORY_ARGV: Final[tuple[str, ...]] = _portal_db_argv(PORTAL_HISTORY_QUERY)
+# The look login's read (`portal-db-look`): the portal database's migration level and counts,
+# as the read-only `look` login (control_plane_db_look_login). The login holds SELECT on the
+# migration table
+# and nothing else. Its password is never in an argument: psql reads it from the password file the
+# stack mounts in the container, named by PGPASSFILE (a path, not a secret). The query prints one
+# line: the count of applied migrations, the UTC time of the last one (or `none`), and whether the
+# approval table exists. The argument list is held to exactly this tuple (`PORTAL_DB_LOOK_ARGV`).
+PORTAL_DB_LOOK_QUERY: Final = (
+    "SELECT (SELECT count(*) FROM drizzle.__drizzle_migrations)"
+    " || '|' || coalesce((SELECT to_char(t, 'YYYY-MM-DD') || 'T' || to_char(t, 'HH24:MI:SS') || 'Z'"
+    " FROM (SELECT to_timestamp(max(created_at) / 1000.0) AT TIME ZONE 'UTC' AS t"
+    " FROM drizzle.__drizzle_migrations) AS latest), 'none')"
+    " || '|' || (SELECT count(*) FROM pg_tables"
+    " WHERE schemaname = 'portal' AND tablename = 'approval')"
+)
+PORTAL_DB_LOOK_ARGV: Final[tuple[str, ...]] = (
+    DOCKER,
+    "exec",
+    "--user",
+    "postgres",
+    "--env",
+    "PGPASSFILE=/run/look/pgpass",
+    CONTROL_PLANE_DB_CONTAINER,
+    "psql",
+    "--username=look",
+    "--dbname=portal",
+    "--no-psqlrc",
+    "--tuples-only",
+    "--no-align",
+    "--set=ON_ERROR_STOP=1",
+    f"--command={PORTAL_DB_LOOK_QUERY}",
+)
 PORTAL_DB_ARGVS: Final[frozenset[tuple[str, ...]]] = frozenset(
-    {PORTAL_DB_ARGV, PORTAL_SETTINGS_ARGV, PORTAL_HISTORY_ARGV}
+    {PORTAL_DB_ARGV, PORTAL_SETTINGS_ARGV, PORTAL_HISTORY_ARGV, PORTAL_DB_LOOK_ARGV}
 )
 _PORTAL_SETTINGS_LINE: Final = re.compile(
     r"(\d{1,3})\|(\d{1,2})\|([01])\|(\d{1,3})\|(\d{1,3})\|(\d{1,3})\Z"
@@ -950,6 +982,10 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # the migration is recorded, the tables and the tenant role's grants, and the history's row
     # count. Two fixed reads of the one container; no input and no tenant data.
     "portal-settings": (Run(PORTAL_SETTINGS_ARGV), Run(PORTAL_HISTORY_ARGV)),
+    # The portal database's migration level and counts, read as the look login
+    # (`fmt_portal_db_look`).
+    # One fixed read of the one container; no input, no row data and no password.
+    "portal-db-look": (Run(PORTAL_DB_LOOK_ARGV),),
     "resources": (Fact("resources"),),
     "host-age-key": (Fact("host-age-public"),),
     # The app host's DOCKER-USER chain read back against the isolation policy: one verdict word, the
@@ -1692,6 +1728,14 @@ _PORTAL_DATABASE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "database_controller_login": _BOOL,
 }
 
+_UTC_TIME_OR_NONE: Final = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z|none")
+_PORTAL_DB_LOOK_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "portal_db_look_status": _enum("read", "unreadable"),
+    "portal_db_look_migrations": _INT,
+    "portal_db_look_last_migration": _UTC_TIME_OR_NONE,
+    "portal_db_look_approval_table": _BOOL,
+}
+
 _PORTAL_SETTINGS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "portal_settings_status": _enum("read", "unreadable"),
     "portal_settings_migration_recorded": _BOOL,
@@ -2064,6 +2108,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     ),
     "backup-status": _schema(_BACKUP_STATUS_SCHEMA),
     "portal-settings": _schema(_PORTAL_SETTINGS_SCHEMA),
+    "portal-db-look": _schema(_PORTAL_DB_LOOK_SCHEMA),
     "resources": _schema(_RESOURCES_SCHEMA),
     "host-age-key": _schema(_HOST_AGE_SCHEMA),
     "secret-file-mode": _schema(_SECRET_STAT_SCHEMA),
@@ -3809,6 +3854,29 @@ def fmt_secret_file_mode(out: Out, results: Sequence[Raw]) -> None:
         out.put(f"secret_{slug}_age_days", max(0, int(now - int(mtime))) // 86400)
 
 
+_PORTAL_DB_LOOK_LINE: Final = re.compile(
+    r"(\d{1,9})\|(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z|none)\|([01])\Z"
+)
+
+
+def fmt_portal_db_look(out: Out, results: Sequence[Raw]) -> None:
+    """The migration count, the UTC time of the last migration (or `none`) and whether the approval
+    table exists, as the look login reads them. One line, fully matched; anything else prints
+    `portal_db_look_status: unreadable` and nothing of the answer.
+    """
+    answer = results[0]
+    single = answer.code == 0 and len(answer.lines) == 1
+    match = _PORTAL_DB_LOOK_LINE.fullmatch(answer.lines[0]) if single else None
+    if match is None:
+        out.put("portal_db_look_status", "unreadable")
+        return
+    count, last, table = match.groups()
+    out.put("portal_db_look_status", "read")
+    out.put("portal_db_look_migrations", count)
+    out.put("portal_db_look_last_migration", last)
+    out.put("portal_db_look_approval_table", table == "1")
+
+
 def fmt_portal_settings(out: Out, results: Sequence[Raw]) -> None:
     """The portal database's settings, placement and history: whether the migration that added them
     is recorded, the tables and the tenant role's grants on the history, and its row count.
@@ -4210,6 +4278,7 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "controller-pass": fmt_controller_pass,
     "backup-status": fmt_backup_status,
     "portal-settings": fmt_portal_settings,
+    "portal-db-look": fmt_portal_db_look,
     "resources": fmt_resources,
     "host-age-key": fmt_host_age_key,
     "secret-file-mode": fmt_secret_file_mode,
