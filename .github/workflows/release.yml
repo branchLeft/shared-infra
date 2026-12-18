@@ -162,7 +162,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    uses: branchLeft/github-workflows/.github/workflows/ansible-gated-apply.yml@809172b1979e60311c2c1ebf79ee25344acdb1b0 # v2.2.0
+    uses: branchLeft/github-workflows/.github/workflows/ansible-gated-apply.yml@v2.2.0
     with:
       environment: ansible-hosts
       plan-environment: ansible-plan
@@ -240,7 +240,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    uses: branchLeft/github-workflows/.github/workflows/ansible-gated-apply.yml@809172b1979e60311c2c1ebf79ee25344acdb1b0 # v2.2.0
+    uses: branchLeft/github-workflows/.github/workflows/ansible-gated-apply.yml@v2.2.0
     with:
       environment: ansible-hosts
       plan-environment: ansible-plan
