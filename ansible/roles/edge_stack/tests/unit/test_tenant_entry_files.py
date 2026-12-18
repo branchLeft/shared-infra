@@ -28,6 +28,7 @@ REPO = ROLE.parents[2]
 PROGRAM = REPO / "hetzner" / "edge-t" / "entry" / "branchleft_edge_entry.py"
 COMPOSE = REPO / "hetzner" / "edge-t" / "stack" / "compose.yml"
 BROKER_ENV = REPO / "ansible" / "roles" / "broker_deploy" / "templates" / "broker.env.j2"
+ADDRESS_PLAN = REPO / "hetzner-host" / "addressPlan.ts"
 
 
 def load_yaml(path: Path) -> object:
@@ -126,6 +127,28 @@ class PathsMatchTheProgram(unittest.TestCase):
     def test_the_zone_file_is_the_programs(self) -> None:
         self.assertEqual(text("edge_stack_entry_zones_file"), PROGRAM_MODULE.ZONES_FILE)
 
+    def test_the_targets_file_is_the_programs(self) -> None:
+        self.assertEqual(text("edge_stack_entry_targets_file"), PROGRAM_MODULE.TARGETS_FILE)
+
+    def test_the_targets_are_the_address_plans_tenant_app_hosts(self) -> None:
+        # The plan's TENANTS_HOST_IPS entries named app* are the tenant app hosts (render.md).
+        block = re.search(
+            r"export const TENANTS_HOST_IPS = \{(?P<body>.*?)\} as const;",
+            ADDRESS_PLAN.read_text(encoding="utf-8"),
+            re.S,
+        )
+        self.assertIsNotNone(block, "TENANTS_HOST_IPS is not in the address plan")
+        if block is None:
+            return
+        plan = dict(re.findall(r"^\s*(\w+): '([\d.]+)',", block.group("body"), re.M))
+        expected = sorted(address for name, address in plan.items() if name.startswith("app"))
+        targets = VARS["edge_stack_entry_targets"]
+        self.assertIsInstance(targets, dict)
+        if not isinstance(targets, dict):
+            return
+        self.assertEqual(sorted(targets), ["appHostIps"])
+        self.assertEqual(sorted(targets["appHostIps"]), expected)
+
     def test_the_program_is_installed_where_its_name_says(self) -> None:
         self.assertEqual(text("edge_stack_entry_program"), "/usr/local/sbin/branchleft-edge-entry")
 
@@ -206,6 +229,21 @@ class TasksHaveTheRightShape(unittest.TestCase):
         self.assertEqual([task for task in MAIN if "_tenant_entry.yml" in json.dumps(task)], [])
         for task in MAIN:
             self.assertTrue(str(task["when"]).startswith("edge_stack_enabled and "))
+
+    def test_the_targets_file_is_written_root_0644_after_the_directories_and_before_the_program(
+        self,
+    ) -> None:
+        arguments = params(task_named("Install the targets file the entry program reads"))
+        self.assertEqual(arguments["dest"], "{{ edge_stack_entry_targets_file }}")
+        self.assertEqual(
+            (arguments["owner"], arguments["group"], arguments["mode"]), ("root", "root", "0644")
+        )
+        self.assertIn("edge_stack_entry_targets", str(arguments["content"]))
+        self.assertIn("to_nice_json", str(arguments["content"]))
+        names = [str(task.get("name")) for task in TASKS]
+        targets = names.index("Install the targets file the entry program reads")
+        self.assertLess(names.index(DIRECTORY_TASKS["routes"]), targets)
+        self.assertLess(targets, names.index("Install the entry program"))
 
     def test_no_value_is_an_input(self) -> None:
         defaults = mapping(ROLE / "defaults" / "main.yml")
