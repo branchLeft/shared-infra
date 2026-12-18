@@ -5690,7 +5690,8 @@ def _message_text(node: ast.expr) -> str:
         return node.value
     if isinstance(node, ast.JoinedStr):
         return "".join(
-            part.value if isinstance(part, ast.Constant) else "PLACEHOLDER" for part in node.values
+            str(part.value) if isinstance(part, ast.Constant) else "PLACEHOLDER"
+            for part in node.values
         )
     raise AssertionError(ast.dump(node))
 
