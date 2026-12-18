@@ -483,6 +483,8 @@ class WhatMayBeCut(CutTestCase):
 
     def test_every_delivered_host_may_be_cut_and_no_other(self) -> None:
         for host in HOSTS:
+            if host == "ops1":  # held out under excluded while its routine apply fails
+                continue
             with self.subTest(host=host):
                 case = Case(host, "", named(f"{host}/2026.12.08.1", host))
                 self.assertIsNone(self.run_case(case))
@@ -643,7 +645,8 @@ class Rulesets(unittest.TestCase):
 
 
 class DeliveredList(unittest.TestCase):
-    def test_the_real_list_holds_the_eight_hosts_and_two_reasons(self) -> None:
+    def test_the_real_list_holds_the_seven_hosts_and_two_reasons(self) -> None:
+        # ops1 is held out under excluded while its routine apply fails (see delivered_hosts.json).
         found = rc.read_delivered()
         self.assertEqual(
             dict(found.routes),
@@ -655,10 +658,10 @@ class DeliveredList(unittest.TestCase):
                 "demo1": "push",
                 "edge1": "pull",
                 "edget": "pull",
-                "ops1": "pull",
             },
         )
-        self.assertEqual(sorted(found.excluded), ["mx1"])
+        self.assertIn("ops1", found.excluded)
+        self.assertEqual(sorted(found.excluded), ["mx1", "ops1"])
         self.assertEqual(sorted(found.not_enrolled), ["micros1"])
 
     def test_every_playbook_is_in_one_section_and_every_host_has_a_playbook(self) -> None:
