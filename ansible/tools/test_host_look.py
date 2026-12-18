@@ -5715,7 +5715,9 @@ class CaddyConfigTests(unittest.TestCase):
             patch.stop()
         self.tmp.cleanup()
 
-    def fake(self, ps: str, inspect: str, pid: str, calls: list[tuple[str, ...]]):
+    def fake(
+        self, ps: str, inspect: str, pid: str, calls: list[tuple[str, ...]]
+    ) -> look.Runner:
         def run(argv: Sequence[str], timeout: int) -> tuple[int, str]:
             calls.append(tuple(argv))
             if tuple(argv) == look.CADDY_PS_ARGV:
@@ -5728,7 +5730,9 @@ class CaddyConfigTests(unittest.TestCase):
 
         return run
 
-    def look_at(self, ps: str = "edge-caddy-1\n", inspect: str | None = None, pid: str = PID):
+    def look_at(
+        self, ps: str = "edge-caddy-1\n", inspect: str | None = None, pid: str = PID
+    ) -> tuple[dict[str, str], str, list[tuple[str, ...]]]:
         calls: list[tuple[str, ...]] = []
         text = look.run_check(
             "caddy-config", self.fake(ps, inspect or self.INSPECT, pid, calls), look.Files()
