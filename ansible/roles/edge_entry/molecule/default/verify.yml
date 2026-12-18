@@ -3,7 +3,7 @@
 # all in one container. The sshd permits forwarding, terminals and agents on its own side, so every
 # refusal below is the key line's or the account's doing, which are what the role makes.
 - name: Verify
-  hosts: all
+  hosts: edge_host
   gather_facts: false
   vars:
     edge_entry_verify_controller_body: "{{ scenario_controller_public.split(' ')[1] }}"

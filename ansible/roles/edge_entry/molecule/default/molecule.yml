@@ -27,6 +27,26 @@ platforms:
     keep_volumes: false
     labels:
       branchleft.role-test-run: '${ROLE_TEST_RUN_ID}'
+    groups:
+      - edge_host
+    # The two directories Caddy shares with the instance: its admin socket (the entry program
+    # connects to it) and the routes directory it imports. Both are the paths edge_stack gives them.
+    volumes:
+      - '${MOLECULE_EPHEMERAL_DIRECTORY}/edge-admin:/var/lib/branchleft/edge-admin'
+      - '${MOLECULE_EPHEMERAL_DIRECTORY}/edge-tenants:/etc/branchleft/edge-tenants'
+  # The real Caddy the tenant edge runs: the same base the edge image is built on (the Dockerfile's
+  # runtime stage, caddy 2.11.9-alpine), pinned by digest. It serves the admin API on the shared
+  # socket and nothing else. Its Caddyfile is the scenario's own, minimal (files/Caddyfile).
+  - name: 'edge-caddy-${ROLE_TEST_RUN_ID:-unset/use-the-harness}'
+    image: caddy:2.11.9-alpine@sha256:0bbb055bda6793c999bde78b1b5ce3e89f829fb031af2cf50056ea1246559fee
+    pre_build_image: true
+    keep_volumes: false
+    volumes:
+      - '${MOLECULE_EPHEMERAL_DIRECTORY}/edge-admin:/run/caddy-admin'
+      - '${MOLECULE_EPHEMERAL_DIRECTORY}/edge-tenants:/etc/caddy-tenants:ro'
+      - '${MOLECULE_PROJECT_DIRECTORY}/molecule/default/files/Caddyfile:/etc/caddy/Caddyfile:ro'
+    labels:
+      branchleft.role-test-run: '${ROLE_TEST_RUN_ID}'
 provisioner:
   name: ansible
   env:

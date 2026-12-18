@@ -35,7 +35,7 @@
         - stale
 
 - name: Prepare the instance
-  hosts: all
+  hosts: edge_host
   gather_facts: false
   tasks:
     - name: Install the SSH server and its client
@@ -143,6 +143,27 @@
         owner: root
         group: root
         mode: '0644'
+
+    # The Caddyfile the program loads, as edge_stack places it (the same file the Caddy container
+    # starts from), and the socket the Caddy container makes in the shared directory.
+    - name: Make the directory the Caddyfile lives in
+      ansible.builtin.file:
+        path: /opt/branchleft/edge/caddy
+        state: directory
+        mode: '0755'
+
+    - name: Put the Caddyfile the entry program loads
+      ansible.builtin.copy:
+        src: Caddyfile
+        dest: /opt/branchleft/edge/caddy/Caddyfile
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Wait for the Caddy container to make its admin socket
+      ansible.builtin.wait_for:
+        path: /var/lib/branchleft/edge-admin/admin.sock
+        timeout: 60
 
     # The tenant addresses the program may point a route at (README, "What the host supplies").
     # Not yet delivered by edge_stack on main: this places it so the verify can run, and the
