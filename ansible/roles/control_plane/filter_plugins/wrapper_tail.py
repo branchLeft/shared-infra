@@ -10,6 +10,13 @@ The redactor is loaded from the wrapper in hetzner/provision, not copied here.
 
 The withholding happens before the tail is taken, so a withheld line still counts toward the
 twelve. Each printed line is cut to LINE_CHARS characters.
+
+Any exception while filtering, including a wrapper file that cannot be loaded, makes the whole
+filter return one WITHHELD line. It never raises, so a templating error cannot stop the rescue.
+
+Accepted residuals, which the shape check lets through and the keywords and redactor do not catch:
+a lower-case hyphenated token of up to four groups (a name like `abc-def-ghi-jkl`), and a run of
+up to 12 digits (a number such as a short numeric ID). Neither has a secret's shape in practice.
 """
 
 from __future__ import annotations
@@ -90,7 +97,10 @@ def _printable(line: str) -> str:
 
 def wrapper_tail_for_log(lines: Iterable[str]) -> str:
     """Return the last TAIL_LINES lines, each withheld unless safe, joined by newlines."""
-    withheld = [_printable(line) for line in lines]
+    try:
+        withheld = [_printable(line) for line in lines]
+    except Exception:  # noqa: BLE001 - any failure must withhold the whole tail, never raise
+        return WITHHELD
     return "\n".join(withheld[-TAIL_LINES:])
 
 

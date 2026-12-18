@@ -11,13 +11,16 @@ import ast
 import base64
 import importlib.util
 import json
+import os
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, cast
 
 from jinja2 import Environment, StrictUndefined
 from ruamel.yaml import YAML
@@ -1057,6 +1060,22 @@ SINK_WRITE = "Write the journey mail sink token once, root:root mode 0400, never
 SINK_EMPTY = "Empty the generated journey mail sink token from memory after the write"
 
 
+class _CacheClear(Protocol):
+    """The cache_clear of a functools.cache wrapper."""
+
+    def cache_clear(self) -> None: ...
+
+
+class _WrapperTail(Protocol):
+    """The parts of filter_plugins/wrapper_tail.py the tests reach into."""
+
+    WRAPPER: Path
+    KEYWORD_NAMES: tuple[str, ...]
+    _redactor: _CacheClear
+
+    def wrapper_tail_for_log(self, lines: Iterable[str]) -> str: ...
+
+
 class _Condition(Protocol):
     """A compiled Jinja condition: called with the variables it reads."""
 
@@ -1921,8 +1940,10 @@ class WrapperTailTests(unittest.TestCase):
             "wrapper_tail", ROLE / "filter_plugins" / "wrapper_tail.py"
         )
         self.assertIsNotNone(spec)
-        self.filter_module = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
-        spec.loader.exec_module(self.filter_module)  # type: ignore[union-attr]
+        self.assertIsNotNone(spec)
+        module = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+        spec.loader.exec_module(module)  # type: ignore[union-attr]
+        self.filter_module = cast(_WrapperTail, module)
 
     def _rendered(self, registered: dict[str, object]) -> str:
         expression = str(_section(self.by_name[SHOW_WRAPPER_TAIL], "ansible.builtin.debug")["msg"])
@@ -1998,6 +2019,81 @@ class WrapperTailTests(unittest.TestCase):
         self.assertEqual(printed[-2], "<withheld>")
         self.assertTrue(all(len(line) <= 200 for line in printed))
         self.assertNotIn("secret-value", rendered)
+
+    def test_a_wrapper_that_cannot_load_gives_the_marker_and_raises_nothing(self) -> None:
+        original = self.filter_module.WRAPPER
+        self.addCleanup(setattr, self.filter_module, "WRAPPER", original)
+        self.addCleanup(self.filter_module._redactor.cache_clear)
+        self.filter_module.WRAPPER = Path("/nonexistent/branchleft_deploy.py")
+        self.filter_module._redactor.cache_clear()
+        self.assertEqual(self.filter_module.wrapper_tail_for_log(["exit code 1"]), "<withheld>")
+
+    def test_the_rescue_still_completes_when_the_print_cannot_load_the_wrapper(self) -> None:
+        """Run the rescue's print through ansible-playbook with the wrapper file absent.
+
+        The filter sits in a copy whose parent directory holds no hetzner/provision, so the
+        wrapper's path does not exist. The task after the print must still run.
+        """
+        ansible_playbook = Path(sys.executable).with_name("ansible-playbook")
+        if not ansible_playbook.exists():
+            found = shutil.which("ansible-playbook")
+            self.assertIsNotNone(found)
+            ansible_playbook = Path(str(found))
+        expression = str(_section(self.by_name[SHOW_WRAPPER_TAIL], "ansible.builtin.debug")["msg"])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            filter_dir = root / "a" / "b" / "c" / "d" / "filter_plugins"
+            filter_dir.mkdir(parents=True)
+            shutil.copy(ROLE / "filter_plugins" / "wrapper_tail.py", filter_dir / "wrapper_tail.py")
+            marker = root / "after.txt"
+            play = [
+                {
+                    "hosts": "localhost",
+                    "gather_facts": False,
+                    "connection": "local",
+                    "vars": {
+                        "control_plane_stack_start_failed": True,
+                        "control_plane_wrapper_start": {
+                            "stdout_lines": [],
+                            "stderr_lines": ["exit code 1", "SMTP_PW=hunter2hunter2"],
+                        },
+                    },
+                    "tasks": [
+                        {
+                            "name": SHOW_WRAPPER_TAIL,
+                            "ansible.builtin.debug": {"msg": expression},
+                            "when": "control_plane_stack_start_failed | ansible.builtin.bool",
+                            "failed_when": False,
+                        },
+                        {
+                            "name": "The task after the print",
+                            "ansible.builtin.copy": {"dest": str(marker), "content": "reached"},
+                        },
+                    ],
+                }
+            ]
+            playbook = root / "play.yml"
+            playbook.write_text(json.dumps(play), encoding="utf-8")
+            env = {
+                **os.environ,
+                "ANSIBLE_FILTER_PLUGINS": str(filter_dir),
+                "ANSIBLE_LOCAL_TEMP": str(root / "local-temp"),
+                "ANSIBLE_HOST_KEY_CHECKING": "False",
+            }
+            # The command is this test's own fixed ansible-playbook, not untrusted input.
+            result = subprocess.run(  # noqa: S603
+                [str(ansible_playbook), "-i", "localhost,", str(playbook)],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=300,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("<withheld>", result.stdout)
+            self.assertNotIn("hunter2", result.stdout)
+            self.assertEqual(marker.read_text(encoding="utf-8"), "reached")
 
 
 if __name__ == "__main__":
