@@ -45,8 +45,8 @@ PLAN_ENVIRONMENT = "ansible-plan"
 # every pushed host (the workflow takes one path), held here once: both callers pass it and the
 # drift caller's test imports it.
 PUSH_PLAYBOOK = "ansible/playbooks/demo1.yml"
-# The one name the delivery's value may go to a pushed host under: the receiver files it by name
-# (issue branchLeft/workspace#5158). Both release calls pass it with the secret below.
+# The one name the delivery's value may go to a pushed host under: the receiver files it by name.
+# Both release calls pass it with the secret below.
 PUSH_DELIVERY_NAME = "demo1-dns-token"
 # The role-directories input both release calls pass: every role and pattern. Each call sets
 # run-shards-on-delivery to false, so no shard runs with these globs; they state the full set.
