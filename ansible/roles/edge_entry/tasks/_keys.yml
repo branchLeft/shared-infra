@@ -1,0 +1,13 @@
+---
+# The whole file is this one line, so a key that is not declared is not left behind. Root's, with
+# the account's group able to read it, because sshd reads it as the account. The diff is hidden
+# like the key (ANS-16); the line's shape is held by the unit tests and the container test.
+- name: Install the controller's key, restricted and forced to the entry program
+  ansible.builtin.template:
+    src: authorized_keys.j2
+    dest: '{{ edge_entry_authorized_keys }}'
+    owner: root
+    group: '{{ edge_entry_user }}'
+    mode: '0640'
+  no_log: true
+  diff: false

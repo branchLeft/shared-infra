@@ -1,0 +1,27 @@
+---
+# The edge_stack role installs the program; this role only reads that it is there. Root's, a regular
+# file, executable by root and writable by nobody else, because sudo will run it as root for an
+# account that must never be able to replace it. A host without it is refused by name, before the
+# account or the key is touched.
+- name: Look at the entry program
+  ansible.builtin.stat:
+    path: '{{ edge_entry_program }}'
+    get_checksum: false
+  register: edge_entry_program_stat
+
+# In check mode the edge_stack role has only reported what it would install in the same run, so on
+# a first plan the program is not yet there to read. The reason is stated here (ANS-10); a real run
+# always has it, and a real run without it stops.
+- name: Refuse a host whose entry program is missing, not root's, or writable by another account
+  ansible.builtin.assert:
+    that:
+      - ansible_check_mode or edge_entry_program_stat.stat.exists
+      - ansible_check_mode or edge_entry_program_stat.stat.isreg
+      - ansible_check_mode or edge_entry_program_stat.stat.uid == 0
+      - ansible_check_mode or edge_entry_program_stat.stat.xusr
+      - ansible_check_mode or not edge_entry_program_stat.stat.wgrp
+      - ansible_check_mode or not edge_entry_program_stat.stat.woth
+    quiet: true
+    fail_msg: >-
+      {{ edge_entry_program }} is not there, or is not a regular file owned by root that only root
+      can write. The edge_stack role installs it (tenant profile); this role never does.

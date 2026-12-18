@@ -1,0 +1,25 @@
+---
+# One ssh connection from inside the container to its own sshd, and what came of it, in
+# edge_entry_ssh (rc, stdout, stderr). Inputs, all optional: ssh_key (the key pair's name, default
+# controller), ssh_user (default the entry account), ssh_flags (extra client options, a list),
+# ssh_request (the remote command, sent after a double dash as one argument so every character of
+# it reaches the server's SSH_ORIGINAL_COMMAND), ssh_stdin. A request that is not given is a
+# connection with no command. The run never fails here: the caller judges rc, stdout and stderr.
+- name: Connect with the key
+  ansible.builtin.command:
+    argv: >-
+      {{ ['timeout', '--kill-after=5', '60', 'ssh',
+      '-i', scenario_container_key_dir ~ '/' ~ (ssh_key | default('controller')),
+      '-p', scenario_ssh_port | string,
+      '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=no',
+      '-o', 'UserKnownHostsFile=/dev/null', '-o', 'GlobalKnownHostsFile=/dev/null',
+      '-o', 'LogLevel=ERROR', '-o', 'ConnectTimeout=10', '-o', 'IdentityAgent=none']
+      + (ssh_flags | default([]))
+      + [(ssh_user | default(scenario_user)) ~ '@127.0.0.1']
+      + (['--', ssh_request] if ssh_request is defined else []) }}
+    stdin: "{{ ssh_stdin | default('') }}"
+    stdin_add_newline: false
+  register: edge_entry_ssh
+  changed_when: false
+  failed_when: false
+  check_mode: false

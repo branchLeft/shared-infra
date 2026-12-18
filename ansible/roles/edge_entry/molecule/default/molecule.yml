@@ -1,0 +1,97 @@
+---
+# The role's container-only test (ANS-15). The harness in ansible/harness sets
+# ROLE_TEST_RUN_ID, so the instance name is unique to one run and a destroy can
+# only ever remove this run's container.
+dependency:
+  name: galaxy
+  # The harness installs the pinned collections before it starts Molecule.
+  enabled: false
+driver:
+  name: docker
+platforms:
+  - name: 'role-test-${ROLE_TEST_RUN_ID:-unset/use-the-harness}'
+    # Third-party test base with the same Debian release as the production
+    # hosts, trusted by digest (see the role README). The digest is the pin; the
+    # tag is informational and may since have moved on. It has sudo, visudo and
+    # Python in it. The scenario does not need systemd, so it sets none of the
+    # settings that run systemd: no cgroup mount, no cgroup namespace mode and no
+    # tmpfs. No privileged mode and no added capabilities.
+    image: geerlingguy/docker-debian13-ansible:latest@sha256:979c0d5e12b0035fff1c46bd4dfd00d67cd82fa48035194f14f32e01c8c02372
+    # Pre-built, so that the reference can carry a digest.
+    pre_build_image: true
+    # A plain sleep keeps the container alive so Ansible can run in it; the
+    # image's own command starts systemd, which needs settings granted nowhere here.
+    command: sleep infinity
+    # The image declares /sys/fs/cgroup as a volume, so Docker makes an anonymous
+    # volume for every container. Without this each run would leave one behind.
+    keep_volumes: false
+    labels:
+      branchleft.role-test-run: '${ROLE_TEST_RUN_ID}'
+    groups:
+      - edge_host
+    # The two directories Caddy shares with the instance: its admin socket (the entry program
+    # connects to it) and the routes directory it imports. Both are the paths edge_stack gives them.
+    # Named volumes, not host directories: the files in them are root's, which the runner cannot
+    # delete, and cleanup.yml removes them by run id.
+    volumes:
+      - 'edge-admin-${ROLE_TEST_RUN_ID:-unset}:/var/lib/branchleft/edge-admin'
+      - 'edge-tenants-${ROLE_TEST_RUN_ID:-unset}:/etc/branchleft/edge-tenants'
+  # The real Caddy the tenant edge runs: the same base the edge image is built on (the Dockerfile's
+  # runtime stage, caddy 2.11.9-alpine), pinned by digest. It serves the admin API on the shared
+  # socket and nothing else. Its Caddyfile is the scenario's own, minimal (files/Caddyfile).
+  - name: 'edge-caddy-${ROLE_TEST_RUN_ID:-unset/use-the-harness}'
+    image: caddy:2.11.9-alpine@sha256:0bbb055bda6793c999bde78b1b5ce3e89f829fb031af2cf50056ea1246559fee
+    pre_build_image: true
+    keep_volumes: false
+    # The image has no bash, which the driver's default command needs; Caddy itself is the process.
+    command: caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+    volumes:
+      - 'edge-admin-${ROLE_TEST_RUN_ID:-unset}:/run/caddy-admin'
+      - 'edge-tenants-${ROLE_TEST_RUN_ID:-unset}:/etc/caddy-tenants:ro'
+      - '${MOLECULE_PROJECT_DIRECTORY}/molecule/default/files/Caddyfile:/etc/caddy/Caddyfile:ro'
+    labels:
+      branchleft.role-test-run: '${ROLE_TEST_RUN_ID}'
+provisioner:
+  name: ansible
+  env:
+    # Every Ansible run of this scenario appends its output to one log on the controller, and
+    # verify reads it. Verbosity 1 prints each task's result with the arguments it was given, so a
+    # task that handles key material and lacks no_log shows the key in the log, and verify fails
+    # (ANS-16).
+    ANSIBLE_LOG_PATH: '${MOLECULE_EPHEMERAL_DIRECTORY}/ansible.log'
+    ANSIBLE_VERBOSITY: '1'
+    # Print the diff of every run, not only of a run started with --diff. verify reads the sudoers
+    # diff from the log. A task that handles key material hides its diff with diff: false (ANS-16).
+    ANSIBLE_DIFF_ALWAYS: 'true'
+  inventory:
+    group_vars:
+      all:
+        # Written out here, not read from the role, so a changed value in the role fails the
+        # comparison.
+        scenario_user: edge-entry
+        scenario_home: /home/edge-entry
+        scenario_ssh_dir: /home/edge-entry/.ssh
+        scenario_authorized_keys: /home/edge-entry/.ssh/authorized_keys
+        scenario_sudoers_path: /etc/sudoers.d/edge-entry
+        scenario_program: /usr/local/sbin/branchleft-edge-entry
+        scenario_descriptor_dir: /var/lib/branchleft/edge-descriptors
+        scenario_routes_dir: /etc/branchleft/edge-tenants
+        scenario_zones_file: /etc/branchleft/edge-zones.json
+        scenario_ssh_port: 2222
+        # Private halves live in the container only, where the ssh client runs.
+        scenario_container_key_dir: /root/throwaway-keys
+        scenario_marker: /tmp/edge-entry-hostile-marker
+        scenario_key_dir: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/throwaway-keys"
+        scenario_log_path: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/ansible.log"
+        scenario_controller_public: "{{ lookup('ansible.builtin.file', scenario_key_dir ~ '/controller.pub') }}"
+        scenario_other_public: "{{ lookup('ansible.builtin.file', scenario_key_dir ~ '/other.pub') }}"
+        scenario_stale_public: "{{ lookup('ansible.builtin.file', scenario_key_dir ~ '/stale.pub') }}"
+        scenario_program_source: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}/../../../hetzner/edge-t/entry/branchleft_edge_entry.py"
+        scenario_sudoers_lines:
+          - 'Defaults!/usr/local/sbin/branchleft-edge-entry env_keep += "SSH_ORIGINAL_COMMAND"'
+          - 'edge-entry ALL=(root) NOPASSWD: /usr/local/sbin/branchleft-edge-entry --from-ssh'
+        scenario_key_line: >-
+          restrict,command="/usr/bin/sudo -n /usr/local/sbin/branchleft-edge-entry --from-ssh"
+          {{ scenario_controller_public }}
+verifier:
+  name: ansible

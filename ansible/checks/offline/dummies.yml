@@ -171,6 +171,10 @@ overrides:
   db_t1_tenant_depart_entry_address:
     type: str
     value: 192.0.2.20
+  # The tenant edge's entry account takes the controller's key: a throwaway public key, no comment.
+  edge_entry_key:
+    type: str
+    value: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF3xICRFpjKLiQq57/folErnf7oXJM0jK69qF5sHHm10
   tenant_depart_entry_key:
     type: str
     value: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF3xICRFpjKLiQq57/folErnf7oXJM0jK69qF5sHHm10
