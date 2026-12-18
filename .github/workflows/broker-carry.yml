@@ -37,9 +37,11 @@ jobs:
     name: Verify and carry the newest broker release
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # The writes (the branch push and the pull request) use the App token minted below, not this
+    # token. This token only reads: the release tags and the open pull requests.
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
+      pull-requests: read
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
