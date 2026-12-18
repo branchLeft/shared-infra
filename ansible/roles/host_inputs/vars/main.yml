@@ -101,7 +101,7 @@ host_inputs_required_by_host:
 
 # The escrow class of each input of host_inputs_required_by_host, under its host, one line per
 # row name and no other (checks/test_host_inputs_registry.py fails when they disagree). "all" means
-# the owner's ruling of workspace#5039: the host secret has an escrow copy kept outside its host. The
+# the owner's ruling of 18 Dec 2026: the host secret has an escrow copy kept outside its host. The
 # only value the check allows today is all.
 host_inputs_escrow_by_host:
   edge1:

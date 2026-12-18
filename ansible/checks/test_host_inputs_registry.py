@@ -23,8 +23,8 @@ LOADER = "host_inputs"
 ROW_VAR = "host_inputs_required_by_host"
 OPTIONAL_VAR = "host_inputs_optional_by_host"
 ESCROW_VAR = "host_inputs_escrow_by_host"
-# The only escrow class an input may carry today (workspace#5039). A class added later is
-# an edit here.
+# The only escrow class an input may carry today (the owner's ruling of 18 Dec 2026).
+# A class added later is an edit here.
 ESCROW_ALLOWED = frozenset(("all",))
 SET_TASK_PREFIX = "Set each input"
 VALUE_EXPRESSION = "{{{{ host_inputs_doc['{key}'] | default(omit) }}}}"
