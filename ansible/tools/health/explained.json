@@ -297,13 +297,6 @@
     },
     {
       "host": "edget",
-      "kind": "compose",
-      "name": "edge",
-      "reason": "off on edget: owner_vars/edget.yml sets edge_stack_enabled to false, so the role's edge stack tasks are skipped there",
-      "file": "ansible/owner_vars/edget.yml"
-    },
-    {
-      "host": "edget",
       "kind": "unit",
       "name": "branchleft-docker-user-policy.service",
       "reason": "not delivered on edget: deploy_tooling installs the policy program and its unit only for deploy_tooling_host_class app, and edget is class internal (ansible/playbooks/edget.yml)",
