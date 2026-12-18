@@ -5371,6 +5371,22 @@ class SecretFileModeTests(unittest.TestCase):
         self.assertEqual(mode, "0600")
         self.assertTrue(mtime.isdigit())
 
+    def test_a_symlink_at_a_listed_path_is_not_regular(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as scratch:
+            target = Path(scratch) / "real.env"
+            target.write_text("TOKEN=planted\n", encoding="utf-8")
+            target.chmod(0o600)
+            link = Path(scratch) / "link.env"
+            link.symlink_to(target)
+            raw = look.Files().secret_stat(str(link))
+        self.assertEqual(raw.code, 3)
+        out = look.Out(look.SCHEMAS["secret-file-mode"])
+        look.fmt_secret_file_mode(out, [raw] * len(look.SECRET_STAT_FILES))
+        self.assertIn("_state: not-regular", out.text())
+        self.assertNotIn("_mode:", out.text())
+
     def test_an_absent_file_prints_absent_and_no_mode(self) -> None:
         out = look.Out(look.SCHEMAS["secret-file-mode"])
         look.fmt_secret_file_mode(out, [look.Raw(1)] * len(look.SECRET_STAT_FILES))

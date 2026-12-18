@@ -348,9 +348,9 @@ SECRET_STAT_FILES: Final[tuple[tuple[str, str], ...]] = (
     ("channel_key", "/etc/branchleft/content-safety/channel-signing.key"),  # ops1
     ("db_exporter", "/etc/branchleft/db-exporter.my.cnf"),  # db1
     ("db_tunnel_key", "/etc/branchleft/db-tunnel/id_ed25519"),  # db1
-    ("dbt1_env", "/etc/branchleft/dbt1.env"),  # dbt1
+    ("dbt1_env", "/etc/branchleft/dbt1.env"),  # dbt1: owner-placed; the db_t1 role only stats it
     ("edge_env", "/etc/branchleft/edge.env"),  # edge1
-    ("broker_tunnel_key", "/etc/branchleft/broker-tunnel/id_ed25519"),  # demo1
+    ("broker_tunnel_key", "/etc/branchleft/broker-tunnel/id_ed25519"),  # ops1
 )
 SECRET_STAT_PATHS: Final[frozenset[str]] = frozenset(path for _slug, path in SECRET_STAT_FILES)
 # The only directories a digested file may sit in, and the file names never digested whatever the
