@@ -178,8 +178,7 @@ class CheckBrokerAttestationTest(unittest.TestCase):
     def test_signer_from_other_workflow_refuses(self) -> None:
         """A signer that is not the release workflow refuses."""
         ci_signer = (
-            "https://github.com/branchLeft/ghost-platform/.github/workflows/ci.yml"
-            f"@refs/tags/{TAG}"
+            f"https://github.com/branchLeft/ghost-platform/.github/workflows/ci.yml@refs/tags/{TAG}"
         )
         self.mutate(lambda r: certificate_of(r).update(buildSignerURI=ci_signer))
         self.assert_refused("signer_differs")
