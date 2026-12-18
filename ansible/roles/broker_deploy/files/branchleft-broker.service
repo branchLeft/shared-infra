@@ -6,7 +6,7 @@
 [Unit]
 Description=branchLeft demo-host broker
 Documentation=https://github.com/branchLeft/ghost-platform/blob/main/services/broker/RUNBOOK-broker-deploy.md
-After=network.target
+After=network.target systemd-tmpfiles-setup.service
 # A broker stuck in a fast crash loop is an operator problem, not something
 # this unit should paper over by respawning it forever at the sudoers
 # boundary's own front door. systemd reads these two keys only under [Unit].
@@ -22,14 +22,6 @@ EnvironmentFile=/etc/branchleft/broker.env
 WorkingDirectory=/opt/branchleft/broker/current
 # --preserve-symlinks-main: see systemd/README.md.
 ExecStart=/opt/branchleft/broker/node/bin/node --preserve-symlinks-main /opt/branchleft/broker/current/broker.mjs
-
-# The slot wrapper (run as root through sudo, inside this unit's mount namespace)
-# takes its per-slot flock in /run/branchleft. The "+" runs this one fixed command
-# outside the sandbox, as root, so the directory is root:root 0755 and exists before
-# the namespace below bind-mounts it writable. It is root's and not the broker's on
-# purpose: the wrapper, as root, opens a lock file there for writing, and a directory
-# the broker owned would let it plant a link there.
-ExecStartPre=+/usr/bin/install -d -m 0755 -o root -g root /run/branchleft
 
 Restart=on-failure
 RestartSec=5s
@@ -66,7 +58,11 @@ RemoveIPC=yes
 # writable here so this unit does not itself regress that path once it
 # exists.
 #
-# /run/branchleft is the wrapper's lock directory (`_acquire_slot_lock`: every start,
+# /run/branchleft is the wrapper's lock directory, root's, made by systemd-tmpfiles from
+# branchleft-broker.conf (not by ExecStartPre: ReadWritePaths needs it before the namespace is
+# built, so ExecStartPre cannot create it; 226/NAMESPACE). It is root's and not the broker's on
+# purpose: the wrapper, as root, opens a lock file there for writing, and a directory the broker
+# owned would let it plant a link there. (`_acquire_slot_lock`: every start,
 # stop and reset opens its lock file there for writing, before any systemctl call), and
 # /var/lib/docker/volumes is what a reset empties (`DOCKER_VOLUME_ROOT`). Without them
 # the sudo-elevated wrapper fails with `[Errno 30] Read-only file system`, root or not,

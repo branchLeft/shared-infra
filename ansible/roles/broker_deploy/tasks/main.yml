@@ -234,6 +234,28 @@
   register: broker_deploy_unit_result
   notify: Reload systemd manager
 
+# The unit cannot create its lock directory (ReadWritePaths needs it first), so the tmpfiles entry
+# does, at boot and here.
+- name: Install the tmpfiles entry that makes the wrapper's lock directory
+  ansible.builtin.copy:
+    src: branchleft-broker.conf
+    dest: /etc/tmpfiles.d/branchleft-broker.conf
+    owner: root
+    group: root
+    mode: '0644'
+
+# Skipped in check mode (ANS-10): the directory is made by this command, which a plan does not run,
+# so the plan shows no creation. changed_when is false because the command's own output does not say
+# whether it made anything, and the directory's presence is what the unit needs.
+- name: Make the wrapper's lock directory now, as the entry makes it at boot
+  ansible.builtin.command:
+    argv:
+      - systemd-tmpfiles
+      - --create
+      - /etc/tmpfiles.d/branchleft-broker.conf
+  changed_when: false
+  when: not ansible_check_mode
+
 - name: Load queued unit changes before the broker is started
   ansible.builtin.meta: flush_handlers
 

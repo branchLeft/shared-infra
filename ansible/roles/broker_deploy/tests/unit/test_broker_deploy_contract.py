@@ -276,6 +276,69 @@ class Unit(unittest.TestCase):
                 self.assertEqual(found.get(key), ["Unit"])
 
 
+TMPFILES_SRC = ROLE / "files" / "branchleft-broker.conf"
+TMPFILES_DEST = "/etc/tmpfiles.d/branchleft-broker.conf"
+LOCK_DIR_LINE = "d /run/branchleft 0755 root root -"
+
+
+class LockDirectoryTmpfiles(unittest.TestCase):
+    """The lock directory is made by tmpfiles, before the unit's namespace is built.
+
+    A ReadWritePaths entry must exist when systemd builds the namespace (226/NAMESPACE otherwise),
+    so the unit cannot create it with ExecStartPre; ghost-platform PR 1472 proved this on a real
+    systemd boot.
+    """
+
+    def test_no_exec_start_pre_creates_a_read_write_path(self) -> None:
+        unit = (ROLE / "files" / "branchleft-broker.service").read_text(encoding="utf-8")
+        pre = re.findall(r"^ExecStartPre=(.*)$", unit, flags=re.MULTILINE)
+        writable = re.findall(r"^ReadWritePaths=(.*)$", unit, flags=re.MULTILINE)[0].split()
+        for command in pre:
+            for path in writable:
+                with self.subTest(path=path):
+                    self.assertNotIn(path, command)
+
+    def test_the_tmpfiles_file_declares_the_lock_directory_as_root(self) -> None:
+        self.assertTrue(TMPFILES_SRC.is_file())
+        lines = [
+            line.strip()
+            for line in TMPFILES_SRC.read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        ]
+        self.assertIn(LOCK_DIR_LINE, lines)
+
+    def test_the_unit_starts_after_tmpfiles_setup(self) -> None:
+        unit = (ROLE / "files" / "branchleft-broker.service").read_text(encoding="utf-8")
+        after = re.findall(r"^After=(.*)$", unit, flags=re.MULTILINE)
+        self.assertIn("systemd-tmpfiles-setup.service", " ".join(after).split())
+
+    def test_the_role_installs_the_tmpfiles_file_and_creates_the_directory_before_the_start(
+        self,
+    ) -> None:
+        main = tasks(ROLE / "tasks" / "main.yml")
+        copied = [
+            index
+            for index, task in enumerate(main)
+            if isinstance(task.get("ansible.builtin.copy"), dict)
+            and cast("dict[str, object]", task["ansible.builtin.copy"]).get("dest") == TMPFILES_DEST
+        ]
+        created = [
+            index
+            for index, task in enumerate(main)
+            if isinstance(task.get("ansible.builtin.command"), dict)
+            and cast("dict[str, object]", task["ansible.builtin.command"]).get("argv")
+            == ["systemd-tmpfiles", "--create", TMPFILES_DEST]
+        ]
+        names = [task.get("name") for task in main]
+        start = names.index(
+            "Start the broker, restart it when what it runs changed, and wait for its answer"
+        )
+        self.assertEqual(len(copied), 1)
+        self.assertEqual(len(created), 1)
+        self.assertLess(copied[0], created[0])
+        self.assertLess(created[0], start)
+
+
 class DemoGateCounter(unittest.TestCase):
     """The role creates the traffic counter directory with the gate's owner and mode."""
 
