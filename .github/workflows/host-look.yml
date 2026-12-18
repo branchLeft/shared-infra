@@ -64,6 +64,7 @@ on:
           - listeners
           - portal-settings
           - resources
+          - secret-file-mode
           - ssh-effective
           - unit-status
           - units

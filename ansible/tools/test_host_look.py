@@ -1315,7 +1315,14 @@ class FieldSabotageTests(unittest.TestCase):
                 elif isinstance(step, look.Fact):
                     raw_text += "".join(HostileFiles().fact(step.name).lines)
             # host-age-key's fixture is a public key, not a planted value: not counted here.
-            if check not in ("delivery", "files-sha256", "etc-branchleft", "host-age-key"):
+            # secret-file-mode reads metadata only (SecretStat), so it has no planted text to find.
+            if check not in (
+                "delivery",
+                "files-sha256",
+                "etc-branchleft",
+                "host-age-key",
+                "secret-file-mode",
+            ):
                 self.assertTrue(any(plant in raw_text for plant in PLANTS), check)
 
 
@@ -5319,6 +5326,96 @@ class ResourcesTests(unittest.TestCase):
         self.assertIn("MemTotal:", raw.lines[1])
         self.assertEqual(raw.lines[3], "absent none none")
         self.assertRegex(raw.lines[4], r"^ok \d+ \d+$")
+
+
+class SecretFileModeTests(unittest.TestCase):
+    """Mode, owner, group and age of each host-only secret file, from its metadata alone. The file
+    is never opened. Red before the check, green after."""
+
+    def test_the_check_is_one_secret_stat_per_listed_file(self) -> None:
+        self.assertEqual(
+            look.CHECKS["secret-file-mode"],
+            tuple(look.SecretStat(path) for _slug, path in look.SECRET_STAT_FILES),
+        )
+
+    def test_only_the_listed_paths_pass_the_read_only_rules(self) -> None:
+        for _slug, path in look.SECRET_STAT_FILES:
+            look.assert_read_only(look.SecretStat(path))
+        for path in ("/etc/branchleft/secrets/stripe-live-key", "/etc/passwd"):
+            with self.subTest(path), self.assertRaises(look.NotReadOnly):
+                look.assert_read_only(look.SecretStat(path))
+
+    def test_the_listed_paths_are_the_roles_paths(self) -> None:
+        paths = dict(look.SECRET_STAT_FILES)
+        self.assertEqual(paths["edge_env"], "/etc/branchleft/edge.env")
+        edge = (ROOT / "ansible/roles/edge_stack/vars/main.yml").read_text(encoding="utf-8")
+        self.assertIn("edge_stack_env_file: /etc/branchleft/edge.env", edge)
+        tunnel = (ROOT / "ansible/roles/tunnel_account/vars/main.yml").read_text(encoding="utf-8")
+        self.assertIn("tunnel_account_key_dir: /etc/branchleft/db-tunnel", tunnel)
+        self.assertIn("tunnel_account_key_file: '{{ tunnel_account_key_dir }}/id_ed25519'", tunnel)
+
+    def test_the_stat_never_opens_the_file(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as scratch:
+            secret = Path(scratch) / "x.env"
+            secret.write_text("TOKEN=planted\n", encoding="utf-8")
+            secret.chmod(0o600)
+            with (
+                mock.patch("builtins.open", side_effect=AssertionError("opened")),
+                mock.patch.object(Path, "read_bytes", side_effect=AssertionError("read")),
+                mock.patch.object(Path, "read_text", side_effect=AssertionError("read")),
+            ):
+                raw = look.Files().secret_stat(str(secret))
+        self.assertEqual(raw.code, 0)
+        mode, _uid, _gid, mtime = raw.lines[0].split()
+        self.assertEqual(mode, "0600")
+        self.assertTrue(mtime.isdigit())
+
+    def test_a_symlink_at_a_listed_path_is_not_regular(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as scratch:
+            target = Path(scratch) / "real.env"
+            target.write_text("TOKEN=planted\n", encoding="utf-8")
+            target.chmod(0o600)
+            link = Path(scratch) / "link.env"
+            link.symlink_to(target)
+            raw = look.Files().secret_stat(str(link))
+        self.assertEqual(raw.code, 3)
+        out = look.Out(look.SCHEMAS["secret-file-mode"])
+        look.fmt_secret_file_mode(out, [raw] * len(look.SECRET_STAT_FILES))
+        self.assertIn("_state: not-regular", out.text())
+        self.assertNotIn("_mode:", out.text())
+
+    def test_an_absent_file_prints_absent_and_no_mode(self) -> None:
+        out = look.Out(look.SCHEMAS["secret-file-mode"])
+        look.fmt_secret_file_mode(out, [look.Raw(1)] * len(look.SECRET_STAT_FILES))
+        text = out.text()
+        self.assertEqual(text.count("_state: absent"), len(look.SECRET_STAT_FILES))
+        self.assertNotIn("_mode:", text)
+
+    def test_a_present_file_prints_mode_owner_group_and_age_days(self) -> None:
+        import time
+
+        slug, _path = look.SECRET_STAT_FILES[0]
+        results = [look.Raw(1)] * len(look.SECRET_STAT_FILES)
+        results[0] = look.Raw(0, (f"0600 0 0 {int(time.time()) - 3 * 86400}",))
+        out = look.Out(look.SCHEMAS["secret-file-mode"])
+        look.fmt_secret_file_mode(out, results)
+        fields = dict(allowed_lines("secret-file-mode", out.text()))
+        self.assertEqual(fields[f"secret_{slug}_state"], "present")
+        self.assertEqual(fields[f"secret_{slug}_mode"], "0600")
+        self.assertEqual(fields[f"secret_{slug}_owner"], "0")
+        self.assertEqual(fields[f"secret_{slug}_group"], "0")
+        self.assertEqual(fields[f"secret_{slug}_age_days"], "3")
+
+    def test_every_printed_line_is_allowed_by_the_schema(self) -> None:
+        out = look.Out(look.SCHEMAS["secret-file-mode"])
+        look.fmt_secret_file_mode(out, [look.Raw(0, ("0400 0 0 0",))] * len(look.SECRET_STAT_FILES))
+        for line in out.text().splitlines():
+            name, _, value = line.partition(": ")
+            self.assertTrue(look.field_ok(look.SCHEMAS["secret-file-mode"], name, value), line)
 
 
 class DockerUserChainTests(unittest.TestCase):
