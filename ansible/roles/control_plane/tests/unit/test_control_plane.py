@@ -1783,16 +1783,19 @@ class FrontDoorInputTests(unittest.TestCase):
         )
         return rendered.strip() == "True"
 
-    def test_the_interpolation_file_says_the_front_door_runs_only_when_it_is_not_held(self) -> None:
+    def test_the_front_door_is_not_rendered_in_the_interpolation_file_whatever_the_inputs(
+        self,
+    ) -> None:
+        # Removed until switch-on (owner ruling): the line is FRONTDOOR_SCALE=0 whatever the inputs.
         expression = str(_vars()["control_plane_project_env_frontdoor"])
-        self.assertIn("FRONTDOOR_SCALE=", expression)
+        self.assertEqual(expression, "FRONTDOOR_SCALE=0")
         environment = _frontdoor_environment()
-        for held, value in ((True, "0"), (False, "1")):
+        for held in (True, False):
             with self.subTest(held=held):
                 rendered = environment.from_string(expression).render(
                     control_plane_frontdoor_held=held
                 )
-                self.assertEqual(rendered, f"FRONTDOOR_SCALE={value}")
+                self.assertEqual(rendered, "FRONTDOOR_SCALE=0")
         content = (
             "{{ control_plane_project_env_disabled }}{{ control_plane_project_env_frontdoor }}"
             '{{ "\\n" }}'
@@ -1809,7 +1812,7 @@ class FrontDoorInputTests(unittest.TestCase):
         console_line = "CONSOLE_PROVISIONING_CREDENTIAL_FILE=/run/provisioning/owner/credential"
         for enabled, held, expected in (
             (False, True, "PROVISIONING_SCALE=0\nFRONTDOOR_SCALE=0\n"),
-            (True, False, console_line + "\nFRONTDOOR_SCALE=1\n"),
+            (True, False, console_line + "\nFRONTDOOR_SCALE=0\n"),
         ):
             with self.subTest(enabled=enabled, held=held):
                 rendered = (
@@ -1823,19 +1826,19 @@ class FrontDoorInputTests(unittest.TestCase):
                         control_plane_project_env_disabled=str(
                             self.variables["control_plane_project_env_disabled"]
                         ),
-                        control_plane_project_env_frontdoor=(
-                            "FRONTDOOR_SCALE=" + ("0" if held else "1")
-                        ),
+                        control_plane_project_env_frontdoor="FRONTDOOR_SCALE=0",
                     )
                 )
                 self.assertTrue(rendered.endswith(expected), repr(rendered))
                 self.assertNotIn(" FRONTDOOR", rendered)
 
-    def test_the_front_door_is_scaled_by_that_line_and_is_off_without_it(self) -> None:
+    def test_the_front_door_is_pinned_to_zero_replicas_and_not_read_from_the_env_file(self) -> None:
         compose = _load(STACK / "compose.yml")
         if not isinstance(compose, Mapping):
             self.fail("compose.yml is not a mapping")
-        self.assertEqual(compose["services"]["frontdoor"]["scale"], "${FRONTDOOR_SCALE:-0}")
+        # Removed until switch-on: zero replicas, so the service is defined but runs no container.
+        self.assertEqual(compose["services"]["frontdoor"]["scale"], 0)
+        self.assertNotIn("FRONTDOOR_SCALE", (STACK / "compose.yml").read_text())
 
     def test_a_held_front_door_leaves_its_own_credential_out_of_the_secret_refusal(self) -> None:
         task = self.by_name[SECRETS_MISSING_FACT]

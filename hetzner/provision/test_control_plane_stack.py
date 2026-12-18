@@ -473,6 +473,13 @@ class ControlPlaneStackTests(unittest.TestCase):
             services["frontdoor"]["environment"]["FRONTDOOR_DATABASE_URL_FILE"], "/run/secrets/prospect-database-url"
         )
 
+    def test_the_front_door_is_not_rendered_until_switch_on(self):
+        """Removed until switch-on (owner ruling): zero replicas, not read from
+        FRONTDOOR_SCALE, so no interpolation file can start the front door on ops1."""
+        services = yaml.safe_load(compose_text())["services"]
+        self.assertEqual(services["frontdoor"]["scale"], 0)
+        self.assertNotIn("FRONTDOOR_SCALE", compose_text())
+
     def test_the_front_door_container_probe_needs_no_route_the_pinned_image_might_lack(self):
         """Signed out, the form page answers 401, so the container probe accepts any answer under 500 and
         needs no route the pinned image might lack: a stack is never rolled back over a probe. The external
