@@ -1,0 +1,13 @@
+---
+# Written to a temporary file and checked by visudo (-s: strict, so an undefined alias fails)
+# before it replaces anything. Check mode skips the validate step. This task has no no_log and no
+# diff: false on purpose: a sudoers file holds a command path, not a secret, and the gated plan
+# must show the approver the lines it would install.
+- name: Install the sudoers file of the entry account
+  ansible.builtin.copy:
+    content: "{{ edge_entry_sudoers_lines | join('\n') }}\n"
+    dest: '/etc/sudoers.d/{{ edge_entry_sudoers_name }}'
+    owner: root
+    group: root
+    mode: '0440'
+    validate: /usr/sbin/visudo -csf %s
