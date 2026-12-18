@@ -1,5 +1,5 @@
 #!/usr/bin/python
-"""Makes the portal database's read-only `look` login, and keeps its password where a host check reads it.
+"""Makes the portal database's read-only `look` login, and keeps its password for the host look.
 
 The login is the one the host look's database check connects as. It is a LOGIN role with a
 SCRAM-SHA-256 password, not a superuser, and holds exactly one privilege: SELECT on the migration
@@ -15,9 +15,11 @@ PGPASSFILE, so no secret is in an argument, an environment value or an output.
 SQL goes to the database container through `docker exec -i` on standard input; the shell there takes
 the administrator's password from the container's own POSTGRES_PASSWORD. No password is an argument.
 
-Each part changes only when it differs, so a second run changes nothing. When the database container is
+Each part changes only when it differs, so a second run changes nothing. When the database container
+is
 not running the server part is skipped and named; the files are still made, so the password exists
-before the database first starts. A login that exists with attributes or privileges this module did not
+before the database first starts. A login that exists with attributes or privileges this module did
+not
 make is refused, never altered.
 """
 
@@ -32,6 +34,7 @@ import secrets
 import subprocess  # noqa: S404 (argument lists only, fixed programs)
 import tempfile
 from collections.abc import Callable, Sequence
+from enum import StrEnum
 from pathlib import Path
 from typing import Final
 
@@ -39,13 +42,16 @@ from ansible.module_utils.basic import AnsibleModule
 
 DOCUMENTATION = r"""
 module: control_plane_db_look_login
-short_description: Make the portal database's read-only look login and keep its password for the host look
+short_description: Make the portal database's read-only look login and keep its password for the
+host look
 description:
   - Makes the LOGIN role `look` with a SCRAM-SHA-256 password, through the database container, with
-      the administrator's password the container already holds. The module never reads that password.
+      the administrator's password the container already holds. The module never reads that
+      password.
   - Grants `look` SELECT on the migration table and the USAGE its schema needs, and nothing else.
   - Generates the password on the host when the root-only password file is absent or malformed, and
-      writes the PostgreSQL password file the host look reads (0600, owned by the container's postgres uid).
+      writes the PostgreSQL password file the host look reads (0600, owned by the container's
+      postgres uid).
   - Reports changes by name and never returns a password or a verifier.
 version_added: "1.0.0"
 author:
@@ -120,34 +126,50 @@ CONTAINER_SHELL: Final = (
 )
 # The login's attributes and stored verifier, with its memberships: one row, or none when absent.
 ROLE_SQL: Final = (
-    "select rolsuper, rolcreaterole, rolcreatedb, rolbypassrls, rolreplication, rolcanlogin, "
+    "select rolsuper, rolcreaterole, rolcreatedb, rolbypassrls, rolreplication, rolcanlogin, "  # noqa: S608 (constant)
     "rolinherit, coalesce(rolpassword, ''), "
     "(select count(*) from pg_catalog.pg_auth_members m where m.member = a.oid) "
-    f"from pg_catalog.pg_authid a where rolname = '{LOGIN}';\n"
+    f"from pg_catalog.pg_authid a where rolname = '{LOGIN}';\n"  # noqa: S608 (constant)
 )
 # The table privileges the login holds, one row each, as `schema.table|PRIVILEGE`.
 TABLE_GRANTS_SQL: Final = (
-    "select table_schema || '.' || table_name || '|' || privilege_type "
-    f"from information_schema.role_table_grants where grantee = '{LOGIN}';\n"
+    "select table_schema || '.' || table_name || '|' || privilege_type "  # noqa: S608 (constant)
+    f"from information_schema.role_table_grants where grantee = '{LOGIN}';\n"  # noqa: S608 (constant)
 )
 # Database and schema privileges the login must not hold: one row of 0 or 1 values.
 NO_WRITE_SQL: Final = (
-    f"select has_database_privilege('{LOGIN}', '{DATABASE}', 'CREATE')::int"
-    f" || has_database_privilege('{LOGIN}', '{DATABASE}', 'TEMP')::int"
-    f" || has_schema_privilege('{LOGIN}', 'public', 'CREATE')::int"
-    f" || has_schema_privilege('{LOGIN}', '{SCHEMA}', 'CREATE')::int;\n"
+    f"select has_database_privilege('{LOGIN}', '{DATABASE}', 'CREATE')::int"  # noqa: S608 (constant)
+    f" || has_database_privilege('{LOGIN}', '{DATABASE}', 'TEMP')::int"  # noqa: S608 (constant)
+    f" || has_schema_privilege('{LOGIN}', 'public', 'CREATE')::int"  # noqa: S608 (constant)
+    f" || has_schema_privilege('{LOGIN}', '{SCHEMA}', 'CREATE')::int;\n"  # noqa: S608 (constant)
 )
 GRANT_SQL: Final = (
-    f"grant connect on database {DATABASE} to {LOGIN};\n"
-    f"grant usage on schema {SCHEMA} to {LOGIN};\n"
-    f"grant select on {SCHEMA}.{MIGRATION_TABLE} to {LOGIN};\n"
+    f"grant connect on database {DATABASE} to {LOGIN};\n"  # noqa: S608 (constant)
+    f"grant usage on schema {SCHEMA} to {LOGIN};\n"  # noqa: S608 (constant)
+    f"grant select on {SCHEMA}.{MIGRATION_TABLE} to {LOGIN};\n"  # noqa: S608 (constant)
 )
 
 Runner = Callable[[Sequence[str], str | None], "subprocess.CompletedProcess[str]"]
 
 
+class Refusal(StrEnum):
+    """Why the module refused. No text here holds a password, a verifier or a server's statement."""
+
+    DIRECTORY_MISSING = "the file's directory does not exist yet; the write is not made"
+    SERVER_STATEMENT = (
+        "the database refused a statement the look login needs (the server's text is not printed)"
+    )
+    UNKNOWN_ATTRIBUTES = "the look login exists with attributes this module did not make; refused"
+    MEMBER_OF_ROLE = "the look login is a member of another role; refused"
+    EXTRA_TABLE_GRANT = (
+        "the look login holds a table privilege beyond the migration table's SELECT; refused"
+    )
+    MISSING_SELECT = "the look login lacks SELECT on the migration table after the grant; refused"
+    WRITE_PRIVILEGE = "the look login holds a database or schema write privilege; refused"
+
+
 class LookError(Exception):
-    """A refusal, named by its reason. The message never carries a password or a verifier."""
+    """A refusal, named by its reason (a Refusal)."""
 
 
 def run_process(argv: Sequence[str], stdin: str | None) -> subprocess.CompletedProcess[str]:
@@ -187,7 +209,11 @@ def write_private(path: Path, content: str, mode: int, uid: int, gid: int, check
     """Writes a file whole, then renames it into place. Returns True when it changed the file.
 
     The file's directory must exist: this makes only the last directory, never its parents, so a
-    directory the role manages (the configuration directory, the stack's directory) is never made here.
+    directory the role manages (the configuration directory, the stack's directory) is never made
+    here.
+
+    Raises:
+        LookError: the file's directory does not exist.
     """
     if path.exists() and path.read_text(encoding="utf-8") == content:
         info = path.stat()
@@ -196,7 +222,7 @@ def write_private(path: Path, content: str, mode: int, uid: int, gid: int, check
     if check:
         return True
     if not path.parent.is_dir():
-        raise LookError(f"the directory {path.parent} does not exist yet; the write is not made")
+        raise LookError(Refusal.DIRECTORY_MISSING)
     handle, temp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
         with os.fdopen(handle, "w", encoding="utf-8") as stream:
@@ -211,7 +237,11 @@ def write_private(path: Path, content: str, mode: int, uid: int, gid: int, check
 
 
 def ensure_password(path: Path, check: bool, uid: int = 0, gid: int = 0) -> tuple[str, bool]:
-    """The login's password: the one kept in the root-only file, or a new one made and kept there."""
+    """The login's password: the one kept in the root-only file, or a new one made and kept there.
+
+    Raises:
+        LookError: the password file's directory does not exist.
+    """
     if path.is_file():
         kept = path.read_text(encoding="utf-8").rstrip("\n")
         if PASSWORD.match(kept):
@@ -228,32 +258,48 @@ def is_running(runner: Runner, docker: str, container: str) -> bool:
 
 
 def query(runner: Runner, docker: str, container: str, sql: str) -> list[list[str]]:
-    """Runs one SQL text as the administrator inside the database container and returns its rows."""
+    """Runs one SQL text as the administrator inside the database container and returns its rows.
+
+    Raises:
+        LookError: the database refused the statement.
+    """
     done = runner([docker, "exec", "-i", container, "sh", "-c", CONTAINER_SHELL], sql)
     if done.returncode != 0:
-        raise LookError("the database refused a statement the look login needs (the server's text is not printed)")
+        raise LookError(Refusal.SERVER_STATEMENT)
     return [line.split("|") for line in done.stdout.splitlines() if line.strip()]
 
 
-def server_actions(runner: Runner, docker: str, container: str, password: str, check: bool) -> list[str]:
-    """Makes or repairs the login on the server: attributes, password and privileges. Returns the names of what changed."""
+def server_actions(
+    runner: Runner, docker: str, container: str, password: str, check: bool
+) -> list[str]:
+    """Make or repair the login on the server, and audit what it holds.
+
+    Returns the names of what changed.
+
+    Raises:
+        LookError: the login is not the one this module makes, or holds more than it may.
+    """
     actions: list[str] = []
     rows = query(runner, docker, container, ROLE_SQL)
     if not rows:
         actions.append("login: created")
         verifier = scram_verifier(password, secrets.token_bytes(SALT_BYTES))
         statement = (
-            f"create role {LOGIN} login nosuperuser nocreatedb nocreaterole noinherit "
+            f"create role {LOGIN} login nosuperuser nocreatedb nocreaterole noinherit "  # noqa: S608 (constant)
             f"noreplication nobypassrls password '{verifier}';\n"
         )
         if not check:
             query(runner, docker, container, statement)
     else:
         attributes = rows[0]
-        if attributes[:6] != ["f", "f", "f", "f", "f", "t"] or attributes[4] != "f" or attributes[6] != "f":
-            raise LookError("the look login exists with attributes this module did not make; refused")
+        if (
+            attributes[:6] != ["f", "f", "f", "f", "f", "t"]
+            or attributes[4] != "f"
+            or attributes[6] != "f"
+        ):
+            raise LookError(Refusal.UNKNOWN_ATTRIBUTES)
         if attributes[8] != "0":
-            raise LookError("the look login is a member of another role; refused")
+            raise LookError(Refusal.MEMBER_OF_ROLE)
         stored = attributes[7]
         if not verifier_matches(password, stored):
             actions.append("password: set to the kept password")
@@ -267,12 +313,12 @@ def server_actions(runner: Runner, docker: str, container: str, password: str, c
         query(runner, docker, container, GRANT_SQL)
     grants = {"|".join(row) for row in query(runner, docker, container, TABLE_GRANTS_SQL)}
     if not grants <= EXPECTED_TABLE_GRANTS:
-        raise LookError("the look login holds a table privilege beyond the migration table's SELECT; refused")
+        raise LookError(Refusal.EXTRA_TABLE_GRANT)
     if not EXPECTED_TABLE_GRANTS <= grants and not check:
-        raise LookError("the look login lacks SELECT on the migration table after the grant; refused")
+        raise LookError(Refusal.MISSING_SELECT)
     writes = query(runner, docker, container, NO_WRITE_SQL)
     if not writes or writes[0] != ["0"]:
-        raise LookError("the look login holds a database or schema write privilege; refused")
+        raise LookError(Refusal.WRITE_PRIVILEGE)
     return actions
 
 
@@ -306,7 +352,9 @@ def main() -> None:
             actions.extend(server)
         else:
             actions.append("database not running: server steps skipped")
-        if write_private(Path(p["pgpass_file"]), pgpass_line(password), 0o600, POSTGRES_UID, POSTGRES_UID, check):
+        if write_private(
+            Path(p["pgpass_file"]), pgpass_line(password), 0o600, POSTGRES_UID, POSTGRES_UID, check
+        ):
             actions.append("pgpass file: written")
     except (LookError, OSError) as error:
         module.fail_json(msg=str(error), actions=actions)
