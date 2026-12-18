@@ -522,3 +522,21 @@ are in the pull_trigger README, "Step requests".
   does not look.
 - **A check-mode request shows the checks and none of the effect.** A container run is
   skipped in check mode, and the gated pull refuses a step in check mode anyway.
+
+## The look login
+
+On every plain apply the role makes `look`, the read-only login the host look's portal database check
+connects as (`library/control_plane_db_look_login.py`). It is a LOGIN role with a SCRAM-SHA-256 password,
+not a superuser, with SELECT on the migration table and the USAGE its schema needs, and no write privilege.
+The module refuses a login it did not make that holds more: a superuser, a create role or database right,
+a membership, any other table privilege, or any database or schema write.
+
+The password is made on the host once and kept in `/etc/branchleft/control-plane/look-password` (root, 0600).
+The same password is written as a PostgreSQL password file, `*:*:portal:look:<password>`, to
+`/opt/branchleft/control-plane/look/pgpass` (owned by uid 70, the postgres user of the pinned image, mode 0600).
+The compose file mounts that directory read-only at `/run/look` in the database container. No secret is in an
+argument, an environment value or an output: the check names the file with PGPASSFILE.
+
+The server part needs the database container running. When it is not, the module names that and makes the
+files only; the next apply makes the login. The local socket admits `look` with scram-sha-256 on the portal
+database alone (`hetzner/control-plane/stack/postgres/pg_hba.conf`). The stack test pins that rule.

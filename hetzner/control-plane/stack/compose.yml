@@ -71,6 +71,9 @@ services:
     volumes:
       - db-data:/var/lib/postgresql/data
       - ./postgres:/etc/postgresql-hba:ro
+      # The look login's PostgreSQL password file (control_plane_db_look_login writes it, 0600, owned by
+      # the postgres user). Read-only, and a directory, for the same reason as the rules above.
+      - ./look:/run/look:ro
     healthcheck:
       test: ['CMD-SHELL', 'pg_isready -U postgres -d postgres']
       interval: 10s
