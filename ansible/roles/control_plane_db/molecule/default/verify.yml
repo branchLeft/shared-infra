@@ -134,6 +134,11 @@
             group: root
             mode: '0750'
 
+        # The calls of the earlier applies are not this request's: forget them, so the request's own calls are all
+        # the assertion below counts.
+        - name: Forget the calls the earlier applies made
+          ansible.builtin.import_tasks: tasks/reset_calls.yml
+
         # This role runs before the control_plane role, which makes the directory. A plain apply that would
         # move the stack onto an image whose migration is not done must refuse by name, and migrate nothing.
         - name: Move the configuration directory away, as on a host the control_plane role has not reached
