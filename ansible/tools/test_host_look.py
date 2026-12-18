@@ -1315,7 +1315,15 @@ class FieldSabotageTests(unittest.TestCase):
                 elif isinstance(step, look.Fact):
                     raw_text += "".join(HostileFiles().fact(step.name).lines)
             # host-age-key's fixture is a public key, not a planted value: not counted here.
-            if check not in ("delivery", "files-sha256", "etc-branchleft", "host-age-key"):
+            # file-stat reads Stat steps (owner, mode and digest), not planted text. Its no-content
+            # property is FileStatTests.test_the_content_is_never_printed.
+            if check not in (
+                "delivery",
+                "files-sha256",
+                "etc-branchleft",
+                "file-stat",
+                "host-age-key",
+            ):
                 self.assertTrue(any(plant in raw_text for plant in PLANTS), check)
 
 
@@ -5815,3 +5823,130 @@ class DeployRefusalTests(unittest.TestCase):
             self.assertRegex(word, r"[a-z_]+\Z")
         schema = look.SCHEMAS["journal-deploy"]
         self.assertIn(look.OTHER, schema["journal_deploy_refusal_#_class"].pattern)
+
+
+class FileStatTests(unittest.TestCase):
+    """The file-stat check prints, for the two paths the edge's entry program reads, whether each
+    exists, its kind, octal mode, owner and group names, and the SHA-256 of a regular file's
+    content (`dir` for a directory). No content, no other path and no name outside the list."""
+
+    class Lines(look.Files):
+        """A Files whose one stat per path is the given line, and nothing else."""
+
+        def __init__(self, by_path: dict[str, str]) -> None:
+            self.by_path = by_path
+
+        def file_stat(self, path: str) -> look.Raw:
+            return look.Raw(0, (self.by_path[path],))
+
+    TARGETS = "/etc/branchleft/edge-targets.json"
+    DESCRIPTORS = "/var/lib/branchleft/edge-descriptors"
+
+    def run_with(self, targets: str, descriptors: str) -> tuple[str, dict[str, str]]:
+        files = self.Lines({self.TARGETS: targets, self.DESCRIPTORS: descriptors})
+        raw_out = look.run_check("file-stat", hostile_runner, files)
+        return raw_out, dict(allowed_lines("file-stat", raw_out))
+
+    def test_the_check_reads_exactly_the_two_paths(self) -> None:
+        self.assertEqual(set(look.STAT_PATHS), {self.TARGETS, self.DESCRIPTORS})
+        self.assertEqual(
+            tuple(look.CHECKS["file-stat"]), tuple(look.Stat(path) for path in look.STAT_PATHS)
+        )
+
+    def test_the_paths_are_the_ones_the_entry_program_reads(self) -> None:
+        entry = (ROOT / "hetzner" / "edge-t" / "entry" / "branchleft_edge_entry.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(f'DESCRIPTOR_DIR = "{self.DESCRIPTORS}"', entry)
+        self.assertIn(f'TARGETS_FILE = "{self.TARGETS}"', entry)
+
+    def test_a_present_file_prints_its_state_kind_mode_owner_group_and_digest(self) -> None:
+        digest = hashlib.sha256(b"appHostIps").hexdigest()
+        _, got = self.run_with(
+            f"present file 0644 root root {digest}", "present dir 0755 root root dir"
+        )
+        self.assertEqual(
+            {
+                "edge_targets_state": "present",
+                "edge_targets_kind": "file",
+                "edge_targets_mode": "0644",
+                "edge_targets_owner": "root",
+                "edge_targets_group": "root",
+                "edge_targets_sha256": digest,
+                "edge_descriptors_state": "present",
+                "edge_descriptors_kind": "dir",
+                "edge_descriptors_mode": "0755",
+                "edge_descriptors_owner": "root",
+                "edge_descriptors_group": "root",
+                "edge_descriptors_sha256": "dir",
+            },
+            got,
+        )
+
+    def test_an_absent_path_prints_absent_and_none(self) -> None:
+        raw_out, got = self.run_with(
+            "absent none none none none none", "absent none none none none none"
+        )
+        self.assertEqual("absent", got["edge_targets_state"])
+        self.assertEqual("none", got["edge_targets_mode"])
+        self.assertEqual("none", got["edge_descriptors_sha256"])
+        self.assertNotIn("fields_rejected", raw_out)
+
+    def test_an_owner_or_group_outside_the_list_prints_other(self) -> None:
+        digest = hashlib.sha256(b"x").hexdigest()
+        _, got = self.run_with(
+            f"present file 0600 ansible-look operator {digest}", "present dir 0755 root root dir"
+        )
+        self.assertEqual("other", got["edge_targets_owner"])
+        self.assertEqual("other", got["edge_targets_group"])
+
+    def test_a_symlink_is_reported_as_a_link_with_no_digest(self) -> None:
+        _, got = self.run_with("present link 0777 root root none", "present dir 0755 root root dir")
+        self.assertEqual("link", got["edge_targets_kind"])
+        self.assertEqual("none", got["edge_targets_sha256"])
+
+    def test_real_lines_for_a_file_a_directory_and_an_absent_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            file_path = Path(tmp) / "targets.json"
+            file_path.write_bytes(b'{"appHostIps": []}')
+            file_line = look._stat_line(str(file_path))
+            dir_line = look._stat_line(tmp)
+            absent_line = look._stat_line(str(Path(tmp) / "missing"))
+        self.assertTrue(file_line.startswith("present file 0"), file_line)
+        self.assertTrue(file_line.endswith(hashlib.sha256(b'{"appHostIps": []}').hexdigest()))
+        self.assertTrue(dir_line.startswith("present dir 0"), dir_line)
+        self.assertTrue(dir_line.endswith(" dir"), dir_line)
+        self.assertEqual("absent none none none none none", absent_line)
+
+    def test_a_symlink_is_not_followed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "real.json"
+            target.write_bytes(b"{}")
+            link = Path(tmp) / "link.json"
+            link.symlink_to(target)
+            line = look._stat_line(str(link))
+        self.assertTrue(line.startswith("present link "), line)
+        self.assertTrue(line.endswith(" none"), line)
+
+    def test_the_content_is_never_printed(self) -> None:
+        planted = "PLANTED-STAND-IN-CONTENT"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "targets.json"
+            path.write_text(planted, encoding="utf-8")
+            line = look._stat_line(str(path))
+        absent = "absent none none none none none"
+        files = self.Lines({self.TARGETS: line, self.DESCRIPTORS: absent})
+        raw_out = look.run_check("file-stat", hostile_runner, files)
+        self.assertNotIn(planted, line)
+        self.assertNotIn(planted, raw_out)
+        self.assertIn(hashlib.sha256(planted.encode()).hexdigest(), raw_out)
+
+    def test_a_path_outside_the_list_is_refused_before_anything_runs(self) -> None:
+        for path in (
+            "/etc/shadow",
+            "/etc/branchleft/secrets/stripe-live-key",
+            "/etc/branchleft/../shadow",
+            "/var/lib/branchleft/edge-descriptors/../../secret",
+        ):
+            with self.subTest(path=path), self.assertRaises(look.NotReadOnly):
+                look.assert_read_only(look.Stat(path))
