@@ -2446,7 +2446,8 @@ class Files:
             return Raw(0, ("no-media",))
         tree = media.get("treeFileCount")
         carried = media.get("carried")
-        if not all(isinstance(n, int) and not isinstance(n, bool) and n >= 0 for n in (tree, carried)):
+        counts = (tree, carried)
+        if not all(isinstance(n, int) and not isinstance(n, bool) and n >= 0 for n in counts):
             return Raw(0, ("malformed",))
         tenant_hash = hashlib.sha256(tenant.encode("ascii")).hexdigest()[:12]
         volume = DOCKER_VOLUME_ROOT / f"ghost-{tenant}-content" / "_data"
