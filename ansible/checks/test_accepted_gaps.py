@@ -145,8 +145,8 @@ class FailClosedTests(unittest.TestCase):
         self.assertIn("nohost", str(caught.exception))
 
     def test_the_real_list_still_answers(self) -> None:
-        # ops1 is held out under excluded until branchLeft/workspace#5151 is fixed: 7 delivered
-        # hosts less the one gap (demo1) is 6 while it is held.
+        # ops1 is held out under excluded while its routine apply fails (see delivered_hosts.json):
+        # 7 delivered hosts less the one gap (demo1) is 6 while it is held.
         self.assertEqual(len(ag.return_candidates(real_delivered(), real_gaps())), 6)
 
     def test_a_schema_that_is_not_exactly_the_integer_is_refused(self) -> None:
