@@ -71,6 +71,47 @@
     - control_plane_db_delivery_image | length > 0
     - control_plane_db_delivery_image == control_plane_db_apps_image
 
+# The read-only look login, made on every plain apply by the module (see library/control_plane_db_look_login.py):
+# the login and its privileges on the database, its password kept on the host, and the PostgreSQL password file
+# the database container reads. The module skips the server when the database is not running and says so. Its
+# directories are the configuration directory (which this role checks above) and the stack's directory, so the
+# task runs only when both exist; on a host the control plane has not reached, the next apply makes it.
+- name: Look at the configuration directory the look login's password is kept in
+  ansible.builtin.stat:
+    path: '{{ control_plane_db_config_dir }}'
+    get_checksum: false
+  register: control_plane_db_look_config_stat
+  when: control_plane_db_plain_apply | ansible.builtin.bool
+
+- name: Look at the stack directory the look login's password file is mounted from
+  ansible.builtin.stat:
+    path: '{{ control_plane_db_look_pgpass_file | ansible.builtin.dirname | ansible.builtin.dirname }}'
+    get_checksum: false
+  register: control_plane_db_look_stack_stat
+  when: control_plane_db_plain_apply | ansible.builtin.bool
+
+- name: Make the directory the look login's password file is mounted from
+  ansible.builtin.file:
+    path: '{{ control_plane_db_look_pgpass_file | ansible.builtin.dirname }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when:
+    - control_plane_db_plain_apply | ansible.builtin.bool
+    - control_plane_db_look_stack_stat.stat.isdir | default(false)
+
+- name: Make the look login, its privileges and its password files
+  control_plane_db_look_login:
+    container: '{{ control_plane_db_hba_container }}'
+    password_file: '{{ control_plane_db_look_password_file }}'
+    pgpass_file: '{{ control_plane_db_look_pgpass_file }}'
+  no_log: true
+  when:
+    - control_plane_db_plain_apply | ansible.builtin.bool
+    - control_plane_db_look_config_stat.stat.exists | default(false)
+    - control_plane_db_look_stack_stat.stat.isdir | default(false)
+
 # The front door's container reads its login's credential through the group, so the file the delivery keeps
 # root-only is brought to the owner, group and mode in vars/main.yml. It is looked at on every plain apply, whether
 # or not a migration ran, so a credential made before the front door existed, or by a delivery of an earlier
