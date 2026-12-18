@@ -151,6 +151,12 @@ control_plane_db_network: control-plane_default
 # asked what it loaded (files/server_loaded_hba.sh). A unit test pins the three constants
 # below to the control_plane role and to the compose file.
 control_plane_db_hba_file: /opt/branchleft/control-plane/postgres/pg_hba.conf
+
+# The look login's password (root-only, made on the host) and the PostgreSQL password file written from it
+# for the database container to read. The file's directory is the one the compose file mounts (./look). A
+# unit test pins these to the compose file and to the module's own defaults.
+control_plane_db_look_password_file: /etc/branchleft/control-plane/look-password
+control_plane_db_look_pgpass_file: /opt/branchleft/control-plane/look/pgpass
 control_plane_db_hba_container: control-plane-db-1
 control_plane_db_hba_container_file: /etc/postgresql-hba/pg_hba.conf
 
