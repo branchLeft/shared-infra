@@ -5726,7 +5726,7 @@ class CaddyConfigTests(unittest.TestCase):
                 return 0, inspect
             if tuple(argv) == look.CADDY_PID_ARGV:
                 return 0, pid
-            raise AssertionError(f"unexpected command {argv!r}")
+            raise AssertionError(argv)
 
         return run
 
