@@ -52,9 +52,18 @@ def good_result() -> list[dict[str, object]]:
     ]
 
 
+class ShapeError(TypeError):
+    """A test result has the wrong shape for the helper that reads it."""
+
+
 def as_object(value: object) -> dict[str, object]:
-    """Return the value itself, not a copy, so a test's change reaches the result."""
-    assert isinstance(value, dict)
+    """Return the value itself, not a copy, so a test's change reaches the result.
+
+    Raises:
+        ShapeError: if the value is not a JSON object.
+    """
+    if not isinstance(value, dict):
+        raise ShapeError
     return value
 
 
@@ -64,10 +73,15 @@ def certificate_of(result: dict[str, object]) -> dict[str, object]:
 
 
 def subjects_of(result: dict[str, object]) -> list[object]:
-    """Return the subject list of one attestation result, for a test to change."""
+    """Return the subject list of one attestation result, for a test to change.
+
+    Raises:
+        ShapeError: if the subject field is not a list.
+    """
     statement = as_object(tool.field(result, "verificationResult", "statement"))
     subjects = statement["subject"]
-    assert isinstance(subjects, list)
+    if not isinstance(subjects, list):
+        raise ShapeError
     return subjects
 
 

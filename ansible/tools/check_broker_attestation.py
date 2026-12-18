@@ -28,7 +28,7 @@ MAX_TARBALL: Final = 32 << 20
 MAX_JSON: Final = 4 << 20
 
 
-class Refused(Exception):
+class RefusedError(Exception):
     """A refusal with a reason code that holds no text from any input."""
 
     def __init__(self, reason: str) -> None:
@@ -50,19 +50,27 @@ class Parser(argparse.ArgumentParser):
 
 
 def as_dict(value: object) -> dict[str, object]:
-    """Return the value as a JSON object, or refuse the result as malformed."""
+    """Return the value as a JSON object, or refuse the result as malformed.
+
+    Raises:
+        RefusedError: if the value is not a JSON object.
+    """
     if not isinstance(value, dict):
-        raise Refused("result_malformed")
+        raise RefusedError("result_malformed")
     return {str(key): item for key, item in value.items()}
 
 
 def field(source: dict[str, object], *path: str) -> object:
-    """Return the value at a path of object keys, or refuse the result as malformed."""
+    """Return the value at a path of object keys, or refuse the result as malformed.
+
+    Raises:
+        RefusedError: if a key on the path is missing or null.
+    """
     current: object = source
     for key in path:
         current = as_dict(current).get(key)
         if current is None:
-            raise Refused("result_malformed")
+            raise RefusedError("result_malformed")
     return current
 
 
@@ -70,40 +78,40 @@ def read_plain_file(path: Path, limit: int, reason: str) -> bytes:
     """Return a regular file's bytes, refusing a link, a non-file or one over the limit.
 
     Raises:
-        Refused: with the given reason when the file cannot be read as a plain file.
+        RefusedError: with the given reason when the file cannot be read as a plain file.
     """
     try:
         if path.is_symlink() or not path.is_file():
-            raise Refused(reason)
+            raise RefusedError(reason)
         if path.stat().st_size > limit:
-            raise Refused(reason)
+            raise RefusedError(reason)
         return path.read_bytes()
     except OSError as error:
-        raise Refused(reason) from error
+        raise RefusedError(reason) from error
 
 
 def check(version: str, tarball: Path, tarball_sha256: str, verified: Path) -> str:
     """Return the attested digest when every check passes.
 
     Raises:
-        Refused: with the reason code of the first check that fails.
+        RefusedError: with the reason code of the first check that fails.
     """
     if VERSION_PATTERN.match(version) is None:
-        raise Refused("version_not_major_minor_patch")
+        raise RefusedError("version_not_major_minor_patch")
     if DIGEST_PATTERN.match(tarball_sha256) is None:
-        raise Refused("digest_not_64_lower_hex")
+        raise RefusedError("digest_not_64_lower_hex")
 
     tarball_bytes = read_plain_file(tarball, MAX_TARBALL, "tarball_not_a_plain_file")
     if hashlib.sha256(tarball_bytes).hexdigest() != tarball_sha256:
-        raise Refused("tarball_digest_differs")
+        raise RefusedError("tarball_digest_differs")
 
     raw = read_plain_file(verified, MAX_JSON, "verified_unreadable")
     try:
         results: object = json.loads(raw)
     except ValueError as error:
-        raise Refused("verified_not_json") from error
+        raise RefusedError("verified_not_json") from error
     if not isinstance(results, list) or len(results) != 1:
-        raise Refused("verified_result_count")
+        raise RefusedError("verified_result_count")
 
     result = as_dict(results[0])
     verification = as_dict(field(result, "verificationResult"))
@@ -111,28 +119,28 @@ def check(version: str, tarball: Path, tarball_sha256: str, verified: Path) -> s
     subjects = verification.get("statement")
     subject_list = as_dict(subjects).get("subject") if subjects is not None else None
     if not isinstance(subject_list, list) or len(subject_list) != 1:
-        raise Refused("subject_count")
+        raise RefusedError("subject_count")
     subject = as_dict(subject_list[0])
     if subject.get("name") != f"broker-bundle-{version}.tar.gz":
-        raise Refused("subject_name_differs")
+        raise RefusedError("subject_name_differs")
     if field(subject, "digest", "sha256") != tarball_sha256:
-        raise Refused("subject_digest_differs")
+        raise RefusedError("subject_digest_differs")
 
     certificate = as_dict(field(verification, "signature", "certificate"))
     tag = f"broker-v{version}"
     if field(certificate, "buildSignerURI") != f"{REPO_URI}{SIGNER_PATH}@refs/tags/{tag}":
-        raise Refused("signer_differs")
+        raise RefusedError("signer_differs")
     if field(certificate, "sourceRepositoryURI") != REPO_URI:
-        raise Refused("source_repo_differs")
+        raise RefusedError("source_repo_differs")
     if field(certificate, "sourceRepositoryRef") != f"refs/tags/{tag}":
-        raise Refused("source_ref_differs")
+        raise RefusedError("source_ref_differs")
     commit = field(certificate, "sourceRepositoryDigest")
     if not isinstance(commit, str) or COMMIT_PATTERN.match(commit) is None:
-        raise Refused("source_digest_malformed")
+        raise RefusedError("source_digest_malformed")
     if field(certificate, "buildTrigger") != "push":
-        raise Refused("trigger_differs")
+        raise RefusedError("trigger_differs")
     if field(certificate, "runnerEnvironment") != "github-hosted":
-        raise Refused("runner_differs")
+        raise RefusedError("runner_differs")
     return tarball_sha256
 
 
@@ -146,7 +154,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         digest = check(args.version, args.tarball, args.tarball_sha256, args.verified)
-    except Refused as refusal:
+    except RefusedError as refusal:
         print(f"attestation=REFUSED reason={refusal.reason}")
         return 1
     print(f"attestation=CHECKED version={args.version} sha256={digest}")
