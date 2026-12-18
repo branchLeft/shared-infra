@@ -31,9 +31,11 @@ platforms:
       - edge_host
     # The two directories Caddy shares with the instance: its admin socket (the entry program
     # connects to it) and the routes directory it imports. Both are the paths edge_stack gives them.
+    # Named volumes, not host directories: the files in them are root's, which the runner cannot
+    # delete, and cleanup.yml removes them by run id.
     volumes:
-      - '${MOLECULE_EPHEMERAL_DIRECTORY}/edge-admin:/var/lib/branchleft/edge-admin'
-      - '${MOLECULE_EPHEMERAL_DIRECTORY}/edge-tenants:/etc/branchleft/edge-tenants'
+      - 'edge-admin-${ROLE_TEST_RUN_ID:-unset}:/var/lib/branchleft/edge-admin'
+      - 'edge-tenants-${ROLE_TEST_RUN_ID:-unset}:/etc/branchleft/edge-tenants'
   # The real Caddy the tenant edge runs: the same base the edge image is built on (the Dockerfile's
   # runtime stage, caddy 2.11.9-alpine), pinned by digest. It serves the admin API on the shared
   # socket and nothing else. Its Caddyfile is the scenario's own, minimal (files/Caddyfile).
@@ -44,8 +46,8 @@ platforms:
     # The image has no bash, which the driver's default command needs; Caddy itself is the process.
     command: caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
     volumes:
-      - '${MOLECULE_EPHEMERAL_DIRECTORY}/edge-admin:/run/caddy-admin'
-      - '${MOLECULE_EPHEMERAL_DIRECTORY}/edge-tenants:/etc/caddy-tenants:ro'
+      - 'edge-admin-${ROLE_TEST_RUN_ID:-unset}:/run/caddy-admin'
+      - 'edge-tenants-${ROLE_TEST_RUN_ID:-unset}:/etc/caddy-tenants:ro'
       - '${MOLECULE_PROJECT_DIRECTORY}/molecule/default/files/Caddyfile:/etc/caddy/Caddyfile:ro'
     labels:
       branchleft.role-test-run: '${ROLE_TEST_RUN_ID}'
