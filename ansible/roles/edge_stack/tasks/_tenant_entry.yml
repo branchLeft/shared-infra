@@ -33,6 +33,16 @@
     group: root
     mode: '0755'
 
+# The tenant app hosts the routes point at. The program refuses (exit 3) while this file is absent or
+# is writable by anyone but root, so it is root's and 0644, and the value is a constant of the plan.
+- name: Install the targets file the entry program reads
+  ansible.builtin.copy:
+    content: "{{ edge_stack_entry_targets | to_nice_json(indent=2, sort_keys=true) }}\n"
+    dest: '{{ edge_stack_entry_targets_file }}'
+    owner: root
+    group: root
+    mode: '0644'
+
 # Root's and executable, so the account that will run it through sudo cannot replace it. The diff
 # is shown: an approver reads what changes in a program that runs as root.
 - name: Install the entry program
