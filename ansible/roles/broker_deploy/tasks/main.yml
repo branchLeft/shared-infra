@@ -159,6 +159,25 @@
     group: root
     mode: '0755'
 
+# The demo gate's directories, as ghost-platform's branchleft-demo-gate.tmpfiles declares them. The
+# counter is the gate's (uid 1000) to write, and the broker's pre-stop check reads it, so it exists
+# before the broker starts. The parent is root's, as the tmpfiles entry has it.
+- name: Create the demo gate's directory, root-owned
+  ansible.builtin.file:
+    path: /var/lib/branchleft/demo-gate
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Create the traffic counter directory the broker's pre-stop check reads
+  ansible.builtin.file:
+    path: /var/lib/branchleft/demo-gate/traffic
+    state: directory
+    owner: '1000'
+    group: '1000'
+    mode: '0755'
+
 - name: Create the broker's own slots directory
   ansible.builtin.file:
     path: '{{ broker_deploy_slots_dir }}'

@@ -276,6 +276,39 @@ class Unit(unittest.TestCase):
                 self.assertEqual(found.get(key), ["Unit"])
 
 
+class DemoGateCounter(unittest.TestCase):
+    """The role creates the traffic counter directory with the gate's owner and mode."""
+
+    def test_the_role_creates_the_counter_with_the_gates_owner_mode_before_the_start(self) -> None:
+        # ghost-platform's demo-host/provision/branchleft-demo-gate.tmpfiles has
+        # "d /var/lib/branchleft/demo-gate/traffic 0755 1000 1000 -". Another repo, so the values
+        # stay here and this holds the role to them.
+        main = tasks(ROLE / "tasks" / "main.yml")
+        made = [
+            task
+            for task in main
+            if isinstance(task.get("ansible.builtin.file"), dict)
+            and cast("dict[str, object]", task["ansible.builtin.file"]).get("path")
+            == TRAFFIC_COUNTER_DIR
+        ]
+        self.assertEqual(len(made), 1)
+        self.assertEqual(
+            made[0]["ansible.builtin.file"],
+            {
+                "path": TRAFFIC_COUNTER_DIR,
+                "state": "directory",
+                "owner": "1000",
+                "group": "1000",
+                "mode": "0755",
+            },
+        )
+        names = [task.get("name") for task in main]
+        start = names.index(
+            "Start the broker, restart it when what it runs changed, and wait for its answer"
+        )
+        self.assertLess(names.index(made[0]["name"]), start)
+
+
 class Order(unittest.TestCase):
     """The pin check comes before anything is written."""
 
