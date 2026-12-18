@@ -170,7 +170,6 @@ host_inputs_escrow_by_host:
     broker_deploy_owner_due_diligence_email: all
     export_bundler_controller_key: all
 
-
 # The inputs of a row that the file may leave out. Each is a name from the same host's row above
 # (checks/test_host_inputs_registry.py), and each feeds a role that does nothing with it until the
 # owner turns that role on: the role refuses by itself when its switch is on and the input is
