@@ -127,7 +127,11 @@ UNITS: Final[tuple[str, ...]] = (
 )
 BROKER_UNIT: Final = "branchleft-broker.service"
 # Syslog identifiers the two tenant entry points write under (not lines of any unit).
-IDENTS: Final[tuple[str, ...]] = ("branchleft-tenant-entry", "branchleft-tenant-db-entry")
+IDENTS: Final[tuple[str, ...]] = (
+    "branchleft-tenant-entry",
+    "branchleft-tenant-db-entry",
+    "branchleft-deploy",
+)
 
 # demo1's seven slots (0 to 6) each own two named Docker volumes: the Ghost data volume
 # `ghost-demo-<uid>-data` (the slot's uid is 30001 plus its number) and the content volume
@@ -808,6 +812,23 @@ def _journal_ident(ident: str, lines: int) -> Run:
     return Run((JOURNALCTL, "-t", ident, "-n", str(lines), "--no-pager", "-o", "short-iso"))
 
 
+# The deploy wrapper's journal lines (`branchleft-deploy`, written by `log_refusal` in
+# hetzner/provision/branchleft_deploy.py). The newest DEPLOY_ENTRIES since a fixed bound: a refusal
+# older than that is not read. The bound is one more allowed journal flag, nothing else.
+DEPLOY_IDENT: Final = "branchleft-deploy"
+DEPLOY_ENTRIES: Final = 20
+JOURNAL_DEPLOY_SINCE: Final = "--since=-14d"
+
+
+def _journal_deploy() -> Run:
+    return Run(
+        (
+            JOURNALCTL, "-t", DEPLOY_IDENT, "-n", str(DEPLOY_ENTRIES), "--no-pager", "-o",
+            "short-iso", JOURNAL_DEPLOY_SINCE,
+        )
+    )  # fmt: skip
+
+
 CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # The delivery look: the floor (the commit last applied), the last runs, and the digests that
     # say which files the delivery put there.
@@ -880,6 +901,9 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     "journal-broker": (_journal_unit("branchleft-broker.service", 200),),
     "journal-health": (_journal_unit("branchleft-health-collect.service", 200),),
     "journal-ring": (_journal_unit("ring-controller.service", 200),),
+    # The newest refusals of the deploy wrapper: one stack and one closed class per refusal, never
+    # the message (`DEPLOY_REFUSAL_WORDS`).
+    "journal-deploy": (_journal_deploy(),),
     # The provisioning controller's first pass, as each host shows it: on ops1 the controller's own
     # unit and its relay; on app-t1 and db-t1 the two entry points' lines and sshd's. Bounded; a
     # host without a part prints no entries for it.
@@ -942,7 +966,9 @@ _SYSTEMCTL_FLAGS: Final[frozenset[str]] = frozenset(
         SANDBOX_PROPERTY_FLAG,
     }
 )
-_JOURNAL_FLAGS: Final[frozenset[str]] = frozenset({"--no-pager", "-o", "short-iso"})
+_JOURNAL_FLAGS: Final[frozenset[str]] = frozenset(
+    {"--no-pager", "-o", "short-iso", JOURNAL_DEPLOY_SINCE}
+)
 
 
 class NotReadOnly(Exception):  # noqa: N818 (a refusal, named for what it says)
@@ -1704,6 +1730,71 @@ _RESOURCES_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     )
 }
 
+# The deploy wrapper's refusals, as the journal holds them: `'<stack>': refused: <error>`. The
+# message is never printed; it is read as one closed word, the first pattern that finds it. There
+# is one pattern per distinct message the wrapper can raise (every `DeployError` in
+# hetzner/provision/branchleft_deploy.py), and a message that is the same text at two raise sites
+# shares its word (`login_needed`). A wrapper that only adds a prefix to another's message
+# (`service 'x': ...`) carries the inner message's word. `other` is any text none matches.
+# `test_deploy_refusal_words` takes every raise site's own text from the wrapper's source and
+# holds each to a word, so a new raise without a pattern fails.
+DEPLOY_REFUSAL_WORDS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
+    ("stack_name", re.compile(r"invalid stack name:")),
+    ("image_ref", re.compile(r"must be digest-pinned")),
+    ("signer", re.compile(r"register signer is not owner/repo")),
+    ("offline_refused", re.compile(r"cannot verify \S+ offline:")),
+    ("login_needed", re.compile(r"needs GitHub credentials this host does not hold")),
+    ("offline_not_attested", re.compile(r"is not attested by \S+ on \S+ in the staged bundle")),
+    ("unregistered_image", re.compile(r"is not a registered image and stack")),
+    # The gh (offline) and the verifier (online) messages differ only by the path they name.
+    ("verifier_unrunnable", re.compile(r"could not run \S+ \(")),
+    ("registry_refused", re.compile(r"the registry refused to serve")),
+    ("not_attested", re.compile(r"is not attested by \S+ on \S+; refusing")),
+    ("lock_timeout", re.compile(r"could not acquire the deploy lock")),
+    ("no_compose_file", re.compile(r"no compose file at")),
+    ("image_fail_open", re.compile(r"reaches for IMAGE in a form that survives an empty")),
+    ("image_unresolved", re.compile(r"does not resolve its image from")),
+    ("compose_unrunnable", re.compile(r"could not run `docker compose config`")),
+    ("compose_config_failed", re.compile(r"`docker compose config` failed in")),
+    ("compose_not_json", re.compile(r"did not print a JSON object")),
+    ("compose_top_level_key", re.compile(r"has a top-level `")),
+    ("compose_no_services", re.compile(r"has no services; refusing")),
+    ("compose_service_shape", re.compile(r"is not a mapping in the Compose model")),
+    ("compose_service_runs_other", re.compile(r"so what it runs is not an image this program")),
+    ("compose_image_mount", re.compile(r"mounts an image \(`type: image`\)")),
+    ("compose_no_image", re.compile(r"names no `image:` in the Compose model")),
+    ("compose_interpolated", re.compile(r"is interpolated, and only")),
+    ("no_pin_service", re.compile(r"takes its image from the pin")),
+    ("no_health_signal", re.compile(r"has no health signal for:")),
+    ("no_previous_pin", re.compile(r"and there was no previous pin")),
+    ("pin_status_unknown", re.compile(r"whether the newly pinned image itself came up")),
+    ("pin_kept_image_up", re.compile(r"a container running the newly pinned")),
+    ("rollback_failed", re.compile(r"AND the rollback to")),
+    ("rolled_back", re.compile(r"failed; rolled back to")),
+    ("nextcloud_stack", re.compile(r"is Nextcloud's compose project")),
+    ("env_unreadable", re.compile(r"could not read \S+ \(\w+\), so the project")),
+    ("compose_variable", re.compile(r"which can point the unit's")),
+    ("nextcloud_model", re.compile(r"a Nextcloud project or volume")),
+    ("slot_too_long", re.compile(r"exceeds \S+ bytes; expected one")),
+    ("slot_empty", re.compile(r"no image reference on stdin")),
+    ("slot_lines", re.compile(r"expected exactly one line on stdin")),
+)
+DEPLOY_REFUSAL_CLASSES: Final[tuple[str, ...]] = tuple(word for word, _ in DEPLOY_REFUSAL_WORDS)
+# The stack a refusal names: a valid stack name (the wrapper's own rule), else `other`.
+DEPLOY_STACK: Final = re.compile(r"[a-z][a-z0-9-]{0,31}")
+_DEPLOY_STACK_FIELD: Final = re.compile(r"[a-z][a-z0-9-]{0,31}|other")
+# One journal message of the wrapper: the host, the tag, the stack as Python's repr writes it, then
+# `refused:`. A line that is not this shape is not a refusal and is not counted as one.
+_DEPLOY_REFUSED: Final = re.compile(
+    r"\S+ branchleft-deploy: (?P<stack>'[^']*'|\"[^\"]*\"): refused: (?P<error>.*)\Z"
+)
+
+
+def deploy_refusal_word(error: str) -> str:
+    """The closed word for a refusal's message, or `other` when no pattern matches it."""
+    return next((word for word, pattern in DEPLOY_REFUSAL_WORDS if pattern.search(error)), OTHER)
+
+
 SCHEMAS: Final[Mapping[str, Schema]] = {
     "delivery": _schema(
         {
@@ -1860,6 +1951,15 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     "journal-broker": _schema(_journal_schema("journal_broker")),
     "journal-health": _schema(_journal_schema("journal_health"), _HEALTH_RUN_SCHEMA),
     "journal-ring": _schema(_journal_schema("journal_ring")),
+    "journal-deploy": _schema(
+        _journal_schema("journal_deploy"),
+        {
+            "journal_deploy_refusals": _INT,
+            "journal_deploy_refusal_#_at": _TS,
+            "journal_deploy_refusal_#_stack": _DEPLOY_STACK_FIELD,
+            "journal_deploy_refusal_#_class": _enum(*DEPLOY_REFUSAL_CLASSES, OTHER),
+        },
+    ),
     "controller-pass": _schema(
         _journal_schema("journal_controller"),
         _journal_schema("journal_relay"),
@@ -2965,6 +3065,28 @@ def fmt_ssh_effective(out: Out, results: Sequence[Raw]) -> None:
     out.put("kex_curve25519_offered", any(name in KEX_CURVE25519 for name in names))
 
 
+def fmt_journal_deploy(out: Out, results: Sequence[Raw]) -> None:
+    """The deploy wrapper's journal as the usual counts, then for each refusal among its newest
+    entries the time it was written, the stack (a valid name, else `other`) and the closed word of
+    its message. The message itself is never printed."""
+    raw = results[0]
+    _journal(out, "journal_deploy", raw)
+    refusals = [
+        (moment, match)
+        for moment, text in _journal_entries(raw)
+        if (match := _DEPLOY_REFUSED.match(text))
+    ]
+    out.put("journal_deploy_refusals", len(refusals))
+    for index, (moment, match) in enumerate(refusals, start=1):
+        name = match["stack"][1:-1]
+        out.put(f"journal_deploy_refusal_{index}_at", moment.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        out.put(
+            f"journal_deploy_refusal_{index}_stack",
+            name if DEPLOY_STACK.fullmatch(name) else OTHER,
+        )
+        out.put(f"journal_deploy_refusal_{index}_class", deploy_refusal_word(match["error"]))
+
+
 def _journal_formatter(prefix: str, *, ssh: bool = False) -> Formatter:
     def fmt(out: Out, results: Sequence[Raw]) -> None:
         _journal(out, prefix, results[0], ssh=ssh)
@@ -4008,6 +4130,7 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "journal-broker": _journal_formatter("journal_broker"),
     "journal-health": fmt_journal_health,
     "journal-ring": _journal_formatter("journal_ring"),
+    "journal-deploy": fmt_journal_deploy,
     "controller-pass": fmt_controller_pass,
     "backup-status": fmt_backup_status,
     "portal-settings": fmt_portal_settings,

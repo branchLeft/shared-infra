@@ -55,6 +55,7 @@ on:
           - host-age-key
           - image-digests
           - journal-broker
+          - journal-deploy
           - journal-docker
           - journal-health
           - journal-ring
