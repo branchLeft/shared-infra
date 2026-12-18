@@ -43,10 +43,14 @@ switch is on, `decide` also reads `release-approval` and refuses unless it exist
 ### Day window only, and the backstop
 
 A push, a scheduled start or a manual run reads the clock when it starts: the day window is
-`DAY_FROM_HOUR` to `DAY_UNTIL_HOUR` (08:00 to 20:00 UTC), and anything else is night. A push or a
-scheduled start at night is read, printed and green, and delivers nothing: `switch` is `off` and the
-summary says why. A night merge is carried by the next push, or by a scheduled day start unless the
-hold described under the backstop applies, since main's tip is what a release delivers.
+`DAY_FROM_HOUR` to `DAY_UNTIL_HOUR` (08:00 to 20:00 UTC), and anything else is night.
+
+`NIGHT_DELIVERY` (True in the committed tree, before go-live) makes a push, a scheduled start and a
+follow-on deliver at night like a day one: `night_problem` returns None for them. With it False,
+a push or a scheduled start at night is read, printed and green, and delivers nothing: `switch` is
+`off` and the summary says why. A night merge is then carried by the next push, or by a scheduled
+day start unless the hold described under the backstop applies, since main's tip is what a release
+delivers. A manual run by a person is unaffected by `NIGHT_DELIVERY`: it keeps the sweep rule below.
 
 The backstop is `on.schedule` with exactly the four crons `SCHEDULE_CRONS`, evenly spaced six hours
 apart from 00:30 UTC (00:30, 06:30, 12:30 and 18:30). GitHub starts each scheduled run late, and each
@@ -95,16 +99,17 @@ in the day window (between 08:30 and 19:30), so the longest gap is a day plus th
 lateness, about 11 hours. Lateness outside 8 to 19 hours is not covered by the bound: with 0 to 19
 hours a day can have no delivering start at all.
 
-Only a manual run by a person may release at night, and then only when the newest run of the sweep
+A manual run by a person may release at night, and then only when the newest run of the sweep
 (`ansible.yml`, by its schedule or by hand) on main at this same commit finished with success; a
 sweep that is missing, queued, running, red, of another commit, or cannot be read means no night
 release, said plainly. A day release does not wait for the sweep (a failure the sweep would find is
-found by the next nightly sweep). Neither check reads anything while delivery is off. Night returns
-when automatic return is live on the hosts.
+found by the next nightly sweep). Neither check reads anything while delivery is off. The go-live
+switch sets `NIGHT_DELIVERY` to False, which restores the night rule for automatic starts.
 
 A start that the bot's token made (`GITHUB_TRIGGERING_ACTOR` is `github-actions[bot]`) is a
-follow-on. It delivers by day only, and never takes the night path a person's manual run has: at
-night it is refused in words, even with a green sweep of the commit. The check reads the actor the
+follow-on. While `NIGHT_DELIVERY` is False it delivers by day only, and never takes the night path a
+person's manual run has: at night it is refused in words, even with a green sweep of the commit.
+While `NIGHT_DELIVERY` is True it delivers at night like a day one. The check reads the actor the
 workflow passes in, not the event alone.
 
 ### Two releases that overlap

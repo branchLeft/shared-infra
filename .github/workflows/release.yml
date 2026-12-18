@@ -2,9 +2,13 @@ name: Release
 
 # Releases the tip of main to the delivered hosts. Three things start a run: a push to main, the
 # backstop schedules at 00:30, 06:30, 12:30 and 18:30 UTC, and a manual run with a justification.
-# A run delivers only in the day window (08:00 to 20:00 UTC). A push or a scheduled start that lands at night
-# delivers nothing and says why. Only a manual run may release at night, and only when the nightly
-# sweep (ansible.yml) finished green at this same commit. A day release does not wait for the sweep.
+# A run reads the clock when it starts: the day window is 08:00 to 20:00 UTC. Before go-live
+# (NIGHT_DELIVERY is True in release_steps.py) a push, a scheduled start and a follow-on deliver at
+# night as they do by day. With NIGHT_DELIVERY False, a push, a scheduled start or a follow-on that
+# lands at night delivers nothing and says why. A manual run by a person may release at night only
+# when the nightly sweep (ansible.yml) finished green at this same commit, whatever NIGHT_DELIVERY
+# says. A day release does not wait for the sweep. A failed run pages the owner
+# (release-failure-page.yml): at night at low priority, by day at full priority.
 # Rules: ansible/checks/check_delivery.py `release` (which reads this file), ansible/checks/
 # release_steps.py and release_gate.py (which the steps call).
 #
@@ -16,12 +20,12 @@ name: Release
 # Carrying a merge. A merge that lands while a release is busy is not dropped by the run that found
 # the busy one: that run is refused, says which run it waited for, and stays green. Its follow-on
 # job starts one run of main's tip whenever main's tip is not the commit this run was started on,
-# and the time is in the day window, unless this run's own delivering job failed. A failed release
-# is carried by a new push or a manual start. A scheduled start delivers nothing while the newest
-# run that delivered has failed, so a merge whose release failed waits for one of those. A release
-# whose plan GitHub's queue replaces with the drift check's plan ends red and waits the same way,
-# for the next merge or a manual start. Two runs at the same tip are harmless: the second is refused
-# while the first delivers, or finds every host at its target.
+# and, while NIGHT_DELIVERY is False, the time is in the day window, unless this run's own delivering
+# job failed. A failed release is carried by a new push or a manual start. A scheduled start
+# delivers nothing while the newest run that delivered has failed, so a merge whose release failed
+# waits for one of those. A release whose plan GitHub's queue replaces with the drift check's plan
+# ends red and waits the same way, for the next merge or a manual start. Two runs at the same tip are
+# harmless: the second is refused while the first delivers, or finds every host at its target.
 #
 # An unreadable list of the other runs is read three times in all, ten seconds apart. If the last
 # read fails too, the job ends red and says nothing was delivered by this run and that the next

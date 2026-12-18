@@ -5,6 +5,9 @@ Run by .github/workflows/release-failure-page.yml when a run of the Release work
 with a failure. It reads the jobs of that run's attempt with the run's own read-only token. When
 a job named in WATCHED_JOBS failed, it sends one ntfy page through the sender of
 secret_alert_pager.py, with the run, its link and the failed job names. A page never names a host.
+A run that started outside the day window (08:00 to 20:00 UTC) sends the page at low priority, which
+the phone shows without a sound, so a night failure is read in the morning; a day failure, or a run
+whose start time cannot be read, pages at full priority.
 
 ntfy is served behind edge1, so a release that breaks edge1 can also stop the page from arriving.
 The page says so. A page that cannot be sent, or a job list that cannot be read, ends the step red;
@@ -15,6 +18,7 @@ failed job is not watched (the approval, the follow-on) sends nothing.
 from __future__ import annotations
 
 import dataclasses
+import datetime
 import json
 import os
 import re
@@ -38,6 +42,14 @@ INNER_JOB_SEPARATOR = " / "
 # A job that ran out of its time limit concludes `timed_out`, not `failure`: both page.
 FAILED_CONCLUSIONS = ("failure", "timed_out")
 JOB_LIST_LIMIT = 100
+# The day window of release_steps.py: DAY_FROM_HOUR up to, not including, DAY_UNTIL_HOUR, in UTC.
+# This script is run as a file by its workflow, so it cannot import release_steps; the test
+# test_release_failure_page.py pins both values to release_steps' own.
+DAY_FROM_HOUR = 8
+DAY_UNTIL_HOUR = 20
+# ntfy's priority 2 ("low"): delivered without a sound or a wake-up. The page is sent as JSON, which
+# carries the priority in its `priority` field, the same way as the pager's page.
+LOW_PRIORITY = 2
 PAGE_TITLE = "Release failed"
 EDGE_LIMIT = (
     "Limit: ntfy is served behind edge1, so a release that breaks edge1 can also stop this page "
@@ -63,6 +75,7 @@ class RunSettings:
     attempt: str
     run_url: str
     ntfy_base_url: str
+    run_started_at: str = dataclasses.field(default="", repr=False)
 
 
 def _required(env: Mapping[str, str], name: str) -> str:
@@ -109,7 +122,24 @@ def load_settings(env: Mapping[str, str]) -> RunSettings:
         attempt=attempt,
         run_url=run_url,
         ntfy_base_url=base_url.rstrip("/"),
+        run_started_at=env.get("RUN_STARTED_AT", ""),
     )
+
+
+def is_day_start(run_started_at: str) -> bool:
+    """Return whether a run started inside the day window. An unreadable start is a day start.
+
+    Only a start that is known to be at night gets the quiet page: a start that cannot be read
+    pages at full priority, so the owner is not spared a failure by a missing value.
+    """
+    try:
+        started = datetime.datetime.fromisoformat(run_started_at.strip())
+    except ValueError:
+        return True
+    if started.tzinfo is None:
+        return True
+    hour = started.astimezone(datetime.UTC).hour
+    return DAY_FROM_HOUR <= hour < DAY_UNTIL_HOUR
 
 
 def parse_jobs(body: bytes) -> list[tuple[str, str]] | None:
@@ -210,7 +240,7 @@ def build_page(settings: RunSettings, failed: Sequence[str] | None) -> pager.Ntf
         topic=pager.NTFY_TOPIC,
         title=PAGE_TITLE,
         message=message,
-        priority=pager.PAGE_PRIORITY,
+        priority=pager.PAGE_PRIORITY if is_day_start(settings.run_started_at) else LOW_PRIORITY,
         tags=pager.PAGE_TAGS,
         click=settings.run_url,
     )

@@ -37,10 +37,18 @@ BOT_ACTOR = "github-actions[bot]"
 # the switch off stops releases and nothing else delivers.
 DELIVERY_ENABLED = True
 
+# Before go-live a night push, a night scheduled start and a night follow-on deliver like a day one.
+# The night rule of night_problem existed so that a failed night release did not page the owner at
+# night; a failed night release now pages at low priority (release-failure-page.yml). A manual run
+# by a person keeps its own rule at night. The go-live switch sets this to False, which restores the
+# night rule for every automatic start.
+NIGHT_DELIVERY = True
+
 # The window of every run is read from the clock when it starts: the day window is from
-# DAY_FROM_HOUR up to, not including, DAY_UNTIL_HOUR (UTC), the night window the rest. A push, a
-# scheduled start or a follow-on that starts outside the day window delivers nothing (see
-# night_problem); a manual one at night carries only what a night release may.
+# DAY_FROM_HOUR up to, not including, DAY_UNTIL_HOUR (UTC), the night window the rest. While
+# NIGHT_DELIVERY is False, a push, a scheduled start or a follow-on that starts outside the day
+# window delivers nothing (see night_problem); a manual one at night carries only what a night
+# release may.
 DAY_FROM_HOUR = 8
 DAY_UNTIL_HOUR = 20
 DAY = "day"
@@ -673,11 +681,14 @@ def night_problem(
 ) -> str | None:
     """Return why a night run delivers nothing, or None when it may go ahead.
 
-    Until the hosts return by themselves, a night failure would page the owner at night, so a push,
-    a scheduled start and a follow-on (a start the bot's token made) that arrives outside the day
-    window deliver nothing. A manual run by a person goes ahead only when the nightly sweep of this
-    commit finished green.
+    While NIGHT_DELIVERY is False, a push, a scheduled start and a follow-on (a start the bot's
+    token made) that arrives outside the day window deliver nothing. A manual run by a person goes
+    ahead only when the nightly sweep of this commit finished green, whatever NIGHT_DELIVERY says.
     """
+    if NIGHT_DELIVERY and (
+        event in (PUSH_EVENT, SCHEDULE_EVENT) or env.get("TRIGGERING_ACTOR") == BOT_ACTOR
+    ):
+        return None
     if event in (PUSH_EVENT, SCHEDULE_EVENT):
         reason: str | None = (
             f"this {event} arrived outside the day window ({DAY_FROM_HOUR:02d}:00 to "
