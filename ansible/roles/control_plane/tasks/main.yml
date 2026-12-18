@@ -1013,15 +1013,15 @@
     # verdict masks the host's own error text, so this is the only place it appears. The filter is
     # fail-closed: a line is printed only when every token has a known-safe shape, and anything else
     # is withheld (filter_plugins/wrapper_tail.py). A start that went through prints nothing.
-    # ignore_errors: a failure of this print must not stop the rescue from restoring the stack files
-    # and starting the unit below.
+    # failed_when: false: a failure of this print must not stop the rescue from restoring the stack
+    # files and starting the unit below. The print is diagnostics only; nothing reads its result.
     - name: Show the last lines the deploy wrapper printed, with anything secret-shaped withheld
       ansible.builtin.debug:
         msg: >-
           {{ ((control_plane_wrapper_start.stdout_lines | default([])) + (control_plane_wrapper_start.stderr_lines | default([])))
              | wrapper_tail_for_log }}
       when: control_plane_stack_start_failed | ansible.builtin.bool
-      ignore_errors: true
+      failed_when: false
 
     # First: the stack's unit reads these files, and every later step of the rescue that needs
     # the database needs the stack running on them. The loop is empty on a first deploy and on a

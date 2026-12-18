@@ -1942,7 +1942,7 @@ class WrapperTailTests(unittest.TestCase):
         self.assertEqual(task["when"], "control_plane_stack_start_failed | ansible.builtin.bool")
 
     def test_a_failure_of_the_print_does_not_stop_the_rescue(self) -> None:
-        self.assertIs(self.by_name[SHOW_WRAPPER_TAIL].get("ignore_errors"), True)
+        self.assertIs(self.by_name[SHOW_WRAPPER_TAIL].get("failed_when"), False)
 
     def test_each_blacklist_keyword_is_withheld(self) -> None:
         samples = {
