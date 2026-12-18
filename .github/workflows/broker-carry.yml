@@ -12,8 +12,10 @@ name: Broker release carry
 # tag's source ref, and the attested digest must equal the sha256 of the tarball as
 # downloaded. Anything else stops the run before a branch is pushed.
 #
-# A pull request this workflow opens uses the run's own token, and such a pull request
-# starts no workflow run of its own: see the note in the runbook before it is merged.
+# The carry pull request is opened with a GitHub App token, not the run's own token, because a
+# pull request opened with the run's own token starts no CI run. The App's id and private key
+# are the repository secrets BROKER_CARRY_APP_ID and BROKER_CARRY_APP_PRIVATE_KEY. The owner
+# adds them once; without the key the run fails at its first step and says so.
 
 on:
   schedule:
@@ -41,15 +43,41 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
+      # A pull request opened with the run's own token starts no CI run, so the carry PR is
+      # opened by an App. Its key is the one secret this job needs: BROKER_CARRY_APP_PRIVATE_KEY,
+      # with the App id in BROKER_CARRY_APP_ID. Say plainly when the key is not set.
+      - name: Check the App key is set
+        env:
+          KEY_SET: ${{ secrets.BROKER_CARRY_APP_PRIVATE_KEY != '' }}
+        run: |
+          if [ "$KEY_SET" != "true" ]; then
+            echo "::error::Repository secret BROKER_CARRY_APP_PRIVATE_KEY is not set; the carry cannot open a pull request that runs CI."
+            exit 1
+          fi
+
+      - name: Mint the token that opens the carry pull request
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.BROKER_CARRY_APP_ID }}
+          private-key: ${{ secrets.BROKER_CARRY_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: true
+          token: ${{ steps.app-token.outputs.token }}
 
+      # The newest published release, not a tag: a draft or a pre-release is not a release to carry.
       - name: Find the newest broker release and the pinned one
         id: pick
         run: |
-          NEWEST="$(gh api --paginate 'repos/branchLeft/ghost-platform/tags?per_page=100' --jq '.[].name' | grep -E '^broker-v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^broker-v//' | sort -V | tail -n1)"
+          set -o pipefail
+          NEWEST="$(gh api --paginate 'repos/branchLeft/ghost-platform/releases?per_page=100' --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' | grep -E '^broker-v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^broker-v//' | sort -V | tail -n1)"
           PINNED="$(sed -n "s/^broker_deploy_release_version: '\(.*\)'$/\1/p" ansible/roles/broker_deploy/defaults/main.yml)"
           if [ -z "$NEWEST" ] || [ -z "$PINNED" ]; then
             echo "::error::could not read the newest release or the pinned version"
@@ -115,6 +143,7 @@ jobs:
         env:
           VERSION: ${{ steps.pick.outputs.newest }}
         run: |
+          set -o pipefail
           cd "$RUNNER_TEMP/release"
           DIGEST="$(sha256sum "broker-bundle-${VERSION}.tar.gz" | cut -d' ' -f1)"
           echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
@@ -152,16 +181,20 @@ jobs:
       - name: Open the carry pull request
         if: steps.pick.outputs.carry == 'true' && steps.open.outputs.carry == 'true'
         env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
           VERSION: ${{ steps.pick.outputs.newest }}
           PINNED: ${{ steps.pick.outputs.pinned }}
           DIGEST: ${{ steps.digest.outputs.digest }}
         run: |
+          set -o pipefail
           BRANCH="broker-carry-${VERSION}"
-          git switch -c "$BRANCH"
+          # Idempotent: a branch left by an earlier failed run is reset to this carry and pushed
+          # over. No open pull request for it exists here (the check above), so nothing is lost.
+          git switch -C "$BRANCH"
           git add ansible/roles/broker_deploy
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             commit -m "broker_deploy: carry broker ${VERSION} (Refs branchLeft/workspace#5159)"
-          git push -u origin "$BRANCH"
+          git push --force -u origin "$BRANCH"
           cat > "$RUNNER_TEMP/pr-body.md" <<EOF
           ## Needs your attention
 
