@@ -144,10 +144,10 @@ class PathsMatchTheProgram(unittest.TestCase):
         self.assertEqual([zones["platformZone"]], broker_zone)
         self.assertEqual(",".join(zones["ownedDomains"]), broker_owned[0] if broker_owned else "")
 
-    def test_the_program_names_its_interpreter_and_the_link_reaches_it(self) -> None:
-        link = ROLE / "files" / "branchleft_edge_entry.py"
-        self.assertTrue(link.is_symlink())
-        self.assertEqual(link.resolve(), PROGRAM.resolve())
+    def test_the_program_names_its_interpreter_and_the_role_reads_it_in_place(self) -> None:
+        self.assertFalse((ROLE / "files" / "branchleft_edge_entry.py").exists())
+        src = text("edge_stack_entry_program_src").replace("{{ role_path }}", str(ROLE))
+        self.assertEqual(Path(src).resolve(), PROGRAM.resolve())
         self.assertEqual(PROGRAM.read_text(encoding="utf-8").splitlines()[0], "#!/usr/bin/python3")
 
 
@@ -169,7 +169,7 @@ class TasksHaveTheRightShape(unittest.TestCase):
     def test_the_program_is_root_owned_0755_and_its_diff_is_the_plans(self) -> None:
         task = task_named("Install the entry program")
         arguments = params(task)
-        self.assertEqual(arguments["src"], "branchleft_edge_entry.py")
+        self.assertEqual(arguments["src"], "{{ edge_stack_entry_program_src }}")
         self.assertEqual(arguments["dest"], "{{ edge_stack_entry_program }}")
         self.assertEqual(
             (arguments["owner"], arguments["group"], arguments["mode"]), ("root", "root", "0755")
