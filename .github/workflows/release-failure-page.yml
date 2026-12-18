@@ -4,10 +4,9 @@ name: Release failure page
 # job that decides, delivers or tags failed in that run's attempt. The page names the run, its link
 # and the failed job names, and never a host. It reads with the run's own token (actions: read) and
 # writes nothing. It uses the one secret the secret alert pager already holds, NTFY_PAGER_PUBLISH_TOKEN,
-# and no environment. A run that started at night pages at low priority (silent on the phone); a day
-# run pages at full priority. ntfy is served behind edge1, so a release that breaks edge1 can stop
-# the page; the page says so. The step ends red when the page cannot be sent. Rules and the job
-# list: .github/scripts/release_failure_page.py.
+# and no environment. ntfy is served behind edge1, so a release that breaks edge1 can stop the page;
+# the page says so. The step ends red when the page cannot be sent. Rules and the job list:
+# .github/scripts/release_failure_page.py.
 
 on:
   workflow_run:
@@ -45,7 +44,6 @@ jobs:
           RUN_ID: ${{ github.event.workflow_run.id }}
           RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           RUN_URL: ${{ github.event.workflow_run.html_url }}
-          RUN_STARTED_AT: ${{ github.event.workflow_run.run_started_at }}
           NTFY_PAGER_PUBLISH_TOKEN: ${{ secrets.NTFY_PAGER_PUBLISH_TOKEN }}
           NTFY_BASE_URL: https://ntfy.branchleft.co.uk
         run: python3 .github/scripts/release_failure_page.py

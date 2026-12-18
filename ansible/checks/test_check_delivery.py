@@ -358,8 +358,8 @@ class ReleaseCallerTests(unittest.TestCase):
 
     def test_the_true_only_inputs_and_the_shards_flag_are_named(self) -> None:
         for name in CALL_JOBS:
-            # skip-failed-hosts is the boolean true. continue-past-failed-apply is the boolean false
-            # (one server at a time), and its own test holds that it is named when it is true.
+            # skip-failed-hosts and continue-past-failed-apply are both the boolean true (carry on
+            # past a failed host); each has its own test that it is held when it is not true.
             key = check_delivery.SKIP_FAILED_INPUT
 
             def set_false(document: dict[str, object], job: str = name, key: str = key) -> None:

@@ -7,8 +7,14 @@ name: Release
 # night as they do by day. With NIGHT_DELIVERY False, a push, a scheduled start or a follow-on that
 # lands at night delivers nothing and says why. A manual run by a person may release at night only
 # when the nightly sweep (ansible.yml) finished green at this same commit, whatever NIGHT_DELIVERY
-# says. A day release does not wait for the sweep. A failed run pages the owner
-# (release-failure-page.yml): at night at low priority, by day at full priority.
+# says. A day release does not wait for the sweep.
+#
+# A host that fails is not a reason to stop the others. The calls skip a host whose plan fails
+# (skip-failed-hosts: true) and carry on past a failed apply (continue-past-failed-apply: true). True
+# applies the servers in waves, the jump servers last, every failure named and the run red. Decided
+# 18 Dec on the owner's delegation, with its pros and cons stated. The guards that stay: the plan-diff
+# gate, `only-hosts` one server at a time for a change that needs an order, and a page on any failure.
+# The check that holds both settings is check_delivery.py `release`.
 # Rules: ansible/checks/check_delivery.py `release` (which reads this file), ansible/checks/
 # release_steps.py and release_gate.py (which the steps call).
 #
@@ -178,7 +184,7 @@ jobs:
       role-test-command: harness/run_harness.py
       run-shards-on-delivery: false
       skip-failed-hosts: true
-      continue-past-failed-apply: false
+      continue-past-failed-apply: true
       only-hosts: ${{ needs.decide.outputs.routine_only }}
     secrets:
       ssh_hosts: ${{ secrets.SSH_HOSTS }}
@@ -256,7 +262,7 @@ jobs:
       role-test-command: harness/run_harness.py
       run-shards-on-delivery: false
       skip-failed-hosts: true
-      continue-past-failed-apply: false
+      continue-past-failed-apply: true
       only-hosts: ${{ needs.decide.outputs.held_only }}
     secrets:
       ssh_hosts: ${{ secrets.SSH_HOSTS }}

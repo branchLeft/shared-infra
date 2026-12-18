@@ -12,19 +12,16 @@ import contextlib
 import io
 import json
 import pathlib
-import sys
 import unittest
 from collections.abc import Mapping, Sequence
 from typing import ClassVar
 
-import yaml
-
 import release_failure_page as page
 import secret_alert_pager as pager
+import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "release-failure-page.yml"
-CHECKS = ROOT / "ansible" / "checks"
 
 REPOSITORY = "example-org/scratch-repo"
 RUN_ID = "4242"
@@ -358,63 +355,6 @@ class WorkflowTests(unittest.TestCase):
         assert isinstance(run_step, dict)
         self.assertEqual("python3 .github/scripts/release_failure_page.py", run_step["run"])
         self.assertNotIn("${{", str(run_step["run"]))
-
-
-class NightPriorityTests(unittest.TestCase):
-    """A run that started outside the day window pages quietly; a day run pages at full priority."""
-
-    def priority_for(self, started: str | None) -> int:
-        env = dict(environment())
-        if started is not None:
-            env["RUN_STARTED_AT"] = started
-        jobs = (("Decide what this release does", "failure"),)
-        code, _, ntfy = run_with(jobs, env=env)
-        self.assertEqual(0, code)
-        body = json.loads(ntfy.requests[0].body or b"{}")
-        return int(body["priority"])
-
-    def test_a_night_start_pages_at_low_priority_and_still_pages(self) -> None:
-        self.assertEqual(page.LOW_PRIORITY, self.priority_for("2026-12-18T23:10:00Z"))
-        self.assertEqual(2, page.LOW_PRIORITY)
-
-    def test_a_day_start_pages_at_full_priority(self) -> None:
-        self.assertEqual(pager.PAGE_PRIORITY, self.priority_for("2026-12-18T10:00:00Z"))
-
-    def test_the_window_edges_are_read_as_the_release_steps_read_them(self) -> None:
-        cases = (
-            ("2026-12-18T07:59:59Z", False),
-            ("2026-12-18T08:00:00Z", True),
-            ("2026-12-18T19:59:59Z", True),
-            ("2026-12-18T20:00:00Z", False),
-        )
-        for started, day in cases:
-            with self.subTest(started=started):
-                expected = pager.PAGE_PRIORITY if day else page.LOW_PRIORITY
-                self.assertEqual(expected, self.priority_for(started))
-
-    def test_a_start_time_that_cannot_be_read_pages_at_full_priority(self) -> None:
-        for started in ("", "   ", "tuesday", "2026-12-18T23:10:00"):
-            with self.subTest(started=started):
-                self.assertEqual(pager.PAGE_PRIORITY, self.priority_for(started))
-
-    def test_a_missing_start_time_pages_at_full_priority(self) -> None:
-        self.assertEqual(pager.PAGE_PRIORITY, self.priority_for(None))
-
-    def test_the_hours_are_the_hours_of_the_release_steps(self) -> None:
-        # The helper cannot import release_steps (it runs as a file), so the two are pinned here.
-        sys.path.insert(0, str(CHECKS))
-        try:
-            import release_steps
-        finally:
-            sys.path.remove(str(CHECKS))
-        self.assertEqual(release_steps.DAY_FROM_HOUR, page.DAY_FROM_HOUR)
-        self.assertEqual(release_steps.DAY_UNTIL_HOUR, page.DAY_UNTIL_HOUR)
-
-    def test_the_workflow_passes_the_start_time_through_env(self) -> None:
-        text = WORKFLOW.read_text(encoding="utf-8")
-        self.assertIn(
-            "RUN_STARTED_AT: ${{ github.event.workflow_run.run_started_at }}", text
-        )
 
 
 if __name__ == "__main__":

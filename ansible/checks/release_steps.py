@@ -39,9 +39,8 @@ DELIVERY_ENABLED = True
 
 # Before go-live a night push, a night scheduled start and a night follow-on deliver like a day one.
 # The night rule of night_problem existed so that a failed night release did not page the owner at
-# night; a failed night release now pages at low priority (release-failure-page.yml). A manual run
-# by a person keeps its own rule at night. The go-live switch sets this to False, which restores the
-# night rule for every automatic start.
+# night. A manual run by a person keeps its own rule at night. The go-live switch sets this to
+# False, which restores the night rule for every automatic start.
 NIGHT_DELIVERY = True
 
 # The window of every run is read from the clock when it starts: the day window is from
