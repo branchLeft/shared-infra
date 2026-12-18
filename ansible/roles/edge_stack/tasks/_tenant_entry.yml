@@ -37,7 +37,7 @@
 # is shown: an approver reads what changes in a program that runs as root.
 - name: Install the entry program
   ansible.builtin.copy:
-    src: branchleft_edge_entry.py
+    src: '{{ edge_stack_entry_program_src }}'
     dest: '{{ edge_stack_entry_program }}'
     owner: root
     group: root
