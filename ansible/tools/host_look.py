@@ -634,8 +634,16 @@ class ExportManifest:
     names: counts and a short hash of the tenant, never a name, a path or a file in the manifest."""
 
 
+@dataclass(frozen=True)
+class CaddyConfig:
+    """The edge's Caddy: its state, image id and directory mount; the digest of the Caddyfile the
+    running container reads; and the digest of the Caddyfile on the host. Nothing is printed but
+    words, the image id and digests; the file is hashed and never opened for printing."""
+
+
 Step = (
-    Run
+    CaddyConfig
+    | Run
     | EachContainer
     | NamedContainers
     | Tail
@@ -655,6 +663,42 @@ Step = (
 
 SYSTEMCTL: Final = "/usr/bin/systemctl"
 DOCKER: Final = "/usr/bin/docker"
+# The edge's Caddy, for the `caddy-config` check. The container is the Compose service `caddy` of
+# project `edge`; it has no fixed container name, so Compose names it `edge-caddy-1`. Its
+# configuration is the directory mount `./caddy:/etc/caddy:ro`, so the file it reads is
+# `EDGE_CADDY_DIR/Caddyfile` on the host. The Caddyfile the running container sees is read through
+# the container's root under `PROC_ROOT`, and only its digest is kept. Nothing is printed but fixed
+# words, the mount's mode and digests.
+EDGE_CADDY_CONTAINER: Final = "edge-caddy-1"
+EDGE_CADDY_DIR: Final = "/opt/branchleft/edge/caddy"
+EDGE_CADDY_MOUNT: Final = "/etc/caddy"
+EDGE_CADDY_FILE_IN_CONTAINER: Final = "/etc/caddy/Caddyfile"
+PROC_ROOT: Final = "/proc"
+# The two fixed inspects of the caddy container: its state, image and mounts (the mount's source is
+# compared with `EDGE_CADDY_DIR` inside the template, so no path is printed), and its init pid.
+CADDY_INSPECT_FORMAT: Final = (
+    "state={{.State.Status}} image={{.Image}}"
+    '{{range .Mounts}}{{if eq .Destination "'
+    + EDGE_CADDY_MOUNT
+    + '"}} mount={{if eq .Source "'
+    + EDGE_CADDY_DIR
+    + '"}}expected{{else}}other{{end}}:{{if .RW}}rw{{else}}ro{{end}}{{end}}'
+    '{{if eq .Destination "' + EDGE_CADDY_FILE_IN_CONTAINER + '"}} file-mount{{end}}{{end}}'
+)
+CADDY_PID_FORMAT: Final = "{{.State.Pid}}"
+CADDY_INSPECT_ARGV: Final = (
+    DOCKER,
+    "inspect",
+    "--format",
+    CADDY_INSPECT_FORMAT,
+    EDGE_CADDY_CONTAINER,
+)
+CADDY_PID_ARGV: Final = (DOCKER, "inspect", "--format", CADDY_PID_FORMAT, EDGE_CADDY_CONTAINER)
+CADDY_INSPECT_ARGVS: Final[frozenset[tuple[str, ...]]] = frozenset(
+    {CADDY_INSPECT_ARGV, CADDY_PID_ARGV}
+)
+CADDY_PS_ARGV: Final = (DOCKER, "ps", "--format", "{{.Names}}")
+CADDY_PID: Final = re.compile(r"[1-9][0-9]{0,9}")
 IPTABLES: Final = "/usr/sbin/iptables"
 # The one firewall listing the docker-user-chain check makes: the DOCKER-USER chain of the filter
 # table, read as root (the look runs under sudo), never with a rule printed.
@@ -915,6 +959,9 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
         *(Document(path) for path in DOCUMENT_PATHS),
     ),
     "etc-branchleft": (*(Names(directory) for directory in LIST_DIRECTORIES), Fact("owners")),
+    # The edge's Caddy: its state, image and directory mount; the digest of the Caddyfile its
+    # running process reads and of the host's; and whether the two agree.
+    "caddy-config": (CaddyConfig(),),
     # The listening sockets, and the host's way out: its default routes and its resolver.
     "listeners": (Run((SS, "-H", "-l", "-t", "-n")), Fact("routes"), Fact("resolver")),
     # What sshd resolves for its key exchange and which OpenSSH it is. The output of `sshd -T` is
@@ -1069,6 +1116,11 @@ def assert_read_only(step: Step) -> None:
             raise NotReadOnly("answer-not-a-slot-and-colour-of-the-table")
     elif isinstance(step, MediaTrees | ExportManifest):
         return
+    elif isinstance(step, CaddyConfig):
+        # Fixed argument lists only (see `_assert_docker`); nothing is read from the input.
+        for argv in (CADDY_INSPECT_ARGV, CADDY_PID_ARGV):
+            _assert_command(argv)
+        return
     else:
         _assert_command(step.argv)
 
@@ -1131,6 +1183,9 @@ def _assert_docker(args: Sequence[str]) -> None:
     elif tuple(args[:1]) == ("version",):
         if tuple(args) != DOCKER_VERSION_ARGV[1:]:
             raise NotReadOnly("docker-version-takes-its-one-fixed-argument-list")
+    elif tuple(args[:1]) == ("inspect",):
+        if (DOCKER, *args) not in CADDY_INSPECT_ARGVS:
+            raise NotReadOnly("docker-inspect-takes-the-caddy-argument-lists")
     else:
         raise NotReadOnly("docker-verb-not-allowed")
 
@@ -1870,6 +1925,10 @@ def deploy_refusal_word(error: str) -> str:
     return next((word for word, pattern in DEPLOY_REFUSAL_WORDS if pattern.search(error)), OTHER)
 
 
+_CADDY_DIGEST: Final = re.compile(r"[0-9a-f]{64}|absent|unreadable|too-large|none")
+_CADDY_IMAGE: Final = re.compile(r"sha256:[0-9a-f]{64}|none")
+_SHA_HEX: Final = re.compile(r"[0-9a-f]{64}")
+
 SCHEMAS: Final[Mapping[str, Schema]] = {
     "delivery": _schema(
         {
@@ -1969,6 +2028,19 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     ),
     "files-sha256": _schema(
         _DIGEST_SCHEMA, _EXPORT_DIGEST_SCHEMA, _EXPORT_COMMIT_SCHEMA, _DOCUMENT_SCHEMA
+    ),
+    "caddy-config": _schema(
+        {
+            "caddy_exit": _INT,
+            "caddy_state": _enum(*CONTAINER_STATE, "absent", OTHER),
+            "caddy_image_id": _CADDY_IMAGE,
+            "caddy_dir_mount": _enum("expected", "other", "none"),
+            "caddy_dir_mode": _enum("rw", "ro", "none"),
+            "caddy_file_mount": _enum("yes", "no"),
+            "caddy_running_sha256": _CADDY_DIGEST,
+            "caddy_host_sha256": _CADDY_DIGEST,
+            "caddy_running_matches_host": _enum("yes", "no", "unknown"),
+        }
     ),
     "etc-branchleft": _schema(
         _dir_schema("etc_branchleft"),
@@ -2622,9 +2694,49 @@ def _named_containers(fmt: str, runner: Runner) -> Raw:
     return Raw(0, tuple(out), len(running - set(PORTAL_STACK_CONTAINERS.values())))
 
 
+def _caddyfile_digest(path: str) -> str:
+    """The SHA-256 of one regular file's content, or the word why not. Never printed."""
+    try:
+        info = Path(path).lstat()
+    except FileNotFoundError:
+        return "absent"
+    except OSError:
+        return "unreadable"
+    if not stat.S_ISREG(info.st_mode):
+        return "none"
+    if info.st_size > FILE_LIMIT:
+        return "too-large"
+    try:
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    except OSError:
+        return "unreadable"
+
+
+def _caddy_config(runner: Runner) -> Raw:
+    """`STATE`-line of the caddy container (or `absent`), then the digest of the Caddyfile its
+    running process sees through the container root, then the digest of the host's Caddyfile."""
+    host = _caddyfile_digest(f"{EDGE_CADDY_DIR}/Caddyfile")
+    code, listing = runner(CADDY_PS_ARGV, STEP_SECONDS)
+    if code != 0:
+        return Raw(code)
+    if EDGE_CADDY_CONTAINER not in {line.strip() for line in listing.splitlines()}:
+        return Raw(0, ("absent", "none", host))
+    _, state = runner(CADDY_INSPECT_ARGV, STEP_SECONDS)
+    _, pid = runner(CADDY_PID_ARGV, STEP_SECONDS)
+    pid = pid.strip()
+    running = (
+        _caddyfile_digest(f"{PROC_ROOT}/{pid}/root{EDGE_CADDY_FILE_IN_CONTAINER}")
+        if CADDY_PID.fullmatch(pid)
+        else "none"
+    )
+    return Raw(0, (state.strip(), running, host))
+
+
 def run_step(step: Step, runner: Runner, files: Files) -> Raw:
     """Run one step that has passed `assert_read_only`, and return what it read."""
     assert_read_only(step)
+    if isinstance(step, CaddyConfig):
+        return _caddy_config(runner)
     if isinstance(step, Run):
         code, text = runner(step.argv, STEP_SECONDS)
         return Raw(code, tuple(text.splitlines()))
@@ -4339,7 +4451,42 @@ def _tenant_ids(out: Out, raw: Raw) -> None:
         out.put("essentials_pending_other_tenant", len(pending) - for_demo)
 
 
+_CADDY_LINE: Final = re.compile(
+    r"state=(\S+) image=(\S+)(?: mount=(expected|other):(rw|ro))?( file-mount)?"
+)
+
+
+def fmt_caddy_config(out: Out, results: Sequence[Raw]) -> None:
+    """The caddy container's state, image id, the mode of its directory mount, whether it has a
+    single-file mount, and the digests of the Caddyfile it runs and the one on the host."""
+    (raw,) = results
+    _exit(out, "caddy_exit", raw)
+    if raw.code != 0:
+        return
+    state_line, running, host = raw.lines[0], raw.lines[1], raw.lines[2]
+    match = _CADDY_LINE.fullmatch(state_line)
+    if match is None:
+        out.put("caddy_state", "absent")
+        out.put("caddy_image_id", "none")
+        out.put("caddy_dir_mount", "none")
+        out.put("caddy_dir_mode", "none")
+        out.put("caddy_file_mount", "no")
+    else:
+        state, image, mount, mode, file_mount = match.groups()
+        out.put("caddy_state", _pick(state, CONTAINER_STATE, OTHER))
+        out.put("caddy_image_id", image if _CADDY_IMAGE.fullmatch(image) else "none")
+        out.put("caddy_dir_mount", mount or "none")
+        out.put("caddy_dir_mode", mode or "none")
+        out.put("caddy_file_mount", "yes" if file_mount else "no")
+    out.put("caddy_running_sha256", running if _CADDY_DIGEST.fullmatch(running) else "none")
+    out.put("caddy_host_sha256", host if _CADDY_DIGEST.fullmatch(host) else "none")
+    both = _SHA_HEX.fullmatch(running) is not None and _SHA_HEX.fullmatch(host) is not None
+    same = "yes" if running == host else "no"
+    out.put("caddy_running_matches_host", same if both else "unknown")
+
+
 FORMATTERS: Final[Mapping[str, Formatter]] = {
+    "caddy-config": fmt_caddy_config,
     "delivery": fmt_delivery,
     "units": fmt_units,
     "unit-status": fmt_unit_status,
