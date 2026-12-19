@@ -74,7 +74,7 @@ class FakeTransport:
         return [m for (meth, m, *_rest) in self.calls if method is None or meth == method]
 
 
-def _bucket(transport, name="branchleft-lab-probe"):
+def _bucket(transport, name="branchleft-scratch-probe-throwaway"):
     return probe.Bucket(name, "hel1.your-objectstorage.com", "hel1", ACCESS_KEY, SECRET_KEY, transport)
 
 
@@ -170,7 +170,7 @@ class SigV4HeaderTests(unittest.TestCase):
     def _headers(self, **overrides):
         kwargs = dict(
             method="GET",
-            bucket="branchleft-lab-probe",
+            bucket="branchleft-scratch-probe-throwaway",
             key=None,
             query={"versioning": ""},
             payload=b"",
@@ -199,7 +199,7 @@ class SigV4HeaderTests(unittest.TestCase):
     def test_canonical_request_for_a_bucket_subresource_get(self):
         canonical_request = (
             "GET\n"
-            "/branchleft-lab-probe\n"
+            "/branchleft-scratch-probe-throwaway\n"
             "versioning=\n"
             "host:hel1.your-objectstorage.com\n"
             f"x-amz-content-sha256:{probe.EMPTY_SHA256}\n"
@@ -218,7 +218,7 @@ class SigV4HeaderTests(unittest.TestCase):
         payload_hash = hashlib.sha256(payload).hexdigest()
         canonical_request = (
             "PUT\n"
-            "/branchleft-lab-probe/_probe/object-storage-probe.txt\n"
+            "/branchleft-scratch-probe-throwaway/_probe/object-storage-probe.txt\n"
             "\n"
             "host:hel1.your-objectstorage.com\n"
             f"x-amz-content-sha256:{payload_hash}\n"
@@ -237,7 +237,7 @@ class SigV4HeaderTests(unittest.TestCase):
     def test_canonical_request_with_multiple_query_parameters(self):
         canonical_request = (
             "GET\n"
-            "/branchleft-lab-probe\n"
+            "/branchleft-scratch-probe-throwaway\n"
             "prefix=_probe%2Fobject-storage-probe.txt&versions=\n"
             "host:hel1.your-objectstorage.com\n"
             f"x-amz-content-sha256:{probe.EMPTY_SHA256}\n"
@@ -256,7 +256,7 @@ class SigV4HeaderTests(unittest.TestCase):
         payload_hash = hashlib.sha256(payload).hexdigest()
         canonical_request = (
             "PUT\n"
-            "/branchleft-lab-probe\n"
+            "/branchleft-scratch-probe-throwaway\n"
             "lifecycle=\n"
             "content-md5:abc==\n"
             "host:hel1.your-objectstorage.com\n"
@@ -312,7 +312,7 @@ class TransportWiringTests(unittest.TestCase):
         transport = FakeTransport()
         _bucket(transport).request("GET", query={"versioning": ""})
         _method, _marker, url, headers, _payload = transport.calls[0]
-        self.assertTrue(url.endswith("/branchleft-lab-probe?versioning="))
+        self.assertTrue(url.endswith("/branchleft-scratch-probe-throwaway?versioning="))
         self.assertIn("Authorization", headers)
         self.assertIn("x-amz-content-sha256", headers)
 
