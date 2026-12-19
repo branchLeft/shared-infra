@@ -408,16 +408,21 @@ class ScratchAllowlistTests(unittest.TestCase):
             )
         return code, stderr.getvalue()
 
-    def test_refuses_the_production_backup_bucket(self):
-        code, err = self._run("branchleft-db-backups")
+    def _assert_refused_by_allowlist(self, name):
+        """Exit 2 alone is not proof: missing credentials also exit 2. The
+        allowlist's own message is what shows it refused the bucket."""
+        code, err = self._run(name)
         self.assertEqual(code, 2)
-        self.assertIn("refusing to probe", err)
+        self.assertIn(f"refusing to probe {name!r}: this script only ever runs", err)
+
+    def test_refuses_the_production_backup_bucket(self):
+        self._assert_refused_by_allowlist("branchleft-db-backups")
 
     def test_refuses_an_arbitrary_bucket(self):
-        self.assertEqual(self._run("branchleft-shared-media-1")[0], 2)
+        self._assert_refused_by_allowlist("branchleft-shared-media-1")
 
     def test_refuses_a_name_that_only_contains_the_scratch_name(self):
-        self.assertEqual(self._run(probe.SCRATCH_BUCKET + "-copy")[0], 2)
+        self._assert_refused_by_allowlist(probe.SCRATCH_BUCKET + "-copy")
 
     def test_accepts_the_scratch_bucket_name(self):
         """Gets past the allowlist and stops at credential sourcing, which fails with no keys set."""

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Exercise a Hetzner Object Storage bucket and report what it actually does.
 
-Usage and rationale: probe-object-storage.md. It writes an anonymous-read policy;
-its only protection against a state-backend bucket is the PROTECTED_SUFFIX refusal."""
+Usage and rationale: probe-object-storage.md. It writes an anonymous-read policy,
+so it runs only against SCRATCH_BUCKET (an allowlist); PROTECTED_SUFFIX is a second refusal."""
 
 # Keeps the `X | None` annotations legal on Python 3.9, which is what
 # `/usr/bin/python3` still is on macOS. Without it the script fails at import
