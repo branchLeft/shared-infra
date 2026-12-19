@@ -16,10 +16,10 @@ argument_specs:
       tenant_health_router_source_sha:
         type: str
         required: false
-        default: 7136a6dfc96db3dcdd1836cc78930a684ae6daca
+        default: bd129067bb91712d22215cd8c0d89cd58b3679c0
         description: The ghost-platform commit the vendored router is from.
       tenant_health_router_program_sha256:
         type: str
         required: false
-        default: 62a5621d7e31c754882c9f4635f7f5a7ee51e11f67cf9cbcc6e1d99d2169b65d
+        default: b02b2d9c0fd370e66f8d7836a527c6264e5b8b760f4286fcf4bce9db5c2724fb
         description: The sha256 the vendored router must have; a copy that differs stops the role.

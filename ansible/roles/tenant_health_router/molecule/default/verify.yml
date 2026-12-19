@@ -4,7 +4,7 @@
   gather_facts: false
   vars:
     verify_program: /usr/local/lib/branchleft-tenant-health/health_router.py
-    verify_program_sha: 62a5621d7e31c754882c9f4635f7f5a7ee51e11f67cf9cbcc6e1d99d2169b65d
+    verify_program_sha: b02b2d9c0fd370e66f8d7836a527c6264e5b8b760f4286fcf4bce9db5c2724fb
   tasks:
     - name: Read the installed program
       ansible.builtin.stat:
