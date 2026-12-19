@@ -329,6 +329,7 @@ DELIVERED_FILES = {
     "/opt/branchleft/db/provision/bounded_snapshot.py": "sha256_db_bounded_snapshot",
     "/opt/branchleft/db/provision/rewrite_media_links.py": "sha256_db_rewrite_media_links",
     "/opt/branchleft/website/compose.yml": "sha256_website_compose",
+    "/usr/local/sbin/branchleft-deploy": "sha256_branchleft_deploy",
     "/opt/branchleft/monitoring/alertmanager/alertmanager.yml.tmpl": (
         "sha256_edge1_alertmanager_template"
     ),
