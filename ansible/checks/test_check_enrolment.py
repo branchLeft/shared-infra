@@ -1710,6 +1710,7 @@ class Sabotage(unittest.TestCase):
                     "ci_step_login_key",
                     "control_plane_app_image",
                     "control_plane_db_apps_image",
+                    "control_plane_db_identity_hostnames",
                     "broker_tunnel_client_demo1_address",
                     "broker_tunnel_client_demo1_host_key",
                     CONTROL_PLANE_BACKUP_TIMER_KEY,
