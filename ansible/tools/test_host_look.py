@@ -1316,12 +1316,15 @@ class FieldSabotageTests(unittest.TestCase):
                     raw_text += "".join(HostileFiles().fact(step.name).lines)
             # host-age-key's fixture is a public key, not a planted value: not counted here.
             # secret-file-mode reads metadata only (SecretStat), so it has no planted text to find.
+            # caddy-config prints only words, the image id and digests; its no-content property is
+            # CaddyConfigTests.test_the_content_is_never_printed.
             if check not in (
                 "delivery",
                 "files-sha256",
                 "etc-branchleft",
                 "host-age-key",
                 "secret-file-mode",
+                "caddy-config",
             ):
                 self.assertTrue(any(plant in raw_text for plant in PLANTS), check)
 
@@ -5912,3 +5915,107 @@ class DeployRefusalTests(unittest.TestCase):
             self.assertRegex(word, r"[a-z_]+\Z")
         schema = look.SCHEMAS["journal-deploy"]
         self.assertIn(look.OTHER, schema["journal_deploy_refusal_#_class"].pattern)
+class CaddyConfigTests(unittest.TestCase):
+    """The caddy-config check reads the Caddyfile the running caddy container sees (through the
+    container's root), the host's Caddyfile, and the container's state and mount words. It prints
+    no content, names no path, and runs only the fixed commands."""
+
+    CONTENT_RUNNING = b"reverse_proxy running\n"
+    CONTENT_HOST = b"reverse_proxy host\n"
+    PID = "4242"
+    IMAGE = "sha256:" + "a" * 64
+    INSPECT = f"state=running image={IMAGE} mount=expected:ro file-mount"
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        container_etc = root / "proc" / self.PID / "root" / "etc" / "caddy"
+        container_etc.mkdir(parents=True)
+        (container_etc / "Caddyfile").write_bytes(self.CONTENT_RUNNING)
+        host_dir = root / "host-caddy"
+        host_dir.mkdir()
+        (host_dir / "Caddyfile").write_bytes(self.CONTENT_HOST)
+        self.patches = [
+            mock.patch.object(look, "PROC_ROOT", str(root / "proc")),
+            mock.patch.object(look, "EDGE_CADDY_DIR", str(host_dir)),
+        ]
+        for patch in self.patches:
+            patch.start()
+
+    def tearDown(self) -> None:
+        for patch in self.patches:
+            patch.stop()
+        self.tmp.cleanup()
+
+    def fake(self, ps: str, inspect: str, pid: str, calls: list[tuple[str, ...]]):
+        def run(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            calls.append(tuple(argv))
+            if tuple(argv) == look.CADDY_PS_ARGV:
+                return 0, ps
+            if tuple(argv) == look.CADDY_INSPECT_ARGV:
+                return 0, inspect
+            if tuple(argv) == look.CADDY_PID_ARGV:
+                return 0, pid
+            raise AssertionError(f"unexpected command {argv!r}")
+
+        return run
+
+    def look_at(self, ps: str = "edge-caddy-1\n", inspect: str | None = None, pid: str = PID):
+        calls: list[tuple[str, ...]] = []
+        text = look.run_check(
+            "caddy-config", self.fake(ps, inspect or self.INSPECT, pid, calls), look.Files()
+        )
+        return dict(allowed_lines("caddy-config", text)), text, calls
+
+    def test_the_check_is_the_one_fixed_step(self) -> None:
+        self.assertEqual(tuple(look.CHECKS["caddy-config"]), (look.CaddyConfig(),))
+        look.assert_read_only(look.CaddyConfig())
+
+    def test_the_running_file_is_read_through_the_container_root(self) -> None:
+        got, _, _ = self.look_at()
+        running = hashlib.sha256(self.CONTENT_RUNNING).hexdigest()
+        self.assertEqual(running, got["caddy_running_sha256"])
+        self.assertEqual(hashlib.sha256(self.CONTENT_HOST).hexdigest(), got["caddy_host_sha256"])
+        self.assertEqual("no", got["caddy_running_matches_host"])
+        self.assertEqual("running", got["caddy_state"])
+        self.assertEqual(self.IMAGE, got["caddy_image_id"])
+        self.assertEqual("expected", got["caddy_dir_mount"])
+        self.assertEqual("ro", got["caddy_dir_mode"])
+        self.assertEqual("yes", got["caddy_file_mount"])
+
+    def test_the_same_bytes_on_both_sides_match(self) -> None:
+        (Path(look.EDGE_CADDY_DIR) / "Caddyfile").write_bytes(self.CONTENT_RUNNING)
+        got, _, _ = self.look_at()
+        self.assertEqual("yes", got["caddy_running_matches_host"])
+
+    def test_a_stopped_container_says_absent_and_is_never_inspected(self) -> None:
+        got, _, calls = self.look_at(ps="", inspect="")
+        self.assertEqual("absent", got["caddy_state"])
+        self.assertEqual("none", got["caddy_running_sha256"])
+        self.assertEqual("unknown", got["caddy_running_matches_host"])
+        self.assertNotIn(look.CADDY_INSPECT_ARGV, calls)
+
+    def test_a_pid_that_is_not_a_number_is_never_used(self) -> None:
+        got, _, _ = self.look_at(pid="../../etc")
+        self.assertEqual("none", got["caddy_running_sha256"])
+
+    def test_a_directory_mount_of_another_source_is_reported_as_other(self) -> None:
+        got, _, _ = self.look_at(inspect=f"state=running image={self.IMAGE} mount=other:rw")
+        self.assertEqual("other", got["caddy_dir_mount"])
+        self.assertEqual("rw", got["caddy_dir_mode"])
+        self.assertEqual("no", got["caddy_file_mount"])
+
+    def test_the_content_is_never_printed(self) -> None:
+        planted = "PLANTED-CADDYFILE-CONTENT"
+        container_file = Path(look.PROC_ROOT) / self.PID / "root" / "etc" / "caddy" / "Caddyfile"
+        container_file.write_text(planted, encoding="utf-8")
+        _, text, _ = self.look_at()
+        self.assertNotIn(planted, text)
+        self.assertIn(hashlib.sha256(planted.encode()).hexdigest(), text)
+
+    def test_the_inspect_arguments_are_refused_unless_they_are_the_fixed_ones(self) -> None:
+        look._assert_command(look.CADDY_INSPECT_ARGV)
+        with self.assertRaises(look.NotReadOnly):
+            look._assert_command(
+                (look.DOCKER, "inspect", "--format", "{{.Config.Env}}", look.EDGE_CADDY_CONTAINER)
+            )

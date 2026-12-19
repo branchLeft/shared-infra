@@ -44,6 +44,7 @@ on:
         type: choice
         options:
           - backup-status
+          - caddy-config
           - container-health
           - containers
           - controller-pass
