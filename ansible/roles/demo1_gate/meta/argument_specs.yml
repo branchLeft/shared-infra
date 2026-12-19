@@ -1,0 +1,17 @@
+---
+argument_specs:
+  main:
+    short_description: Install the demo gate on demo1, off until an image digest is set
+    description:
+      - With no image digest the role writes nothing and says so.
+      - With one it installs the gate's launcher, unit and tmpfiles entry from pinned copies.
+      - It also writes the image pin file, and makes the cookie-signing key on the host, once.
+      - The gate's unit is started only once its image is on the host. The role pulls nothing, loads nothing and never reads the key.
+    author: branchLeft
+    options:
+      demo1_gate_image_digest:
+        type: str
+        description: >-
+          The manifest digest of the demo gate image, 'sha256:' and 64 lower-case hex digits, as the
+          signed push prints it. Empty (the default) turns the role off. Set it before the push: the
+          slot wrapper names a pushed gate only when this pin already names its digest.

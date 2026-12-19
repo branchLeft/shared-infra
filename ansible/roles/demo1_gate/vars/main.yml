@@ -1,0 +1,47 @@
+---
+# Constants of the demo host, not inputs: role variables outrank every value a caller passes.
+# Each is a value the pinned launcher hard-codes; tests/unit/test_demo1_gate.py reads the
+# pinned copies and fails when one drifts.
+
+# The ghost-platform commit the pinned copies under files/ghost-platform were taken from, and
+# the sha256 of each. A copy that does not match stops the role before it writes.
+demo1_gate_source_sha: 789dd451b507d147296ced2152a5ed9ab45b20c1
+demo1_gate_vendored_root: '{{ role_path }}/files/ghost-platform'
+demo1_gate_files:
+  - path: demo-host/provision/demo_gate.py
+    sha256: 02cada0575d09997bfb7fbba7014a98bc0f128dff66b18ed06cb236e8ab53a73
+  - path: demo-host/provision/branchleft-demo-gate.service
+    sha256: 74f1f88f69441310529a60e853c57c97c0af04724aa07243d1d86516c942ff17
+  - path: demo-host/provision/branchleft-demo-gate.tmpfiles
+    sha256: 235bb9feae792d0b12c17a9663a0c716833f7561aefb69ed169307189bc0294e
+demo1_gate_sha_pattern: '\A[0-9a-f]{40}\Z'
+demo1_gate_checksum_pattern: '\A[0-9a-f]{64}\Z'
+demo1_gate_digest_pattern: '\Asha256:[0-9a-f]{64}\Z'
+
+# Where each pinned file goes.
+demo1_gate_lib_dir: /usr/local/lib/branchleft
+demo1_gate_program_dest: /usr/local/lib/branchleft/demo_gate.py
+demo1_gate_unit_dest: /etc/systemd/system/branchleft-demo-gate.service
+demo1_gate_unit_name: branchleft-demo-gate.service
+demo1_gate_tmpfiles_dest: /etc/tmpfiles.d/branchleft-demo-gate.conf
+
+# The pin file the unit reads, and the host's own name for the image (no registry host: demo1
+# reaches none).
+demo1_gate_config_dir: /etc/branchleft
+demo1_gate_pin_file: /etc/branchleft/demo-gate.image.env
+demo1_gate_image_name: branchleft/demo-gate
+demo1_gate_container_name: branchleft-demo-gate
+
+# The directories the tmpfiles entry makes, declared here too so that a plan shows them.
+demo1_gate_key_dir: /etc/branchleft/demo-gate
+demo1_gate_state_dir: /var/lib/branchleft/demo-gate
+demo1_gate_traffic_dir: /var/lib/branchleft/demo-gate/traffic
+
+# The cookie-signing key: made once, on this host, by this role, and read by the gate alone.
+# Owned by the gate's own uid (the image's USER 1000:1000), mode 0400, at least 32 bytes.
+demo1_gate_key_file: /etc/branchleft/demo-gate/signing.key
+demo1_gate_key_scratch_dir: /etc/branchleft/demo-gate/.new
+demo1_gate_key_scratch_file: /etc/branchleft/demo-gate/.new/signing.key
+demo1_gate_key_bytes: 48
+demo1_gate_uid: 1000
+demo1_gate_gid: 1000

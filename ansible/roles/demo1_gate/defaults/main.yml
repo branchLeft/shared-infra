@@ -1,0 +1,4 @@
+---
+# Nothing here is private. Empty means off: the role writes nothing to the host.
+# Set it to the digest of an attested demo-gate image (the push CLI prints it) to install the gate.
+demo1_gate_image_digest: ''

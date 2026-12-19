@@ -1,0 +1,73 @@
+---
+# Internal to the role. The cookie-signing key is made here, on this host, once, and never
+# leaves it: no task reads it, hashes it, registers it or copies it anywhere, and only the
+# gate (uid 1000, the image's own user) can read it afterwards. An existing key is never
+# replaced. It is made as random bytes in a root-only scratch directory, then moved into place
+# with its final owner and mode in one step, so no moment has it readable by another account.
+- name: Look for the signing key
+  ansible.builtin.stat:
+    path: '{{ demo1_gate_key_file }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: demo1_gate_key_stat
+  check_mode: false
+
+# Reached in a check run only: the commands below make nothing under --check.
+- name: Say that the signing key would be made on this host
+  ansible.builtin.debug:
+    msg: The demo gate's signing key would be made on this host.
+  changed_when: true
+  when: not demo1_gate_key_stat.stat.exists and ansible_check_mode
+
+- name: Make the scratch directory, root's only
+  ansible.builtin.file:
+    path: '{{ demo1_gate_key_scratch_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+  when: not demo1_gate_key_stat.stat.exists
+
+- name: Make the key's random bytes in the scratch directory
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/openssl
+      - rand
+      - -out
+      - '{{ demo1_gate_key_scratch_file }}'
+      - '{{ demo1_gate_key_bytes }}'
+    creates: '{{ demo1_gate_key_scratch_file }}'
+  no_log: true
+  when: not demo1_gate_key_stat.stat.exists and not ansible_check_mode
+
+- name: Move the key into place, owned by the gate
+  ansible.builtin.copy:
+    src: '{{ demo1_gate_key_scratch_file }}'
+    remote_src: true
+    dest: '{{ demo1_gate_key_file }}'
+    owner: '{{ demo1_gate_uid }}'
+    group: '{{ demo1_gate_gid }}'
+    mode: '0400'
+    force: false
+  no_log: true
+  diff: false
+  when: not demo1_gate_key_stat.stat.exists and not ansible_check_mode
+
+- name: Remove the scratch directory
+  ansible.builtin.file:
+    path: '{{ demo1_gate_key_scratch_dir }}'
+    state: absent
+  when: not demo1_gate_key_stat.stat.exists and not ansible_check_mode
+
+# Owner and mode only: the content is never opened.
+- name: Hold an existing key to the owner and mode the launcher requires
+  ansible.builtin.file:
+    path: '{{ demo1_gate_key_file }}'
+    state: file
+    follow: false
+    owner: '{{ demo1_gate_uid }}'
+    group: '{{ demo1_gate_gid }}'
+    mode: '0400'
+  when: demo1_gate_key_stat.stat.exists

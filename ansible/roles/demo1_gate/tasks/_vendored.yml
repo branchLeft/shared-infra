@@ -1,0 +1,39 @@
+---
+# Internal to the role: the first task of _install.yml, before the host is read or anything
+# is written. Each pinned copy is hashed where the role runs and held to its sha256, so a file
+# changed without its pin, or a pin changed without its file, stops the role here. Reading is
+# not a change, so this runs in check mode too.
+- name: Refuse a source commit that is not a full sha
+  ansible.builtin.assert:
+    that:
+      - demo1_gate_source_sha is match(demo1_gate_sha_pattern)
+    quiet: true
+    fail_msg: The source commit must be a full 40-character lower-case sha.
+
+- name: Hash each pinned file where the role runs
+  ansible.builtin.stat:
+    path: '{{ demo1_gate_vendored_root }}/{{ item.path }}'
+    follow: false
+    checksum_algorithm: sha256
+  delegate_to: localhost
+  become: false
+  loop: '{{ demo1_gate_files }}'
+  loop_control:
+    label: '{{ item.path }}'
+  register: demo1_gate_vendored_stats
+
+- name: Refuse a pinned file that is missing, is not a plain file or does not have its sha256
+  ansible.builtin.assert:
+    that:
+      - item.stat.exists
+      - item.stat.isreg
+      - not item.stat.islnk
+      - item.item.sha256 is match(demo1_gate_checksum_pattern)
+      - item.stat.checksum == item.item.sha256
+    quiet: true
+    fail_msg: >-
+      {{ item.item.path }} in the role's files/ghost-platform is missing, is not a plain file or
+      does not match its pin ({{ item.item.sha256 }}). Nothing has been written to the host.
+  loop: '{{ demo1_gate_vendored_stats.results }}'
+  loop_control:
+    label: '{{ item.item.path }}'

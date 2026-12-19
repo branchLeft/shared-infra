@@ -1,0 +1,85 @@
+---
+# Test scaffolding, not role tasks: what a built demo1 has before this role runs.
+- name: Prepare
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Make /etc/branchleft as host_inputs does
+      ansible.builtin.file:
+        path: /etc/branchleft
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Install openssl, as demo1 has it
+      ansible.builtin.apt:
+        name: openssl
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Make the stand-in docker's state directory
+      ansible.builtin.file:
+        path: /var/lib/fake-docker
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    # The container has no docker and no registry. This stand-in answers the two reads the role
+    # makes: an image is "on the host" while /var/lib/fake-docker/image-id exists, and a gate
+    # container is "running" while container-image-id exists. Everything else succeeds.
+    - name: Put a stand-in docker where the role looks for one
+      ansible.builtin.copy:
+        content: |
+          #!/bin/sh
+          d=/var/lib/fake-docker
+          case "$1 $2" in
+            "image inspect") f=$d/image-id ;;
+            "container inspect") f=$d/container-image-id ;;
+            *) exit 0 ;;
+          esac
+          [ -f "$f" ] || exit 1
+          cat "$f"
+        dest: /usr/bin/docker
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Make the unit's drop-in directory
+      ansible.builtin.file:
+        path: /etc/systemd/system/branchleft-demo-gate.service.d
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    # The unit requires docker.service, which the container does not have: a stand-in that is
+    # simply active.
+    - name: Give the unit's docker.service dependency a stand-in
+      ansible.builtin.copy:
+        content: |
+          [Service]
+          Type=oneshot
+          RemainAfterExit=yes
+          ExecStart=/bin/true
+        dest: /etc/systemd/system/docker.service
+        owner: root
+        group: root
+        mode: '0644'
+
+    # The real launcher needs docker and the broker's group. The role's unit file is installed
+    # unchanged; this drop-in only swaps what it runs for a sleep that records the image the
+    # "container" was started from.
+    - name: Give the unit a stand-in command for the container
+      ansible.builtin.copy:
+        content: |
+          [Service]
+          ExecStart=
+          ExecStart=/usr/bin/sleep infinity
+          ExecStartPost=/bin/cp /var/lib/fake-docker/image-id /var/lib/fake-docker/container-image-id
+          ExecStopPost=-/bin/rm -f /var/lib/fake-docker/container-image-id
+        dest: /etc/systemd/system/branchleft-demo-gate.service.d/test.conf
+        owner: root
+        group: root
+        mode: '0644'

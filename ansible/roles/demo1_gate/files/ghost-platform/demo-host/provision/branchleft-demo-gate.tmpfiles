@@ -1,0 +1,7 @@
+# The demo gate's directories (systemd-tmpfiles, at boot and on install).
+# The traffic counter is the gate's (uid 1000) to write and the broker's
+# pre-stop check reads it; it exists before either starts. The key directory
+# is root's; the key in it is the owner's to place (demo_gate.md).
+d /var/lib/branchleft/demo-gate 0755 root root -
+d /var/lib/branchleft/demo-gate/traffic 0755 1000 1000 -
+d /etc/branchleft/demo-gate 0755 root root -

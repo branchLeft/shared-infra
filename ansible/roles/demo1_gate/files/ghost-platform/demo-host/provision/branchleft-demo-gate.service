@@ -1,0 +1,27 @@
+# The demo gate: the demo edge's forward_auth, one per host, in the host
+# network namespace on 127.0.0.1:8080. Installed at
+# /etc/systemd/system/branchleft-demo-gate.service with demo_gate.py at
+# /usr/local/lib/branchleft/demo_gate.py and branchleft-demo-gate.tmpfiles at
+# /etc/tmpfiles.d/branchleft-demo-gate.conf. Why each line: demo_gate.md.
+[Unit]
+Description=branchLeft demo host: the demo gate
+Requires=docker.service
+After=docker.service
+# No pin, no key: no start. demo_gate.py then checks both in full.
+AssertPathExists=/etc/branchleft/demo-gate.image.env
+AssertPathExists=/etc/branchleft/demo-gate/signing.key
+StartLimitIntervalSec=300
+StartLimitBurst=6
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/branchleft/demo-gate.image.env
+ExecStartPre=-/usr/bin/docker rm -f branchleft-demo-gate
+ExecStart=/usr/bin/python3 -I /usr/local/lib/branchleft/demo_gate.py run
+ExecStopPost=-/usr/bin/docker rm -f branchleft-demo-gate
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+
+[Install]
+WantedBy=multi-user.target

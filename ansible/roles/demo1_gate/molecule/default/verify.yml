@@ -1,0 +1,237 @@
+---
+# Reads the host back in stages. 1: the role with no digest wrote nothing (converge ran it).
+# 2: a digest and no image installs the files and the key, and starts nothing. 3: the image
+# arrives and the next run starts the gate. 4: a further run changes nothing and keeps the key.
+# 5: a new digest whose image is loaded moves the running gate. 6: refusals.
+- name: Verify
+  hosts: all
+  gather_facts: false
+  vars:
+    digest_one: 'sha256:1111111111111111111111111111111111111111111111111111111111111111'
+    digest_two: 'sha256:2222222222222222222222222222222222222222222222222222222222222222'
+    id_one: 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+    id_two: 'sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+    gate_paths:
+      - /etc/branchleft/demo-gate.image.env
+      - /usr/local/lib/branchleft/demo_gate.py
+      - /etc/systemd/system/branchleft-demo-gate.service
+      - /etc/tmpfiles.d/branchleft-demo-gate.conf
+      - /etc/branchleft/demo-gate
+      - /var/lib/branchleft/demo-gate
+  tasks:
+    - name: Read the scenario's log so far
+      ansible.builtin.set_fact:
+        demo1_gate_log: "{{ lookup('ansible.builtin.file', lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') ~ '/ansible.log') }}"
+      no_log: true
+
+    # The scan counts only if the log holds what it should: the role's own stated skip.
+    - name: Assert the log holds the role's off-state run
+      ansible.builtin.assert:
+        that:
+          - "'Demo gate NOT installed' in demo1_gate_log"
+        quiet: true
+        fail_msg: The scenario's log does not hold the role's runs.
+
+    - name: Look for each path the role writes, before it was turned on
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        follow: false
+        get_checksum: false
+      loop: '{{ gate_paths }}'
+      register: demo1_gate_off_stats
+
+    - name: Assert that the role with no digest wrote none of them
+      ansible.builtin.assert:
+        that:
+          - not item.stat.exists
+        fail_msg: 'With no image digest the role wrote {{ item.item }}.'
+      loop: '{{ demo1_gate_off_stats.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+
+    - name: Turn the role on, with an image that is not on the host
+      ansible.builtin.include_role:
+        name: branchleft.demo1_gate
+      vars:
+        demo1_gate_image_digest: '{{ digest_one }}'
+
+    - name: Look at what the role installed
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        follow: false
+        get_checksum: false
+      loop:
+        - /etc/branchleft/demo-gate.image.env
+        - /usr/local/lib/branchleft/demo_gate.py
+        - /etc/systemd/system/branchleft-demo-gate.service
+        - /etc/tmpfiles.d/branchleft-demo-gate.conf
+        - /etc/branchleft/demo-gate
+        - /var/lib/branchleft/demo-gate/traffic
+        - /etc/branchleft/demo-gate/signing.key
+        - /etc/branchleft/demo-gate/.new
+      register: demo1_gate_on_stats
+
+    - name: Assert the owner, mode and kind of each
+      ansible.builtin.assert:
+        that:
+          - item.0.stat.exists == (item.1.mode != 'absent')
+          - item.1.mode == 'absent' or ((item.0.stat.uid | string) == item.1.owner and item.0.stat.mode == item.1.mode)
+        fail_msg: 'Wrong owner or mode for {{ item.0.item }}.'
+      loop: >-
+        {{ demo1_gate_on_stats.results | zip([
+          {'owner': '0', 'mode': '0644'},
+          {'owner': '0', 'mode': '0755'},
+          {'owner': '0', 'mode': '0644'},
+          {'owner': '0', 'mode': '0644'},
+          {'owner': '0', 'mode': '0755'},
+          {'owner': '1000', 'mode': '0755'},
+          {'owner': '1000', 'mode': '0400'},
+          {'owner': '', 'mode': 'absent'}]) | list }}
+      loop_control:
+        label: '{{ item.0.item }}'
+
+    - name: Assert the key is a regular file of at least 32 bytes
+      ansible.builtin.assert:
+        that:
+          - demo1_gate_on_stats.results[6].stat.isreg
+          - demo1_gate_on_stats.results[6].stat.size >= 32
+          - demo1_gate_on_stats.results[6].stat.uid == 1000
+          - demo1_gate_on_stats.results[6].stat.gid == 1000
+
+    - name: Read the pin file
+      ansible.builtin.slurp:
+        src: /etc/branchleft/demo-gate.image.env
+      register: demo1_gate_pin
+
+    - name: Assert the pin is one line with the host's own name for the image
+      ansible.builtin.assert:
+        that:
+          - (demo1_gate_pin.content | b64decode) == 'DEMO_GATE_IMAGE=branchleft/demo-gate@' ~ digest_one ~ "\n"
+
+    - name: Read the unit's state with no image on the host
+      ansible.builtin.command:
+        argv: [systemctl, show, branchleft-demo-gate.service, --property=ActiveState, --property=UnitFileState]
+      register: demo1_gate_show_absent
+      changed_when: false
+
+    - name: Assert the gate was not started or enabled
+      ansible.builtin.assert:
+        that:
+          - "'ActiveState=active' not in demo1_gate_show_absent.stdout_lines"
+          - "'UnitFileState=enabled' not in demo1_gate_show_absent.stdout_lines"
+
+    - name: Put the image on the host, as the signed push would
+      ansible.builtin.copy:
+        content: '{{ id_one }}'
+        dest: /var/lib/fake-docker/image-id
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Apply the role again, now that the image is there
+      ansible.builtin.include_role:
+        name: branchleft.demo1_gate
+      vars:
+        demo1_gate_image_digest: '{{ digest_one }}'
+
+    - name: Read the unit's state with the image on the host
+      ansible.builtin.command:
+        argv: [systemctl, show, branchleft-demo-gate.service, --property=ActiveState, --property=UnitFileState, --property=ActiveEnterTimestampMonotonic]
+      register: demo1_gate_show_started
+      changed_when: false
+
+    - name: Assert the gate is enabled and active
+      ansible.builtin.assert:
+        that:
+          - "'ActiveState=active' in demo1_gate_show_started.stdout_lines"
+          - "'UnitFileState=enabled' in demo1_gate_show_started.stdout_lines"
+
+    - name: Look at the key and the pin before a further run
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        follow: false
+        get_checksum: false
+      loop:
+        - /etc/branchleft/demo-gate/signing.key
+        - /etc/branchleft/demo-gate.image.env
+        - /usr/local/lib/branchleft/demo_gate.py
+        - /etc/systemd/system/branchleft-demo-gate.service
+      register: demo1_gate_before
+
+    - name: Apply the role a third time
+      ansible.builtin.include_role:
+        name: branchleft.demo1_gate
+      vars:
+        demo1_gate_image_digest: '{{ digest_one }}'
+
+    - name: Look at the same files after it
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        follow: false
+        get_checksum: false
+      loop:
+        - /etc/branchleft/demo-gate/signing.key
+        - /etc/branchleft/demo-gate.image.env
+        - /usr/local/lib/branchleft/demo_gate.py
+        - /etc/systemd/system/branchleft-demo-gate.service
+      register: demo1_gate_after
+
+    - name: Read the unit's state after the further run
+      ansible.builtin.command:
+        argv: [systemctl, show, branchleft-demo-gate.service, --property=ActiveState, --property=UnitFileState, --property=ActiveEnterTimestampMonotonic]
+      register: demo1_gate_show_again
+      changed_when: false
+
+    - name: Assert that a further run changed nothing and kept the key
+      ansible.builtin.assert:
+        that:
+          - item.0.stat.inode == item.1.stat.inode
+          - item.0.stat.mtime == item.1.stat.mtime
+          - demo1_gate_show_again.stdout_lines == demo1_gate_show_started.stdout_lines
+        fail_msg: '{{ item.0.item }} changed on a run that had nothing to change.'
+      loop: '{{ demo1_gate_before.results | zip(demo1_gate_after.results) | list }}'
+      loop_control:
+        label: '{{ item.0.item }}'
+
+    - name: Put a second image on the host and pin it
+      ansible.builtin.copy:
+        content: '{{ id_two }}'
+        dest: /var/lib/fake-docker/image-id
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Apply the role with the second digest
+      ansible.builtin.include_role:
+        name: branchleft.demo1_gate
+      vars:
+        demo1_gate_image_digest: '{{ digest_two }}'
+
+    - name: Read which image the running gate was started from
+      ansible.builtin.slurp:
+        src: /var/lib/fake-docker/container-image-id
+      register: demo1_gate_running
+
+    - name: Assert the running gate moved onto the new image
+      ansible.builtin.assert:
+        that:
+          - (demo1_gate_running.content | b64decode) == id_two
+
+    - name: Run each refusal case
+      ansible.builtin.include_tasks: tasks/refused.yml
+      loop:
+        - name: a tag
+          digest: branchleft/demo-gate:latest
+          expect: must be empty, or
+        - name: a short digest
+          digest: 'sha256:1234'
+          expect: must be empty, or
+        - name: an upper-case digest
+          digest: 'sha256:ABCDEFABCDEFABCDEFABCDEFABCDEFABCDEFABCDEFABCDEFABCDEFABCDEFABCD'
+          expect: must be empty, or
+        - name: a digest with a second line
+          digest: "sha256:1111111111111111111111111111111111111111111111111111111111111111\nx"
+          expect: must be empty, or
+      loop_control:
+        loop_var: case
+        label: '{{ case.name }}'
