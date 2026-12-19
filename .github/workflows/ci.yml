@@ -644,7 +644,7 @@ jobs:
         uses: branchLeft/github-workflows/.github/actions/check-apply-gate@bbe80d9cb286c42a88da610aca6e9893dc841c6b # v1.8.0
         with:
           workflow: .github/workflows/ci.yml
-          pairs: mail-plan:mail-apply hetzner-network-plan:hetzner-network-apply hetzner-estate-plan:hetzner-estate-apply hetzner-dns-plan:hetzner-dns-apply hetzner-tenants-plan:hetzner-tenants-apply hetzner-release-records-plan:hetzner-release-records-apply
+          pairs: mail-plan:mail-apply hetzner-network-plan:hetzner-network-apply hetzner-estate-plan:hetzner-estate-apply hetzner-dns-plan:hetzner-dns-apply hetzner-tenants-plan:hetzner-tenants-apply hetzner-release-records-plan:hetzner-release-records-apply hetzner-media-plan:hetzner-media-apply
           verdict-step: noop
           summary-step: Write the plan to the job summary
           plan-file: preview-plan.json
@@ -711,6 +711,7 @@ jobs:
       hetzner_dns: ${{ steps.filter.outputs.hetzner_dns }}
       hetzner_tenants: ${{ steps.filter.outputs.hetzner_tenants }}
       hetzner_release_records: ${{ steps.filter.outputs.hetzner_release_records }}
+      hetzner_media: ${{ steps.filter.outputs.hetzner_media }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -828,6 +829,22 @@ jobs:
               - 'hetzner/tsconfig.json'
               - 'scripts/assert-no-hetzner-deletes.py'
               - '.github/workflows/ci.yml'
+            # The media stack (`branchleft-hetzner-media`, project dir hetzner/media/)
+            # runs hetzner/media.ts, which imports mediaBuckets.ts and
+            # mediaBucketResources.ts, and reads no other stack. The runbook is not an
+            # input: a docs-only edit parks no apply. Pinned against the real import
+            # graph by scripts/test_ci_apply_environments.py (MediaFilterTests).
+            hetzner_media:
+              - 'hetzner/media.ts'
+              - 'hetzner/mediaBuckets.ts'
+              - 'hetzner/mediaBucketResources.ts'
+              - 'hetzner/media/Pulumi.yaml'
+              - 'hetzner/package.json'
+              - 'hetzner/pnpm-lock.yaml'
+              - 'hetzner/.nvmrc'
+              - 'hetzner/tsconfig.json'
+              - 'scripts/assert-no-hetzner-deletes.py'
+              - '.github/workflows/ci.yml'
 
   mail-plan:
     name: Plan (mail, pulumi preview)
@@ -899,6 +916,7 @@ jobs:
           PLANS_DNS: ${{ needs.changes.outputs.hetzner_dns }}
           PLANS_TENANTS: ${{ needs.changes.outputs.hetzner_tenants }}
           PLANS_RELEASE_RECORDS: ${{ needs.changes.outputs.hetzner_release_records }}
+          PLANS_MEDIA: ${{ needs.changes.outputs.hetzner_media }}
         run: |
           api="repos/${GITHUB_REPOSITORY}/actions"
           older=$(gh api "${api}/workflows/ci.yml/runs?branch=main&event=push&status=waiting&per_page=100" |
@@ -908,7 +926,7 @@ jobs:
             decision=$(gh api "${api}/runs/${run}/jobs?per_page=100" |
               python3 scripts/cancel-superseded-waiting.py \
                 --mail "${PLANS_MAIL}" --network "${PLANS_NETWORK}" --estate "${PLANS_ESTATE}" --dns "${PLANS_DNS}" \
-                --tenants "${PLANS_TENANTS}" --release-records "${PLANS_RELEASE_RECORDS}") ||
+                --tenants "${PLANS_TENANTS}" --release-records "${PLANS_RELEASE_RECORDS}" --media "${PLANS_MEDIA}") ||
               decision="keep: the jobs of run ${run} could not be read"
             verdict=${decision%%:*}
             if [ "${verdict}" = "cancel" ]; then
@@ -1263,6 +1281,7 @@ jobs:
           PLANS_DNS: ${{ needs.changes.outputs.hetzner_dns }}
           PLANS_TENANTS: ${{ needs.changes.outputs.hetzner_tenants }}
           PLANS_RELEASE_RECORDS: ${{ needs.changes.outputs.hetzner_release_records }}
+          PLANS_MEDIA: ${{ needs.changes.outputs.hetzner_media }}
         run: |
           api="repos/${GITHUB_REPOSITORY}/actions"
           older=$(gh api "${api}/workflows/ci.yml/runs?branch=main&event=push&status=waiting&per_page=100" |
@@ -1272,7 +1291,7 @@ jobs:
             decision=$(gh api "${api}/runs/${run}/jobs?per_page=100" |
               python3 scripts/cancel-superseded-waiting.py \
                 --mail "${PLANS_MAIL}" --network "${PLANS_NETWORK}" --estate "${PLANS_ESTATE}" --dns "${PLANS_DNS}" \
-                --tenants "${PLANS_TENANTS}" --release-records "${PLANS_RELEASE_RECORDS}") ||
+                --tenants "${PLANS_TENANTS}" --release-records "${PLANS_RELEASE_RECORDS}" --media "${PLANS_MEDIA}") ||
               decision="keep: the jobs of run ${run} could not be read"
             verdict=${decision%%:*}
             if [ "${verdict}" = "cancel" ]; then
@@ -1722,6 +1741,7 @@ jobs:
           PLANS_DNS: ${{ needs.changes.outputs.hetzner_dns }}
           PLANS_TENANTS: ${{ needs.changes.outputs.hetzner_tenants }}
           PLANS_RELEASE_RECORDS: ${{ needs.changes.outputs.hetzner_release_records }}
+          PLANS_MEDIA: ${{ needs.changes.outputs.hetzner_media }}
         run: |
           api="repos/${GITHUB_REPOSITORY}/actions"
           older=$(gh api "${api}/workflows/ci.yml/runs?branch=main&event=push&status=waiting&per_page=100" |
@@ -1731,7 +1751,7 @@ jobs:
             decision=$(gh api "${api}/runs/${run}/jobs?per_page=100" |
               python3 scripts/cancel-superseded-waiting.py \
                 --mail "${PLANS_MAIL}" --network "${PLANS_NETWORK}" --estate "${PLANS_ESTATE}" --dns "${PLANS_DNS}" \
-                --tenants "${PLANS_TENANTS}" --release-records "${PLANS_RELEASE_RECORDS}") ||
+                --tenants "${PLANS_TENANTS}" --release-records "${PLANS_RELEASE_RECORDS}" --media "${PLANS_MEDIA}") ||
               decision="keep: the jobs of run ${run} could not be read"
             verdict=${decision%%:*}
             if [ "${verdict}" = "cancel" ]; then
@@ -2166,6 +2186,7 @@ jobs:
           PLANS_DNS: ${{ needs.changes.outputs.hetzner_dns }}
           PLANS_TENANTS: ${{ needs.changes.outputs.hetzner_tenants }}
           PLANS_RELEASE_RECORDS: ${{ needs.changes.outputs.hetzner_release_records }}
+          PLANS_MEDIA: ${{ needs.changes.outputs.hetzner_media }}
         run: |
           api="repos/${GITHUB_REPOSITORY}/actions"
           older=$(gh api "${api}/workflows/ci.yml/runs?branch=main&event=push&status=waiting&per_page=100" |
@@ -2175,7 +2196,7 @@ jobs:
             decision=$(gh api "${api}/runs/${run}/jobs?per_page=100" |
               python3 scripts/cancel-superseded-waiting.py \
                 --mail "${PLANS_MAIL}" --network "${PLANS_NETWORK}" --estate "${PLANS_ESTATE}" --dns "${PLANS_DNS}" \
-                --tenants "${PLANS_TENANTS}" --release-records "${PLANS_RELEASE_RECORDS}") ||
+                --tenants "${PLANS_TENANTS}" --release-records "${PLANS_RELEASE_RECORDS}" --media "${PLANS_MEDIA}") ||
               decision="keep: the jobs of run ${run} could not be read"
             verdict=${decision%%:*}
             if [ "${verdict}" = "cancel" ]; then
@@ -2543,6 +2564,7 @@ jobs:
           PLANS_DNS: ${{ needs.changes.outputs.hetzner_dns }}
           PLANS_TENANTS: ${{ needs.changes.outputs.hetzner_tenants }}
           PLANS_RELEASE_RECORDS: ${{ needs.changes.outputs.hetzner_release_records }}
+          PLANS_MEDIA: ${{ needs.changes.outputs.hetzner_media }}
         run: |
           api="repos/${GITHUB_REPOSITORY}/actions"
           older=$(gh api "${api}/workflows/ci.yml/runs?branch=main&event=push&status=waiting&per_page=100" |
@@ -2552,7 +2574,7 @@ jobs:
             decision=$(gh api "${api}/runs/${run}/jobs?per_page=100" |
               python3 scripts/cancel-superseded-waiting.py \
                 --mail "${PLANS_MAIL}" --network "${PLANS_NETWORK}" --estate "${PLANS_ESTATE}" --dns "${PLANS_DNS}" \
-                --tenants "${PLANS_TENANTS}" --release-records "${PLANS_RELEASE_RECORDS}") ||
+                --tenants "${PLANS_TENANTS}" --release-records "${PLANS_RELEASE_RECORDS}" --media "${PLANS_MEDIA}") ||
               decision="keep: the jobs of run ${run} could not be read"
             verdict=${decision%%:*}
             if [ "${verdict}" = "cancel" ]; then
@@ -2943,6 +2965,7 @@ jobs:
           PLANS_DNS: ${{ needs.changes.outputs.hetzner_dns }}
           PLANS_TENANTS: ${{ needs.changes.outputs.hetzner_tenants }}
           PLANS_RELEASE_RECORDS: ${{ needs.changes.outputs.hetzner_release_records }}
+          PLANS_MEDIA: ${{ needs.changes.outputs.hetzner_media }}
         run: |
           api="repos/${GITHUB_REPOSITORY}/actions"
           older=$(gh api "${api}/workflows/ci.yml/runs?branch=main&event=push&status=waiting&per_page=100" |
@@ -2952,7 +2975,7 @@ jobs:
             decision=$(gh api "${api}/runs/${run}/jobs?per_page=100" |
               python3 scripts/cancel-superseded-waiting.py \
                 --mail "${PLANS_MAIL}" --network "${PLANS_NETWORK}" --estate "${PLANS_ESTATE}" --dns "${PLANS_DNS}" \
-                --tenants "${PLANS_TENANTS}" --release-records "${PLANS_RELEASE_RECORDS}") ||
+                --tenants "${PLANS_TENANTS}" --release-records "${PLANS_RELEASE_RECORDS}" --media "${PLANS_MEDIA}") ||
               decision="keep: the jobs of run ${run} could not be read"
             verdict=${decision%%:*}
             if [ "${verdict}" = "cancel" ]; then
@@ -3356,6 +3379,506 @@ jobs:
         run: |
           {
             echo '## Hetzner release-records deploy'
+            echo
+            echo "Commit: \`${COMMIT_SHA}\`"
+            echo
+            echo '### Plan this run applied'
+            echo
+            echo '```json'
+            python3 -m json.tool preview.json 2>/dev/null \
+              || echo '(no plan captured — the run failed before preview)'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ---------------------------------------------------------------------------
+  # The media stack (`branchleft-hetzner-media`, hetzner/media/): the three shared
+  # media buckets (branchLeft/workspace#1772). A copy of the release-records pair,
+  # with two differences. Its owner values may not be set yet, so a values job
+  # decides first: while any is missing, the plan and apply are skipped with a
+  # notice and main stays green. And its access-key identifiers are repository
+  # variables, not secrets: they are not secret (the credential register says so),
+  # and only the bucket-admin secret key and the Pulumi passphrase are secrets.
+  # ---------------------------------------------------------------------------
+
+  hetzner-media-values:
+    # Says whether the owner's values for the media stack are set. It reads each
+    # one for presence only and never prints a value; the names it cannot find go
+    # into the job summary and the notice.
+    name: Check the media stack's owner values are set
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [changes]
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      needs.changes.outputs.hetzner_media == 'true'
+    outputs:
+      configured: ${{ steps.check.outputs.configured }}
+    permissions:
+      contents: read
+    steps:
+      - name: Check each owner value is set
+        id: check
+        env:
+          MEDIA_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_MEDIA }}
+          MEDIA_BUCKET_ADMIN_SECRET_ACCESS_KEY: ${{ secrets.MEDIA_BUCKET_ADMIN_SECRET_ACCESS_KEY }}
+          MEDIA_BUCKET_ADMIN_KEY: ${{ vars.MEDIA_BUCKET_ADMIN_KEY }}
+          MEDIA_GATEWAY_KEY: ${{ vars.MEDIA_GATEWAY_KEY }}
+          MEDIA_READER_KEY: ${{ vars.MEDIA_READER_KEY }}
+          MEDIA_ERASURE_KEY: ${{ vars.MEDIA_ERASURE_KEY }}
+          HETZNER_S3_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          HETZNER_S3_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
+        run: |
+          missing=()
+          [ -n "$MEDIA_PASSPHRASE" ] || missing+=(PULUMI_PASSPHRASE_HETZNER_MEDIA)
+          [ -n "$MEDIA_BUCKET_ADMIN_SECRET_ACCESS_KEY" ] || missing+=(MEDIA_BUCKET_ADMIN_SECRET_ACCESS_KEY)
+          [ -n "$MEDIA_BUCKET_ADMIN_KEY" ] || missing+=(MEDIA_BUCKET_ADMIN_KEY)
+          [ -n "$MEDIA_GATEWAY_KEY" ] || missing+=(MEDIA_GATEWAY_KEY)
+          [ -n "$MEDIA_READER_KEY" ] || missing+=(MEDIA_READER_KEY)
+          [ -n "$MEDIA_ERASURE_KEY" ] || missing+=(MEDIA_ERASURE_KEY)
+          [ -n "$HETZNER_S3_ACCESS_KEY_ID" ] || missing+=(HETZNER_S3_ACCESS_KEY_ID)
+          [ -n "$HETZNER_S3_SECRET_ACCESS_KEY" ] || missing+=(HETZNER_S3_SECRET_ACCESS_KEY)
+          if [ "${#missing[@]}" -eq 0 ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+            echo "## Hetzner media stack: owner values set, plan and apply run" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::the media stack's plan and apply are skipped; owner values not set: ${missing[*]}"
+            {
+              echo "## Hetzner media stack: skipped"
+              echo
+              echo "The plan and apply are skipped until these are set (names only):"
+              for name in "${missing[@]}"; do echo "- \`${name}\`"; done
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  hetzner-media-plan:
+    # The media stack's plan: a plan on a merge to main that touches its inputs,
+    # then an apply paused in `production` for the owner's approval. Never routed
+    # to the free environment: changing a bucket's settings is the owner's alone.
+    name: Plan (hetzner media, pulumi preview)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Serialised behind the release-records apply, and so behind the network's,
+    # estate's and tenants': this apply waits in the same `production` environment
+    # as theirs, and one approval releases every job waiting in an environment for a
+    # run, so it must never be waiting beside them. All upstream jobs are listed, for
+    # the reason the release-records plan gives.
+    needs:
+      [
+        changes,
+        hetzner-typecheck,
+        scripts-tests,
+        pulumi-inventory-audit,
+        hetzner-network-plan,
+        hetzner-network-apply,
+        hetzner-estate-plan,
+        hetzner-estate-apply,
+        hetzner-tenants-plan,
+        hetzner-tenants-apply,
+        hetzner-release-records-plan,
+        hetzner-release-records-apply,
+        hetzner-media-values,
+      ]
+    # `!failure() && !cancelled()` because a media-only change leaves the jobs above
+    # skipped, which the default gate reads as a failure. The values job decides
+    # whether the owner's values are set: without them this job is skipped.
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      needs.changes.outputs.hetzner_media == 'true' &&
+      needs.hetzner-media-values.outputs.configured == 'true' &&
+      !failure() && !cancelled()
+
+    # The plan's own environment: no reviewer (a plan runs unattended after every
+    # merge) and deployments from `main` only, as `release-records-plan` is.
+    environment: media-plan
+
+    # See mail-plan: the apply job is skipped only when this is the string 'false'.
+    outputs:
+      has_changes: ${{ steps.noop.outputs.has_changes }}
+
+    # See mail-plan: `actions: write` is only for the cancel step.
+    permissions:
+      contents: read
+      packages: read
+      actions: write
+
+    defaults:
+      run:
+        working-directory: hetzner/media
+
+    # The credential scope: this stack's own passphrase (its salt is read from the
+    # state), the state bucket's Object Storage key (the estate's too, one backend,
+    # pinned in hetzner/media/Pulumi.yaml), and the bucket-admin secret key of the
+    # `branchLeft storage` Hetzner project. The four access-key identifiers the
+    # policy names are repository variables, not secrets. No Hetzner Cloud token:
+    # this stack holds no server.
+    env:
+      AWS_REGION: hel1
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # See hetzner-estate-plan: hygiene, not a gate.
+      - name: Cancel older runs that are still waiting for approval
+        continue-on-error: true
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLANS_MAIL: ${{ needs.changes.outputs.mail }}
+          PLANS_NETWORK: ${{ needs.changes.outputs.hetzner_network }}
+          PLANS_ESTATE: ${{ needs.changes.outputs.hetzner_estate }}
+          PLANS_DNS: ${{ needs.changes.outputs.hetzner_dns }}
+          PLANS_TENANTS: ${{ needs.changes.outputs.hetzner_tenants }}
+          PLANS_RELEASE_RECORDS: ${{ needs.changes.outputs.hetzner_release_records }}
+          PLANS_MEDIA: ${{ needs.changes.outputs.hetzner_media }}
+        run: |
+          api="repos/${GITHUB_REPOSITORY}/actions"
+          older=$(gh api "${api}/workflows/ci.yml/runs?branch=main&event=push&status=waiting&per_page=100" |
+            jq -r --argjson current "${GITHUB_RUN_NUMBER}" \
+              '.workflow_runs[] | select(.status == "waiting" and .head_branch == "main" and .event == "push" and .run_number < $current) | .id')
+          for run in ${older}; do
+            decision=$(gh api "${api}/runs/${run}/jobs?per_page=100" |
+              python3 scripts/cancel-superseded-waiting.py \
+                --mail "${PLANS_MAIL}" --network "${PLANS_NETWORK}" --estate "${PLANS_ESTATE}" --dns "${PLANS_DNS}" \
+                --tenants "${PLANS_TENANTS}" --release-records "${PLANS_RELEASE_RECORDS}" --media "${PLANS_MEDIA}") ||
+              decision="keep: the jobs of run ${run} could not be read"
+            verdict=${decision%%:*}
+            if [ "${verdict}" = "cancel" ]; then
+              gh api --method POST "${api}/runs/${run}/cancel" --silent
+              echo "cancelled superseded run ${run}: ${decision#*: }"
+              echo "- Cancelled run ${run}: ${decision#*: }" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "kept run ${run}: ${decision#*: }"
+              echo "- Kept run ${run}: ${decision#*: }" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: hetzner/.nvmrc
+          cache: pnpm
+          cache-dependency-path: hetzner/pnpm-lock.yaml
+          registry-url: https://npm.pkg.github.com
+
+      # The media project shares hetzner/'s node_modules by design, as the other
+      # stacks do: its program file sits in the package root.
+      - name: Install dependencies
+        working-directory: hetzner
+        run: pnpm install --frozen-lockfile
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install Pulumi CLI
+        uses: pulumi/actions@0ce33695f880624d4f27bd6db25e680c7df4d551 # v7.2.0
+        with:
+          pulumi-version: '3.278.0'
+
+      - name: Verify the deploy secrets are present
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_MEDIA }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
+          MEDIA_BUCKET_ADMIN_SECRET_ACCESS_KEY: ${{ secrets.MEDIA_BUCKET_ADMIN_SECRET_ACCESS_KEY }}
+          MEDIA_BUCKET_ADMIN_KEY: ${{ vars.MEDIA_BUCKET_ADMIN_KEY }}
+          MEDIA_GATEWAY_KEY: ${{ vars.MEDIA_GATEWAY_KEY }}
+          MEDIA_READER_KEY: ${{ vars.MEDIA_READER_KEY }}
+          MEDIA_ERASURE_KEY: ${{ vars.MEDIA_ERASURE_KEY }}
+        run: |
+          fail=0
+          [ -n "$PULUMI_CONFIG_PASSPHRASE" ] || { echo "::error::PULUMI_PASSPHRASE_HETZNER_MEDIA is empty or unset" ; fail=1; }
+          [ -n "$AWS_ACCESS_KEY_ID" ] || { echo "::error::HETZNER_S3_ACCESS_KEY_ID is empty or unset" ; fail=1; }
+          [ -n "$AWS_SECRET_ACCESS_KEY" ] || { echo "::error::HETZNER_S3_SECRET_ACCESS_KEY is empty or unset" ; fail=1; }
+          [ -n "$MEDIA_BUCKET_ADMIN_SECRET_ACCESS_KEY" ] || { echo "::error::MEDIA_BUCKET_ADMIN_SECRET_ACCESS_KEY is empty or unset" ; fail=1; }
+          [ -n "$MEDIA_BUCKET_ADMIN_KEY" ] || { echo "::error::MEDIA_BUCKET_ADMIN_KEY is empty or unset" ; fail=1; }
+          [ -n "$MEDIA_GATEWAY_KEY" ] || { echo "::error::MEDIA_GATEWAY_KEY is empty or unset" ; fail=1; }
+          [ -n "$MEDIA_READER_KEY" ] || { echo "::error::MEDIA_READER_KEY is empty or unset" ; fail=1; }
+          [ -n "$MEDIA_ERASURE_KEY" ] || { echo "::error::MEDIA_ERASURE_KEY is empty or unset" ; fail=1; }
+          exit "$fail"
+
+      # The stack does not exist before its first plan, and the plan is the one place
+      # that makes it: an empty stack holds nothing and changes nothing, and the apply
+      # that follows is the owner's to approve. `stack init` runs only when the state
+      # lists no stack of this name AND an export of it fails. A stack that exists
+      # takes its salt from its own state.
+      - name: Open the stack, creating it only when the state holds none
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_MEDIA }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          stacks=$(pulumi stack ls --json)
+          if printf '%s' "$stacks" | jq -e 'map(select(.name | test("(^|/)production$"))) | length > 0' > /dev/null; then
+            salt=$(pulumi stack export --stack production | jq -r '.deployment.secrets_providers.state.salt // empty')
+            case "$salt" in
+              v1:*) ;;
+              *) echo "::error::the media stack's state holds no encryption salt starting with 'v1:'" ; exit 1;;
+            esac
+            echo "::add-mask::${salt}"
+            printf '\nencryptionsalt: %s\n' "$salt" >> Pulumi.production.yaml
+          else
+            if pulumi stack export --stack production > /dev/null 2>&1; then
+              echo "::error::the stack list shows no production stack but an export of it succeeds; refusing to run stack init over it" >&2
+              exit 1
+            fi
+            pulumi stack init production --secrets-provider passphrase
+          fi
+
+      # The bucket-admin access-key id is the part of the admin principal after its
+      # colon, so one variable carries both. Each value goes in on standard input, so
+      # it is never an argument on a command line. The secret key is stored encrypted;
+      # the identifiers are not secret, and stay out of the repository because they
+      # name every principal the policy admits. The file this writes is on the runner only.
+      - name: Set the stack's configuration
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_MEDIA }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
+          MEDIA_BUCKET_ADMIN_SECRET_ACCESS_KEY: ${{ secrets.MEDIA_BUCKET_ADMIN_SECRET_ACCESS_KEY }}
+          MEDIA_BUCKET_ADMIN_KEY: ${{ vars.MEDIA_BUCKET_ADMIN_KEY }}
+          MEDIA_GATEWAY_KEY: ${{ vars.MEDIA_GATEWAY_KEY }}
+          MEDIA_READER_KEY: ${{ vars.MEDIA_READER_KEY }}
+          MEDIA_ERASURE_KEY: ${{ vars.MEDIA_ERASURE_KEY }}
+        run: |
+          set -euo pipefail
+          printf '%s' "${MEDIA_BUCKET_ADMIN_KEY#*:}" | pulumi config set --stack production --secret mediaBuckets:accessKey
+          printf '%s' "$MEDIA_BUCKET_ADMIN_SECRET_ACCESS_KEY" | pulumi config set --stack production --secret mediaBuckets:secretKey
+          printf '%s' "$MEDIA_BUCKET_ADMIN_KEY" | pulumi config set --stack production mediaBuckets:adminKey
+          printf '%s' "$MEDIA_GATEWAY_KEY" | pulumi config set --stack production mediaBuckets:gatewayKey
+          printf '%s' "$MEDIA_READER_KEY" | pulumi config set --stack production mediaBuckets:readerKey
+          printf '%s' "$MEDIA_ERASURE_KEY" | pulumi config set --stack production mediaBuckets:erasureKey
+
+      - name: Preview the plan
+        id: preview
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_MEDIA }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
+        run: pulumi preview --stack production --json > preview.json
+
+      # See release-records: a second preview saves the update plan, best effort.
+      - name: Save the update plan for the no-change check
+        continue-on-error: true
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_MEDIA }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
+        run: pulumi preview --stack production --save-plan preview-plan.json > /dev/null
+
+      - name: Refuse a plan that destroys or replaces a media bucket
+        id: deletes
+        run: |
+          python3 ../../scripts/assert-no-hetzner-deletes.py --self-test
+          python3 ../../scripts/assert-no-hetzner-deletes.py --verify-coverage ..
+
+          if ! python3 ../../scripts/assert-no-hetzner-deletes.py preview.json; then
+            echo "--- full plan follows ---"
+            python3 -m json.tool preview.json
+            exit 1
+          fi
+
+      # See mail-plan: fails closed, and writes the summary's first line.
+      - name: Decide whether the plan changes anything
+        id: noop
+        if: always()
+        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@809172b1979e60311c2c1ebf79ee25344acdb1b0 # v2.2.0
+        with:
+          preview-json: preview.json
+          plan-file: preview-plan.json
+          working-directory: hetzner/media
+
+      # Prints the exact value the apply gate reads, so a skipped apply can be
+      # matched to what the plan wrote.
+      - name: Echo the value the apply gate reads
+        if: always()
+        env:
+          HAS_CHANGES: ${{ steps.noop.outputs.has_changes }}
+        run: echo "media plan has_changes=${HAS_CHANGES}"
+
+      - name: Write the plan to the job summary
+        if: always()
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          {
+            echo '## Hetzner media plan — read before approving the apply'
+            echo
+            echo "Commit: \`${COMMIT_SHA}\`"
+            echo
+            echo '```json'
+            python3 -m json.tool preview.json 2>/dev/null \
+              || echo '(no plan captured — the run failed before preview)'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  hetzner-media-apply:
+    name: Apply (hetzner media, pulumi up)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [hetzner-media-plan]
+    # See hetzner-release-records-apply: the status function below is the gate. A
+    # skipped plan (owner values not set, or no media change) skips this job.
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      needs.hetzner-media-plan.result == 'success' &&
+      needs.hetzner-media-plan.outputs.has_changes != 'false' &&
+      !failure() && !cancelled()
+
+    # Always `production`, a literal: this apply is never routed to the free
+    # environment, so the owner approves each one.
+    environment: production
+
+    concurrency:
+      group: pulumi-hetzner-media-deploy
+      cancel-in-progress: false
+
+    defaults:
+      run:
+        working-directory: hetzner/media
+
+    env:
+      AWS_REGION: hel1
+
+    steps:
+      # The environment must pause this job: a required-reviewer rule, or an
+      # enabled custom deployment protection rule of the reviewer App
+      # (integration id 5090756). Any failure to read it counts as no rule.
+      - name: Refuse to apply through an ungated environment
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          api="repos/${GITHUB_REPOSITORY}/environments/production"
+          reviewers=$(gh api "${api}" \
+            --jq '[.protection_rules[]? | select(.type == "required_reviewers")] | length')
+          custom=0
+          if out=$(gh api "${api}/deployment_protection_rules" \
+            --jq '[.custom_deployment_protection_rules[]? | select(.enabled == true and .app.id == 5090756)] | length' 2>/dev/null); then
+            custom="${out}"
+          fi
+          case "${reviewers}" in '' | *[!0-9]*) reviewers=0 ;; esac
+          case "${custom}" in '' | *[!0-9]*) custom=0 ;; esac
+          if [ "${reviewers}" -eq 0 ] && [ "${custom}" -eq 0 ]; then
+            echo "::error::the production environment has neither a required-reviewer rule nor an enabled custom deployment protection rule of the reviewer App -- the plan-approval gate is not real. Configure it in repo settings before any CI apply." >&2
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: hetzner/.nvmrc
+          cache: pnpm
+          cache-dependency-path: hetzner/pnpm-lock.yaml
+          registry-url: https://npm.pkg.github.com
+
+      - name: Install dependencies
+        working-directory: hetzner
+        run: pnpm install --frozen-lockfile
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install Pulumi CLI
+        uses: pulumi/actions@0ce33695f880624d4f27bd6db25e680c7df4d551 # v7.2.0
+        with:
+          pulumi-version: '3.278.0'
+
+      # See hetzner-media-plan: the salt comes from the stack's state. The plan made
+      # the stack, so it exists here, and this job never creates one.
+      - name: Restore the stack's encryption salt
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_MEDIA }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          salt=$(pulumi stack export --stack production | jq -r '.deployment.secrets_providers.state.salt // empty')
+          case "$salt" in
+            v1:*) ;;
+            *) echo "::error::the media stack's state holds no encryption salt starting with 'v1:'" ; exit 1;;
+          esac
+          echo "::add-mask::${salt}"
+          printf '\nencryptionsalt: %s\n' "$salt" >> Pulumi.production.yaml
+
+      # See hetzner-media-plan: the configuration is set again here, from the same
+      # owner values, because this job runs on its own runner.
+      - name: Set the stack's configuration
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_MEDIA }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
+          MEDIA_BUCKET_ADMIN_SECRET_ACCESS_KEY: ${{ secrets.MEDIA_BUCKET_ADMIN_SECRET_ACCESS_KEY }}
+          MEDIA_BUCKET_ADMIN_KEY: ${{ vars.MEDIA_BUCKET_ADMIN_KEY }}
+          MEDIA_GATEWAY_KEY: ${{ vars.MEDIA_GATEWAY_KEY }}
+          MEDIA_READER_KEY: ${{ vars.MEDIA_READER_KEY }}
+          MEDIA_ERASURE_KEY: ${{ vars.MEDIA_ERASURE_KEY }}
+        run: |
+          set -euo pipefail
+          printf '%s' "${MEDIA_BUCKET_ADMIN_KEY#*:}" | pulumi config set --stack production --secret mediaBuckets:accessKey
+          printf '%s' "$MEDIA_BUCKET_ADMIN_SECRET_ACCESS_KEY" | pulumi config set --stack production --secret mediaBuckets:secretKey
+          printf '%s' "$MEDIA_BUCKET_ADMIN_KEY" | pulumi config set --stack production mediaBuckets:adminKey
+          printf '%s' "$MEDIA_GATEWAY_KEY" | pulumi config set --stack production mediaBuckets:gatewayKey
+          printf '%s' "$MEDIA_READER_KEY" | pulumi config set --stack production mediaBuckets:readerKey
+          printf '%s' "$MEDIA_ERASURE_KEY" | pulumi config set --stack production mediaBuckets:erasureKey
+
+      - name: Preview the plan
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_MEDIA }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
+        run: pulumi preview --stack production --json > preview.json
+
+      - name: Refuse to apply a plan that destroys or replaces a media bucket
+        run: |
+          python3 ../../scripts/assert-no-hetzner-deletes.py --self-test
+          python3 ../../scripts/assert-no-hetzner-deletes.py --verify-coverage ..
+
+          if ! python3 ../../scripts/assert-no-hetzner-deletes.py preview.json; then
+            echo "--- full plan follows ---"
+            python3 -m json.tool preview.json
+            exit 1
+          fi
+
+      - name: Apply
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_MEDIA }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
+        run: pulumi up --stack production --yes
+
+      # The apply is not proof: Hetzner can store something other than what was sent.
+      # A preview that first refreshes every resource from the live bucket reads the
+      # settings back, and `--expect-no-changes` fails the job when any differs from
+      # the program. A red here means do not apply again over it: fix the program
+      # through a pull request (hetzner/RUNBOOK-media-buckets.md, read-back proof).
+      - name: Read the buckets back from Hetzner and compare them with the program
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_MEDIA }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
+        run: pulumi preview --stack production --refresh --expect-no-changes
+
+      - name: Write outcome to job summary
+        if: always()
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          {
+            echo '## Hetzner media deploy'
             echo
             echo "Commit: \`${COMMIT_SHA}\`"
             echo

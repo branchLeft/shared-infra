@@ -177,6 +177,8 @@ _URN_RR_VERSIONING = (
     f"{_RR_STACK}aws:s3/bucketVersioning:BucketVersioning::branchleft-release-records-versioning"
 )
 _URN_RR_POLICY = f"{_RR_STACK}aws:s3/bucketPolicy:BucketPolicy::branchleft-release-records-policy"
+_MEDIA_STACK = "urn:pulumi:production::branchleft-hetzner-media::"
+_URN_MEDIA_BUCKET = f"{_MEDIA_STACK}aws:s3/bucket:Bucket::branchleft-shared-media-1"
 _DNS_STACK = "urn:pulumi:production::branchleft-hetzner-dns::"
 _URN_ZONE = f"{_DNS_STACK}hcloud:index/zone:Zone::branchleft-co-uk"
 _URN_RRSET = f"{_DNS_STACK}hcloud:index/zoneRrset:ZoneRrset::branchleft-co-uk-www-a"
@@ -350,6 +352,16 @@ def self_test() -> int:
             "replacement of the release-records bucket",
             _plan(("replace", _URN_RR_BUCKET)),
             [("branchleft-release-records", "replace")],
+        ),
+        (
+            "outright delete of a shared media bucket (the media stack)",
+            _plan(("delete", _URN_MEDIA_BUCKET)),
+            [("branchleft-shared-media-1", "delete")],
+        ),
+        (
+            "replacement of a shared media bucket (the media stack)",
+            _plan(("replace", _URN_MEDIA_BUCKET)),
+            [("branchleft-shared-media-1", "replace")],
         ),
         (
             "destroying the bucket's versioning would suspend it",
