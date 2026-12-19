@@ -403,7 +403,8 @@ class DecideTests(Quiet):
         self.assertEqual(("day", "on"), (outputs["window"], outputs["switch"]))
         self.outputs.unlink()
         night = datetime.datetime(2026, 12, 12, 0, 30, tzinfo=datetime.UTC)
-        _, outputs = self.decide(now=night, EVENT_NAME="schedule")
+        with mock.patch.object(release_steps, "NIGHT_DELIVERY", False):
+            _, outputs = self.decide(now=night, EVENT_NAME="schedule")
         self.assertEqual(("night", "off"), (outputs["window"], outputs["switch"]))
         self.assertIn("outside the day window", self.summary.read_text(encoding="utf-8"))
 
@@ -619,7 +620,10 @@ class DecideTests(Quiet):
         for hour, minute in ((20, 0), (21, 15), (23, 59), (0, 5), (4, 30), (7, 59)):
             now = datetime.datetime(2026, 12, 12, hour, minute, tzinfo=datetime.UTC)
             fake = green_sweep_runner()
-            with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
+            with (
+                mock.patch.object(release_steps, "DELIVERY_ENABLED", True),
+                mock.patch.object(release_steps, "NIGHT_DELIVERY", False),
+            ):
                 _, outputs = self.decide(fake, now=now)
             self.assertEqual("off", outputs["switch"], (hour, minute))
             self.assertEqual("night", outputs["window"])
@@ -648,7 +652,10 @@ class DecideTests(Quiet):
             ("push", "outside the day window"),
         ):
             fake = green_sweep_runner()
-            with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
+            with (
+                mock.patch.object(release_steps, "DELIVERY_ENABLED", True),
+                mock.patch.object(release_steps, "NIGHT_DELIVERY", False),
+            ):
                 _, outputs = self.decide(
                     fake,
                     now=NIGHT,
@@ -662,6 +669,84 @@ class DecideTests(Quiet):
             self.assertEqual([], [c for c, _ in fake.calls if "/workflows/ansible.yml/" in c[-1]])
             self.outputs.unlink()
             self.summary.unlink()
+
+    def test_night_delivery_lets_a_night_push_schedule_and_follow_on_deliver(self) -> None:
+        # Before go-live (NIGHT_DELIVERY True) a night push, a night scheduled start and a night
+        # follow-on deliver like a day one: the window is still night, and the switch is on.
+        starts = (
+            {"EVENT_NAME": "push"},
+            {"EVENT_NAME": "schedule"},
+            {
+                "EVENT_NAME": "workflow_dispatch",
+                "TRIGGERING_ACTOR": "github-actions[bot]",
+                "EXPEDITE": "follow-on of run 1000",
+            },
+        )
+        for overrides in starts:
+            label = (overrides["EVENT_NAME"], overrides.get("TRIGGERING_ACTOR"))
+            with self.subTest(label):
+                fake = FakeRunner()
+                with (
+                    mock.patch.object(release_steps, "DELIVERY_ENABLED", True),
+                    mock.patch.object(release_steps, "NIGHT_DELIVERY", True),
+                ):
+                    _, outputs = self.decide(fake, now=NIGHT, **overrides)
+                self.assertEqual(("night", "on"), (outputs["window"], outputs["switch"]))
+                self.outputs.unlink()
+                self.summary.unlink()
+
+    def test_night_delivery_off_refuses_a_night_push_schedule_and_follow_on(self) -> None:
+        # The go-live setting: every automatic start at night delivers nothing and says why.
+        starts = (
+            ({"EVENT_NAME": "push"}, "outside the day window"),
+            ({"EVENT_NAME": "schedule"}, "outside the day window"),
+            (
+                {
+                    "EVENT_NAME": "workflow_dispatch",
+                    "TRIGGERING_ACTOR": "github-actions[bot]",
+                    "EXPEDITE": "follow-on of run 1000",
+                },
+                "follow-on delivers by day only",
+            ),
+        )
+        for overrides, reason in starts:
+            label = (overrides["EVENT_NAME"], overrides.get("TRIGGERING_ACTOR"))
+            with self.subTest(label):
+                fake = green_sweep_runner()
+                with (
+                    mock.patch.object(release_steps, "DELIVERY_ENABLED", True),
+                    mock.patch.object(release_steps, "NIGHT_DELIVERY", False),
+                ):
+                    _, outputs = self.decide(fake, now=NIGHT, **overrides)
+                self.assertEqual("off", outputs["switch"])
+                self.assertIn(reason, self.summary.read_text(encoding="utf-8"))
+                self.outputs.unlink()
+                self.summary.unlink()
+
+    def test_night_delivery_on_still_makes_a_person_at_night_wait_for_the_sweep(self) -> None:
+        # NIGHT_DELIVERY covers only the automatic starts: a manual run by a person keeps its rule.
+        with (
+            mock.patch.object(release_steps, "DELIVERY_ENABLED", True),
+            mock.patch.object(release_steps, "NIGHT_DELIVERY", True),
+        ):
+            _, outputs = self.decide(
+                FakeRunner(),
+                now=NIGHT,
+                EVENT_NAME="workflow_dispatch",
+                TRIGGERING_ACTOR="robert",
+                EXPEDITE="the fix must go out",
+            )
+        self.assertEqual("off", outputs["switch"])
+        self.assertIn("no night release", self.summary.read_text(encoding="utf-8"))
+
+    def test_the_night_switch_is_on_in_the_committed_tree(self) -> None:
+        self.assertEqual([], night_switch_pin_findings(release_steps.NIGHT_DELIVERY))
+
+    def test_sabotage_the_night_switch_off_in_the_committed_tree_is_refused(self) -> None:
+        self.assertEqual(
+            ["the night delivery switch is off in the committed tree"],
+            night_switch_pin_findings(False),
+        )
 
     def test_the_bot_by_day_goes_ahead_and_a_person_at_night_still_needs_the_sweep(
         self,
@@ -1054,6 +1139,11 @@ class DecideTests(Quiet):
 def switch_pin_findings(enabled: bool) -> list[str]:
     """The pin the committed tree is held to: the release delivers, so the switch is on."""
     return [] if enabled else ["the delivery switch is off in the committed tree"]
+
+
+def night_switch_pin_findings(enabled: bool) -> list[str]:
+    """The pin the committed tree is held to: before go-live a night automatic start delivers."""
+    return [] if enabled else ["the night delivery switch is off in the committed tree"]
 
 
 class ParseSplitTests(unittest.TestCase):

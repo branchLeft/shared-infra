@@ -100,9 +100,10 @@ PUSH_PLAYBOOK_INPUT = "push-playbook"
 # The one value this input may carry is the boolean true (owner's per-host apply, Desk answer
 # ws2857-per-host-apply). A host that fails its plan is then left out, and the others are delivered.
 SKIP_FAILED_INPUT = "skip-failed-hosts"
-# continue-past-failed-apply (github-workflows v1.2.7) is not true-only: the release calls hold
-# it to the boolean false, so the first failed server stops the servers after it
-# (release_call_findings).
+# continue-past-failed-apply (github-workflows v1.2.7): the boolean true, so a host whose apply
+# fails does not hold the other hosts back. True applies the servers in waves, the jump servers
+# last, every failure named and the run red. The call was made on the owner's delegation, 18 Dec.
+# release_call_findings holds it.
 CONTINUE_INPUT = "continue-past-failed-apply"
 TRUE_ONLY_INPUTS = (SKIP_FAILED_INPUT,)
 INPUT_KEYS = frozenset(
@@ -923,15 +924,15 @@ def release_call_findings(name: str, job: dict[str, object]) -> list[str]:
     # merged tree; a release that ran every shard four times a day would hold the whole runner pool.
     if given.get("run-shards-on-delivery") is not False:
         findings.append(f"with.run-shards-on-delivery of job {name} must be the boolean false")
-    # The calls go one server at a time: the first failed apply stops the servers after it, so no
-    # hop is left behind a failure. That is the boolean false of continue-past-failed-apply, set
-    # explicitly. (true would apply the servers in waves, and the wave order is not this file's.)
+    # A host whose plan or apply fails is left out (skip-failed-hosts), and the other hosts carry
+    # on (continue-past-failed-apply): one bad host does not hold every other host back. Both are
+    # the boolean true, and the page on any failure is the mitigation that stays.
     if given.get(SKIP_FAILED_INPUT) is not True:
         findings.append(f"with.{SKIP_FAILED_INPUT} of job {name} must be the boolean true")
-    if given.get(CONTINUE_INPUT) is not False:
+    if given.get(CONTINUE_INPUT) is not True:
         findings.append(
-            f"with.{CONTINUE_INPUT} of job {name} must be the boolean false: a failed server "
-            "must stop the servers after it"
+            f"with.{CONTINUE_INPUT} of job {name} must be the boolean true: a failed host must not "
+            "hold the other hosts back"
         )
     findings.extend(secret_findings(job.get("secrets")))
     return findings

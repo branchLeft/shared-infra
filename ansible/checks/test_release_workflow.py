@@ -140,24 +140,25 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertEqual(0, status)
         self.assertIn("0 finding(s)", output.getvalue())
 
-    def test_the_calls_stop_at_the_first_failed_server(self) -> None:
-        # One server at a time: the first failed apply stops the servers after it. The setting is
-        # the boolean false in both calls, so a failure never leaves a later server applied.
+    def test_the_calls_carry_on_past_a_failed_host(self) -> None:
+        # Owner ruling, 18 Dec: a failed host does not hold the others back. The
+        # setting is the boolean true in both calls, with skip-failed-hosts.
         document = committed()
         for name in ("deliver", "deliver-held"):
             given = mapping(job(document, name)["with"])
-            self.assertIs(False, given["continue-past-failed-apply"], name)
+            self.assertIs(True, given["continue-past-failed-apply"], name)
+            self.assertIs(True, given["skip-failed-hosts"], name)
 
-    def test_sabotage_a_call_that_continues_past_a_failed_server_is_red(self) -> None:
+    def test_sabotage_a_call_that_stops_at_a_failed_host_is_red(self) -> None:
         for name in ("deliver", "deliver-held"):
 
-            def true(document: dict[str, object], name: str = name) -> None:
-                mapping(job(document, name)["with"])["continue-past-failed-apply"] = True
+            def false(document: dict[str, object], name: str = name) -> None:
+                mapping(job(document, name)["with"])["continue-past-failed-apply"] = False
 
             def missing(document: dict[str, object], name: str = name) -> None:
                 mapping(job(document, name)["with"]).pop("continue-past-failed-apply")
 
-            self.assert_red(true, "with.continue-past-failed-apply of job")
+            self.assert_red(false, "with.continue-past-failed-apply of job")
             self.assert_red(missing, "with.continue-past-failed-apply of job")
         self.assertEqual([], self.findings())
 
@@ -637,6 +638,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
             ("run-shards-on-delivery", True),
             ("skip-failed-hosts", False),
             ("continue-past-failed-apply", "true"),
+            ("continue-past-failed-apply", False),
             ("push-playbook", "ansible/playbooks/other.yml"),
             ("role-directories", "roles/*"),
             ("dry-run", True),
