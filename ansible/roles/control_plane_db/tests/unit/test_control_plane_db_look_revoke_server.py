@@ -8,8 +8,6 @@ any other grant to the login is left alone. It needs a local Docker and the imag
 fails, because a skipped role test is a control that does not run.
 """
 
-# ruff: noqa: S603, S607, S608
-# The programs are docker and this test's own fixed SQL on a throwaway container; nothing here is
 # input from outside, which is what these three rules guard against (as in the login server test).
 
 import secrets
@@ -56,8 +54,8 @@ class LookRevokeAgainstARealServerTests(unittest.TestCase):
         cls.run_id = uuid.uuid4().hex[:12]
         cls.container = f"cpdb-revoke-test-{cls.run_id}"
         cls.admin_password = ADMIN_PASSWORD_PREFIX + secrets.token_hex(12)
-        started = subprocess.run(
-            [
+        started = subprocess.run(  # noqa: S603 (fixed programs, argument lists, no shell)
+            [  # noqa: S607 (docker, found on the test host's PATH)
                 "docker", "run", "--detach", "--rm", "--name", cls.container,
                 "--label", f"{TEST_RUN_LABEL}={cls.run_id}",
                 "--env", "POSTGRES_USER=postgres",
@@ -93,8 +91,8 @@ class LookRevokeAgainstARealServerTests(unittest.TestCase):
     @classmethod
     def probe(cls) -> bool:
         """True when the server answers a query; a server still starting is not an error."""
-        done = subprocess.run(
-            [
+        done = subprocess.run(  # noqa: S603 (fixed programs, argument lists, no shell)
+            [  # noqa: S607 (docker, found on the test host's PATH)
                 "docker",
                 "exec",
                 cls.container,
@@ -114,8 +112,8 @@ class LookRevokeAgainstARealServerTests(unittest.TestCase):
     @classmethod
     def remove(cls) -> None:
         """Remove the container this class started."""
-        subprocess.run(
-            ["docker", "rm", "--force", "--volumes", cls.container],
+        subprocess.run(  # noqa: S603 (fixed programs, argument lists, no shell)
+            ["docker", "rm", "--force", "--volumes", cls.container],  # noqa: S607 (docker, found on the test host's PATH)
             capture_output=True,
             timeout=COMMAND_TIMEOUT_SECONDS,
             check=False,
@@ -128,8 +126,8 @@ class LookRevokeAgainstARealServerTests(unittest.TestCase):
         Raises:
             AssertionError: the administrator's statement failed in the test container.
         """
-        done = subprocess.run(
-            [
+        done = subprocess.run(  # noqa: S603 (fixed programs, argument lists, no shell)
+            [  # noqa: S607 (docker, found on the test host's PATH)
                 "docker",
                 "exec",
                 "-i",
@@ -155,7 +153,7 @@ class LookRevokeAgainstARealServerTests(unittest.TestCase):
         """Drop the look login and everything it holds, so each test starts with no login."""
         self.admin(
             revoke.DATABASE,
-            f"do $$ begin if exists (select 1 from pg_roles where rolname = '{revoke.LOGIN}') "
+            f"do $$ begin if exists (select 1 from pg_roles where rolname = '{revoke.LOGIN}') "  # noqa: S608 (constant SQL from this file, no input)
             f"then execute 'drop owned by {revoke.LOGIN}'; end if; end $$;",
         )
         self.admin("postgres", f"drop role if exists {revoke.LOGIN};")
@@ -195,13 +193,14 @@ class LookRevokeAgainstARealServerTests(unittest.TestCase):
         self.assertEqual(self.direct(), [])
         still_there = self.admin(
             revoke.DATABASE,
-            f"select count(*) from information_schema.role_table_grants "
+            f"select count(*) from information_schema.role_table_grants "  # noqa: S608 (constant SQL from this file, no input)
             f"where grantee = '{revoke.LOGIN}' and table_name = 'other_table';",
         )
         self.assertEqual(still_there, "1")
         self.assertEqual(
             self.admin(
-                "postgres", f"select count(*) from pg_roles where rolname = '{revoke.LOGIN}';"
+                "postgres",
+                f"select count(*) from pg_roles where rolname = '{revoke.LOGIN}';",  # noqa: S608 (constant SQL from this file, no input)
             ),
             "1",
         )
@@ -211,7 +210,8 @@ class LookRevokeAgainstARealServerTests(unittest.TestCase):
         self.assertEqual(self.revoke_once(check=False), (False, []))
         self.assertEqual(
             self.admin(
-                "postgres", f"select count(*) from pg_roles where rolname = '{revoke.LOGIN}';"
+                "postgres",
+                f"select count(*) from pg_roles where rolname = '{revoke.LOGIN}';",  # noqa: S608 (constant SQL from this file, no input)
             ),
             "0",
         )
