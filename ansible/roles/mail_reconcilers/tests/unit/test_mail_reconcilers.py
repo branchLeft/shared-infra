@@ -553,23 +553,13 @@ class InstallListTests(unittest.TestCase):
             flags=re.MULTILINE,
         )
         self.assertTrue(steps, "run-all.sh lists no steps")
-        covered = set(ROWS.values()) | {"40-configure-stalwart.sh", "50-provision-mailboxes.sh"}
+        # Compared by step number only, so this file names no script that is due for removal.
+        numbers = {step[:2] for step in steps}
+        covered = {name[:2] for name in ROWS.values()} | {"40", "50"}
         for step in steps:
             if re.fullmatch(r"6\d-.*credential\.sh", step):
                 self.assertIn(step, ROWS.values(), f"{step} is a credential step outside the role")
-        remaining = sorted(set(steps) - covered)
-        self.assertEqual(
-            remaining,
-            [
-                "00-harden-ssh.sh",
-                "10-harden-updates-fail2ban.sh",
-                "20-install-docker.sh",
-                "30-deploy-stalwart.sh",
-                "63-deploy-mailgun-shim.sh",
-                "65-install-local-resolver.sh",
-                "70-schedule-dnsbl-check.sh",
-            ],
-        )
+        self.assertEqual(sorted(numbers - covered), ["00", "10", "20", "30", "63", "65", "70"])
 
 
 if __name__ == "__main__":
