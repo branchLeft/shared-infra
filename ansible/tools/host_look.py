@@ -936,6 +936,9 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     "journal-broker": (_journal_unit("branchleft-broker.service", 200),),
     "journal-health": (_journal_unit("branchleft-health-collect.service", 200),),
     "journal-ring": (_journal_unit("ring-controller.service", 200),),
+    # The approvals relay's own journal on ops1: its add, unchange and refusal lines, and how many
+    # departures it left out of the ledger. Counts only; the approvals themselves are never printed.
+    "journal-relay": (_journal_unit("provisioning-controller-relay.service", 200),),
     # The newest refusals of the deploy wrapper: one stack and one closed class per refusal, never
     # the message (`DEPLOY_REFUSAL_WORDS`).
     "journal-deploy": (_journal_deploy(),),
@@ -2025,6 +2028,17 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     "journal-broker": _schema(_journal_schema("journal_broker")),
     "journal-health": _schema(_journal_schema("journal_health"), _HEALTH_RUN_SCHEMA),
     "journal-ring": _schema(_journal_schema("journal_ring")),
+    "journal-relay": _schema(
+        _journal_schema("journal_relay"),
+        {
+            "relay_runs_added": _INT,
+            "relay_approvals_added": _INT,
+            "relay_runs_unchanged": _INT,
+            "relay_runs_refused": _INT,
+            "relay_runs_departures_left_out": _INT,
+            "relay_departures_left_out": _INT,
+        },
+    ),
     "journal-deploy": _schema(
         _journal_schema("journal_deploy"),
         {
@@ -3573,6 +3587,7 @@ _DB_ENTRY_RESULT: Final = re.compile(r"\]: (created-undelivered|created|refused)
 _RELAY_ADDED: Final = re.compile(r"\brelay: (\d{1,9}) new approval\(s\) added")
 _RELAY_UNCHANGED: Final = re.compile(r"\brelay: ledger up to date")
 _RELAY_REFUSED: Final = re.compile(r"\brelay refused:")
+_RELAY_DEPARTURES: Final = re.compile(r"\brelay: (\d{1,9}) departure\(s\) left out of the ledger")
 
 
 def _entry_results(out: Out, raw: Raw) -> None:
@@ -3642,6 +3657,19 @@ def _relay_results(out: Out, raw: Raw) -> None:
     out.put("relay_approvals_added", sum(added))
     out.put("relay_runs_unchanged", sum(1 for text in texts if _RELAY_UNCHANGED.search(text)))
     out.put("relay_runs_refused", sum(1 for text in texts if _RELAY_REFUSED.search(text)))
+
+
+def fmt_journal_relay(out: Out, results: Sequence[Raw]) -> None:
+    """The approvals relay's journal as the usual counts, its add, unchange and refusal counts, and
+    how many departures it left out of the ledger (counts only; no slug or approval is read)."""
+    raw = results[0]
+    _journal(out, "journal_relay", raw)
+    _relay_results(out, raw)
+    departures = [
+        int(m[1]) for _, text in _journal_entries(raw) if (m := _RELAY_DEPARTURES.search(text))
+    ]
+    out.put("relay_runs_departures_left_out", sum(1 for number in departures if number > 0))
+    out.put("relay_departures_left_out", sum(departures))
 
 
 @dataclass(frozen=True)
@@ -4352,6 +4380,7 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "journal-broker": _journal_formatter("journal_broker"),
     "journal-health": fmt_journal_health,
     "journal-ring": _journal_formatter("journal_ring"),
+    "journal-relay": fmt_journal_relay,
     "journal-deploy": fmt_journal_deploy,
     "controller-pass": fmt_controller_pass,
     "backup-status": fmt_backup_status,

@@ -3582,6 +3582,45 @@ def _collector_runner(messages: Sequence[str]) -> look.Runner:
     return runner
 
 
+RELAY_JOURNAL_MESSAGES = (
+    "relay: 2 new approval(s) added, 0 already held",
+    "relay: 1 departure(s) left out of the ledger",
+    "relay: ledger up to date, 2 approval(s) held",
+    "relay refused: E-ENTRY",
+)
+
+
+def _relay_runner(messages: Sequence[str]) -> look.Runner:
+    def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+        return 0, _journal_text("provisioning-controller-relay", messages)
+
+    return runner
+
+
+class JournalRelayTests(unittest.TestCase):
+    """journal-relay: the approvals relay's own journal, counts only, by the allowed journalctl read."""
+
+    def test_the_check_is_one_bounded_journal_read_of_the_relay_unit(self) -> None:
+        self.assertEqual(
+            look.CHECKS["journal-relay"],
+            (look._journal_unit("provisioning-controller-relay.service", 200),),
+        )
+
+    def test_the_relay_runs_and_departures_are_counted(self) -> None:
+        got = _fields("journal-relay", runner=_relay_runner(RELAY_JOURNAL_MESSAGES))
+        self.assertEqual(got["relay_runs_added"], "1")
+        self.assertEqual(got["relay_approvals_added"], "2")
+        self.assertEqual(got["relay_runs_unchanged"], "1")
+        self.assertEqual(got["relay_runs_refused"], "1")
+        self.assertEqual(got["relay_runs_departures_left_out"], "1")
+        self.assertEqual(got["relay_departures_left_out"], "1")
+
+    def test_no_departure_line_counts_zero(self) -> None:
+        got = _fields("journal-relay", runner=_relay_runner(RELAY_JOURNAL_MESSAGES[:1]))
+        self.assertEqual(got["relay_runs_departures_left_out"], "0")
+        self.assertEqual(got["relay_departures_left_out"], "0")
+
+
 class JournalHealthTests(unittest.TestCase):
     """journal-health: the collector's own journal, by the allowed `journalctl -u UNIT -n N`."""
 
