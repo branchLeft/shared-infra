@@ -86,21 +86,19 @@ class DefaultsAndOptIn(unittest.TestCase):
         self.assertEqual(option["type"], "bool")
         self.assertIs(option["default"], False)
 
-    def test_only_edget_opts_in(self) -> None:
-        edget = parse(ANSIBLE / "playbooks" / "edget.yml")
-        if not isinstance(edget, list):
-            message = "edget.yml is not a play list"
-            raise TypeError(message)
-        play = cast(Node, edget[0])
-        self.assertIs(cast(Node, play["vars"])[OPTION], True)
-        edge1_text = (ANSIBLE / "playbooks" / "edge1.yml").read_text(encoding="utf-8")
-        self.assertNotIn(OPTION, edge1_text)
+    def test_edget_and_edge1_opt_in(self) -> None:
+        for name in ("edget", "edge1"):
+            document = parse(ANSIBLE / "playbooks" / f"{name}.yml")
+            if not isinstance(document, list):
+                message = f"{name}.yml is not a play list"
+                raise TypeError(message)
+            play = cast(Node, document[0])
+            self.assertIs(cast(Node, play["vars"])[OPTION], True, name)
 
-    def test_the_mailbox_is_read_from_the_owner_vars_of_edget_only(self) -> None:
-        owner = mapping(ANSIBLE / "owner_vars" / "edget.yml")
-        self.assertEqual(owner["edge_stack_acme_email"], "acme@branchleft.co.uk")
-        edge1_text = (ANSIBLE / "owner_vars" / "edge1.yml").read_text(encoding="utf-8")
-        self.assertNotIn("edge_stack_acme_email", edge1_text)
+    def test_the_mailbox_is_read_from_the_owner_vars_of_edget_and_edge1(self) -> None:
+        for name in ("edget", "edge1"):
+            owner = mapping(ANSIBLE / "owner_vars" / f"{name}.yml")
+            self.assertEqual(owner["edge_stack_acme_email"], "acme@branchleft.co.uk", name)
 
 
 class TheInclude(unittest.TestCase):

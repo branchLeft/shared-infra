@@ -59,3 +59,18 @@ export const mx1 = new hcloud.Server(
 
 export const mx1Ipv4Address = mx1.ipv4Address;
 export const mx1Ipv6Address = mx1.ipv6Address;
+
+/**
+ * Reverse DNS (PTR) for mx1's public IPv4 address. Hetzner exposes rDNS as its
+ * own resource (`hcloud.Rdns`), keyed by the server and the address, not as an
+ * argument on the server or its primary IP. Receiving servers check that the
+ * PTR name matches the sending host, so this is set by a merged change and an
+ * approved apply rather than by hand at the provider.
+ */
+export const MX1_PTR_NAME = 'mx1.branchleft.co.uk';
+
+export const mx1Rdns = new hcloud.Rdns('mx1', {
+  serverId: mx1.id.apply((id) => Number(id)),
+  ipAddress: mx1Ipv4Address,
+  dnsPtr: MX1_PTR_NAME,
+});

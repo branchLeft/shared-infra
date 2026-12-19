@@ -67,6 +67,15 @@ control_plane_secret_files:
     group: '1000'
     mode: '0400'
 
+# The host path of every file the stack's compose file names under its top-level `secrets:`,
+# read from the compose file the role delivers, so no second list can drift from it. The role
+# refuses to start the stack while any of them is absent (control_plane[secret-file-missing]).
+# This is a different set from control_plane_secret_files above: those two files the role
+# writes, these are all the files compose mounts, some written by control_plane_db.
+control_plane_compose_secret_files: >-
+  {{ (lookup('ansible.builtin.file', 'stack/compose.yml') | ansible.builtin.from_yaml).secrets
+     | ansible.builtin.dict2items | map(attribute='value.file', default='') | select | list }}
+
 # The entry for each secret file, found by path. The create-empty and fill tasks use
 # these, so a reordered list cannot give a file another file's owner, group or mode.
 # A file with no entry fails the lookup (first on an empty list), loudly.
@@ -80,6 +89,22 @@ control_plane_masterkey_secret: >-
      | ansible.builtin.first }}
 
 control_plane_project_dir: /opt/branchleft/control-plane
+
+# ----- The front door's two inputs (compose.yml's `frontdoor` service) -----
+# The prospect login's connection file is the control_plane_db role's (its vars/main.yml holds the same path,
+# group and mode, and a role imports no role: test_control_plane.py holds the copies equal). The outputs file
+# is the owner's identity step's. The pattern is what the front door reads from it (ghost-platform
+# portal/apps, src/shell/config.ts, parseOutputs): the prospect organisation and the prospect client, each a
+# non-empty string. It tests the shape of the text and never prints a value.
+control_plane_frontdoor_credential_file: /etc/branchleft/control-plane/prospect-database-url
+control_plane_frontdoor_credential_gid: 1000
+control_plane_frontdoor_credential_mode: '0640'
+control_plane_frontdoor_outputs_file: /etc/branchleft/control-plane/identity-outputs.json
+control_plane_frontdoor_outputs_pattern: '(?s)\A(?=.*"prospectOrgId"\s*:\s*"[^"]+")(?=.*"prospect"\s*:\s*"[^"]+")'
+# The one secret file only the front door mounts. While the front door is held, the secret-file refusal does
+# not count it. identity-outputs is not listed: portal and console mount it too, so it stays a refusal.
+control_plane_frontdoor_only_secret_files:
+  - '{{ control_plane_frontdoor_credential_file }}'
 
 # ----- The provisioning API, off until the owner enables it -----
 # The owner credential and the estate tenant key: the role makes each one on the host when it is absent (tasks/main.yml), and
@@ -127,6 +152,11 @@ control_plane_project_env_enabled: |
 control_plane_project_env_disabled: |
   # Written by the control_plane role. The provisioning API is not enabled on this host.
   PROVISIONING_SCALE=0
+# The front door's line, appended to whichever of the two above applies. The front door runs only when both of
+# its inputs are there. Its newline is added by the copy task, not here: Jinja drops the trailing newline of a
+# templated value, which would join this line to the one before it.
+# Removed until switch-on (owner ruling): always 0, whatever the inputs.
+control_plane_project_env_frontdoor: 'FRONTDOOR_SCALE=0'
 
 # The Compose project of the stack: the `name:` of compose.yml, which the unit and
 # the deploy wrapper also use. The labels Compose puts on a container are read with it.
@@ -187,6 +217,11 @@ control_plane_legacy_hba_file: '{{ control_plane_project_dir }}/pg_hba.conf'
 # server in it after every deploy.
 control_plane_db_container: control-plane-db-1
 
+# The portal and the console, named the same way. Both read the identifiers file as a Compose
+# secret, which is a bind mount of that one file, and are restarted when the file changes.
+control_plane_portal_container: control-plane-portal-1
+control_plane_console_container: control-plane-console-1
+
 # The files above whose diff the plan does not show: both set environment variables named
 # like passwords from other variables, which the plan's secret scan would withhold the whole
 # plan of the host over. The rest are delivered by a task that shows its diff.
@@ -195,6 +230,22 @@ control_plane_db_container: control-plane-db-1
 control_plane_stack_files_hidden:
   - compose.yml
   - compose.init.yml
+
+# The copies this run kept of the files it replaced (the compose files and the interpolation file),
+# each with its path and its copy. A file that was not replaced has no copy and is not listed, and
+# nothing is listed on a first deploy, in check mode or when a second apply changes nothing. The
+# registers are the two delivery tasks'; the loops of the block and its rescue read this list.
+control_plane_kept_stack_copies: >-
+  {{ ((control_plane_compose_delivery | default({})).results | default([])
+      + [control_plane_env_delivery | default({})])
+     | selectattr('backup_file', 'defined') | list }}
+
+# True unless the deploy wrapper ran and exited 0: the start did not go through. The rescue puts the
+# kept stack files back and starts the unit again only then. A step that fails after a clean wrapper
+# leaves the healthy stack and its files alone. No register (a step before the wrapper failed) or a
+# skipped wrapper (units off) counts as a start that did not go through.
+control_plane_stack_start_failed: >-
+  {{ (control_plane_wrapper_start | default({})).rc | default(1) != 0 }}
 
 control_plane_stack_unit: branchleft-compose@control-plane.service
 control_plane_deploy_wrapper: /usr/local/sbin/branchleft-deploy
@@ -208,15 +259,15 @@ control_plane_isolation_unit: /etc/systemd/system/branchleft-docker-user-policy.
 # play variable. Changing one is a change to this file, which review reads.
 #
 # The floors are the ones the delivery runbook reads by hand, in MiB as `free -m` and `df -BM`
-# print them. Memory: the stack's five hard limits sum to 1792 MiB (the provisioning API's 128 is
+# print them. Memory: the stack's six hard limits sum to 1984 MiB (the provisioning API's 128 and the front door's 192 are
 # in it whether or not it is enabled), and the owner's margin on top of them is 1000 MiB, so a host
-# with no stack container yet needs 2792 MiB available. Once
+# with no stack container yet needs 2984 MiB available. Once
 # a stack container exists its memory is already in use, so the runbook's own floor for a running
-# stack, 1000 MiB, applies; a floor of 2792 there would refuse an ordinary re-apply on a host
+# stack, 1000 MiB, applies; a floor of 2984 there would refuse an ordinary re-apply on a host
 # that has run the stack since the owner measured it. Disk: the stack's images and volume
 # headroom come to about 3.5 GiB, under the runbook's floor of 5 GiB, which applies to the root
 # file system and to Docker's data root (they are often one).
-control_plane_min_available_memory_fresh_mib: 2792
+control_plane_min_available_memory_fresh_mib: 2984
 control_plane_min_available_memory_running_mib: 1000
 control_plane_min_free_disk_mib: 5120
 
@@ -256,11 +307,59 @@ control_plane_project_names:
 # no role): test_registry_key_callers.py holds it.
 control_plane_registry_docker_config: /etc/branchleft/registry/docker
 
-# The journey test user's directory and the mail sink read token the apply makes in it (tasks/main.yml).
-# The directory is control_plane_db_journey_dir, written out again because a role imports no role
-# (ANS-12): test_control_plane.py holds the two equal. The token is made only on a host whose play
-# declares a journey test user; control_plane_db_identity_journey_user is that play's own variable
-# (owner_vars), and a host that does not set it gets no directory and no token.
+# The journey directory and the mail sink read token the apply makes in it (tasks/main.yml). The
+# token is still gated on control_plane_db_identity_journey_user, the owner's variable that is being
+# removed from owner_vars/ops1.yml. Once it is unset, no new token is made; an installed token stays.
+# Its live-journey runner is out of scope of the identity reconciler (ghost-platform-docs 12a).
 control_plane_journey_dir: /var/lib/branchleft/control-plane/journey
 control_plane_journey_sink_token_file: '{{ control_plane_journey_dir }}/mail-sink-token'
 control_plane_journey_sink_token_wanted: '{{ (control_plane_db_identity_journey_user | default(none)) is not none }}'
+
+# ----- The mail sink reader (this host's side) -----
+# Constants, not inputs: a caller cannot move an id, a path or a port by an inventory or play variable.
+# The unit file in files/ restates each of them (a unit is a static file, never templated), and
+# tests/unit/test_sink_reader.py holds the two equal.
+#
+# The ids are fixed so that a file's owner means the same thing on the host and inside a container
+# started with --user. The reader's account is a system account with no login shell and no home.
+control_plane_sink_group: mailsink
+control_plane_sink_gid: 10100
+control_plane_sink_reader_account:
+  name: sink-reader
+  uid: 10101
+# What the run looks up before it creates either of them, so that a name or an id already held by
+# something else stops the run instead of being moved: database, name and the id the name must have.
+control_plane_sink_principals:
+  - database: group
+    name: mailsink
+    id: 10100
+  - database: passwd
+    name: sink-reader
+    id: 10101
+control_plane_sink_shell: /usr/sbin/nologin
+
+# The sink directory: written by the reader, so setgid keeps every file in the shared group.
+control_plane_sink_dir: /var/lib/branchleft/mail-sink
+control_plane_sink_dir_mode: '2770'
+# The read token's file is made above (control_plane_journey_sink_token_file) as root:root 0400 in the
+# journey directory (root:root 0700, which this role never relaxes). Once it exists it is given to the
+# sink group, read only, so the reader's account can read it and no other account can.
+control_plane_sink_token_owner: root
+control_plane_sink_token_mode: '0440'
+
+control_plane_sink_reader_address: 10.20.1.50
+control_plane_sink_reader_port: 8305
+# The one path the image must carry for the reader to be able to run. The unit's start condition
+# tests for it, so a host whose pinned image lacks it skips the unit and does not crash-loop.
+control_plane_sink_reader_entrypoint: /app/services/broker/dist/testMailSinkMain.js
+
+# The reader runs where a journey test user is declared and the token file is there.
+control_plane_sink_reader_ready: >-
+  {{ (control_plane_journey_sink_token_wanted | ansible.builtin.bool)
+     and (control_plane_sink_token_final.stat.exists | default(false)) }}
+
+# The reader's unit, delivered as a static file from files/. One line of it carries the name of its
+# read key's file in a form the plan's secret scan reads as an assignment (a name the image fixes), so
+# its diff is not shown (ANS-16). The plan-diff test fails if the file loses that line.
+control_plane_sink_unit_dir: /etc/systemd/system
+control_plane_sink_reader_unit_name: branchleft-sink-reader.service

@@ -59,7 +59,7 @@ The ruleset on the default branch is active, with no bypass actors. It requires:
 
 ### The delivery
 
-`ansible-delivery.yml` runs on a push to `main`. Its plan job asks every host for a check-mode run of that commit with a check key, then the apply job waits on the `ansible-hosts` environment (deployment branches: `main` only) and asks every host to apply the same commit with an apply key. The check keys are repository secrets. The apply keys are environment secrets, released only to the job that has passed the environment.
+`release.yml` starts on a push to `main` (a release in the day window, 08:00 to 20:00 UTC), on four backstop schedules (00:30, 06:30, 12:30 and 18:30 UTC) and on request. Its plan job asks every host for a check-mode run of that commit with a check key, then the apply job waits on the `ansible-hosts` environment (deployment branches: `main` only) and asks every host to apply the same commit with an apply key. The check keys are repository secrets. The apply keys are environment secrets, released only to the job that has passed the environment.
 
 Who answers the environment is a setting that changes. The workspace registry records that an automated reviewer account answers it inside stated conditions and that the required-reviewers rule was taken off. A read-only API read of the environment while revising this document listed a required-reviewers rule naming the owner team, and a custom branch policy. The two disagree and the live setting is what counts; the workflow header also says the reviewer is one user, no team, and `check_delivery.py` should be asked why it passes. This design assumes the weaker case, an automated answer inside stated conditions with no person asked on each run.
 
@@ -287,7 +287,7 @@ The same lists with `pull_trigger_require_release_tag: true`. The comment must s
 
 ### Text that must change with them
 
-- `ansible/trust/README.md` and `ansible/checks/README.md` say the gated apply is not wired and nothing in the repo calls it. That is already untrue: `ansible-delivery.yml` calls it. Correct both at stage 3.
+- `ansible/trust/README.md` and `ansible/checks/README.md` say the gated apply is not wired and nothing in the repo calls it. That is already untrue: `release.yml` calls it. Correct both at stage 3.
 - The role README's "Named limits" entry on signer key handling and its "Push receiver" limit, at stages 2 and 7, and its "Step requests" section, which says a step passes every check of an apply: it must add the tag.
 - The playbook includes: `require_signers.yml` asserts the commit list is non-empty. In tag mode it must assert the release list is non-empty, and the program's configuration check must match, so that an empty release list fails closed.
 
@@ -368,7 +368,7 @@ Each is a separate pull request. Items marked owner touch an owner-only path.
 2. `pull_trigger` role: tag verification, flag, observe-only logging, tests, README (owner).
 3. Trust files, `check_enrolment.py`, proof file and check, README corrections (owner).
 4. Release tool on the workstation: manifest, tag, local verify, push. Python, typed, no new shell.
-5. Delivery: tag route and route switch in `ansible-delivery.yml` and the reusable workflow in `branchLeft/github-workflows`; `check_delivery.py`; drift check (owner).
+5. Delivery: tag route and route switch in `release.yml` and the reusable workflow in `branchLeft/github-workflows`; `check_delivery.py`; drift check (owner).
 6. Registry (`AUTHORISATIONS.md`): the signed-tag grant excludes `release/*`; the tag route's approval terms (owner).
 7. Settings, all the owner's, in this order: tag ruleset, environment tag policy, route switch.
 8. Optional interim for T6, a change in `branchLeft/github-workflows` plus a new environment and the drift caller (see "Interim for T6").

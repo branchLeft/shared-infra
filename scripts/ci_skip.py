@@ -17,13 +17,27 @@ import sys
 # trace_reads.py check the map against its steps and Python, so it cannot drift.
 UNITS: dict[str, tuple[str, ...]] = {
     "mail-typecheck": ("mail/",),
+    "pulumi-real-preview": (
+        "scripts/pulumi_drift_verdict.py",
+        "scripts/pulumi_real_preview_cases.py",
+        "scripts/pulumi_real_preview/",
+        ".github/workflows/pulumi-drift-check.yml",
+        "hetzner/.nvmrc",
+    ),
     "mail-provision-checks": (
         "mail/",
         "hetzner/dns/zone.json",
         "hetzner/dns/publicpress.co.uk.json",
     ),
     "edge-config-validate": ("hetzner/edge/", "hetzner/edge-t/"),
-    "monitoring-config-validate": ("hetzner/monitoring/", "hetzner/RUNBOOK-monitoring.md"),
+    "monitoring-config-validate": (
+        "hetzner/monitoring/",
+        "hetzner/RUNBOOK-monitoring.md",
+        "hetzner/dns/zone.json",
+        "hetzner/dns/publicpress.co.uk.json",
+        "hetzner/dns/trypublicpress.co.uk.json",
+        "hetzner/status/stack/config.yaml",
+    ),
     "nextcloud1-config-validate": ("hetzner/nextcloud1/",),
     "shim-image-starts": ("mail/provision/",),
     "ovh-copy2-checks": ("ovh/copy2/",),

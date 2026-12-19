@@ -115,12 +115,12 @@ class Sandbox(unittest.TestCase):
 
 
 class LockDirectory(unittest.TestCase):
-    def test_the_lock_directory_is_made_by_root_outside_the_sandbox_before_the_start(self) -> None:
-        pre = unit_values("ExecStartPre")
-        self.assertEqual(
-            [f"+/usr/bin/install -d -m 0755 -o root -g root {LOCK_DIR}"],
-            pre,
-        )
+    def test_the_lock_directory_is_made_by_tmpfiles_not_by_the_unit(self) -> None:
+        # ReadWritePaths needs the directory before the namespace is built, so the unit cannot
+        # create it with ExecStartPre (226/NAMESPACE). tmpfiles makes it, at boot and when the
+        # role runs; the contract tests hold the tmpfiles file and its order.
+        self.assertEqual([], unit_values("ExecStartPre"))
+        self.assertIn("systemd-tmpfiles-setup.service", " ".join(unit_values("After")).split())
 
     def test_the_lock_directory_is_not_owned_by_the_broker(self) -> None:
         # The wrapper opens a lock file in it for writing, as root. A directory the broker owned

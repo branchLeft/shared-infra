@@ -31,9 +31,8 @@ edge_stack_acme_email: 'acme@branchleft.co.uk'
 # The owner's switch for the edge stack (roles/edge_stack, "How it is delivered"). false holds the
 # role back on this host: its tasks are skipped, so nothing about the stack is planned or changed.
 # The role generates /etc/branchleft/edge.env on this host when it is absent (edge_stack_generate_env,
-# set true by edget's playbook), so no hand step places it. Leave this false until the owner turns it
-# on (true); until then the role's tasks are skipped and nothing on the host changes.
-edge_stack_enabled: false
+# set true by edget's playbook), so no hand step places it. true lets the role apply the stack.
+edge_stack_enabled: true
 edge_stack_first_image: 'ghcr.io/branchleft/edge-caddy@sha256:7ccc69bf91c85e7834ccb0d0f0c28db1afc37aad28f89219f17cc814a9139884'
 #
 ci_jump_manage_keys: true
@@ -42,6 +41,8 @@ ci_jump_destinations:
   - '10.20.1.210'
   - '10.20.1.200'
   - '10.20.1.201'
+  # micros1, the storage gateway host: private-only, reached through edge-t like db-t1 and app-t1.
+  - '10.20.1.202'
 ci_jump_keys:
   - key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOXEOya/JF6dWqkYRMusenbM7/5Qzah8JNUs/qtdCCVl'
   # The ops1 provisioning controller (ws#4170): app-t1 and db-t1 only, the two tenants hosts it reaches.

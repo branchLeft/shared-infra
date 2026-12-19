@@ -11,5 +11,16 @@
   // worktrees — full checkouts of this repo, which a recursive glob would
   // otherwise compile once per branch. Neither is covered by tsc's defaults.
   "include": ["**/*.ts"],
-  "exclude": ["node_modules", "mail", "hetzner", "hetzner-host", "ovh", ".claude", ".worktrees"]
+  // `scripts/pulumi_real_preview` is compiled only by the pulumi-real-preview job, with the Pulumi
+  // SDK that job installs; this project does not resolve `@pulumi/pulumi`.
+  "exclude": [
+    "node_modules",
+    "mail",
+    "hetzner",
+    "hetzner-host",
+    "ovh",
+    ".claude",
+    ".worktrees",
+    "scripts/pulumi_real_preview"
+  ]
 }

@@ -133,8 +133,8 @@ stale tag.
 - The task record of the previous run, which the plan and apply summaries read to flag a host that
   fails on the same task twice, is read by `ssh_task_record.py` in `branchLeft/github-workflows`,
   which looks only at earlier push runs; it is changed there, not here.
-- The base lookup of `delivery_select.py` now also reads runs of `release.yml` (see
-  `delivery_select.md`).
+- The release checks' git helpers (`delivery_select.git`, `is_commit`, `changed_since`) are the
+  four `delivery_select.py` keeps; no base lookup is left there (see `delivery_select.md`).
 
 ## Tests
 

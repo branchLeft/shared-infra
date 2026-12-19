@@ -96,6 +96,15 @@ describe('blackboxTargets', () => {
   });
 });
 
+describe("the front door's probe", () => {
+  // The front door's entry is removed from sites.ts until it is switched on, so neither the
+  // external probe nor the status page watches its hostname. Its health path is /healthz.
+  it('is not probed until the front door is switched on', () => {
+    expect(blackboxTargets(sites)).not.toContain('https://start.publicpress.co.uk/healthz');
+    expect(renderPrometheusConfig(sites)).not.toContain('start.publicpress.co.uk');
+  });
+});
+
 describe("the pager's own liveness", () => {
   it('is probed from outside by the same external probe every public hostname gets', () => {
     expect(blackboxTargets(sites)).toContain('https://ntfy.branchleft.co.uk');
@@ -723,6 +732,23 @@ describe('the rendered alert rules', () => {
     // must clear it, and must fire long before backup copy 1 expires its last object at 10 days.
     expect(CONTROL_PLANE_BACKUP_STALE_SECONDS).toBeGreaterThan(26 * 3600 + 5 * 60);
     expect(CONTROL_PLANE_BACKUP_STALE_SECONDS).toBeLessThan(5 * 24 * 3600);
+  });
+
+  it('alerts when the timer is on and no success has come in for the stale bound, and is silent while it is off', () => {
+    const block = ruleBlock('ControlPlaneBackupNoRecentSuccess');
+    expect(block).toContain('severity: warning');
+    expect(block).not.toContain('for:');
+    // The switch the role writes: 1 only while the timer is asked on, read over the same window.
+    expect(block).toContain(
+      'min_over_time(control_plane_backup_enabled{host="ops1"}[129600s]) == 1'
+    );
+    // No success in the window, or the newest one older than the bound ControlPlaneBackupStale uses.
+    expect(block).toContain(
+      'absent_over_time(control_plane_backup_last_success_timestamp_seconds{host="ops1"}[129600s])'
+    );
+    expect(block).toContain(
+      'time() - control_plane_backup_last_success_timestamp_seconds{host="ops1"} > 129600'
+    );
   });
 
   it('clears the failure only when a copy was shipped after it, never on a restore alone', () => {

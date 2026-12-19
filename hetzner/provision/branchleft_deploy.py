@@ -648,6 +648,10 @@ COMPOSE_RESOLVED_ARGV = ("compose", "--profile", "*", "config", "--format", "jso
 COMPOSE_RENDER_ENV = {"PATH": "/usr/bin:/bin", "HOME": "/root", "LC_ALL": "C"}
 COMPOSE_RENDER_TIMEOUT = 60.0
 
+# How much of a failed render's stderr reaches the journal: its first lines, each bounded.
+COMPOSE_REASON_LINES = 10
+COMPOSE_REASON_CHARS = 300
+
 # What the rendered model may carry at its top level. `models` and anything new
 # pull artifacts this program does not know to look at, so they refuse.
 MODEL_TOP_LEVEL_KEYS = frozenset({"name", "services", "networks", "volumes", "secrets", "configs"})
@@ -657,7 +661,13 @@ MODEL_REFUSED_SERVICE_KEYS = frozenset({"build", "extends", "provider", "models"
 
 
 def render_compose(
-    directory: str, *, run=subprocess.run, docker: str = DOCKER, env=None, interpolate=False
+    directory: str,
+    *,
+    run=subprocess.run,
+    docker: str = DOCKER,
+    env=None,
+    interpolate=False,
+    env_values: frozenset[str] = frozenset(),
 ) -> dict:
     """The stack's Compose model, parsed in memory. Nothing it prints is logged: it can hold inline values."""
     try:
@@ -668,6 +678,7 @@ def render_compose(
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            errors="replace",
             check=False,
             timeout=COMPOSE_RENDER_TIMEOUT,
         )
@@ -677,9 +688,10 @@ def render_compose(
             "refusing to deploy images it could not list"
         ) from None
     if result.returncode != 0:
+        reason = compose_failure_reason(result.stderr, interpolate=interpolate, env_values=env_values)
         raise DeployError(
             f"`docker compose config` failed in {directory} (exit {result.returncode}); "
-            "refusing to deploy images it could not list. Run it there by hand to read why"
+            f"refusing to deploy images it could not list. {reason}"
         )
     try:
         model = json.loads(result.stdout)
@@ -691,6 +703,34 @@ def render_compose(
             "refusing to deploy"
         )
     return model
+
+
+# A `failed to read <path>: line N:` line names a file and a line; what follows it is the
+# file's content, which can be a secret with no key beside it.
+_FAILED_TO_READ = re.compile(r"^\s*(failed to read .+?): line (\d+):")
+
+
+def compose_failure_reason(stderr: str | None, *, interpolate: bool, env_values: frozenset[str]) -> str:
+    """What a failed render says about itself, safe for the journal. Stdout is never an input.
+
+    Only the no-interpolate render's stderr is shown: the resolved render's stderr can
+    carry env values with no key beside them. Each of the first lines is taken raw, then
+    a line that holds an env value is replaced whole, a `failed to read` line is cut to its
+    path and line, and the rest is redacted and trimmed.
+    """
+    if interpolate:
+        return "its stderr is not logged, as the resolved render can carry env values; run it there by hand to read why"
+    reasons = []
+    for raw in [line for line in (stderr or "").splitlines() if line.strip()][:COMPOSE_REASON_LINES]:
+        if any(value in raw for value in env_values):
+            reasons.append(f"{REDACTED} (line carries a value from the stack's env file)")
+            continue
+        cut = _FAILED_TO_READ.match(raw)
+        line = f"{cut.group(1)}: line {cut.group(2)}" if cut else raw
+        reasons.append(redact_diagnostic_line(line).strip()[:COMPOSE_REASON_CHARS])
+    if not reasons:
+        return "compose printed no reason on stderr; run it there by hand to read why"
+    return "compose said: " + " | ".join(reasons)
 
 
 def _holds_image_mount(node) -> bool:
@@ -1124,8 +1164,13 @@ def refuse_nextcloud_target(
     directory = os.path.dirname(compose_file)
     # Both renders: only the resolved one has the names the unit will use, and only
     # the unresolved one keeps a volume that is declared and not yet mounted.
+    stack_env_values = frozenset(
+        value for value in stack_env.values() if len(value) >= DIAGNOSIS_MIN_SECRET_VALUE
+    )
     for interpolate in (True, False):
-        model = render_compose(directory, env=unit_env, interpolate=interpolate)
+        model = render_compose(
+            directory, env=unit_env, interpolate=interpolate, env_values=stack_env_values
+        )
         found = nextcloud_reference(model)
         if found:
             # Only the matched name is printed: the resolved model holds secrets.

@@ -2,3 +2,11 @@
 - name: Reload systemd manager
   ansible.builtin.systemd_service:
     daemon_reload: true
+
+- name: Restart the approvals relay's path unit
+  ansible.builtin.systemd_service:
+    name: '{{ provisioning_controller_host_relay_path_unit }}'
+    state: restarted
+  # In check mode the unit is not installed, so there is nothing to restart: the same guard as the
+  # relay's other tasks that name an installed unit.
+  when: not ansible_check_mode

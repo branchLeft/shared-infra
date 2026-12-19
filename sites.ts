@@ -93,6 +93,10 @@ export const sites: EdgeSite[] = [
     },
   },
 
+  // The prospects' entry (front-door, start.publicpress.co.uk, ops1:8304) is removed until the
+  // front door is switched on. It comes back in the change that switches the front door on,
+  // together with the DNS cutover.
+
   {
     // Staff-only, but reachable like any other site: the sign-in gate is the
     // application's, not a network ACL. Hostname is a ruling.

@@ -21,6 +21,7 @@ import math
 import os
 import re
 import select
+import selectors
 import shutil
 import signal
 import stat
@@ -90,6 +91,17 @@ QUARANTINE_REF: Final = "refs/pull-trigger/head"
 # route asks of the fetched tip.
 BUNDLE_MAIN_REF: Final = "refs/remotes/origin/main"
 BUNDLE_HEADERS: Final = (b"# v2 git bundle\n", b"# v3 git bundle\n")
+# What the pushing workflow may put in front of a bundle: one value that CI holds, for one file a
+# role installs. The line is the prefix, a name from the closed list and the value's length; then
+# the value, a newline and the bundle. It is held out of the spool, written to a root-only
+# directory on a memory filesystem for the length of an apply, and never printed or logged.
+DELIVERY_PREFIX: Final = b"# branchleft delivery v1 "
+DELIVERY_HEADER: Final = re.compile(DELIVERY_PREFIX + rb"([a-z0-9-]{1,48}) ([1-9][0-9]{0,3})")
+DELIVERY_NAMES: Final = frozenset({"demo1-dns-token"})
+DELIVERY_VALUE: Final = re.compile(rb"[\x21-\x7e]+")
+MAX_DELIVERY_HEADER: Final = 128
+MAX_DELIVERY_BYTES: Final = 4096
+DELIVERY_DIR: Final = Path("/run/pull-trigger-delivery")
 BUNDLE_SUMMARY_PREFIX: Final = "push-receiver"
 PULL_SUMMARY_PREFIX: Final = "pull-trigger"
 
@@ -182,6 +194,8 @@ OPTIONAL_CONFIG_KEYS: Final = frozenset(
         "require_release_tag",
         "lock_wait_seconds",
         "return_enabled",
+        "health_report",
+        "health_timeout_seconds",
     }
 )
 
@@ -275,16 +289,18 @@ LOOK_MAX_ISSUE: Final = 99_999_999
 LOOK_UNIT_STATES: Final = frozenset(
     {"active", "inactive", "failed", "activating", "deactivating", "reloading", "maintenance"}
 )
-# The public key files an ssh_public_key fact may read: exactly these two paths, no glob and no
+# The public key files an ssh_public_key fact may read: exactly these three paths, no glob and no
 # directory. One is the provisioning controller's public key, which shared-infra delivers (mode
-# 0444). The other is the host's own ed25519 host key, `.pub` only, which is how the delivery's
-# strictly checked connection brings a host's key into the plan log so it can be committed to
-# ansible/tools/look_known_hosts. Both are public by design, not secrets, and a private key's path
+# 0444). The second is the public half of ops1's broker tunnel key, which ops1 makes on the host.
+# The third is the host's own ed25519 host key, `.pub` only, which is how the delivery's strictly
+# checked connection brings a host's key into the plan log so it can be committed to
+# ansible/tools/look_known_hosts. All are public by design, not secrets, and a private key's path
 # is never on this list. Adding a path is a change to this program, reviewed by the owner. Only the
 # key type and the key of the first line are printed; the comment is dropped.
 LOOK_SSH_PUBLIC_KEY_PATHS: Final = frozenset(
     {
         "/etc/branchleft/provisioning-controller/ssh.pub",
+        "/etc/branchleft/broker-tunnel/id_ed25519.pub",
         "/etc/ssh/ssh_host_ed25519_key.pub",
     }
 )
@@ -312,20 +328,57 @@ LOOK_UPTIME_MAX_ENDPOINTS: Final = 64
 # prints a figure only when its count agrees with the report's; a file it cannot count gives a word.
 LOOK_UPTIME_SAMPLES_DIR: Final = "/var/lib/branchleft/status-uptime/samples"
 LOOK_UPTIME_SAMPLE_WINDOW_SECONDS: Final = LOOK_UPTIME_WINDOW_DAYS * 86_400
+# The status page probes every 60 seconds, so a full window holds this many samples. The look
+# states the number itself; a report that says otherwise is a count-mismatch.
+LOOK_UPTIME_PROBE_INTERVAL_SECONDS: Final = 60
+LOOK_UPTIME_EXPECTED_SAMPLES: Final = LOOK_UPTIME_SAMPLE_WINDOW_SECONDS // (
+    LOOK_UPTIME_PROBE_INTERVAL_SECONDS
+)
 LOOK_MAX_SAMPLE_BYTES: Final = 16_777_216
 LOOK_REPORT_KEY: Final = r"[a-z0-9_-]{1,64}"
 LOOK_REPORT_KEY_RE: Final = re.compile(LOOK_REPORT_KEY)
 LOOK_UPTIME_FIGURE: Final = r"[0-9]{1,3}\.[0-9]{4}"
 LOOK_UPTIME_PAIR: Final = rf"{LOOK_REPORT_KEY}={LOOK_UPTIME_FIGURE}"
+# uptime_coverage prints, per endpoint, the samples the look counted in the window over the
+# samples a full window holds: `key=<counted>/<expected>`.
+LOOK_COVERAGE_PAIR: Final = rf"{LOOK_REPORT_KEY}=[0-9]{{1,7}}/[0-9]{{1,7}}"
 LOOK_UTC_TIME: Final = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"
 LOOK_UTC_TIME_RE: Final = re.compile(LOOK_UTC_TIME)
 # The only shape a fact line may have. A line that does not match is never printed.
 LOOK_LINE: Final = re.compile(
     r"look issue=[0-9]{1,8} name=[a-z][a-z0-9-]{0,47} "
-    r"kind=(?:file_sha256|unit_active|http_status|ssh_public_key|uptime_90d) "
+    r"kind=(?:file_sha256|unit_active|http_status|ssh_public_key|uptime_90d|uptime_coverage) "
     rf"result=(?:[0-9a-f]{{64}}|[0-9]{{3}}|[a-z]+(?:-[a-z]+)*|(?:{LOOK_SSH_KEY_TYPE_PATTERN}) "
-    rf"{LOOK_SSH_KEY_BLOB}|(?:{LOOK_UPTIME_PAIR} )*{LOOK_UTC_TIME})"
+    rf"{LOOK_SSH_KEY_BLOB}|(?:{LOOK_UPTIME_PAIR} )*{LOOK_UTC_TIME}"
+    rf"|(?:{LOOK_COVERAGE_PAIR} )*{LOOK_UTC_TIME})"
 )
+
+# The health report: after an apply that ended with success, and only when the configuration says
+# so, the program asks the gate of the checkout it has just applied (ansible/tools/health_gate.py)
+# whether the host is healthy, and writes the answer down. The answer changes nothing else: not
+# the exit status, not the summary line, not the rollback floor or the return records.
+HEALTH_GATE_PATH: Final = "ansible/tools/health_gate.py"
+HEALTH_LIST_DIR: Final = "ansible/tools/health"
+HEALTH_STATE_NAME: Final = "health"
+# The gate's own deadline is 150 seconds (health_gate.py). This limit is above it, so a gate that
+# finishes is never cut short.
+HEALTH_GATE_TIMEOUT_SECONDS: Final = 170
+# The report is not asked when more than this many seconds have passed since execute began (a
+# monotonic clock, so the lock wait and the git commands count). The gate then starts by 3500
+# seconds, and ends by 3500 + 170 + the gate's kill of 30 = 3700 seconds, inside the delivery's
+# 3900-second cut. The cut is not held by this: a delivery can pass it without a report.
+HEALTH_LATE_SECONDS: Final = 3500
+HEALTH_POLL_SECONDS: Final = 0.2
+# The valid answer is one line under 64 bytes; a gate that writes this many is malformed and killed.
+HEALTH_ANSWER_LIMIT: Final = 64
+EXPLAINED_NAME: Final = "explained.json"
+HEALTH_HOST_NAME: Final = re.compile(r"[a-z][a-z0-9-]{0,31}")
+HEALTH_ANSWER: Final = re.compile(
+    r"health=(?P<word>green|red|known-red) count=(?P<count>[0-9]{1,6})\n"
+)
+# The exit status the gate gives for each word (health_gate.py, EXIT_FOR). An answer that disagrees
+# with its status is not believed.
+HEALTH_EXIT: Final[Mapping[str, int]] = {"green": 0, "known-red": 10, "red": 30}
 
 Clock = Callable[[], datetime]
 
@@ -371,6 +424,15 @@ def _count_samples(key: str, now: int) -> tuple[int, int] | None:
             held += 1
             passed += 1 if flag == "1" else 0
     return held, passed
+
+
+@dataclasses.dataclass(frozen=True)
+class _CountedEndpoint:
+    """One endpoint of the uptime report, checked against the look's own count of its samples."""
+
+    key: str
+    figure: float
+    held: int
 
 
 class Exit(enum.IntEnum):
@@ -524,11 +586,14 @@ class Why(enum.Enum):
     BUNDLE_UNPACK = "the bundle's objects could not be unpacked, or failed the object check"
     BUNDLE_FSCK = "the bundle's objects failed the object check"
     BUNDLE_HEAD = "the bundle's HEAD is not the requested commit"
+    DELIVERY_SHAPE = "what is in front of the bundle is not a delivery this host accepts"
+    DELIVERY_MODE = "only an apply may carry a delivery"
     CONFIG_RELEASE_FLAG = "require_release_tag must be true or false"
     CONFIG_RELEASE_SIGNERS = "release_signers must be a list, and not empty when a tag is required"
     RELEASE_TAG_ABSENT = "no release tag signed by a release key names this commit"
     RELEASE_TAG_FLOOD = "more release tags name this commit than the limit"
     CONFIG_RETURN_FLAG = "return_enabled must be true or false"
+    CONFIG_HEALTH_FLAG = "health_report must be true or false"
     RETURNABLE_SHAPE = "the returnable word must be returnable=yes or returnable=no"
     RETURNABLE_APPLY_ONLY = "a returnable word is only for an apply request"
     RETURN_NOT_ENABLED = "this host does not take return requests"
@@ -547,6 +612,7 @@ class LookKind(enum.Enum):
     HTTP_STATUS = "http_status"
     SSH_PUBLIC_KEY = "ssh_public_key"
     UPTIME_90D = "uptime_90d"
+    UPTIME_COVERAGE = "uptime_coverage"
 
 
 class LookWhy(enum.Enum):
@@ -589,9 +655,11 @@ LOOK_KIND_FIELDS: Final[Mapping[LookKind, frozenset[str]]] = {
     LookKind.HTTP_STATUS: frozenset({"port", "url_path"}),
     LookKind.SSH_PUBLIC_KEY: frozenset({"path"}),
     LookKind.UPTIME_90D: frozenset({"path"}),
+    LookKind.UPTIME_COVERAGE: frozenset({"path"}),
 }
 LOOK_OPTIONAL_FIELDS: Final[Mapping[LookKind, frozenset[str]]] = {
     LookKind.UPTIME_90D: frozenset(),
+    LookKind.UPTIME_COVERAGE: frozenset(),
     LookKind.FILE_SHA256: frozenset(),
     LookKind.UNIT_ACTIVE: frozenset(),
     LookKind.HTTP_STATUS: frozenset({"host"}),
@@ -719,7 +787,7 @@ def _kind_problem(  # noqa: PLR0911 - one answer per field of a kind
         return LookWhy.PATH_NOT_ALLOWED
     if kind is LookKind.SSH_PUBLIC_KEY and entry["path"] not in LOOK_SSH_PUBLIC_KEY_PATHS:
         return LookWhy.PATH_NOT_ALLOWED
-    if kind is LookKind.UPTIME_90D:
+    if kind in (LookKind.UPTIME_90D, LookKind.UPTIME_COVERAGE):
         if entry["path"] != LOOK_UPTIME_REPORT_PATH:
             return LookWhy.PATH_NOT_ALLOWED
     if kind is LookKind.UNIT_ACTIVE and not _text_matching(entry["unit"], LOOK_UNIT_PATTERN, 128):
@@ -1062,6 +1130,8 @@ class Config:
     require_release_tag: bool = False
     lock_wait_seconds: int = DEFAULT_LOCK_WAIT_SECONDS
     return_enabled: bool = False
+    health_report: bool = False
+    health_timeout_seconds: int = HEALTH_GATE_TIMEOUT_SECONDS
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1113,6 +1183,15 @@ class Receiving:
     deadline_seconds: float = BUNDLE_DEADLINE_SECONDS
     max_spool_files: int = MAX_SPOOL_FILES
     max_spool_bytes: int = MAX_SPOOL_BYTES
+    delivery_dir: Path = DELIVERY_DIR
+
+
+@dataclasses.dataclass(frozen=True)
+class Delivery:
+    """A value that arrived in front of a bundle. Its text form never holds the value."""
+
+    name: str
+    value: bytes = dataclasses.field(repr=False)
 
 
 def utc_now() -> datetime:
@@ -1479,6 +1558,14 @@ def parse_config(text: str) -> Config:
     return_enabled = data.get("return_enabled", False)
     if not isinstance(return_enabled, bool):
         raise ConfigError(Why.CONFIG_RETURN_FLAG)
+    health_report = data.get("health_report", False)
+    if not isinstance(health_report, bool):
+        raise ConfigError(Why.CONFIG_HEALTH_FLAG)
+    health_timeout = (
+        _whole(data, "health_timeout_seconds", 1, HEALTH_GATE_TIMEOUT_SECONDS)
+        if "health_timeout_seconds" in data
+        else HEALTH_GATE_TIMEOUT_SECONDS
+    )
     return Config(
         remote_url=url,
         signers=tuple(_signer_from(entry) for entry in signers_value),
@@ -1499,6 +1586,8 @@ def parse_config(text: str) -> Config:
             else DEFAULT_LOCK_WAIT_SECONDS
         ),
         return_enabled=return_enabled,
+        health_report=health_report,
+        health_timeout_seconds=health_timeout,
     )
 
 
@@ -2628,6 +2717,11 @@ class Journal:
         line = f"{fields} started={stamp(entry.started)} finished={stamp(entry.finished)}"
         if entry.note:
             line = f"{line} {entry.note}"
+        self.append(line)
+        return line
+
+    def append(self, line: str) -> None:
+        """Append one line to the log, which only this program writes, and never through a link."""
         descriptor = os.open(
             self._dir / "pull-trigger.log",
             os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW,
@@ -2635,7 +2729,6 @@ class Journal:
         )
         with os.fdopen(descriptor, "a", encoding="utf-8") as handle:
             handle.write(line + "\n")
-        return line
 
 
 @dataclasses.dataclass(frozen=True)
@@ -2776,6 +2869,201 @@ def changed_count(log_path: Path) -> int | None:
     return sum(int(line["changed"]) for line in lines)
 
 
+@dataclasses.dataclass(frozen=True)
+class HealthAnswer:
+    """What the health report writes down for one run: a word, a count, and a reason for none."""
+
+    word: str
+    count: int = 0
+    reason: str = ""
+
+    def line(self, commit: str) -> str:
+        """Return the one line the log holds for the answer."""
+        fields = f"health-report={self.word} count={self.count} commit={commit}"
+        return f"{fields} reason={self.reason}" if self.word == "none" else fields
+
+
+def none_answer(reason: str) -> HealthAnswer:
+    """Return the answer that says no health answer was obtained, and why."""
+    return HealthAnswer("none", 0, reason)
+
+
+def read_health_answer(returncode: int, output: bytes) -> HealthAnswer:
+    """Turn the gate's standard output and status into an answer; anything unclear is ``none``.
+
+    The answer must be exactly one line of the gate's shape, and its status must be the one the
+    gate gives for that word. Nothing else is believed.
+    """
+    try:
+        text = output.decode("ascii")
+    except UnicodeDecodeError:
+        return none_answer("unreadable")
+    match = HEALTH_ANSWER.fullmatch(text)
+    if match is None:
+        return none_answer("unreadable")
+    word = match["word"]
+    if returncode != HEALTH_EXIT[word]:
+        return none_answer("crash")
+    return HealthAnswer(word, int(match["count"]))
+
+
+def _kill_group(process: subprocess.Popen[bytes]) -> None:
+    """Kill the gate's process group at once, and reap its leader.
+
+    A group the leader has left still holds whatever it started; a group already gone is no error.
+    """
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(process.pid, signal.SIGKILL)
+    process.wait()
+
+
+def _stop_gate(process: subprocess.Popen[bytes]) -> None:
+    """Stop the gate's group: TERM to all of it, the leader given the grace, then KILL to the group.
+
+    A process that left the group for a session of its own is out of reach of both signals.
+    """
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(process.pid, signal.SIGTERM)
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        process.wait(timeout=TERMINATE_GRACE_SECONDS)
+    _kill_group(process)
+
+
+def _inside(root: Path, path: Path) -> Path | None:
+    """Return the resolved path if it is a regular file inside the resolved checkout, else None.
+
+    A link anywhere on the way is followed to see where it goes; a target outside the checkout is
+    refused, and so is anything that is not a regular file.
+    """
+    try:
+        resolved = path.resolve(strict=True)
+        base = root.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    if not resolved.is_relative_to(base) or not resolved.is_file():
+        return None
+    return resolved
+
+
+def _read_gate_output(
+    process: subprocess.Popen[bytes], stop: threading.Event, deadline: float
+) -> tuple[bytes, str]:
+    """Read the gate's standard output, at most HEALTH_ANSWER_LIMIT bytes, until the gate has ended.
+
+    Returns the bytes read and why the read ended: ``""`` when the gate has exited (its output is
+    all read), ``limit`` when it wrote more than the answer may be, ``timeout`` or ``interrupted``.
+    The gate's exit ends the read, not the end of the pipe, so a grandchild that keeps the pipe
+    open does not hold the answer. The stop and the deadline are looked at every poll.
+    """
+    buffer = bytearray()
+    if process.stdout is None:
+        return bytes(buffer), ""
+    descriptor = process.stdout.fileno()
+    eof = False
+    with selectors.DefaultSelector() as selector:
+        selector.register(descriptor, selectors.EVENT_READ)
+        while True:
+            if stop.is_set():
+                return bytes(buffer), "interrupted"
+            if time.monotonic() >= deadline:
+                return bytes(buffer), "timeout"
+            exited = process.poll() is not None
+            if not eof and selector.select(0 if exited else HEALTH_POLL_SECONDS):
+                chunk = os.read(descriptor, HEALTH_ANSWER_LIMIT - len(buffer))
+                if not chunk:
+                    eof = True
+                buffer += chunk
+                if len(buffer) >= HEALTH_ANSWER_LIMIT:
+                    return bytes(buffer), "limit"
+            elif exited:
+                return bytes(buffer), ""
+            elif eof:
+                stop.wait(HEALTH_POLL_SECONDS)
+
+
+def run_health_gate(
+    checkout: Path,
+    playbook: str,
+    commit: str,
+    state_dir: Path,
+    timeout: int,
+    stop: threading.Event | None = None,
+) -> HealthAnswer:
+    """Ask the gate of the checkout just applied, and return its answer.
+
+    The gate is the one in the checkout (never a copy from elsewhere), resolved inside the checkout
+    with its list and explained file, and run as an argument list with the host's own Python in
+    isolated mode, in its own process group, with a clean environment and no standard input, and
+    its standard error discarded. Its answer is read to a fixed size. It is stopped at ``timeout``
+    or when ``stop`` is set, and killed at once if it writes more than an answer may be.
+
+    Only the health report is caught here: any fault in it, of any class, is a ``none`` answer
+    with the reason ``fault``, and no fault reaches the caller.
+    """
+    try:
+        return _ask_gate(checkout, playbook, commit, state_dir, timeout, stop or threading.Event())
+    except Exception:  # noqa: BLE001 - nothing the report does may change a verdict
+        return none_answer("fault")
+
+
+def _ask_gate(
+    checkout: Path,
+    playbook: str,
+    commit: str,
+    state_dir: Path,
+    timeout: int,
+    stop: threading.Event,
+) -> HealthAnswer:
+    """The health report itself; see run_health_gate."""
+    gate = _inside(checkout, checkout / HEALTH_GATE_PATH)
+    if gate is None:
+        return none_answer("no-gate")
+    host = PurePosixPath(playbook).stem
+    if HEALTH_HOST_NAME.fullmatch(host) is None:
+        return none_answer("no-list")
+    manifest = _inside(checkout, checkout / HEALTH_LIST_DIR / f"{host}.json")
+    explained = _inside(checkout, checkout / HEALTH_LIST_DIR / EXPLAINED_NAME)
+    if manifest is None or explained is None:
+        return none_answer("no-list")
+    try:
+        ensure_private_dir(state_dir)
+        process = subprocess.Popen(  # noqa: S603 - constants, and paths this program resolved
+            [
+                sys.executable,
+                "-I",
+                str(gate),
+                "--mode",
+                "apply",
+                "--commit",
+                commit,
+                "--manifest",
+                str(manifest),
+                "--state-dir",
+                str(state_dir),
+            ],
+            cwd=checkout,
+            env={"PATH": SEARCH_PATH, "LC_ALL": "C.UTF-8", "TZ": "UTC"},
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except (OSError, StateError):
+        return none_answer("crash")
+    try:
+        output, why = _read_gate_output(process, stop, time.monotonic() + timeout)
+        if why == "":
+            _kill_group(process)
+            return read_health_answer(process.returncode, output)
+        if why == "limit":
+            return none_answer("unreadable")
+        _stop_gate(process)
+        return none_answer(why)
+    finally:
+        # Any fault after the start, or any normal end: the group is gone and the leader reaped.
+        _kill_group(process)
+
+
 def require_playbook_in_checkout(checkout: Path, playbook: str) -> None:
     """Refuse a playbook that is reached through a link, or that is not a file inside the checkout.
 
@@ -2860,16 +3148,17 @@ class Looker:
             return self._ssh_public_key(fact.path)
         if fact.kind is LookKind.UPTIME_90D:
             return self._uptime_90d(fact.path)
+        if fact.kind is LookKind.UPTIME_COVERAGE:
+            return self._uptime_coverage(fact.path)
         return self._http_status(fact)
 
     @staticmethod
-    def _uptime_90d(path: str) -> str:
-        """Return every endpoint's 90-day uptime as ``key=figure`` pairs and the report's time.
+    def _read_uptime_report(path: str) -> tuple[str, list[_CountedEndpoint]] | str:
+        """Read the one exact report and count each endpoint's samples.
 
-        The report is opened without following a link and read whole, up to a size cap. Only each
-        endpoint's key and percentage and the generated-at time are printed; every other field is
-        dropped. A report that does not have the expected shape, or a key outside the strict shape,
-        gives the word not-report.
+        Return the report's time and the endpoints sorted by key, or the word that refuses it.
+        Every endpoint's count must agree with the report's samples, successes, and expected
+        samples, and with its percentage.
         """
         if path != LOOK_UPTIME_REPORT_PATH:
             return LookWhy.PATH_NOT_ALLOWED.value
@@ -2909,14 +3198,14 @@ class Looker:
         generated_at = int(
             datetime.strptime(generated, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC).timestamp()
         )
-        pairs: dict[str, str] = {}
+        counted: dict[str, _CountedEndpoint] = {}
         for item in endpoints:
             if not isinstance(item, dict):
                 return "not-report"
             key = item.get("endpoint_key")
             if not isinstance(key, str) or LOOK_REPORT_KEY_RE.fullmatch(key) is None:
                 return "not-report"
-            if key in pairs:
+            if key in counted:
                 return "not-report"
             figure = item.get("uptime_percent")
             if isinstance(figure, bool) or not isinstance(figure, (int, float)):
@@ -2927,16 +3216,49 @@ class Looker:
                 return "not-report"
             if not 0 <= figure <= 100:
                 return "not-report"
-            counted = _count_samples(key, generated_at)
-            if counted is None:
+            found = _count_samples(key, generated_at)
+            if found is None:
                 return "not-counted"
-            held, passed = counted
+            held, passed = found
             if held == 0 or held != item.get("samples") or passed != item.get("successes"):
+                return "count-mismatch"
+            if item.get("expected_samples") != LOOK_UPTIME_EXPECTED_SAMPLES:
                 return "count-mismatch"
             if round(100 * passed / held, 4) != round(float(figure), 4):
                 return "count-mismatch"
-            pairs[key] = f"{key}={float(figure) + 0.0:.4f}"
-        return " ".join([*(pairs[key] for key in sorted(pairs)), generated])
+            counted[key] = _CountedEndpoint(key=key, figure=float(figure), held=held)
+        return generated, [counted[key] for key in sorted(counted)]
+
+    @staticmethod
+    def _uptime_90d(path: str) -> str:
+        """Return every endpoint's 90-day uptime as ``key=figure`` pairs and the report's time.
+
+        Only each endpoint's key and percentage and the generated-at time are printed. Every other
+        field is dropped, and a report that fails the shared checks gives its word.
+        """
+        counted = Looker._read_uptime_report(path)
+        if isinstance(counted, str):
+            return counted
+        generated, endpoints = counted
+        return " ".join([*(f"{item.key}={item.figure + 0.0:.4f}" for item in endpoints), generated])
+
+    @staticmethod
+    def _uptime_coverage(path: str) -> str:
+        """Return each endpoint's counted samples over the expected count, and the report's time.
+
+        The count is the look's own count of the sample file, already agreed with the report. A
+        stretch with no sample lowers the first number and nothing else is printed.
+        """
+        counted = Looker._read_uptime_report(path)
+        if isinstance(counted, str):
+            return counted
+        generated, endpoints = counted
+        return " ".join(
+            [
+                *(f"{item.key}={item.held}/{LOOK_UPTIME_EXPECTED_SAMPLES}" for item in endpoints),
+                generated,
+            ]
+        )
 
     @staticmethod
     def _ssh_public_key(path: str) -> str:
@@ -3040,12 +3362,90 @@ class Looker:
         return f"{status:03d}" if 100 <= status <= 599 else "unreachable"  # noqa: PLR2004 - HTTP's range
 
 
-def spool_stream(spool_dir: Path, receiving: Receiving) -> Path:
-    """Copy the descriptor to a new private file in ``spool_dir`` and return its path.
+def read_delivery(receiving: Receiving, deadline: float) -> tuple[Delivery | None, bytes]:
+    """Take the delivery from the front of the stream, if one is there.
+
+    Reading stops as soon as the bytes can no longer be the delivery's prefix, so a bundle
+    alone is held back by no more than its first chunk.
+
+    Returns:
+        The delivery or None, and the bytes already read that belong to the bundle.
+
+    Raises:
+        BadBundleError: The stream starts a delivery that is not well formed, or stalls.
+    """
+    buffer = b""
+
+    def more() -> bool:
+        nonlocal buffer
+        chunk = _read_before(receiving.descriptor, deadline)
+        buffer += chunk
+        return bool(chunk)
+
+    while len(buffer) < len(DELIVERY_PREFIX) and DELIVERY_PREFIX.startswith(buffer):
+        if not more():
+            break
+    if not buffer.startswith(DELIVERY_PREFIX):
+        return None, buffer
+    while b"\n" not in buffer and len(buffer) <= MAX_DELIVERY_HEADER and more():
+        pass
+    line, newline, buffer = buffer.partition(b"\n")
+    header = DELIVERY_HEADER.fullmatch(line)
+    if not newline or header is None:
+        raise BadBundleError(Why.DELIVERY_SHAPE)
+    name, length = header[1].decode("ascii"), int(header[2])
+    if name not in DELIVERY_NAMES or length > MAX_DELIVERY_BYTES:
+        raise BadBundleError(Why.DELIVERY_SHAPE)
+    while len(buffer) <= length and more():
+        pass
+    value, rest = buffer[:length], buffer[length:]
+    if len(value) != length or not rest.startswith(b"\n") or not DELIVERY_VALUE.fullmatch(value):
+        raise BadBundleError(Why.DELIVERY_SHAPE)
+    return Delivery(name, value), rest[1:]
+
+
+def require_delivery_mode(delivery: Delivery | None, mode: Mode) -> None:
+    """Refuse a delivery on any request but an apply, so a check key can place nothing.
+
+    Raises:
+        BadBundleError: A delivery came with another mode.
+    """
+    if delivery is not None and mode is not Mode.APPLY:
+        raise BadBundleError(Why.DELIVERY_MODE)
+
+
+@contextlib.contextmanager
+def delivered(directory: Path, delivery: Delivery | None) -> Iterator[None]:
+    """Hold the delivery as a root-only file in ``directory`` for the length of the block.
+
+    Called under the host lock. What a killed run left is removed first, so a value is never
+    taken from an earlier request, and the directory is removed on every way out.
+    """
+    shutil.rmtree(directory, ignore_errors=True)
+    if delivery is None:
+        yield
+        return
+    try:
+        ensure_private_dir(directory)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        with os.fdopen(os.open(directory / delivery.name, flags, 0o600), "wb") as sink:
+            sink.write(delivery.value)
+        yield
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+
+
+def spool_stream(spool_dir: Path, receiving: Receiving) -> tuple[Path, Delivery | None]:
+    """Copy the descriptor to a new private file in ``spool_dir``.
+
+    A delivery in front of the bundle is held in memory and never written to the file.
 
     The read is bounded in size and time: each wait is a ``select`` against one monotonic
     deadline for the whole upload, so a sender that stalls or trickles is given up on (a
     blocking read could not be cancelled). The file is removed if the read fails.
+
+    Returns:
+        The file's path, and the delivery or None.
 
     Raises:
         BadBundleError: More than the byte limit arrives, the deadline passes before the end of
@@ -3061,11 +3461,12 @@ def spool_stream(spool_dir: Path, receiving: Receiving) -> Path:
             # Counted after the file exists, so two uploads that arrive together each see the
             # other and the bound holds; the worst case is that both are refused.
             _require_file_room(spool_dir, receiving.max_spool_files)
-            _copy_bounded(receiving, deadline, sink, spool_dir, path)
+            delivery, head = read_delivery(receiving, deadline)
+            _copy_bounded(receiving, deadline, sink, spool_dir, path, head)
     except BaseException:
         path.unlink(missing_ok=True)
         raise
-    return path
+    return path, delivery
 
 
 def _require_file_room(spool_dir: Path, most: int) -> None:
@@ -3088,8 +3489,13 @@ def _others_bytes(spool_dir: Path, own: Path) -> int:
     return held
 
 
-def _copy_bounded(
-    receiving: Receiving, deadline: float, sink: BinaryIO, spool_dir: Path, own: Path
+def _copy_bounded(  # noqa: PLR0913 - the stream, its limits, its target and its first bytes
+    receiving: Receiving,
+    deadline: float,
+    sink: BinaryIO,
+    spool_dir: Path,
+    own: Path,
+    head: bytes,
 ) -> None:
     """Copy the descriptor to the sink until its end, within the limits and the deadline.
 
@@ -3098,7 +3504,8 @@ def _copy_bounded(
         SpoolFullError: With the other uploads, this one would pass the spool's byte bound.
     """
     total = 0
-    while chunk := _read_before(receiving.descriptor, deadline):
+    chunk = head or _read_before(receiving.descriptor, deadline)
+    while chunk:
         total += len(chunk)
         if total > receiving.max_bytes:
             raise BadBundleError(Why.BUNDLE_OVERSIZE)
@@ -3106,6 +3513,7 @@ def _copy_bounded(
             raise SpoolFullError(Why.SPOOL_FULL_BYTES)
         sink.write(chunk)
         sink.flush()
+        chunk = _read_before(receiving.descriptor, deadline)
 
 
 def _read_before(descriptor: int, deadline: float) -> bytes:
@@ -3150,6 +3558,7 @@ class Trigger:
         stop: threading.Event,
         clock: Clock = utc_now,
         receiving: Receiving | None = None,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         """Wire the pieces a run needs."""
         self._config = config
@@ -3157,6 +3566,9 @@ class Trigger:
         self._stop = stop
         self._caller = caller
         self._clock = clock
+        self._monotonic = monotonic
+        # When execute began, on the monotonic clock: the health report is late after a while.
+        self._begun = monotonic()
         self._receiving = receiving or Receiving()
         self._workspace = Workspace(config.state_dir)
         self._journal = Journal(config.log_dir, config.keep_runs)
@@ -3164,6 +3576,8 @@ class Trigger:
         self._note = ""
         # Set when this run could not remove a last-good record it had to remove.
         self._last_good_stuck = False
+        # The health report of this run, when one was asked for; written to the log after the run.
+        self._health: HealthAnswer | None = None
 
     @property
     def playbook_label(self) -> str:
@@ -3205,6 +3619,7 @@ class Trigger:
             The verdict.
         """
         started = self._clock()
+        self._begun = self._monotonic()
         commit = request.commit if isinstance(request, (Request, BundleRequest)) else "-"
         try:
             self._workspace.prepare()
@@ -3237,6 +3652,11 @@ class Trigger:
             )
         except OSError as error:
             say(f"pull-trigger: the log could not be written: {error.strerror}\n")
+        if self._health is not None:
+            # Its own line, after the run's line. A fault in writing it, of any class, writes no
+            # line and changes nothing else.
+            with contextlib.suppress(Exception):
+                self._journal.append(self._health.line(commit))
         return verdict
 
     def _guarded_bundle(self, mode: Mode, request: BundleRequest) -> Verdict:
@@ -3258,12 +3678,14 @@ class Trigger:
             raise PlaybookNotAllowedError(Why.PLAYBOOK_NOT_LISTED)
         self._workspace.prepare_bundle()
         self._workspace.sweep_spool(self._receiving.deadline_seconds + SPOOL_GRACE_SECONDS)
-        spool = spool_stream(self._workspace.spool, self._receiving)
+        spool, delivery = spool_stream(self._workspace.spool, self._receiving)
         try:
+            require_delivery_mode(delivery, mode)
             with self._single_flight(spool):
                 self._workspace.sweep()
                 self._workspace.sweep_bundle(self._receiving.deadline_seconds + SPOOL_GRACE_SECONDS)
-                return self._admitted_bundle(mode, request.commit, spool, request.returnable)
+                with delivered(self._receiving.delivery_dir, delivery):
+                    return self._admitted_bundle(mode, request.commit, spool, request.returnable)
         finally:
             spool.unlink(missing_ok=True)
 
@@ -3597,7 +4019,41 @@ class Trigger:
             self._print_look(declaration)
         verdict = self._verdict_of(result, mode, log_path)
         self._after_run(mode, commit, verdict)
+        # After the records and the proven mark, and before the run's own log line. The program
+        # holds the lock while the gate runs, so the checkout is not swept while it reads. A SIGKILL
+        # during the gate loses the report, the run's log line and the summary line; the floor, the
+        # proven mark and the return records are already written. A SIGTERM loses none of them.
+        self._health = self._health_answer(mode, checkout, commit, verdict)
         return verdict
+
+    def _health_answer(
+        self, mode: Mode, checkout: Path, commit: str, verdict: Verdict
+    ) -> HealthAnswer | None:
+        """Ask the gate of the checkout, but only after an apply whose playbook ended with success.
+
+        Never in check mode, never for a step or a return, never after a failure, a timeout or a
+        stop. Not asked, and answered ``none`` with the reason ``late``, when more than
+        HEALTH_LATE_SECONDS have passed since execute began. The answer is returned for the log
+        only; the verdict is what it was before. Any fault here is ``none`` with the reason
+        ``fault``, whatever its class.
+        """
+        try:
+            if not self._config.health_report or mode is not Mode.APPLY:
+                return None
+            if verdict.exit_code not in (Exit.UNCHANGED, Exit.APPLIED):
+                return None
+            if self._monotonic() - self._begun > HEALTH_LATE_SECONDS:
+                return none_answer("late")
+            return run_health_gate(
+                checkout,
+                self._config.playbook,
+                commit,
+                self._workspace.root / HEALTH_STATE_NAME,
+                self._config.health_timeout_seconds,
+                self._stop,
+            )
+        except Exception:  # noqa: BLE001 - nothing the report does may change a verdict
+            return none_answer("fault")
 
     @staticmethod
     def _verdict_of(result: PlaybookResult, mode: Mode, log_path: Path) -> Verdict:

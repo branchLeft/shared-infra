@@ -1,7 +1,8 @@
 """Pin tests for .github/workflows/host-roundtrip.yml, read as parsed YAML.
 
 The workflow runs a host playbook in containers on a hosted runner, nightly and on demand, and
-gates nothing. Its shape is the control: two triggers and no other, a read-only token, no secret,
+gates nothing. Its shape is the control: two triggers and no other, a read-only token (which the
+pair-choosing step alone may pass on, to read the public records of earlier runs), no secret,
 no environment, hosted runners with a time limit, a group of its own for every run so none is
 replaced, one matrix leg for each scenario file found at run time by a typed script (never a list
 kept here), fail-fast off, every action pinned by a full commit id, no input interpolated into a
@@ -37,6 +38,27 @@ GIT_VERB = re.compile(r"\bgit\s+(?:-\S+\s+)*([\w-]+)")
 READ_ONLY_GIT = {"rev-parse", "log"}
 OTHER_WRITERS = re.compile(r"\bgh\s|\bcurl\b|\bwget\b")
 HEX_ID = "[0-9a-f]{7,40}"
+PICK_TOOL = ROOT / "ansible" / "tools" / "host_roundtrip_pick.py"
+# The one place the job's own read-only token is used: the step that chooses the pair reads the
+# public records of earlier scheduled runs with it. It is the token the job already holds; the
+# workflow's permissions stay `contents: read`.
+TOKEN_LINE = "          GITHUB_TOKEN: ${{ github.token }}\n"
+PICK_ENV = {
+    "HOST": "${{ matrix.host }}",
+    "OLDER": "${{ inputs.older }}",
+    "NEWER": "${{ inputs.newer }}",
+    "LEG": "${{ strategy.job-index }}",
+    "GITHUB_TOKEN": "${{ github.token }}",
+}
+PICK_RUN = (
+    '"$RUNNER_TEMP/ansible-venv/bin/python" ansible/tools/host_roundtrip_pick.py '
+    '--host "$HOST" --older="$OLDER" --newer="$NEWER" '
+    '--record "$RUNNER_TEMP/proof/pick-$LEG.json" '
+    '--proof "$RUNNER_TEMP/proof/proof-$LEG.json"'
+)
+# The one condition the tool step and the closing steps may carry: a host with no pair starts no
+# container and has already written its own proof.
+HAS_PAIR = "steps.pair.outputs.outcome != 'none'"
 PIN = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
 CRON = re.compile(r"^(\d{1,2}) (\d{1,2}) \* \* \*$")
 MAX_MINUTES = 60
@@ -144,7 +166,7 @@ def problems(source: str, crons: set[str] | None = None) -> list[str]:
         (r"--privileged", "it runs a privileged container"),
         (r"\bssh\b|ansible-playbook -i", "it could reach a host"),
     ):
-        if re.search(pattern, source):
+        if re.search(pattern, source.replace(TOKEN_LINE, "", 1)):
             found.append(why)
     steps = job.get("steps", [])
     every_step = [
@@ -166,6 +188,7 @@ def problems(source: str, crons: set[str] | None = None) -> list[str]:
     if not any("host_roundtrip.py" in run and "--out" in run for run in runs):
         found.append("it does not run the round-trip tool with --out")
     found += leg_closing_problems(steps)
+    found += health_compare_problems(steps)
     if "GITHUB_STEP_SUMMARY" not in "".join(runs):
         found.append("nothing writes the job summary")
     return found
@@ -176,6 +199,7 @@ PAIR_ENV = {
     "NEWER": "${{ steps.pair.outputs.newer }}",
 }
 MARK_ENV = {**PAIR_ENV, "LEG": "${{ strategy.job-index }}"}
+MARK_IF = f"always() && {HAS_PAIR}"
 MARK_ARGS = '--annotate --proof "$RUNNER_TEMP/proof/proof-$LEG.json"'
 UPLOAD_WITH = {
     "name": "proof-${{ strategy.job-index }}",
@@ -188,6 +212,7 @@ DOWNLOAD_WITH = {
     "path": "${{ runner.temp }}/proofs",
     "merge-multiple": True,
 }
+HEALTH_LOG_PIPE = '| tee -a "$GITHUB_STEP_SUMMARY"'
 TALLY_RUN = 'python3 ansible/tools/host_roundtrip_tally.py "$RUNNER_TEMP/proofs" "$LEGS" >> "$GITHUB_STEP_SUMMARY"'
 
 
@@ -202,8 +227,8 @@ def leg_closing_problems(steps: list[dict]) -> list[str]:
     summary = [
         s for s in of("host_roundtrip_summary.py") if "--annotate" not in s["run"]
     ]
-    if len(summary) != 1 or summary[0].get("if") != "always()":
-        found.append("the summary step is not one step that always runs")
+    if len(summary) != 1 or summary[0].get("if") != MARK_IF:
+        found.append("the summary step is not one step that always runs for a leg with a pair")
     elif (
         '--older "$OLDER" --newer "$NEWER"' not in summary[0]["run"]
         or (summary[0].get("env") or {}) != PAIR_ENV
@@ -212,9 +237,10 @@ def leg_closing_problems(steps: list[dict]) -> list[str]:
     elif MASKING.search(summary[0]["run"]):
         found.append("the leg's summary step could mask its own exit")
     mark = of("--annotate")
-    if len(mark) != 1 or mark[0].get("if") != "always()":
+    if len(mark) != 1 or mark[0].get("if") != MARK_IF:
         found.append(
-            "the notice for a leg that proved nothing is not one step that always runs"
+            "the notice for a leg that proved nothing is not one step that always runs "
+            "for a leg with a pair"
         )
     elif (
         MARK_ARGS not in mark[0]["run"]
@@ -246,6 +272,49 @@ def leg_closing_problems(steps: list[dict]) -> list[str]:
             found.append(
                 f"the closing steps do not follow the tool step in order: {names}"
             )
+    return found
+
+
+def health_compare_problems(steps: list[dict]) -> list[str]:
+    """The leg compares its host's health list with its container, after the round trip, always."""
+    found: list[str] = []
+    compare = [s for s in steps if "health_lists.py" in str(s.get("run", ""))]
+    if len(compare) != 1:
+        return ["the leg does not compare its host's health list in exactly one step"]
+    step = compare[0]
+    run = str(step.get("run", ""))
+    if "check" not in run.split() or "--if-present" not in run.split():
+        found.append("the health list step does not check with --if-present")
+    if "--units" not in run or '--host "$HOST"' not in run:
+        found.append("the health list step does not name its host and its units.json")
+    if step.get("if") != f"always() && {HAS_PAIR}":
+        found.append("the health list step does not run whatever the round trip found")
+    tool = [i for i, s in enumerate(steps) if "host_roundtrip.py" in str(s.get("run", ""))]
+    if not tool or steps.index(step) <= tool[0]:
+        found.append("the health list step does not follow the round trip")
+    rest = run
+    if "set -o pipefail\n" not in run:
+        found.append(
+            "the health list step does not set pipefail, so a red would not fail it"
+        )
+    else:
+        rest = rest.replace("set -o pipefail\n", "", 1)
+    if HEALTH_LOG_PIPE not in run:
+        found.append(
+            "the health list step's text does not also reach the job log (tee -a)"
+        )
+    else:
+        rest = rest.replace(HEALTH_LOG_PIPE, "", 1)
+    if "--round-trip" not in run.split() or "${{ steps.roundtrip.outcome }}" not in str(
+        step.get("env", {})
+    ):
+        found.append("the health list step is not given the round trip's outcome")
+    if tool and steps[tool[0]].get("id") != "roundtrip":
+        found.append(
+            "the round trip step has no id roundtrip for the health list step to read"
+        )
+    if MASKING.search(rest):
+        found.append("the health list step could mask its own exit")
     return found
 
 
@@ -316,7 +385,7 @@ def exit_problems(job: dict, data: dict, steps: list[dict]) -> list[str]:
         return [*found, "it does not run the tool in exactly one step"]
     step = tool[0]
     for key in ("continue-on-error", "if", "shell"):
-        if key in step:
+        if key in step and not (key == "if" and step[key] == HAS_PAIR):
             found.append(f"the tool step sets {key}")
     if job.get("continue-on-error") is not None:
         found.append("the job sets continue-on-error")
@@ -336,14 +405,21 @@ def script_problems(steps: list[dict]) -> list[str]:
         ):
             found.append("checkout keeps its credentials in the clone")
     pair = [step for step in steps if step.get("id") == "pair"]
-    pair_run = str(pair[0].get("run", "")) if len(pair) == 1 else ""
-    if f"id='^{HEX_ID}$'" not in pair_run or "=~ $id" not in pair_run:
-        found.append("the commits are not checked as hex ids")
     if (
-        'for commit in "$older" "$newer"; do' not in pair_run
-        or "exit 2" not in pair_run
+        len(pair) != 1
+        or " ".join(str(pair[0].get("run", "")).split()) != PICK_RUN
+        or pair[0].get("env") != PICK_ENV
+        or "if" in pair[0]
+        or "continue-on-error" in pair[0]
     ):
-        found.append("both commits of the pair are not checked before use")
+        found.append(
+            "the pair is not chosen by the typed tool alone, given the host, the two inputs "
+            "as option values, the leg and the job's token, and nothing else"
+        )
+    elif TOKEN_LINE not in text():
+        found.append("the pair step does not hold the job's token")
+    if sum(1 for step in steps if "github.token" in str(step.get("env", ""))) > 1:
+        found.append("the job's token is given to more than the step that chooses the pair")
     for step in steps:
         run = str(step.get("run", ""))
         for verb in GIT_VERB.findall(run):
@@ -363,6 +439,7 @@ class WorkflowShapeTest(unittest.TestCase):
     def test_the_tool_and_the_summary_it_runs_exist(self) -> None:
         self.assertTrue(TOOL.is_file())
         self.assertTrue(SUMMARY.is_file())
+        self.assertTrue(PICK_TOOL.is_file())
 
     def test_the_runner_pin_is_the_one_the_other_ansible_workflows_hold(self) -> None:
         self.assertIn(f"runs-on: {HOSTED_PIN}\n", text())
@@ -413,7 +490,11 @@ class WorkflowShapeTest(unittest.TestCase):
                 "    timeout-minutes: 45\n    continue-on-error: true\n",
             ),
             "an input in a script": ('--host "$HOST"', '--host "${{ inputs.host }}"'),
-            "a summary that can be skipped": ("        if: always()\n", ""),
+            "a summary that can be skipped": (
+                "      - name: Say what was left, in the job summary\n"
+                f"        if: {MARK_IF}\n",
+                "      - name: Say what was left, in the job summary\n",
+            ),
             "a summary step that masks its exit": (
                 '--newer "$NEWER"\n          >> "$GITHUB_STEP_SUMMARY"\n',
                 '--newer "$NEWER"\n          >> "$GITHUB_STEP_SUMMARY" || true\n',
@@ -422,8 +503,21 @@ class WorkflowShapeTest(unittest.TestCase):
                 '--newer "$NEWER"\n          >> "$GITHUB_STEP_SUMMARY"\n',
                 '--newer "$NEWER"\n          >> "$GITHUB_STEP_SUMMARY"; exit 0\n',
             ),
-            "a schedule on the hour": ("'27 1 * * *'", "'0 1 * * *'"),
-            "another workflow's time": ("'27 1 * * *'", "'41 2 * * *'"),
+            "the health list outcome not passed": (
+                "          ROUNDTRIP: ${{ steps.roundtrip.outcome }}\n",
+                "",
+            ),
+            "the round trip step without its id": ("        id: roundtrip\n", ""),
+            "pipefail gone from the health list step": (
+                "          set -o pipefail\n",
+                "",
+            ),
+            "the health list text kept from the job log": (
+                ' | tee -a "$GITHUB_STEP_SUMMARY"',
+                ' >> "$GITHUB_STEP_SUMMARY"',
+            ),
+            "a schedule on the hour": ("'27 16 * * *'", "'0 16 * * *'"),
+            "another workflow's time": ("'27 16 * * *'", "'20 17 * * *'"),
             "a second input missing": ("      newer:\n", "      newest:\n"),
             "|| true on the tool": (
                 '--out "$RUNNER_TEMP/roundtrip-out"\n',
@@ -445,22 +539,47 @@ class WorkflowShapeTest(unittest.TestCase):
                 '"$RUNNER_TEMP/ansible-venv/bin/python" ansible/tools/host_roundtrip.py\n',
                 'set +e; "$RUNNER_TEMP/ansible-venv/bin/python" ansible/tools/host_roundtrip.py\n',
             ),
-            "no hex check of the commits": ("id='^[0-9a-f]{7,40}$'", "id='.*'"),
-            "no loop over both commits": (
-                'for commit in "$older" "$newer"; do',
-                "for commit in; do",
+            "a commit given as a bare argument, so a dash could make it an option": (
+                '--older="$OLDER" --newer="$NEWER"',
+                '--older "$OLDER" --newer "$NEWER"',
+            ),
+            "a pair chosen by anything but the typed tool": (
+                'bin/python" ansible/tools/host_roundtrip_pick.py',
+                'bin/python" ansible/tools/other.py',
+            ),
+            "no record of the pair for the count": (
+                '          --record "$RUNNER_TEMP/proof/pick-$LEG.json"\n', ""
+            ),
+            "the token given to the tool step": (
+                "      - name: Round trip\n        id: roundtrip\n        if: steps.pair.outputs.outcome != 'none'\n        env:\n",
+                (
+                    "      - name: Round trip\n        id: roundtrip\n        if: steps.pair.outputs.outcome != 'none'\n        env:\n"
+                    "          GITHUB_TOKEN: ${{ github.token }}\n"
+                ),
+            ),
+            "a token anywhere but the pair step": (
+                "    timeout-minutes: 45\n",
+                "    timeout-minutes: 45\n    env:\n      T: ${{ github.token }}\n",
+            ),
+            "a second permission": (
+                "permissions:\n  contents: read\n",
+                "permissions:\n  contents: read\n  actions: read\n",
+            ),
+            "a condition that could skip the tool for a leg with a pair": (
+                "        if: steps.pair.outputs.outcome != 'none'\n        env:\n          HOST: ${{ matrix.host }}\n          OLDER: ${{ steps.pair.outputs.older }}",
+                "        if: github.event_name == 'schedule'\n        env:\n          HOST: ${{ matrix.host }}\n          OLDER: ${{ steps.pair.outputs.older }}",
+            ),
+            "the summary run for a host with no pair": (
+                "        if: always() && steps.pair.outputs.outcome != 'none'\n        env:\n          OLDER: ${{ steps.pair.outputs.older }}\n          NEWER: ${{ steps.pair.outputs.newer }}\n        run: >-\n          \"$RUNNER_TEMP/ansible-venv/bin/python\" ansible/tools/host_roundtrip_summary.py\n          \"$RUNNER_TEMP/roundtrip-out/result.json\" --older \"$OLDER\" --newer \"$NEWER\"\n          >>",
+                "        if: always()\n        env:\n          OLDER: ${{ steps.pair.outputs.older }}\n          NEWER: ${{ steps.pair.outputs.newer }}\n        run: >-\n          \"$RUNNER_TEMP/ansible-venv/bin/python\" ansible/tools/host_roundtrip_summary.py\n          \"$RUNNER_TEMP/roundtrip-out/result.json\" --older \"$OLDER\" --newer \"$NEWER\"\n          >>",
             ),
             "credentials kept by checkout": (
                 "          persist-credentials: false\n",
                 "",
             ),
-            "a git push": (
-                '          echo "newer=$newer" >> "$GITHUB_OUTPUT"\n',
-                '          echo "newer=$newer" >> "$GITHUB_OUTPUT"\n          git push origin HEAD\n',
-            ),
-            "a git commit": (
-                '          echo "newer=$newer" >> "$GITHUB_OUTPUT"\n',
-                '          echo "newer=$newer" >> "$GITHUB_OUTPUT"\n          git commit -am y\n',
+            "a git push before the tool": (
+                '        run: >-\n          "$RUNNER_TEMP/ansible-venv/bin/python" ansible/tools/host_roundtrip_pick.py',
+                '        run: |\n          git push origin HEAD\n          "$RUNNER_TEMP/ansible-venv/bin/python" ansible/tools/host_roundtrip_pick.py',
             ),
             "a shared group on the legs": (
                 "    timeout-minutes: 45\n",
@@ -509,7 +628,7 @@ class WorkflowShapeTest(unittest.TestCase):
             ),
             "no notice for a leg that proved nothing": ("--annotate ", ""),
             "a notice step that can be skipped": (
-                "      - name: Mark a leg that proved nothing\n        if: always()\n",
+                f"      - name: Mark a leg that proved nothing\n        if: {MARK_IF}\n",
                 "      - name: Mark a leg that proved nothing\n",
             ),
             "a proof that is not kept": (
@@ -558,8 +677,8 @@ class WorkflowShapeTest(unittest.TestCase):
                 "# The nightly run covers app1 and every scenario",
             ),
             "a write through gh": (
-                '          echo "newer=$newer" >> "$GITHUB_OUTPUT"\n',
-                '          echo "newer=$newer" >> "$GITHUB_OUTPUT"\n          gh api -X POST repos/o/r/issues\n',
+                '        run: >-\n          "$RUNNER_TEMP/ansible-venv/bin/python" ansible/tools/host_roundtrip_pick.py',
+                '        run: |\n          gh api -X POST repos/o/r/issues\n          "$RUNNER_TEMP/ansible-venv/bin/python" ansible/tools/host_roundtrip_pick.py',
             ),
         }
         for name, (old, new) in cases.items():

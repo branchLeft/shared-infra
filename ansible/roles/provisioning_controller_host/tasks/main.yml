@@ -127,6 +127,61 @@
     fail_msg: provisioning_controller_host_demo_tenant_owner_email must be empty or one plain address. It is not shown here.
   no_log: true
 
+# The ownersFile key's gate is a boolean. Anything else would be read as true or false by accident.
+- name: Refuse an owners key gate that is not true or false
+  ansible.builtin.assert:
+    that: provisioning_controller_host_owners_key_enabled is boolean
+    quiet: true
+    fail_msg: provisioning_controller_host_owners_key_enabled must be true or false.
+
+# The database switch is a boolean too. Switched on, every connection input must be set, so a half-set
+# switch refuses here, before anything changes, and names the input at fault.
+- name: Refuse a database switch that is not true or false
+  ansible.builtin.assert:
+    that: provisioning_controller_host_database_enabled is boolean
+    quiet: true
+    fail_msg: provisioning_controller_host_database_enabled must be true or false.
+
+# One task per connection input, as the other refusals are, so the input at fault is named. The
+# message names the input and never its value, so none of these needs no_log.
+- name: Refuse a database switch that is on with no database host
+  ansible.builtin.assert:
+    that: provisioning_controller_host_database_host | length > 0
+    quiet: true
+    fail_msg: provisioning_controller_host_database_host must be set while provisioning_controller_host_database_enabled is on.
+  when: provisioning_controller_host_database_enabled
+
+- name: Refuse a database switch that is on with no database name
+  ansible.builtin.assert:
+    that: provisioning_controller_host_database_name | length > 0
+    quiet: true
+    fail_msg: provisioning_controller_host_database_name must be set while provisioning_controller_host_database_enabled is on.
+  when: provisioning_controller_host_database_enabled
+
+- name: Refuse a database switch that is on with no database user
+  ansible.builtin.assert:
+    that: provisioning_controller_host_database_user | length > 0
+    quiet: true
+    fail_msg: provisioning_controller_host_database_user must be set while provisioning_controller_host_database_enabled is on.
+  when: provisioning_controller_host_database_enabled
+
+- name: Refuse a database switch that is on with a database port that is not a port number
+  ansible.builtin.assert:
+    that:
+      - provisioning_controller_host_database_port is integer
+      - provisioning_controller_host_database_port >= 1
+      - provisioning_controller_host_database_port <= 65535
+    quiet: true
+    fail_msg: provisioning_controller_host_database_port must be a port number from 1 to 65535 while provisioning_controller_host_database_enabled is on.
+  when: provisioning_controller_host_database_enabled
+
+- name: Refuse a database switch that is on with no database password file
+  ansible.builtin.assert:
+    that: provisioning_controller_host_database_password_file | length > 0
+    quiet: true
+    fail_msg: provisioning_controller_host_database_password_file must be set while provisioning_controller_host_database_enabled is on.
+  when: provisioning_controller_host_database_enabled
+
 # How many of the six route inputs are set. Only the count is held, never a value.
 - name: Count the route inputs that are set
   ansible.builtin.set_fact:
@@ -419,6 +474,58 @@
   loop_control:
     label: '{{ item.dest }}'
 
+# --- The placement recorder. Its bytes are held to the pin in vars/main.yml before anything is
+# written, and it is installed root's and closed to everyone else. No unit runs it yet.
+- name: Hash the placement recorder where the role runs
+  ansible.builtin.stat:
+    path: '{{ role_path }}/files/{{ provisioning_controller_host_recorder_source }}'
+    follow: false
+    checksum_algorithm: sha256
+  delegate_to: localhost
+  become: false
+  register: provisioning_controller_host_recorder_stat
+
+- name: Refuse a placement recorder that is missing or does not have its pinned sha256
+  ansible.builtin.assert:
+    that:
+      - provisioning_controller_host_recorder_stat.stat.exists
+      - provisioning_controller_host_recorder_stat.stat.isreg
+      - provisioning_controller_host_recorder_stat.stat.checksum == provisioning_controller_host_recorder_sha256
+    quiet: true
+    fail_msg: The placement recorder in the role's files does not match its pinned sha256. Nothing has been written to the host.
+
+- name: Install the placement recorder, root's and closed to everyone else
+  ansible.builtin.copy:
+    src: '{{ provisioning_controller_host_recorder_source }}'
+    dest: '{{ provisioning_controller_host_recorder_program }}'
+    owner: root
+    group: root
+    mode: '0700'
+
+# With the database switch on, the login's secret file must be in place before the configuration
+# names it: a switch on with no secret is refused here. Only its presence is checked; it is never read.
+- name: Look at the database login's secret file
+  ansible.builtin.stat:
+    path: '{{ provisioning_controller_host_database_password_file }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: provisioning_controller_host_database_secret_stat
+  when: provisioning_controller_host_database_enabled
+
+- name: Refuse the database switch while its login's secret file is missing
+  ansible.builtin.assert:
+    that:
+      - provisioning_controller_host_database_secret_stat.stat.exists
+      - provisioning_controller_host_database_secret_stat.stat.isreg
+    quiet: true
+    fail_msg: >-
+      provisioning_controller_host_database_enabled is on but the database login's secret file is not
+      in place at provisioning_controller_host_database_password_file. The owner places it; the role
+      does not read or make it.
+  when: provisioning_controller_host_database_enabled
+
 # --- The controller's files. The controller refuses a configuration, ledger or register that
 # another user owns, so each is the account's. The configuration holds the jump accounts' names
 # (the owner holds them out of the repository), so it is closed to everyone else and its task is
@@ -538,8 +645,21 @@
     owner: root
     group: root
     mode: '0644'
-  loop: '{{ provisioning_controller_host_units | difference(provisioning_controller_host_units_hidden) }}'
+  loop: '{{ provisioning_controller_host_units | difference(provisioning_controller_host_units_hidden) | difference(provisioning_controller_host_units_own) }}'
   notify: Reload systemd manager
+
+# The relay's path unit is copied on its own: a changed watch list is only read when the unit is
+# restarted, so a change restarts it (the handler), after the daemon has reloaded.
+- name: Install the approvals relay's path unit
+  ansible.builtin.copy:
+    src: '{{ provisioning_controller_host_relay_path_unit }}'
+    dest: '{{ provisioning_controller_host_unit_dir }}/{{ provisioning_controller_host_relay_path_unit }}'
+    owner: root
+    group: root
+    mode: '0644'
+  notify:
+    - Reload systemd manager
+    - Restart the approvals relay's path unit
 
 # Without this the handler runs at the end of the play, and the tasks below would meet units
 # systemd has not read.
@@ -567,6 +687,21 @@
   loop_control:
     label: '{{ item.item }}'
   when: item.stat.exists
+
+# The controller reads the owners file only once the key is on. The path unit copies it only when
+# the API changes its file, so a file written before this apply would be missed: the relay's service
+# runs once here first, when the owner has turned the key on. It also copies the approvals, the same
+# copy the service makes at boot. no_log: it runs the copy of a file that holds addresses, and
+# its result is read by the systemd state alone.
+- name: Copy the owners file into the controller's inputs before the key names it
+  ansible.builtin.systemd_service:
+    name: '{{ provisioning_controller_host_relay_service_unit }}'
+    state: started
+  when:
+    - provisioning_controller_host_owners_key_enabled
+    - not ansible_check_mode
+  no_log: true
+  diff: false
 
 # The approvals relay is on whatever the digest says: it only copies the API's recorded approvals
 # into the ledger, and the controller's pass stays held until the digest is set. Its path unit is

@@ -29,6 +29,12 @@ import {
   renderMediaCaddyfileSections,
   type MediaShard,
 } from './media';
+import {
+  renderTenantHttpsBlock,
+  tenantAdminOption,
+  tenantGlobalOptions,
+  tenantRedirectLines,
+} from './tenants';
 
 // Why: the tenant edge's profile of the estate renderer. Pure strings, committed to
 // stack/. It takes no hostname and no registry: every name it serves is a tenant's and
@@ -73,6 +79,7 @@ export function renderTenantCaddyfile(
       ...logDirective(ACCESS_LOG),
       'route {',
       ...protectionChain(posture, UNKNOWN_HOST_ZONE, { appsec: 'none' }).map((line) => `\t${line}`),
+      ...tenantRedirectLines().map((line) => `\t${line}`),
       `\trespond "${UNKNOWN_HOST_BODY}" ${UNKNOWN_HOST_STATUS}`,
       '}',
     ],
@@ -87,12 +94,15 @@ export function renderTenantCaddyfile(
     ),
     probeBlock(posture, `:${PROBE_PORT}`, 'probe_per_ip', PROBE_MARKER_BARE),
     metricsBlock(),
+    renderTenantHttpsBlock(posture),
   ];
   const options = globalOptions();
   const lines = [
     ...TENANT_BANNER.split('\n'),
     ...options.slice(0, -1),
     ...mediaGlobalOptions(),
+    ...tenantAdminOption(),
+    ...tenantGlobalOptions(),
     ...options.slice(-1),
   ];
   for (const block of blocks) {

@@ -1,0 +1,11 @@
+{
+	admin unix//run/caddy-admin/admin.sock|0600
+	auto_https off
+}
+
+:8080 {
+	map {http.request.host} {tenant_upstream} {
+		default ""
+		import /etc/caddy-tenants/*.map
+	}
+}

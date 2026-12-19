@@ -80,7 +80,7 @@ EDGE_STACK_SWITCH_KEY = "edge_stack_enabled"
 # The mailbox for the ACME_EMAIL the role generates into edge-t's secrets file (roles/edge_stack,
 # "Generated secrets file"). Required on edget, where the file ships it empty until the owner writes
 # it; text only, and the role refuses an empty or malformed value before it writes anything. edge1
-# has no such key.
+# holds the same mailbox (owner_vars/edge1.yml), with its own generate-once opt-in in the playbook.
 EDGE_STACK_ACME_EMAIL_KEY = "edge_stack_acme_email"
 APPS_IMAGE_KEY = "control_plane_db_apps_image"
 # See check_enrolment.comments.md, block 4.
@@ -89,6 +89,9 @@ CONTROL_PLANE_IMAGE_KEY = "control_plane_app_image"
 # turns into the API's scale: absent or false keeps the API at scale 0. The role holds its default
 # (false), so only the type is read here. It is optional, since the role's default is the off state.
 CONTROL_PLANE_PROVISIONING_KEY = "control_plane_provisioning_enabled"
+# The owner's switch for the control-plane backup's nightly timer on ops1. A bool the
+# control_plane_backup role reads; absent keeps the timer off (the role's default). Optional.
+CONTROL_PLANE_BACKUP_TIMER_KEY = "control_plane_backup_timer_enabled"
 # The two inputs of the ring_controller_host role. Each is public text that is empty until the
 # owner sets it, and an empty digest keeps the controller's timer off. The role holds the shapes
 # (its vars/main.yml patterns), so only the type is read here, as for APPS_IMAGE_KEY.
@@ -139,10 +142,6 @@ MAIL_COLLECTOR_KEYS = (
 # what a name and an address may be (its argument_specs and vars), so only that it is a list is read
 # here, as for MAIL_COLLECTOR_HOSTS_KEY.
 HEALTH_COLLECTOR_HOSTS_KEY = "health_collector_host_hosts"
-# The journey sign-in test user the identity reconciler declares: a mapping of username, givenName,
-# familyName and email, read by control_plane_db (its argument spec holds the shape). Optional, and
-# ops1's alone. The values are test values on a reserved domain, agent-written by ruling.
-JOURNEY_USER_KEY = "control_plane_db_identity_journey_user"
 # The owner's switch for the identity reconciler in the gated apply, and the four public hostnames
 # it is configured with (console, portal, frontdoor, identity), read by control_plane and by
 # control_plane_db. Optional, and ops1's alone: absent keeps the reconciler off. The roles hold
@@ -150,14 +149,18 @@ JOURNEY_USER_KEY = "control_plane_db_identity_journey_user"
 IDENTITY_SWITCH_KEY = "control_plane_identity_enabled"
 IDENTITY_HOSTNAMES_KEY = "control_plane_db_identity_hostnames"
 IDENTITY_HOSTNAME_NAMES = frozenset(("console", "portal", "frontdoor", "identity"))
+# The address the demo lifecycle worker reaches the demo broker on, through the broker_tunnel_client
+# forward. Text only: the demo lifecycle role holds the shape (a private IPv4 http URL), so only the
+# type is read here.
+DEMO_LIFECYCLE_BROKER_URL_KEY = "demo_lifecycle_broker_url"
 # Keys a host's file may omit, by host. Every other allowed key is required.
 OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
     "ops1": frozenset(
         (
+            CONTROL_PLANE_BACKUP_TIMER_KEY,
             CONTROL_PLANE_IMAGE_KEY,
             CONTROL_PLANE_PROVISIONING_KEY,
             HEALTH_COLLECTOR_HOSTS_KEY,
-            JOURNEY_USER_KEY,
             IDENTITY_SWITCH_KEY,
             IDENTITY_HOSTNAMES_KEY,
         )
@@ -189,8 +192,15 @@ PROVISIONING_CONTROLLER_TEXT_KEYS = frozenset(
         "provisioning_controller_host_db_t1_host_key",
     )
 )
+# The broker tunnel's public values: demo1's address and host key for ops1's client, and the
+# public half of ops1's key for demo1. Each is text, empty until it has been read off the host.
+BROKER_TUNNEL_CLIENT_KEYS = frozenset(
+    ("broker_tunnel_client_demo1_address", "broker_tunnel_client_demo1_host_key")
+)
+BROKER_TUNNEL_ACCOUNT_KEYS = frozenset(("demo1_build_tunnel_ops1_public_key",))
 _BASE_OWNER_KEYS = {
-    "edge1": CI_LOGIN_VARS | SWEEGO_RECEIVER_PORT_KEYS,
+    "demo1": BROKER_TUNNEL_ACCOUNT_KEYS,
+    "edge1": CI_LOGIN_VARS | SWEEGO_RECEIVER_PORT_KEYS | frozenset((EDGE_STACK_ACME_EMAIL_KEY,)),
     "edget": frozenset(
         (EDGE_STACK_FIRST_IMAGE_KEY, EDGE_STACK_SWITCH_KEY, EDGE_STACK_ACME_EMAIL_KEY)
     ),
@@ -200,15 +210,17 @@ _BASE_OWNER_KEYS = {
             APPS_IMAGE_KEY,
             CONTROL_PLANE_IMAGE_KEY,
             CONTROL_PLANE_PROVISIONING_KEY,
+            CONTROL_PLANE_BACKUP_TIMER_KEY,
         )
     )
     | STEP_LOGIN_VARS
     | RING_CONTROLLER_TEXT_KEYS
     | RING_CONTROLLER_OPTIONAL_TEXT_KEYS
     | PROVISIONING_CONTROLLER_TEXT_KEYS
+    | BROKER_TUNNEL_CLIENT_KEYS
     | MAIL_COLLECTOR_KEYS
     | frozenset(
-        (HEALTH_COLLECTOR_HOSTS_KEY, JOURNEY_USER_KEY, IDENTITY_SWITCH_KEY, IDENTITY_HOSTNAMES_KEY)
+        (HEALTH_COLLECTOR_HOSTS_KEY, DEMO_LIFECYCLE_BROKER_URL_KEY, IDENTITY_SWITCH_KEY, IDENTITY_HOSTNAMES_KEY)
     ),
 }
 OWNER_VARS_KEYS = {
@@ -297,6 +309,7 @@ HOST_PLAY_VARS: dict[str, dict[str, str | bool | int]] = {
         "egress_nat_gateway_enabled": True,
         "edge_firewall_nat_source": "10.20.1.0/24",
         "edge_firewall_enforce": False,
+        "edge_stack_generate_env": True,
     },
     "edget": {
         "egress_nat_gateway_enabled": True,
@@ -1120,6 +1133,8 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
             RING_CONTROLLER_TEXT_KEYS
             | RING_CONTROLLER_OPTIONAL_TEXT_KEYS
             | PROVISIONING_CONTROLLER_TEXT_KEYS
+            | BROKER_TUNNEL_CLIENT_KEYS
+            | BROKER_TUNNEL_ACCOUNT_KEYS
         )
         if key in doc and not isinstance(doc[key], str)
     )
@@ -1131,6 +1146,10 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
     )
     if HOST_TLS_KEY in doc and not isinstance(doc[HOST_TLS_KEY], str):
         problems.append(f"{HOST_TLS_KEY} must be text")
+    if DEMO_LIFECYCLE_BROKER_URL_KEY in doc and not isinstance(
+        doc[DEMO_LIFECYCLE_BROKER_URL_KEY], str
+    ):
+        problems.append(f"{DEMO_LIFECYCLE_BROKER_URL_KEY} must be text")
     problems.extend(_mail_collector_problems(doc))
     if HEALTH_COLLECTOR_HOSTS_KEY in doc and not isinstance(doc[HEALTH_COLLECTOR_HOSTS_KEY], list):
         problems.append(f"{HEALTH_COLLECTOR_HOSTS_KEY} must be a list")

@@ -91,9 +91,17 @@ PLAN_ENVIRONMENTS = {
     TENANTS_PLAN: "tenants-plan",
     RR_PLAN: "release-records-plan",
 }
-# The three secrets that can write the DNS zone. They live in `dns-plan` and
-# `production-dns`, so only these two jobs may name them.
-DNS_SECRETS = ("HCLOUD_TOKEN_DNS", "PULUMI_PASSPHRASE_HETZNER_DNS", "PULUMI_SALT_HETZNER_DNS")
+# The secrets that can write a DNS zone. They live in `dns-plan` and
+# `production-dns`, so only these two jobs may name them. HCLOUD_TOKEN_DEMO_DNS
+# is the demo-dns project's own token, for the demo domain's zone.
+DNS_SECRETS = (
+    "HCLOUD_TOKEN_DNS",
+    "HCLOUD_TOKEN_DEMO_DNS",
+    "PULUMI_PASSPHRASE_HETZNER_DNS",
+    "PULUMI_SALT_HETZNER_DNS",
+)
+# The drift check's dns job, the one job in pulumi-drift-check.yml that reads them.
+DRIFT_DNS_JOB = "dns"
 
 # The reviewer App's integration id, as `app.id` on the live rule object.
 REVIEWER_APP_ID = 5090756
@@ -329,7 +337,7 @@ class StructureTests(unittest.TestCase):
                 with self.subTest(job=job):
                     self.assertNotEqual(environment_of(job_block(self.text, job)), "dns-plan")
 
-    def test_the_dns_secrets_are_read_by_the_dns_plan_and_apply_only(self):
+    def test_in_ci_yml_the_dns_secrets_are_read_by_the_dns_plan_and_apply_only(self):
         for job in all_jobs(self.text):
             block = job_block(self.text, job)
             for secret in DNS_SECRETS:
@@ -338,6 +346,26 @@ class StructureTests(unittest.TestCase):
                         self.assertIn(f"secrets.{secret}", block)
                     else:
                         self.assertNotIn(secret, block)
+
+    def test_the_drift_check_reads_the_dns_secrets_in_its_dns_job_alone_and_only_to_plan(self):
+        # pulumi-drift-check.yml is the one other workflow that names them: its dns job runs
+        # `pulumi preview --refresh` in environment dns-plan (read only, no apply), and no
+        # other drift job may name a DNS secret. The mail, network, estate and tenants jobs
+        # hold none of them.
+        drift = (ROOT / ".github" / "workflows" / "pulumi-drift-check.yml").read_text(
+            encoding="utf-8"
+        )
+        for job in job_names(drift):
+            block = job_block(drift, job)
+            for secret in DNS_SECRETS:
+                with self.subTest(job=job, secret=secret):
+                    if job == DRIFT_DNS_JOB:
+                        self.assertIn(f"secrets.{secret}", block)
+                    else:
+                        self.assertNotIn(secret, block)
+        dns = job_block(drift, DRIFT_DNS_JOB)
+        self.assertEqual(environment_of(dns), "dns-plan")
+        self.assertNotIn("pulumi up", dns)
 
     def test_mail_apply_is_the_only_job_in_production_mail(self):
         self.assertEqual(
@@ -392,9 +420,9 @@ class StructureTests(unittest.TestCase):
         # reads them without an approval and a branch cannot read them at all.
         self.assertEqual(environment_of(plan), "dns-plan")
         self.assertIn("      has_changes: ${{ steps.noop.outputs.has_changes }}\n", plan)
-        self.assertEqual(
-            job_env_value(plan, "HCLOUD_TOKEN"), "${{ secrets.HCLOUD_TOKEN_DNS }}"
-        )
+        # Step-scoped (piece 1 of #5050): the token sits on the pulumi steps, not the job.
+        self.assertIsNone(job_env_value(plan, "HCLOUD_TOKEN"))
+        self.assertIn("          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_DNS }}\n", plan)
 
     def test_dns_apply_has_its_own_concurrency_group_that_never_cancels(self):
         block = job_block(self.text, DNS_APPLY)
@@ -1090,14 +1118,24 @@ class NoOpGateStructureTests(unittest.TestCase):
                 self.assertEqual(needs_of(job_block(self.text, job)), [PLAN_OF_APPLY[job]])
 
     def test_every_gated_apply_condition_is_the_push_and_main_operands(self):
-        # The has_changes operand is the shared check's to hold; this pins the rest.
+        # The has_changes operand is also the shared check's to hold; pinning it
+        # here too means an `||` appended to it cannot pass while that check is off.
+        # The three applies whose plan can run after a skipped stack also carry
+        # the plan-result and status operands (scripts/test_ci_apply_plan_result.py).
         for job in gated_apply_jobs(self.text):
             with self.subTest(job=job):
                 operands = and_operands(job_if(job_block(self.text, job)))
+                expected = ["github.event_name == 'push'", "github.ref == 'refs/heads/main'"]
+                expected += STATUS_GATED_APPLY_OPERANDS.get(job, [])
                 self.assertEqual(
                     sorted(o for o in operands if "has_changes" not in o),
-                    sorted(["github.event_name == 'push'", "github.ref == 'refs/heads/main'"]),
+                    sorted(expected),
                     f"{job}: the apply condition is not push and main",
+                )
+                self.assertEqual(
+                    [o for o in operands if "has_changes" in o],
+                    [f"needs.{PLAN_OF_APPLY[job]}.outputs.has_changes != 'false'"],
+                    f"{job}: the has_changes operand is not exactly the plan's verdict",
                 )
 
     def test_each_plan_job_previews_to_preview_json_as_before(self):
@@ -1109,6 +1147,27 @@ class NoOpGateStructureTests(unittest.TestCase):
                     step(job_block(self.text, job), "Preview the plan"),
                 )
 
+
+# The operands the three applies behind a plan that can run after a skipped
+# stack add to push and main: their own plan's result, and the status functions
+# that replace the implicit success() gate.
+STATUS_GATED_APPLY_OPERANDS = {
+    "hetzner-estate-apply": [
+        "needs.hetzner-estate-plan.result == 'success'",
+        "!failure()",
+        "!cancelled()",
+    ],
+    "hetzner-tenants-apply": [
+        "needs.hetzner-tenants-plan.result == 'success'",
+        "!failure()",
+        "!cancelled()",
+    ],
+    "hetzner-release-records-apply": [
+        "needs.hetzner-release-records-plan.result == 'success'",
+        "!failure()",
+        "!cancelled()",
+    ],
+}
 
 SPEND_GATE_USES = re.compile(
     r"uses: branchLeft/github-workflows/\.github/actions/spend-gate@([0-9a-f]{40}) #"
@@ -1711,6 +1770,12 @@ class DnsApplyIsolationTests(unittest.TestCase):
             "(12) the dns apply moves into dns-plan": self.mutate(
                 text, DNS_APPLY, "    environment: production-dns", "    environment: dns-plan"
             ),
+            "(13) the network plan reads the demo dns token": self.mutate(
+                text,
+                "hetzner-network-plan",
+                "secrets.HCLOUD_TOKEN_ESTATE",
+                "secrets.HCLOUD_TOKEN_DEMO_DNS",
+            ),
         }
 
     def test_sabotaged_workflows_are_flagged_and_the_real_one_is_clean(self):
@@ -1736,6 +1801,7 @@ class DnsApplyIsolationTests(unittest.TestCase):
             "(10)": plan_environment_violations,
             "(11)": plan_environment_violations,
             "(12)": plan_environment_violations,
+            "(13)": plan_environment_violations,
         }
         for name, mutated in self.mutations().items():
             with self.subTest(mutation=name):
@@ -2123,8 +2189,10 @@ class TenantsStructureTests(unittest.TestCase):
         for block in (plan, apply):
             self.assertIn("      run:\n        working-directory: hetzner/tenants\n", block)
         self.assertIn("working-directory: hetzner/tenants\n", step(plan, "Decide whether the plan changes anything"))
-        self.assertEqual(job_env_value(plan, "HCLOUD_TOKEN"), "${{ secrets.HCLOUD_TOKEN_TENANTS }}")
-        self.assertEqual(job_env_value(apply, "HCLOUD_TOKEN"), "${{ secrets.HCLOUD_TOKEN_TENANTS }}")
+        # Step-scoped (piece 1 of #5050): the token sits on the pulumi steps, not the job.
+        for block in (plan, apply):
+            self.assertIsNone(job_env_value(block, "HCLOUD_TOKEN"))
+            self.assertIn("          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_TENANTS }}\n", block)
 
     def test_the_tenants_jobs_install_from_the_shared_package_root(self):
         # The tenants project's `main` is ../tenants.ts, so its dependencies are

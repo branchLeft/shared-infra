@@ -5,6 +5,7 @@ shared-infra checkout this role sits in. Each control a test names was run red o
 and green on the file as shipped (the pull request records both).
 """
 
+import re
 import unittest
 from pathlib import Path
 from typing import cast
@@ -26,10 +27,12 @@ def role_values() -> dict[str, object]:
     return cast(dict[str, object], YAML(typ="safe").load(VARS.read_text(encoding="utf-8")))
 
 
-def exec_start(text: str) -> str:
-    """Return the ExecStart line of a unit."""
-    (line,) = [ln for ln in text.splitlines() if ln.startswith("ExecStart=")]
-    return line
+def exec_starts(text: str) -> list[str]:
+    """Return the ExecStart lines of a unit, in order."""
+    return [ln for ln in text.splitlines() if ln.startswith("ExecStart=")]
+
+
+OWNERS_SOURCE = "/var/lib/branchleft/control-plane/provisioning/owners.json"
 
 
 class RelayUnitTests(unittest.TestCase):
@@ -38,12 +41,13 @@ class RelayUnitTests(unittest.TestCase):
     def test_the_path_unit_watches_the_api_ledger_and_starts_the_relay(self) -> None:
         text = PATH_UNIT.read_text(encoding="utf-8")
         self.assertIn(f"PathChanged={API_LEDGER}\n", text)
+        self.assertIn(f"PathChanged={OWNERS_SOURCE}\n", text)
         self.assertIn("Unit=provisioning-controller-relay.service\n", text)
         self.assertIn("WantedBy=multi-user.target", text)
 
     def test_the_service_copies_the_api_ledger_into_the_ledger_as_its_account(self) -> None:
         values = role_values()
-        line = exec_start(SERVICE.read_text(encoding="utf-8"))
+        line = exec_starts(SERVICE.read_text(encoding="utf-8"))[-1]
         program = values["provisioning_controller_host_relay_program"]
         ledger = values["provisioning_controller_host_approvals_file"]
         account = values["provisioning_controller_host_account"]
@@ -51,6 +55,23 @@ class RelayUnitTests(unittest.TestCase):
         self.assertIn(f"--ledger {ledger} ", line)
         self.assertIn(f"--account {account}", line)
         self.assertIn(f"--source {API_LEDGER} ", line)
+
+    def test_the_owners_copy_runs_first_and_its_failure_is_ignored(self) -> None:
+        """The owners copy runs first; its failure (the '-') does not stop the approvals."""
+        values = role_values()
+        lines = exec_starts(SERVICE.read_text(encoding="utf-8"))
+        self.assertEqual(len(lines), 2)
+        owners_line, approvals_line = lines
+        program = values["provisioning_controller_host_relay_program"]
+        target = values["provisioning_controller_host_owners_file"]
+        account = values["provisioning_controller_host_account"]
+        self.assertTrue(owners_line.startswith(f"ExecStart=-{program} "))
+        self.assertIn(" --owners ", owners_line)
+        self.assertIn(f"--source {OWNERS_SOURCE} ", owners_line)
+        self.assertIn(f"--target {target} ", owners_line)
+        self.assertIn(f"--account {account}", owners_line)
+        self.assertTrue(approvals_line.startswith(f"ExecStart={program} "))
+        self.assertNotIn("--owners", approvals_line)
 
     def test_the_service_is_a_root_oneshot_with_the_sandbox_and_runs_at_boot(self) -> None:
         lines = SERVICE.read_text(encoding="utf-8").splitlines()
@@ -129,3 +150,64 @@ class RoleWiringTests(unittest.TestCase):
         """The other role's path lives in the relay's own unit file, not in the role."""
         text = TASKS.read_text(encoding="utf-8") + VARS.read_text(encoding="utf-8")
         self.assertNotIn("control-plane", text)
+
+
+class OwnersWiringTests(unittest.TestCase):
+    """The ownersFile key is named only behind its gate, and no task handles the file loose."""
+
+    def test_the_gate_is_fixed_in_vars_and_off(self) -> None:
+        """Code, not an owner input: in vars, and false until the bundle reads the key."""
+        values = role_values()
+        self.assertIs(values["provisioning_controller_host_owners_key_enabled"], False)
+
+    def test_the_config_names_the_owners_file_only_behind_the_gate(self) -> None:
+        text = (ROLE / "templates" / "config.json.j2").read_text(encoding="utf-8")
+        gate = text.index("{% if provisioning_controller_host_owners_key_enabled %}")
+        key = text.index('"ownersFile"')
+        self.assertLess(gate, key)
+        self.assertIn("{% endif %}", text[key:])
+        self.assertNotIn(
+            '"ownersFile": {{ provisioning_controller_host_owners_file | to_json }}\n', text
+        )
+
+    def test_every_task_that_names_the_owners_file_is_no_log(self) -> None:
+        """No address in a log, diff or task output: each task on the owners file hides itself."""
+        tasks = cast(
+            list[dict[str, object]],
+            YAML(typ="safe").load(TASKS.read_text(encoding="utf-8")),
+        )
+        # A task that names the owners file (its path, its name, or "owners file"). The gate's own
+        # boolean check names only the gate and is not a task on the file.
+        named = [
+            t
+            for t in tasks
+            if re.search(r"owners_file|owners\.json|owners file", str(t), re.IGNORECASE)
+        ]
+        self.assertTrue(named)
+        for task in named:
+            with self.subTest(str(task.get("name"))):
+                self.assertIs(task.get("no_log"), True)
+                self.assertIs(task.get("diff"), False)
+
+    def test_the_role_never_reads_or_copies_the_owners_file_itself(self) -> None:
+        text = TASKS.read_text(encoding="utf-8")
+        for module in (
+            "slurp",
+            "ansible.builtin.slurp",
+            "ansible.builtin.fetch",
+            "ansible.builtin.copy:\n    src: '{{ provisioning_controller_host_owners_file",
+        ):
+            self.assertNotIn(module, text)
+
+    def test_the_path_unit_is_copied_on_its_own_and_restarts_when_it_changes(self) -> None:
+        text = TASKS.read_text(encoding="utf-8")
+        self.assertIn("- Restart the approvals relay's path unit", text)
+        self.assertIn("difference(provisioning_controller_host_units_own)", text)
+        handlers = (ROLE / "handlers" / "main.yml").read_text(encoding="utf-8")
+        self.assertLess(
+            handlers.index("Reload systemd manager"),
+            handlers.index("Restart the approvals relay's path unit"),
+        )
+        # The check-mode run never installs the unit, so the restart must not name it there.
+        restart = handlers[handlers.index("Restart the approvals relay's path unit") :]
+        self.assertIn("when: not ansible_check_mode", restart)

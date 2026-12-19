@@ -104,7 +104,7 @@ unreadable address file is `failed: bind-address`; a write that fails is `failed
 broken follow it, one line, cut to 1000 characters. The judge names rules, services and key names
 and never a value, and the program withholds the whole line if it repeats a secret value anyway.
 
-`status` also prints the claim: `uid=`, `port_a=`, `port_b=` and `port_health=` for a slug this entry
+`status` also prints the claim: `uid=`, `port_a=`, `port_b=`, `port_health=` and `port_front=` (reserved for the per-tenant front, not yet listened on) for a slug this entry
 point claimed, so a caller that was not there for the claim reads the host's own numbers. `stack=yes`
 means the compose file is in place; it says nothing about a pin.
 

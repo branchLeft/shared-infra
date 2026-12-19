@@ -172,7 +172,7 @@ What the role does, in the order of `tasks/main.yml`:
     so a run that stops earlier removes nothing. See "Old releases".
 
 Between steps 6 and 7 it also **makes the broker tunnel account**
-(`_broker_tunnel.yml`), once the owner has placed ops1's key; see "The broker tunnel".
+(`_broker_tunnel.yml`), once ops1's public key is delivered; see "The broker tunnel".
 
 ### The broker tunnel
 
@@ -186,10 +186,17 @@ program's output byte for byte: `molecule/broker_tunnel/files/golden` holds it f
 scenario's test key, and `tests/unit/test_broker_tunnel_templates.py` and the scenario's
 `verify` both compare with it.
 
-- The input is ops1's public key, one `ssh-ed25519 <base64> [comment]` line in
-  `/etc/branchleft/broker-tunnel/ops1_public_key`, `root:root` `0600` or `0400`, in a
-  `root:root` `0700` directory. The owner places it. Absent, nothing is installed and the
-  run says "Broker tunnel NOT installed", a stated skip (ANS-10).
+- The input is ops1's public key, one `ssh-ed25519 <base64> [comment]` line. The
+  `broker_tunnel_client` role makes the keypair on ops1; the delivery's look prints the public
+  half; it is set as `demo1_build_tunnel_ops1_public_key` in `owner_vars/demo1.yml`; and this
+  role writes it to `/etc/branchleft/broker-tunnel/ops1_public_key` (`root:root` `0600`) in a
+  `root:root` `0700` directory, which the role makes when absent. An existing directory that
+  is not root's own is refused before the key goes in. The checks against a swapped key are
+  the review of the line that sets it, and the plan the apply approval releases, whose diff
+  shows the line. With the value empty and no file, nothing is installed and the run says
+  "Broker tunnel NOT installed", a stated skip (ANS-10). Emptying the value removes nothing.
+  In a check run before the file exists, the plan shows the key file and not the account's
+  files, which follow in the apply.
 - The account `brokertunnel`: a system account, shell `/usr/sbin/nologin`, home
   `/nonexistent`, password locked. An existing account with a login shell is refused,
   never changed.
@@ -263,14 +270,12 @@ file reaches the release.
 - It does not write the live Caddyfile, run `demo_go_live.py`, or run
   `branchleft-slot reset`. Opening the demo is the owner's decision.
 - It enables and starts the health routers (`_routers.yml`), and it does not enable or start a colour unit.
-- It does not fetch secrets. Anything secret on the host is a root-only file the
-  owner puts there.
-- It does not read the DNS token. The token is the owner's, placed once as a root-only
-  file in `/etc/branchleft/secrets/`; the role only looks at the file's type, owner,
-  mode and size, never opens it, takes no checksum of it and never copies it, and
-  gives Caddy the path. Caddy reads the file when it runs. The one thing it does to the
-  file is its owner and mode: it leaves it `root:65532`, mode `0640` (below), and never
-  creates it.
+- It does not fetch secrets. Anything secret on the host is a root-only file that the
+  owner puts there or, for the DNS-01 file, that the gated delivery brings.
+- It never reads the DNS token into a variable, a log or a plan. It copies the file the
+  delivery brought into `/etc/branchleft/secrets/` ("How the DNS token reaches the host"),
+  looks at the file's type, owner, mode and size, and gives Caddy the path. Caddy reads
+  the file when it runs.
 - It does not make the owner's edge input for a slot, and does not decide what it
   holds. The renderer reads the file, the role checks its shape and stages the
   output, and no task of the role prints the output (ANS-16).
@@ -365,15 +370,27 @@ DEMO_SIDECAR_IMAGE=branchleft/drain-sidecar@sha256:<64 lower-case hex digits>
 
 ### The wildcard candidate and the DNS token
 
-The owner places the DNS token once, as `root:root` mode `0600`, in a root-only
-`/etc/branchleft/secrets/` (the role neither creates nor checks the directory: a
-token the owner has not placed reads as missing). The role then leaves the file
+#### How the DNS token reaches the host
+
+The value is a secret of the CI deployment environment, and nobody places it by hand.
+The gated apply sends it in front of the commit's bundle, `pull_trigger` holds it for
+that apply as a root-only file under `/run` (`demo1_build_dns_delivered_file`), and
+`tasks/_dns_file_delivery.yml` copies it into `/etc/branchleft/secrets/` (made
+`root:root` `0700`). A new file is `root:root` `0600`; a file already given to the edge
+image's group stays so. A delivery that brings nothing, or an empty value, changes nothing: the
+file is never removed or emptied. A link or a non-file at the path is refused. A check
+run is never sent the value, so a plan does not show this step: a new or rotated value
+lands with the next apply that runs, and an apply runs only when a plan finds a change.
+`molecule/dns_delivery` holds the cases, one of which takes the empty-value guard out of
+the task file and requires the file to be blanked.
+
+The role then leaves the file
 `root:65532`, mode `0640` (`demo1_build_dns_token_gid` and `demo1_build_dns_token_mode`,
 constants in `vars/main.yml`): the demo edge image (`ghcr.io/branchleft/demo-edge`)
 runs Caddy as uid and gid 65532, not as root, and reads the token through its group.
 Root and that one group can read it, no one else, and the group has no name on the host.
 This is `ansible.builtin.file` on owner and mode alone: it opens no content, creates
-nothing, and runs only for a file already placed, after every refusal below, so a file
+nothing, and runs only for a file that is there, after every refusal below, so a file
 that is refused is never touched. A plan shows it as a change to a file that is still
 `root:root`; the second run finds none. It must be applied before an image that
 runs as 65532 is carried to the host: until then that image cannot read the token.
@@ -569,7 +586,7 @@ it. The image is not run by the role beyond `caddy adapt`, which fails on such a
 
 ### The pin
 
-`demo1_build_source_sha` is `567033aad2e12092935e295691f18b1b0c7a401c`: the commit every
+`demo1_build_source_sha` is `eef44a82c7cf4f0a010bc6977b37bb5c12991bbe`: the commit every
 copy under `files/ghost-platform` is of, and the name of the release directory. Every commit named here is at or after
 `0a23634b652a37260d77e656ded3c37ff24d62ec`, the ghost-platform commit that moved the
 drain flags out of the slot directory to
@@ -662,7 +679,7 @@ upstream's text, and root runs them.
   reads back those inputs' values, never reads the DNS token, and never writes the
   live edge.
 
-- With ops1's key placed: the `brokertunnel` account, `/etc/ssh/branchleft-broker-tunnel/`
+- With ops1's key there: the `brokertunnel` account, `/etc/ssh/branchleft-broker-tunnel/`
   (`root:root` `0755`) and its `authorized_keys`, and
   `/etc/ssh/sshd_config.d/50-branchleft-broker-tunnel.conf`; `ssh` is reloaded when either
   file changed (see "The broker tunnel").
@@ -1334,9 +1351,8 @@ other unit tests of `ansible/harness`.
   produced it. The role does not look at the other global options that can change
   certificate behaviour (an `auto_https` setting, an issuer in the global block), nor
   at a `tls` line inside an upstream transport, which would fail closed. The owner
-  still diffs the candidate against the live edge, and places the token, before any
-  go-live step. The role does not create or check `/etc/branchleft/secrets`: if the
-  owner has not made it, the token reads as missing and the candidate is not staged.
+  still diffs the candidate against the live edge before any go-live step. Until a
+  delivery has brought the token, it reads as missing and the candidate is not staged.
 - **The slot directories `/opt/branchleft/demo-<n>`** are declared by this role as
   `root:broker` `0770` (`_slot_dirs.yml`), so the broker can write its artefacts in them.
   The wrapper's `reset` never runs here and does not recreate a directory that exists, so

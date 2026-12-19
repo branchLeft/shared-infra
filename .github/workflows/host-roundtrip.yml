@@ -24,16 +24,17 @@ name: host-roundtrip
 # runner is GitHub-hosted x86-64, so the pool of 20 concurrent jobs the organisation shares is
 # the one it uses, for one short job and one leg of about 10 to 20 minutes per scenario a night.
 #
-# Without inputs the pair is the commit before the latest change under ansible/ -> the tip of the
-# branch the run is on (main, for the nightly run). Inputs name any two commits of this repository.
-# A pair that changes nothing on a host is said so in that leg's summary: nothing was proven.
+# Without inputs each leg chooses its own pair (ansible/tools/host_roundtrip_pick.py): the newest
+# one that changes a role the host applies and no earlier night tested. Inputs name the pair and
+# are run as named. How it is chosen and read back: ansible/tools/README.md, "Which pair a night runs".
 
 on:
   schedule:
-    # 01:27 UTC: off the top of the hour, and clear of the other scheduled workflows (ansible 02:41,
+    # 16:27 UTC: off the top of the hour, and clear of the other scheduled workflows (ansible 17:20,
     # ansible-drift-check 03:17, ci-metrics 04:21, pulumi-drift-check 04:23, ansible-environment-probe 05:41,
     # crowdsec-hub-pin-check 06:17, ghost-pin-lag 06:41, secret-alert-pager every five minutes).
-    - cron: '27 1 * * *'
+    # A late start (8 to 17 hours) lands in the idle stretch, 00:00 to 12:00 UTC.
+    - cron: '27 16 * * *'
   workflow_dispatch:
     inputs:
       host:
@@ -118,29 +119,26 @@ jobs:
           "$RUNNER_TEMP/ansible-venv/bin/pip" install --require-virtualenv --require-hashes --only-binary=:all: -r ansible/checks/pip-requirements.txt
           "$RUNNER_TEMP/ansible-venv/bin/pip" install --require-virtualenv --require-hashes --only-binary=:all: -r ansible/requirements.txt
 
+      # Chooses the pair for this host, or says there is none. Writes older, newer and outcome
+      # (pair, explicit or none) for the steps below, and the leg's record for the last job.
       - name: Choose the pair
         id: pair
         env:
+          HOST: ${{ matrix.host }}
           OLDER: ${{ inputs.older }}
           NEWER: ${{ inputs.newer }}
-        run: |
-          set -euo pipefail
-          id='^[0-9a-f]{7,40}$'
-          newer="${NEWER:-$(git rev-parse HEAD)}"
-          if [ -n "$OLDER" ]; then
-            older="$OLDER"
-          else
-            [[ "$newer" =~ $id ]] || { echo "::error::the newer commit is not a commit id"; exit 2; }
-            latest="$(git log -n 1 --format=%H "$newer" -- ansible)"
-            older="$(git rev-parse "${latest}^")"
-          fi
-          for commit in "$older" "$newer"; do
-            [[ "$commit" =~ $id ]] || { echo "::error::a commit of the pair is not a commit id"; exit 2; }
-          done
-          echo "older=$older" >> "$GITHUB_OUTPUT"
-          echo "newer=$newer" >> "$GITHUB_OUTPUT"
+          LEG: ${{ strategy.job-index }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: >-
+          "$RUNNER_TEMP/ansible-venv/bin/python" ansible/tools/host_roundtrip_pick.py
+          --host "$HOST" --older="$OLDER" --newer="$NEWER"
+          --record "$RUNNER_TEMP/proof/pick-$LEG.json"
+          --proof "$RUNNER_TEMP/proof/proof-$LEG.json"
 
+      # Not run for a host with no pair: the step above has said so and written its proof.
       - name: Round trip
+        id: roundtrip
+        if: steps.pair.outputs.outcome != 'none'
         env:
           HOST: ${{ matrix.host }}
           OLDER: ${{ steps.pair.outputs.older }}
@@ -149,10 +147,27 @@ jobs:
           "$RUNNER_TEMP/ansible-venv/bin/python" ansible/tools/host_roundtrip.py
           --host "$HOST" --older "$OLDER" --newer "$NEWER" --out "$RUNNER_TEMP/roundtrip-out"
 
+      # Runs whatever the round trip found: its red is about going back, and this is about the
+      # host's health list. It compares the list with the units the container shows active
+      # (ansible/tools/README.md, "health_lists.py"). It prints one line saying what it judged,
+      # to the job log and the job summary alike. No units.json is "Not compared" only when the
+      # round trip did not succeed; when the round trip succeeded and wrote none, it is red.
+      - name: Compare the health list with the container
+        id: health
+        if: always() && steps.pair.outputs.outcome != 'none'
+        env:
+          HOST: ${{ matrix.host }}
+          ROUNDTRIP: ${{ steps.roundtrip.outcome }}
+        run: |
+          set -o pipefail
+          "$RUNNER_TEMP/ansible-venv/bin/python" ansible/tools/health_lists.py check \
+            --host "$HOST" --units "$RUNNER_TEMP/roundtrip-out/units.json" --if-present \
+            --round-trip "$ROUNDTRIP" | tee -a "$GITHUB_STEP_SUMMARY"
+
       # Always: a leftover or a stopped run is the case the summary is for. The step names paths
       # and units only, never a value or an address, because this repository is public.
       - name: Say what was left, in the job summary
-        if: always()
+        if: always() && steps.pair.outputs.outcome != 'none'
         env:
           OLDER: ${{ steps.pair.outputs.older }}
           NEWER: ${{ steps.pair.outputs.newer }}
@@ -166,7 +181,7 @@ jobs:
       # never decides whether the leg passed: the tool step does, and this step's own failure on a
       # result it does not understand only adds to a leg that is already red.
       - name: Mark a leg that proved nothing
-        if: always()
+        if: always() && steps.pair.outputs.outcome != 'none'
         env:
           OLDER: ${{ steps.pair.outputs.older }}
           NEWER: ${{ steps.pair.outputs.newer }}

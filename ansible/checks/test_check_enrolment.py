@@ -16,13 +16,14 @@ import yaml  # type: ignore[import-untyped]
 from check_enrolment import (
     _BASE_LOADER,
     _PARSED,
+    CONTROL_PLANE_BACKUP_TIMER_KEY,
     CONTROL_PLANE_PROVISIONING_KEY,
+    DEMO_LIFECYCLE_BROKER_URL_KEY,
     HEALTH_COLLECTOR_HOSTS_KEY,
     HOST_TLS_HOSTS,
     HOST_TLS_KEY,
     IDENTITY_HOSTNAMES_KEY,
     IDENTITY_SWITCH_KEY,
-    JOURNEY_USER_KEY,
     JUMP_HOSTS,
     JUMP_VARS,
     MAIL_COLLECTOR_KEYS,
@@ -1278,6 +1279,7 @@ class Sabotage(unittest.TestCase):
             f"ci_jump_keys:\n  - key: {key} c\n  - key: {key} d\n    destinations: [db-t1]\n"
             "sweego_receiver_port: 18080\nsweego_receiver_drain_port: 18081\n"
             "host_tls_identity_peer_cert: ''\n"
+            "edge_stack_acme_email: 'acme@branchleft.co.uk'\n"
         )
         self.assertEqual(check(self.root), [])
 
@@ -1364,16 +1366,24 @@ class Sabotage(unittest.TestCase):
     # peer's public certificate, and it must be text. The role holds every other shape rule.
     def test_r10_the_real_demo1_owner_vars_file_passes(self) -> None:
         self.assertEqual(check(self.root), [])
-        self.assertEqual(OWNER_VARS_KEYS["demo1"], frozenset((HOST_TLS_KEY,)))
+        self.assertEqual(
+            OWNER_VARS_KEYS["demo1"],
+            frozenset((HOST_TLS_KEY, "demo1_build_tunnel_ops1_public_key")),
+        )
 
     def test_r10_demo1_owner_vars_lacks_the_peer_certificate(self) -> None:
-        self._write("owner_vars/demo1.yml", "---\n")
+        self._edit("owner_vars/demo1.yml", "host_tls_identity_peer_cert: ''\n", "")
         self._assert_one(
-            "R10 owner_vars/demo1.yml: must hold exactly ['host_tls_identity_peer_cert']"
+            "R10 owner_vars/demo1.yml: must hold exactly "
+            "['demo1_build_tunnel_ops1_public_key', 'host_tls_identity_peer_cert']"
         )
 
     def test_r10_demo1_owner_vars_peer_certificate_is_not_text(self) -> None:
-        self._write("owner_vars/demo1.yml", "---\nhost_tls_identity_peer_cert: 5\n")
+        self._edit(
+            "owner_vars/demo1.yml",
+            "host_tls_identity_peer_cert: ''",
+            "host_tls_identity_peer_cert: 5",
+        )
         self._assert_one("R10 owner_vars/demo1.yml: host_tls_identity_peer_cert must be text")
 
     def test_r10_demo1_owner_vars_holds_an_extra_key(self) -> None:
@@ -1702,11 +1712,14 @@ class Sabotage(unittest.TestCase):
                     "ci_step_login_key",
                     "control_plane_app_image",
                     "control_plane_db_apps_image",
+                    "broker_tunnel_client_demo1_address",
+                    "broker_tunnel_client_demo1_host_key",
+                    CONTROL_PLANE_BACKUP_TIMER_KEY,
                     CONTROL_PLANE_PROVISIONING_KEY,
+                    DEMO_LIFECYCLE_BROKER_URL_KEY,
                     HEALTH_COLLECTOR_HOSTS_KEY,
                     IDENTITY_HOSTNAMES_KEY,
                     IDENTITY_SWITCH_KEY,
-                    JOURNEY_USER_KEY,
                     "pull_trigger_steps",
                     *RING_CONTROLLER_TEXT_KEYS,
                     *PROVISIONING_CONTROLLER_TEXT_KEYS,
@@ -1714,6 +1727,16 @@ class Sabotage(unittest.TestCase):
             ),
             sorted(self._ops1_keys()),
         )
+
+    # The demo lifecycle broker URL is public text on ops1 alone. A non-text value is refused by
+    # name, and the key is required there, so a file that drops it is refused as an inexact key set.
+    def test_r10_ops1_demo_lifecycle_broker_url_must_be_text(self) -> None:
+        self._edit(
+            "owner_vars/ops1.yml",
+            "demo_lifecycle_broker_url: 'http",
+            "demo_lifecycle_broker_url: 7\n#",
+        )
+        self._assert_one(f"R10 owner_vars/ops1.yml: {DEMO_LIFECYCLE_BROKER_URL_KEY} must be text")
 
     # The step account's two values are public text and a list of text, read by type only (the
     # role holds the shapes). Each wrong type is refused by name, each missing key is refused as a
@@ -1817,9 +1840,9 @@ class Sabotage(unittest.TestCase):
                 "ops1": frozenset(
                     (
                         "control_plane_app_image",
+                        CONTROL_PLANE_BACKUP_TIMER_KEY,
                         CONTROL_PLANE_PROVISIONING_KEY,
                         HEALTH_COLLECTOR_HOSTS_KEY,
-                        JOURNEY_USER_KEY,
                         IDENTITY_SWITCH_KEY,
                         IDENTITY_HOSTNAMES_KEY,
                     )
@@ -1877,11 +1900,11 @@ class Sabotage(unittest.TestCase):
         self._assert_one("R10 owner_vars/edget.yml: edge_stack_first_image must be text")
 
     def test_r10_edget_must_hold_the_edge_stack_switch(self) -> None:
-        self._edit("owner_vars/edget.yml", "edge_stack_enabled: false\n", "")
+        self._edit("owner_vars/edget.yml", "edge_stack_enabled: true\n", "")
         self._assert_one("R10 owner_vars/edget.yml: must hold exactly")
 
     def test_r10_edget_switch_is_a_bool(self) -> None:
-        self._edit("owner_vars/edget.yml", "edge_stack_enabled: false", "edge_stack_enabled: 'no'")
+        self._edit("owner_vars/edget.yml", "edge_stack_enabled: true", "edge_stack_enabled: 'no'")
         self._assert_one("R10 owner_vars/edget.yml: edge_stack_enabled must be a bool")
 
     def test_r10_edge1_may_not_set_the_edge_stack_switch(self) -> None:
@@ -1903,11 +1926,8 @@ class Sabotage(unittest.TestCase):
         )
         self._assert_one("R10 owner_vars/edget.yml: edge_stack_acme_email must be text")
 
-    def test_r10_edge1_may_not_set_the_acme_mailbox(self) -> None:
-        path = self.ansible / "owner_vars" / "edge1.yml"
-        path.write_text(
-            path.read_text(encoding="utf-8") + "edge_stack_acme_email: ''\n", encoding="utf-8"
-        )
+    def test_r10_edge1_must_hold_the_acme_mailbox(self) -> None:
+        self._edit("owner_vars/edge1.yml", "edge_stack_acme_email: 'acme@branchleft.co.uk'\n", "")
         self._assert_one("R10 owner_vars/edge1.yml: must hold exactly")
 
     def test_r10_edge1_may_not_set_the_first_image(self) -> None:
@@ -2126,33 +2146,6 @@ class Sabotage(unittest.TestCase):
                 )
                 self._assert_one(f"R10 owner_vars/{host}.yml: must hold")
 
-    # The journey test user is an optional mapping on ops1 alone. The real file sets it, so the
-    # real tree must pass; a file that omits it must pass too; another host must refuse it.
-    def test_r10_ops1_may_set_the_journey_user_and_may_omit_it(self) -> None:
-        self.assertEqual(check(self.root), [])
-        self.assertIn(JOURNEY_USER_KEY, OWNER_VARS_KEYS["ops1"])
-        self.assertIn(JOURNEY_USER_KEY, OPTIONAL_OWNER_KEYS["ops1"])
-        self._reset()
-        self._edit(
-            "owner_vars/ops1.yml",
-            "control_plane_db_identity_journey_user:\n  username: journey-test\n"
-            "  givenName: Journey\n  familyName: Test\n"
-            "  email: journey-test@example.invalid\n",
-            "",
-        )
-        self.assertEqual(check(self.root), [])
-
-    def test_r10_the_journey_user_is_ops1s_alone(self) -> None:
-        for host in ("edge1", "edget"):
-            with self.subTest(host=host):
-                self._reset()
-                path = self.ansible / "owner_vars" / f"{host}.yml"
-                path.write_text(
-                    path.read_text(encoding="utf-8") + f"{JOURNEY_USER_KEY}: {{}}\n",
-                    encoding="utf-8",
-                )
-                self._assert_one(f"R10 owner_vars/{host}.yml: must hold")
-
     # The identity reconciler's switch and hostnames are optional on ops1 alone. The real file sets
     # both, so the real tree must pass; a file that omits them must pass too.
     def test_r10_ops1_may_set_the_identity_switch_and_hostnames_and_may_omit_them(self) -> None:
@@ -2295,8 +2288,8 @@ class Sabotage(unittest.TestCase):
     def test_r2_control_plane_db_off_ops1_list(self) -> None:
         self._edit(
             "checks/host_roles/ops1.yml",
-            "- backup_restore\n- control_plane_db\n",
-            "- backup_restore\n",
+            "- control_plane_backup\n- control_plane_db\n",
+            "- control_plane_backup\n",
         )
         self._assert_one("R2 ops1.yml: role control_plane_db is not on ops1's list")
 

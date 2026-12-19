@@ -285,6 +285,8 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
     "the control_plane_backup Ansible role's program (branchleft_control_plane_backup.py), a textfile gauge on ops1",
   control_plane_backup_last_failure_timestamp_seconds:
     "the control_plane_backup Ansible role's program (branchleft_control_plane_backup.py mark-failed), a textfile gauge on ops1",
+  control_plane_backup_enabled:
+    "the control_plane_backup Ansible role's timer task (tasks/main.yml), a textfile gauge on ops1 written at every apply",
   // The binary-log pull's textfile gauges, written on ops1 by the program the binlog_pull Ansible
   // role installs (ansible/roles/binlog_pull/files): the success time and the counts the gap rule
   // reads. The program lives outside this directory, so a unit test in the role pins these names to

@@ -83,6 +83,19 @@ once a newer run's plan is green (ci_deploy_approve.py --reject-superseded). A p
 to main must cancel nothing: a canceller took 27 of 33 green plans away unapproved.
 The cancelling workflow is a job holding `actions: write`, so only ci.yml's own plan
 jobs (which cancel older ci.yml runs, never a delivery) may hold it.
+
+Two exceptions, both in release.yml and no other file, each held to its exact shape:
+- The `approve` job may cancel an older waiting `approve` job (its group is exactly
+  `release-approve`, and it is the only job in that group). It reaches no host, and it
+  starts only after its own run's `deliver` job ended in success. That needs a green plan
+  with no failed host, which the shared gated-apply workflow checks at v1.7.0. So the
+  cancel only replaces an approval the owner has not yet given, by a newer release whose
+  plan is green. No other job may cancel.
+- The `follow-on` and `follow-on-held` jobs may hold `actions: write`, and no other job
+  in any file may. Each holds only a checkout and the one step that runs
+  `release_steps.py follow-on`, with no environment and no secret. The only actions write
+  that script makes is the dispatch that starts a run of release.yml; a test holds that.
+  Nothing in it cancels, reruns, rejects or deletes a run.
 ```
 
 ## Block 9 (source lines 1182-1186)

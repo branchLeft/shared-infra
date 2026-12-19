@@ -40,7 +40,7 @@ STANDARDS_TEMPLATE = [
 GITHUB_PATHS = [
     ".github/CODEOWNERS",
     ".github/workflows/ci.yml",
-    ".github/workflows/ansible-delivery.yml",
+    ".github/workflows/release.yml",
     ".github/workflows/standards.yml",
     ".github/workflows/docs-lint.yml",
     ".github/workflows/ghost-pin-lag.yml",

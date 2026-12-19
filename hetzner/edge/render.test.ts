@@ -1457,6 +1457,9 @@ describe('the fully enforcing posture', () => {
 });
 
 const IDENTITY_HOSTNAME = 'id.publicpress.co.uk';
+// The front door's entry is removed from sites.ts until it is switched on, so the edge renders
+// no route for its hostname and no ops1 port 8304 upstream.
+const FRONT_DOOR_HOSTNAME = 'start.publicpress.co.uk';
 const PORTAL_HOSTNAMES = [
   'portal.publicpress.co.uk',
   'console.branchleft.co.uk',
@@ -1830,7 +1833,7 @@ describe('the owner console and tenant portal routes', () => {
     staticSites
   );
 
-  it('registers both hostnames, each to its own ops1 port, with TLS 1.2 floor and nothing else on the name', () => {
+  it('registers every hostname, each to its own ops1 port, with TLS 1.2 floor and nothing else on the name', () => {
     expect(blockOf(rendered, 'portal.publicpress.co.uk')).toContain(
       'reverse_proxy 10.20.1.50:8301'
     );
@@ -1882,6 +1885,12 @@ describe('the owner console and tenant portal routes', () => {
     expect(block.match(/reverse_proxy/g)).toHaveLength(1);
     expect(block).toContain('max_size 1MiB');
     expect(rendered).not.toContain('id.branchleft.co.uk');
+  });
+
+  it('renders no route for the front door hostname or ops1 port 8304 until the front door is switched on', () => {
+    expect(blockOf(rendered, FRONT_DOOR_HOSTNAME)).toBe('');
+    expect(rendered).not.toContain(FRONT_DOOR_HOSTNAME);
+    expect(rendered).not.toContain('10.20.1.50:8304');
   });
 
   it('routes the status hostname to the status page on ops1, port 8303, and no other port', () => {

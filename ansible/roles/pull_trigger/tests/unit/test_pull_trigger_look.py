@@ -1189,6 +1189,11 @@ class SshPublicKeyTests(unittest.TestCase):
 
     def test_only_the_exact_path_is_accepted(self) -> None:
         self.assertEqual([], refusals_of(declaration(SSH_FACT)))
+        for allowed_path in (
+            "/etc/branchleft/broker-tunnel/id_ed25519.pub",
+            "/etc/ssh/ssh_host_ed25519_key.pub",
+        ):
+            self.assertEqual([], refusals_of(declaration(with_fact(SSH_FACT, path=allowed_path))))
         hostile = [
             "/etc/branchleft/provisioning-controller/other.pub",
             "/etc/branchleft/provisioning-controller/*",
@@ -1198,6 +1203,8 @@ class SshPublicKeyTests(unittest.TestCase):
             "/etc/branchleft/provisioning-controller/ssh.pub\n",
             "/etc/branchleft/host-inputs.json",
             "/etc/branchleft/provisioning-controller/../ssh.pub",
+            "/etc/branchleft/broker-tunnel/id_ed25519",
+            "/etc/ssh/ssh_host_ed25519_key",
             "",
             7,
         ]
@@ -1266,12 +1273,13 @@ class SshPublicKeyTests(unittest.TestCase):
                     lines = self.looker().lines(parsed, PLAY)
                 self.assertIn(f"result={word}", lines[0])
 
-    def test_the_list_of_readable_key_files_is_closed_to_two_public_keys(self) -> None:
-        """The controller's key and the host's own ed25519 host key, each a `.pub`, nothing else."""
+    def test_the_list_of_readable_key_files_is_closed_to_three_public_keys(self) -> None:
+        """The controller's key, ops1's broker tunnel key and the host's ed25519 key, all `.pub`."""
         self.assertEqual(
             frozenset(
                 {
                     "/etc/branchleft/provisioning-controller/ssh.pub",
+                    "/etc/branchleft/broker-tunnel/id_ed25519.pub",
                     "/etc/ssh/ssh_host_ed25519_key.pub",
                 }
             ),
@@ -1343,7 +1351,8 @@ class SshPublicKeyTests(unittest.TestCase):
                 self.assertEqual(f"ansible/playbooks/{host}.yml", declared[0].playbook)
                 self.assertEqual("/etc/ssh/ssh_host_ed25519_key.pub", declared[0].path)
         keyed = [f for f in facts if f.kind is trigger.LookKind.SSH_PUBLIC_KEY]
-        self.assertEqual(len(hosts) + 1, len(keyed))
+        # The eight host keys, the provisioning controller's key and ops1's broker tunnel key.
+        self.assertEqual(len(hosts) + 2, len(keyed))
 
 
 UPTIME_FACT = {
@@ -1386,8 +1395,11 @@ def uptime_report(**changes: object) -> dict[str, object]:
     return report
 
 
-class UptimeReportTests(unittest.TestCase):
-    """The figures a uptime_90d fact may print: each endpoint's key and percentage, and the time."""
+class UptimeFixtures(unittest.TestCase):
+    """Shared fixtures for the uptime look tests: a report directory, sample files and look lines.
+
+    Holds no tests itself, so each test below runs exactly once, in the class that owns it.
+    """
 
     def setUp(self) -> None:
         """Make a directory for the report files and a stand-in systemctl."""
@@ -1434,6 +1446,10 @@ class UptimeReportTests(unittest.TestCase):
     def write(self, body: str) -> None:
         """Write the report file with the given text."""
         self.report.write_text(body, encoding="utf-8")
+
+
+class UptimeReportTests(UptimeFixtures):
+    """The figures a uptime_90d fact may print: each endpoint's key and percentage, and the time."""
 
     def test_only_the_exact_report_path_is_accepted(self) -> None:
         self.assertEqual([], refusals_of(declaration(UPTIME_FACT)))
@@ -1625,6 +1641,55 @@ class UptimeReportTests(unittest.TestCase):
         line = self.lines_for(UPTIME_FACT, self.report)[0]
         self.assertIn(f"result=sites_example-site=100.0000 test_test=0.0000 {GENERATED}", line)
         self.assertNotIn("-0", line)
+
+
+COVERAGE_FACT = {**UPTIME_FACT, "name": "ops1-uptime-coverage", "kind": "uptime_coverage"}
+FULL_WINDOW = 129_600  # 90 days at one probe a minute
+
+
+class UptimeCoverageTests(UptimeFixtures):
+    """The samples the look counted over the samples a full window holds, per endpoint."""
+
+    def test_coverage_prints_counted_over_expected_and_the_time(self) -> None:
+        self.write(json.dumps(uptime_report()))
+        line = self.lines_for(COVERAGE_FACT, self.report)[0]
+        self.assertEqual(
+            "look issue=2103 name=ops1-uptime-coverage kind=uptime_coverage "
+            f"result=sites_example-site=9/{FULL_WINDOW} test_test=4/{FULL_WINDOW} {GENERATED}",
+            line,
+        )
+
+    def test_a_seeded_gap_prints_reduced_coverage(self) -> None:
+        # A control: one endpoint with a 600-probe gap (10 hours) inside its 90-day window. The
+        # report and the look's count agree on 129000 samples, so the look prints 129000 of 129600.
+        generated = calendar.timegm(time.strptime(GENERATED, "%Y-%m-%dT%H:%M:%SZ"))
+        lines = [f"{generated - 60 * n}\t1" for n in range(FULL_WINDOW) if not 1000 <= n < 1600]
+        report = uptime_report()
+        report["endpoints"][0].update(  # type: ignore[index]
+            samples=len(lines), successes=len(lines), uptime_percent=100.0
+        )
+        self.write_samples(report, test_test=lines)
+        self.write(json.dumps(report))
+        line = self.lines_for(COVERAGE_FACT, self.report)[0]
+        self.assertIn(f"test_test={len(lines)}/{FULL_WINDOW}", line)
+        self.assertNotIn(f"test_test={FULL_WINDOW}/{FULL_WINDOW}", line)
+
+    def test_no_gap_prints_full_coverage(self) -> None:
+        generated = calendar.timegm(time.strptime(GENERATED, "%Y-%m-%dT%H:%M:%SZ"))
+        lines = [f"{generated - 60 * n}\t1" for n in range(FULL_WINDOW)]
+        report = uptime_report()
+        report["endpoints"][0].update(  # type: ignore[index]
+            samples=FULL_WINDOW, successes=FULL_WINDOW, uptime_percent=100.0
+        )
+        self.write_samples(report, test_test=lines)
+        self.write(json.dumps(report))
+        line = self.lines_for(COVERAGE_FACT, self.report)[0]
+        self.assertIn(f"test_test={FULL_WINDOW}/{FULL_WINDOW}", line)
+
+    def test_a_report_expected_count_other_than_a_full_window_is_a_mismatch(self) -> None:
+        one = uptime_report()["endpoints"][0]  # type: ignore[index]
+        self.write(json.dumps(uptime_report(endpoints=[{**one, "expected_samples": 60}])))
+        self.assertIn("result=count-mismatch", self.lines_for(COVERAGE_FACT, self.report)[0])
 
 
 if __name__ == "__main__":

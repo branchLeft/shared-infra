@@ -97,8 +97,12 @@ writing either directory.
 
 The lock directory must exist before the unit's namespace is built, and must be root's: the
 wrapper opens a lock file in it for writing, as root, so a directory the broker owned would let
-the broker plant a link. The unit makes it with `ExecStartPre=+`, which runs outside the
-sandbox. `RuntimeDirectory=` is not used, because it would make the directory the broker's.
+the broker plant a link. systemd-tmpfiles makes it from `/etc/tmpfiles.d/branchleft-broker.conf`
+(`d /run/branchleft 0755 root root -`), at boot, and the role runs the same line on each apply. The
+unit cannot make it itself: `ReadWritePaths=` needs the directory before the namespace is built, so an
+`ExecStartPre` that creates it fails the start with 226/NAMESPACE (ghost-platform PR 1472 proved this on
+a real boot). The unit orders after `systemd-tmpfiles-setup.service`. `RuntimeDirectory=` is not used,
+because it would make the directory the broker's.
 `/var/lib/docker/volumes` must exist, as Docker makes it; a host without it fails the unit at
 start with status 226, as the upstream unit documents. `tests/unit/test_broker_deploy_sandbox.py`
 holds the list, its parents, and the wrapper's own two constants.
@@ -133,8 +137,9 @@ it is (see above).
   before anything is written and before the environment file is templated: while a release is carried,
   an empty value, or one that is not a plain address, stops the run and prints no value. The environment
   file task and the restart decision that reads its result hide their output (`no_log`, `diff: false`).
-  It is the owner's to place. It is not yet fed from the host's inputs file: demo1 has no `host_inputs`
-  row, so the value has to reach the role by a route the owner decides (see "Steps the role does not take").
+  It is the owner's to place. The host's inputs file feeds it: demo1's `host_inputs` row names it
+  (`ansible/roles/host_inputs/vars/main.yml`, demo1), and the loader passes it to the role. The owner writes
+  the value into that file (see "Steps the role does not take").
 
 [`meta/argument_specs.yml`](meta/argument_specs.yml) documents all of them. None
 of them is a secret. The private half of the key never reaches the role.

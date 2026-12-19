@@ -11,11 +11,16 @@
 - seed_host_inputs_tool
 - host_baseline
 - host_look
+- owner_login_keys
 - egress_nat
 - ci_login
 - deploy_verifier
 - deploy_tooling
 - deploy_slot_keys
 - tenant_onboarding
+# tenant_depart_entry follows tenant_entry: it is the departure counterpart and reads the same
+# inputs first. It is off unless the host's inputs turn it on, so while it is off the host's plan
+# adds no account, no rule and no key (see test_tenant_depart_entry_host.py).
 - tenant_entry
+- tenant_depart_entry
 - node_exporter

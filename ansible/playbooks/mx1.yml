@@ -50,6 +50,7 @@
     - role: ../roles/pull_trigger # noqa: role-name[path]
     - role: ../roles/host_inputs # noqa: role-name[path]
     - role: ../roles/host_baseline # noqa: role-name[path]
+    - role: ../roles/owner_login_keys # noqa: role-name[path]
     - role: ../roles/mx1_stack # noqa: role-name[path]
     - role: ../roles/mail_reconcilers # noqa: role-name[path]
     - role: ../roles/mx1_abuse_page # noqa: role-name[path]

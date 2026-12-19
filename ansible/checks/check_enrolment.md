@@ -29,7 +29,7 @@ file that owns it, and a loader it cannot read.
 
 It does not judge what a role does. The roles run as root, so a change to `roles/` can
 change what a host does with its signers, and this check does not see that.
-`.github/workflows/ansible-delivery.yml` calls the reusable gated apply in
+`.github/workflows/release.yml` calls the reusable gated apply in
 `branchLeft/github-workflows`, and the control on a role edit is the owner's deploy
 approval of that gated apply.
 

@@ -121,7 +121,7 @@ class WriteResultTest(unittest.TestCase):
                 json.loads((out / "result.json").read_text(encoding="utf-8")),
                 json.loads(rt.result_json(result)),
             )
-            self.assertEqual([p.name for p in out.iterdir()], ["result.json"])
+            self.assertEqual(sorted(p.name for p in out.iterdir()), ["result.json", "units.json"])
 
     def test_a_second_write_replaces_the_first(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

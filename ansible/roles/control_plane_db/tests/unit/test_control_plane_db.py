@@ -434,7 +434,7 @@ class DatabaseRulesTests(unittest.TestCase):
         self.assertIn("control_plane_db_hba_running.rc == 0", text)
         self.assertIn("REFUSED:", text)
 
-    def test_each_of_the_five_logins_is_looked_for_in_the_delivered_file(self) -> None:
+    def test_each_of_the_six_logins_is_looked_for_in_the_delivered_file(self) -> None:
         checks = [
             t for t in _tasks(ROLE / "tasks" / "_hba.yml") if "accepting rule" in str(t["name"])
         ]
@@ -451,6 +451,7 @@ class DatabaseRulesTests(unittest.TestCase):
                 "{{ control_plane_db_provisioner_login }}",
                 "{{ control_plane_db_migrator_login }}",
                 "{{ control_plane_db_documents_reader_login }}",
+                "{{ control_plane_db_prospect_login }}",
             ],
         )
         constants = _vars()
@@ -458,7 +459,7 @@ class DatabaseRulesTests(unittest.TestCase):
             constants["control_plane_db_provisioner_login"], "portal_provisioner_login"
         )
 
-    def test_provision_requires_all_five_logins_and_the_delivery_the_four_it_connects_as(
+    def test_provision_requires_all_six_logins_and_the_delivery_the_four_it_connects_as(
         self,
     ) -> None:
         """The delivery runs before the role that delivers a changed file, so a rule added in the
@@ -1345,6 +1346,76 @@ class PrincipalsTests(unittest.TestCase):
             if "provisioner" in str(entry["login"]):
                 self.assertNotIn("reissue_without_file", entry)
 
+    def test_the_front_doors_credential_is_the_one_kept_credential_a_container_reads(
+        self,
+    ) -> None:
+        """Only the prospect credential is group-readable; the others stay root-only."""
+        constants = _vars()
+        self.assertEqual(constants["control_plane_db_prospect_credential_owner"], "root")
+        self.assertEqual(constants["control_plane_db_prospect_credential_group"], "1000")
+        self.assertEqual(constants["control_plane_db_prospect_credential_mode"], "0640")
+        self.assertEqual(
+            constants["control_plane_db_prospect_credential_file"],
+            "{{ control_plane_db_config_dir }}/prospect-database-url",
+        )
+        entries = cast(list[dict[str, str]], constants["control_plane_db_new_logins"])
+        prospect = next(e for e in entries if e["login"].endswith("prospect_login }}"))
+        self.assertEqual(prospect["credential"], "{{ control_plane_db_prospect_credential_file }}")
+        # The module makes a kept credential root:root 0600 unless the login's entry names a group
+        # and mode (the documents reader's does); the front door's entry names none, so the plain
+        # apply relaxes it after.
+        keep = self._task(
+            "Keep the credential of each login the database lacks "
+            "and stage its password for the program"
+        )
+        module = cast(Task, keep["control_plane_db_new_login"])
+        self.assertEqual(
+            (module["owner"], module["group"], module["mode"]),
+            (
+                "root",
+                '{{ item.credential_group | default("root") }}',
+                '{{ item.credential_mode | default("0600") }}',
+            ),
+        )
+
+    def test_a_plain_apply_sets_the_front_doors_credential_when_it_exists_and_never_reads_it(
+        self,
+    ) -> None:
+        tasks = {str(t["name"]): t for t in _tasks(ROLE / "tasks" / "main.yml")}
+        look = tasks["Look at the credential the front door reads"]
+        self.assertEqual(
+            look["ansible.builtin.stat"],
+            {
+                "path": "{{ control_plane_db_prospect_credential_file }}",
+                "get_checksum": False,
+            },
+        )
+        fix = tasks["Let the front door's container read its login's credential through the group"]
+        self.assertEqual(
+            fix["ansible.builtin.file"],
+            {
+                "path": "{{ control_plane_db_prospect_credential_file }}",
+                "state": "file",
+                "owner": "{{ control_plane_db_prospect_credential_owner }}",
+                "group": "{{ control_plane_db_prospect_credential_group }}",
+                "mode": "{{ control_plane_db_prospect_credential_mode }}",
+            },
+        )
+        self.assertEqual(
+            fix["when"],
+            [
+                "control_plane_db_plain_apply | ansible.builtin.bool",
+                "control_plane_db_prospect_credential_stat.stat.exists",
+            ],
+        )
+        # A step names a tag and skips both: neither carries the always tag.
+        for task in (look, fix):
+            self.assertNotIn("tags", task)
+        # No other kept credential is ever given a group or mode by a task of this file.
+        text = _text("main.yml")
+        for other in ("provisioner-database-url", "migrator-database-url"):
+            self.assertNotIn(other, text)
+
     def test_the_staged_passwords_are_taken_off_the_disk_on_every_way_out(self) -> None:
         deliver = _text("_deliver.yml")
         cleanup = deliver.index("Remove the staged passwords of the logins")
@@ -1524,108 +1595,8 @@ class IdentityHostnameTests(unittest.TestCase):
         self.assertEqual(config["hostnames"], "{{ control_plane_db_identity_hostnames }}")
 
 
-class JourneyUserTests(unittest.TestCase):
-    """The journey test user's password file, its directory, and the reconciler's sign-in URL."""
-
-    def _journey_directory_task(self) -> Task:
-        matches = [
-            t
-            for t in _tasks(ROLE / "tasks" / "_identity.yml")
-            if _module(t) == "file"
-            and cast(Task, t["ansible.builtin.file"]).get("path")
-            == "{{ control_plane_db_journey_dir }}"
-        ]
-        self.assertEqual(len(matches), 1)
-        return matches[0]
-
-    def test_the_journey_directory_is_declared_root_owned_and_mode_0700(self) -> None:
-        self.assertEqual(
-            _vars()["control_plane_db_journey_dir"],
-            "/var/lib/branchleft/control-plane/journey",
-        )
-        task = self._journey_directory_task()
-        args = cast(Task, task["ansible.builtin.file"])
-        self.assertEqual(args["state"], "directory")
-        self.assertEqual(args["owner"], "root")
-        self.assertEqual(args["group"], "root")
-        self.assertEqual(args["mode"], "0700")
-
-    def test_the_journey_directory_is_made_before_the_reconciler_runs(self) -> None:
-        names = _names(ROLE / "tasks" / "_identity.yml")
-        made = names.index(str(self._journey_directory_task()["name"]))
-        self.assertLess(made, names.index("Run the identity reconciler"))
-
-    def test_the_test_user_is_an_input_that_defaults_to_nothing(self) -> None:
-        defaults = cast(dict[str, object], _load(ROLE / "defaults" / "main.yml"))
-        self.assertIsNone(defaults["control_plane_db_identity_journey_user"])
-
-    def test_the_configuration_declares_the_test_user_only_when_it_is_set(self) -> None:
-        config = _vars()["control_plane_db_identity_config"]
-        self.assertIsInstance(config, str)
-        self.assertIn("journeyTestUser", cast(str, config))
-        self.assertIn("control_plane_db_identity_journey_user", cast(str, config))
-        self.assertIn("if control_plane_db_identity_journey_user", cast(str, config))
-
-    def test_the_reconciler_is_given_the_password_file_inside_the_journey_mount_only_when_declared(
-        self,
-    ) -> None:
-        text = _text("_identity.yml")
-        self.assertIn(
-            "'ZITADEL_JOURNEY_PASSWORD_FILE=/work/' ~ control_plane_db_journey_password_name", text
-        )
-        self.assertIn("if control_plane_db_identity_journey_user", text)
-        self.assertNotIn("journey_dir ~ ':", text)
-
-    def test_a_second_run_mounts_the_installed_file_read_only_and_points_at_it(self) -> None:
-        # The work directory is fresh on every run, so once the file is installed the
-        # reconciler must see it again. It is mounted read-only from the root-only path.
-        text = _text("_identity.yml")
-        self.assertIn(
-            "'-v', control_plane_db_journey_password_file ~ ':/journey/' "
-            "~ control_plane_db_journey_password_name ~ ':ro'",
-            text,
-        )
-        self.assertIn(
-            "'ZITADEL_JOURNEY_PASSWORD_FILE=/journey/' ~ control_plane_db_journey_password_name",
-            text,
-        )
-        self.assertIn("control_plane_db_journey_installed_stat.stat.exists", text)
-
-    def test_the_installed_file_is_looked_for_before_the_run_and_only_read_by_stat(self) -> None:
-        names = _names(ROLE / "tasks" / "_identity.yml")
-        look = next(
-            t
-            for t in _tasks(ROLE / "tasks" / "_identity.yml")
-            if cast(Task, t.get("ansible.builtin.stat") or {}).get("path")
-            == "{{ control_plane_db_journey_password_file }}"
-        )
-        self.assertEqual(look["register"], "control_plane_db_journey_installed_stat")
-        self.assertIs(cast(Task, look["ansible.builtin.stat"])["get_checksum"], False)
-        self.assertLess(names.index(str(look["name"])), names.index("Run the identity reconciler"))
-
-    def test_the_password_file_is_installed_root_only_from_the_work_directory_after_the_run(
-        self,
-    ) -> None:
-        names = _names(ROLE / "tasks" / "_identity.yml")
-        install = next(
-            t
-            for t in _tasks(ROLE / "tasks" / "_identity.yml")
-            if cast(Task, t.get("ansible.builtin.copy") or {}).get("dest")
-            == "{{ control_plane_db_journey_password_file }}"
-        )
-        args = cast(Task, install["ansible.builtin.copy"])
-        self.assertEqual(args["src"], "{{ control_plane_db_journey_staged_file }}")
-        self.assertIs(args["remote_src"], True)
-        self.assertEqual(args["owner"], "root")
-        self.assertEqual(args["group"], "root")
-        self.assertEqual(args["mode"], "0400")
-        self.assertIs(install.get("no_log"), True)
-        run = names.index("Run the identity reconciler")
-        self.assertLess(run, names.index(str(install["name"])))
-        self.assertLess(
-            names.index(str(install["name"])),
-            names.index("Refuse a reconciler run that failed or reported drift"),
-        )
+class SignInUrlTests(unittest.TestCase):
+    """The reconciler reaches the sign-in service on loopback, on the host network."""
 
     def test_the_sign_in_url_is_the_identity_hostname_pinned_to_loopback_on_the_host_network(
         self,

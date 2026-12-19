@@ -65,9 +65,9 @@ class EdgetEdgeStackSwitch(unittest.TestCase):
             # The switch is the first term of each include's condition, so a false switch skips it.
             self.assertTrue(str(task.get("when")).startswith(f"{SWITCH} and "))
 
-    def test_the_owner_file_ships_the_switch_off_for_edget(self) -> None:
+    def test_the_owner_file_switches_the_stack_on_for_edget(self) -> None:
         doc = _mapping(_load(ANSIBLE / "owner_vars" / "edget.yml"))
-        self.assertIs(doc.get(SWITCH), False)
+        self.assertIs(doc.get(SWITCH), True)
 
     def test_edge1_owner_file_has_no_switch_so_its_edge_stack_applies(self) -> None:
         doc = _mapping(_load(ANSIBLE / "owner_vars" / "edge1.yml"))

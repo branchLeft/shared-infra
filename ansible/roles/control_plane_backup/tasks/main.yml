@@ -32,6 +32,9 @@
 
 # The copy runs the program's own install-time check on a temporary file first, so a
 # program that does not load is never installed and the previous one stays.
+# diff: false (ANS-16): the program's container-exec line matches the plan's secret scan
+# and its diff would be withheld. That line reads the database password inside the
+# container's environment; the password is never on this host or in an argument list.
 - name: Install the program after its own check passes
   ansible.builtin.copy:
     src: '{{ control_plane_backup_program_name }}'
@@ -40,6 +43,7 @@
     group: root
     mode: '0755'
     validate: /usr/bin/python3 -I %s --check
+  diff: false
 
 # The failure unit is first, so the service never names a unit that is not yet there.
 - name: Install the service, the failure unit and the timer units
@@ -88,6 +92,46 @@
     quiet: true
   when: control_plane_backup_timer_enabled | bool
 
+# The program refuses an empty or incomplete file, but only at 02:40. The plan checks
+# the names here, in check mode too. The file's content is read to find which names
+# hold a value, so every task that touches it is no_log: no value is ever printed.
+# Only variable names reach the output.
+- name: Read the state-copy environment file to find which variables hold a value
+  ansible.builtin.slurp:
+    src: '{{ control_plane_backup_env_file }}'
+  register: control_plane_backup_env_content
+  no_log: true
+  when: control_plane_backup_timer_enabled | bool
+
+# The block's always section runs after the assert, also when the assert fails, and
+# replaces the registered file content with an empty value (the pattern backup_restore
+# uses for its secret read). The file's secret text is not kept in play memory after the check.
+- name: Check the state-copy variables, then forget the file's content
+  when: control_plane_backup_timer_enabled | bool
+  block:
+    - name: List the state-copy variables the program needs that hold no value
+      ansible.builtin.set_fact:
+        control_plane_backup_env_missing: >-
+          {{ control_plane_backup_env_required
+             | difference(((control_plane_backup_env_content.content | b64decode)
+                            | regex_findall('^\s*(STATE_COPY_[A-Z0-9_]+)=\S', multiline=true))) }}
+      no_log: true
+
+    - name: Refuse the timer while a state-copy variable the program needs holds no value
+      ansible.builtin.assert:
+        that:
+          - control_plane_backup_env_missing | length == 0
+        fail_msg: >-
+          control_plane_backup refused to enable the timer: the state-copy environment file
+          has no value for {{ control_plane_backup_env_missing | join(', ') }}. Names only;
+          no value is shown. Apply backup_restore with its inputs and secret files in place.
+        quiet: true
+  always:
+    - name: Forget the state-copy environment content
+      ansible.builtin.set_fact:
+        control_plane_backup_env_content: {}
+      no_log: true
+
 # A timer the host already has on is left alone unless control_plane_backup_timer_may_disable
 # is true: with the defaults this task does nothing, so a first apply cannot stop
 # nightly backups that were enabled by hand.
@@ -99,3 +143,28 @@
   when:
     - control_plane_backup_timer_stat.stat.exists
     - control_plane_backup_timer_enabled | bool or control_plane_backup_timer_may_disable | bool
+
+# The textfile directory the node exporter reads. node_exporter makes the same directory with the
+# same owner and mode; this makes it too, so the switch below is written whichever role ran first.
+- name: Make sure the textfile directory the exporter reads exists
+  ansible.builtin.file:
+    path: '{{ control_plane_backup_metrics_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+# The switch the alert rule ControlPlaneBackupNoRecentSuccess reads. It is written on every
+# apply, so it exists before the first run: 1 when the timer is asked on, 0 when it is off.
+# Written last, so a refused timer (the assert above) leaves the file at its old value. Its
+# own file, because the program rewrites its success file from the lines it can read.
+- name: Write the timer switch the alert rule reads
+  ansible.builtin.copy:
+    dest: '{{ control_plane_backup_metrics_dir }}/{{ control_plane_backup_enabled_file }}'
+    content: |
+      # HELP control_plane_backup_enabled 1 when the control-plane backup timer is asked on, 0 when it is off.
+      # TYPE control_plane_backup_enabled gauge
+      control_plane_backup_enabled {{ control_plane_backup_timer_enabled | bool | int }}
+    owner: root
+    group: root
+    mode: '0644'

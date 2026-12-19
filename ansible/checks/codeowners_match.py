@@ -64,7 +64,6 @@ SAMPLES: tuple[Sample, ...] = (
     # GitHub workflows, actions, scripts and settings, and the review rule itself.
     Sample(".github/CODEOWNERS", "rule: the review rule itself", True),
     Sample(".github/workflows/ci.yml", "github: a workflow with required checks", True),
-    Sample(".github/workflows/ansible-delivery.yml", "github: the deploy workflow", True),
     Sample(".github/workflows/standards.yml", "rule: the required Standards gates", True),
     Sample(".github/workflows/docs-lint.yml", "rule: the required docs-lint", True),
     Sample(".github/actions/ci-skip/action.yml", "github: an action", True),

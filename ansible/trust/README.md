@@ -23,7 +23,7 @@ push, so a commit of `main` is not what it applies. The limit for demo1 is in
   trust file here is the owner's merge. This README is a document, and CODEOWNERS releases
   the Markdown under this directory.
 - The check does not stop a role edit. A role runs as root and can set the list
-  in code. `.github/workflows/ansible-delivery.yml` calls the reusable gated apply in
+  in code. `.github/workflows/release.yml` calls the reusable gated apply in
   `branchLeft/github-workflows`, and the control on a role edit is the owner's deploy
   approval of that gated apply.
 

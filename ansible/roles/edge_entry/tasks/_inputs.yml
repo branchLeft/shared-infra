@@ -1,0 +1,17 @@
+---
+# The messages name the input and the rule and never print a value. The key is a public half and
+# still private to the estate, so a message carries no part of it. No assertion loops: a failed
+# loop prints its item, which here would be a key.
+- name: Find out whether the key is one plausible public key
+  ansible.builtin.set_fact:
+    edge_entry_key_ok: "{{ (edge_entry_key | default('')) is string and ((edge_entry_key | default('')) | regex_search(edge_entry_key_pattern)) is not none }}"
+  no_log: true
+
+- name: Refuse a key that is absent, or not one ed25519 public key on one line
+  ansible.builtin.assert:
+    that:
+      - edge_entry_key_ok | bool
+    quiet: true
+    fail_msg: >-
+      edge_entry_key is absent, or is not one public key on one line: an ed25519 key, a base64 body
+      of the length that type has, an optional comment of printable ASCII, and no options in front.

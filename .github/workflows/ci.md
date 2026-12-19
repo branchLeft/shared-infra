@@ -236,11 +236,15 @@ previews, and a difference makes the stack unreadable, so a preview that wrote s
 that began after the guard read, would be seen. The verdict of a stack, by
 `scripts/pulumi_drift_verdict.py`:
 
-- `CLEAN`: the preview succeeded, the state did not change, the shared `plan-has-changes` action
-  says the plan changes nothing, and no step is a change.
-- `DRIFT`: a create, update, replace or delete is listed, or `plan-has-changes` says there is a
-  change (an output-only difference, or a plan shape it does not understand; its line in the job
-  summary says which).
+- `CLEAN`: the preview succeeded, the state did not change, and the engine lists no step that
+  creates, updates, replaces or deletes a resource. The shared `plan-has-changes` action's answer is
+  then a note in the `Why` cell, not a verdict: a plan shape it does not understand is not drift.
+  The preview cannot say which output differs (a new state holds none), so an output difference is
+  seen only as that note.
+- `DRIFT`: a create, update, replace or delete is listed (the `Why` cell names the resource, its
+  type, and the names of the properties that differ), or, for `network` and `estate` only, which
+  other stacks read through a StackReference, `plan-has-changes` says a change and no step shows one:
+  the rule is by stack, so that stack's next apply may change a server. The reason says so.
 - `SKIPPED`: the guard found an apply or state change for the stack in flight. The overview names the
   run it deferred to. Not red.
 - `UNREADABLE`: the preview failed or reported an error diagnostic (its first line is shown), the state
@@ -250,15 +254,17 @@ that began after the guard read, would be seen. The verdict of a stack, by
 The `overview` job prints one table (stack, verdict, changes by operation) and is red unless every
 stack is `CLEAN` or `SKIPPED`. A red scheduled run is the signal: the workflow files no issue and
 holds no write permission, as for the Ansible drift check. The tables hold operation names and
-counts only. The other lines a job summary can hold are the shared action's reason line, which names
-key names, operation names and resource type tokens, and the first line of a preview error
-diagnostic, cleaned to plain text and cut at 120 characters; no resource name, address or value is
-printed by this workflow.
+counts only, and the `Why` column names what a drift lists: each resource's type and name, and the
+names (never the values) of the properties that differ. A resource name is printed only
+as plain characters; anything else is `?`. The first line of a preview error diagnostic is shown
+for a failed preview, cleaned and cut at 120 characters, with an address, a mail address and a
+secret-shaped run replaced by `?`. The line is not value-free: other text of the error is printed.
 
-Reading a red run: open the stack's own job summary. A stack with a change merged and waiting for
-its apply approval is `SKIPPED` while that run waits, not `DRIFT`; once the apply has finished, the
-next night's check compares the running state with the code. A `DRIFT` with no change listed by
-operation is an output or a plan shape the action does not understand. The first night after this
-check was added may be red on every stack, because the shared action has never read a preview taken
-with `--refresh`: read each stack's job summary for the action's reason line, which names what it did
-not recognise.
+Reading a red run: open the stack's own job summary, or the overview's `Why` cell. A stack with a
+change merged and waiting for its apply approval is `SKIPPED` while that run waits, not `DRIFT`;
+once the apply has finished, the next night's check compares the running state with the code. An
+`UNREADABLE` whose `Why` says a step of a kind the check does not know, or that the change summary
+does not count the steps, is a preview the check could not read in full, not a change. The first night after this
+check was added may be red on network and estate, where the shared action's `true` with no changing
+step is DRIFT, because the shared action has never read a preview taken with `--refresh`: read each
+stack's job summary for the action's reason line, which names what it did not recognise.

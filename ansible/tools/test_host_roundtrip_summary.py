@@ -844,6 +844,57 @@ class NothingProvenTest(unittest.TestCase):
         ):
             check()
 
+    OLDER, NEWER = "a" * 40, "b" * 40
+
+    def named(self, result: object, *pair: str) -> str:
+        argv = [self.write(result), "--annotate"]
+        if pair:
+            argv += ["--older", pair[0], "--newer", pair[1]]
+        return self.run_main(argv)[1]
+
+    def test_a_clean_leg_and_a_leg_that_changed_nothing_name_their_pair_for_a_later_night(
+        self,
+    ) -> None:
+        clean = self.named(schema_two(summary.CLEAN), self.OLDER, self.NEWER)
+        self.assertEqual(
+            clean,
+            f"::notice title={summary.TESTED_TITLE}::standing=clean "
+            f"older={self.OLDER} newer={self.NEWER}\n",
+        )
+        nothing = self.named(schema_two(summary.CLEAN_NOTHING_CHANGED), self.OLDER, self.NEWER)
+        self.assertEqual(nothing.splitlines()[0], summary.NOTICE)
+        self.assertIn("standing=nothing changed older=", nothing.splitlines()[1])
+
+    def test_a_leftover_names_its_pair_as_a_leftover_never_as_clean(self) -> None:
+        text = self.named(self.CASES["leftover"][0], self.OLDER, self.NEWER)
+        self.assertEqual(
+            text,
+            f"::notice title={summary.TESTED_TITLE}::standing=leftover "
+            f"older={self.OLDER} newer={self.NEWER}\n",
+        )
+
+    def test_a_failure_or_a_short_id_names_no_pair(self) -> None:
+        for name in ("not proven", "not understood"):
+            with self.subTest(name):
+                self.assertEqual(self.named(self.CASES[name][0], self.OLDER, self.NEWER), "")
+        self.assertEqual(self.named(schema_two(summary.CLEAN), "abc1234", "def5678"), "")
+        self.assertEqual(self.named(schema_two(summary.CLEAN)), "")
+
+    def test_sabotage_a_leftover_named_as_clean_is_red(self) -> None:
+        def check() -> None:
+            if "standing=clean" in self.named(self.CASES["leftover"][0], self.OLDER, self.NEWER):
+                self.fail("fail-open: a pair with a leftover was named as proven clean")
+
+        check()
+        original = summary.tested_notice
+        with (
+            mock.patch.object(
+                summary, "tested_notice", lambda _stood, o, n: original(summary.STAND_CLEAN, o, n)
+            ),
+            self.assertRaisesRegex(AssertionError, "fail-open: a pair with a leftover"),
+        ):
+            check()
+
     def test_the_proof_file_says_what_the_leg_stood_at_and_whether_it_proved_something(
         self,
     ) -> None:

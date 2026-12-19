@@ -1,0 +1,23 @@
+---
+# A play shaped like a host's: the role, a task of a role that comes after it, then the last task of
+# the play, which ends the run red on the problem the role recorded. The verify play runs it for real
+# with the reconciler reporting drift, to show that the run goes on to the later role, leaves the
+# identifiers file as it was, and ends red with the plain message.
+- name: A host's play
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Apply the role
+      ansible.builtin.include_role:
+        name: branchleft.control_plane
+
+    - name: A task of a role that comes after it
+      ansible.builtin.copy:
+        content: the later role ran
+        dest: /var/tmp/fake-docker/later-ran
+        mode: '0644'
+  post_tasks:
+    - name: End the run red when the identity step did not complete
+      ansible.builtin.fail:
+        msg: '{{ control_plane_identity_problem }}'
+      when: control_plane_identity_problem | default('') | length > 0

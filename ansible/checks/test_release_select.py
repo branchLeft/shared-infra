@@ -729,7 +729,8 @@ class SelectionAgrees(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 write(root / R / "lender" / "tasks" / "main.yml", TASK)
-                write(root / R / "borrower" / "tasks" / "main.yml", TASK + f"# {sample}\n")
+                # A quoted value: a comment names nothing, so it cannot hold the form under test.
+                write(root / R / "borrower" / "tasks" / "main.yml", TASK + f'note: "{sample}"\n')
                 in_ci = (
                     "ansible/roles/borrower"
                     in ci_select.text_references(root)["ansible/roles/lender"]

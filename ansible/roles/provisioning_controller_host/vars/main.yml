@@ -38,6 +38,31 @@ provisioning_controller_host_run_state_file: /var/lib/branchleft/provisioning-co
 provisioning_controller_host_inputs_dir: /var/lib/branchleft/provisioning-controller/inputs
 provisioning_controller_host_secrets_file: /var/lib/branchleft/provisioning-controller/inputs/secrets.json
 provisioning_controller_host_stack_file: /var/lib/branchleft/provisioning-controller/inputs/stack.json
+# The controller's copy of the provisioning API's owners file: each approved Essentials tenant's owner
+# address, in the shape the controller reads (sshEntry.inputs.ownersFile). The relay program writes it,
+# as the controller's account, mode 0600 (files/provisioning_controller_relay.py --owners); this role
+# never reads, copies or templates it. The key that names it is gated (defaults, owners_key_enabled).
+provisioning_controller_host_owners_file: /var/lib/branchleft/provisioning-controller/inputs/owners.json
+# sshEntry.inputs.ownersFile is written to the controller's config only when this is true. An older
+# controller refuses the whole run configuration on an unknown key in sshEntry.inputs (its parser's
+# "sshEntry.inputs has unknown keys"), so the key goes on only with a bundle that reads it. This is
+# code, not an owner input: it is flipped in the same change that moves the bundle digest to a release
+# that reads the key. False until then.
+provisioning_controller_host_owners_key_enabled: false
+# Where the controller reads its tenants and approvals: the two files above (off, the default), or the
+# portal database (on). On, the config names source "database" and neither file; the controller refuses
+# a configuration that names both. The login's secret is a file the owner places beside the state
+# directory; the role only checks it exists and never reads it. Off, nothing below is used.
+provisioning_controller_host_database_enabled: false
+# The connection the controller makes as the portal_controller role's login (no secret here). They stay
+# empty until the owner sets them, before the switch is turned on; the role refuses an empty one.
+provisioning_controller_host_database_host: ''
+provisioning_controller_host_database_port: 5432
+provisioning_controller_host_database_name: ''
+provisioning_controller_host_database_user: ''
+provisioning_controller_host_database_password_file: /var/lib/branchleft/provisioning-controller/database-password
+# A CA file for verified TLS; empty means the system's authorities.
+provisioning_controller_host_database_tls_ca_file: ''
 # Where the stack passphrase of each tenant waits, one file each, for the escrow bucket's step.
 provisioning_controller_host_escrow_dir: /var/lib/branchleft/provisioning-controller/escrow
 # Where the database password minted on db-t1 waits, one file per slot, until render-host-secrets
@@ -114,6 +139,10 @@ provisioning_controller_host_units:
   - '{{ provisioning_controller_host_timer_unit }}'
   - '{{ provisioning_controller_host_relay_path_unit }}'
   - '{{ provisioning_controller_host_relay_service_unit }}'
+# The unit the role copies in its own task, so a change to it restarts it (tasks/main.yml). Named here
+# so the plan-diff scan can resolve the loop that leaves it out.
+provisioning_controller_host_units_own:
+  - '{{ provisioning_controller_host_relay_path_unit }}'
 # The units whose diff the plan does not show: the service unit names the ssh key to systemd with a
 # directive whose name the plan's secret scan reads as a credential assignment, and the directive
 # cannot be reworded (ANS-16, owner ruling: choice A). The other two units are delivered by a task
@@ -157,3 +186,13 @@ provisioning_controller_host_secrets_template: |
   GHOST_S3_ACCESS_KEY_ID=
   GHOST_S3_SECRET_ACCESS_KEY=
   GHOST_OWNER_EMAIL=
+
+# The placement recorder: the program that hands the controller's placement report to the portal.
+# Installed root's, mode 0700, by tasks/main.yml after its sha256 is checked. Installing it starts nothing;
+# its units come in a later change.
+# The ghost-platform commit the vendored recorder (files/ghost-platform) is taken from. The checker
+# ansible/checks/check_vendored_ghost_platform.py fetches it and fails on any byte that differs.
+provisioning_controller_host_source_sha: 5c2519bf785d670f753ba131af674c3fc5da8a5b
+provisioning_controller_host_recorder_source: ghost-platform/portal/host/branchleft-placement-record.py
+provisioning_controller_host_recorder_program: /usr/local/sbin/branchleft-placement-record
+provisioning_controller_host_recorder_sha256: e0c4df429d25da61ce361dabe66700015fb7370e2a9bae52f40b27fd7d5a97c9

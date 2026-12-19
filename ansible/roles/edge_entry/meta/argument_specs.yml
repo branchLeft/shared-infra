@@ -1,0 +1,28 @@
+---
+argument_specs:
+  main:
+    short_description: Install the tenant edge's entry account, its one-command sudoers file and its one forced-command key line
+    description: >-
+      Makes an account of its own for the controller's key (no password can match, a shell only
+      because sshd runs a forced command through one), installs its sudoers file (one grant: the
+      entry program with the one argument that makes it read the request from sshd), and makes the
+      account's authorised keys exactly one line: the declared public key, restricted (no shell, no
+      terminal, no forwarding of any kind) and forced to that command. The program, which the
+      edge_stack role installs, is read and never written. Nothing here runs the program.
+    author: branchLeft
+    options:
+      edge_entry_enabled:
+        type: bool
+        default: false
+        description: >-
+          The owner's switch. false (the default) skips every task of the role. true makes the
+          account, the sudoers file and the key line, and refuses, changing nothing, until the
+          entry program is on the host and the key is a plain ed25519 public key.
+      edge_entry_key:
+        type: str
+        no_log: true
+        description: >-
+          The controller's public key: one ed25519 public key on one line, as ssh-keygen writes
+          it, with no options in front. Public, but treated as sensitive: no task prints it. No
+          default (ANS-7): it is read only when the role is switched on, and an absent, empty or
+          malformed value then stops the role by name.

@@ -19,14 +19,14 @@ delivered by the same role, `ansible/roles/edge_stack`, selected by
    (`hetzner/edge/render.md`, "Host scope of the Ghost files"). `render.test.ts` scans every
    rendered and every committed file for every name the estate registry serves or
    redirects, and for the estate's domain, and fails on one.
-2. **One catch-all and no site.** The Caddyfile has the same global options and probe
-   listeners as the estate's, a metrics listener, and one block on `:80` that answers
-   every request no tenant block claims with 503 (the throttle and the bouncer in front,
-   no AppSec, which has nothing to inspect on a refused request). With no tenant block
-   the edge therefore answers 503 for every name and serves nothing. Tenant blocks and
-   on-demand certificates are #1802 and #3823; the catch-all is what an unregistered
-   name keeps getting after they land. No `:443` block is rendered, so a TLS handshake for
-   a name with no certificate fails and nothing is issued for it.
+2. **One catch-all, and one tenant site that holds no name.** The Caddyfile has the same
+   global options and probe listeners as the estate's, a metrics listener, one block on `:80`
+   that answers every request no route claims with 503 (the throttle and the bouncer in
+   front, no AppSec, which has nothing to inspect on a refused request), and one block on
+   `:443`, the tenant site. Both read the routes file the host holds (see "Tenant names are
+   data"); with no route the edge answers 503 for every name, redirects none and serves
+   nothing. The `:80` catch-all is what an unregistered name keeps getting, and the tenant
+   site completes a handshake only for a name the certificate check admits.
 3. **Fewer CrowdSec files.** The Nextcloud profile and the verified-session whitelist are
    the estate's and have no tenant counterpart yet: nothing on this edge is Nextcloud, and
    no site here verifies sessions with the edge. Compose does not mount a `parsers`
@@ -36,6 +36,110 @@ delivered by the same role, `ansible/roles/edge_stack`, selected by
 
 The posture is spelled out in `TENANT_POSTURE`, with the estate's values today, so a
 posture change on one edge does not move the other.
+
+## Tenant names are data
+
+No file here holds a tenant's name or backend. Two things the host holds decide what this edge
+serves, and both are written by one program, `branchleft-edge-entry`
+(`hetzner/edge-t/entry/`), under one lock, from the same descriptor files:
+
+- **The descriptor directory** (`/var/lib/branchleft/edge-descriptors`, one `<slug>.json` per
+  published tenant). The certificate check reads it and admits a name only if a descriptor
+  serves it.
+- **The routes file** (`/etc/branchleft/edge-tenants/routes.map`, Compose mounts the directory
+  read-only at `/etc/caddy-tenants`). One `<hostname> <address>:<port>` line per published
+  tenant. Caddy `map`s the request's Host to the backend on it. A Host it does not hold maps to
+  nothing and is answered 503; the proxy is reachable only through the match on a found backend.
+  The program writes a line only after it has checked the hostname and backend against the
+  patterns below, so the file is never Caddyfile text a descriptor could choose.
+
+A request is admitted, and routed, in this order:
+
+1. **TLS.** The handshake names a host (SNI). Caddy asks the certificate check
+   (`http://odask:9000/`, the compose service that part of the work adds) whether it is served,
+   before any order. A refusal, or no answer, fails the handshake and nothing is issued. No
+   check is running today, so no handshake completes and no certificate is ordered.
+2. **Strict SNI.** The server `tenant_https` refuses with 421 a request whose Host is not the name
+   the handshake asked for, so a certificate for one tenant's name never carries a request for
+   another's backend.
+3. **The route.** The Host is looked up in the routes file; a name admitted by the check and
+   missing from the file is 503, and so is a spelling the file does not hold (upper case).
+4. **The protections.** Throttle, bouncer, AppSec, the Ghost setup refusal, the break-glass strip,
+   the upload guard and the blocked page are the estate's own lines for a Ghost site. What the
+   estate takes from its registry per site, and this edge will take from the descriptor, is not
+   read yet: the content policy and its script hashes, the passphrase gate, the request body limit
+   (`TENANT_REQUEST_BODY_MAX`, one value for every tenant until then) and the path exemptions.
+   Until the first of those lands no tenant name is to be published.
+
+### What the program refuses
+
+`publish SLUG` takes one descriptor on stdin (64 KiB at most) and writes nothing unless all of
+these hold: the slug matches `^[a-z0-9-]{1,63}$` and the descriptor's `slug`; `kind` is `tenant`;
+the hostname is a plain name by render-core's own rules (`ours`: a label under the platform zone;
+`theirs`: a name outside every domain the estate owns, no upper case, no trailing dot, no
+numeric last label); `siteUrl` is exactly `https://` and that name; `appHostIp` is **the tenant
+address of an app host, one the host's addresses file (below) holds** and not merely a private one
+(this edge's own address answers with Caddy's metrics, under a customer's name), and the port of the
+live colour a whole number from 40000 to 40999, the ports the app host's claim gives to customer sites
+(250 blocks of four from 40000; colour a and colour b of any block are inside it), so no name is
+routed to an exporter, a database or a service of the host's own. **`live`** names the colour the name
+is served from, `a` or `b`; a descriptor without it is `a`, and any other value is refused. The name
+routes to `ports[live]`, so a swap to colour b moves the name with the container. The port of the
+live colour is required; with `live` of `b` `ports.a` need not be given, and is stored when it is. **No other tenant's descriptor
+already holds the name or the backend** (the estate renderer's two checks, one hostname and one
+backend per site, applied to data; the backend is the live port). It stores only what the edge reads (`kind`, `slug`, `siteUrl`,
+the hostname's own fields, `appHostIp`, `ports.a`, and `live` and `ports.b` when `live` is `b`, `version`): the file is world-readable, so an owner's
+address or a database setting in the descriptor it was given never lands. Exit codes: 0 done, and
+**Caddy is serving the result**; 1 refused, permanent; 2 usage; 3 failed on the host (a host file or
+directory is missing, a write failed, Caddy is down or did not take the change), which a retry heals.
+
+Two descriptors that share a name or a backend despite that (a file placed by hand) are served
+to neither: the routes file leaves both out, and the certificate check, which has no such rule
+today, still admits the name. Closing that is the check's own change.
+
+### What the host supplies
+
+- `/etc/branchleft/edge-zones.json`: `{"platformZone": "...", "ownedDomains": ["..."]}`, the two
+  values the certificate check also takes.
+- `/etc/branchleft/edge-targets.json`: `{"appHostIps": ["10.20.1.201", ...]}`, the tenant addresses of
+  the app hosts and nothing else. It is the one list of what a route may point at, so a new app host
+  is a line in the address plan (`TENANTS_HOST_IPS`) that the role renders here, and no code change.
+  It is root's: a regular file, not a link, owned by root, writable by no one else, each entry a
+  canonical RFC 1918 address. A file that is missing or unusable refuses every verb (exit 3) and
+  changes nothing, so a damaged file can never empty the routes.
+- `/var/lib/branchleft/edge-admin/`, root-owned, `0700`: where Caddy makes its admin socket.
+- `/opt/branchleft/edge/caddy/Caddyfile`: the file the container started from, which the program loads.
+
+The directories above and the program's install, its account and its forced-command key line are
+the roles'; the program refuses with exit 3 while either file is absent.
+
+### How a change is served
+
+Caddy reads the routes file only when its configuration is loaded, and nothing else loads it.
+So `publish`, `withdraw` and `routes` end the same way, under the one lock: write the descriptors
+and the routes file, ask Caddy (over its admin socket) which routes it is serving, and if they are
+not the file's, load the Caddyfile (which imports the file) and **read the running routes back**.
+Exit 0 means the read-back matched. Anything else is exit 3 and the files are put back as they were:
+
+| Case                                                                                          | What the program does                                                                                                                                              |
+| --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Caddy refuses the configuration (it validates as it loads, and keeps the old one if it fails) | exit 3; routes file and descriptors as before; Caddy still serves the old routes                                                                                   |
+| Caddy answers 200 and is not serving the routes                                               | exit 3; files put back; the next run reloads                                                                                                                       |
+| Caddy is down or the socket is not there                                                      | exit 3 before anything is written                                                                                                                                  |
+| Killed between the write and the load                                                         | The next run of any verb, for any tenant, finds Caddy not serving what the descriptors say and loads it. A run that finds Caddy already serving them loads nothing |
+| Withdraw of a name already gone                                                               | exit 0, no load, unless Caddy is behind, in which case it is repaired                                                                                              |
+| Two runs at once                                                                              | Served one after the other; the lock is held until Caddy has been read back                                                                                        |
+
+A load does not drop a response in flight: Caddy starts the new configuration before it stops the old,
+and the old servers finish what they are serving (a 6-second response that another name's customer
+was reading when a reload happened arrived whole, against stock Caddy; a hard stop in its place
+cuts it, and the live test holds that). Connections that are idle at that moment are closed by the old servers, as Caddy
+does for any reload; a client opens another. A run that changes nothing Caddy serves loads nothing.
+
+The admin interface is a unix socket (`admin unix//run/caddy-admin/admin.sock|0600`), in a directory
+mounted from the host's `edge-admin`, which only root can enter. It listens on no address, the Compose
+file publishes no port for it, and no other service mounts the directory, so no tenant, no other
+container and no one on the network can reach it. The program is the only client.
 
 ## What is held equal to the estate's, and how
 

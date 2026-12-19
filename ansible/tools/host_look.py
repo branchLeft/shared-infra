@@ -24,6 +24,7 @@ import base64
 import binascii
 import hashlib
 import http.client
+import importlib.util
 import ipaddress
 import json
 import os
@@ -36,6 +37,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import islice
 from pathlib import Path
+from types import ModuleType
 from typing import Final
 
 # The hosts a look may be asked of. mx1 (live mail) is never here, and a test holds it out. edge1
@@ -48,6 +50,7 @@ HOSTS: Final[tuple[str, ...]] = (
     "demo1",
     "edge1",
     "edget",
+    "micros1",
     "ops1",
 )
 NEVER_HOSTS: Final[tuple[str, ...]] = ("mx1",)
@@ -114,10 +117,21 @@ UNITS: Final[tuple[str, ...]] = (
     "branchleft-control-plane-backup-failed.service",
     "warmup-controller.service",
     "warmup-controller.timer",
+    # appt1: the public demo tenant's compose stack (its slot unit). A host without it reads
+    # "not-found" and "inactive", as any absent unit does.
+    "branchleft-compose@demo-tenant.service",
+    # The app hosts' DOCKER-USER isolation policy, reasserted at boot (the deploy_tooling role's
+    # policy unit, `ansible/roles/deploy_tooling/vars/main.yml`). A host without it reads
+    # "inactive" or "not-found", as any absent unit does.
+    "branchleft-docker-user-policy.service",
 )
 BROKER_UNIT: Final = "branchleft-broker.service"
 # Syslog identifiers the two tenant entry points write under (not lines of any unit).
-IDENTS: Final[tuple[str, ...]] = ("branchleft-tenant-entry", "branchleft-tenant-db-entry")
+IDENTS: Final[tuple[str, ...]] = (
+    "branchleft-tenant-entry",
+    "branchleft-tenant-db-entry",
+    "branchleft-deploy",
+)
 
 # demo1's seven slots (0 to 6) each own two named Docker volumes: the Ghost data volume
 # `ghost-demo-<uid>-data` (the slot's uid is 30001 plus its number) and the content volume
@@ -328,6 +342,21 @@ COMMIT_FILE_LIMIT: Final = 256
 DEMO_REGISTER_PATH: Final = "/etc/branchleft/control-plane/provisioning/demos/demos.json"
 PENDING_STORE_PATH: Final = "/var/lib/branchleft/control-plane/provisioning/state.json"
 DOCUMENT_PATHS: Final[tuple[str, ...]] = (DEMO_REGISTER_PATH, PENDING_STORE_PATH)
+# The host-only secret files the roles write once, each on the host that uses it (issue 5040): a
+# generated value that is never printed. Only the metadata of each is read (`SecretStat`), so the
+# names trip `SECRET_FILE_NAME` by design; this list is the one exemption from that rule, and only
+# for these exact paths. A host without a file prints `absent` for it.
+SECRET_STAT_FILES: Final[tuple[tuple[str, str], ...]] = (
+    ("control_plane_env", "/etc/branchleft/control-plane.env"),  # ops1
+    ("control_plane_masterkey", "/etc/branchleft/control-plane/zitadel-masterkey"),  # ops1
+    ("channel_key", "/etc/branchleft/content-safety/channel-signing.key"),  # ops1
+    ("db_exporter", "/etc/branchleft/db-exporter.my.cnf"),  # db1
+    ("db_tunnel_key", "/etc/branchleft/db-tunnel/id_ed25519"),  # db1
+    ("dbt1_env", "/etc/branchleft/dbt1.env"),  # dbt1: owner-placed; the db_t1 role only stats it
+    ("edge_env", "/etc/branchleft/edge.env"),  # edge1
+    ("broker_tunnel_key", "/etc/branchleft/broker-tunnel/id_ed25519"),  # ops1
+)
+SECRET_STAT_PATHS: Final[frozenset[str]] = frozenset(path for _slug, path in SECRET_STAT_FILES)
 # The only directories a digested file may sit in, and the file names never digested whatever the
 # directory: a credential, an environment file, a key. `assert_read_only` holds every digest step to
 # both, so a path added to `DIGEST_FIELDS` by mistake stops the program and no check runs.
@@ -381,6 +410,18 @@ TAIL_PATHS: Final[Mapping[str, int]] = {
     "/var/lib/pull-trigger/last-applied": 1,
     "/var/log/pull-trigger/pull-trigger.log": 5,
 }
+# The backup program's metric files (its `METRICS_DIR`, written by `record_success` and
+# `record_failure`). Named here so the read and the program's paths are checked by a test.
+BACKUP_METRICS_DIR: Final = "/var/lib/branchleft/backup-worker-exporter"
+BACKUP_METRICS_FILE: Final = f"{BACKUP_METRICS_DIR}/control_plane_backup.prom"
+BACKUP_FAILED_FILE: Final = f"{BACKUP_METRICS_DIR}/control_plane_backup_failed.prom"
+# The age public key the `host_age_identity` role publishes (ansible/roles/host_age_identity). It is
+# public by design; the role's defaults hold the same path, and a test pins the two together.
+HOST_AGE_PUBLIC_FILE: Final = "/etc/branchleft/host-age.pub"
+# The live colour of each tenant name on edge-t, written beside routes.map by branchleft-edge-entry
+# (hetzner/edge-t/entry). One exact path; a test pins it to the entry program's directory and name.
+EDGE_ROUTES_DIR: Final = "/etc/branchleft/edge-tenants"
+EDGE_LIVE_COLOURS_FILE: Final = f"{EDGE_ROUTES_DIR}/live-colours.txt"
 # The named reads: a fixed list of files whose text this program reads and prints only as counts,
 # booleans and closed words (never a line, an id, an address or a path). A read is a name; its files
 # are fixed here, one exact path each, never a directory and never a pattern. `assert_fact_path`
@@ -418,6 +459,21 @@ FACT_FILES: Final[Mapping[str, tuple[str, ...]]] = {
     # their forwarding options. Read for the controller's line alone, by key fingerprint, and only
     # its fingerprint and the closed labels of its `permitopen` targets are printed.
     "jump-keys": (JUMP_KEY_FILE,),
+    # ops1: the backup program's two metric files in the exporter directory it writes to. The
+    # success file holds the UTC times of its last verified and shipped stages; the failure file
+    # holds the time its nightly unit last failed. Read for the age of the newest stored copy and
+    # the last results; the text is never printed.
+    "backup-status": (BACKUP_METRICS_FILE, BACKUP_FAILED_FILE),
+    # Any host: the memory file, then the root filesystem and the two directories' filesystems.
+    # Each path is read by `statvfs` (totals and free bytes, never the path) and `/` is allowed for
+    # this read alone (`assert_fact_path`). Free is the space an unprivileged user may use.
+    "resources": ("/proc/meminfo", "/", "/var/backups", "/var/lib/docker"),
+    # Every host: the age public key the `host_age_identity` role publishes. Only the key is
+    # printed, and only when the file holds exactly one well-formed age public key.
+    "host-age-public": (HOST_AGE_PUBLIC_FILE,),
+    # edge-t: the live colour, routed port and live colour's port of each tenant name, one line
+    # each. Read for the agreement of the two ports; only hashes, colours and ports are printed.
+    "edge-live-colours": (EDGE_LIVE_COLOURS_FILE,),
 }
 # The one named read that may hold a path the secret rule would refuse, and that exact path. The
 # directory of the file is named `authorized_keys.d`, which `SECRET_FILE_NAME` matches. The rule
@@ -439,7 +495,17 @@ INSPECT_FORMATS: Final[frozenset[str]] = frozenset({INSPECT_FORMAT})
 # The one text a fixed-name inspect asks for: the reference the container was started from, of which
 # only the `sha256:` digest after the `@` is ever kept (never the name before it).
 CONFIG_IMAGE_FORMAT: Final = "{{.Config.Image}}"
-CONFIG_IMAGE_FORMATS: Final[frozenset[str]] = frozenset({CONFIG_IMAGE_FORMAT})
+# Whether the owner login's secret file is mounted in a portal-stack container: the mounts'
+# destination paths are compared, and the template prints only the fixed words `checked` and
+# `owner-secret`. It reads no source, name, environment or label, so no value or host path can be
+# printed.
+OWNER_FILE_MOUNT: Final = "/run/secrets/console-database-url"
+OWNER_SECRET_FORMAT: Final = (
+    'checked{{range .Mounts}}{{if eq .Destination "'
+    + OWNER_FILE_MOUNT
+    + '"}} owner-secret{{end}}{{end}}'
+)
+CONFIG_IMAGE_FORMATS: Final[frozenset[str]] = frozenset({CONFIG_IMAGE_FORMAT, OWNER_SECRET_FORMAT})
 PS_FORMAT: Final = "{{.Names}}\t{{.Image}}\t{{.Status}}"
 IMAGE_FORMAT: Final = "{{.Repository}}:{{.Tag}}\t{{.Digest}}\t{{.ID}}"
 # The one label an image inspect may read: the commit an image was built from. The text is a name of
@@ -517,6 +583,14 @@ class Document:
 
 
 @dataclass(frozen=True)
+class SecretStat:
+    """The mode, owner, group and modification time of one listed secret file, from its metadata
+    only. The file is never opened: its text is not read at all (`SECRET_STAT_FILES`)."""
+
+    path: str
+
+
+@dataclass(frozen=True)
 class NamedContainers:
     """`docker inspect --format F NAME` for each running container of `PORTAL_STACK_CONTAINERS`."""
 
@@ -561,6 +635,7 @@ Step = (
     | EachImage
     | Fact
     | Document
+    | SecretStat
     | Pin
     | RegistryConfig
     | Answer
@@ -569,6 +644,36 @@ Step = (
 
 SYSTEMCTL: Final = "/usr/bin/systemctl"
 DOCKER: Final = "/usr/bin/docker"
+IPTABLES: Final = "/usr/sbin/iptables"
+# The one firewall listing the docker-user-chain check makes: the DOCKER-USER chain of the filter
+# table, read as root (the look runs under sudo), never with a rule printed.
+DOCKER_USER_ARGV: Final = (IPTABLES, "-t", "filter", "-S", "DOCKER-USER")
+# The policy program the deploy_tooling role installs, and the checks module the watch installs
+# beside it. The verdict is that module's own check, so there is one definition of "in place".
+POLICY_PROGRAM_PATH: Final = "/usr/local/sbin/branchleft-docker-user-policy"
+CHAIN_MODULE_PATH: Final = "/usr/local/lib/deploy_tooling_chain.py"
+CHAIN_MODULE_NAME: Final = "deploy_tooling_chain"
+POLICY_TEXT_LIMIT: Final = 65536
+# The variants a host may carry. The look is not told which one a host is, so it accepts the
+# listing if either variant's rules are all there, and prints the variant that matched.
+DOCKER_USER_VARIANTS: Final[tuple[str, ...]] = ("standard", "protected_no_db")
+DOCKER_USER_VERDICTS: Final[tuple[str, ...]] = (
+    "intact",
+    "reopened",
+    "cannot-check",
+    "not-installed",
+)
+# The checks module's refusals that mean the policy is not in force (the watch's own list).
+REOPENED_ERRORS: Final[frozenset[str]] = frozenset(
+    {
+        "ChainAbsentError",
+        "RuleMissingError",
+        "RuleMisplacedError",
+        "RuleForbiddenError",
+        "RuleBypassError",
+        "ForwardBypassError",
+    }
+)
 JOURNALCTL: Final = "/usr/bin/journalctl"
 SS: Final = "/usr/bin/ss"
 SSHD: Final = "/usr/sbin/sshd"
@@ -579,6 +684,106 @@ SSHD_EFFECTIVE_ARGV: Final[tuple[str, ...]] = (SSHD, "-T")
 SSHD_VERSION_ARGV: Final[tuple[str, ...]] = (SSHD, "-V")
 SSHD_ARGVS: Final[frozenset[tuple[str, ...]]] = frozenset({SSHD_EFFECTIVE_ARGV, SSHD_VERSION_ARGV})
 VOLUME_LS_ARGV: Final[tuple[str, ...]] = (DOCKER, "volume", "ls", "--format", "{{.Name}}")
+# The one database read: the portal database's migrations, its approval table and the controller's
+# two roles, inside the database container. `sh -c` runs this fixed script and nothing else, and the
+# argument list is held to exactly this tuple (`PORTAL_DB_ARGVS`). The script names the password's
+# variable, never its value, and asks the server for a read-only session, so the server refuses a
+# write whatever it says. It prints one line: the count of applied migrations, the UTC time of the
+# last one (or `none`), then three flags, 1 or 0. drizzle keeps no migration names, only a hash and
+# a time, so the count and the last time are what can be read.
+CONTROL_PLANE_DB_CONTAINER: Final = "control-plane-db-1"
+PORTAL_DB_QUERY: Final = (
+    "SELECT (SELECT count(*) FROM drizzle.__drizzle_migrations)"
+    " || '|' || coalesce((SELECT to_char(t, 'YYYY-MM-DD') || 'T' || to_char(t, 'HH24:MI:SS') || 'Z'"
+    " FROM (SELECT to_timestamp(max(created_at) / 1000.0) AT TIME ZONE 'UTC' AS t"
+    " FROM drizzle.__drizzle_migrations) AS latest), 'none')"
+    " || '|' || (SELECT count(*) FROM pg_tables"
+    " WHERE schemaname = 'portal' AND tablename = 'approval')"
+    " || '|' || (SELECT count(*) FROM pg_roles WHERE rolname = 'portal_controller')"
+    " || '|' || (SELECT count(*) FROM pg_roles WHERE rolname = 'portal_controller_login')"
+)
+PORTAL_DB_SCRIPT: Final = (
+    'PGOPTIONS="-c default_transaction_read_only=on" PGPASSWORD="$POSTGRES_PASSWORD" '
+    "psql --username=postgres --dbname=portal --no-password --no-psqlrc -X -q -t -A "
+    f'--set=ON_ERROR_STOP=1 --command="{PORTAL_DB_QUERY}"'
+)
+PORTAL_DB_ARGV: Final[tuple[str, ...]] = (
+    DOCKER,
+    "exec",
+    CONTROL_PLANE_DB_CONTAINER,
+    "sh",
+    "-c",
+    PORTAL_DB_SCRIPT,
+)
+
+# The portal settings reads (`portal-settings`): the same fixed container, session and script
+# shape as the migrations read, with two queries. The first answers in one line, `|`-separated:
+# whether the migration that added the settings, placement and history is recorded (drizzle keeps
+# the sha256 of the migration file's bytes), how many of the register's nine settings and placement
+# columns exist, whether the history table exists, and whether the tenant role holds UPDATE or
+# DELETE on it, column grants included. `to_regclass` and a `pg_roles` row give 0 for a table or
+# role that is not there, so a missing object is an answer and never an error. The second is the
+# history's row count, read only when the first says the table exists. Neither names a tenant, a
+# value or a role's password.
+SETTINGS_MIGRATION_HASH: Final = "8862404c302a9cfba32cf7b636a8a2498a2e1042740a96e342dbbcb5aa517ea0"
+SETTINGS_COLUMNS: Final[tuple[str, ...]] = (
+    "tier",
+    "limit_storage_mb",
+    "limit_monthly_mail",
+    "limit_memory_mb",
+    "mail_domain",
+    "mail_dkim_selector",
+    "ring",
+    "host",
+    "slot",
+)
+HISTORY_TENANT_ROLE: Final = "portal_tenant"
+_SETTINGS_COLUMN_LIST: Final = ", ".join(f"'{name}'" for name in SETTINGS_COLUMNS)
+_HISTORY_PRIVILEGE: Final = (
+    "(SELECT count(*) FROM pg_roles r WHERE r.rolname = '{role}'"
+    " AND has_any_column_privilege(r.rolname, to_regclass('portal.tenant_history'), '{priv}'))"
+)
+PORTAL_SETTINGS_QUERY: Final = (
+    "SELECT (SELECT count(*) FROM drizzle.__drizzle_migrations WHERE hash = '"  # noqa: S608 (constant)
+    f"{SETTINGS_MIGRATION_HASH}')"
+    " || '|' || (SELECT count(*) FROM pg_attribute a"
+    " JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace"
+    " WHERE n.nspname = 'portal' AND c.relname = 'tenant_register' AND NOT a.attisdropped"
+    f" AND a.attname IN ({_SETTINGS_COLUMN_LIST}))"
+    " || '|' || (SELECT count(*) FROM pg_tables"
+    " WHERE schemaname = 'portal' AND tablename = 'tenant_history')"
+    " || '|' || (SELECT count(*) FROM pg_roles WHERE rolname = '"
+    f"{HISTORY_TENANT_ROLE}')"
+    " || '|' || "
+    + _HISTORY_PRIVILEGE.format(role=HISTORY_TENANT_ROLE, priv="UPDATE")
+    + " || '|' || "
+    + _HISTORY_PRIVILEGE.format(role=HISTORY_TENANT_ROLE, priv="DELETE")
+)
+PORTAL_HISTORY_QUERY: Final = "SELECT count(*) FROM portal.tenant_history"
+
+
+def _portal_db_argv(query: str) -> tuple[str, ...]:
+    """The fixed exec of one read: the migrations read's container, session and script shape."""
+    script = (
+        'PGOPTIONS="-c default_transaction_read_only=on" PGPASSWORD="$POSTGRES_PASSWORD" '
+        "psql --username=postgres --dbname=portal --no-password --no-psqlrc -X -q -t -A "
+        f'--set=ON_ERROR_STOP=1 --command="{query}"'
+    )
+    return (DOCKER, "exec", CONTROL_PLANE_DB_CONTAINER, "sh", "-c", script)
+
+
+PORTAL_SETTINGS_ARGV: Final[tuple[str, ...]] = _portal_db_argv(PORTAL_SETTINGS_QUERY)
+PORTAL_HISTORY_ARGV: Final[tuple[str, ...]] = _portal_db_argv(PORTAL_HISTORY_QUERY)
+PORTAL_DB_ARGVS: Final[frozenset[tuple[str, ...]]] = frozenset(
+    {PORTAL_DB_ARGV, PORTAL_SETTINGS_ARGV, PORTAL_HISTORY_ARGV}
+)
+_PORTAL_SETTINGS_LINE: Final = re.compile(
+    r"(\d{1,3})\|(\d{1,2})\|([01])\|(\d{1,3})\|(\d{1,3})\|(\d{1,3})\Z"
+)
+_PORTAL_HISTORY_LINE: Final = re.compile(r"\d{1,12}\Z")
+_PORTAL_DB_LINE: Final = re.compile(
+    r"(\d{1,9})\|(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z|none)\|([01])\|([01])\|([01])\Z"
+)
 
 
 SHOW_PROPERTY_FLAG: Final = (
@@ -631,6 +836,23 @@ def _journal_ident(ident: str, lines: int) -> Run:
     return Run((JOURNALCTL, "-t", ident, "-n", str(lines), "--no-pager", "-o", "short-iso"))
 
 
+# The deploy wrapper's journal lines (`branchleft-deploy`, written by `log_refusal` in
+# hetzner/provision/branchleft_deploy.py). The newest DEPLOY_ENTRIES since a fixed bound: a refusal
+# older than that is not read. The bound is one more allowed journal flag, nothing else.
+DEPLOY_IDENT: Final = "branchleft-deploy"
+DEPLOY_ENTRIES: Final = 20
+JOURNAL_DEPLOY_SINCE: Final = "--since=-14d"
+
+
+def _journal_deploy() -> Run:
+    return Run(
+        (
+            JOURNALCTL, "-t", DEPLOY_IDENT, "-n", str(DEPLOY_ENTRIES), "--no-pager", "-o",
+            "short-iso", JOURNAL_DEPLOY_SINCE,
+        )
+    )  # fmt: skip
+
+
 CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # The delivery look: the floor (the commit last applied), the last runs, and the digests that
     # say which files the delivery put there.
@@ -666,6 +888,8 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
         NamedContainers(CONFIG_IMAGE_FORMAT),
         Pin(CONTROL_PLANE_PIN_PATH),
         *(Names(directory) for directory in SLOT_VOLUME_DIRECTORIES),
+        # Last: the portal stack's containers, whether the owner login's secret is mounted in each.
+        NamedContainers(OWNER_SECRET_FORMAT),
     ),
     # The images, the digest each demo image pin names, and the registry credentials docker holds.
     "image-digests": (
@@ -701,6 +925,9 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     "journal-broker": (_journal_unit("branchleft-broker.service", 200),),
     "journal-health": (_journal_unit("branchleft-health-collect.service", 200),),
     "journal-ring": (_journal_unit("ring-controller.service", 200),),
+    # The newest refusals of the deploy wrapper: one stack and one closed class per refusal, never
+    # the message (`DEPLOY_REFUSAL_WORDS`).
+    "journal-deploy": (_journal_deploy(),),
     # The provisioning controller's first pass, as each host shows it: on ops1 the controller's own
     # unit and its relay; on app-t1 and db-t1 the two entry points' lines and sshd's. Bounded; a
     # host without a part prints no entries for it.
@@ -712,7 +939,26 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
         _journal_unit("ssh.service", 100),
         Fact("tenant-ids"),
         Fact("run-state"),
+        Run(PORTAL_DB_ARGV),
     ),
+    # The newest stored portal copy's age and the backup's last results, from the metric files the
+    # backup program writes on ops1 (`FACT_FILES["backup-status"]`). One named read, no command.
+    "backup-status": (Fact("backup-status"),),
+    # Memory, swap and the three filesystems' totals and free space, from `FACT_FILES["resources"]`.
+    # One named read, no command and no input.
+    # The portal database's settings, placement and history read (`fmt_portal_settings`): whether
+    # the migration is recorded, the tables and the tenant role's grants, and the history's row
+    # count. Two fixed reads of the one container; no input and no tenant data.
+    "portal-settings": (Run(PORTAL_SETTINGS_ARGV), Run(PORTAL_HISTORY_ARGV)),
+    "resources": (Fact("resources"),),
+    "host-age-key": (Fact("host-age-public"),),
+    # The app host's DOCKER-USER chain read back against the isolation policy: one verdict word, the
+    # variant that matched, and the counts of the policy's rules and of the other rules. No rule and
+    # no error text is printed.
+    "docker-user-chain": (Run(DOCKER_USER_ARGV),),
+    "edge-live-colour": (Fact("edge-live-colours"),),
+    # The mode, owner, group and age of each listed secret file, from its metadata alone.
+    "secret-file-mode": tuple(SecretStat(path) for _slug, path in SECRET_STAT_FILES),
 }
 
 # --- the read-only rules, held against every step before it runs -----------------------------
@@ -746,7 +992,9 @@ _SYSTEMCTL_FLAGS: Final[frozenset[str]] = frozenset(
         SANDBOX_PROPERTY_FLAG,
     }
 )
-_JOURNAL_FLAGS: Final[frozenset[str]] = frozenset({"--no-pager", "-o", "short-iso"})
+_JOURNAL_FLAGS: Final[frozenset[str]] = frozenset(
+    {"--no-pager", "-o", "short-iso", JOURNAL_DEPLOY_SINCE}
+)
 
 
 class NotReadOnly(Exception):  # noqa: N818 (a refusal, named for what it says)
@@ -792,6 +1040,9 @@ def assert_read_only(step: Step) -> None:
             raise NotReadOnly("fact-not-on-the-list")
         for path in FACT_FILES[step.name]:
             assert_fact_path(path, step.name)
+    elif isinstance(step, SecretStat):
+        if step.path not in SECRET_STAT_PATHS:
+            raise NotReadOnly("secret-stat-path-not-allowed")
     elif isinstance(step, NamedContainers):
         if step.format not in CONFIG_IMAGE_FORMATS:
             raise NotReadOnly("inspect-format-not-allowed")
@@ -813,6 +1064,10 @@ def assert_read_only(step: Step) -> None:
 def _assert_command(argv: Sequence[str]) -> None:
     if not argv or not argv[0].startswith("/"):
         raise NotReadOnly("a-command-starts-with-an-absolute-path")
+    if tuple(argv) in PORTAL_DB_ARGVS:
+        # The one `docker exec`: the fixed database read above, by exact match. Any other exec, any
+        # other script, or the same script with one more word, is refused below.
+        return
     if tuple(argv) == VOLUME_LS_ARGV:
         # The one `docker volume` command: a listing of names, in exactly this shape. Every other
         # use of the word `volume` is still refused below.
@@ -827,6 +1082,9 @@ def _assert_command(argv: Sequence[str]) -> None:
         _assert_docker(args)
     elif program == JOURNALCTL:
         _assert_journalctl(args)
+    elif program == IPTABLES:
+        if tuple(argv) != DOCKER_USER_ARGV:
+            raise NotReadOnly("iptables-takes-the-one-docker-user-listing")
     elif program == SS:
         if tuple(args) != ("-H", "-l", "-t", "-n"):
             raise NotReadOnly("ss-takes-its-one-fixed-argument-list")
@@ -908,6 +1166,8 @@ def assert_fact_path(path: str, name: str = "") -> None:
         NotReadOnly: for a relative path, an empty, `.` or `..` component, a trailing slash, or any
             component that `SECRET_FILE_NAME` matches (the exempted read's own path apart).
     """
+    if path == "/" and name == "resources":
+        return  # the root filesystem, the one path with no component; no other read may name it
     parts = path.split("/")
     if parts[0] != "" or len(parts) < 2 or any(part in ("", ".", "..") for part in parts[1:]):
         raise NotReadOnly("fact-path-is-not-a-clean-absolute-path")
@@ -958,6 +1218,7 @@ _SHA256: Final = re.compile(
     r"sha256:[0-9a-f]{64}|[0-9a-f]{64}|absent|not-regular|too-large|unreadable|none"
 )
 _COMMIT: Final = re.compile(r"[0-9a-f]{40}|absent|unreadable|malformed|none")
+_SHORT_COMMIT: Final = re.compile(r"[0-9a-f]{12}|absent|malformed")
 _INT_OR_NONE: Final = re.compile(r"\d{1,9}|none")
 _KEY: Final = re.compile(r"[a-z][a-z0-9_]{0,63}\Z")
 _INDEX: Final = re.compile(r"_\d{1,3}(?=_|\Z)")
@@ -999,6 +1260,10 @@ LOG_REASON: Final = (
     "playbook-failed", "no-recap", "internal-error",
 )  # fmt: skip
 RUN_STATUS: Final = ("complete", "stopped")
+# Where each known plan step stands in the last run: done in it, done before it (skipped), not
+# applicable, the step the run stopped at, or not reached.
+STEP_PLACES: Final = ("ran", "skipped", "not-applicable", "stopped", "not-reached")
+OWNER_SECRET_STATES: Final = ("yes", "no", "not-running", "unreadable")
 # The verbs of the app host's entry point (`STEPS` in branchleft_tenant_entry.py) and the three
 # results a request line ends in. A line of any other verb or result is not counted.
 ENTRY_VERBS: Final = ("status", "claim", "secrets", "stack", "enable", "key", "owner", "restack")
@@ -1418,6 +1683,160 @@ _RUN_STATE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "run_state_#_last_record": _TS,
 }
 
+_PORTAL_DATABASE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "database_status": _enum("read", "unreadable"),
+    "database_migrations_applied": _INT,
+    "database_migrations_last_applied": _TS,
+    "database_approval_table": _BOOL,
+    "database_controller_role": _BOOL,
+    "database_controller_login": _BOOL,
+}
+
+_PORTAL_SETTINGS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "portal_settings_status": _enum("read", "unreadable"),
+    "portal_settings_migration_recorded": _BOOL,
+    "portal_settings_columns_present": _INT,
+    "portal_history_table": _BOOL,
+    "portal_history_status": _enum("read", "absent", "unreadable"),
+    "portal_history_rows": _INT,
+    "portal_tenant_role": _BOOL,
+    "portal_tenant_history_update": _BOOL,
+    "portal_tenant_history_delete": _BOOL,
+}
+
+_BACKUP_STATUS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "backup_metrics_status": _enum(*READ_STATUS),
+    "backup_shipped_offsite_last": _TS,
+    "backup_shipped_offsite_age_hours": _INT,
+    "backup_verified_on_host_last": _TS,
+    "backup_failure_status": _enum(*READ_STATUS),
+    "backup_failure_last": _TS,
+    "backup_failed_after_last_ship": _BOOL,
+}
+
+_MIB_OR_ABSENT: Final = re.compile(r"\d{1,9}|absent")
+# An age X25519 public key: `age1` and 58 characters of bech32.
+_AGE_PUBLIC_KEY: Final = re.compile(r"age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}")
+_HOST_AGE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "host_age_public_status": _enum(
+        "ok", "absent", "unreadable", "not-regular", "too-large", "malformed"
+    ),
+    "host_age_public_key": _AGE_PUBLIC_KEY,
+}
+# Each listed secret file: its state, then (when present) its mode, owner and group ids, and its age
+# in whole days. Never its name beyond the fixed slug, never its text.
+_SECRET_STAT_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    field: pattern
+    for slug, _path in SECRET_STAT_FILES
+    for field, pattern in (
+        (f"secret_{slug}_state", _enum("present", "absent", "not-regular", "unreadable")),
+        (f"secret_{slug}_mode", _MODE),
+        (f"secret_{slug}_owner", _INT),
+        (f"secret_{slug}_group", _INT),
+        (f"secret_{slug}_age_days", _INT),
+    )
+}
+_EDGE_COUNT: Final = re.compile(r"\d{1,3}")
+_EDGE_PORT: Final = re.compile(r"40\d{3}")
+# One line of the live-colours file: a tenant name, its live colour, the port routes.map sends it
+# to, and the live colour's own port. The name is only ever hashed (`fmt_edge_live_colour`).
+_EDGE_LIVE_LINE: Final = re.compile(
+    r"(?P<host>[a-z0-9.-]{1,253}) (?P<colour>[ab]) (?P<routed>40\d{3}) (?P<live>40\d{3})"
+)
+# A check's per-tenant fields are numbered (`edge_live_1_hash`, ...); the schema holds each once.
+_EDGE_LIVE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "edge_live_status": _enum(
+        "ok", "absent", "unreadable", "not-regular", "too-large", "malformed", "too-many"
+    ),
+    "edge_live_tenants": _EDGE_COUNT,
+    "edge_live_agree": _EDGE_COUNT,
+    "edge_live_#_hash": re.compile(r"[0-9a-f]{12}"),
+    "edge_live_#_colour": _enum("a", "b"),
+    "edge_live_#_port": _EDGE_PORT,
+    "edge_live_#_live_port": _EDGE_PORT,
+    "edge_live_#_agree": _enum("yes", "no"),
+}
+_RESOURCES_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    name: _MIB_OR_ABSENT
+    for name in (
+        "mem_total_mib",
+        "mem_available_mib",
+        "swap_total_mib",
+        "swap_free_mib",
+        "disk_root_total_mib",
+        "disk_root_free_mib",
+        "disk_var_backups_total_mib",
+        "disk_var_backups_free_mib",
+        "disk_var_lib_docker_total_mib",
+        "disk_var_lib_docker_free_mib",
+    )
+}
+
+# The deploy wrapper's refusals, as the journal holds them: `'<stack>': refused: <error>`. The
+# message is never printed; it is read as one closed word, the first pattern that finds it. There
+# is one pattern per distinct message the wrapper can raise (every `DeployError` in
+# hetzner/provision/branchleft_deploy.py), and a message that is the same text at two raise sites
+# shares its word (`login_needed`). A wrapper that only adds a prefix to another's message
+# (`service 'x': ...`) carries the inner message's word. `other` is any text none matches.
+# `test_deploy_refusal_words` takes every raise site's own text from the wrapper's source and
+# holds each to a word, so a new raise without a pattern fails.
+DEPLOY_REFUSAL_WORDS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
+    ("stack_name", re.compile(r"invalid stack name:")),
+    ("image_ref", re.compile(r"must be digest-pinned")),
+    ("signer", re.compile(r"register signer is not owner/repo")),
+    ("offline_refused", re.compile(r"cannot verify \S+ offline:")),
+    ("login_needed", re.compile(r"needs GitHub credentials this host does not hold")),
+    ("offline_not_attested", re.compile(r"is not attested by \S+ on \S+ in the staged bundle")),
+    ("unregistered_image", re.compile(r"is not a registered image and stack")),
+    # The gh (offline) and the verifier (online) messages differ only by the path they name.
+    ("verifier_unrunnable", re.compile(r"could not run \S+ \(")),
+    ("registry_refused", re.compile(r"the registry refused to serve")),
+    ("not_attested", re.compile(r"is not attested by \S+ on \S+; refusing")),
+    ("lock_timeout", re.compile(r"could not acquire the deploy lock")),
+    ("no_compose_file", re.compile(r"no compose file at")),
+    ("image_fail_open", re.compile(r"reaches for IMAGE in a form that survives an empty")),
+    ("image_unresolved", re.compile(r"does not resolve its image from")),
+    ("compose_unrunnable", re.compile(r"could not run `docker compose config`")),
+    ("compose_config_failed", re.compile(r"`docker compose config` failed in")),
+    ("compose_not_json", re.compile(r"did not print a JSON object")),
+    ("compose_top_level_key", re.compile(r"has a top-level `")),
+    ("compose_no_services", re.compile(r"has no services; refusing")),
+    ("compose_service_shape", re.compile(r"is not a mapping in the Compose model")),
+    ("compose_service_runs_other", re.compile(r"so what it runs is not an image this program")),
+    ("compose_image_mount", re.compile(r"mounts an image \(`type: image`\)")),
+    ("compose_no_image", re.compile(r"names no `image:` in the Compose model")),
+    ("compose_interpolated", re.compile(r"is interpolated, and only")),
+    ("no_pin_service", re.compile(r"takes its image from the pin")),
+    ("no_health_signal", re.compile(r"has no health signal for:")),
+    ("no_previous_pin", re.compile(r"and there was no previous pin")),
+    ("pin_status_unknown", re.compile(r"whether the newly pinned image itself came up")),
+    ("pin_kept_image_up", re.compile(r"a container running the newly pinned")),
+    ("rollback_failed", re.compile(r"AND the rollback to")),
+    ("rolled_back", re.compile(r"failed; rolled back to")),
+    ("nextcloud_stack", re.compile(r"is Nextcloud's compose project")),
+    ("env_unreadable", re.compile(r"could not read \S+ \(\w+\), so the project")),
+    ("compose_variable", re.compile(r"which can point the unit's")),
+    ("nextcloud_model", re.compile(r"a Nextcloud project or volume")),
+    ("slot_too_long", re.compile(r"exceeds \S+ bytes; expected one")),
+    ("slot_empty", re.compile(r"no image reference on stdin")),
+    ("slot_lines", re.compile(r"expected exactly one line on stdin")),
+)
+DEPLOY_REFUSAL_CLASSES: Final[tuple[str, ...]] = tuple(word for word, _ in DEPLOY_REFUSAL_WORDS)
+# The stack a refusal names: a valid stack name (the wrapper's own rule), else `other`.
+DEPLOY_STACK: Final = re.compile(r"[a-z][a-z0-9-]{0,31}")
+_DEPLOY_STACK_FIELD: Final = re.compile(r"[a-z][a-z0-9-]{0,31}|other")
+# One journal message of the wrapper: the host, the tag, the stack as Python's repr writes it, then
+# `refused:`. A line that is not this shape is not a refusal and is not counted as one.
+_DEPLOY_REFUSED: Final = re.compile(
+    r"\S+ branchleft-deploy: (?P<stack>'[^']*'|\"[^\"]*\"): refused: (?P<error>.*)\Z"
+)
+
+
+def deploy_refusal_word(error: str) -> str:
+    """The closed word for a refusal's message, or `other` when no pattern matches it."""
+    return next((word for word, pattern in DEPLOY_REFUSAL_WORDS if pattern.search(error)), OTHER)
+
+
 SCHEMAS: Final[Mapping[str, Schema]] = {
     "delivery": _schema(
         {
@@ -1431,6 +1850,11 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "run_#_changed": _INT_OR_NONE,
             "run_#_started": _TS,
             "run_#_finished": _TS,
+            "health_report_last_word": _enum(
+                "green", "red", "known-red", "none", "absent", "malformed"
+            ),
+            "health_report_last_count": _INT_OR_NONE,
+            "health_report_last_commit": _SHORT_COMMIT,
         },
         _DIGEST_SCHEMA,
         _DEMO_EDGE_SCHEMA,
@@ -1444,6 +1868,15 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "timers_listed": _INT,
             "timers_exit": _INT,
         },
+    ),
+    "docker-user-chain": _schema(
+        {
+            "docker_user_listing_exit": _INT,
+            "docker_user_chain": _enum(*DOCKER_USER_VERDICTS),
+            "docker_user_variant": _enum(*DOCKER_USER_VARIANTS, "none"),
+            "docker_user_policy_rules": _INT,
+            "docker_user_foreign_rules": _INT,
+        }
     ),
     "unit-status": _schema(
         {key: _enum(*UNIT_LOAD, "unknown") for key in _unit_keys("load")},
@@ -1486,6 +1919,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
         },
         _SLOT_VOLUME_SCHEMA,
         _PORTAL_STACK_SCHEMA,
+        {"provisioning_owner_login_secret_mounted": _enum(*OWNER_SECRET_STATES)},
     ),
     "image-digests": _schema(
         {
@@ -1559,6 +1993,15 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     "journal-broker": _schema(_journal_schema("journal_broker")),
     "journal-health": _schema(_journal_schema("journal_health"), _HEALTH_RUN_SCHEMA),
     "journal-ring": _schema(_journal_schema("journal_ring")),
+    "journal-deploy": _schema(
+        _journal_schema("journal_deploy"),
+        {
+            "journal_deploy_refusals": _INT,
+            "journal_deploy_refusal_#_at": _TS,
+            "journal_deploy_refusal_#_stack": _DEPLOY_STACK_FIELD,
+            "journal_deploy_refusal_#_class": _enum(*DEPLOY_REFUSAL_CLASSES, OTHER),
+        },
+    ),
     "controller-pass": _schema(
         _journal_schema("journal_controller"),
         _journal_schema("journal_relay"),
@@ -1583,6 +2026,11 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "controller_run_#_report_failures": _INT,
             "controller_run_#_stop_reason": _enum(*STOP_REASON),
             "controller_run_#_stopped_step": _enum(*CONTROLLER_STEPS, "none", OTHER),
+            # The last run's place for each known step, by the closed list (no field when no run).
+            **{
+                f"controller_last_run_step_{_slug(step)}": _enum(*STEP_PLACES)
+                for step in CONTROLLER_STEPS
+            },
             # The `step-failed` events in the journal: by step and by why, as counts.
             **{f"controller_step_failed_{slug}": _INT for slug in _CONTROLLER_STEP_SLUGS},
             "controller_step_failed_other": _INT,
@@ -1612,7 +2060,14 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "entry_owner_last_reason": _enum(*OWNER_REASONS),
         },
         _TENANT_IDS_SCHEMA,
+        _PORTAL_DATABASE_SCHEMA,
     ),
+    "backup-status": _schema(_BACKUP_STATUS_SCHEMA),
+    "portal-settings": _schema(_PORTAL_SETTINGS_SCHEMA),
+    "resources": _schema(_RESOURCES_SCHEMA),
+    "host-age-key": _schema(_HOST_AGE_SCHEMA),
+    "secret-file-mode": _schema(_SECRET_STAT_SCHEMA),
+    "edge-live-colour": _schema(_EDGE_LIVE_SCHEMA),
 }
 
 HEADER: Final = re.compile(r"host-look check=[a-z][a-z0-9-]{0,31}\Z")
@@ -1808,6 +2263,9 @@ class Files:
         paths = FACT_FILES[name]
         if name == "owners":
             return Raw(0, tuple(_owner_line(path) for path in paths))
+        if name == "resources":
+            state, text = _read_text(paths[0])
+            return Raw(0, (state, text, *(_statvfs_line(path) for path in paths[1:])))
         lines: list[str] = []
         for path in paths:
             state, text = _read_text(path, follow=name in FOLLOWED_FACTS)
@@ -1920,6 +2378,21 @@ class Files:
         except OSError:
             return Raw(2)
         return Raw(0, (f"{info.st_mode & 0o7777:04o} {info.st_uid} {info.st_gid}", text))
+
+    def secret_stat(self, path: str) -> Raw:
+        """The mode, owner, group and modification time (whole seconds) of one listed secret file,
+        read from its metadata as `lstat` returns it; the file is never opened. Codes: 1 absent,
+        2 unreadable, 3 not a regular file (a link counts as one)."""
+        try:
+            info = Path(path).lstat()
+        except FileNotFoundError:
+            return Raw(1)
+        except OSError:
+            return Raw(2)
+        if (info.st_mode & 0o170000) != 0o100000:
+            return Raw(3)
+        mode = f"{info.st_mode & 0o7777:04o} {info.st_uid} {info.st_gid} {int(info.st_mtime)}"
+        return Raw(0, (mode,))
 
     def pin(self, path: str) -> Raw:
         """The digest one allowed pin file names, as the only line. Codes: 1 absent, 2 unreadable,
@@ -2056,6 +2529,8 @@ def run_step(step: Step, runner: Runner, files: Files) -> Raw:
         return files.commit(step.path)
     if isinstance(step, Document):
         return files.document(step.path)
+    if isinstance(step, SecretStat):
+        return files.secret_stat(step.path)
     if isinstance(step, Pin):
         return files.pin(step.path)
     if isinstance(step, RegistryConfig):
@@ -2107,6 +2582,12 @@ _VOLUME: Final = re.compile(rf" volume=({VOLUME_NAME}) dest=({VOLUME_DEST})")
 _SHA_ID: Final = re.compile(r"sha256:[0-9a-f]{64}\Z")
 _COMMIT_ID: Final = re.compile(r"[0-9a-f]{40}\Z")
 _LOG_FIELD: Final = re.compile(r"(\w+)=(\S+)")
+# The health report's line in the delivery log (pull_trigger.py writes it beside a run's line).
+HEALTH_PREFIX: Final = "health-report="
+_HEALTH_LINE: Final = re.compile(
+    r"health-report=(?P<word>green|red|known-red|none) count=(?P<count>[0-9]{1,6})"
+    r" commit=(?P<commit>[0-9a-f]{40})(?: reason=[a-z-]+)?\Z"
+)
 
 
 def _pick(value: str, allowed: Sequence[str], fallback: str) -> str:
@@ -2198,8 +2679,12 @@ def fmt_delivery(out: Out, results: Sequence[Raw]) -> None:
     floor, log, *rest = results
     *digests, edge, trees = rest
     out.put("last_applied_commit", _commit(floor))
-    runs = [dict(_LOG_FIELD.findall(line)) for line in log.lines if line.strip()]
+    lines = [line.strip() for line in log.lines if line.strip()]
+    # The health report writes its own line beside a run's; it is not a run, and is shown alone.
+    health = [line for line in lines if line.startswith(HEALTH_PREFIX)]
+    runs = [dict(_LOG_FIELD.findall(line)) for line in lines if not line.startswith(HEALTH_PREFIX)]
     out.put("runs_logged", len(runs))
+    _health_report(out, health[-1] if health else None)
     for index, run in enumerate(runs[-MAX_RUNS:], start=1):
         for name in (
             "verdict",
@@ -2222,6 +2707,28 @@ def fmt_delivery(out: Out, results: Sequence[Raw]) -> None:
     _put_digests(out, digests, DIGEST_PATHS)
     _demo_edge(out, edge)
     _media_trees(out, trees)
+
+
+def _health_report(out: Out, line: str | None) -> None:
+    """The newest health report line, as three fixed fields: its word, its count and a short commit.
+
+    Nothing else of the line is shown. No line gives ``absent``; a line of another shape gives
+    ``malformed`` and no count or commit.
+    """
+    if line is None:
+        out.put("health_report_last_word", "absent")
+        out.put("health_report_last_count", "none")
+        out.put("health_report_last_commit", "absent")
+        return
+    found = _HEALTH_LINE.match(line)
+    if found is None:
+        out.put("health_report_last_word", "malformed")
+        out.put("health_report_last_count", "none")
+        out.put("health_report_last_commit", "malformed")
+        return
+    out.put("health_report_last_word", found["word"])
+    out.put("health_report_last_count", found["count"])
+    out.put("health_report_last_commit", found["commit"][:12])
 
 
 def _media_trees(out: Out, raw: Raw) -> None:
@@ -2379,12 +2886,37 @@ def _portal_stack(out: Out, named: Raw, pin: Raw) -> None:
             )
 
 
+_OWNER_SECRET_LINE: Final = re.compile(r"checked( owner-secret)?")
+
+
+def _owner_secret(out: Out, raw: Raw) -> None:
+    """Whether the provisioning service has the owner login's secret mounted: yes or no, or why not.
+    The line must be exactly the format's words; any other text is `unreadable`, never printed."""
+    if raw.code != 0:
+        out.put("provisioning_owner_login_secret_mounted", "unreadable")
+        return
+    service = next(
+        (line.partition(" ")[2] for line in raw.lines if line.startswith("provisioning ")),
+        None,
+    )
+    if service is None or service == "absent":
+        out.put("provisioning_owner_login_secret_mounted", "not-running")
+        return
+    found = _OWNER_SECRET_LINE.fullmatch(service.strip())
+    if found is None:
+        out.put("provisioning_owner_login_secret_mounted", "unreadable")
+    else:
+        out.put("provisioning_owner_login_secret_mounted", "yes" if found[1] else "no")
+
+
 def fmt_container_health(out: Out, results: Sequence[Raw]) -> None:
     """Per container, by position: image id, state, health, restart count, start time, and its
     named volumes (name and destination in the container); then the demo slots' volumes."""
-    inspected, volume_list, named, pin, *directories = results
+    inspected, volume_list, named, pin, *rest = results
+    *directories, owner_secret = rest
     _slot_volumes(out, volume_list, directories)
     _portal_stack(out, named, pin)
+    _owner_secret(out, owner_secret)
     _exit(out, "containers_exit", inspected)
     if inspected.code != 0:
         return
@@ -2591,6 +3123,28 @@ def fmt_ssh_effective(out: Out, results: Sequence[Raw]) -> None:
     out.put("kex_other", shown.count(OTHER))
     out.put("kex_post_quantum_first", names[0] in KEX_HYBRIDS)
     out.put("kex_curve25519_offered", any(name in KEX_CURVE25519 for name in names))
+
+
+def fmt_journal_deploy(out: Out, results: Sequence[Raw]) -> None:
+    """The deploy wrapper's journal as the usual counts, then for each refusal among its newest
+    entries the time it was written, the stack (a valid name, else `other`) and the closed word of
+    its message. The message itself is never printed."""
+    raw = results[0]
+    _journal(out, "journal_deploy", raw)
+    refusals = [
+        (moment, match)
+        for moment, text in _journal_entries(raw)
+        if (match := _DEPLOY_REFUSED.match(text))
+    ]
+    out.put("journal_deploy_refusals", len(refusals))
+    for index, (moment, match) in enumerate(refusals, start=1):
+        name = match["stack"][1:-1]
+        out.put(f"journal_deploy_refusal_{index}_at", moment.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        out.put(
+            f"journal_deploy_refusal_{index}_stack",
+            name if DEPLOY_STACK.fullmatch(name) else OTHER,
+        )
+        out.put(f"journal_deploy_refusal_{index}_class", deploy_refusal_word(match["error"]))
 
 
 def _journal_formatter(prefix: str, *, ssh: bool = False) -> Formatter:
@@ -2839,10 +3393,38 @@ def _readable_approvals(out: Out, records: Sequence[dict[str, object]]) -> None:
         out.put("readable_approvals", "refused")
 
 
+def _step_set(run: Mapping[str, object], name: str) -> set[str]:
+    listed = run.get(name)
+    return {_step_of(key) for key in listed} if isinstance(listed, list) else set()
+
+
+def _last_run_places(out: Out, run: Mapping[str, object]) -> None:
+    """Each known plan step's place in the last run, by the controller's own lists. A key of any
+    other step is never printed, and matches no field of this check."""
+    ran = _step_set(run, "ran")
+    skipped = _step_set(run, "skipped")
+    not_applicable = _step_set(run, "notApplicable")
+    stopped = _stopped_step(run.get("stoppedAt"))
+    for step in CONTROLLER_STEPS:
+        if step in ran:
+            place = "ran"
+        elif step in skipped:
+            place = "skipped"
+        elif step in not_applicable:
+            place = "not-applicable"
+        elif step == stopped:
+            place = "stopped"
+        else:
+            place = "not-reached"
+        out.put(f"controller_last_run_step_{_slug(step)}", place)
+
+
 def _controller(out: Out, raw: Raw) -> None:
     records = _controller_records(raw)
     _readable_approvals(out, records)
     runs = [record for record in records if record.get("status") in RUN_STATUS]
+    if runs:
+        _last_run_places(out, runs[-1])
     errors = [record for record in records if "error" in record and "status" not in record]
     out.put("controller_runs", len(runs))
     for status in RUN_STATUS:
@@ -3077,9 +3659,301 @@ def _run_state(out: Out, raw: Raw, register: Raw) -> None:
         out.put(f"{prefix}_last_record", history[-1].at)
 
 
+def fmt_portal_database(out: Out, raw: Raw) -> None:
+    """The portal database's migrations and its controller roles: counts, a UTC time and flags.
+
+    The answer is one line of the fixed query. Any other answer, including a failed read whose
+    text is never printed, is the word `unreadable` and nothing more.
+    """
+    single = raw.code == 0 and len(raw.lines) == 1
+    match = _PORTAL_DB_LINE.fullmatch(raw.lines[0]) if single else None
+    if match is None:
+        out.put("database_status", "unreadable")
+        return
+    applied, last, approval, role, login = match.groups()
+    out.put("database_status", "read")
+    out.put("database_migrations_applied", applied)
+    out.put("database_migrations_last_applied", last)
+    out.put("database_approval_table", approval == "1")
+    out.put("database_controller_role", role == "1")
+    out.put("database_controller_login", login == "1")
+
+
+_BACKUP_STAGE_LINE: Final = re.compile(
+    r"control_plane_backup_last_success_timestamp_seconds"
+    r'\{stage="(shipped_offsite|verified_on_host)"\} (\d{1,10})'
+)
+_BACKUP_FAILURE_LINE: Final = re.compile(
+    r"control_plane_backup_last_failure_timestamp_seconds (\d{1,10})"
+)
+
+
+def _backup_stamp(seconds: int) -> str:
+    return datetime.fromtimestamp(seconds, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _backup_status(out: Out, raw: Raw, now: float) -> None:
+    """The newest stored copy's age, and the last verified, shipped and failed times of the backup.
+
+    Only the program's own stage and failure lines are read; any other line is ignored. A file
+    that is not `ok` prints its state word and no time. The age is whole hours at `now`.
+    """
+    m_state, m_text, f_state, f_text = raw.lines
+    stages: dict[str, int] = {}
+    for line in m_text.splitlines():
+        match = _BACKUP_STAGE_LINE.fullmatch(line)
+        if match:
+            stages[match[1]] = int(match[2])
+    failure: int | None = None
+    for line in f_text.splitlines():
+        match = _BACKUP_FAILURE_LINE.fullmatch(line)
+        if match:
+            failure = int(match[1])
+    out.put("backup_metrics_status", _pick(m_state, READ_STATUS, "unreadable"))
+    out.put("backup_failure_status", _pick(f_state, READ_STATUS, "unreadable"))
+    shipped = stages.get("shipped_offsite")
+    if m_state == "ok":
+        verified = stages.get("verified_on_host")
+        shipped_text = _backup_stamp(shipped) if shipped is not None else "none"
+        verified_text = _backup_stamp(verified) if verified is not None else "none"
+        out.put("backup_shipped_offsite_last", shipped_text)
+        if shipped is not None:
+            out.put("backup_shipped_offsite_age_hours", max(0, int(now - shipped)) // 3600)
+        out.put("backup_verified_on_host_last", verified_text)
+    if f_state == "ok":
+        out.put("backup_failure_last", _backup_stamp(failure) if failure is not None else "none")
+    if failure is not None and shipped is not None:
+        out.put("backup_failed_after_last_ship", failure > shipped)
+
+
+def fmt_backup_status(out: Out, results: Sequence[Raw]) -> None:
+    """The backup's copy age and last results, read at the moment of the look."""
+    _backup_status(out, results[0], datetime.now(UTC).timestamp())
+
+
+_MEMINFO_LINE: Final = re.compile(r"(MemTotal|MemAvailable|SwapTotal|SwapFree):[ \t]+(\d{1,15}) kB")
+_MEMINFO_FIELDS: Final[tuple[tuple[str, str], ...]] = (
+    ("MemTotal", "mem_total_mib"),
+    ("MemAvailable", "mem_available_mib"),
+    ("SwapTotal", "swap_total_mib"),
+    ("SwapFree", "swap_free_mib"),
+)
+_FILESYSTEM_FIELDS: Final[tuple[str, ...]] = (
+    "disk_root",
+    "disk_var_backups",
+    "disk_var_lib_docker",
+)
+_MIB: Final = 1024 * 1024
+
+
+def _statvfs_line(path: str) -> str:
+    """`STATE TOTAL FREE` of one filesystem, in bytes, by `statvfs`; the path is never printed."""
+    try:
+        info = os.statvfs(path)
+    except FileNotFoundError:
+        return "absent none none"
+    except OSError:
+        return "unreadable none none"
+    return f"ok {info.f_blocks * info.f_frsize} {info.f_bavail * info.f_frsize}"
+
+
+def _resources(out: Out, raw: Raw) -> None:
+    """Memory and swap in MiB from the meminfo file, and each filesystem's total and free MiB.
+
+    Only the four named meminfo lines are parsed. A value that cannot be read prints `absent`.
+    """
+    m_state, m_text, *mounts = raw.lines
+    kib: dict[str, int] = {}
+    if m_state == "ok":
+        for line in m_text.splitlines():
+            match = _MEMINFO_LINE.fullmatch(line)
+            if match:
+                kib[match[1]] = int(match[2])
+    for label, key in _MEMINFO_FIELDS:
+        out.put(key, kib[label] // 1024 if label in kib else "absent")
+    for prefix, line in zip(_FILESYSTEM_FIELDS, mounts, strict=True):
+        parts = line.split()
+        if len(parts) == 3 and parts[0] == "ok" and parts[1].isdigit() and parts[2].isdigit():
+            out.put(f"{prefix}_total_mib", int(parts[1]) // _MIB)
+            out.put(f"{prefix}_free_mib", int(parts[2]) // _MIB)
+        else:
+            out.put(f"{prefix}_total_mib", "absent")
+            out.put(f"{prefix}_free_mib", "absent")
+
+
+def fmt_host_age_key(out: Out, results: Sequence[Raw]) -> None:
+    """The host's age public key when the file holds exactly one; otherwise a word for why not."""
+    (raw,) = results
+    state = raw.lines[0] if raw.lines else "absent"
+    text = raw.lines[1].strip() if len(raw.lines) > 1 else ""
+    if state == "ok" and _AGE_PUBLIC_KEY.fullmatch(text):
+        out.put("host_age_public_status", "ok")
+        out.put("host_age_public_key", text)
+        return
+    out.put("host_age_public_status", "malformed" if state == "ok" else state)
+
+
+def fmt_secret_file_mode(out: Out, results: Sequence[Raw]) -> None:
+    """Each listed secret file's state, mode, owner and group ids, and age in whole days, from its
+    metadata. No file is opened and no name or text is printed."""
+    now = datetime.now(UTC).timestamp()
+    for (slug, _path), raw in zip(SECRET_STAT_FILES, results, strict=True):
+        state = {0: "present", 1: "absent", 3: "not-regular"}.get(raw.code, "unreadable")
+        out.put(f"secret_{slug}_state", state)
+        if raw.code != 0:
+            continue
+        mode, uid, gid, mtime = raw.lines[0].split()
+        out.put(f"secret_{slug}_mode", mode)
+        out.put(f"secret_{slug}_owner", uid)
+        out.put(f"secret_{slug}_group", gid)
+        out.put(f"secret_{slug}_age_days", max(0, int(now - int(mtime))) // 86400)
+
+
+def fmt_portal_settings(out: Out, results: Sequence[Raw]) -> None:
+    """The portal database's settings, placement and history: whether the migration that added them
+    is recorded, the tables and the tenant role's grants on the history, and its row count.
+
+    A failed or odd answer prints `portal_settings_status: unreadable` and nothing of the answer.
+    The history count is printed only when the first read says the table exists; if the count is
+    not one number the history status is `unreadable`, and nothing of the answer is printed.
+    """
+    flags, history = results
+    single = flags.code == 0 and len(flags.lines) == 1
+    match = _PORTAL_SETTINGS_LINE.fullmatch(flags.lines[0]) if single else None
+    if match is None:
+        out.put("portal_settings_status", "unreadable")
+        out.put("portal_history_status", "unreadable")
+        return
+    migration, columns, table, role, update, delete = match.groups()
+    out.put("portal_settings_status", "read")
+    out.put("portal_settings_migration_recorded", migration != "0")
+    out.put("portal_settings_columns_present", columns)
+    out.put("portal_history_table", table == "1")
+    out.put("portal_tenant_role", role != "0")
+    out.put("portal_tenant_history_update", update != "0")
+    out.put("portal_tenant_history_delete", delete != "0")
+    if table != "1":
+        out.put("portal_history_status", "absent")
+        return
+    counted = history.code == 0 and len(history.lines) == 1
+    if counted and _PORTAL_HISTORY_LINE.fullmatch(history.lines[0]):
+        out.put("portal_history_status", "read")
+        out.put("portal_history_rows", history.lines[0])
+    else:
+        out.put("portal_history_status", "unreadable")
+
+
+_EDGE_LIVE_LIMIT: Final = 999
+
+
+def fmt_edge_live_colour(out: Out, results: Sequence[Raw]) -> None:
+    """Each tenant name's route on the edge: a short hash of the name (never the name), the live
+    colour, the port routes.map sends it to, the live colour's port, and whether those two agree.
+
+    A line that is not one of those four fields, or a file with more than the limit, prints only
+    its status. The counts are the tenants and the agreeing ones.
+    """
+    (raw,) = results
+    state = raw.lines[0] if raw.lines else "absent"
+    text = raw.lines[1] if len(raw.lines) > 1 else ""
+    if state != "ok":
+        out.put("edge_live_status", state)
+        return
+    rows = [row for row in text.splitlines() if row and not row.startswith("#")]
+    matches = [_EDGE_LIVE_LINE.fullmatch(row) for row in rows]
+    found = [match for match in matches if match is not None]
+    if len(found) != len(matches):
+        out.put("edge_live_status", "malformed")
+        return
+    if len(found) > _EDGE_LIVE_LIMIT:
+        out.put("edge_live_status", "too-many")
+        return
+    out.put("edge_live_status", "ok")
+    agreeing = 0
+    for index, match in enumerate(found, start=1):
+        agree = match.group("routed") == match.group("live")
+        agreeing += agree
+        name_hash = hashlib.sha256(match.group("host").encode("ascii")).hexdigest()[:12]
+        out.put(f"edge_live_{index}_hash", name_hash)
+        out.put(f"edge_live_{index}_colour", match.group("colour"))
+        out.put(f"edge_live_{index}_port", match.group("routed"))
+        out.put(f"edge_live_{index}_live_port", match.group("live"))
+        out.put(f"edge_live_{index}_agree", "yes" if agree else "no")
+    out.put("edge_live_tenants", len(found))
+    out.put("edge_live_agree", agreeing)
+
+
+def fmt_resources(out: Out, results: Sequence[Raw]) -> None:
+    """Memory, swap and the filesystems' totals and free MiB, read at the moment of the look."""
+    _resources(out, results[0])
+
+
+def _load_chain_checks() -> ModuleType | None:
+    """The checks module the watch installs beside this file, loaded by its path; None when absent
+    or not loadable (a host that is not an app host has no policy to check)."""
+    loaded = sys.modules.get(CHAIN_MODULE_NAME)
+    if loaded is not None:
+        return loaded
+    path = Path(CHAIN_MODULE_PATH)
+    spec = importlib.util.spec_from_file_location(CHAIN_MODULE_NAME, path)
+    if spec is None or spec.loader is None or not path.is_file():
+        return None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[CHAIN_MODULE_NAME] = module
+    try:
+        spec.loader.exec_module(module)
+    except Exception:  # noqa: BLE001 (any failure to load is "cannot check", never a traceback)
+        sys.modules.pop(CHAIN_MODULE_NAME, None)
+        return None
+    return module
+
+
+def _docker_user_verdict(listing: Raw) -> tuple[str, str, int, int]:
+    """The verdict word, the variant that matched, and the policy and foreign rule counts of
+    the DOCKER-USER chain, by the checks module's own `check_chain`. Only words and counts leave."""
+    policy = _read_small(POLICY_PROGRAM_PATH, POLICY_TEXT_LIMIT)
+    if isinstance(policy, Raw):
+        return "not-installed", "none", 0, 0
+    checks = _load_chain_checks()
+    if listing.code != 0 or checks is None:
+        return "cannot-check", "none", 0, 0
+    try:
+        literals = checks.read_literals(policy)
+        table = checks.parse_listing("\n".join(listing.lines) + "\n")
+    except Exception:  # noqa: BLE001 (a refusal of the read or the parse is "cannot check")
+        return "cannot-check", "none", 0, 0
+    verdicts: list[str] = []
+    for variant in DOCKER_USER_VARIANTS:
+        try:
+            chain_policy = next(
+                item
+                for item in checks.policies(literals, variant)
+                if item.family == "iptables" and item.chain == "DOCKER-USER"
+            )
+            found = checks.check_chain(chain_policy, table, variant, frozenset())
+        except Exception as error:  # noqa: BLE001 (only the refusal's class name is kept)
+            name = type(error).__name__
+            verdicts.append("reopened" if name in REOPENED_ERRORS else "cannot-check")
+            continue
+        return "intact", variant, found.owned_rules, found.foreign_rules
+    verdict = "reopened" if all(word == "reopened" for word in verdicts) else "cannot-check"
+    return verdict, "none", 0, 0
+
+
+def fmt_docker_user_chain(out: Out, results: Sequence[Raw]) -> None:
+    """The DOCKER-USER chain's verdict word, the variant that matched and the rule counts."""
+    (listing,) = results
+    _exit(out, "docker_user_listing_exit", listing)
+    verdict, variant, owned, foreign = _docker_user_verdict(listing)
+    out.put("docker_user_chain", verdict)
+    out.put("docker_user_variant", variant)
+    out.put("docker_user_policy_rules", owned)
+    out.put("docker_user_foreign_rules", foreign)
+
+
 def fmt_controller_pass(out: Out, results: Sequence[Raw]) -> None:
     """The controller's runs by position and the counts of each journal that shows its pass."""
-    unit, relay, entry, db_entry, ssh, tenant_ids, run_state = results
+    unit, relay, entry, db_entry, ssh, tenant_ids, run_state, portal_db = results
     _tenant_ids(out, tenant_ids)
     _run_state(out, run_state, Raw(0, tenant_ids.lines[:2]))
     _controller(out, unit)
@@ -3092,6 +3966,7 @@ def fmt_controller_pass(out: Out, results: Sequence[Raw]) -> None:
     _journal(out, "journal_entry", entry)
     _journal(out, "journal_db_entry", db_entry)
     _journal(out, "journal_ssh", ssh, ssh=True)
+    fmt_portal_database(out, portal_db)
 
 
 def _docker_version(out: Out, raw: Raw) -> None:
@@ -3317,6 +4192,7 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "delivery": fmt_delivery,
     "units": fmt_units,
     "unit-status": fmt_unit_status,
+    "docker-user-chain": fmt_docker_user_chain,
     "containers": fmt_containers,
     "container-health": fmt_container_health,
     "image-digests": fmt_image_digests,
@@ -3330,7 +4206,14 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "journal-broker": _journal_formatter("journal_broker"),
     "journal-health": fmt_journal_health,
     "journal-ring": _journal_formatter("journal_ring"),
+    "journal-deploy": fmt_journal_deploy,
     "controller-pass": fmt_controller_pass,
+    "backup-status": fmt_backup_status,
+    "portal-settings": fmt_portal_settings,
+    "resources": fmt_resources,
+    "host-age-key": fmt_host_age_key,
+    "secret-file-mode": fmt_secret_file_mode,
+    "edge-live-colour": fmt_edge_live_colour,
 }
 
 

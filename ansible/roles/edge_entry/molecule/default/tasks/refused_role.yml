@@ -1,0 +1,56 @@
+---
+# Applies the role with the key in case_key (not defined: no key at all), expecting it to refuse. Resets the result
+# first, so a case that does not refuse cannot read the last case's. After the run the key file
+# must be what it was, and the message must name the expected thing and no part of a key.
+- name: Forget the last case's result
+  ansible.builtin.set_fact:
+    edge_entry_role_refused: false
+    edge_entry_role_message: ''
+
+- name: Read the key file before
+  ansible.builtin.stat:
+    path: '{{ scenario_authorized_keys }}'
+    checksum_algorithm: sha256
+  register: edge_entry_keys_before
+
+- name: Apply the role
+  block:
+    - name: Apply the role with this case's key
+      ansible.builtin.include_role:
+        name: branchleft.edge_entry
+      vars:
+        edge_entry_enabled: true
+        edge_entry_key: '{{ case_key }}'
+      when: case_key is defined
+    - name: Apply the role with no key given at all
+      ansible.builtin.include_role:
+        name: branchleft.edge_entry
+      vars:
+        edge_entry_enabled: true
+      when: case_key is not defined
+    - name: Note that the role did not refuse
+      ansible.builtin.set_fact:
+        edge_entry_role_refused: false
+  rescue:
+    - name: Note that the role refused, and what it said
+      ansible.builtin.set_fact:
+        edge_entry_role_refused: true
+        edge_entry_role_message: '{{ ansible_failed_result.msg | default("") }}'
+
+- name: Read the key file after
+  ansible.builtin.stat:
+    path: '{{ scenario_authorized_keys }}'
+    checksum_algorithm: sha256
+  register: edge_entry_keys_after
+
+- name: Assert the role refused by name and left the key file alone
+  ansible.builtin.assert:
+    that:
+      - edge_entry_role_refused | bool
+      - case_expect in edge_entry_role_message
+      - edge_entry_keys_after.stat.checksum == edge_entry_keys_before.stat.checksum
+      - scenario_controller_public.split(' ')[1] not in edge_entry_role_message
+    quiet: true
+    fail_msg: >-
+      The role did not refuse as expected (refused={{ edge_entry_role_refused }}, said:
+      {{ edge_entry_role_message }}), or changed the key file.

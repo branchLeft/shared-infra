@@ -282,7 +282,7 @@ puts the previous files back if the run fails. The reconciler reads the firewall
 table: finding the masquerade there it inserts only the two `DOCKER-USER` forwarding
 accepts, and it refuses to run (so the apply fails) if forwarding is off. A host with no
 such table gets the `iptables` masquerade from the reconciler, as before. The route to the host is
-the gated `ansible-delivery` run on `main` (the plan job, the approval, then the
+the gated release run (`release.yml`: the plan, the owner's approval of a held host, then the
 apply); wait for that run to finish on edge1 before step 3, and before any
 private-only host is created.
 

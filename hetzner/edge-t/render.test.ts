@@ -159,21 +159,25 @@ describe('the tenant Caddyfile', () => {
     expect(block).not.toContain('appsec');
   });
 
-  it('has the catch-all, the two probes, the metrics listener, the media snippet and its shard listener, and no site of any name', () => {
+  it('has the catch-all, the two probes, the metrics listener, the tenant site, the media snippet and its shard listener, and no site of any name', () => {
     expect(addresses).toEqual([
       ':80',
       'http://edge-probe.invalid:8080',
       ':8080',
       ':9091',
+      ':443',
       '(tenant_media)',
       'http://:18081',
       'http://:18080',
     ]);
     expect(caddyfile.match(/reverse_proxy (\S+)/g)).toEqual([
+      'reverse_proxy {tenant_upstream}',
       'reverse_proxy 127.0.0.1:18081',
       'reverse_proxy media-cache:8080',
     ]);
-    expect(caddyfile).not.toMatch(/^\s*tls\b/m);
+    // The one `tls` is the tenant site's, on demand, and the site's address names no host.
+    expect(caddyfile.match(/^\s*tls\b/gm)).toHaveLength(1);
+    expect(caddyfile).toMatch(/^:443 \{\n(?:.*\n)*?\ttls \{\n\t\ton_demand\n/m);
   });
 
   it('is spelled out in posture, not borrowed from the estate’s', () => {

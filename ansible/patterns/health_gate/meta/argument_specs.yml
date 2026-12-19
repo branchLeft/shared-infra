@@ -1,0 +1,18 @@
+---
+argument_specs:
+  main:
+    short_description: Deliver a unit, a timer and the health gate manifest that names them
+    description: >-
+      Delivers one service unit that stays up, one oneshot service with its timer, and the
+      gate's manifest for a host that runs exactly those, then enables and starts them. It
+      installs no gate program: the gate is called by the test, not by a role.
+    author: AUTHOR_NAME
+    options:
+      health_gate_manifest_dir:
+        type: str
+        description: Directory that holds the manifest. The role makes it, owned by root, mode 0755.
+        default: /etc/health_gate_pattern
+      health_gate_state_dir:
+        type: str
+        description: The directory the gate keeps its record and verdicts under. The role makes it, owned by root, mode 0700.
+        default: /var/lib/health_gate_pattern

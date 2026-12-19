@@ -1,0 +1,33 @@
+---
+# Removes this run's two containers and its two shared volumes, when the harness cleans the scenario up.
+# Docker makes the volumes' files root's, which the runner cannot delete, and a named volume outlives
+# its container. The names carry this run's id, so only this run's containers and volumes are removed.
+# Removing a container that is already gone is not an error here: cleanup may run after a failed create.
+- name: Clean up this run's containers and shared volumes
+  hosts: localhost
+  gather_facts: false
+  vars:
+    scenario_run_id: "{{ lookup('ansible.builtin.env', 'ROLE_TEST_RUN_ID') }}"
+  tasks:
+    - name: Remove this run's containers
+      ansible.builtin.command:
+        argv:
+          - docker
+          - rm
+          - -f
+          - 'role-test-{{ scenario_run_id }}'
+          - 'edge-caddy-{{ scenario_run_id }}'
+      changed_when: false
+      failed_when: false
+
+    - name: Remove this run's shared volumes
+      ansible.builtin.command:
+        argv:
+          - docker
+          - volume
+          - rm
+          - -f
+          - 'edge-admin-{{ scenario_run_id }}'
+          - 'edge-tenants-{{ scenario_run_id }}'
+      changed_when: false
+      failed_when: false

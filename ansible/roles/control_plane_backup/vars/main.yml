@@ -12,8 +12,23 @@ control_plane_backup_root: /var/backups/branchleft/control-plane
 # backup_restore role writes it; this role never reads or writes its content.
 control_plane_backup_env_file: /etc/branchleft/state-copy.env
 
+# The names the program refuses without a non-empty value (the program's
+# target_of and recipient_of). Checked by name only: no value is read into a log.
+control_plane_backup_env_required:
+  - STATE_COPY_RECIPIENT
+  - STATE_COPY_DEST_BUCKET
+  - STATE_COPY_DEST_ENDPOINT
+  - STATE_COPY_DEST_REGION
+  - STATE_COPY_DEST_ACCESS_KEY_ID
+  - STATE_COPY_DEST_SECRET_ACCESS_KEY
+
 control_plane_backup_unit_dir: /etc/systemd/system
 control_plane_backup_service_unit: branchleft-control-plane-backup.service
 control_plane_backup_timer_unit: branchleft-control-plane-backup.timer
 # Started by the service's OnFailure=: it writes the failure time the alert rule reads.
 control_plane_backup_failed_unit: branchleft-control-plane-backup-failed.service
+
+# The textfile directory the node exporter reads on ops1 (the program's METRICS_DIR, pinned by a
+# unit test), and the file this role writes its timer switch to.
+control_plane_backup_metrics_dir: /var/lib/branchleft/backup-worker-exporter
+control_plane_backup_enabled_file: control_plane_backup_enabled.prom
