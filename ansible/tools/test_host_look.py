@@ -3605,7 +3605,7 @@ def _relay_runner(messages: Sequence[str]) -> look.Runner:
 
 
 class JournalRelayTests(unittest.TestCase):
-    """journal-relay: the approvals relay's own journal, counts only, by the allowed journalctl read."""
+    """journal-relay: the approvals relay's journal, counts only, by the allowed journalctl read."""
 
     def test_the_check_is_one_bounded_journal_read_of_the_relay_unit(self) -> None:
         self.assertEqual(
