@@ -27,3 +27,7 @@ ansible/roles/activitypub_db_t1/files/activitypub_db_grants.py
 ansible/roles/activitypub_db_t1/tests/unit/test_activitypub_db_grants.py
 # The portal database look: one read-only query in the control-plane database container, run by host-look on ops1 (an operational check, not application code).
 ansible/tools/host_look.py
+# Restore drill for the control plane's stored copy: it decrypts a backup from copy 1 and restores it into a throwaway PostgreSQL to prove it (database administration and operational checks, not application code).
+ansible/tools/control_plane_restore_drill.py
+# The tests of that drill, which run its stages against a made-up source database in a throwaway container (database administration checks, not application code).
+ansible/tools/test_control_plane_restore_drill.py
