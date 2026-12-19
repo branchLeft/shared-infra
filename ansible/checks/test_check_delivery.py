@@ -290,6 +290,7 @@ class ReleaseCallerTests(unittest.TestCase):
                 "ssh_jump2_hosts",
                 "ssh_apply_key",
                 "ssh_host_apply_keys",
+                "ssh_push_delivery",
             },
             set(check_delivery.SECRETS),
         )
