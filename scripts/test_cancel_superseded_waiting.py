@@ -33,7 +33,8 @@ def job(name, status, conclusion=None):
 
 
 def planned(
-    mail=False, network=False, estate=False, dns=False, tenants=False, release_records=False
+    mail=False, network=False, estate=False, dns=False, tenants=False, release_records=False,
+    media=False,
 ):
     return {
         "mail": mail,
@@ -42,6 +43,7 @@ def planned(
         "hetzner_dns": dns,
         "hetzner_tenants": tenants,
         "hetzner_release_records": release_records,
+        "hetzner_media": media,
     }
 
 
@@ -148,7 +150,7 @@ class KeepRules(unittest.TestCase):
 
 class ListingReading(unittest.TestCase):
     def run_main(self, text):
-        argv = ["--mail", "true", "--network", "false", "--estate", "true", "--dns", "false", "--tenants", "false", "--release-records", "false"]
+        argv = ["--mail", "true", "--network", "false", "--estate", "true", "--dns", "false", "--tenants", "false", "--release-records", "false", "--media", "false"]
         out = io.StringIO()
         original = sys.stdin
         sys.stdin = io.StringIO(text)

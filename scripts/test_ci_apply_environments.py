@@ -34,6 +34,7 @@ APPLY_JOBS = {
     "hetzner-dns-apply": "production-dns",
     "hetzner-tenants-apply": "production",
     "hetzner-release-records-apply": "production",
+    "hetzner-media-apply": "production",
 }
 ROUTED_APPLY_JOBS = ("hetzner-network-apply", "hetzner-estate-apply")
 PLAN_JOBS = [
@@ -43,6 +44,7 @@ PLAN_JOBS = [
     "hetzner-dns-plan",
     "hetzner-tenants-plan",
     "hetzner-release-records-plan",
+    "hetzner-media-plan",
 ]
 ROUTED_PLAN_JOBS = ("hetzner-network-plan", "hetzner-estate-plan")
 # The two stacks whose applies each have an environment of their own, never
@@ -81,6 +83,24 @@ RR_SECRETS = (
     "RELEASE_RECORDS_WRITER_KEY",
     "RELEASE_RECORDS_READER_KEY",
 )
+# The media stack's pair (the three shared media buckets). Its apply is in the literal
+# `production`, never routed; its plan is in the literal `media-plan` (main only, no
+# reviewer). Its values job decides first whether the owner's values are set. The
+# bucket-admin secret key and the Pulumi passphrase are secrets; the four access-key
+# identifiers are repository variables, not secrets.
+MEDIA_VALUES = "hetzner-media-values"
+MEDIA_APPLY = "hetzner-media-apply"
+MEDIA_PLAN = "hetzner-media-plan"
+MEDIA_SECRETS = (
+    "PULUMI_PASSPHRASE_HETZNER_MEDIA",
+    "MEDIA_BUCKET_ADMIN_SECRET_ACCESS_KEY",
+)
+MEDIA_VARS = (
+    "MEDIA_BUCKET_ADMIN_KEY",
+    "MEDIA_GATEWAY_KEY",
+    "MEDIA_READER_KEY",
+    "MEDIA_ERASURE_KEY",
+)
 # The plan jobs that read their credentials from an environment of their own:
 # main-only, no reviewer (issue #2195 for mail; every other plan mirrors it).
 PLAN_ENVIRONMENTS = {
@@ -90,6 +110,7 @@ PLAN_ENVIRONMENTS = {
     "hetzner-estate-plan": "estate-plan",
     TENANTS_PLAN: "tenants-plan",
     RR_PLAN: "release-records-plan",
+    MEDIA_PLAN: "media-plan",
 }
 # The secrets that can write a DNS zone. They live in `dns-plan` and
 # `production-dns`, so only these two jobs may name them. HCLOUD_TOKEN_DEMO_DNS
@@ -289,7 +310,7 @@ class StructureTests(unittest.TestCase):
             with self.subTest(job=job):
                 self.assertEqual(environment_of(job_block(self.text, job)), expected)
 
-    def test_only_the_six_applies_and_the_six_plans_declare_an_environment(self):
+    def test_only_the_gated_applies_and_plans_declare_an_environment(self):
         # mail-plan has its own environment since #2195 (no reviewer, main only);
         # every other plan mirrors it: `dns-plan`, `network-plan`, `estate-plan`,
         # `tenants-plan`, `release-records-plan`.
@@ -714,8 +735,8 @@ class CancelStepStructureTests(unittest.TestCase):
                 names = [n for n, _ in step_blocks(block)]
                 self.assertEqual(names[names.index("Checkout") + 1], CANCEL_NAME)
                 bodies.append(step(block, CANCEL_NAME))
-        self.assertEqual(len(bodies), 6)
-        self.assertEqual(len(set(bodies)), 1, "the six copies must not drift")
+        self.assertEqual(len(bodies), 7)
+        self.assertEqual(len(set(bodies)), 1, "the seven copies must not drift")
         self.assertIn("PLANS_DNS: ${{ needs.changes.outputs.hetzner_dns }}", bodies[0])
         self.assertIn('--dns "${PLANS_DNS}"', bodies[0])
         self.assertIn("PLANS_TENANTS: ${{ needs.changes.outputs.hetzner_tenants }}", bodies[0])
@@ -724,12 +745,14 @@ class CancelStepStructureTests(unittest.TestCase):
             "PLANS_RELEASE_RECORDS: ${{ needs.changes.outputs.hetzner_release_records }}", bodies[0]
         )
         self.assertIn('--release-records "${PLANS_RELEASE_RECORDS}"', bodies[0])
+        self.assertIn("PLANS_MEDIA: ${{ needs.changes.outputs.hetzner_media }}", bodies[0])
+        self.assertIn('--media "${PLANS_MEDIA}"', bodies[0])
 
     def test_cancel_step_cannot_fail_the_plan(self):
         body = step(job_block(self.text, "mail-plan"), CANCEL_NAME)
         self.assertIn("continue-on-error: true", body)
 
-    def test_actions_write_is_on_the_six_plan_jobs_only(self):
+    def test_actions_write_is_on_the_gated_plan_jobs_only(self):
         header = self.text.split("\njobs:\n", 1)[0]
         self.assertNotIn("actions:", header)
         current, granted = None, []
@@ -796,11 +819,13 @@ class CancelBehaviourTests(unittest.TestCase):
         self.script = run_script(step(job_block(text, "mail-plan"), CANCEL_NAME))
         self.stub = StubGh(self)
 
-    def run_with(self, runs, jobs_by_run, plans=("true", "true", "true", "true", "true", "true")):
-        # A four-value tuple predates the tenants stack and a five-value one the
-        # release-records stack: each plans the stack it does not name.
+    def run_with(self, runs, jobs_by_run, plans=("true", "true", "true", "true", "true", "true", "true")):
+        # A four-value tuple predates the tenants stack, a five-value one the
+        # release-records stack and a six-value one the media stack: each plans the
+        # stack it does not name.
         plans = (*plans, "true") if len(plans) == 4 else plans
         plans = (*plans, "true") if len(plans) == 5 else plans
+        plans = (*plans, "true") if len(plans) == 6 else plans
         self.stub.put("runs.json", {"workflow_runs": runs})
         for run_id, jobs in jobs_by_run.items():
             self.stub.put(f"jobs-{run_id}.json", {"jobs": jobs})
@@ -815,6 +840,7 @@ class CancelBehaviourTests(unittest.TestCase):
             PLANS_DNS=plans[3],
             PLANS_TENANTS=plans[4],
             PLANS_RELEASE_RECORDS=plans[5],
+            PLANS_MEDIA=plans[6],
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         return [c for c in self.stub.calls() if c.startswith("POST ")]
@@ -997,6 +1023,7 @@ class CancelBehaviourTests(unittest.TestCase):
             PLANS_DNS="true",
             PLANS_TENANTS="true",
             PLANS_RELEASE_RECORDS="true",
+            PLANS_MEDIA="true",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         return [c for c in self.stub.calls() if c.startswith("POST ")]
@@ -1028,6 +1055,7 @@ class CancelBehaviourTests(unittest.TestCase):
             PLANS_DNS="true",
             PLANS_TENANTS="true",
             PLANS_RELEASE_RECORDS="true",
+            PLANS_MEDIA="true",
         )
         # The step itself goes red (it is continue-on-error, so the plan
         # still runs); the point is that nothing is cancelled on a bad read.
@@ -1042,6 +1070,7 @@ PLAN_OF_APPLY = {
     DNS_APPLY: DNS_PLAN,
     TENANTS_APPLY: TENANTS_PLAN,
     RR_APPLY: RR_PLAN,
+    MEDIA_APPLY: MEDIA_PLAN,
 }
 
 
@@ -1107,8 +1136,8 @@ class NoOpGateStructureTests(unittest.TestCase):
     def setUp(self):
         self.text = workflow_text()
 
-    def test_the_gated_apply_jobs_are_the_six_known_ones(self):
-        # A seventh gated apply must be added to APPLY_JOBS and PLAN_OF_APPLY
+    def test_the_gated_apply_jobs_are_the_known_ones(self):
+        # A further gated apply must be added to APPLY_JOBS and PLAN_OF_APPLY
         # here, so it cannot arrive without the no-op condition below.
         self.assertEqual(sorted(gated_apply_jobs(self.text)), sorted(APPLY_JOBS))
 
@@ -1167,6 +1196,11 @@ STATUS_GATED_APPLY_OPERANDS = {
         "!failure()",
         "!cancelled()",
     ],
+    "hetzner-media-apply": [
+        "needs.hetzner-media-plan.result == 'success'",
+        "!failure()",
+        "!cancelled()",
+    ],
 }
 
 SPEND_GATE_USES = re.compile(
@@ -1180,10 +1214,12 @@ REGATE_NAME = "Refuse a plan that could cost money on the free environment"
 DELETE_STEP_OF_PLAN = {
     "hetzner-network-plan": "Refuse a plan that destroys the network",
     "hetzner-estate-plan": "Refuse a plan that destroys the estate",
+    MEDIA_PLAN: "Refuse a plan that destroys or replaces a media bucket",
 }
 DELETE_STEP_OF_APPLY = {
     "hetzner-network-apply": "Refuse to apply a plan that destroys the network",
     "hetzner-estate-apply": "Refuse to apply a plan that destroys the estate",
+    MEDIA_APPLY: "Refuse to apply a plan that destroys or replaces a media bucket",
 }
 PLAN_OF_ROUTED_APPLY = {
     "hetzner-network-apply": "hetzner-network-plan",
@@ -1525,6 +1561,7 @@ GATE_ALLOWANCES = {
     "hetzner-estate-apply": {"environment": None, "custom_rule": True, "bare_eq_ok": False},
     TENANTS_APPLY: {"environment": "production", "custom_rule": True, "bare_eq_ok": False},
     RR_APPLY: {"environment": "production", "custom_rule": True, "bare_eq_ok": False},
+    MEDIA_APPLY: {"environment": "production", "custom_rule": True, "bare_eq_ok": False},
 }
 
 
@@ -2981,6 +3018,184 @@ class ReleaseRecordsSabotageTests(unittest.TestCase):
             with self.subTest(mutation=name):
                 self.assertNotEqual(mutated, self.text, "the mutation changed nothing")
                 self.assertTrue(self.problems(mutated), f"not flagged: {name}")
+
+
+def media_violations(text: str) -> list[str]:
+    """Everything wrong with the media pair in `text`, as readable lines."""
+    found: list[str] = []
+    values = job_block(text, MEDIA_VALUES)
+    plan = job_block(text, MEDIA_PLAN)
+    apply = job_block(text, MEDIA_APPLY)
+    if environment_of(apply) != "production":
+        found.append(f"{MEDIA_APPLY}: the environment must be the literal production, not {environment_of(apply)!r}")
+    if environment_of(plan) != "media-plan":
+        found.append(f"{MEDIA_PLAN}: the environment must be the literal media-plan, not {environment_of(plan)!r}")
+    if environment_of(values) is not None:
+        found.append(f"{MEDIA_VALUES}: declares an environment, so it would ask for approval to say what is set")
+    if "needs.hetzner-media-values.outputs.configured == 'true'" not in job_if(plan):
+        found.append(f"{MEDIA_PLAN}: does not wait for the owner's values to be set")
+    needs = needs_of(plan)
+    for upstream in ("hetzner-release-records-plan", "hetzner-release-records-apply"):
+        if upstream not in needs:
+            found.append(f"{MEDIA_PLAN}: does not wait for {upstream}")
+    if "needs.hetzner-media-plan.outputs.has_changes != 'false'" not in job_if(apply):
+        found.append(f"{MEDIA_APPLY}: does not skip a no-op plan")
+    if "      group: pulumi-hetzner-media-deploy\n" not in apply:
+        found.append(f"{MEDIA_APPLY}: lost its concurrency group")
+    if DELETE_GUARD_MEDIA_APPLY not in step_names(apply):
+        found.append(f"{MEDIA_APPLY}: lost the refusal to apply a plan that destroys or replaces a media bucket")
+    if DELETE_GUARD_MEDIA_PLAN not in step_names(plan):
+        found.append(f"{MEDIA_PLAN}: lost the refusal to plan-approve a plan that destroys or replaces a media bucket")
+    if "pulumi preview --stack production --refresh --expect-no-changes" not in apply:
+        found.append(f"{MEDIA_APPLY}: lost the read-back of the buckets from Hetzner")
+    allowed = set(MEDIA_SECRETS) | {"HETZNER_S3_ACCESS_KEY_ID", "HETZNER_S3_SECRET_ACCESS_KEY", "GITHUB_TOKEN"}
+    for name, block in ((MEDIA_VALUES, values), (MEDIA_PLAN, plan), (MEDIA_APPLY, apply)):
+        for secret in re.findall(r"secrets\.([A-Za-z0-9_]+)", block):
+            if secret not in allowed:
+                found.append(f"{name}: reads secret {secret}, outside the media credential scope")
+        for var in re.findall(r"vars\.([A-Za-z0-9_]+)", block):
+            if var not in MEDIA_VARS:
+                found.append(f"{name}: reads variable {var}, which is not a media identifier")
+        for secret in RR_SECRETS:
+            if secret in block:
+                found.append(f"{name}: names the release-records secret {secret}")
+    return found
+
+
+def step_names(job: str) -> list[str]:
+    return [name for name, _ in step_blocks(job)]
+
+
+DELETE_GUARD_MEDIA_PLAN = "Refuse a plan that destroys or replaces a media bucket"
+DELETE_GUARD_MEDIA_APPLY = "Refuse to apply a plan that destroys or replaces a media bucket"
+
+
+class MediaStructureTests(unittest.TestCase):
+    def setUp(self):
+        self.text = workflow_text()
+
+    def test_the_media_pair_is_clean_on_the_real_workflow(self):
+        self.assertEqual(media_violations(self.text), [])
+
+    def test_the_media_apply_is_the_literal_production(self):
+        self.assertEqual(environment_of(job_block(self.text, MEDIA_APPLY)), "production")
+
+    def test_the_media_plan_publishes_has_changes_and_no_route(self):
+        plan = job_block(self.text, MEDIA_PLAN)
+        self.assertIn("      has_changes: ${{ steps.noop.outputs.has_changes }}\n", plan)
+        self.assertNotIn("apply_environment", plan)
+
+    def test_the_media_plan_waits_for_the_release_records_pair(self):
+        # The media plan must sit behind the release-records plan and apply, so the
+        # two applies never wait in `production` beside each other.
+        needs = needs_of(job_block(self.text, MEDIA_PLAN))
+        self.assertIn("hetzner-release-records-plan", needs)
+        self.assertIn("hetzner-release-records-apply", needs)
+
+    def test_the_media_jobs_run_in_the_stack_directory(self):
+        self.assertIn("      run:\n        working-directory: hetzner/media\n", job_block(self.text, MEDIA_PLAN))
+        self.assertIn("      run:\n        working-directory: hetzner/media\n", job_block(self.text, MEDIA_APPLY))
+        yaml = (ROOT / "hetzner/media/Pulumi.yaml").read_text(encoding="utf-8")
+        self.assertIn("name: branchleft-hetzner-media", yaml)
+
+
+class MediaFilterTests(unittest.TestCase):
+    """A wrong path filter skips a plan with no red anywhere, so the media filter is
+    pinned against the program's real import graph."""
+
+    @staticmethod
+    def missing(text: str) -> list[str]:
+        patterns = filter_patterns(text, "hetzner_media")
+        main = re.search(r"^main:\s*(\S+)", (ROOT / "hetzner/media/Pulumi.yaml").read_text(), re.M)
+        entry = str((ROOT / "hetzner/media" / main.group(1)).resolve().relative_to(ROOT))
+        files = sorted(import_graph([entry]))
+        files += [
+            "hetzner/media/Pulumi.yaml",
+            "hetzner/package.json",
+            "hetzner/pnpm-lock.yaml",
+            "hetzner/.nvmrc",
+            "hetzner/tsconfig.json",
+            "scripts/assert-no-hetzner-deletes.py",
+            ".github/workflows/ci.yml",
+        ]
+        return [rel for rel in files if not filter_matches(patterns, rel)]
+
+    def setUp(self):
+        self.text = workflow_text()
+
+    def test_the_changes_job_publishes_the_media_output(self):
+        self.assertIn(
+            "      hetzner_media: ${{ steps.filter.outputs.hetzner_media }}\n",
+            job_block(self.text, "changes"),
+        )
+
+    def test_the_filter_covers_the_media_import_graph(self):
+        self.assertEqual(self.missing(self.text), [])
+
+    def test_every_listed_media_path_exists(self):
+        for pattern in filter_patterns(self.text, "hetzner_media"):
+            with self.subTest(pattern=pattern):
+                self.assertTrue((ROOT / pattern).exists(), f"{pattern} names nothing")
+
+    def test_a_runbook_edit_plans_nothing(self):
+        patterns = filter_patterns(self.text, "hetzner_media")
+        self.assertFalse(filter_matches(patterns, "hetzner/RUNBOOK-media-buckets.md"))
+
+    def test_a_release_records_only_change_does_not_plan_media(self):
+        patterns = filter_patterns(self.text, "hetzner_media")
+        self.assertFalse(filter_matches(patterns, "hetzner/releaseRecordsBucket.ts"))
+
+
+class MediaSabotageTests(unittest.TestCase):
+    """THE SABOTAGE TEST for the media gate. Each case breaks one control that keeps
+    the media apply behind the owner's approval, or keeps its credentials in scope,
+    on the real ci.yml text in memory, and must be flagged (red). The unmutated text
+    must be clean (green)."""
+
+    def setUp(self):
+        self.text = workflow_text()
+
+    @staticmethod
+    def problems(text: str) -> list[str]:
+        return media_violations(text) + MediaFilterTests.missing(text)
+
+    mutate = staticmethod(TenantsSabotageTests.mutate)
+
+    def mutations(self) -> dict[str, str]:
+        t = self.text
+        start = t.index("            hetzner_media:\n")
+        filter_less = t[:start] + t[start:].replace("              - 'hetzner/mediaBucketResources.ts'\n", "", 1)
+        return {
+            "the plan no longer waits for the owner's values": self.mutate(
+                t, MEDIA_PLAN, "      needs.hetzner-media-values.outputs.configured == 'true' &&\n", ""
+            ),
+            "the apply is routed to the free environment": self.mutate(
+                t, MEDIA_APPLY, "    environment: production\n", "    environment: production-free\n"
+            ),
+            "the apply loses its refusal to replace a bucket": self.mutate(
+                t, MEDIA_APPLY, "      - name: " + DELETE_GUARD_MEDIA_APPLY + "\n", "      - name: Apply without the guard\n"
+            ),
+            "the plan reads a release-records secret": self.mutate(
+                t, MEDIA_PLAN, "          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}\n",
+                "          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}\n"
+                "          WRITER: ${{ secrets.RELEASE_RECORDS_WRITER_KEY }}\n",
+            ),
+            "an identifier is read as a secret, outside the variables": self.mutate(
+                t, MEDIA_PLAN, "${{ vars.MEDIA_GATEWAY_KEY }}", "${{ secrets.MEDIA_GATEWAY_KEY }}"
+            ),
+            "the plan no longer waits for the release-records apply": self.mutate(
+                t, MEDIA_PLAN, "        hetzner-release-records-apply,\n", ""
+            ),
+            "the media path filter drops the bucket resources": filter_less,
+        }
+
+    def test_the_unmutated_text_is_clean(self):
+        self.assertEqual(self.problems(self.text), [])
+
+    def test_each_mutation_is_flagged(self):
+        for description, mutated in self.mutations().items():
+            with self.subTest(mutation=description):
+                self.assertNotEqual(self.problems(mutated), [], "the mutation went unflagged")
 
 
 if __name__ == "__main__":
