@@ -1164,12 +1164,12 @@ def refuse_nextcloud_target(
     directory = os.path.dirname(compose_file)
     # Both renders: only the resolved one has the names the unit will use, and only
     # the unresolved one keeps a volume that is declared and not yet mounted.
-    secret_values = frozenset(
+    stack_env_values = frozenset(
         value for value in stack_env.values() if len(value) >= DIAGNOSIS_MIN_SECRET_VALUE
     )
     for interpolate in (True, False):
         model = render_compose(
-            directory, env=unit_env, interpolate=interpolate, env_values=secret_values
+            directory, env=unit_env, interpolate=interpolate, env_values=stack_env_values
         )
         found = nextcloud_reference(model)
         if found:
