@@ -29,6 +29,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -37,6 +38,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from types import FrameType
 from typing import Final, Protocol
 
 DATABASES: Final = ("portal", "zitadel")
@@ -155,6 +157,37 @@ def newest_key(listing: str) -> str:
     return keys[-1]
 
 
+POLICY_ROLES: Final = re.compile(
+    # pg_dump quotes a policy name only when it needs quotes, so the name may be bare.
+    r'CREATE POLICY\s+(?:"[^"]*"|\w+)\s+ON\s+[^;]*?\bTO\s+([^;]*?)\s*(?:USING|WITH CHECK|;)'
+)
+ROLE_NAME: Final = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,62}\Z")
+
+
+def roles_named(sql: str) -> set[str]:
+    """The roles a dump's row-level policies name in `TO`, taken from the dump itself.
+
+    `--no-acl` drops grants, but a policy keeps its `TO <role>`, so the server must have those
+    roles before the dump loads. Only the names are read; PUBLIC is a keyword, not a role.
+    """
+    names: set[str] = set()
+    for match in POLICY_ROLES.finditer(sql):
+        for raw in match.group(1).split(","):
+            token = raw.strip()
+            if not token:
+                continue
+            if token.startswith('"') and token.endswith('"') and len(token) >= 2:
+                name = token[1:-1]  # a quoted name keeps its case
+            else:
+                name = token.lower()  # an unquoted name is folded to lower case, as PostgreSQL does
+            if name.upper() == "PUBLIC" and name == token.lower():
+                continue  # the keyword, not a role
+            if not ROLE_NAME.match(name):
+                raise Stop("role name in dump")
+            names.add(name)
+    return names
+
+
 def parse_counts(text: str) -> dict[str, int]:
     counts: dict[str, int] = {}
     for line in text.splitlines():
@@ -253,6 +286,9 @@ class Drill:
         return loaded.code == 0
 
     def fetch_and_check(self, workdir: Path) -> Path:
+        expected = self.settings.expected_sha256.strip().lower()
+        if not DIGEST_PATTERN.match(expected):
+            raise Stop("expected digest is not a sha256")
         listing = self.host.run(
             ["aws", "s3api", "list-objects-v2", "--bucket", self.settings.bucket,
              "--endpoint-url", self.settings.endpoint, "--prefix", OFFSITE_PREFIX,
@@ -275,9 +311,6 @@ class Drill:
         )
         if fetched.code != 0:
             raise Stop("fetch")
-        expected = self.settings.expected_sha256.strip().lower()
-        if not DIGEST_PATTERN.match(expected):
-            raise Stop("expected digest is not a sha256")
         matches = hmac.compare_digest(sha256_file(blob), expected)
         self.say(f"digest: {'PASS' if matches else 'FAIL'}")
         if not matches:
@@ -350,7 +383,25 @@ class Drill:
             raise Stop("server version")
         self.say(f"server: {first}")
 
+    def create_roles(self, plain: Mapping[str, Path]) -> None:
+        """Create, without login or password, each role the dumps name in a policy.
+
+        The names come from the dumps, not from a list here. A role that already exists is an error:
+        the container is new for each drill, so it holds none yet.
+        """
+        names: set[str] = set()
+        for path in plain.values():
+            names |= roles_named(path.read_text(encoding="utf-8", errors="strict"))
+        for name in sorted(names):
+            made = self._docker(
+                "exec", CONTAINER, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", "postgres",
+                "-d", "postgres", "-c", f'CREATE ROLE "{name}" NOLOGIN NOINHERIT',
+            )
+            if made.code != 0:
+                raise Stop("create role")
+
     def restore_and_compare(self, plain: Mapping[str, Path]) -> None:
+        self.create_roles(plain)
         for database in DATABASES:
             loaded = self._load(database, plain[database])
             self.say(f"load {database}: {'PASS' if loaded else 'FAIL'}")
@@ -452,17 +503,51 @@ def main(
     work = Path(tempfile.mkdtemp(prefix="pwb-restore-drill."))
     os.chmod(work, 0o700)
     host = host or RealHost()
+    # A termination or a closed window becomes a Stop, so the drill cleans up instead of dying.
+    previous_term = signal.getsignal(signal.SIGTERM)
+    previous_hup = signal.getsignal(signal.SIGHUP)
+    signal.signal(signal.SIGTERM, _stop_on_signal)
+    signal.signal(signal.SIGHUP, _stop_on_signal)
     passed = False
     try:
         passed = Drill(host, settings, work, say).run()
     except Stop as stop:
         say(f"stopped at: {stop}")
+    except KeyboardInterrupt:
+        say("stopped at: interrupted")
+    except Exception:  # the cause is not printed: it can quote a row or a path
+        say("stopped at: internal error")
     finally:
-        host.run(["docker", "rm", "-f", "-v", CONTAINER])
-        shutil.rmtree(work, ignore_errors=True)
-        say("clean up done" if not work.exists() else "clean up: FAIL")
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(number, signal.SIG_IGN)  # clean-up runs to the end, whatever arrives
+        cleaned = clean_up(host, work, say)
+        signal.signal(signal.SIGTERM, previous_term)
+        signal.signal(signal.SIGHUP, previous_hup)
+    passed = passed and cleaned
     say(f"drill result: {'PASS' if passed else 'FAIL'}")
     return 0 if passed else 1
+
+
+def _stop_on_signal(_signum: int, _frame: FrameType | None) -> None:
+    raise Stop("signal received")
+
+
+
+
+def clean_up(host: Host, work: Path, say: Callable[[str], None]) -> bool:
+    """Remove the decrypted folder, then the container. Both are attempted; the container is
+    confirmed gone by listing it, not by the exit code of `docker rm`. Says `clean up done` only
+    when both are gone."""
+    try:
+        shutil.rmtree(work)
+    except OSError:
+        pass
+    host.run(["docker", "rm", "-f", "-v", CONTAINER])
+    listed = host.run(["docker", "ps", "-aq", "--filter", f"name=^{CONTAINER}$"])
+    container_gone = listed.code == 0 and listed.out.strip() == ""
+    done = container_gone and not work.exists()
+    say("clean up done" if done else "clean up: FAIL")
+    return done
 
 
 if __name__ == "__main__":
