@@ -15,7 +15,7 @@ hetzner/RUNBOOK-nextcloud.md:
   steps: 4
   reason: stays-as-code
 hetzner/RUNBOOK-provision-host.md:
-  steps: 10
+  steps: 9
   reason: pending-role
   role: host_baseline
 # Two blocks: the first-boot bootstrap of the servers the owner made by hand (edge-t, db-t1), the
