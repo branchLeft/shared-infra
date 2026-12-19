@@ -233,6 +233,10 @@ def slot_health_port(slot: str) -> int:
 DIGEST_FIELDS: Final[Mapping[str, str]] = {
     "/usr/local/sbin/pull-trigger": "pull_trigger",
     "/usr/local/sbin/host-look": "host_look",
+    # The deploy wrapper the `deploy_tooling` role copies byte for byte from
+    # `hetzner/provision/branchleft_deploy.py` (its `program:`), so the digest equals the sha256 of
+    # that file on the commit applied.
+    "/usr/local/sbin/branchleft-deploy": "branchleft_deploy",
     "/etc/pull-trigger/config.json": "pull_trigger_config",
     "/etc/sudoers.d/ansible-ci": "sudoers_ansible_ci",
     "/etc/sudoers.d/ansible-look": "sudoers_ansible_look",
