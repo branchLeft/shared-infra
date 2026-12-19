@@ -71,7 +71,10 @@
 - name: Refuse a vendored router that is not the pinned bytes
   ansible.builtin.assert:
     that:
-      - lookup('ansible.builtin.file', 'ghost-platform/demo-host/provision/health_router.py') | hash('sha256') == tenant_health_router_program_sha256
+      # rstrip=false: the lookup strips the trailing newline by default, which changes the digest.
+      - >-
+        lookup('ansible.builtin.file', 'ghost-platform/demo-host/provision/health_router.py', rstrip=false)
+        | hash('sha256') == tenant_health_router_program_sha256
     fail_msg: 'tenant_health_router refused: the vendored health_router.py is not the pinned bytes (rule: pin).'
     quiet: true
 
