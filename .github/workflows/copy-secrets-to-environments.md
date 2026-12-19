@@ -54,6 +54,9 @@ the environment, without regard to case, so six repository secrets change name:
 | `ANSIBLE_CHECK_KEY`        | `SSH_CHECK_KEY`             | yes            | no              |
 | `ANSIBLE_HOST_CHECK_KEYS`  | `SSH_HOST_CHECK_KEYS`       | yes            | no              |
 
+`control-plane-step` (the owner's gated step) also takes `ANSIBLE_KNOWN_HOSTS` as
+`SSH_KNOWN_HOSTS`, `SSH_JUMP_HOST` and `SSH_JUMP_KEY`, three secrets in all.
+
 That is ten names in `ansible-plan` and the eight the apply job reads in `ansible-hosts`. The
 apply keys, `SSH_APPLY_KEY` and `SSH_HOST_APPLY_KEYS`, are already secrets of `ansible-hosts`
 and are not touched. `GEMINI_API_KEY` and any organisation secret are not in the map.
@@ -88,7 +91,7 @@ missing name), 2 refused to run, 3 a value was about to be printed.
 `test_copy_secrets_to_environments.py` runs against an in-memory fake of the API:
 
 - the map equals the plan (secret, target name, environments, per-environment counts: ten in
-  `ansible-plan`, eight in `ansible-hosts`);
+  `ansible-plan`, eight in `ansible-hosts`, three in `control-plane-step`);
 - an empty or absent source, each of the ten in turn, refuses by name and makes no API call at
   all, in a live run and in a dry run; several empty ones are named once each, in order;
 - every mapped name is written sealed; the sealed text is not the value; the real sealed box
