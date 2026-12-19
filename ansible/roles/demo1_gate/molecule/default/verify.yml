@@ -110,7 +110,14 @@
 
     - name: Read the unit's state with no image on the host
       ansible.builtin.command:
-        argv: [systemctl, show, branchleft-demo-gate.service, --property=ActiveState, --property=UnitFileState]
+        argv:
+          [
+            systemctl,
+            show,
+            branchleft-demo-gate.service,
+            --property=ActiveState,
+            --property=UnitFileState,
+          ]
       register: demo1_gate_show_absent
       changed_when: false
 
@@ -136,7 +143,15 @@
 
     - name: Read the unit's state with the image on the host
       ansible.builtin.command:
-        argv: [systemctl, show, branchleft-demo-gate.service, --property=ActiveState, --property=UnitFileState, --property=ActiveEnterTimestampMonotonic]
+        argv:
+          [
+            systemctl,
+            show,
+            branchleft-demo-gate.service,
+            --property=ActiveState,
+            --property=UnitFileState,
+            --property=ActiveEnterTimestampMonotonic,
+          ]
       register: demo1_gate_show_started
       changed_when: false
 
@@ -178,7 +193,15 @@
 
     - name: Read the unit's state after the further run
       ansible.builtin.command:
-        argv: [systemctl, show, branchleft-demo-gate.service, --property=ActiveState, --property=UnitFileState, --property=ActiveEnterTimestampMonotonic]
+        argv:
+          [
+            systemctl,
+            show,
+            branchleft-demo-gate.service,
+            --property=ActiveState,
+            --property=UnitFileState,
+            --property=ActiveEnterTimestampMonotonic,
+          ]
       register: demo1_gate_show_again
       changed_when: false
 
@@ -230,7 +253,15 @@
 
     - name: Start the watcher as an unprivileged account
       ansible.builtin.command:
-        argv: [setpriv, --reuid=2000, --regid=2000, --clear-groups, /usr/bin/python3, /var/lib/fake-docker/watch.py]
+        argv:
+          [
+            setpriv,
+            --reuid=2000,
+            --regid=2000,
+            --clear-groups,
+            /usr/bin/python3,
+            /var/lib/fake-docker/watch.py,
+          ]
       async: 300
       poll: 0
       changed_when: false
@@ -242,7 +273,7 @@
 
     - name: Make the key again, fifteen times, with the watcher running
       ansible.builtin.include_tasks: tasks/race_once.yml
-      loop: "{{ range(15) | list }}"
+      loop: '{{ range(15) | list }}'
       loop_control:
         label: 'make {{ item }}'
 

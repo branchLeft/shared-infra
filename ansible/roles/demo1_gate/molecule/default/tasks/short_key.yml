@@ -9,7 +9,7 @@
     mode: '0644'
     force: true
 
-- name: 'Make the key with the role''s key tasks, bytes: {{ short | length }}'
+- name: "Make the key with the role's key tasks, bytes: {{ short | length }}"
   ansible.builtin.include_role:
     name: branchleft.demo1_gate
     tasks_from: _key.yml
