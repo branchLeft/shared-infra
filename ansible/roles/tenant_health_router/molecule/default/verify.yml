@@ -22,8 +22,8 @@
       ansible.builtin.slurp:
         src: '/etc/branchleft/tenant-health/{{ item.uid }}.env'
       loop:
-        - {uid: 30001, port: 40000}
-        - {uid: 30002, port: 40004}
+        - { uid: 30001, port: 40000 }
+        - { uid: 30002, port: 40004 }
       loop_control:
         label: claim
       register: verify_env

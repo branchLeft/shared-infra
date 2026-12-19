@@ -28,7 +28,7 @@
         owner: root
         group: root
         mode: '0600'
-        content: '{{ {"uid": item.uid, "port": item.port} | to_json }}'
+        content: '{"uid": {{ item.uid }}, "port": {{ item.port }}}'
       loop:
-        - {slug: fixture-one, uid: 30001, port: 40000}
-        - {slug: fixture-two, uid: 30002, port: 40004}
+        - { slug: fixture-one, uid: 30001, port: 40000 }
+        - { slug: fixture-two, uid: 30002, port: 40004 }
