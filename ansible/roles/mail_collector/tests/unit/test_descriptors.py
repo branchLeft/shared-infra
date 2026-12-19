@@ -123,9 +123,11 @@ class Result:
 class Scratch:
     """A scratch descriptor directory and the play that runs the role's tasks against it."""
 
-    def __init__(self, test: unittest.TestCase) -> None:
-        self.home = Path(tempfile.mkdtemp(prefix="mail-collector-descriptors-"))
-        test.addCleanup(shutil.rmtree, self.home, ignore_errors=True)
+    def __init__(self, test: unittest.TestCase | None, home: Path | None = None) -> None:
+        # A baseline's home (`home` given, no test) is removed by its class, not by a test.
+        self.home = home or Path(tempfile.mkdtemp(prefix="mail-collector-descriptors-"))
+        if test is not None and home is None:
+            test.addCleanup(shutil.rmtree, self.home, ignore_errors=True)
         self.directory = self.home / "descriptors"
         self.records = self.home / "descriptors.owned"
         self.play = self.home / "play.yml"
@@ -244,16 +246,34 @@ class Scratch:
 class DrainListTests(unittest.TestCase):
     """The directory the collector reads is the list the role was given, and no more."""
 
+    # Fresh-host runs, keyed by (hosts, domain), each made once for this class. A test that starts
+    # from one of them copies its directories and checks its part; the copy is never run again.
+    baselines: dict[tuple[str, str], Path] = {}
+
     def setUp(self) -> None:
         self.scratch = Scratch(self)
+
+    def start_from(self, hosts: list[dict[str, str]], domain: str = "") -> None:
+        """Make this test's scratch the state a fresh host is left in by a run of these inputs.
+
+        The first call for a pair of inputs runs the play for real and asserts that it passed; a
+        later call copies that run's directories, which are the same bytes a run would write.
+        """
+        key = (json.dumps(hosts), domain)
+        if key not in self.baselines:
+            home = Path(tempfile.mkdtemp(prefix="mail-collector-baseline-"))
+            type(self).addClassCleanup(shutil.rmtree, home, ignore_errors=True)
+            result = Scratch(None, home=home).run(hosts, domain)
+            self.assertFalse(result.failed, result.output)
+            self.baselines[key] = home
+        shutil.copytree(self.baselines[key], self.scratch.home, dirs_exist_ok=True)
 
     def test_a_host_is_missing_from_the_drain_list_until_it_is_in_the_list_and_written(
         self,
     ) -> None:
         # Red, then green. With only the tenant listed the collector would never drain the demo
         # host; the check below is the one that goes red if a host the estate needs is not named.
-        first = self.scratch.run([APP])
-        self.assertFalse(first.failed, first.output)
+        self.start_from([APP])
         self.assertEqual(self.scratch.drain_list(), ["app1=10.20.1.101"])
         self.assertNotIn("demo1=10.20.1.100", self.scratch.drain_list())
         second = self.scratch.run([DEMO, APP], DEMO_DOMAIN)
@@ -261,7 +281,7 @@ class DrainListTests(unittest.TestCase):
         self.assertEqual(self.scratch.drain_list(), ["app1=10.20.1.101", "demo1=10.20.1.100"])
 
     def test_a_second_run_changes_nothing(self) -> None:
-        self.assertFalse(self.scratch.run([DEMO, APP], DEMO_DOMAIN).failed)
+        self.start_from([DEMO, APP], DEMO_DOMAIN)
         again = self.scratch.run([DEMO, APP], DEMO_DOMAIN)
         self.assertFalse(again.failed, again.output)
         self.assertEqual(again.recap("changed"), 0)
@@ -269,7 +289,7 @@ class DrainListTests(unittest.TestCase):
     def test_a_host_that_leaves_the_list_leaves_the_drain_list_on_the_next_run(self) -> None:
         # The collector re-reads the directory every refresh period and drains only what it finds,
         # so a file removed by the apply is a host dropped within one period of it.
-        self.assertFalse(self.scratch.run([DEMO, APP], DEMO_DOMAIN).failed)
+        self.start_from([DEMO, APP], DEMO_DOMAIN)
         self.assertIn("demo1.json", self.scratch.files())
         gone = self.scratch.run([APP])
         self.assertFalse(gone.failed, gone.output)
@@ -312,7 +332,7 @@ class DrainListTests(unittest.TestCase):
         self.assertEqual(self.scratch.files(), [])
 
     def test_a_directory_named_like_a_recorded_descriptor_is_not_removed(self) -> None:
-        self.assertFalse(self.scratch.run([APP]).failed)
+        self.start_from([APP])
         (self.scratch.directory / "app1.json").unlink()
         (self.scratch.directory / "app1.json").mkdir()
         (self.scratch.directory / "app1.json" / "inside").write_text("kept", encoding="utf-8")
@@ -333,7 +353,7 @@ class DrainListTests(unittest.TestCase):
     def test_a_crash_before_the_removal_loses_no_file_the_role_wrote(self) -> None:
         # The first run lists a and b. The second swaps b for c and dies before it removes b: c is
         # written and b is still there. The third run lists a only and must remove both.
-        self.assertFalse(self.scratch.run([APP, DEMO], DEMO_DOMAIN).failed)
+        self.start_from([APP, DEMO], DEMO_DOMAIN)
         crashed = self.scratch.run([APP, THIRD], crash_at="Remove every descriptor")
         self.assertTrue(crashed.failed)
         self.assertIn(CRASH, crashed.output)
@@ -343,7 +363,7 @@ class DrainListTests(unittest.TestCase):
         self.assertEqual(self.scratch.recorded(), ["app1.json"])
 
     def test_a_crash_after_the_removal_and_before_the_record_is_trimmed_loses_nothing(self) -> None:
-        self.assertFalse(self.scratch.run([APP, DEMO], DEMO_DOMAIN).failed)
+        self.start_from([APP, DEMO], DEMO_DOMAIN)
         crashed = self.scratch.run([APP], crash_at="Forget each record")
         self.assertTrue(crashed.failed)
         self.assertEqual(self.scratch.files(), ["app1.json"])
@@ -356,7 +376,7 @@ class DrainListTests(unittest.TestCase):
         # Dying at the record step must leave nothing written that the record lacks: the record
         # comes first, so the new host's file is not yet there. With the order reversed the file
         # would be written and never recorded, and no later run would remove it.
-        self.assertFalse(self.scratch.run([APP]).failed)
+        self.start_from([APP])
         crashed = self.scratch.run([APP, THIRD], crash_at="Record each listed host")
         self.assertTrue(crashed.failed)
         self.assertFalse(self.scratch.run([APP]).failed)
@@ -426,7 +446,7 @@ class DrainListTests(unittest.TestCase):
     def test_a_plan_on_a_settled_host_changes_nothing_and_a_plan_with_a_removal_does_not_remove(
         self,
     ) -> None:
-        self.assertFalse(self.scratch.run([DEMO, APP], DEMO_DOMAIN).failed)
+        self.start_from([DEMO, APP], DEMO_DOMAIN)
         settled = self.scratch.run([DEMO, APP], DEMO_DOMAIN, check=True)
         self.assertEqual(settled.recap("changed"), 0)
         plan = self.scratch.run([APP], check=True)
@@ -436,7 +456,7 @@ class DrainListTests(unittest.TestCase):
         self.assertEqual(self.scratch.recorded(), ["app1.json", "demo1.json"])
 
     def test_each_descriptor_holds_exactly_the_four_public_keys(self) -> None:
-        self.assertFalse(self.scratch.run([DEMO, APP], DEMO_DOMAIN).failed)
+        self.start_from([DEMO, APP], DEMO_DOMAIN)
         for name, entry in (("demo1.json", DEMO), ("app1.json", APP)):
             with self.subTest(name=name):
                 text = (self.scratch.directory / name).read_text(encoding="utf-8")
