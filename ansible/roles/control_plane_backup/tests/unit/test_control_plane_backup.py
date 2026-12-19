@@ -201,12 +201,18 @@ class FakeDocker:
         self.sizes = {"portal": 5000, "zitadel": 7000}
         self.restored = restored if restored is not None else {}
         self.created: list[str] = []
+        self.roles: list[str] = []
+        self.refused_roles: set[str] = set()
         self.ready = True
         self.refuse_run = False
 
     def __call__(self, argv: Sequence[str]) -> "subprocess.CompletedProcess[str]":
         args = list(argv)
         self.calls.append(args)
+        if "-c" in args and args[args.index("-c") + 1].startswith("CREATE ROLE "):
+            statement = args[args.index("-c") + 1]
+            self.roles.append(statement)
+            return done(1 if any(f'"{r}"' in statement for r in self.refused_roles) else 0)
         if args[1:3] == ["ps", "-q"]:
             return done(out="\n".join(self.containers))
         if args[1] == "inspect":
@@ -572,6 +578,93 @@ class VerifyTests(TmpCase):
             program.verify(
                 backup, runner=docker, spawner=FakeSpawner({}), usage=cramped, say=lambda _: None
             )
+        self.assertFalse(any(call[1] == "run" for call in docker.calls))
+
+
+POLICY_DUMP = "\n".join(
+    [
+        'CREATE POLICY "tenant_isolation" ON "portal"."t" AS PERMISSIVE FOR ALL TO "portal_tenant"'
+        " USING (x = public.bound_tenant());",
+        "CREATE POLICY controller_read ON portal.t AS PERMISSIVE FOR SELECT TO portal_controller,"
+        ' "Odd""Name" USING (true);',
+        "CREATE POLICY p ON t TO PUBLIC USING (true);",
+        "CREATE POLICY q ON t AS PERMISSIVE FOR INSERT TO portal_tenant WITH CHECK (true);",
+        "GRANT SELECT ON t TO portal_controller;",
+        "",
+    ]
+)
+
+
+def rewrite_dump(backup: Path, database: str, text: str) -> None:
+    """Replace one dump with the given text and record its digest, so the copy passes the digest."""
+    path = backup / f"{database}.sql.gz"
+    with gzip.open(path, "wb") as out:
+        out.write(text.encode())
+    manifest = json.loads((backup / "manifest.json").read_text())
+    manifest["databases"][database]["sha256"] = program.sha256_file(path)
+    (backup / "manifest.json").write_text(json.dumps(manifest))
+
+
+class RoleTests(TmpCase):
+    def verify(self, backup: Path, docker: FakeDocker) -> list[str]:
+        said: list[str] = []
+        program.verify(
+            backup,
+            runner=docker,
+            spawner=FakeSpawner({}),
+            sleep=lambda _: None,
+            usage=roomy,
+            say=said.append,
+        )
+        return said
+
+    def test_the_roles_a_policy_names_are_read_from_the_dump(self) -> None:
+        backup, _ = make_backup(self.root)
+        rewrite_dump(backup, "portal", POLICY_DUMP)
+        self.assertEqual(
+            program.roles_named_by(backup / "portal.sql.gz"),
+            {"portal_tenant", "portal_controller", 'Odd"Name'},
+        )
+
+    def test_each_role_a_dump_names_is_created_without_login_or_password_before_the_restore(
+        self,
+    ) -> None:
+        backup, _ = make_backup(self.root)
+        rewrite_dump(backup, "portal", POLICY_DUMP)
+        docker = FakeDocker({"portal": dict(GOOD_COUNTS), "zitadel": dict(GOOD_COUNTS)})
+        said = self.verify(backup, docker)
+        self.assertEqual(
+            sorted(docker.roles),
+            [
+                'CREATE ROLE "Odd""Name" NOLOGIN NOINHERIT',
+                'CREATE ROLE "portal_controller" NOLOGIN NOINHERIT',
+                'CREATE ROLE "portal_tenant" NOLOGIN NOINHERIT',
+            ],
+        )
+        self.assertFalse(any("PASSWORD" in statement for statement in docker.roles))
+        self.assertIn("created 3 role(s) the dumps name, with no login and no password", said)
+
+    def test_a_dump_with_no_policy_creates_no_role(self) -> None:
+        backup, _ = make_backup(self.root)
+        docker = FakeDocker({"portal": dict(GOOD_COUNTS), "zitadel": dict(GOOD_COUNTS)})
+        self.verify(backup, docker)
+        self.assertEqual(docker.roles, [])
+
+    def test_a_role_that_cannot_be_created_fails_and_the_throwaway_is_removed(self) -> None:
+        backup, _ = make_backup(self.root)
+        rewrite_dump(backup, "portal", POLICY_DUMP.replace("portal_tenant", "pg_monitor"))
+        docker = FakeDocker({"portal": dict(GOOD_COUNTS), "zitadel": dict(GOOD_COUNTS)})
+        docker.refused_roles = {"pg_monitor"}
+        with self.assertRaisesRegex(program.CheckFailed, "creating a role the dump names"):
+            self.verify(backup, docker)
+        self.assertTrue(docker.removed())
+
+    def test_a_role_name_with_a_control_character_is_refused_before_any_restore(self) -> None:
+        backup, _ = make_backup(self.root)
+        rewrite_dump(backup, "portal", 'CREATE POLICY p ON t TO "bad\x01name" USING (true);\n')
+        docker = FakeDocker()
+        with self.assertRaisesRegex(program.CheckFailed, "names a role the check cannot create"):
+            self.verify(backup, docker)
         self.assertFalse(any(call[1] == "run" for call in docker.calls))
 
 

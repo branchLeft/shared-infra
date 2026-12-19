@@ -77,6 +77,15 @@ PROVEN_SUFFIX = ".proven"
 # stops a run at two hours (TimeoutStartSec in the unit; a unit test holds this above it).
 ABANDONED_AFTER = datetime.timedelta(hours=3)
 
+ROLE_ITEM = r'(?:"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*)'
+# The header of a CREATE POLICY statement, up to its TO list (pg_dump emits USING or WITH CHECK
+# after the list; a policy for PUBLIC has no list and is skipped).
+POLICY_TO = re.compile(
+    rf"\ACREATE POLICY (?:(?! USING | WITH CHECK ).)*? TO (?P<roles>{ROLE_ITEM}(?:, ?{ROLE_ITEM})*)"
+    r"(?=\s|;)"
+)
+ROLE_TOKEN = re.compile(r'"((?:[^"]|"")+)"|([A-Za-z_][A-Za-z0-9_$]*)')
+UNNAMED_ROLE_KEYWORDS = frozenset({"PUBLIC", "CURRENT_USER", "SESSION_USER"})
 BACKUP_NAME = re.compile(r"\A\d{8}T\d{6}Z\Z")
 DATABASE_NAME = re.compile(r"\A[a-z][a-z0-9_]{0,31}\Z")
 IMAGE_ID = re.compile(r"\Asha256:[0-9a-f]{64}\Z")
@@ -582,6 +591,28 @@ class Throwaway:
             f"creating {database} in the throwaway database",
         )
 
+    def create_role(self, role: str) -> None:
+        # A role is cluster-wide and has no login and no password: a policy names it, and the
+        # restore needs it to exist. Its privileges are not restored (--no-acl), so none are given.
+        docker(
+            self._runner,
+            [
+                "exec",
+                self.name,
+                "psql",
+                "-X",
+                "-q",
+                "-U",
+                PG_USER,
+                "-d",
+                "postgres",
+                *STOP_ON_ERROR,
+                "-c",
+                f"CREATE ROLE {quote_identifier(role)} NOLOGIN NOINHERIT",
+            ],
+            "creating a role the dump names in the throwaway database",
+        )
+
     def load(self, database: str, dump: pathlib.Path) -> None:
         argv = [*self._psql(database, *STOP_ON_ERROR)]
         argv.insert(2, "-i")
@@ -614,6 +645,40 @@ class Throwaway:
         return parse_counts([line for line in result.stdout.splitlines() if line.strip()])
 
 
+def quote_identifier(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def roles_named_by(dump: pathlib.Path) -> set[str]:
+    """Every role a row-level policy in one dump names, read from the dump's own statements.
+
+    pg_dump keeps `TO role` in a policy even under --no-acl, and the restore fails when that role
+    does not exist. The names are read here, not listed by hand, so a new role cannot break it.
+    A name the check cannot create is refused rather than guessed.
+    """
+    names: set[str] = set()
+    try:
+        with gzip.open(dump, "rt", encoding="utf-8") as source:
+            for line in source:
+                if not line.startswith("CREATE POLICY "):
+                    continue
+                match = POLICY_TO.match(line)
+                if match is None:
+                    continue
+                for token in ROLE_TOKEN.finditer(match["roles"]):
+                    quoted, bare = token.group(1), token.group(2)
+                    if quoted is not None:
+                        names.add(quoted.replace('""', '"'))
+                    elif bare.upper() not in UNNAMED_ROLE_KEYWORDS:
+                        names.add(bare.lower())
+    except (OSError, EOFError, UnicodeDecodeError):
+        fail(f"{dump} does not decompress to the end")
+    for name in names:
+        if not name or len(name.encode()) > 63 or any(ord(c) < 32 or ord(c) == 127 for c in name):
+            fail(f"{dump.name} names a role the check cannot create (withheld)")
+    return names
+
+
 def docker_root(runner: Runner) -> pathlib.Path:
     root = docker(runner, ["info", "--format", "{{.DockerRootDir}}"], "reading the docker root")
     if not root.strip().startswith("/"):
@@ -639,6 +704,7 @@ def verify(
     if not isinstance(image, str) or not IMAGE_ID.match(image):
         fail(f"{MANIFEST_FILE} does not record the database image")
     live = {db: recorded_tables(entry) for db, entry in databases.items()}
+    roles = sorted(set().union(*(roles_named_by(backup / f"{db}.sql.gz") for db in DATABASES)))
     # The restore writes databases about the live size into docker's own disk.
     sizes = manifest.get("db_bytes")
     total = sum(v for v in sizes.values() if isinstance(v, int)) if isinstance(sizes, dict) else 0
@@ -649,6 +715,10 @@ def verify(
     )
     with Throwaway(runner, spawner, image, memory) as target:
         target.wait_ready(sleep=sleep)
+        for role in roles:
+            target.create_role(role)
+        if roles:
+            say(f"created {len(roles)} role(s) the dumps name, with no login and no password")
         for db in DATABASES:
             target.create(db)
             target.load(db, backup / f"{db}.sql.gz")
