@@ -1623,9 +1623,8 @@ class LookLoginGateTests(unittest.TestCase):
             "Make the directory the look login's password file is mounted from",
             "Make the look login, its privileges and its password files",
         ):
-            self.assertIn(
-                "control_plane_db_look_enabled | ansible.builtin.bool", tasks[name]["when"], name
-            )
+            when = cast(list[str], tasks[name]["when"])
+            self.assertIn("control_plane_db_look_enabled | ansible.builtin.bool", when, name)
 
 
 if __name__ == "__main__":
