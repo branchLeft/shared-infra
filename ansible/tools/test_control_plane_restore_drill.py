@@ -1,4 +1,4 @@
-# ruff: noqa: TRY003, DOC501, S603, S607, S105 - test fixtures: fixed argument lists, made-up values
+# ruff: noqa: TRY003, DOC501
 """Tests for control_plane_restore_drill.py.
 
 Two kinds. The stand-in tests fake aws, age and docker, and write real dump files, a real manifest
@@ -30,8 +30,8 @@ import control_plane_restore_drill as drill
 
 STAMP: Final = "20261219T024000Z"
 OLDER: Final = "20261218T024000Z"
-SECRET_KEY_ID: Final = "KEYID-SECRET-TEST"
-SECRET_VALUE: Final = "secret-value-for-test"
+SECRET_KEY_ID: Final = "KEYID-SECRET-TEST"  # noqa: S105 -- test fixture
+SECRET_VALUE: Final = "secret-value-for-test"  # noqa: S105 -- test fixture
 IDENTITY: Final = "AGE-SECRET-KEY-1TESTONLYNOTREAL"
 READY: Final = "database system is ready to accept connections\n" * 2
 
@@ -284,7 +284,7 @@ class FunctionTests(unittest.TestCase):
 def _docker_up() -> bool:
     if shutil.which("docker") is None:
         return False
-    return subprocess.run(["docker", "info"], capture_output=True, check=False).returncode == 0
+    return subprocess.run(["docker", "info"], capture_output=True, check=False).returncode == 0  # noqa: S607 -- test fixture
 
 
 class Hybrid:
@@ -326,19 +326,21 @@ class RealDockerTests(unittest.TestCase):
         self._root = tempfile.TemporaryDirectory()
         self.root = Path(self._root.name)
         self.real = drill.RealHost()
-        subprocess.run(["docker", "rm", "-f", "-v", self.SOURCE], capture_output=True, check=False)
+        subprocess.run(["docker", "rm", "-f", "-v", self.SOURCE], capture_output=True, check=False)  # noqa: S603, S607 -- test fixture
         self.portal_gz, self.zitadel_gz, self.tables = self.build_source()
 
     def tearDown(self) -> None:
-        subprocess.run(["docker", "rm", "-f", "-v", self.SOURCE], capture_output=True, check=False)
-        subprocess.run(
-            ["docker", "rm", "-f", "-v", drill.CONTAINER], capture_output=True, check=False
+        subprocess.run(["docker", "rm", "-f", "-v", self.SOURCE], capture_output=True, check=False)  # noqa: S603, S607 -- test fixture
+        subprocess.run(  # noqa: S603 -- test fixture
+            ["docker", "rm", "-f", "-v", drill.CONTAINER],  # noqa: S607 -- test fixture
+            capture_output=True,
+            check=False,
         )
         self._root.cleanup()
 
     def sql(self, container: str, database: str, statement: str) -> str:
-        out = subprocess.run(
-            [
+        out = subprocess.run(  # noqa: S603 -- test fixture
+            [  # noqa: S607 -- test fixture
                 "docker",
                 "exec",
                 container,
@@ -360,8 +362,8 @@ class RealDockerTests(unittest.TestCase):
 
     def build_source(self) -> tuple[bytes, bytes, dict[str, dict[str, int]]]:
         """A made-up portal with one row-level policy for a role, and a made-up sign-in database."""
-        subprocess.run(
-            [
+        subprocess.run(  # noqa: S603 -- test fixture
+            [  # noqa: S607 -- test fixture
                 "docker",
                 "run",
                 "-d",
@@ -378,8 +380,8 @@ class RealDockerTests(unittest.TestCase):
         )
         for _ in range(60):
             if (
-                subprocess.run(
-                    [
+                subprocess.run(  # noqa: S603 -- test fixture
+                    [  # noqa: S607 -- test fixture
                         "docker",
                         "exec",
                         self.SOURCE,
@@ -424,8 +426,8 @@ class RealDockerTests(unittest.TestCase):
         return portal, zitadel, tables
 
     def dump(self, container: str, database: str) -> bytes:
-        out = subprocess.run(
-            [
+        out = subprocess.run(  # noqa: S603 -- test fixture
+            [  # noqa: S607 -- test fixture
                 "docker",
                 "exec",
                 container,
@@ -465,8 +467,8 @@ class RealDockerTests(unittest.TestCase):
         return code, said
 
     def container_listed(self) -> str:
-        return subprocess.run(
-            ["docker", "ps", "-aq", "--filter", f"name=^{drill.CONTAINER}$"],
+        return subprocess.run(  # noqa: S603 -- test fixture
+            ["docker", "ps", "-aq", "--filter", f"name=^{drill.CONTAINER}$"],  # noqa: S607 -- test fixture
             capture_output=True,
             text=True,
             check=False,
