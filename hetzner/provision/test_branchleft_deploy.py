@@ -1985,8 +1985,8 @@ class NextcloudRefusalTests(unittest.TestCase):
         self.assertEqual(
             seen,
             [
-                (directory, {"env": expected, "interpolate": True}),
-                (directory, {"env": expected, "interpolate": False}),
+                (directory, {"env": expected, "interpolate": True, "env_values": {"from-stack"}}),
+                (directory, {"env": expected, "interpolate": False, "env_values": {"from-stack"}}),
             ],
         )
 
@@ -2460,6 +2460,7 @@ class RenderComposeTests(unittest.TestCase):
         self.assertEqual(kwargs["cwd"], "/opt/branchleft/edge")
         self.assertIs(kwargs["stdin"], subprocess.DEVNULL)
         self.assertEqual(kwargs["timeout"], bd.COMPOSE_RENDER_TIMEOUT)
+        self.assertEqual(kwargs["errors"], "replace")
 
     def test_it_inherits_nothing_from_the_callers_environment(self):
         with mock.patch.dict(
@@ -2504,6 +2505,38 @@ class RenderComposeTests(unittest.TestCase):
         for piece in message.split(" | "):
             if piece.startswith("line "):
                 self.assertLessEqual(len(piece), 300)
+
+    def test_a_failed_render_never_attaches_stderr_from_the_interpolated_render(self):
+        with self.assertRaises(bd.DeployError) as raised:
+            self.render((1, "", "required variable FOO is missing a value\n"), interpolate=True)
+        self.assertNotIn("required variable FOO", str(raised.exception))
+        self.assertIn("exit 1", str(raised.exception))
+
+    def test_stderr_lines_carrying_an_env_file_value_are_replaced_whole(self):
+        # The reviewer's four shapes: none names a key, so only the whole-line rule catches them.
+        shapes = {
+            "Tr0ub4dor&3x": 'unterminated quoted value "Tr0ub4dor&3x',
+            "Pa55w0rd!word": 'unexpected character "!" in variable name "Pa55w0rd!word"',
+            "S3cr3t!pw": "invalid boolean: S3cr3t!pw",
+            "Hunter22pass": "invalid hostPort: 10.0.0.9:Hunter22pass",
+        }
+        env_values = frozenset(shapes)
+        for value, line in shapes.items():
+            with self.subTest(value=value):
+                with self.assertRaises(bd.DeployError) as raised:
+                    self.render((1, "", line + "\n"), env_values=env_values)
+                message = str(raised.exception)
+                self.assertNotIn(value, message)
+                self.assertIn("carries a value from the stack's env file", message)
+
+    def test_a_failed_to_read_line_is_cut_to_its_path_and_line(self):
+        stderr = "failed to read /opt/branchleft/edge.env: line 3: unterminated quoted value Zz9Qq8mm"
+        with self.assertRaises(bd.DeployError) as raised:
+            self.render((1, "", stderr + "\n"))
+        message = str(raised.exception)
+        self.assertIn("failed to read /opt/branchleft/edge.env: line 3", message)
+        self.assertNotIn("unterminated", message)
+        self.assertNotIn("Zz9Qq8mm", message)
 
     def test_the_journal_line_carries_the_compose_reason(self):
         with self.assertRaises(bd.DeployError) as raised:
