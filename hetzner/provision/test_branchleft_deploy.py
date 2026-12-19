@@ -2984,5 +2984,79 @@ class RealComposeNextcloudTests(unittest.TestCase):
         )
 
 
+class ThirdPartyPushRowTests(unittest.TestCase):
+    """A third-party image is verified by its digest row on the host, never by attestation.
+
+    The rows are the file the deploy_tooling role renders from the register (edget's nginx, for
+    example). A row passes only on an exact match of the whole reference; anything else is refused.
+    """
+
+    NGINX = "docker.io/nginxinc/nginx-unprivileged:1.31.7-alpine@sha256:" + "b" * 64
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.rows_path = os.path.join(self.directory.name, "third_party_images.json")
+        for name, value in (("THIRD_PARTY_IMAGES", self.rows_path), ("OFFLINE_OWNER_UID", os.getuid())):
+            patcher = mock.patch.object(bd, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def write_rows(self, images, mode=0o644):
+        with open(self.rows_path, "w", encoding="utf-8") as handle:
+            json.dump({"images": [{"image": image} for image in images]}, handle)
+        os.chmod(self.rows_path, mode)
+
+    def verify(self, image, stack="edge-t"):
+        run = FakeRun([])
+        result = bd.verify_attestation(image, stack=stack, run=run)
+        self.assertEqual(run.calls, [])
+        return result
+
+    def test_the_edget_nginx_digest_passes_on_its_row_without_attestation(self):
+        self.write_rows([self.NGINX])
+        self.assertFalse(self.verify(self.NGINX))
+
+    def test_the_same_name_with_another_digest_is_refused(self):
+        self.write_rows([self.NGINX])
+        other = self.NGINX.partition("@")[0] + "@sha256:" + "c" * 64
+        with self.assertRaises(bd.DeployError):
+            self.verify(other)
+
+    def test_an_image_no_row_names_is_refused(self):
+        self.write_rows([self.NGINX])
+        with self.assertRaises(bd.DeployError):
+            self.verify("docker.io/library/redis@sha256:" + "d" * 64)
+
+    def test_a_missing_file_is_no_rows_so_the_image_is_refused(self):
+        with self.assertRaises(bd.DeployError):
+            self.verify(self.NGINX)
+
+    def test_a_file_that_is_not_owned_by_root_is_refused(self):
+        self.write_rows([self.NGINX])
+        with mock.patch.object(bd, "OFFLINE_OWNER_UID", os.getuid() + 1):
+            with self.assertRaises(bd.DeployError):
+                self.verify(self.NGINX)
+
+    def test_a_group_or_world_writable_file_is_refused(self):
+        self.write_rows([self.NGINX], mode=0o664)
+        with self.assertRaises(bd.DeployError):
+            self.verify(self.NGINX)
+
+    def test_a_link_to_the_rows_is_refused(self):
+        self.write_rows([self.NGINX])
+        link = os.path.join(self.directory.name, "link.json")
+        os.symlink(self.rows_path, link)
+        with mock.patch.object(bd, "THIRD_PARTY_IMAGES", link):
+            with self.assertRaises(bd.DeployError):
+                self.verify(self.NGINX)
+
+    def test_an_exempt_sidecar_is_unchanged_and_never_reads_the_rows(self):
+        with open(self.rows_path, "w", encoding="utf-8") as handle:
+            handle.write("not json")
+        crowdsec = "docker.io/crowdsecurity/crowdsec:v1.8.2@sha256:" + "e" * 64
+        self.assertFalse(self.verify(crowdsec, stack="edge"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -131,6 +131,16 @@ class TestRealTree(unittest.TestCase):
     def test_the_role_and_the_hand_scripts_install_the_same_paths_and_modes(self) -> None:
         self.assertEqual(agreement_problems(role_vars.ROLE, role_vars.PROVISION), [])
 
+    def test_the_third_party_rows_are_rendered_by_the_role_and_by_no_hand_script(self) -> None:
+        # The role renders this file from the register; the hand scripts predate it and do not
+        # write it, so a host they alone set up refuses third-party images (as before).
+        variables = role_vars.load_vars(role_vars.ROLE)
+        rendered = [entry["path"] for entry in variables["deploy_tooling_rendered_file_targets"]]
+        self.assertEqual(rendered, ["{{ deploy_tooling_third_party_images_path }}"])
+        for name in SCRIPTS:
+            _, files, _ = _script_installs(role_vars.PROVISION / name)
+            self.assertNotIn("/etc/branchleft/third_party_images.json", files, name)
+
     def test_the_readme_names_no_host_or_address(self) -> None:
         self.assertEqual(readme_problems(role_vars.ROLE / "README.md"), [])
 
