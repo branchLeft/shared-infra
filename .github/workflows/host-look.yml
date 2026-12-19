@@ -53,6 +53,7 @@ on:
           - docker-user-chain
           - edge-live-colour
           - etc-branchleft
+          - file-stat
           - files-sha256
           - host-age-key
           - image-digests
@@ -60,6 +61,7 @@ on:
           - journal-deploy
           - journal-docker
           - journal-health
+          - journal-relay
           - journal-ring
           - journal-ssh
           - journal-ssh-keys
