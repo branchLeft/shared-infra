@@ -648,6 +648,10 @@ COMPOSE_RESOLVED_ARGV = ("compose", "--profile", "*", "config", "--format", "jso
 COMPOSE_RENDER_ENV = {"PATH": "/usr/bin:/bin", "HOME": "/root", "LC_ALL": "C"}
 COMPOSE_RENDER_TIMEOUT = 60.0
 
+# How much of a failed render's stderr reaches the journal: its first lines, each bounded.
+COMPOSE_REASON_LINES = 10
+COMPOSE_REASON_CHARS = 300
+
 # What the rendered model may carry at its top level. `models` and anything new
 # pull artifacts this program does not know to look at, so they refuse.
 MODEL_TOP_LEVEL_KEYS = frozenset({"name", "services", "networks", "volumes", "secrets", "configs"})
@@ -677,9 +681,21 @@ def render_compose(
             "refusing to deploy images it could not list"
         ) from None
     if result.returncode != 0:
+        # Only stderr is read: stdout can hold resolved secrets. Each line is redacted before
+        # it is trimmed, so no value is cut into a fragment that escapes the redactor.
+        reasons = [
+            redact_diagnostic_line(line).strip()[:COMPOSE_REASON_CHARS]
+            for line in (result.stderr or "").splitlines()
+            if line.strip()
+        ][:COMPOSE_REASON_LINES]
+        reason = (
+            f"compose said: {' | '.join(reasons)}"
+            if reasons
+            else "compose printed no reason on stderr; run it there by hand to read why"
+        )
         raise DeployError(
             f"`docker compose config` failed in {directory} (exit {result.returncode}); "
-            "refusing to deploy images it could not list. Run it there by hand to read why"
+            f"refusing to deploy images it could not list. {reason}"
         )
     try:
         model = json.loads(result.stdout)

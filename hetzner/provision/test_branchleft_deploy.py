@@ -2470,12 +2470,52 @@ class RenderComposeTests(unittest.TestCase):
         self.assertEqual(set(bd.COMPOSE_RENDER_ENV), {"PATH", "HOME", "LC_ALL"})
 
     def test_a_failed_render_refuses_and_leaks_no_output(self):
-        for response in ((1, "", "secret-in-stderr"), (15, "secret-in-stdout", "")):
+        for response in ((1, "", ""), (15, "secret-in-stdout", "")):
             with self.subTest(response=response):
                 with self.assertRaises(bd.DeployError) as raised:
                     self.render(response)
                 self.assertIn("exit", str(raised.exception))
                 self.assertNotIn("secret", str(raised.exception))
+
+    def test_a_failed_render_names_the_reason_from_stderr(self):
+        with self.assertRaises(bd.DeployError) as raised:
+            self.render((1, "", "required variable FOO is missing a value\n"))
+        self.assertIn("required variable FOO is missing a value", str(raised.exception))
+
+    def test_a_failed_render_never_logs_stdout(self):
+        with self.assertRaises(bd.DeployError) as raised:
+            self.render((1, "resolved-secret-in-stdout", "required variable FOO is missing a value"))
+        self.assertNotIn("resolved-secret-in-stdout", str(raised.exception))
+
+    def test_stderr_assignments_are_redacted_to_the_key(self):
+        with self.assertRaises(bd.DeployError) as raised:
+            self.render((1, "", "invalid value DB_PASSWORD=hunter2hunter2 for service app\n"))
+        message = str(raised.exception)
+        self.assertIn("DB_PASSWORD=<redacted>", message)
+        self.assertNotIn("hunter2hunter2", message)
+
+    def test_stderr_is_at_most_ten_lines_of_300_characters(self):
+        stderr = "\n".join(f"line {n} " + "x" * 400 for n in range(20))
+        with self.assertRaises(bd.DeployError) as raised:
+            self.render((1, "", stderr))
+        message = str(raised.exception)
+        self.assertIn("line 9 ", message)
+        self.assertNotIn("line 10 ", message)
+        for piece in message.split(" | "):
+            if piece.startswith("line "):
+                self.assertLessEqual(len(piece), 300)
+
+    def test_the_journal_line_carries_the_compose_reason(self):
+        with self.assertRaises(bd.DeployError) as raised:
+            self.render((1, "", "required variable FOO is missing a value\n"))
+        calls = []
+        bd.log_refusal(
+            "control-plane",
+            raised.exception,
+            run=lambda argv, **kwargs: calls.append(argv),
+        )
+        self.assertEqual(len(calls), 1)
+        self.assertIn("required variable FOO is missing a value", calls[0][-1])
 
     def test_a_docker_that_cannot_start_or_times_out_refuses(self):
         for error in (
