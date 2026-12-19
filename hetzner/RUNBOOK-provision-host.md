@@ -565,18 +565,13 @@ that needs an `INPUT` rule with a different blast radius and is out of scope
 here. Traffic to `169.254.169.254` _is_ forwarded, so that half of the drop
 is real.
 
-Run it the same way as step 5, on each app host. The command below is for
-`app1`, at `10.20.1.100`; for any other app host it is unchanged apart from
-that host's own private IP. `$EDGE1_IPV4`
-is set under step 2 above; re-set it first if you are entering here
-independently:
-
-```bash
-cd ~/branchLeft/shared-infra
-JUMP="ssh -i ~/.ssh/id_ed25519_hetzner -W %h:%p root@$EDGE1_IPV4"
-scp -i ~/.ssh/id_ed25519_hetzner -o ProxyCommand="$JUMP" -r hetzner/provision/. root@10.20.1.100:/root/platform-provision
-ssh -i ~/.ssh/id_ed25519_hetzner -o ProxyCommand="$JUMP" root@10.20.1.100 'find /root/platform-provision -type d -name __pycache__ -prune -exec rm -rf {} + && chmod +x /root/platform-provision/*.sh /root/platform-provision/*.py && /root/platform-provision/app-host-isolation.sh'
-```
+Nothing is run by hand for this step on `app1`. The `deploy_tooling` role
+(`ansible/roles/deploy_tooling/README.md`) installs the policy program and its unit,
+enables the unit and applies the policy, through the gated delivery; `app1`'s playbook
+lists the role with class `app`. A change to the policy reaches `app1` the same way. The
+installer `app-host-isolation.sh` is no longer the route for `app1`. An app host whose
+playbook does not list the role is not covered by it yet, and its isolation is still
+a hand step; that host is named in ws#2348.
 
 Confirm it:
 
