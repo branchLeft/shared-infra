@@ -25,6 +25,7 @@ ESTATE = "Apply (hetzner estate, pulumi up)"
 DNS = "Apply (hetzner dns, pulumi up)"
 TENANTS = "Apply (hetzner tenants, pulumi up)"
 RELEASE_RECORDS = "Apply (hetzner release-records, pulumi up)"
+PROMOTION_LEDGER = "Apply (hetzner promotion-ledger, pulumi up)"
 PLAN_MAIL = "Plan (mail, pulumi preview)"
 
 
@@ -33,7 +34,13 @@ def job(name, status, conclusion=None):
 
 
 def planned(
-    mail=False, network=False, estate=False, dns=False, tenants=False, release_records=False
+    mail=False,
+    network=False,
+    estate=False,
+    dns=False,
+    tenants=False,
+    release_records=False,
+    promotion_ledger=False,
 ):
     return {
         "mail": mail,
@@ -42,6 +49,7 @@ def planned(
         "hetzner_dns": dns,
         "hetzner_tenants": tenants,
         "hetzner_release_records": release_records,
+        "hetzner_promotion_ledger": promotion_ledger,
     }
 
 
@@ -140,6 +148,21 @@ class KeepRules(unittest.TestCase):
         self.assertEqual(verdict, "keep", reason)
         self.assertIn("did not plan its stack", reason)
 
+    def test_clears_a_waiting_promotion_ledger_apply_only_when_this_push_planned_it(self):
+        verdict, reason = superseded.decide(
+            [job(PROMOTION_LEDGER, "waiting")], planned(promotion_ledger=True)
+        )
+        self.assertEqual(verdict, "cancel", reason)
+        self.assertIn(PROMOTION_LEDGER, reason)
+        verdict, reason = superseded.decide(
+            [job(PROMOTION_LEDGER, "waiting")],
+            planned(
+                mail=True, network=True, estate=True, dns=True, tenants=True, release_records=True
+            ),
+        )
+        self.assertEqual(verdict, "keep", reason)
+        self.assertIn("did not plan its stack", reason)
+
     def test_keeps_an_unrecognised_apply_name(self):
         jobs = [job("Apply (somewhere else, pulumi up)", "waiting")]
         verdict, _ = superseded.decide(jobs, planned(mail=True, network=True, estate=True))
@@ -148,7 +171,7 @@ class KeepRules(unittest.TestCase):
 
 class ListingReading(unittest.TestCase):
     def run_main(self, text):
-        argv = ["--mail", "true", "--network", "false", "--estate", "true", "--dns", "false", "--tenants", "false", "--release-records", "false"]
+        argv = ["--mail", "true", "--network", "false", "--estate", "true", "--dns", "false", "--tenants", "false", "--release-records", "false", "--promotion-ledger", "false"]
         out = io.StringIO()
         original = sys.stdin
         sys.stdin = io.StringIO(text)
