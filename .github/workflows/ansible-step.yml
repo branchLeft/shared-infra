@@ -27,8 +27,10 @@ jobs:
     with:
       step: ${{ inputs.step }}
       confirm: ${{ inputs.confirm }}
-      owner-login: ${{ vars.STEP_OWNER_LOGIN }}
-      owner-id: ${{ vars.STEP_OWNER_ID }}
+      # The owner's account, from merged_by on shared-infra #1620 and #1621 and ghost-platform
+      # #1509 (all Rob-branchLeft, type User). Public values, not secrets.
+      owner-login: Rob-branchLeft
+      owner-id: '311375434'
       step-inventory: ansible/owner_vars/ops1.yml
       step-inputs: |
         migrate=ansible/owner_vars/ops1.yml
