@@ -543,6 +543,34 @@ class InstallListTests(unittest.TestCase):
         self.assertEqual(len(set(names)), len(names))
         self.assertLessEqual(set(names), {e["program"] for e in self._installed()})
 
+    def test_run_all_steps_the_role_does_not_cover_are_exactly_the_mx1_stack_ones(self) -> None:
+        # The credential and DKIM steps run-all.sh still lists must each be a row this role
+        # runs. What run-all.sh still does beyond that is the mx1_stack role's to move; this
+        # pins that remainder, so it shrinks only by a deliberate edit here.
+        steps = re.findall(
+            r"^\s+(\d{2}-[\w.-]+\.sh)\s*\\?$",
+            (PROGRAMS / "run-all.sh").read_text(encoding="utf-8"),
+            flags=re.MULTILINE,
+        )
+        self.assertTrue(steps, "run-all.sh lists no steps")
+        covered = set(ROWS.values()) | {"40-configure-stalwart.sh", "50-provision-mailboxes.sh"}
+        for step in steps:
+            if re.fullmatch(r"6\d-.*credential\.sh", step):
+                self.assertIn(step, ROWS.values(), f"{step} is a credential step outside the role")
+        remaining = sorted(set(steps) - covered)
+        self.assertEqual(
+            remaining,
+            [
+                "00-harden-ssh.sh",
+                "10-harden-updates-fail2ban.sh",
+                "20-install-docker.sh",
+                "30-deploy-stalwart.sh",
+                "63-deploy-mailgun-shim.sh",
+                "65-install-local-resolver.sh",
+                "70-schedule-dnsbl-check.sh",
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
