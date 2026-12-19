@@ -3567,10 +3567,10 @@ class BatchTwoTests(unittest.TestCase):
 
 COLLECTOR_UNIT = "branchleft-health-collect.service"
 COLLECTOR_MESSAGES = (
-    f"health: {TENANT}: recorded healthy",
+    f"health: {TENANT}: recorded read",
     f"health: acme-{LOGIN}: left out: unknown-tenant",
     "health: run done: recorded=3 unknown=1 left_out=0 failed=0",
-    f"health: {LOGIN}-site: recorded unknown",
+    f"health: {LOGIN}-site: recorded unknown: a colour was not read",
     "health: run done: recorded=4 unknown=0 left_out=2 failed=1",
 )
 
@@ -3674,6 +3674,21 @@ class JournalHealthTests(unittest.TestCase):
         self.assertEqual(got["journal_health_tenants_recorded"], "2")
         for plant in (TENANT, LOGIN, "acme", "unknown-tenant", "healthy"):
             self.assertNotIn(plant, text)
+
+    def test_the_collectors_real_tenant_lines_are_all_counted(self) -> None:
+        # Lines copied from healthCollect.ts: `recorded read`, and `recorded unknown: <reason>`
+        # (the reason was missed before, so the count fell short of the tenants recorded).
+        real = (
+            f"health: {TENANT}: recorded read",
+            f"health: {LOGIN}-site: recorded unknown: a colour was not read",
+            f"health: {LOGIN}-web: recorded unknown: not one colour serving",
+            f"health: {LOGIN}-api: write failed",
+        )
+        text = _look("journal-health", runner=_collector_runner(real))
+        got = dict(allowed_lines("journal-health", text))
+        self.assertEqual(got["journal_health_tenants_recorded"], "3")
+        self.assertNotIn(TENANT, text)
+        self.assertNotIn("not one colour", text)
 
     def test_no_run_line_is_zero_runs_and_no_last_run_field(self) -> None:
         got = _fields("journal-health", runner=_collector_runner(("started", "stopped")))

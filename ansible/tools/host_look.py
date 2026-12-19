@@ -3405,7 +3405,11 @@ _HEALTH_RUN: Final = re.compile(
     r"health: run done: recorded=(\d{1,6}) unknown=(\d{1,6}) left_out=(\d{1,6}) "
     r"failed=(\d{1,6})\Z"
 )
-_HEALTH_TENANT: Final = re.compile(r"health: [a-z0-9][a-z0-9-]{0,62}: recorded \w+\Z")
+# The collector's per-tenant line: `recorded read`, or `recorded unknown: <reason>` (the reason is
+# free text from the portal and is never read out). The name is counted, never printed.
+_HEALTH_TENANT: Final = re.compile(
+    r"health: [a-z0-9][a-z0-9-]{0,62}: recorded (?:read|unknown)(?:: [^\n]{1,200})?\Z"
+)
 # The counts line of a run: its readings that carry a version, the matches and mismatches among
 # them, and the distinct versions in order (version strings only, never a tenant).
 _HEALTH_VERSIONS: Final = re.compile(
