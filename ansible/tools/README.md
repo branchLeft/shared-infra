@@ -1660,3 +1660,12 @@ and cannot run: it is a skipped, listed role.
 | demo1 | `host_inputs`, `demo1_build` (compose, router and broker accounts, uid register), `demo1_egress_spool` (DOCKER-USER rules, image carried by file), `broker_deploy`, `spool_path_account`, `node_exporter_public` (client-certificate web config)                                                                                      |
 | edge1 | twenty roles: `edge_firewall` (nftables, sysctl, masks `nftables.service`), `egress_nat`, `edge_stack`, `monitoring_stack` and `sweego_receiver` (compose, DOCKER-USER), `ci_jump`, `ntfy_pager`, `host_inputs` and more                                                                                                              |
 | ops1  | twenty-seven roles: compose stacks (`control_plane`, `nextcloud_stack`, `status_page`), databases that must be running (`control_plane_db`, `backup_worker`, `backup_restore`), `spool_paths` (a dummy network interface), `host_inputs`, `egress_nat`                                                                                |
+
+**Fifth batch: the approvals relay's journal (a new check name).**
+
+- `journal-relay` (ops1) is the `journalctl -u provisioning-controller-relay.service -n 200` read, like
+  the other journal checks, and prints the usual `journal_relay_*` counts. From the relay's own lines it
+  also prints `relay_runs_added`, `relay_approvals_added`, `relay_runs_unchanged` and `relay_runs_refused`
+  (as `controller-pass` does), and `relay_runs_departures_left_out` and `relay_departures_left_out`, the
+  count of `relay: N departure(s) left out of the ledger` lines and their total. Counts only: no approval,
+  slug or address is read out.
