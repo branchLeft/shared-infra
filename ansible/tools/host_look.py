@@ -1701,6 +1701,7 @@ _RUN_STATE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "run_state_lines_refused": _INT,
     "run_state_approvals": _INT,
     "run_state_approvals_run_complete": _INT,
+    "run_state_approvals_run_halted": _INT,
     "run_state_first_record": _TS,
     "run_state_last_record": _TS,
     "run_state_#_final": _enum(*RUN_STATE_EVENTS),
@@ -3750,6 +3751,7 @@ def _run_state(out: Out, raw: Raw, register: Raw) -> None:
     out.put("run_state_approvals", len(by_approval))
     finals = [history[-1].event for history in by_approval.values()]
     out.put("run_state_approvals_run_complete", finals.count("run-complete"))
+    out.put("run_state_approvals_run_halted", finals.count("run-halted"))
     if records:
         out.put("run_state_first_record", min(record.at for record in records))
         out.put("run_state_last_record", max(record.at for record in records))

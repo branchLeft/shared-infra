@@ -1983,6 +1983,7 @@ NEW_FIELDS: dict[str, tuple[str, ...]] = {
         "run_state_lines_refused",
         "run_state_approvals",
         "run_state_approvals_run_complete",
+        "run_state_approvals_run_halted",
         "run_state_first_record",
         "run_state_last_record",
         "run_state_1_final",
@@ -4076,6 +4077,7 @@ class RunStateTests(unittest.TestCase):
         self.assertEqual(got["run_state_lines_refused"], "0")
         self.assertEqual(got["run_state_approvals"], "3")
         self.assertEqual(got["run_state_approvals_run_complete"], "1")
+        self.assertEqual(got["run_state_approvals_run_halted"], "1")
         self.assertEqual(got["run_state_first_record"], "2026-12-04T14:52:41Z")
         self.assertEqual(got["run_state_last_record"], "2026-12-04T14:52:55Z")
         demo = {
