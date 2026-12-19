@@ -83,3 +83,33 @@
         owner: root
         group: root
         mode: '0644'
+
+    # The key's race test (verify.yml): an account that is not root, polling the key directory as
+    # fast as it can, and naming each file it manages to read a byte from, once. It runs until a
+    # stop file appears.
+    - name: Put the watcher where verify can run it
+      ansible.builtin.copy:
+        content: |
+          import os
+
+          watched = "/etc/branchleft/demo-gate"
+          seen = set()
+          while not os.path.exists("/var/lib/fake-docker/stop"):
+              try:
+                  names = os.listdir(watched)
+              except OSError:
+                  continue
+              for name in names:
+                  if name in seen:
+                      continue
+                  try:
+                      with open(os.path.join(watched, name), "rb") as handle:
+                          if handle.read(1):
+                              seen.add(name)
+                              print("read " + name, flush=True)
+                  except OSError:
+                      pass
+        dest: /var/lib/fake-docker/watch.py
+        owner: root
+        group: root
+        mode: '0644'

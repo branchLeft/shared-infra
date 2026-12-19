@@ -175,10 +175,13 @@ class KeyTests(unittest.TestCase):
         self.assertEqual(1, len(found), fragment)
         return found[0]
 
-    def test_the_bytes_come_from_openssl_once_into_a_root_only_scratch_directory(self) -> None:
-        made = self.by_name("random bytes")["ansible.builtin.command"]
-        self.assertEqual(["/usr/bin/openssl", "rand", "-out"], made["argv"][:3])
-        self.assertEqual("{{ demo1_gate_key_scratch_file }}", made["creates"])
+    def test_the_bytes_come_from_openssl_every_time_into_a_root_only_scratch_directory(
+        self,
+    ) -> None:
+        made = self.by_name("random bytes")
+        args = made["ansible.builtin.command"]
+        self.assertEqual(["/usr/bin/openssl", "rand", "-out"], args["argv"][:3])
+        self.assertNotIn("creates", args)  # a leftover scratch file is overwritten, never adopted
         scratch = self.by_name("scratch directory, root")["ansible.builtin.file"]
         self.assertEqual(
             ("root", "root", "0700"), (scratch["owner"], scratch["group"], scratch["mode"])
@@ -193,18 +196,46 @@ class KeyTests(unittest.TestCase):
             consts["demo1_gate_key_scratch_dir"].startswith(consts["demo1_gate_key_dir"] + "/")
         )
 
-    def test_the_move_gives_the_gate_the_key_at_0400_and_never_replaces_one(self) -> None:
-        move = self.by_name("Move the key")
-        args = move["ansible.builtin.copy"]
-        self.assertIs(True, args["remote_src"])
-        self.assertIs(False, args["force"])
-        self.assertEqual("0400", args["mode"])
-        self.assertEqual("{{ demo1_gate_uid }}", args["owner"])
-        self.assertIs(True, move["no_log"])
-        self.assertIs(False, move["diff"])
+    def test_the_key_has_its_owner_and_mode_before_it_reaches_the_open_directory(self) -> None:
+        names = [t["name"] for t in self.tasks]
+        mode_at = names.index(self.by_name("owner and mode while it is still")["name"])
+        move_at = names.index(self.by_name("Move the key into place")["name"])
+        make_at = names.index(self.by_name("random bytes")["name"])
+        self.assertLess(make_at, mode_at)
+        self.assertLess(mode_at, move_at)
+        mode = self.tasks[mode_at]["ansible.builtin.file"]
+        self.assertEqual("{{ demo1_gate_key_scratch_file }}", mode["path"])
+        self.assertEqual(("{{ demo1_gate_uid }}", "0400"), (mode["owner"], mode["mode"]))
+        argv = self.tasks[move_at]["ansible.builtin.command"]["argv"]
+        self.assertEqual("/usr/bin/mv", argv[0])
+        self.assertIn("--no-clobber", argv)
+        self.assertEqual(
+            ["{{ demo1_gate_key_scratch_file }}", "{{ demo1_gate_key_file }}"], argv[-2:]
+        )
+
+    def test_nothing_writes_the_key_by_copy_or_sets_its_mode_after_the_rename(self) -> None:
+        for name, tasks in task_files().items():
+            for task in tasks:
+                with self.subTest(file=name, task=task["name"]):
+                    for module in ("ansible.builtin.copy", "ansible.builtin.template"):
+                        if module in task:
+                            self.assertNotIn("key_file", str(task[module].get("dest", "")))
+        after = self.tasks[
+            [t["name"] for t in self.tasks].index(
+                "Hold an existing key to the owner and mode the launcher requires"
+            ) :
+        ]
+        for task in after:
+            self.assertEqual("demo1_gate_key_usable", task["when"], task["name"])
+
+    def test_a_key_is_made_only_when_none_usable_is_there_and_a_short_one_is_removed(self) -> None:
         for task in self.tasks:
-            if "ansible.builtin.command" in task or "ansible.builtin.copy" in task:
-                self.assertIn("not demo1_gate_key_stat.stat.exists", task["when"], task["name"])
+            if any(m in task for m in ("ansible.builtin.command", "ansible.builtin.copy")):
+                self.assertIn("not demo1_gate_key_usable", task["when"], task["name"])
+        usable = self.by_name("whether a usable key")["ansible.builtin.set_fact"]
+        self.assertIn(">= 32", usable["demo1_gate_key_usable"])
+        gone = self.by_name("too short to be one")["ansible.builtin.file"]
+        self.assertEqual("absent", gone["state"])
 
     def test_no_task_reads_hashes_registers_or_prints_the_key(self) -> None:
         for name, tasks in task_files().items():
@@ -229,7 +260,21 @@ class KeyTests(unittest.TestCase):
 
 
 class StartTests(unittest.TestCase):
-    """The unit starts only on an image that is on the host."""
+    """The unit starts only on an image that is on the host, and must stay up."""
+
+    def test_a_start_is_read_back_and_refused_unless_the_unit_is_active(self) -> None:
+        tasks = task_files()["_start.yml"]
+        refuse = next(t for t in tasks if t["name"] == "Refuse a gate that is not running")
+        self.assertIn(
+            "demo1_gate_active.stdout | trim == 'active'", refuse["ansible.builtin.assert"]["that"]
+        )
+        names = [t["name"] for t in tasks]
+        self.assertLess(
+            names.index(
+                "Restart a gate that is running another image or an older launcher or unit"
+            ),
+            names.index(refuse["name"]),
+        )
 
     def test_every_start_or_restart_waits_for_the_image(self) -> None:
         tasks = task_files()["_start.yml"]

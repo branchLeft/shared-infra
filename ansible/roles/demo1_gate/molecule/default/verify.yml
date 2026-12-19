@@ -217,6 +217,89 @@
         that:
           - (demo1_gate_running.content | b64decode) == id_two
 
+    # The key is never readable by another account while it is made. A watcher runs as uid 2000,
+    # polling the key directory; a canary file made readable on purpose must be seen (so the watcher
+    # works), and nothing else may be.
+    - name: Make a canary the watcher can read
+      ansible.builtin.copy:
+        content: x
+        dest: /etc/branchleft/demo-gate/canary
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Start the watcher as an unprivileged account
+      ansible.builtin.command:
+        argv: [setpriv, --reuid=2000, --regid=2000, --clear-groups, /usr/bin/python3, /var/lib/fake-docker/watch.py]
+      async: 300
+      poll: 0
+      changed_when: false
+      register: demo1_gate_watch
+
+    - name: Let the watcher start
+      ansible.builtin.pause:
+        seconds: 2
+
+    - name: Make the key again, fifteen times, with the watcher running
+      ansible.builtin.include_tasks: tasks/race_once.yml
+      loop: "{{ range(15) | list }}"
+      loop_control:
+        label: 'make {{ item }}'
+
+    - name: Stop the watcher
+      ansible.builtin.file:
+        path: /var/lib/fake-docker/stop
+        state: touch
+        mode: '0644'
+        modification_time: preserve
+        access_time: preserve
+
+    - name: Collect what the watcher read
+      ansible.builtin.async_status:
+        jid: '{{ demo1_gate_watch.ansible_job_id }}'
+      register: demo1_gate_watched
+      until: demo1_gate_watched.finished
+      retries: 30
+      delay: 1
+
+    - name: Assert the watcher saw the canary and nothing else
+      ansible.builtin.assert:
+        that:
+          - demo1_gate_watched.stdout_lines == ['read canary']
+        fail_msg: 'An unprivileged account read {{ demo1_gate_watched.stdout_lines }} in the key directory while the key was made.'
+
+    - name: Remove the canary and the stop file
+      ansible.builtin.file:
+        path: '{{ item }}'
+        state: absent
+      loop:
+        - /etc/branchleft/demo-gate/canary
+        - /var/lib/fake-docker/stop
+
+    - name: Look at the key the last make left
+      ansible.builtin.stat:
+        path: /etc/branchleft/demo-gate/signing.key
+        follow: false
+        get_checksum: false
+      register: demo1_gate_made
+
+    - name: Assert it is a 48-byte key owned by the gate at 0400
+      ansible.builtin.assert:
+        that:
+          - demo1_gate_made.stat.size == 48
+          - demo1_gate_made.stat.uid == 1000
+          - demo1_gate_made.stat.mode == '0400'
+
+    # A key file a dead run left empty, or too short to start the gate, is put right.
+    - name: Put right a key file that is too short
+      ansible.builtin.include_tasks: tasks/short_key.yml
+      loop:
+        - ''
+        - 'thirty-one-bytes-of-text-here!!'
+      loop_control:
+        loop_var: short
+        label: '{{ short | length }} bytes'
+
     - name: Run each refusal case
       ansible.builtin.include_tasks: tasks/refused.yml
       loop:
@@ -235,3 +318,29 @@
       loop_control:
         loop_var: case
         label: '{{ case.name }}'
+
+    # Last of all: a gate that is started and exits at once is refused, not reported as started.
+    - name: Stop the gate and make its command exit at once
+      ansible.builtin.copy:
+        content: |
+          [Service]
+          ExecStart=
+          ExecStart=/bin/false
+        dest: /etc/systemd/system/branchleft-demo-gate.service.d/test.conf
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Reload systemd and stop the gate
+      ansible.builtin.systemd_service:
+        name: branchleft-demo-gate.service
+        daemon_reload: true
+        state: stopped
+
+    - name: Apply the role and require its refusal
+      ansible.builtin.include_tasks: tasks/refused.yml
+      vars:
+        case:
+          name: a gate that exits at once
+          digest: '{{ digest_two }}'
+          expect: was started and is not running

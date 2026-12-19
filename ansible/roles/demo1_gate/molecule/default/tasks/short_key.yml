@@ -1,0 +1,29 @@
+---
+# One short key file: the role replaces it with a 48-byte key owned by the gate at 0400.
+- name: 'Leave a short key file, bytes: {{ short | length }}'
+  ansible.builtin.copy:
+    content: '{{ short }}'
+    dest: /etc/branchleft/demo-gate/signing.key
+    owner: root
+    group: root
+    mode: '0644'
+    force: true
+
+- name: 'Make the key with the role''s key tasks, bytes: {{ short | length }}'
+  ansible.builtin.include_role:
+    name: branchleft.demo1_gate
+    tasks_from: _key.yml
+
+- name: Look at the key
+  ansible.builtin.stat:
+    path: /etc/branchleft/demo-gate/signing.key
+    follow: false
+    get_checksum: false
+  register: demo1_gate_short_stat
+
+- name: 'Assert the short key was replaced, bytes: {{ short | length }}'
+  ansible.builtin.assert:
+    that:
+      - demo1_gate_short_stat.stat.size == 48
+      - demo1_gate_short_stat.stat.uid == 1000
+      - demo1_gate_short_stat.stat.mode == '0400'
