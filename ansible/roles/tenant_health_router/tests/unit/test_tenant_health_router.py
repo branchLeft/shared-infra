@@ -42,6 +42,34 @@ class TenantHealthRouterPins(unittest.TestCase):
             text = (ROLE / "tasks" / name).read_text(encoding="utf-8")
             self.assertNotIn("include_vars", text, name)
 
+    # Each refusal is one assert task in _install.yml, found by its rule tag in fail_msg.
+    # Removing the task turns its test red: the lookup finds no task with that rule.
+    def _refusal(self, rule: str) -> dict[str, object]:
+        tasks = yaml.safe_load((ROLE / "tasks" / "_install.yml").read_text(encoding="utf-8"))
+        found = [
+            task["ansible.builtin.assert"]
+            for task in tasks
+            if isinstance(task, dict)
+            and isinstance(task.get("ansible.builtin.assert"), dict)
+            and f"(rule: {rule})" in str(task["ansible.builtin.assert"].get("fail_msg", ""))
+        ]
+        self.assertEqual(len(found), 1, f"expected exactly one refusal with rule {rule!r} in _install.yml")
+        return found[0]
+
+    def test_refuses_a_bind_address_that_is_not_private(self) -> None:
+        refusal = self._refusal("bind-address")
+        self.assertIn("is match(tenant_health_router_private_pattern)", str(refusal["that"]))
+
+    def test_refuses_a_claim_that_is_not_a_tenant_uid_and_port_block(self) -> None:
+        refusal = self._refusal("claim-shape")
+        checks = " ".join(str(item) for item in refusal["that"])
+        for bound in ("item.uid >= 30000", "item.uid <= 30999", "item.port >= 40000", "item.port <= 65531"):
+            self.assertIn(bound, checks)
+
+    def test_refuses_a_vendored_program_that_is_not_the_pinned_bytes(self) -> None:
+        refusal = self._refusal("pin")
+        self.assertIn("sha256", " ".join(str(item) for item in refusal["that"]))
+
 
 if __name__ == "__main__":
     unittest.main()
