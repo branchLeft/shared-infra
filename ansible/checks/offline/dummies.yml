@@ -5,6 +5,12 @@
 # it. The key and address below are throwaways: the key is a public half whose private half was
 # deleted when it was made.
 overrides:
+  # The third-party image rows: set by a task of the deploy_tooling role from the register, so the
+  # render has no value for them. One throwaway row stands in, in the shape the task builds.
+  deploy_tooling_push_image_rows:
+    type: list
+    value:
+      - image: offline-render-dummy@sha256:0000000000000000000000000000000000000000000000000000000000000000
   host_baseline_docker_arch:
     type: str
     value: amd64
