@@ -118,7 +118,8 @@ results on branchLeft/workspace#4788.
 | ------------------------------------ | --------------------------------------------------------------------------------- | ------------------------- |
 | writer                               | `s3api put-object` of the throwaway object                                        | succeed                   |
 | writer                               | `s3api put-object` of `elsewhere/probe.json`                                      | be refused (AccessDenied) |
-| writer                               | `s3api get-object`, `list-objects-v2`, `delete-object` of the throwaway           | each be refused           |
+| writer                               | `s3api get-object` of the throwaway                                               | succeed (public folder)   |
+| writer                               | `s3api list-objects-v2`, `delete-object` of the throwaway                         | each be refused           |
 | none (no credentials)                | `curl -sS -o /dev/null -w '%{http_code}'` of the throwaway object's https address | print 200                 |
 | none (no credentials)                | `--no-sign-request s3api list-objects-v2`                                         | be refused                |
 | none (no credentials)                | `--no-sign-request s3api put-object` of `promotion-ledger/v1/probe-anon.json`     | be refused                |
