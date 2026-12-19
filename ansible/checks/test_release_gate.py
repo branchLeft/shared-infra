@@ -21,6 +21,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from unittest import mock
 
+import go_live
 import release_cut as rc
 import release_gate as rg
 from test_release_select import Repository
@@ -943,6 +944,35 @@ class WhatIsRoutine(WorldCase):
             text = run_split(self.base, window=window).render()
             self.assertNotIn("mx1", text)
             self.assertNotIn("micros1", text)
+
+
+class GoLiveHoldsEveryChangedHost(WorldCase):
+    def test_the_committed_tree_is_not_live(self) -> None:
+        self.assertIs(False, go_live.GO_LIVE)
+
+    def test_live_holds_every_host_with_changes_by_day(self) -> None:
+        with mock.patch.object(go_live, "GO_LIVE", True):
+            done = run_split(self.base)
+        self.assertEqual(done.routine_hosts, ())
+        self.assertEqual(done.later_hosts, ())
+        self.assertEqual(done.held_hosts, tuple(sorted(DELIVERED.routes)))
+        self.assertIn("held for the owner's approval from go-live", done.render())
+
+    def test_live_holds_the_later_host_at_night_too(self) -> None:
+        with mock.patch.object(go_live, "GO_LIVE", True):
+            done = run_split(self.base, window=rg.NIGHT)
+        self.assertEqual(done.routine_hosts, ())
+        self.assertEqual(done.later_hosts, ())
+        self.assertEqual(done.held_hosts, tuple(sorted(DELIVERED.routes)))
+
+    def test_live_leaves_a_host_already_at_the_target_as_it_was(self) -> None:
+        directory = self.scratch()
+        world = self.base.copy_to(directory / "w")
+        world.repo.tag("edge1/2026.12.04.1", world.c4, annotated=True)
+        with mock.patch.object(go_live, "GO_LIVE", True):
+            done = run_split(world, answers_for(world))
+        self.assertIn("edge1", done.held_hosts)
+        self.assertNotIn("edge1", done.routine_hosts)
 
 
 class Scenarios(WorldCase):

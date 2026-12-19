@@ -65,6 +65,11 @@ of `risk_class.py --host`) over the range from its tag to the target:
 A host already at the target has an empty range and is routine: the plan still runs, so drift is
 healed.
 
+`GO_LIVE` in `go_live.py` (False in the committed tree, owner-only) is the one switch for go-live.
+While it is True, `place_by_window` sends every host with changes to held, in both windows, so the
+owner approves each release at `release-approval`; the gate never routes such a host to routine or
+later. `release_steps.py` derives `NIGHT_DELIVERY` from it (`not GO_LIVE`).
+
 ## Who counts
 
 One constant each, with the reason in a comment in the code: `OWNER_ACCOUNTS` (the two owner

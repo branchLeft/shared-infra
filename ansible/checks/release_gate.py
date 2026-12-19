@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Protocol
 
 import delivery_select
+import go_live
 import release_cut
 import release_select
 import risk_class
@@ -628,7 +629,9 @@ def _read_host(
 
 
 def place_by_window(window: str, cls: str) -> str:
-    """Return ROUTINE, or LATER when it is night and the class is not proven returnable."""
+    """Return HELD while GO_LIVE is True, else ROUTINE, or LATER at night when not returnable."""
+    if go_live.GO_LIVE:
+        return HELD
     if window == NIGHT and cls not in RETURNABLE:
         return LATER
     return ROUTINE
@@ -666,6 +669,8 @@ def _classify(
             detail = f"{since}; class {cls}"
             if place == LATER:
                 detail += "; not proven returnable, so it goes with the day run"
+            if place == HELD and go_live.GO_LIVE:
+                detail += "; held for the owner's approval from go-live"
             decisions.append(HostDecision(item.host, place, detail, item.state))
     return decisions
 
