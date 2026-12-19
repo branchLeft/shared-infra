@@ -688,10 +688,10 @@ def render_compose(
             "refusing to deploy images it could not list"
         ) from None
     if result.returncode != 0:
+        reason = compose_failure_reason(result.stderr, interpolate=interpolate, env_values=env_values)
         raise DeployError(
             f"`docker compose config` failed in {directory} (exit {result.returncode}); "
-            "refusing to deploy images it could not list. "
-            + compose_failure_reason(result.stderr, interpolate=interpolate, env_values=env_values)
+            f"refusing to deploy images it could not list. {reason}"
         )
     try:
         model = json.loads(result.stdout)
