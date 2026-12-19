@@ -1,27 +1,13 @@
 /**
- * The promotion-ledger bucket, as data and as pure policy. Nothing in this file
- * talks to Hetzner.
+ * The promotion-ledger bucket, as data and as pure policy. Nothing in this file talks to
+ * Hetzner. It holds the signed ledger the ring controller publishes and `promote_host`
+ * fetches: `ledger.json` and `ledger.json.sig` under one folder. The design, the two
+ * principals and why each sits alone in its own Hetzner project are in
+ * `hetzner/RUNBOOK-promotion-ledger-bucket.md`.
  *
- * What lives here: the signed promotion ledger the ring controller on ops1 publishes
- * and `promote_host` on an app host fetches: two objects, `ledger.json` and
- * `ledger.json.sig`, under one folder. The design is
- * `ghost-platform-docs/31-promotion-ledger-publication.md`. The writer is
- * `ghost-platform/services/ring-controller/src/ledgerS3Sink.ts`; the reader is
- * `branchleft_promote.py` (`hetzner/provision/`), which fetches the address
- * `promotionLedgerUrl` builds and trusts the signature, never the address.
- *
- * Public for reads, the way the shared media buckets are (`mediaBuckets.ts`): an
- * anonymous `GetObject` and `GetObjectVersion` on the folder, and no listing for
- * anyone but the operator. Two named principals, each alone in a Hetzner project of
- * its own (object ownership is by project, and a bucket policy cannot tell two keys
- * of one project apart; page 21 of the design docs):
- * - the writer, the key the ring controller holds: `PutObject` under the folder and
- *   nothing else. It cannot read, list, delete or reconfigure.
- * - the operator (the bucket-admin key): configuration and deletion.
- *
- * `renderPromotionLedgerPolicy` runs `assertAnonymousReadOnly` on what it renders, so
- * a statement that lets anyone anonymous do more than read the folder, or lets the
- * writer do more than put into it, fails at render time and not in production.
+ * `renderPromotionLedgerPolicy` runs `assertAnonymousReadOnly` on what it renders, so a
+ * statement that lets anyone anonymous do more than read the folder, or the writer do
+ * more than put into it, fails at render time and not in production.
  */
 import {
   CONFIGURATION_ACTIONS,
