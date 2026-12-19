@@ -14,6 +14,10 @@ row). It is run with `python3 -I` and needs `aws`, `age` and `docker` on the Mac
 Copy 1's bucket, endpoint and region are not secret but are not in this public repository either:
 they are passed as arguments, from ops-docs (`backup-worker-ops1-install-runbook.md`).
 
+The estate identity must be a classic X25519 key. age 1.4.0 makes post-quantum keys by default
+(`AGE-SECRET-KEY-PQ-1...`), and the backup program refuses their recipients, so any step that makes
+a key must run `age-keygen -pq=false`.
+
 The backup itself is the nightly timer's job (`control_plane_backup_timer_enabled` in ops1's owner
 variables); this drill never starts or changes anything on ops1.
 """

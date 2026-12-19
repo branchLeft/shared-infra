@@ -279,7 +279,7 @@ class RealDockerTests(unittest.TestCase):
                         "-e", "POSTGRES_HOST_AUTH_METHOD=trust", drill.IMAGE], check=True,
                        capture_output=True)
         for _ in range(60):
-            if subprocess.run(["docker", "exec", self.SOURCE, "pg_isready", "-U", "postgres"],
+            if subprocess.run(["docker", "exec", self.SOURCE, "pg_isready", "-h", "127.0.0.1", "-U", "postgres"],
                               capture_output=True, check=False).returncode == 0:
                 break
             time.sleep(1)
