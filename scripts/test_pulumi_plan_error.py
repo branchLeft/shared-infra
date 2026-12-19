@@ -164,7 +164,8 @@ class PlanJobsTest(unittest.TestCase):
                 block = preview_and_next(job_block(ci, job))
                 self.assertRegex(
                     block,
-                    r"        id: preview\n        run: pulumi preview --stack production --json > preview\.json\n\n"
+                    r"        id: preview\n(?:        env:\n(?:          .*\n)+)?"
+                    r"        run: pulumi preview --stack production --json > preview\.json\n\n"
                     r"(?:      #.*\n)+"
                     rf"      - name: {SHOW_STEP}\n        if: failure\(\) && steps\.preview\.outcome == 'failure'\n",
                 )
