@@ -303,6 +303,60 @@ def verify_attestation_offline(image: str, signer: str, *, run=subprocess.run) -
     print(f"branchleft-deploy: verified {image} attested by {signer} (offline)", file=sys.stderr)
 
 
+# The third-party images this host is delivered by push and checks by digest. The deploy_tooling
+# role renders them on the host from ansible/checks/third_party_images.yml: this host's rows with
+# route push and check digest, as {"images": [{"image": "<name>@sha256:<digest>"}, ...]}.
+THIRD_PARTY_IMAGES = "/etc/branchleft/third_party_images.json"
+THIRD_PARTY_FILE_LIMIT = 256 * 1024
+
+
+def push_image_rows(path: str | None = None) -> frozenset[str]:
+    """Return the image references this host is delivered by push, read as root-owned data.
+
+    A missing file is no rows. A file that is a link, not a regular file, hard linked, not owned
+    by root, group or world writable, too large, or not that shape is refused, as the offline
+    staging is: the rows decide what this host runs.
+    """
+    path = THIRD_PARTY_IMAGES if path is None else path
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return frozenset()
+    except OSError as error:
+        raise DeployError(
+            f"{path} cannot be opened ({error.strerror or error}) or is a link; refusing a "
+            "third-party image without its push row"
+        ) from None
+    with os.fdopen(descriptor, "rb") as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise DeployError(f"{path} is not a regular file; refusing a third-party image")
+        if info.st_nlink != 1:
+            raise DeployError(f"{path} is hard linked; refusing a third-party image")
+        if info.st_uid != OFFLINE_OWNER_UID:
+            raise DeployError(f"{path} is not owned by root; refusing a third-party image")
+        if info.st_mode & 0o022:
+            raise DeployError(f"{path} is group or world writable; refusing a third-party image")
+        if info.st_size > THIRD_PARTY_FILE_LIMIT:
+            raise DeployError(f"{path} is larger than {THIRD_PARTY_FILE_LIMIT} bytes; refusing a third-party image")
+        data = handle.read(THIRD_PARTY_FILE_LIMIT + 1)
+    if len(data) > THIRD_PARTY_FILE_LIMIT:
+        raise DeployError(f"{path} is larger than {THIRD_PARTY_FILE_LIMIT} bytes; refusing a third-party image")
+    try:
+        document = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise DeployError(f"{path} is not JSON; refusing a third-party image") from None
+    rows = document.get("images") if isinstance(document, dict) else None
+    if not isinstance(rows, list):
+        raise DeployError(f"{path} has no images list; refusing a third-party image")
+    images: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("image"), str):
+            raise DeployError(f"{path} has a row that is not {{'image': ...}}; refusing a third-party image")
+        images.add(row["image"])
+    return frozenset(images)
+
+
 def verify_attestation(image: str, *, stack: str, run=subprocess.run) -> bool:
     """Verify a registered image's attestation before anything touches the host.
 
@@ -325,6 +379,13 @@ def verify_attestation(image: str, *, stack: str, run=subprocess.run) -> bool:
     signer = ATTESTED_IMAGES.get(name)
     if signer is None:
         if name in UNATTESTED_STACK_IMAGES.get(stack, frozenset()):
+            return False
+        if image in push_image_rows():
+            print(
+                f"branchleft-deploy: {image} is a third-party image delivered by push and "
+                "checked by its digest; it is not attested",
+                file=sys.stderr,
+            )
             return False
         raise DeployError(
             f"{name} is not a registered image and stack {stack!r} has no reviewed "

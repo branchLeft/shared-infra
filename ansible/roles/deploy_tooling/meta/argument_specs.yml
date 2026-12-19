@@ -41,3 +41,12 @@ argument_specs:
           to it; the read-back fails when the host's chain is not the one named
           here. Required for class app (the role refuses not_applicable there) and
           ignored for classes gateway and internal.
+      deploy_tooling_third_party_register:
+        type: list
+        elements: dict
+        default: []
+        description: >-
+          The third-party image register (ansible/checks/third_party_images.yml), passed whole by
+          the playbook that applies this role. The role keeps the rows that name this host, route
+          push and check digest, and renders them to the file branchleft-deploy reads. Empty by
+          default, so a host whose playbook passes none renders an empty list.

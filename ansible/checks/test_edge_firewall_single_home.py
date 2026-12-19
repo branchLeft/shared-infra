@@ -22,6 +22,9 @@ GATEWAY_HOST = "edge1"
 OTHER_HOSTS = ("ops1", "app1", "db1", "demo1", "dbt1", "appt1", "edget", "mx1")
 PINNED = {"edge_firewall_nat_source": "10.20.1.0/24", "edge_firewall_enforce": False}
 DROP_IN = "99-branchleft-nat.conf"
+REGISTER_ROWS = yaml.safe_load(
+    (ROOT / "ansible" / "checks" / "third_party_images.yml").read_text(encoding="utf-8")
+)["images"]
 
 # What a source file looks like when it adds a masquerade: an nftables rule ending in the verb, or
 # an iptables insert or append (or the reconciler's ensure_rule helper) naming MASQUERADE.
@@ -299,6 +302,7 @@ class TheRoleIsEdge1Alone(unittest.TestCase):
                 "deploy_tooling_host_class": "gateway",
                 "egress_nat_gateway_enabled": True,
                 "edge_stack_generate_env": True,
+                "deploy_tooling_third_party_register": REGISTER_ROWS,
                 **PINNED,
             },
             HOST_PLAY_VARS[GATEWAY_HOST],

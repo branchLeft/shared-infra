@@ -10,7 +10,12 @@
     owner: nobody
     group: nogroup
     mode: '0777'
-  loop: '{{ deploy_tooling_directory_targets + deploy_tooling_common_file_targets + deploy_tooling_app_file_targets }}'
+  # /etc/branchleft holds the rows file the root wrapper reads, so it is a parent path of a target: the
+  # role refuses it when wrong and does not repair it (the pre-write check), so it is not made wrong here.
+  loop: >-
+    {{ deploy_tooling_directory_targets | rejectattr('path', 'equalto', '/etc/branchleft') | list
+       + deploy_tooling_common_file_targets + deploy_tooling_app_file_targets
+       + deploy_tooling_rendered_file_targets }}
   loop_control:
     label: '{{ item.path }}'
 

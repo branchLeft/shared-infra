@@ -8,7 +8,7 @@
     follow: false
   loop: >-
     {{ deploy_tooling_directory_targets + deploy_tooling_common_file_targets + deploy_tooling_app_file_targets
-       + deploy_tooling_watch_file_targets }}
+       + deploy_tooling_watch_file_targets + deploy_tooling_rendered_file_targets }}
   loop_control:
     label: '{{ item.path }}'
   register: deploy_tooling_scenario_targets
