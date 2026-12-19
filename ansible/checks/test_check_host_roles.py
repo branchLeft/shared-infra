@@ -198,11 +198,6 @@ APPLIED_ON_MAIN = {
 }
 # The play-vars lines a playbook on main carries after enrolled_host (HOST_PLAY_VARS).
 PINNED_PLAY_VARS = {
-    "edge1": (
-        "    deploy_tooling_host_class: gateway\n    egress_nat_gateway_enabled: true\n"
-        "    edge_firewall_nat_source: 10.20.1.0/24\n    edge_firewall_enforce: false\n"
-        "    edge_stack_generate_env: true\n"
-    ),
     "app1": "    deploy_tooling_host_class: app\n    deploy_tooling_policy_variant: standard\n",
     "ops1": "    deploy_tooling_host_class: internal\n",
     "db1": "    deploy_tooling_host_class: internal\n",
@@ -983,8 +978,9 @@ class HostRoleLists(unittest.TestCase):
     # Rule: `vars` must also still hold the host name, and nothing else when it is empty or absent.
     def test_vars_without_the_host_name_is_refused(self) -> None:
         for host in ENROLLED:
-            # The whole vars block, so edge1's pinned class line goes with it (HOST_PLAY_VARS).
-            line = f"  vars:\n    enrolled_host: {host}\n{PINNED_PLAY_VARS.get(host, '')}"
+            # The whole vars block, first line to vars_files, so every pinned value goes with it.
+            text = self.original[host]
+            line = text[text.index("  vars:\n") : text.index("  vars_files:\n")]
             for kind, new in (
                 ("absent", ""),
                 ("empty", "  vars: {}\n"),
