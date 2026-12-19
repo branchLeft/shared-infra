@@ -4,8 +4,9 @@
 The bucket is public for reads under `promotion-ledger/v1/` and never listable (hetzner/promotionLedgerBucket.ts).
 These probes send no credential at all, so they test what the whole internet can do. Two rules:
 
-- A get of the ledger object must not be refused. It answers 200 once the ring controller has published, and 404
-  before that. A 404 is proof the read grant applies: a bucket with no grant answers 403 for a missing object too.
+- A get of the read-check object must answer 200. The stack puts that small fixed object under the public folder,
+  so it exists before any ledger does. A missing object is not a valid answer: Ceph answers 403 for a missing key
+  when the bucket denies listing to anonymous, so a 404 or 403 here means the public read grant does not apply.
 - A listing, of the folder or of the bucket, must be refused with 403.
 
 Exit 0 when every probe holds, 1 when one does not. The output names each probe and its status, never a body.
@@ -23,7 +24,7 @@ from dataclasses import dataclass
 DEFAULT_ENDPOINT = "https://nbg1.your-objectstorage.com"
 DEFAULT_BUCKET = "branchleft-promotion-ledger"
 FOLDER = "promotion-ledger/v1/"
-BODY = "ledger.json"
+READ_CHECK = "read-check.txt"
 TIMEOUT_SECONDS = 30
 
 
@@ -39,10 +40,10 @@ def probes(endpoint: str, bucket: str) -> list[Probe]:
     base = f"{endpoint}/{bucket}"
     return [
         Probe(
-            name="anonymous get of the ledger object",
-            url=f"{base}/{FOLDER}{BODY}",
-            holds=lambda code: code in (200, 404),
-            expected="200 or 404, never 403",
+            name="anonymous get of the read-check object",
+            url=f"{base}/{FOLDER}{READ_CHECK}",
+            holds=lambda code: code == 200,
+            expected="200",
         ),
         Probe(
             name="anonymous list of the folder",
