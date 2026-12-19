@@ -292,9 +292,15 @@ EXPECTED_ROLES = [
     {"role": "../roles/pull_trigger"},
 ]
 # See check_enrolment.comments.md, block 7.
-HOST_PLAY_VARS: dict[str, dict[str, str | bool | int]] = {
+# The third-party image register: the rows the edge playbooks pass to deploy_tooling. Read here,
+# so the playbooks' copies are held to the register by R2 and not to a second literal.
+_THIRD_PARTY_REGISTER: list[object] = list(
+    yaml.safe_load((ROOT / "ansible" / "checks" / "third_party_images.yml").read_text())["images"]
+)
+HOST_PLAY_VARS: dict[str, dict[str, object]] = {
     "edge1": {
         "deploy_tooling_host_class": "gateway",
+        "deploy_tooling_third_party_register": _THIRD_PARTY_REGISTER,
         "egress_nat_gateway_enabled": True,
         "edge_firewall_nat_source": "10.20.1.0/24",
         "edge_firewall_enforce": False,
@@ -302,6 +308,7 @@ HOST_PLAY_VARS: dict[str, dict[str, str | bool | int]] = {
     },
     "edget": {
         "egress_nat_gateway_enabled": True,
+        "deploy_tooling_third_party_register": _THIRD_PARTY_REGISTER,
         "deploy_tooling_host_class": "internal",
         "edge_stack_profile": "tenant",
         "edge_stack_generate_env": True,

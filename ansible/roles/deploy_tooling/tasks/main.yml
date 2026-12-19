@@ -49,13 +49,7 @@
 # ----- The third-party image rows -----
 
 # This host's rows of the register: the images it is delivered by push and checked by digest.
-# The register is read on the controller, and only the rows that name this host are kept.
-- name: Read the third-party image register
-  ansible.builtin.include_vars:
-    file: '{{ deploy_tooling_register_path }}'
-    name: deploy_tooling_register
-  check_mode: false
-
+# The playbook passes the whole register; only the rows that name this host are kept.
 - name: Work out this host's push rows of the third-party image register
   ansible.builtin.set_fact:
     deploy_tooling_push_image_rows: []
@@ -63,7 +57,7 @@
 - name: Keep each register row that names this host, routes by push and checks by digest
   ansible.builtin.set_fact:
     deploy_tooling_push_image_rows: "{{ deploy_tooling_push_image_rows + [{'image': item.image}] }}"
-  loop: '{{ deploy_tooling_register.images }}'
+  loop: '{{ deploy_tooling_third_party_register }}'
   loop_control:
     label: '{{ item.image }}'
   when: >-

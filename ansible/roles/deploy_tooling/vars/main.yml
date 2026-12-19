@@ -140,7 +140,6 @@ deploy_tooling_watch_file_targets: >-
 # arrives. Read by branchleft_deploy.py (push_image_rows), which refuses a third-party image without
 # its row. Not in a hand-run script's install list: the hand scripts predate this file, so a host
 # set up only by them has no rows and refuses third-party images, as it did before.
-deploy_tooling_register_path: '{{ role_path }}/../../checks/third_party_images.yml'
 deploy_tooling_third_party_images_path: /etc/branchleft/third_party_images.json
 
 deploy_tooling_rendered_file_targets:

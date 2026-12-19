@@ -6,3 +6,7 @@
 # Only a host of class app names a variant, and the role refuses this value
 # there. A host of class gateway has none to name.
 deploy_tooling_policy_variant: not_applicable
+
+# The third-party image register, passed by the playbook that applies this role (edge1 and edget).
+# Empty here, so a host whose playbook passes no register renders an empty list of push rows.
+deploy_tooling_third_party_register: []
