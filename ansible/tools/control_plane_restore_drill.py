@@ -1,3 +1,4 @@
+# ruff: noqa: TRY003, DOC501
 """Restore drill for the control plane's stored copy, run by the owner on the owner's Mac.
 
 It fetches the newest control-plane backup from backup copy 1, checks its sha256 against the
@@ -91,7 +92,10 @@ class Result:
 
 
 class Host(Protocol):
-    """Every program the drill runs. A test puts a stand-in here; the owner's Mac gets `RealHost`."""
+    """Every program the drill runs.
+
+    A test puts a stand-in here; the owner's Mac gets `RealHost`.
+    """
 
     def run(
         self,
@@ -117,7 +121,7 @@ class RealHost:
         merge_stderr: bool = False,
     ) -> Result:
         stderr = subprocess.STDOUT if merge_stderr else subprocess.DEVNULL
-        with stdin.open("rb") if stdin else _nothing() as source:
+        with stdin.open("rb") if stdin else _Nothing() as source:
             if stdout is not None:
                 with stdout.open("wb") as sink:
                     done = subprocess.run(  # noqa: S603 -- argv is a list, no shell
@@ -135,7 +139,7 @@ class RealHost:
             return Result(captured.returncode, captured.stdout.decode(errors="replace"))
 
 
-class _nothing:
+class _Nothing:
     def __enter__(self) -> None:
         return None
 
@@ -154,7 +158,9 @@ def sha256_file(path: Path) -> str:
 def newest_key(listing: str) -> str:
     """The newest object key in a listing of keys: the stamp sorts by time."""
     keys = sorted(
-        key for key in listing.split() if key.endswith("/" + OBJECT_NAME) and key.startswith(OFFSITE_PREFIX)
+        key
+        for key in listing.split()
+        if key.endswith("/" + OBJECT_NAME) and key.startswith(OFFSITE_PREFIX)
     )
     if not keys:
         raise Stop("newest object")
@@ -249,9 +255,14 @@ class Settings:
 
 
 class Drill:
-    """One drill. Its stages print result lines through `say`; `run` returns True only on a full pass."""
+    """One drill. Its stages print result lines through `say`.
 
-    def __init__(self, host: Host, settings: Settings, work: Path, say: Callable[[str], None]) -> None:
+    `run` returns True only on a full pass.
+    """
+
+    def __init__(
+        self, host: Host, settings: Settings, work: Path, say: Callable[[str], None]
+    ) -> None:
         self.host = host
         self.settings = settings
         self.work = work
@@ -273,7 +284,18 @@ class Drill:
 
     def _psql_counts(self, database: str) -> dict[str, int]:
         result = self._docker(
-            "exec", CONTAINER, "psql", "-X", "-q", "-tA", "-U", "postgres", "-d", database, "-c", COUNT_SQL
+            "exec",
+            CONTAINER,
+            "psql",
+            "-X",
+            "-q",
+            "-tA",
+            "-U",
+            "postgres",
+            "-d",
+            database,
+            "-c",
+            COUNT_SQL,
         )
         if result.code != 0:
             raise Stop("count query")
@@ -284,8 +306,19 @@ class Drill:
         if created.code != 0:
             raise Stop(f"create {database}")
         loaded = self._docker(
-            "exec", "-i", CONTAINER, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", "postgres",
-            "-d", database, stdin=dump,
+            "exec",
+            "-i",
+            CONTAINER,
+            "psql",
+            "-X",
+            "-q",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-U",
+            "postgres",
+            "-d",
+            database,
+            stdin=dump,
         )
         return loaded.code == 0
 
@@ -294,9 +327,21 @@ class Drill:
         if not DIGEST_PATTERN.match(expected):
             raise Stop("expected digest is not a sha256")
         listing = self.host.run(
-            ["aws", "s3api", "list-objects-v2", "--bucket", self.settings.bucket,
-             "--endpoint-url", self.settings.endpoint, "--prefix", OFFSITE_PREFIX,
-             "--query", "Contents[].Key", "--output", "text"],
+            [
+                "aws",
+                "s3api",
+                "list-objects-v2",
+                "--bucket",
+                self.settings.bucket,
+                "--endpoint-url",
+                self.settings.endpoint,
+                "--prefix",
+                OFFSITE_PREFIX,
+                "--query",
+                "Contents[].Key",
+                "--output",
+                "text",
+            ],
             env=self.env,
         )
         if listing.code != 0:
@@ -309,8 +354,18 @@ class Drill:
         self.say(f"newest object: {stamp}")
         blob = workdir / OBJECT_NAME
         fetched = self.host.run(
-            ["aws", "s3api", "get-object", "--bucket", self.settings.bucket,
-             "--endpoint-url", self.settings.endpoint, "--key", key, str(blob)],
+            [
+                "aws",
+                "s3api",
+                "get-object",
+                "--bucket",
+                self.settings.bucket,
+                "--endpoint-url",
+                self.settings.endpoint,
+                "--key",
+                key,
+                str(blob),
+            ],
             env=self.env,
         )
         if fetched.code != 0:
@@ -369,8 +424,15 @@ class Drill:
 
     def start_server(self) -> None:
         started = self._docker(
-            "run", "-d", "--name", CONTAINER, "--network", "none",
-            "-e", "POSTGRES_HOST_AUTH_METHOD=trust", IMAGE,
+            "run",
+            "-d",
+            "--name",
+            CONTAINER,
+            "--network",
+            "none",
+            "-e",
+            "POSTGRES_HOST_AUTH_METHOD=trust",
+            IMAGE,
         )
         if started.code != 0:
             raise Stop("container start")
@@ -380,7 +442,15 @@ class Drill:
                 break
             time.sleep(READY_WAIT_SECONDS)
         version = self._docker(
-            "exec", CONTAINER, "psql", "-U", "postgres", "-d", "postgres", "-tAc", "show server_version"
+            "exec",
+            CONTAINER,
+            "psql",
+            "-U",
+            "postgres",
+            "-d",
+            "postgres",
+            "-tAc",
+            "show server_version",
         )
         first = version.out.split()[0] if version.out.split() else ""
         if version.code != 0 or not first.startswith("17."):
@@ -398,8 +468,19 @@ class Drill:
             names |= roles_named(path.read_text(encoding="utf-8", errors="strict"))
         for name in sorted(names):
             made = self._docker(
-                "exec", CONTAINER, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", "postgres",
-                "-d", "postgres", "-c", f'CREATE ROLE "{name}" NOLOGIN NOINHERIT',
+                "exec",
+                CONTAINER,
+                "psql",
+                "-X",
+                "-q",
+                "-v",
+                "ON_ERROR_STOP=1",
+                "-U",
+                "postgres",
+                "-d",
+                "postgres",
+                "-c",
+                f'CREATE ROLE "{name}" NOLOGIN NOINHERIT',
             )
             if made.code != 0:
                 raise Stop("create role")
@@ -419,7 +500,10 @@ class Drill:
             except Stop:
                 self.say(f"{database}: FAIL")
                 raise
-            self.say(f"{database}: PASS {len(recorded)} tables, {sum(recorded.values())} rows, equal to manifest")
+            self.say(
+                f"{database}: PASS {len(recorded)} tables, "
+                f"{sum(recorded.values())} rows, equal to manifest"
+            )
         self.say("compare: exit 0")
 
     def controls(self, plain: Mapping[str, Path]) -> bool:
@@ -519,7 +603,7 @@ def main(
         say(f"stopped at: {stop}")
     except KeyboardInterrupt:
         say("stopped at: interrupted")
-    except Exception:  # the cause is not printed: it can quote a row or a path
+    except Exception:  # noqa: BLE001 - the cause is not printed: it can quote a row or a path
         say("stopped at: internal error")
     finally:
         for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
@@ -534,8 +618,6 @@ def main(
 
 def _stop_on_signal(_signum: int, _frame: FrameType | None) -> None:
     raise Stop("signal received")
-
-
 
 
 def clean_up(host: Host, work: Path, say: Callable[[str], None]) -> bool:

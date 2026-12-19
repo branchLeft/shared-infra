@@ -1,6 +1,8 @@
+# ruff: noqa: TRY003, DOC501, S603, S607, S105 - test fixtures: fixed argument lists, made-up values
 """Tests for control_plane_restore_drill.py.
 
-Two kinds. The stand-in tests fake aws, age and docker, and write real dump files, a real manifest and
+Two kinds. The stand-in tests fake aws, age and docker, and write real dump files, a real manifest
+and
 a real archive, so the drill's digest, archive, decompression and comparison run on real bytes. The
 real-Docker tests run the same drill against the pinned PostgreSQL 17 image, with a made-up portal
 database whose row-level policy names a role (the fault a bare server hits). They are skipped when
@@ -34,8 +36,14 @@ IDENTITY: Final = "AGE-SECRET-KEY-1TESTONLYNOTREAL"
 READY: Final = "database system is ready to accept connections\n" * 2
 
 
-def make_archive(root: Path, portal_gz: bytes, zitadel_gz: bytes, tables: Mapping[str, Mapping[str, int]],
-                 *, extra_file: bool = False) -> Path:
+def make_archive(
+    root: Path,
+    portal_gz: bytes,
+    zitadel_gz: bytes,
+    tables: Mapping[str, Mapping[str, int]],
+    *,
+    extra_file: bool = False,
+) -> Path:
     """Write a plain archive of the stamp folder: the two dumps and their manifest."""
     folder = root / "src" / STAMP
     folder.mkdir(parents=True)
@@ -44,10 +52,16 @@ def make_archive(root: Path, portal_gz: bytes, zitadel_gz: bytes, tables: Mappin
     manifest = {
         "version": 1,
         "databases": {
-            "portal": {"file": "portal.sql.gz", "sha256": hashlib.sha256(portal_gz).hexdigest(),
-                       "tables": dict(tables["portal"])},
-            "zitadel": {"file": "zitadel.sql.gz", "sha256": hashlib.sha256(zitadel_gz).hexdigest(),
-                        "tables": dict(tables["zitadel"])},
+            "portal": {
+                "file": "portal.sql.gz",
+                "sha256": hashlib.sha256(portal_gz).hexdigest(),
+                "tables": dict(tables["portal"]),
+            },
+            "zitadel": {
+                "file": "zitadel.sql.gz",
+                "sha256": hashlib.sha256(zitadel_gz).hexdigest(),
+                "tables": dict(tables["zitadel"]),
+            },
         },
     }
     (folder / "manifest.json").write_text(json.dumps(manifest))
@@ -63,8 +77,14 @@ def make_archive(root: Path, portal_gz: bytes, zitadel_gz: bytes, tables: Mappin
 class StandIn:
     """Answers aws and age for the drill, and docker with canned answers, recording every call."""
 
-    def __init__(self, root: Path, *, counts: Mapping[str, str], extra_in_archive: bool = False,
-                 plain_tar: Path | None = None) -> None:
+    def __init__(
+        self,
+        root: Path,
+        *,
+        counts: Mapping[str, str],
+        extra_in_archive: bool = False,
+        plain_tar: Path | None = None,
+    ) -> None:
         self.calls: list[list[str]] = []
         self.counts = dict(counts)
         self.blob = b"not-really-age-but-fixed-bytes" * 10
@@ -72,22 +92,34 @@ class StandIn:
             portal = gzip.compress(b"CREATE TABLE a (id int);\n")
             zitadel = gzip.compress(b"CREATE TABLE z (id int);\n")
             plain_tar = make_archive(
-                root, portal, zitadel,
-                {"portal": {"public.a": 2}, "zitadel": {"public.z": 3}}, extra_file=extra_in_archive,
+                root,
+                portal,
+                zitadel,
+                {"portal": {"public.a": 2}, "zitadel": {"public.z": 3}},
+                extra_file=extra_in_archive,
             )
         self.plain_tar = plain_tar
 
     def digest(self) -> str:
         return hashlib.sha256(self.blob).hexdigest()
 
-    def run(self, argv: Sequence[str], *, env: Mapping[str, str] | None = None,
-            stdin: Path | None = None, stdout: Path | None = None,
-            merge_stderr: bool = False) -> drill.Result:
+    def run(
+        self,
+        argv: Sequence[str],
+        *,
+        env: Mapping[str, str] | None = None,
+        stdin: Path | None = None,
+        stdout: Path | None = None,
+        merge_stderr: bool = False,
+    ) -> drill.Result:
         self.calls.append(list(argv))
         if argv[0] == "aws":
             if "list-objects-v2" in argv:
-                return drill.Result(0, f"state/ops1-control-plane/generations/{OLDER}/control-plane.tar.age "
-                                       f"state/ops1-control-plane/generations/{STAMP}/control-plane.tar.age")
+                return drill.Result(
+                    0,
+                    f"state/ops1-control-plane/generations/{OLDER}/control-plane.tar.age "
+                    f"state/ops1-control-plane/generations/{STAMP}/control-plane.tar.age",
+                )
             Path(argv[-1]).write_bytes(self.blob)
             return drill.Result(0, "{}")
         if argv[0] == "age":
@@ -132,7 +164,9 @@ class StandInTests(unittest.TestCase):
         answers = iter([SECRET_KEY_ID, SECRET_VALUE, IDENTITY, expected or host.digest()])
         code = drill.main(
             ["--bucket", "bucket-x", "--endpoint", "endpoint-x", "--region", "region-x"],
-            host=host, ask=lambda _prompt: next(answers), say=said.append,
+            host=host,
+            ask=lambda _prompt: next(answers),
+            say=said.append,
             tools_present=lambda _name: True,
         )
         return code, said
@@ -140,10 +174,17 @@ class StandInTests(unittest.TestCase):
     def test_full_pass_prints_result_lines_and_cleans_up(self) -> None:
         code, said = self.run_main(StandIn(self.root, counts=GOOD_COUNTS))
         self.assertEqual(code, 0)
-        for line in ("newest object: " + STAMP, "digest: PASS", "server: 17.5", "load portal: PASS",
-                     "compare: exit 0", "control A wrong file: exit 1 (must be 1)",
-                     "control B truncated file: exit 1 (must be 1)",
-                     "control C empty database: exit 1 (must be 1)", "clean up done"):
+        for line in (
+            "newest object: " + STAMP,
+            "digest: PASS",
+            "server: 17.5",
+            "load portal: PASS",
+            "compare: exit 0",
+            "control A wrong file: exit 1 (must be 1)",
+            "control B truncated file: exit 1 (must be 1)",
+            "control C empty database: exit 1 (must be 1)",
+            "clean up done",
+        ):
             self.assertIn(line, said)
         self.assertEqual(said[-1], "drill result: PASS")
 
@@ -157,7 +198,9 @@ class StandInTests(unittest.TestCase):
         self.assertEqual(said[-1], "drill result: FAIL")
 
     def test_a_control_that_still_matches_fails_the_drill(self) -> None:
-        code, said = self.run_main(StandIn(self.root, counts=dict(GOOD_COUNTS, control_empty="public.a|2\n")))
+        code, said = self.run_main(
+            StandIn(self.root, counts=dict(GOOD_COUNTS, control_empty="public.a|2\n"))
+        )
         self.assertEqual(code, 1)
         self.assertIn("control C empty database: exit 0 (must be 1)", said)
         self.assertEqual(said[-1], "drill result: FAIL")
@@ -190,23 +233,35 @@ class FunctionTests(unittest.TestCase):
             'WITH CHECK ("tenant_id" = public.bound_tenant());\n'
             'CREATE POLICY "read" ON "portal"."x" AS PERMISSIVE FOR SELECT '
             'TO "portal_controller", portal_prospect USING (true);\n'
-            'CREATE POLICY bare_name ON portal.y AS PERMISSIVE FOR SELECT TO portal_documents_reader USING (true);\n'
-            'CREATE POLICY "open" ON "portal"."z" AS PERMISSIVE FOR SELECT TO PUBLIC USING (true);\n'
-            'CREATE POLICY "mixed" ON "portal"."w" AS PERMISSIVE FOR SELECT TO Portal_Mixed USING (true);\n'
+            "CREATE POLICY bare_name ON portal.y AS PERMISSIVE FOR SELECT "
+            "TO portal_documents_reader USING (true);\n"
+            'CREATE POLICY "open" ON "portal"."z" AS PERMISSIVE FOR SELECT '
+            "TO PUBLIC USING (true);\n"
+            'CREATE POLICY "mixed" ON "portal"."w" AS PERMISSIVE FOR SELECT '
+            "TO Portal_Mixed USING (true);\n"
         )
         self.assertEqual(
             drill.roles_named(sql),
-            {"portal_tenant", "portal_controller", "portal_prospect", "portal_documents_reader",
-             "portal_mixed"},
+            {
+                "portal_tenant",
+                "portal_controller",
+                "portal_prospect",
+                "portal_documents_reader",
+                "portal_mixed",
+            },
         )
 
     def test_a_role_name_that_is_not_an_identifier_is_refused(self) -> None:
         with self.assertRaises(drill.Stop):
-            drill.roles_named('CREATE POLICY "p" ON t AS PERMISSIVE FOR ALL TO "bad-name" USING (true);')
+            drill.roles_named(
+                'CREATE POLICY "p" ON t AS PERMISSIVE FOR ALL TO "bad-name" USING (true);'
+            )
 
     def test_newest_key_takes_the_latest_stamp(self) -> None:
-        listing = (f"state/ops1-control-plane/generations/{OLDER}/control-plane.tar.age "
-                   f"state/ops1-control-plane/generations/{STAMP}/control-plane.tar.age")
+        listing = (
+            f"state/ops1-control-plane/generations/{OLDER}/control-plane.tar.age "
+            f"state/ops1-control-plane/generations/{STAMP}/control-plane.tar.age"
+        )
         self.assertTrue(drill.newest_key(listing).endswith(f"{STAMP}/control-plane.tar.age"))
 
     def test_newest_key_with_no_object_stops(self) -> None:
@@ -225,6 +280,7 @@ class FunctionTests(unittest.TestCase):
 
 # ---- real Docker: the pinned PostgreSQL 17 image, a made-up portal, real pg_dump output ----
 
+
 def _docker_up() -> bool:
     if shutil.which("docker") is None:
         return False
@@ -234,15 +290,25 @@ def _docker_up() -> bool:
 class Hybrid:
     """The drill's host: real docker, and aws and age stood in with a fixed archive."""
 
-    def __init__(self, stand_in: StandIn, real: drill.RealHost,
-                 hook: Callable[[Sequence[str]], drill.Result | None] | None = None) -> None:
+    def __init__(
+        self,
+        stand_in: StandIn,
+        real: drill.RealHost,
+        hook: Callable[[Sequence[str]], drill.Result | None] | None = None,
+    ) -> None:
         self.stand_in = stand_in
         self.real = real
         self.hook = hook
 
-    def run(self, argv: Sequence[str], *, env: Mapping[str, str] | None = None,
-            stdin: Path | None = None, stdout: Path | None = None,
-            merge_stderr: bool = False) -> drill.Result:
+    def run(
+        self,
+        argv: Sequence[str],
+        *,
+        env: Mapping[str, str] | None = None,
+        stdin: Path | None = None,
+        stdout: Path | None = None,
+        merge_stderr: bool = False,
+    ) -> drill.Result:
         if self.hook is not None:
             early = self.hook(argv)
             if early is not None:
@@ -265,41 +331,115 @@ class RealDockerTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         subprocess.run(["docker", "rm", "-f", "-v", self.SOURCE], capture_output=True, check=False)
-        subprocess.run(["docker", "rm", "-f", "-v", drill.CONTAINER], capture_output=True, check=False)
+        subprocess.run(
+            ["docker", "rm", "-f", "-v", drill.CONTAINER], capture_output=True, check=False
+        )
         self._root.cleanup()
 
     def sql(self, container: str, database: str, statement: str) -> str:
-        out = subprocess.run(["docker", "exec", container, "psql", "-X", "-q", "-tA", "-U", "postgres",
-                              "-d", database, "-c", statement], capture_output=True, check=True)
+        out = subprocess.run(
+            [
+                "docker",
+                "exec",
+                container,
+                "psql",
+                "-X",
+                "-q",
+                "-tA",
+                "-U",
+                "postgres",
+                "-d",
+                database,
+                "-c",
+                statement,
+            ],
+            capture_output=True,
+            check=True,
+        )
         return out.stdout.decode()
 
     def build_source(self) -> tuple[bytes, bytes, dict[str, dict[str, int]]]:
         """A made-up portal with one row-level policy for a role, and a made-up sign-in database."""
-        subprocess.run(["docker", "run", "-d", "--name", self.SOURCE, "--network", "none",
-                        "-e", "POSTGRES_HOST_AUTH_METHOD=trust", drill.IMAGE], check=True,
-                       capture_output=True)
+        subprocess.run(
+            [
+                "docker",
+                "run",
+                "-d",
+                "--name",
+                self.SOURCE,
+                "--network",
+                "none",
+                "-e",
+                "POSTGRES_HOST_AUTH_METHOD=trust",
+                drill.IMAGE,
+            ],
+            check=True,
+            capture_output=True,
+        )
         for _ in range(60):
-            if subprocess.run(["docker", "exec", self.SOURCE, "pg_isready", "-h", "127.0.0.1", "-U", "postgres"],
-                              capture_output=True, check=False).returncode == 0:
+            if (
+                subprocess.run(
+                    [
+                        "docker",
+                        "exec",
+                        self.SOURCE,
+                        "pg_isready",
+                        "-h",
+                        "127.0.0.1",
+                        "-U",
+                        "postgres",
+                    ],
+                    capture_output=True,
+                    check=False,
+                ).returncode
+                == 0
+            ):
                 break
             time.sleep(1)
         self.sql(self.SOURCE, "postgres", 'CREATE ROLE "portal_tenant" NOLOGIN')
         self.sql(self.SOURCE, "postgres", "CREATE DATABASE portal")
-        self.sql(self.SOURCE, "portal", "CREATE SCHEMA portal; CREATE TABLE portal.tenant_register "
-                 "(tenant_id text PRIMARY KEY); ALTER TABLE portal.tenant_register ENABLE ROW LEVEL SECURITY; "
-                 "CREATE POLICY tenant_isolation ON portal.tenant_register FOR ALL TO \"portal_tenant\" "
-                 "USING (tenant_id = 'made-up-1'); INSERT INTO portal.tenant_register VALUES ('made-up-1'),"
-                 "('made-up-2');")
+        self.sql(
+            self.SOURCE,
+            "portal",
+            "CREATE SCHEMA portal; CREATE TABLE portal.tenant_register "
+            "(tenant_id text PRIMARY KEY); ALTER TABLE portal.tenant_register "
+            "ENABLE ROW LEVEL SECURITY; "
+            'CREATE POLICY tenant_isolation ON portal.tenant_register FOR ALL TO "portal_tenant" '
+            "USING (tenant_id = 'made-up-1'); "
+            "INSERT INTO portal.tenant_register VALUES ('made-up-1'),"
+            "('made-up-2');",
+        )
         self.sql(self.SOURCE, "postgres", "CREATE DATABASE zitadel")
-        self.sql(self.SOURCE, "zitadel", "CREATE TABLE users (id int); INSERT INTO users VALUES (1),(2),(3);")
+        self.sql(
+            self.SOURCE,
+            "zitadel",
+            "CREATE TABLE users (id int); INSERT INTO users VALUES (1),(2),(3);",
+        )
         portal = self.dump(self.SOURCE, "portal")
         zitadel = self.dump(self.SOURCE, "zitadel")
-        tables = {"portal": self.counts(self.SOURCE, "portal"), "zitadel": self.counts(self.SOURCE, "zitadel")}
+        tables = {
+            "portal": self.counts(self.SOURCE, "portal"),
+            "zitadel": self.counts(self.SOURCE, "zitadel"),
+        }
         return portal, zitadel, tables
 
     def dump(self, container: str, database: str) -> bytes:
-        out = subprocess.run(["docker", "exec", container, "pg_dump", "-U", "postgres", "-d", database,
-                              "--no-owner", "--no-acl"], capture_output=True, check=True)
+        out = subprocess.run(
+            [
+                "docker",
+                "exec",
+                container,
+                "pg_dump",
+                "-U",
+                "postgres",
+                "-d",
+                database,
+                "--no-owner",
+                "--no-acl",
+            ],
+            capture_output=True,
+            check=True,
+        )
         return gzip.compress(out.stdout)
 
     def counts(self, container: str, database: str) -> dict[str, int]:
@@ -315,13 +455,22 @@ class RealDockerTests(unittest.TestCase):
         said: list[str] = []
         digest = hashlib.sha256(host.stand_in.blob).hexdigest()
         answers = iter([SECRET_KEY_ID, SECRET_VALUE, IDENTITY, digest])
-        code = drill.main(["--bucket", "b", "--endpoint", "e", "--region", "r"], host=host,
-                           ask=lambda _p: next(answers), say=said.append, tools_present=lambda _n: True)
+        code = drill.main(
+            ["--bucket", "b", "--endpoint", "e", "--region", "r"],
+            host=host,
+            ask=lambda _p: next(answers),
+            say=said.append,
+            tools_present=lambda _n: True,
+        )
         return code, said
 
     def container_listed(self) -> str:
-        return subprocess.run(["docker", "ps", "-aq", "--filter", f"name=^{drill.CONTAINER}$"],
-                              capture_output=True, text=True, check=False).stdout.strip()
+        return subprocess.run(
+            ["docker", "ps", "-aq", "--filter", f"name=^{drill.CONTAINER}$"],
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout.strip()
 
     def test_policy_dump_loads_on_a_bare_server_and_passes(self) -> None:
         code, said = self.run_drill(self.hybrid())
@@ -381,8 +530,11 @@ class RealDockerTests(unittest.TestCase):
 
 class RoleTests(unittest.TestCase):
     def test_a_real_policy_line_names_its_role(self) -> None:
-        line = ('CREATE POLICY "tenant_isolation" ON "portal"."health_reading" AS PERMISSIVE FOR ALL '
-                'TO "portal_tenant" USING ("portal"."health_reading"."tenant_id" = public.bound_tenant());')
+        line = (
+            'CREATE POLICY "tenant_isolation" ON "portal"."health_reading" AS PERMISSIVE FOR ALL '
+            'TO "portal_tenant" '
+            'USING ("portal"."health_reading"."tenant_id" = public.bound_tenant());'
+        )
         self.assertEqual(drill.roles_named(line), {"portal_tenant"})
 
 
