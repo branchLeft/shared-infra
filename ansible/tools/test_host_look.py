@@ -830,6 +830,9 @@ class HostileFiles(look.Files):
     def media_trees(self) -> look.Raw:
         return look.Raw(0, ("7 0", "3 1"))
 
+    def export_manifest(self) -> look.Raw:
+        return look.Raw(1)
+
 
 def allowed_lines(check: str, text: str) -> list[tuple[str, str]]:
     schema = look.SCHEMAS[check]
@@ -1319,6 +1322,7 @@ class FieldSabotageTests(unittest.TestCase):
             # secret-file-mode reads metadata only (SecretStat), so it has no planted text to find.
             if check not in (
                 "delivery",
+                "demo-export-manifest",
                 "files-sha256",
                 "etc-branchleft",
                 "host-age-key",
@@ -3400,6 +3404,83 @@ class BatchTwoTests(unittest.TestCase):
             ):
                 raw = look.Files().media_trees()
         self.assertEqual(raw.lines, ("2 1",))
+
+    def _export_root(self, root: Path) -> tuple[Path, Path]:
+        out = root / "out"
+        out.mkdir()
+        volumes = root / "volumes"
+        return out, volumes
+
+    def _manifest(self, out: Path, name: str, body: str, mtime: float) -> Path:
+        path = out / name
+        path.write_text(body)
+        os.utime(path, (mtime, mtime))
+        return path
+
+    def test_the_newest_export_manifest_gives_its_counts_and_the_served_tree(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as root:
+            out, volumes = self._export_root(Path(root))
+            old = '{"tenantId": "demo-1", "mediaFiles": {"treeFileCount": 9, "carried": 9}}'
+            self._manifest(out, "a.manifest.json", old, 1.0)
+            self._manifest(
+                out,
+                "b.manifest.json",
+                '{"tenantId": "demo-2", "mediaFiles": {"treeFileCount": 2, "carried": 2}}',
+                2.0,
+            )
+            data = volumes / "ghost-demo-2-content" / "_data"
+            for rel in ("images/a.jpg", "images/size/a-600.jpg", "media/m.mp4"):
+                (data / rel).parent.mkdir(parents=True, exist_ok=True)
+                (data / rel).write_bytes(b"x")
+            with (
+                mock.patch.object(look, "EXPORT_OUT_DIR", out),
+                mock.patch.object(look, "DOCKER_VOLUME_ROOT", volumes),
+            ):
+                fields = _fields("demo-export-manifest", files=look.Files())
+        values = dict(fields)
+        self.assertEqual(values["export_manifest_status"], "ok")
+        self.assertEqual(values["export_manifest_tree_files"], "2")
+        self.assertEqual(values["export_manifest_carried"], "2")
+        self.assertEqual(values["export_manifest_served_files"], "2")
+        self.assertEqual(values["export_manifest_agree"], "yes")
+        self.assertNotIn("demo-2", dict(fields).values())
+
+    def test_a_manifest_link_or_an_oversized_one_is_refused_and_nothing_is_read(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as root:
+            out, volumes = self._export_root(Path(root))
+            target = Path(root) / "elsewhere.json"
+            target.write_text(
+                '{"tenantId": "demo-1", "mediaFiles": {"treeFileCount": 1, "carried": 1}}'
+            )
+            (out / "x.manifest.json").symlink_to(target)
+            with (
+                mock.patch.object(look, "EXPORT_OUT_DIR", out),
+                mock.patch.object(look, "DOCKER_VOLUME_ROOT", volumes),
+            ):
+                self.assertEqual(look.Files().export_manifest().code, 3)
+                (out / "x.manifest.json").unlink()
+                self._manifest(out, "y.manifest.json", "x" * (look.EXPORT_MANIFEST_LIMIT + 1), 1.0)
+                self.assertEqual(look.Files().export_manifest().code, 4)
+
+    def test_no_export_yet_and_no_media_section_are_words_not_counts(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as root:
+            out, volumes = self._export_root(Path(root))
+            with (
+                mock.patch.object(look, "EXPORT_OUT_DIR", out),
+                mock.patch.object(look, "DOCKER_VOLUME_ROOT", volumes),
+            ):
+                first = dict(_fields("demo-export-manifest", files=look.Files()))
+                self.assertEqual(first["export_manifest_status"], "absent")
+                self._manifest(out, "c.manifest.json", '{"tenantId": "demo-3"}', 1.0)
+                values = dict(_fields("demo-export-manifest", files=look.Files()))
+        self.assertEqual(values["export_manifest_status"], "no-media")
+        self.assertNotIn("export_manifest_tree_files", values)
 
     def test_accepted_ssh_logins_are_counted_by_kind_of_source(self) -> None:
         text = "\n".join(
