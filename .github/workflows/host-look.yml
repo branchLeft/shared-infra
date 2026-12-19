@@ -61,6 +61,7 @@ on:
           - journal-deploy
           - journal-docker
           - journal-health
+          - journal-relay
           - journal-ring
           - journal-ssh
           - journal-ssh-keys
