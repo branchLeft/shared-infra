@@ -1,0 +1,14 @@
+---
+# The switch is read here, so an off role reads nothing from the register and writes nothing.
+- name: Refuse an input that is not in the shape the role takes
+  ansible.builtin.assert:
+    that:
+      - tenant_health_router_enabled is boolean
+      - tenant_health_router_source_sha is match('^[0-9a-f]{40}\Z')
+      - tenant_health_router_program_sha256 is match('^[0-9a-f]{64}\Z')
+    fail_msg: 'tenant_health_router refused its input (rule: shape): a boolean switch, a 40-hex commit and a 64-hex sha256.'
+    quiet: true
+
+- name: Install and run the tenant health routers
+  ansible.builtin.include_tasks: _install.yml
+  when: tenant_health_router_enabled | bool
