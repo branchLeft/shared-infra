@@ -6,8 +6,12 @@ Narrative for `probe-object-storage.py`; the script's docstring points here.
 ## Usage
 
     export AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=...
-    probe-object-storage.py --bucket branchleft-lab-probe \
+    probe-object-storage.py --bucket branchleft-scratch-probe-throwaway \
         --endpoint hel1.your-objectstorage.com --region hel1
+
+It runs against one bucket only: `SCRATCH_BUCKET`, the throwaway bucket that
+`hetzner/media.ts` declares. Any other `--bucket` is refused before a credential
+is read, including the production backup bucket.
 
 Settles the storage properties a state backend depends on: versioning, object
 lifecycle, and whether anonymous read can be granted without also granting
@@ -21,14 +25,13 @@ and UNKNOWN is not a passing exit code.
 This script writes, and one of the things it writes is a policy granting
 anonymous reads. Three properties bound that:
 
-- It refuses any bucket whose name ends in `-pulumi-state`
-  (`PROTECTED_SUFFIX` in the script). This refusal is the script's own, and it
-  is its only protection against operating on a state-backend bucket. The
-  same-named `scripts/assert-no-provisioning-deletes.py` in ghost-platform is a
-  different system: it evaluates a Pulumi plan for a retired GCP bucket, and it
-  never sees this script's calls. It is not a second layer here. The refusal
-  covers per-tenant state buckets the provisioning flow mints, as well as the
-  ones that exist today.
+- It refuses every bucket except `SCRATCH_BUCKET`. That allowlist is the first
+  check, before any request. Behind it, a name ending in `-pulumi-state`
+  (`PROTECTED_SUFFIX`) is refused as a second layer, and it covers the per-tenant
+  state buckets the provisioning flow mints. The same-named
+  `scripts/assert-no-provisioning-deletes.py` in ghost-platform is a different
+  system: it evaluates a Pulumi plan for a retired GCP bucket, and it never sees
+  this script's calls.
 - The public-read grant names `<bucket>/_probe/*`, never `<bucket>/*`. It proves
   the same property (`s3:GetObject` granted, `s3:ListBucket` absent) without
   making anything else in the bucket anonymously readable.
