@@ -273,6 +273,8 @@ real `iptables`. It then:
 - refuses, in turn, an image tag, a port on every address, a missing secret key, a uid another tenant
   holds, a spool whose firewall rule is gone, a host without the volume program and a stopped unit,
   and checks that each refusal started nothing and changed no file, though another stack's edit was in the same run;
+- asks the wrapper, in `verify`, to deploy a stack whose volume resolves to a Nextcloud name, which it
+  refuses before the verifier and the pin;
 - scans the whole run's log for the throwaway secrets, with a control (the converge prints a value
   on purpose, and the scan must find it).
 

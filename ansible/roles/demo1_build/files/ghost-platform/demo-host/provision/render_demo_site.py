@@ -38,6 +38,20 @@ GATE_LOGIN_PATH = "/__gate/login"
 GATE_ENTER_PATH = "/__gate/enter"
 GATE_OWN_PATHS = (GATE_LOGIN_PATH, GATE_ENTER_PATH)
 
+# The stranger's start page: the one page served before the gate. Its visible
+# words are ALL_CAPS placeholders until the owner authorises the copy. Its link
+# goes on to the front-door form, which is not built yet.
+LANDING_PATH = "/start"
+FRONT_DOOR_PATH = "/front-door"
+LANDING_HTML = (
+    "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+    "<meta name='viewport' content='width=device-width, initial-scale=1'>"
+    "<title>HEADLINE_TEXT</title></head><body>"
+    "<h1>HEADLINE_TEXT</h1><p>BODY_TEXT</p>"
+    f"<p><a href='{FRONT_DOOR_PATH}'>CTA_LABEL</a></p>"
+    "</body></html>"
+)
+
 # The federation surface: ActivityPub's actor and inbox prefix, WebFinger and
 # NodeInfo. A demo never has federation (render-core refuses an `on` demo), so
 # the demo host refuses these paths for every slot, before the gate.
@@ -218,6 +232,25 @@ def render_slot_body(slot: str, edge: Mapping[str, Any]) -> list[str]:
     ]
 
 
+def render_landing() -> list[str]:
+    """The start page's route, one tab deep for the slot's `route` block. It is
+    the one page the gate is not asked about, and only for GET and HEAD: a
+    visitor with no cookie reads it, and nothing else is served ahead of the gate."""
+    return [
+        "\t# The stranger's start page: public and read-only. It is the one page the",
+        "\t# gate is not asked about; every other path, the gate's own included, is.",
+        "\t@landing {",
+        "\t\tmethod GET HEAD",
+        f"\t\tpath {LANDING_PATH}",
+        "\t}",
+        "\thandle @landing {",
+        "\t\theader Content-Type \"text/html; charset=utf-8\"",
+        f"\t\trespond \"{LANDING_HTML}\" 200",
+        "\t}",
+        "",
+    ]
+
+
 def routing_lines(slot: str) -> list[str]:
     """The slot's routing, in the order Caddy must run it, one tab deep. One
     `route` block keeps the written order: Caddy otherwise runs a directive
@@ -227,6 +260,7 @@ def routing_lines(slot: str) -> list[str]:
     return [
         *render_federation_refusal(),
         "",
+        *render_landing(),
         "\t# The login form and the arrival link's form carry a body, which forward_auth does",
         "\t# not forward, and neither can hold a session yet: both are the gate's to answer.",
         f"\t@gateOwn path {' '.join(GATE_OWN_PATHS)}",

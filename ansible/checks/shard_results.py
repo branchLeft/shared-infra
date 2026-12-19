@@ -9,33 +9,43 @@ import argparse
 import json
 import os
 import sys
+import time
 import urllib.parse
 import urllib.request
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
+from urllib.error import HTTPError
 
 API = "https://api.github.com"
 WORKFLOW_FILE = "ansible.yml"
 BLOCKING_PREFIX = "Harness: "
-ADVISORY_PREFIX = "Advisory harness: "
-PAGE = 100
-MAX_PAGES = 20
+PAGE = 30
+MAX_PAGES = 100
+# One request and up to three retries of a 5xx or a connection error, backing off 2, 4, 8 seconds.
+ATTEMPTS = 4
+BACKOFF_SECONDS = 2
 # A conclusion that is neither a pass nor a failure: the job did not run or is still going.
 NOT_A_RESULT = ("", "skipped", "neutral")
 
 
 class ApiError(Exception):
-    """The API did not answer, or answered with something that is not what was asked for."""
+    """The API did not answer, or answered with something that is not what was asked for.
+
+    ``status`` names the failure in a short form ("HTTP Error 502: Bad Gateway"), or is empty.
+    """
+
+    def __init__(self, message: str, status: str = "") -> None:
+        super().__init__(message)
+        self.status = status
 
 
 @dataclass(frozen=True)
 class ShardResult:
-    """One shard job of a run: which shard, whether the check waits for it, how it ended."""
+    """One shard job of a run: which shard, how it ended, where its log is."""
 
     shard: str
-    blocking: bool
     conclusion: str
     url: str
 
@@ -48,6 +58,19 @@ class ShardResult:
     def failed(self) -> bool:
         """Return whether the shard job ended in anything but success, skipped or still running."""
         return self.conclusion not in ("success", *NOT_A_RESULT)
+
+
+class Answer(Protocol):
+    """An open HTTP answer: read once, inside a with block."""
+
+    def __enter__(self) -> Answer:
+        """Return the answer itself."""
+
+    def __exit__(self, *exc: object) -> object:
+        """Close the answer."""
+
+    def read(self) -> bytes:
+        """Return the body."""
 
 
 class Source(Protocol):
@@ -78,49 +101,36 @@ def shard_results(jobs: Iterable[Mapping[str, object]]) -> list[ShardResult]:
     found: list[ShardResult] = []
     for job in jobs:
         name = str(job.get("name") or "")
-        for prefix, blocking in ((BLOCKING_PREFIX, True), (ADVISORY_PREFIX, False)):
-            if name.startswith(prefix) and "${{" not in name:
-                found.append(
-                    ShardResult(
-                        shard=name.removeprefix(prefix),
-                        blocking=blocking,
-                        conclusion=str(job.get("conclusion") or ""),
-                        url=str(job.get("html_url") or ""),
-                    )
+        if name.startswith(BLOCKING_PREFIX) and "${{" not in name:
+            found.append(
+                ShardResult(
+                    shard=name.removeprefix(BLOCKING_PREFIX),
+                    conclusion=str(job.get("conclusion") or ""),
+                    url=str(job.get("html_url") or ""),
                 )
+            )
     return found
 
 
-def count(results: Sequence[ShardResult], *, blocking: bool) -> tuple[int, int, int]:
-    """Return (passed, failed, other) for the blocking or the advisory shards."""
-    kind = [result for result in results if result.blocking == blocking]
-    passed = sum(result.passed for result in kind)
-    failed = sum(result.failed for result in kind)
-    return passed, failed, len(kind) - passed - failed
+def count(results: Sequence[ShardResult]) -> tuple[int, int, int]:
+    """Return (passed, failed, other) for the shards."""
+    passed = sum(result.passed for result in results)
+    failed = sum(result.failed for result in results)
+    return passed, failed, len(results) - passed - failed
 
 
 def summary(results: Sequence[ShardResult]) -> str:
-    """Return the step summary: both counts, and every red shard in one table."""
+    """Return the step summary: the counts, and every red shard in one table."""
+    passed, failed, other = count(results)
     lines = ["## Container tests", ""]
-    lines += ["| Kind | Passed | Failed | Not run or running |", "| --- | --- | --- | --- |"]
-    for label, blocking in (
-        ("Blocking (the required check fails with these)", True),
-        ("Advisory (the required check does not wait for these)", False),
-    ):
-        passed, failed, other = count(results, blocking=blocking)
-        lines.append(f"| {label} | {passed} | {failed} | {other} |")
-    red = [result for result in results if result.failed]
+    lines += ["| Passed | Failed | Not run or running |", "| --- | --- | --- |"]
+    lines.append(f"| {passed} | {failed} | {other} |")
+    red = sorted((result for result in results if result.failed), key=lambda item: item.shard)
     lines.append("")
     if red:
-        lines += [
-            "### Red shards: the approver records each red advisory shard on the pull request"
-        ]
-        lines += ["", "| Shard | Kind | Result | Job |", "| --- | --- | --- | --- |"]
-        for result in sorted(red, key=lambda item: (item.blocking is False, item.shard)):
-            kind = "blocking" if result.blocking else "advisory"
-            lines.append(
-                f"| `{result.shard}` | {kind} | {result.conclusion} | [job]({result.url}) |"
-            )
+        lines += ["### Red shards", "", "| Shard | Result | Job |", "| --- | --- | --- |"]
+        for result in red:
+            lines.append(f"| `{result.shard}` | {result.conclusion} | [job]({result.url}) |")
     else:
         lines.append("No container test is red.")
     return "\n".join(lines) + "\n"
@@ -129,9 +139,17 @@ def summary(results: Sequence[ShardResult]) -> str:
 class LiveSource:
     """The Actions API of one repository, read with a token that only needs to read."""
 
-    def __init__(self, repository: str, token: str) -> None:
+    def __init__(
+        self,
+        repository: str,
+        token: str,
+        opener: Callable[[urllib.request.Request], Answer] | None = None,
+        sleep: Callable[[float], object] | None = None,
+    ) -> None:
         self.repository = repository
         self.token = token
+        self.opener = opener or _open
+        self.sleep = sleep if sleep is not None else time.sleep
 
     def get(self, path: str, params: Mapping[str, str | int]) -> Mapping[str, object]:
         """Return the JSON object at ``path``.
@@ -148,25 +166,45 @@ class LiveSource:
     def fetch(self, path: str, params: Mapping[str, str | int]) -> object:
         """Return the decoded JSON at ``path`` (an object or an array).
 
+        A 5xx answer or a connection error is retried, ATTEMPTS times in all, with a growing pause.
+        Any other HTTP answer is final.
+
         Raises:
-            ApiError: if the request fails or the answer is not JSON.
+            ApiError: if the request fails for good or the answer is not JSON.
         """
         url = f"{API}/repos/{self.repository}/{path}?{urllib.parse.urlencode(params)}"
-        request = urllib.request.Request(  # noqa: S310 - the base is the fixed https API host
-            url,
-            headers={
-                "Accept": "application/vnd.github+json",
-                "Authorization": f"Bearer {self.token}",
-                "X-GitHub-Api-Version": "2022-11-28",
-            },
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=60) as answer:  # noqa: S310
-                document: object = json.loads(answer.read())
-        except (OSError, ValueError) as error:
-            message = f"GET {path} failed: {error}"
-            raise ApiError(message) from error
-        return document
+        for attempt in range(1, ATTEMPTS + 1):
+            request = urllib.request.Request(  # noqa: S310 - the base is the fixed https API host
+                url,
+                headers={
+                    "Accept": "application/vnd.github+json",
+                    "Authorization": f"Bearer {self.token}",
+                    "X-GitHub-Api-Version": "2022-11-28",
+                },
+            )
+            try:
+                with self.opener(request) as answer:
+                    body = answer.read()
+            except HTTPError as error:
+                status = f"HTTP Error {error.code}: {error.reason}"
+                if error.code < 500 or attempt == ATTEMPTS:
+                    message = f"GET {path} failed: {status}"
+                    raise ApiError(message, status=status) from error
+            except OSError as error:
+                status = str(error) or type(error).__name__
+                if attempt == ATTEMPTS:
+                    message = f"GET {path} failed: {status}"
+                    raise ApiError(message, status=status) from error
+            else:
+                try:
+                    document: object = json.loads(body)
+                except ValueError as error:
+                    message = f"GET {path} failed: {error}"
+                    raise ApiError(message, status=str(error)) from error
+                return document
+            self.sleep(BACKOFF_SECONDS * 2 ** (attempt - 1))
+        message = f"GET {path} failed: no attempt was made"
+        raise ApiError(message)
 
     def schedule_runs(self, limit: int) -> list[Mapping[str, object]]:
         """Return the newest completed scheduled runs of the workflow on main, newest first."""
@@ -211,6 +249,17 @@ class FixtureSource:
         return [mapping(job) for job in sequence(self.jobs.get(str(run_id)))]
 
 
+def _open(request: urllib.request.Request) -> Answer:
+    """Open one request on the live API; the timeout is set here, the opener is swapped in tests."""
+    answer: Answer = urllib.request.urlopen(request, timeout=60)  # noqa: S310
+    return answer
+
+
+def unreadable(status: str) -> str:
+    """Return the step summary of a run whose jobs could not be listed."""
+    return f"## Container tests\n\ncould not read the run's jobs: {status}\n"
+
+
 def live_source_from_environment() -> LiveSource:
     """Return a source for the repository and token the environment names.
 
@@ -238,8 +287,17 @@ def main(argv: Sequence[str]) -> int:
             if args.fixture
             else live_source_from_environment()
         )
-        results = shard_results(source.run_jobs(args.run_id))
     except (ApiError, OSError, ValueError) as error:
+        print(error, file=sys.stderr)
+        return 1
+    try:
+        results = shard_results(source.run_jobs(args.run_id))
+    except ApiError as error:
+        # The report reads results and is not a test: a listing that stays unreadable is said
+        # in the step summary and does not fail the job.
+        sys.stdout.write(unreadable(error.status or str(error)))
+        return 0
+    except (OSError, ValueError) as error:
         print(error, file=sys.stderr)
         return 1
     sys.stdout.write(summary(results))

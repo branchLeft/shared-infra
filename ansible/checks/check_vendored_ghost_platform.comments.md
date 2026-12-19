@@ -44,10 +44,15 @@ allowlist is untouched. `--upstream ROLE=DIR` reads the commit from a local clon
 ## Block 4 (source lines 77-81)
 
 ```text
-    Return the commit ``<role>_source_sha`` names in the role's defaults.
+    Return the commit ``<role>_source_sha`` names in the role's defaults or vars.
+
+    A role whose defaults must hold only empty host inputs keeps its pin in vars. A file that is
+    absent is not read; at least one of the two must exist, and the pin must be in exactly one
+    place across both. See check_vendored_ghost_platform.comments.md, block 4.
 
     Raises:
-        VendoredCheckError: the defaults are missing or do not hold exactly one 40-hex pin.
+        VendoredCheckError: neither file exists, one cannot be read, or the pin is not exactly one
+            40-hex commit across both.
 ```
 
 ## Block 5 (source lines 127-131)

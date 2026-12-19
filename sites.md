@@ -71,6 +71,23 @@ too, because its root is refused. What the block lets through, and why a list: `
 "`siteBlock`: public path allow-list". When a new application needs another path of the
 service, add it to the list in the same change as the application.
 
+## Path routes
+
+An entry with `pathRoute` fronts a second service on one literal path of its own hostname: the
+named method on that path goes to the route's own `privateUpstream`-shaped upstream under the
+route's own, smaller, `requestBodyMaxSize`; every other request on the hostname is the entry's
+as before. The tenant portal has one, `POST /test-mail/read` to the test-mail reader on
+`ops1:8305`, because the live journey signs in to the portal as its test user and the hostname
+and its certificate already exist; a new hostname would need its own DNS record before its block
+could render. What the edge lets through, how the path is matched and what it refuses:
+`hetzner/edge/render.md`, "`siteBlock`: path route".
+
+The upstream host must be a name in the estate address plan, and for `ops1` its firewall policy
+must list the port before the service behind it starts (`ansible/roles/deploy_tooling`, the
+DOCKER-USER policy's protected ports): the edge is the only source `ops1` admits on them. The
+route is never a probe target: the monitoring and status renderers read hostnames and `probePath`
+only, and a probe of a token-only endpoint would fail every minute.
+
 ## Copying a tenant's port and ceiling
 
 Both values on a tenant's entry belong to that tenant's own stack and neither

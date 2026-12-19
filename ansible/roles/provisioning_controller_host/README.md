@@ -141,10 +141,44 @@ changes, and the service also runs once at boot. The service runs the relay prog
 reads the API's file without following a link, refuses a file another uid owns or a malformed entry,
 and adds the entries the controller's ledger does not yet hold. The ledger is replaced by a temporary
 file renamed into place, owned by `provisioning-controller` with mode 0644. The ledger only gains
-entries; an id held with different content is refused and nothing is written. The relay is on whatever
+entries; an id held with different content is refused and nothing is written. The API records a
+departure approval (the one scope `departure`, alone) in the same file. The ledger is the onboarding
+queue, so the relay checks a departure as it checks every entry, counts it in its log line
+(`N departure(s) left out of the ledger`, never which), and does not copy it: the other approvals
+still relay, and a departure alone writes nothing. Departures have their own route, which is not this
+program. A departure found in the ledger itself is refused as an entry of the wrong shape. The relay is on whatever
 the controller's digest says, because it only copies; the controller's pass stays held until the digest
 is set. Its tests are `tests/unit/test_provisioning_controller_relay.py` and
 `test_provisioning_controller_relay_units.py`.
+
+### The owners file
+
+The provisioning API also writes `owners.json` beside its ledger: each approved Essentials tenant's
+Ghost owner address, mode 0600, written before the ledger on every approval. The same relay program,
+run with `--owners`, copies it whole into `inputs/owners.json` (the controller's inputs directory),
+owned by `provisioning-controller`, mode 0600. It is the first `ExecStart` of the relay service, and
+its failure is ignored (`ExecStart=-`), so a refused owners file leaves the approvals relay running; the
+controller then stops at the secrets step for a paying tenant with no entry, naming it.
+
+- **Held to the controller's own rules.** The API's source must be owned by the API's uid and carry no
+  group or other bit (`E-OWNER`, `E-MODE`); each entry has exactly `tenantId` and one plain `address`,
+  a tenant appears once. An absent source writes nothing and leaves the copy alone. A copy with the
+  wrong mode or owner is rewritten on the next run.
+- **No value in a log.** The program prints a count, never an address, and the role's one task that
+  runs the copy is `no_log` with its diff off. The role itself never reads, copies or templates the
+  file. `test_provisioning_controller_relay.py` runs the program's output through a scan for the
+  address on the success path and on each refusal.
+- **Idempotent.** A run with the same file leaves the copy's inode and bytes alone.
+
+**The `ownersFile` key is gated.** `sshEntry.inputs.ownersFile` is written to `config.json` only when
+`provisioning_controller_host_owners_key_enabled` is true (`vars/main.yml`, false). The controller
+refuses the whole run configuration on an unknown key in `sshEntry.inputs` (its parser names
+`sshEntry.inputs has unknown keys: ownersFile`), and the bundle pinned on ops1 (`provisioning-controller-v0.1.2`,
+tag at 44a244dd, 29 Nov) predates the key: on that bundle the key would stop every pass, including the
+demo tenant's. The flag is flipped in the same change that moves the bundle digest to a release that
+reads the key. When it is true the role runs the relay service once before the controller is pointed at
+the file, because the path unit copies only when the API changes its file (`no_log`, so the one run
+prints nothing of it). Until then the relay still copies the file, which the pinned controller ignores.
 
 ## The approval trigger
 
@@ -174,8 +208,10 @@ builder asked this role to decide how `ops1` provides each, in no-touch form:
 
 - `confirm-register-assignment`: provided by `provisioning-controller-steps`, a small typed program
   the role installs. It reads the delivered register and answers the step's inputs: exit 0 when the
-  slot's entry exists once with the same port, uid, bucket and folder; exit 3 (permanent) otherwise,
-  and also when another entry holds the same port, uid, bucket, folder or state folder. A refused
+  slot's entry exists once with the same bucket and folder (and the same port and uid, when the
+  controller sends them: the app host allocates both, and a controller that plans without them is not
+  refused); exit 3 (permanent) otherwise, and also when another entry holds the same bucket, folder or
+  state folder, or the same port or uid that this entry holds. A refused
   register is a bad assignment and is never retried.
 - `escrow-stack-passphrase`: provided by the same program. It makes one 43-character random
   passphrase per `STACK_PASSPHRASE_<slot>` name, writes it to a `0600` file in the escrow directory

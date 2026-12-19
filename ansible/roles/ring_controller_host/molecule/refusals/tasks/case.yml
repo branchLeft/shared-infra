@@ -44,6 +44,7 @@
           vars:
             ring_controller_host_bundle_sha256: "{{ ring_controller_host_refusals_case.digest | default('') }}"
             ring_controller_host_bundle_url: "{{ ring_controller_host_refusals_case.url | default('') }}"
+            ring_controller_host_ledger_endpoint: '{{ ring_controller_host_refusals_case.endpoint | default(scenario_ledger_endpoint) }}'
           when: ring_controller_host_refusals_case.retired_ledger is not defined
 
         # The retired input is refused when it is defined at all, an empty text included, so it

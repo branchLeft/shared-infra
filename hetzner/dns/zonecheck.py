@@ -40,6 +40,10 @@ PROBE_TYPES = (
 # Owned by whichever provider serves the zone, so they differ by construction.
 PROVIDER_OWNED = {("@", "NS"), ("@", "SOA")}
 
+# Zone-file key listing rrsets that exist at the Hetzner side only: declared and
+# applied, never made at the registrar's servers. See `Zone.registrar_view`.
+HETZNER_ONLY = "hetzner_only"
+
 # Rdata fields holding a domain name, which DNS compares case-insensitively.
 _NAME_FIELDS = {"CNAME": [0], "NS": [0], "PTR": [0], "MX": [1], "SRV": [3]}
 
@@ -190,6 +194,22 @@ class Zone:
     probe_names: list[str]
     extra: dict = field(default_factory=dict)
 
+    def hetzner_only(self) -> set[tuple[str, str]]:
+        return {(entry["name"], entry["type"]) for entry in self.extra.get(HETZNER_ONLY, [])}
+
+    def registrar_view(self) -> "Zone":
+        """The zone as the registrar's own servers should serve it: without the Hetzner-only rrsets.
+
+        The probe list stays whole, so those names are still queried and must be absent there.
+        """
+        hidden = self.hetzner_only()
+        return Zone(
+            self.name,
+            {key: value for key, value in self.rrsets.items() if key not in hidden},
+            list(self.probe_names),
+            self.extra,
+        )
+
     def names(self) -> list[str]:
         seen = {name for name, _ in self.rrsets} | set(self.probe_names)
         return sorted(seen, key=lambda n: (n != "@", n))
@@ -215,6 +235,13 @@ def load_zone(path: pathlib.Path) -> Zone:
         values = frozenset(normalise_rdata(entry["type"], value) for value in entry["values"])
         rrsets[key] = (int(entry["ttl"]), values)
     extra = {k: v for k, v in data.items() if k not in ("zone", "rrsets", "probe_names")}
+    probes = set(data.get("probe_names", []))
+    for entry in extra.get(HETZNER_ONLY, []):
+        key = (entry["name"], entry["type"])
+        if key not in rrsets:
+            raise ValueError(f"{path}: {HETZNER_ONLY} lists {key[0]} {key[1]}, which the zone does not declare")
+        if key[0] not in probes:
+            raise ValueError(f"{path}: {HETZNER_ONLY} lists {key[0]} {key[1]}, whose name is not in probe_names")
     return Zone(data["zone"], rrsets, list(data.get("probe_names", [])), extra)
 
 
@@ -353,10 +380,13 @@ def compare(
                 )
 
     diffs: list[Diff] = []
-    control, control_key = altered_copy(zone)
+    # The left servers are the registrar's: a Hetzner-only rrset must be absent there, which is a diff if it is not.
+    registrar = zone.registrar_view()
     for server in [*left, *right]:
-        answers = fetch(zone, server, run, dig_time, dig_tries)
-        diffs.extend(diff_server(zone, server, answers, check_ttl))
+        expected = registrar if server in left else zone
+        control, control_key = altered_copy(expected)
+        answers = fetch(expected, server, run, dig_time, dig_tries)
+        diffs.extend(diff_server(expected, server, answers, check_ttl))
         caught = [d for d in diff_server(control, server, answers, check_ttl) if (d.name, d.rtype) == control_key]
         if not caught:
             control_failures.append(
@@ -449,6 +479,12 @@ def check_capture(transcript: str, declared: Zone) -> list[str]:
     """
     captured, queried, rcodes = zone_from_transcript(transcript, declared.name)
     problems: list[str] = []
+    for key in sorted(declared.hetzner_only() & set(captured.rrsets)):
+        problems.append(
+            f"{key[0]} {key[1]}: listed in {HETZNER_ONLY}, but the transcript shows the registrar serving it: "
+            f"drop it from {HETZNER_ONLY}"
+        )
+    declared = declared.registrar_view()
     for key in sorted(set(captured.rrsets) | set(declared.rrsets), key=lambda k: (k[0] != "@", k)):
         got = captured.rrsets.get(key)
         want = declared.rrsets.get(key)
@@ -568,7 +604,14 @@ def main(argv: list[str] | None = None, run: Runner = _run_dig) -> int:
                 for rtype in ("NS", *TRANSCRIPT_APEX_EXTRA):
                     query(args.server, apex, rtype, recorder, args.dig_time, args.dig_tries)
                 args.transcript.write_text(recorder.text())
-            zone.extra = existing.extra
+            zone.extra = dict(existing.extra)
+            kept = [e for e in zone.extra.get(HETZNER_ONLY, []) if (e["name"], e["type"]) not in zone.rrsets]
+            for entry in kept:
+                zone.rrsets[(entry["name"], entry["type"])] = existing.rrsets[(entry["name"], entry["type"])]
+            if HETZNER_ONLY in zone.extra:
+                zone.extra[HETZNER_ONLY] = kept
+                if not kept:
+                    del zone.extra[HETZNER_ONLY]
             args.out.write_text(zone_to_json(zone))
             print(f"captured {len(zone.rrsets)} rrsets across {len(zone.names())} names from {args.server}")
             return 0

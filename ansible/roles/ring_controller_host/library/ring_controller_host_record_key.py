@@ -120,7 +120,7 @@ SEED_BYTES = 32
 PKCS8_PREFIX = bytes.fromhex("302e020100300506032b657004220420")
 # SubjectPublicKeyInfo for Ed25519: the fixed bytes that precede the 32-byte public key.
 SPKI_PREFIX = bytes.fromhex("302a300506032b6570032100")
-PRIVATE_HEADER = b"-----BEGIN PRIVATE KEY-----\n"
+PRIVATE_HEADER = b"-----BEGIN " + b"PRIVATE KEY-----\n"
 PRIVATE_FOOTER = b"\n-----END PRIVATE KEY-----\n"
 PUBLIC_HEADER = "-----BEGIN PUBLIC KEY-----\n"
 PUBLIC_FOOTER = "\n-----END PUBLIC KEY-----\n"

@@ -30,6 +30,13 @@ PLAIN_PATH = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*\Z")
 # raw bytes. Both are public. A change to either, or to the carried file, is a change of key.
 OWNER_VERIFY_KEY_HEX = "8c982742f57d3cac32e06fc01c263dfd3654b268ae4ac2bf653553a5c4bd9b21"
 OWNER_VERIFY_KEY_SHA256 = "9647c37c09ae127cc30d175210245706b87fdb23df606c2fa2bf64deb3d48c22"
+# The demo gate's real-traffic counter, which the broker's pre-stop check reads. ghost-platform's
+# services/broker/systemd/broker.env.example and demo-host/provision/state-dirs.golden.json name
+# the same path, and its stateDirsGolden test holds the example to the golden. Another repo, so
+# the copy stays and this holds the template to it. Unset, the check reads zero and refuses every stop.
+TRAFFIC_COUNTER_DIR = "/var/lib/branchleft/demo-gate/traffic"
+# The unit keys systemd reads only under [Unit]. Under [Service] systemd ignores them.
+START_LIMIT_KEYS = ("StartLimitIntervalSec", "StartLimitBurst")
 # Modules that only read, decide or refuse: a task of any other module is a write to the host.
 READ_ONLY_MODULES = frozenset(
     {
@@ -221,6 +228,11 @@ class Agreements(unittest.TestCase):
         self.assertEqual(len(values), 1)
         self.assertTrue(30_000 < int(values[0]) <= 300_000)
 
+    def test_the_traffic_counter_dir_is_set_to_the_gates_counter(self) -> None:
+        template = (ROLE / "templates" / "broker.env.j2").read_text(encoding="utf-8")
+        values = re.findall(r"^BROKER_TRAFFIC_COUNTER_DIR=(\S+)$", template, re.MULTILINE)
+        self.assertEqual(values, [TRAFFIC_COUNTER_DIR])
+
     def test_the_readiness_port_is_the_environment_files_port(self) -> None:
         constants = mapping(ROLE / "vars" / "main.yml")
         template = (ROLE / "templates" / "broker.env.j2").read_text(encoding="utf-8")
@@ -242,6 +254,122 @@ class Agreements(unittest.TestCase):
         unit_path = Path(str(defaults["broker_deploy_unit_path"]))
         self.assertEqual(constants["broker_deploy_unit_name"], unit_path.name)
         self.assertTrue((ROLE / "files" / str(constants["broker_deploy_unit_name"])).is_file())
+
+
+class Unit(unittest.TestCase):
+    """The unit file puts each key in the section systemd reads it from."""
+
+    def test_the_start_limits_are_under_the_unit_section(self) -> None:
+        section: str | None = None
+        found: dict[str, list[str | None]] = {}
+        unit = (ROLE / "files" / "branchleft-broker.service").read_text(encoding="utf-8")
+        for line in unit.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("[") and stripped.endswith("]"):
+                section = stripped[1:-1]
+                continue
+            key = stripped.split("=", 1)[0]
+            if key in START_LIMIT_KEYS:
+                found.setdefault(key, []).append(section)
+        for key in START_LIMIT_KEYS:
+            with self.subTest(key=key):
+                self.assertEqual(found.get(key), ["Unit"])
+
+
+TMPFILES_SRC = ROLE / "files" / "branchleft-broker.conf"
+TMPFILES_DEST = "/etc/tmpfiles.d/branchleft-broker.conf"
+LOCK_DIR_LINE = "d /run/branchleft 0755 root root -"
+
+
+class LockDirectoryTmpfiles(unittest.TestCase):
+    """The lock directory is made by tmpfiles, before the unit's namespace is built.
+
+    A ReadWritePaths entry must exist when systemd builds the namespace (226/NAMESPACE otherwise),
+    so the unit cannot create it with ExecStartPre; ghost-platform PR 1472 proved this on a real
+    systemd boot.
+    """
+
+    def test_no_exec_start_pre_creates_a_read_write_path(self) -> None:
+        unit = (ROLE / "files" / "branchleft-broker.service").read_text(encoding="utf-8")
+        pre = re.findall(r"^ExecStartPre=(.*)$", unit, flags=re.MULTILINE)
+        writable = re.findall(r"^ReadWritePaths=(.*)$", unit, flags=re.MULTILINE)[0].split()
+        for command in pre:
+            for path in writable:
+                with self.subTest(path=path):
+                    self.assertNotIn(path, command)
+
+    def test_the_tmpfiles_file_declares_the_lock_directory_as_root(self) -> None:
+        self.assertTrue(TMPFILES_SRC.is_file())
+        lines = [
+            line.strip()
+            for line in TMPFILES_SRC.read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        ]
+        self.assertIn(LOCK_DIR_LINE, lines)
+
+    def test_the_unit_starts_after_tmpfiles_setup(self) -> None:
+        unit = (ROLE / "files" / "branchleft-broker.service").read_text(encoding="utf-8")
+        after = re.findall(r"^After=(.*)$", unit, flags=re.MULTILINE)
+        self.assertIn("systemd-tmpfiles-setup.service", " ".join(after).split())
+
+    def test_the_role_installs_the_tmpfiles_file_and_creates_the_directory_before_the_start(
+        self,
+    ) -> None:
+        main = tasks(ROLE / "tasks" / "main.yml")
+        copied = [
+            index
+            for index, task in enumerate(main)
+            if isinstance(task.get("ansible.builtin.copy"), dict)
+            and cast("dict[str, object]", task["ansible.builtin.copy"]).get("dest") == TMPFILES_DEST
+        ]
+        created = [
+            index
+            for index, task in enumerate(main)
+            if isinstance(task.get("ansible.builtin.command"), dict)
+            and cast("dict[str, object]", task["ansible.builtin.command"]).get("argv")
+            == ["systemd-tmpfiles", "--create", TMPFILES_DEST]
+        ]
+        names = [task.get("name") for task in main]
+        start = names.index(
+            "Start the broker, restart it when what it runs changed, and wait for its answer"
+        )
+        self.assertEqual(len(copied), 1)
+        self.assertEqual(len(created), 1)
+        self.assertLess(copied[0], created[0])
+        self.assertLess(created[0], start)
+
+
+class DemoGateCounter(unittest.TestCase):
+    """The role creates the traffic counter directory with the gate's owner and mode."""
+
+    def test_the_role_creates_the_counter_with_the_gates_owner_mode_before_the_start(self) -> None:
+        # ghost-platform's demo-host/provision/branchleft-demo-gate.tmpfiles has
+        # "d /var/lib/branchleft/demo-gate/traffic 0755 1000 1000 -". Another repo, so the values
+        # stay here and this holds the role to them.
+        main = tasks(ROLE / "tasks" / "main.yml")
+        made = [
+            task
+            for task in main
+            if isinstance(task.get("ansible.builtin.file"), dict)
+            and cast("dict[str, object]", task["ansible.builtin.file"]).get("path")
+            == TRAFFIC_COUNTER_DIR
+        ]
+        self.assertEqual(len(made), 1)
+        self.assertEqual(
+            made[0]["ansible.builtin.file"],
+            {
+                "path": TRAFFIC_COUNTER_DIR,
+                "state": "directory",
+                "owner": "1000",
+                "group": "1000",
+                "mode": "0755",
+            },
+        )
+        names = [task.get("name") for task in main]
+        start = names.index(
+            "Start the broker, restart it when what it runs changed, and wait for its answer"
+        )
+        self.assertLess(names.index(made[0]["name"]), start)
 
 
 class Order(unittest.TestCase):

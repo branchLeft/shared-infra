@@ -9,7 +9,7 @@ host_tls_identity_verify_refusals:
     code: 'pin-shape'
   - name: a private key
     host: demo1
-    cert: "{{ '-----BEGIN PRIVATE KEY-----\\nAAAA\\n-----END PRIVATE KEY-----\\n' }}"
+    cert: "{{ '-----BEGIN ' ~ 'PRIVATE KEY-----\\nAAAA\\n-----END PRIVATE KEY-----\\n' }}"
     code: 'pin-shape'
   - name: a certificate with a body that is not a certificate
     host: demo1

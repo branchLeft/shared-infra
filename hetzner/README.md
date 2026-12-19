@@ -50,7 +50,7 @@ both read it.
 | demos    | Built fresh: `demo1`                                                      | a Read probe token only, until a stack needs one                                                                                                                                                                       |
 | dns      | The branchleft.co.uk and publicpress.co.uk DNS zones and no hosts         | `HCLOUD_TOKEN`: first-time init by hand per `hetzner/dns/RUNBOOK-dns-cutover.md`; CI plans and applies every later change (`HCLOUD_TOKEN_DNS`, plan in `dns-plan`, apply in `production-dns`) — `hetzner/dns/`'s stack |
 | backup   | The Hetzner Object Storage backup bucket and no hosts, ever               | a Read probe token only, until a stack needs one                                                                                                                                                                       |
-| demo-dns | The demo domain's own DNS zone and no hosts, ever                         | a Read probe token only, until a stack needs one                                                                                                                                                                       |
+| demo-dns | The trypublicpress.co.uk demo zone and no hosts, ever                     | `HCLOUD_TOKEN_DEMO_DNS` (Read and Write, this project only): the `dns` stack imports the zone through a second provider, `hetzner/dns/RUNBOOK-dns-demo-zone-import.md` — a Read probe token besides, local only        |
 
 A stolen dns or demo-dns token reaches no data outside that one zone. A
 stolen backup _Cloud API_ token reaches no bucket at all — Object Storage is

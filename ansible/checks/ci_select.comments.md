@@ -117,14 +117,23 @@ LINT_ONLY, so these three win over the folder entry in LINT_ONLY below.
     of these may be a way the changed unit is reached that the selection cannot see.
 ```
 
-## Block 12 (source lines 661-666)
+## Block 12 (source lines 668-673)
 
 ```text
     Map each role or pattern to the other ones whose files name it.
 
     A unit names another by its collection name (``branchleft.name``), by a relative path
-    (``../name``) or by its path from ansible/ (``roles/name``). A README that names a
-    neighbour counts too: it runs one shard more, never one less.
+    (``../name``) or by its path from ansible/ (``roles/name``), in a file that is not a
+    ``.md`` file. A README is prose and is not read. A unit's own tests/unit is not read
+    either: the lint job runs every unit's suite on each change to Ansible (the units leg runs
+    the roles' suites and typed_module's, and "Test the checks" runs the patterns' that have no
+    other step, as ``test_pattern_unit_suites.py`` pins), so a name in one links nothing the
+    job does not already run. A comment is cut first, except in a file with a triple-quoted
+    string, which is read whole, since a line that opens with a hash inside such a string may
+    hold a path. A comment kept by mistake runs one shard more, never one less.
+
+    A name held only as a Python string literal, such as ``ROLES / "host_look" / "vars"``,
+    names nothing here. See ci_select.md for what that can miss.
 ```
 
 ## Block 13 (source lines 690-695)
@@ -140,10 +149,10 @@ LINT_ONLY, so these three win over the folder entry in LINT_ONLY below.
 ## Block 14 (source lines 703-707)
 
 ```text
-    Return the role directories a host runs, from its host_roles list, or None.
+    Return the roles and patterns whose Molecule scenario names a host's owner values file.
 
-    None when the list is missing, holds a line this reader does not know, names a role
-    that is not a directory, or names none: the caller then runs every shard.
+    A comment that names the file is no read, so the comments are removed first. A host
+    with no such scenario selects no shard.
 ```
 
 ## Block 15 (source lines 727-731)
@@ -171,13 +180,12 @@ LINT_ONLY, so these three win over the folder entry in LINT_ONLY below.
     Return the shards a pull request's own role and pattern files select, or None.
 
     None means the question does not arise: the event is not a pull request, the changed
-    files are unknown, or none of them is a run-everything file. Otherwise every shard
-    runs because a shared file changed, and this is the part of that choice the pull
-    request itself asks for: the shards of the roles and patterns it changed, those that
-    name them, and those that read a changed file outside ``ansible/``, found from the
-    changed files with the run-everything ones left out. If those files cannot narrow
-    the choice (an unrecognised file under ``ansible/``, a role reference the scan cannot
-    map), the answer is every shard.
+    files are unknown, or none of them is a run-everything file. Otherwise this is the part
+    of the choice the pull request itself asks for: the shards of the roles and patterns it
+    changed, those that name them, and those that read a changed file outside ``ansible/``,
+    found from the changed files with the run-everything ones left out. If those files cannot
+    narrow the choice (an unrecognised file under ``ansible/``, a role reference the scan
+    cannot map), the answer is every shard.
 ```
 
 ## Block 18 (source lines 839-843)
@@ -187,4 +195,16 @@ LINT_ONLY, so these three win over the folder entry in LINT_ONLY below.
 
     A missing file means the workflow could not diff (the base commit is unknown), so the
     caller runs everything.
+```
+
+## Block 19 (source lines 779-788)
+
+```text
+    Return the shards the gate's shard job runs for ``event``.
+
+    On a pull request that changed a run-everything file this is ``direct_selection``: the
+    shards of its own files, none when it has only run-everything files. Every other case is
+    ``select``. ``select`` itself keeps answering every shard for a run-everything file,
+    because the merge queue reads it: the queue tests everything when the harness or the lock
+    changes, and must go on doing so.
 ```

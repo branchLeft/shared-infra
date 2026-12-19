@@ -679,7 +679,7 @@
   ansible.builtin.import_playbook: refused_candidate.yml
   vars:
     converge_case:
-      append: "\n:8082 {\n\trespond \"{file./etc/branchleft/secrets/demo-dns-caddy-demo1-wildcard}\"\n}\n"
+      append: "\n:8082 {\n\trespond \"{file./etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard}\"\n}\n"
       expect: 'REFUSED text-file-placeholder'
 
 - name: Case refused_import_of_a_path, refuse an import of files that match a glob
@@ -760,7 +760,7 @@
   vars:
     converge_case:
       append: "\n:8086 {\n\t@leak expression ph(req, \"fi\" + \
-        \"le./etc/branchleft/secrets/demo-dns-caddy-demo1-wildcard\").startsWith(\"A\")\n\
+        \"le./etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard\").startsWith(\"A\")\n\
         \trespond @leak \"1\"\n}\n"
       expect: 'REFUSED text-expression'
 

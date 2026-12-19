@@ -1,11 +1,7 @@
 import * as pulumi from '@pulumi/pulumi';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-/**
- * A token that addresses the mail project must register no provider resource
- * from the estate program. The mocks answer the guard's read with a mail
- * sentinel, so the guard refuses.
- */
+/** See estate.guard.test.comments.md, block 1. */
 
 interface Created {
   type: string;

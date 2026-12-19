@@ -335,12 +335,17 @@ class DeployWiringTests(OfflineCase):
         os.makedirs(os.path.join(self.stack_dir, "edge"))
         with open(os.path.join(self.stack_dir, "edge", "compose.yml"), "w", encoding="utf-8") as handle:
             handle.write("services:\n  app:\n    image: ${IMAGE}\n    healthcheck:\n      test: ['CMD', 'true']\n")
+        # Starts no `docker`: without this the render, not the bundle, could be what refuses.
+        patcher = mock.patch.object(bd, "render_compose", lambda directory, **options: {})
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def test_a_refused_bundle_leaves_no_pin_and_runs_no_restart(self) -> None:
         self.staged().unlink()
         run = Recorder()
-        with self.assertRaises(bd.DeployError):
+        with self.assertRaises(bd.DeployError) as raised:
             bd.deploy("edge", REAL_IMAGE, config_dir=self.config_dir, stack_dir=self.stack_dir, run=run)
+        self.assertNotIn("docker compose", str(raised.exception))
         self.assertFalse(os.path.exists(bd.image_env_path("edge", self.config_dir)))
         self.assertEqual(run.calls, [])
 

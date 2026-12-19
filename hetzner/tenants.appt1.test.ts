@@ -2,12 +2,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 
 import { type Created, installTenantsMocks, ofType, settle, TYPES } from './tenants.fixtures';
 
-/**
- * The tenants program with `appt1Enabled` on and no adopt config: what a preview
- * shows for a server the stack would create. A separate file from
- * `tenants.test.ts` because the program reads its config once, at import.
- * `tenants.adopt.test.ts` covers the adopted case, which is the one the owner applies.
- */
+/** See tenants.appt1.test.comments.md, block 1. */
 
 let created: Created[] = [];
 let plan: typeof import('@branchleft/hetzner-host');

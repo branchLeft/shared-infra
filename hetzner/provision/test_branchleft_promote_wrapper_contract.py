@@ -49,6 +49,15 @@ class WrapperContractTests(unittest.TestCase):
             h.write("services:\n  app:\n    image: ${IMAGE}\n    healthcheck:\n      test: ['CMD', 'true']\n")
         self.env_path = bd.image_env_path("blog", self.config_dir)
         bd.write_image_env(self.env_path, PREVIOUS)
+        # The stack's Compose model, as `docker compose config` would print it. This test
+        # is about the attestation check, and starts no `docker`.
+        patcher = mock.patch.object(
+            bd,
+            "render_compose",
+            lambda directory, **options: {"services": {"app": {"image": "${IMAGE}"}}},
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def route(self, wrapper_run: ScriptedRun) -> tuple[bool, list[list[str]]]:
         """Run the applier with the real wrapper as the thing it calls."""
@@ -58,9 +67,6 @@ class WrapperContractTests(unittest.TestCase):
             config_dir=self.config_dir,
             stack_dir=self.stack_dir,
             run=wrapper_run,
-            # The stack's Compose model, as `docker compose config` would print it. This test
-            # is about the attestation check, and starts no `docker`.
-            render=lambda directory: {"services": {"app": {"image": "${IMAGE}"}}},
         )
 
         def as_the_wrapper(argv, **kwargs):

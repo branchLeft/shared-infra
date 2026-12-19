@@ -22,22 +22,14 @@ export const sites: EdgeSite[] = [
     // branchLeft/website -- the two must move together, and each states so.
     privateUpstream: { host: 'app1', port: 8080 },
     backend: 'other',
-    // Not derived from a tenant stack -- this site has none. An SSR marketing
-    // site whose only request bodies are contact-form posts; 1MiB is orders of
-    // magnitude above anything legitimate and replaces no ceiling at all,
-    // which is what this site had. Raise it deliberately if a real upload
-    // surface is ever added here.
+    // See sites.comments.md, block 11.
     requestBodyMaxSize: '1MiB',
   },
 
   {
     name: 'blog',
     hostnames: ['blog.branchleft.co.uk'],
-    // Vestigial: the GCP edge this named a Cloud Run service for is gone —
-    // edge.ts was deleted once the GCP estate it described was destroyed —
-    // and nothing reads `cloudRunService` any more. Left in place rather
-    // than stripped as a side effect of that deletion; pruning it is its
-    // own pass.
+    // See sites.comments.md, block 12.
     cloudRunService: 'ghost-tenant-blog',
     // Port and ceiling both belong to the tenant's own stack and are copied
     // here by hand: see "Copying a tenant's port and ceiling" in `sites.md`.
@@ -89,7 +81,21 @@ export const sites: EdgeSite[] = [
     backend: 'other',
     // Form posts at sign-in and sign-out only; no upload surface exists.
     requestBodyMaxSize: '1MiB',
+    // The test-mail reader, a token-only endpoint of its own on ops1: the one
+    // path and method below reach it, every other request is the portal's. It
+    // is inspected like any other path: hetzner/edge/render.md, "`siteBlock`:
+    // path route".
+    pathRoute: {
+      path: '/test-mail/read',
+      method: 'POST',
+      upstream: { host: 'ops1', port: 8305 },
+      requestBodyMaxSize: '4KiB',
+    },
   },
+
+  // The prospects' entry (front-door, start.publicpress.co.uk, ops1:8304) is removed until the
+  // front door is switched on. It comes back in the change that switches the front door on,
+  // together with the DNS cutover.
 
   {
     // Staff-only, but reachable like any other site: the sign-in gate is the

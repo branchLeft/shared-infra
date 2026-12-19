@@ -2,13 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { type Created, installTenantsMocks, TYPES } from './tenants.fixtures';
 
-/**
- * A token that addresses the demos project must register no provider resource.
- * The mocks answer the guard's reads with demos sentinels, so the guard refuses.
- * That covers the network, the subnet, the default route, both Hosts and
- * everything in them: the route and edge-t are declared outside any other gate
- * than the verified value, so this is their control.
- */
+/** See tenants.guard.test.comments.md, block 1. */
 
 let created: Created[] = [];
 

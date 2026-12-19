@@ -16,7 +16,9 @@ import yaml  # type: ignore[import-untyped]
 from check_enrolment import (
     _BASE_LOADER,
     _PARSED,
+    CONTROL_PLANE_BACKUP_TIMER_KEY,
     CONTROL_PLANE_PROVISIONING_KEY,
+    DEMO_LIFECYCLE_BROKER_URL_KEY,
     HEALTH_COLLECTOR_HOSTS_KEY,
     HOST_TLS_HOSTS,
     HOST_TLS_KEY,
@@ -27,6 +29,7 @@ from check_enrolment import (
     OWNER_VARS_KEYS,
     PROVISIONING_CONTROLLER_TEXT_KEYS,
     PULL_ROLES,
+    RING_CONTROLLER_OPTIONAL_TEXT_KEYS,
     RING_CONTROLLER_TEXT_KEYS,
     ROOT,
     SEED_TOOL_DEST,
@@ -60,7 +63,7 @@ class RealBootstraps(unittest.TestCase):
         return sorted((ROOT / "ansible" / "playbooks" / "bootstrap").glob("*.yml"))
 
     def test_the_hosts_that_have_a_bootstrap(self) -> None:
-        self.assertEqual([path.stem for path in self._bootstraps()], ["appt1", "dbt1"])
+        self.assertEqual([path.stem for path in self._bootstraps()], ["appt1", "dbt1", "micros1"])
 
     def test_a_bootstrap_applies_the_two_pull_roles_and_no_service_role(self) -> None:
         for path in self._bootstraps():
@@ -148,6 +151,8 @@ class Sabotage(unittest.TestCase):
         self._write(
             "owner_vars/edget.yml",
             "---\n"
+            "edge_stack_enabled: false\n"
+            "edge_stack_acme_email: ''\n"
             "ci_jump_manage_keys: false\n"
             "ci_jump_own_address: ''\n"
             "ci_jump_destinations: []\n"
@@ -178,7 +183,18 @@ class Sabotage(unittest.TestCase):
 
     # R1: an empty enrolled set fails, it does not pass over nothing.
     def test_r1_no_enrolled_playbook(self) -> None:
-        for host in ("edge1", "edget", "ops1", "app1", "db1", "dbt1", "appt1", "demo1", "mx1"):
+        for host in (
+            "edge1",
+            "edget",
+            "ops1",
+            "app1",
+            "db1",
+            "dbt1",
+            "appt1",
+            "demo1",
+            "mx1",
+            "micros1",
+        ):
             (self.ansible / "playbooks" / f"{host}.yml").unlink()
             (self.ansible / "trust" / f"{host}.yml").unlink()
         self._assert_rule("R1")
@@ -193,6 +209,28 @@ class Sabotage(unittest.TestCase):
             "playbooks/edget.yml",
             "egress_nat_gateway_enabled: true",
             "egress_nat_gateway_enabled: 'true'",
+        )
+        self._assert_rule("R2 edget.yml")
+
+    # R2: edget delivers the tenant stack, and its deploy tooling is class internal (only edge1 is
+    # the estate's gateway). Each value is pinned exactly: dropped, or changed to the estate's.
+    def test_r2_edget_edge_stack_profile_removed(self) -> None:
+        self._edit("playbooks/edget.yml", "    edge_stack_profile: tenant\n", "")
+        self._assert_rule("R2 edget.yml")
+
+    def test_r2_edget_edge_stack_profile_set_to_the_estate(self) -> None:
+        self._edit(
+            "playbooks/edget.yml",
+            "edge_stack_profile: tenant",
+            "edge_stack_profile: estate",
+        )
+        self._assert_rule("R2 edget.yml")
+
+    def test_r2_edget_deploy_tooling_class_set_to_gateway(self) -> None:
+        self._edit(
+            "playbooks/edget.yml",
+            "deploy_tooling_host_class: internal",
+            "deploy_tooling_host_class: gateway",
         )
         self._assert_rule("R2 edget.yml")
 
@@ -1239,6 +1277,7 @@ class Sabotage(unittest.TestCase):
             f"ci_jump_keys:\n  - key: {key} c\n  - key: {key} d\n    destinations: [db-t1]\n"
             "sweego_receiver_port: 18080\nsweego_receiver_drain_port: 18081\n"
             "host_tls_identity_peer_cert: ''\n"
+            "edge_stack_acme_email: 'acme@branchleft.co.uk'\n"
         )
         self.assertEqual(check(self.root), [])
 
@@ -1325,16 +1364,24 @@ class Sabotage(unittest.TestCase):
     # peer's public certificate, and it must be text. The role holds every other shape rule.
     def test_r10_the_real_demo1_owner_vars_file_passes(self) -> None:
         self.assertEqual(check(self.root), [])
-        self.assertEqual(OWNER_VARS_KEYS["demo1"], frozenset((HOST_TLS_KEY,)))
+        self.assertEqual(
+            OWNER_VARS_KEYS["demo1"],
+            frozenset((HOST_TLS_KEY, "demo1_build_tunnel_ops1_public_key")),
+        )
 
     def test_r10_demo1_owner_vars_lacks_the_peer_certificate(self) -> None:
-        self._write("owner_vars/demo1.yml", "---\n")
+        self._edit("owner_vars/demo1.yml", "host_tls_identity_peer_cert: ''\n", "")
         self._assert_one(
-            "R10 owner_vars/demo1.yml: must hold exactly ['host_tls_identity_peer_cert']"
+            "R10 owner_vars/demo1.yml: must hold exactly "
+            "['demo1_build_tunnel_ops1_public_key', 'host_tls_identity_peer_cert']"
         )
 
     def test_r10_demo1_owner_vars_peer_certificate_is_not_text(self) -> None:
-        self._write("owner_vars/demo1.yml", "---\nhost_tls_identity_peer_cert: 5\n")
+        self._edit(
+            "owner_vars/demo1.yml",
+            "host_tls_identity_peer_cert: ''",
+            "host_tls_identity_peer_cert: 5",
+        )
         self._assert_one("R10 owner_vars/demo1.yml: host_tls_identity_peer_cert must be text")
 
     def test_r10_demo1_owner_vars_holds_an_extra_key(self) -> None:
@@ -1663,7 +1710,11 @@ class Sabotage(unittest.TestCase):
                     "ci_step_login_key",
                     "control_plane_app_image",
                     "control_plane_db_apps_image",
+                    "broker_tunnel_client_demo1_address",
+                    "broker_tunnel_client_demo1_host_key",
+                    CONTROL_PLANE_BACKUP_TIMER_KEY,
                     CONTROL_PLANE_PROVISIONING_KEY,
+                    DEMO_LIFECYCLE_BROKER_URL_KEY,
                     HEALTH_COLLECTOR_HOSTS_KEY,
                     "pull_trigger_steps",
                     *RING_CONTROLLER_TEXT_KEYS,
@@ -1672,6 +1723,16 @@ class Sabotage(unittest.TestCase):
             ),
             sorted(self._ops1_keys()),
         )
+
+    # The demo lifecycle broker URL is public text on ops1 alone. A non-text value is refused by
+    # name, and the key is required there, so a file that drops it is refused as an inexact key set.
+    def test_r10_ops1_demo_lifecycle_broker_url_must_be_text(self) -> None:
+        self._edit(
+            "owner_vars/ops1.yml",
+            "demo_lifecycle_broker_url: 'http",
+            "demo_lifecycle_broker_url: 7\n#",
+        )
+        self._assert_one(f"R10 owner_vars/ops1.yml: {DEMO_LIFECYCLE_BROKER_URL_KEY} must be text")
 
     # The step account's two values are public text and a list of text, read by type only (the
     # role holds the shapes). Each wrong type is refused by name, each missing key is refused as a
@@ -1775,10 +1836,12 @@ class Sabotage(unittest.TestCase):
                 "ops1": frozenset(
                     (
                         "control_plane_app_image",
+                        CONTROL_PLANE_BACKUP_TIMER_KEY,
                         CONTROL_PLANE_PROVISIONING_KEY,
                         HEALTH_COLLECTOR_HOSTS_KEY,
                     )
                 )
+                | RING_CONTROLLER_OPTIONAL_TEXT_KEYS
                 | MAIL_COLLECTOR_KEYS,
                 "edget": SPOOL_JUMP_VARS | frozenset(("edge_stack_first_image",)),
             },
@@ -1829,6 +1892,37 @@ class Sabotage(unittest.TestCase):
             "edge_stack_first_image: 7  # '",
         )
         self._assert_one("R10 owner_vars/edget.yml: edge_stack_first_image must be text")
+
+    def test_r10_edget_must_hold_the_edge_stack_switch(self) -> None:
+        self._edit("owner_vars/edget.yml", "edge_stack_enabled: true\n", "")
+        self._assert_one("R10 owner_vars/edget.yml: must hold exactly")
+
+    def test_r10_edget_switch_is_a_bool(self) -> None:
+        self._edit("owner_vars/edget.yml", "edge_stack_enabled: true", "edge_stack_enabled: 'no'")
+        self._assert_one("R10 owner_vars/edget.yml: edge_stack_enabled must be a bool")
+
+    def test_r10_edge1_may_not_set_the_edge_stack_switch(self) -> None:
+        path = self.ansible / "owner_vars" / "edge1.yml"
+        path.write_text(
+            path.read_text(encoding="utf-8") + "edge_stack_enabled: false\n", encoding="utf-8"
+        )
+        self._assert_one("R10 owner_vars/edge1.yml: must hold exactly")
+
+    def test_r10_edget_must_hold_the_acme_mailbox(self) -> None:
+        self._edit("owner_vars/edget.yml", "edge_stack_acme_email: 'acme@branchleft.co.uk'\n", "")
+        self._assert_one("R10 owner_vars/edget.yml: must hold exactly")
+
+    def test_r10_edget_acme_mailbox_is_text(self) -> None:
+        self._edit(
+            "owner_vars/edget.yml",
+            "edge_stack_acme_email: 'acme@branchleft.co.uk'",
+            "edge_stack_acme_email: 1",
+        )
+        self._assert_one("R10 owner_vars/edget.yml: edge_stack_acme_email must be text")
+
+    def test_r10_edge1_must_hold_the_acme_mailbox(self) -> None:
+        self._edit("owner_vars/edge1.yml", "edge_stack_acme_email: 'acme@branchleft.co.uk'\n", "")
+        self._assert_one("R10 owner_vars/edge1.yml: must hold exactly")
 
     def test_r10_edge1_may_not_set_the_first_image(self) -> None:
         path = self.ansible / "owner_vars" / "edge1.yml"
@@ -1895,6 +1989,38 @@ class Sabotage(unittest.TestCase):
                     f"ring_controller_host_bundle_url: ''\n{key}: true\n",
                 )
                 self._assert_one("R10 owner_vars/ops1.yml: must hold exactly")
+
+    # The ring controller's ledger endpoint is ops1's optional owner value: absent is the
+    # role's inert default (no ledger is published), and it is text and ops1's alone.
+    def test_r10_ops1_ring_controller_ledger_endpoint_is_optional_text(self) -> None:
+        key = "ring_controller_host_ledger_endpoint"
+        self.assertEqual(check(self.root), [])
+        self.assertIn(key, OWNER_VARS_KEYS["ops1"])
+        self.assertIn(key, OPTIONAL_OWNER_KEYS["ops1"])
+        for value in ("''", "'https://nbg1.your-objectstorage.com'"):
+            with self.subTest(value=value):
+                self._reset()
+                self._edit(
+                    "owner_vars/ops1.yml",
+                    "ring_controller_host_bundle_url: ''\n",
+                    f"ring_controller_host_bundle_url: ''\n{key}: {value}\n",
+                )
+                self.assertEqual(check(self.root), [])
+        for value in ("7", "true", "[a]"):
+            with self.subTest(wrong=value):
+                self._reset()
+                self._edit(
+                    "owner_vars/ops1.yml",
+                    "ring_controller_host_bundle_url: ''\n",
+                    f"ring_controller_host_bundle_url: ''\n{key}: {value}\n",
+                )
+                self._assert_one(f"R10 owner_vars/ops1.yml: {key} must be text")
+
+    def test_r10_the_ring_controller_ledger_endpoint_is_ops1s_alone(self) -> None:
+        key = "ring_controller_host_ledger_endpoint"
+        for host in ("edge1", "edget", "demo1"):
+            with self.subTest(host=host):
+                self.assertNotIn(key, OWNER_VARS_KEYS[host])
 
     # The mail collector role's eight inputs are ops1's owner values: the owner sets the
     # image, the sending host, the demo domain and the drained hosts there. Each is optional, as
@@ -2109,8 +2235,8 @@ class Sabotage(unittest.TestCase):
     def test_r2_control_plane_db_off_ops1_list(self) -> None:
         self._edit(
             "checks/host_roles/ops1.yml",
-            "- backup_restore\n- control_plane_db\n",
-            "- backup_restore\n",
+            "- control_plane_backup\n- control_plane_db\n",
+            "- control_plane_backup\n",
         )
         self._assert_one("R2 ops1.yml: role control_plane_db is not on ops1's list")
 

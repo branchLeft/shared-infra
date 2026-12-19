@@ -57,7 +57,7 @@ import judge_caddy_config  # noqa: E402
 
 BASE = "site-fixture.invalid"
 # A path the config names, not a credential: the role never has the token's value.
-TOKEN = "/etc/branchleft/secrets/demo-dns-caddy-demo1-wildcard"  # noqa: S105
+TOKEN = "/etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard"  # noqa: S105
 DNS = "dns hetzner {file." + TOKEN + "}"
 ENV = "DEMO1_BUILD_ADAPTED_CONFIG"
 EDGE = {

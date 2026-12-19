@@ -19,7 +19,12 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 ROLES_DIR = Path("ansible/roles")
 VENDORED = Path("files/ghost-platform")
 # The roles that carry upstream files. The pin of each is `<role>_source_sha` in its defaults.
-ROLES = ("demo1_build", "demo1_egress_spool", "health_collector_host")
+ROLES = (
+    "demo1_build",
+    "demo1_egress_spool",
+    "health_collector_host",
+    "provisioning_controller_host",
+)
 UPSTREAM_URL = "https://github.com/branchLeft/ghost-platform.git"
 SHA_PATTERN = re.compile(r"[0-9a-f]{40}")
 GIT_TIMEOUT_SECONDS = 120
@@ -30,13 +35,10 @@ class VendoredCheckError(Exception):
 
 
 def refuse(message: str) -> NoReturn:
-    """Stop the check with a message.
-
-    See check_vendored_ghost_platform.comments.md, block 2.
+    """Stop the check with a message. See check_vendored_ghost_platform.comments.md, block 2.
 
     Raises:
-        VendoredCheckError: always, carrying the message.
-    """
+        VendoredCheckError: always, carrying the message."""
     raise VendoredCheckError(message)
 
 
@@ -65,23 +67,34 @@ def run_git(repo: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
 
 
 def read_pin(role_dir: Path, role: str) -> str:
-    """Return the commit ``<role>_source_sha`` names in the role's defaults.
+    """Return the commit ``<role>_source_sha`` names in the role's defaults or vars.
 
-    See check_vendored_ghost_platform.comments.md, block 4.
+    A role whose defaults must hold only empty host inputs keeps its pin in vars. A file that is
+    absent is not read; at least one of the two must exist, and the pin must be in exactly one
+    place across both. See check_vendored_ghost_platform.comments.md, block 4.
 
     Raises:
-        VendoredCheckError: the defaults are missing or do not hold exactly one 40-hex pin.
+        VendoredCheckError: neither file exists, one cannot be read, or the pin is not exactly one
+            40-hex commit across both.
     """
-    path = role_dir / "defaults" / "main.yml"
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError as error:
-        refuse(f"{path} cannot be read: {type(error).__name__}")
-    found: list[str] = re.findall(
-        rf"^{role}_source_sha:\s*['\"]?([^'\"\s#]+)['\"]?\s*(?:#.*)?$", text, re.M
-    )
+    found: list[str] = []
+    present = 0
+    for name in ("defaults", "vars"):
+        path = role_dir / name / "main.yml"
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            refuse(f"{path} cannot be read: {type(error).__name__}")
+        present += 1
+        found += re.findall(
+            rf"^{role}_source_sha:\s*['\"]?([^'\"\s#]+)['\"]?\s*(?:#.*)?$", text, re.M
+        )
+    if present == 0:
+        refuse(f"{role_dir} has neither defaults/main.yml nor vars/main.yml")
     if len(found) != 1 or not SHA_PATTERN.fullmatch(found[0]):
-        refuse(f"{path} does not set {role}_source_sha to one 40-hex commit")
+        refuse(f"{role_dir} does not set {role}_source_sha to one 40-hex commit")
     return found[0]
 
 
@@ -150,13 +163,10 @@ def run_checks(root: Path, upstream: dict[str, Path], url: str) -> list[str]:
 
 
 def parse_upstream(values: Sequence[str]) -> dict[str, Path]:
-    """Parse ``ROLE=DIR`` arguments.
-
-    See check_vendored_ghost_platform.comments.md, block 6.
+    """Parse ``ROLE=DIR`` arguments. See check_vendored_ghost_platform.comments.md, block 6.
 
     Raises:
-        VendoredCheckError: an argument is not ROLE=DIR for one of the two roles.
-    """
+        VendoredCheckError: an argument is not ROLE=DIR for one of the two roles."""
     parsed: dict[str, Path] = {}
     for value in values:
         role, _, directory = value.partition("=")

@@ -11,7 +11,9 @@ argument_specs:
       account allows local forwarding to the union of those destinations and nothing else. It then reads both
       back, and sshd's own answer for the account, and refuses unless remote forwarding is off.
       Only after that read-back does it remove the files of the earlier hand-made layout, and it
-      puts everything back if anything fails. It never creates or edits an account.
+      puts everything back if anything fails. When the release no longer manages the keys it removes
+      the files an earlier release delivered and recorded (and no others), checks sshd and reloads
+      it. It never creates or edits an account.
     author: branchLeft
     options:
       ci_jump_manage_keys:

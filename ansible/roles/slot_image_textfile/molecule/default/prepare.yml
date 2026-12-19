@@ -32,3 +32,37 @@
       loop: '{{ prepare_pins }}'
       loop_control:
         label: '{{ item.name }}'
+
+# What a host that has run no recorded release looks like to the removal rules, before the first
+# converge. The three strangers are in the role's two directories and in no manifest: two carry
+# the role's name prefix and one does not, and none may be removed. The canary is outside both
+# directories. The program is an older copy of the one the role places, as app1 holds today.
+- name: Prepare an instance that holds files the role never placed
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Write the strangers and the canary
+      ansible.builtin.copy:
+        dest: '{{ item.dest }}'
+        content: '{{ item.content }}'
+        owner: root
+        group: root
+        mode: '{{ item.mode }}'
+      loop:
+        - dest: /usr/local/sbin/branchleft-slot-image-textfile
+          content: "an older copy of the program\n"
+          mode: '0755'
+        - dest: /usr/local/sbin/branchleft-slot-image-textfile-stranger
+          content: "stranger\n"
+          mode: '0755'
+        - dest: /usr/local/sbin/other-tool-stranger
+          content: "stranger\n"
+          mode: '0755'
+        - dest: /etc/branchleft/outside-canary
+          content: "canary\n"
+          mode: '0644'
+        - dest: /etc/systemd/system/branchleft-slot-image-textfile-stranger.service
+          content: "[Unit]\nDescription=A unit this role never placed\n\n[Service]\nType=oneshot\nExecStart=/bin/true\n"
+          mode: '0644'
+      loop_control:
+        label: '{{ item.dest }}'

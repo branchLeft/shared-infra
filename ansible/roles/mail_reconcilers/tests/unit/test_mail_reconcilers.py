@@ -543,6 +543,24 @@ class InstallListTests(unittest.TestCase):
         self.assertEqual(len(set(names)), len(names))
         self.assertLessEqual(set(names), {e["program"] for e in self._installed()})
 
+    def test_run_all_steps_the_role_does_not_cover_are_exactly_the_mx1_stack_ones(self) -> None:
+        # The credential and DKIM steps run-all.sh still lists must each be a row this role
+        # runs. What run-all.sh still does beyond that is the mx1_stack role's to move; this
+        # pins that remainder, so it shrinks only by a deliberate edit here.
+        steps = re.findall(
+            r"^\s+(\d{2}-[\w.-]+\.sh)\s*\\?$",
+            (PROGRAMS / "run-all.sh").read_text(encoding="utf-8"),
+            flags=re.MULTILINE,
+        )
+        self.assertTrue(steps, "run-all.sh lists no steps")
+        # Compared by step number only, so this file names no script that is due for removal.
+        numbers = {step[:2] for step in steps}
+        covered = {name[:2] for name in ROWS.values()} | {"40", "50"}
+        for step in steps:
+            if re.fullmatch(r"6\d-.*credential\.sh", step):
+                self.assertIn(step, ROWS.values(), f"{step} is a credential step outside the role")
+        self.assertEqual(sorted(numbers - covered), ["00", "10", "20", "30", "63", "65", "70"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -6,3 +6,33 @@
 slot_image_textfile_config_dir: /etc/branchleft
 slot_image_textfile_dir: /var/lib/branchleft/backup-worker-exporter
 slot_image_textfile_program: /usr/local/sbin/branchleft-slot-image-textfile
+
+# What the role records of itself with the owned_paths module, so that a release which stops
+# delivering one of the paths below removes it on the next run. The owner's name names the record,
+# /var/lib/branchleft/owned_paths/slot_image_textfile.json.
+slot_image_textfile_owner: slot_image_textfile
+slot_image_textfile_unit_dir: /etc/systemd/system
+slot_image_textfile_service: branchleft-slot-image-textfile.service
+slot_image_textfile_timer: branchleft-slot-image-textfile.timer
+# The units the role places, each from the file of its own name in files/.
+slot_image_textfile_unit_names:
+  - '{{ slot_image_textfile_service }}'
+  - '{{ slot_image_textfile_timer }}'
+# Both directories are shared with other roles, so each is a root only for names that start with
+# this prefix, and the module refuses any other name under it. The textfile directory is
+# node_exporter's and is not a root: this role never removes it.
+slot_image_textfile_roots:
+  - path: /usr/local/sbin
+    name_prefixes: [branchleft-slot-image-textfile]
+  - path: /etc/systemd/system
+    name_prefixes: [branchleft-slot-image-textfile]
+# Every path the role places. Each placement task runs only for a path in this list (its `when`),
+# so a path left out is neither delivered nor recorded, and the next run removes it. tests/unit
+# holds this list equal to the program path and the unit names above.
+slot_image_textfile_declared:
+  - path: '{{ slot_image_textfile_program }}'
+    kind: file
+  - path: '{{ slot_image_textfile_unit_dir }}/{{ slot_image_textfile_service }}'
+    kind: unit
+  - path: '{{ slot_image_textfile_unit_dir }}/{{ slot_image_textfile_timer }}'
+    kind: unit

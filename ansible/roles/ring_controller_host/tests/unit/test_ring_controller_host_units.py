@@ -46,6 +46,8 @@ ENV_ALLOW_LIST = [
     "RING_CONTROLLER_HOLD_APP_ID",
     "RING_CONTROLLER_HOLD_APP_INSTALLATION_ID",
     "RING_CONTROLLER_HOLD_APP_KEY_FILE",
+    "RING_CONTROLLER_LEDGER_S3_ENDPOINT",
+    "RING_CONTROLLER_LEDGER_WRITER_KEY_FILE",
 ]
 # The one input the role used to take that nothing read. The old name is refused, never ignored.
 RETIRED_INPUT = "ring_controller_host_ledger_url"
@@ -99,6 +101,10 @@ def load(path: Path) -> object:
 def role_vars() -> dict[str, object]:
     """Return the role's vars/main.yml."""
     return cast("dict[str, object]", load(ROLE / "vars" / "main.yml"))
+
+
+WRITER_KEY = "ring_controller_host_ledger_writer_key"
+ENDPOINT_DEFAULT = "https://nbg1.your-objectstorage.com"
 
 
 def role_defaults() -> dict[str, object]:
@@ -415,6 +421,176 @@ class EnvironmentFileTests(unittest.TestCase):
 class TaskTests(unittest.TestCase):
     """The tasks keep the key material hidden, touch only the role's paths and refuse early."""
 
+    def test_the_writer_key_file_is_written_only_when_set_as_the_accounts_mode_0400_and_hidden(
+        self,
+    ) -> None:
+        """The control: a mode, an owner, a hide or a guard on the set case goes red here."""
+        task = named("Write the ledger writer key file")
+        self.assertEqual(module_of(task), "copy")
+        args = args_of(task)
+        self.assertEqual(args["dest"], "{{ ring_controller_host_ledger_writer_key_file }}")
+        self.assertEqual(args["mode"], "0400")
+        self.assertEqual(args["owner"], "{{ ring_controller_host_account }}")
+        self.assertEqual(args["group"], "{{ ring_controller_host_account }}")
+        self.assertIs(task.get("no_log"), True)
+        self.assertIs(task.get("diff"), False)
+        self.assertIn(
+            "ring_controller_host_ledger_writer_key | default('', true) | length > 0",
+            str(task.get("when")),
+        )
+        self.assertIn("ring_controller_host_account_present", str(task.get("when")))
+
+    def test_every_task_that_names_the_writer_key_hides_it_and_its_diff(self) -> None:
+        named_key = [t for t in tasks() if "ledger_writer_key" in str(t)]
+        self.assertGreaterEqual(len(named_key), 4)
+        for task in named_key:
+            self.assertIs(task.get("no_log"), True, task.get("name"))
+            self.assertIs(task.get("diff"), False, task.get("name"))
+
+    def test_the_refusal_names_the_input_and_never_its_value(self) -> None:
+        task = named("Refuse a ledger writer key that is set")
+        self.assertEqual(module_of(task), "assert")
+        message = str(args_of(task).get("fail_msg", ""))
+        self.assertNotIn("ring_controller_host_ledger_writer_key }}", message)
+        self.assertIn("ring_controller_host_ledger_writer_key must be one line", message)
+
+    def test_the_only_task_that_writes_the_key_path_is_the_guarded_copy(self) -> None:
+        writers = [
+            t for t in tasks() if "ledger_writer_key_file" in str(t) and module_of(t) == "copy"
+        ]
+        self.assertEqual(
+            [t.get("name") for t in writers],
+            ["Write the ledger writer key file, as two lines, only when the owner has set the key"],
+        )
+
+    def test_the_refusals_control_gives_each_case_the_roles_endpoint_default_unless_it_names_one(
+        self,
+    ) -> None:
+        """A case that names no endpoint runs with the role's default, as the converge did.
+
+        Forcing an empty endpoint on every case rewrote the environment file on the control run
+        (the default is an origin), so the control changed the host. The sabotage: `default('')`.
+        """
+        case = (ROLE / "molecule" / "refusals" / "tasks" / "case.yml").read_text(encoding="utf-8")
+        self.assertIn(
+            "ring_controller_host_ledger_endpoint: "
+            "'{{ ring_controller_host_refusals_case.endpoint | "
+            "default(scenario_ledger_endpoint) }}'",
+            case,
+        )
+        self.assertNotIn("endpoint | default('')", case)
+
+    def test_the_default_scenario_leaves_the_key_set_for_the_configured_check(self) -> None:
+        """The configured check plans the role on the instance verify leaves behind.
+
+        verify unsets the key last, which removes the file, so the last apply verify makes must put
+        the key back: otherwise the configured check finds the file missing and reports a change.
+        The control: the verify as shipped ends with an apply that unsets the key.
+        """
+        plays = cast("list[dict[str, object]]", load(ROLE / "molecule" / "default" / "verify.yml"))
+        tasks_ = [
+            cast("dict[str, object]", task)
+            for play in plays
+            for task in cast("list[object]", play.get("tasks", []))
+        ]
+        applies = [t for t in tasks_ if any(str(k).endswith("include_role") for k in t)]
+        self.assertTrue(applies)
+        self.assertNotIn("vars", applies[-1], applies[-1].get("name"))
+
+    def test_the_refusals_scenario_spells_out_the_roles_endpoint_default(self) -> None:
+        """The scenario's copy of the default must equal the role's, so a change of one fails."""
+        scenario = cast(
+            "dict[str, dict[str, dict[str, dict[str, dict[str, object]]]]]",
+            load(ROLE / "molecule" / "refusals" / "molecule.yml"),
+        )["provisioner"]["inventory"]["group_vars"]["all"]
+        defaults = cast("dict[str, object]", load(ROLE / "defaults" / "main.yml"))
+        self.assertEqual(
+            scenario["scenario_ledger_endpoint"], defaults["ring_controller_host_ledger_endpoint"]
+        )
+
+    def test_the_key_is_made_in_a_directory_of_its_own_that_only_the_account_can_enter(
+        self,
+    ) -> None:
+        """The copy module makes a new file at the umask mode first: the directory must be closed.
+
+        The control: a directory mode another account can enter, an owner that is not the
+        account, a directory that is the world-readable config directory, or a file outside
+        the directory goes red here (the run test shows the file readable in that case).
+        """
+        task = named("Make the ledger writer key directory")
+        self.assertEqual(module_of(task), "file")
+        args = args_of(task)
+        self.assertEqual(args["state"], "directory")
+        self.assertEqual(args["owner"], "{{ ring_controller_host_account }}")
+        self.assertEqual(args["group"], "{{ ring_controller_host_account }}")
+        self.assertEqual(
+            args["mode"], "{{ ring_controller_host_ledger_writer_key_directory_mode }}"
+        )
+        self.assertIs(task.get("no_log"), True)
+        self.assertIs(task.get("diff"), False)
+        variables = role_vars()
+        self.assertEqual(variables["ring_controller_host_ledger_writer_key_directory_mode"], "0700")
+        directory = render("{{ ring_controller_host_ledger_writer_key_directory }}")
+        key_file = render("{{ ring_controller_host_ledger_writer_key_file }}")
+        config = render("{{ ring_controller_host_config_dir }}")
+        self.assertNotEqual(directory, config)
+        self.assertEqual(str(Path(directory).parent), config)
+        self.assertEqual(str(Path(key_file).parent), directory)
+        # The controller reads the path from the environment file, so the file names the same path.
+        self.assertIn(
+            f"RING_CONTROLLER_LEDGER_WRITER_KEY_FILE={key_file}\n",
+            render(ENV_TEMPLATE.read_text("utf-8")),
+        )
+
+    def test_the_directory_is_made_before_the_key_is_written_and_is_never_the_keys_own_task(
+        self,
+    ) -> None:
+        names = [str(t.get("name")) for t in tasks()]
+        directory = names.index(str(named("Make the ledger writer key directory").get("name")))
+        write = names.index(str(named("Write the ledger writer key file").get("name")))
+        self.assertLess(directory, write)
+        makers = [
+            str(t.get("name"))
+            for t in tasks()
+            if "ledger_writer_key_directory }}" in str(t) and module_of(t) in WRITING_MODULES
+        ]
+        self.assertEqual(makers, [names[directory]])
+
+    def test_a_plan_does_not_need_a_file_the_check_mode_copy_cannot_make(self) -> None:
+        """Check mode makes nothing, so the assert on the file runs only when the file is there.
+
+        The control: the run test fails the same plan when this guard is taken off.
+        """
+        stop = named("Stop if the ledger writer key file is not the account's")
+        clauses = " ".join(str(c) for c in cast("list[object]", stop["when"]))
+        self.assertIn("ansible_check_mode", clauses)
+        self.assertIn("ring_controller_host_ledger_writer_key_stat.stat.exists", clauses)
+        self.assertIn("ring_controller_host_ledger_writer_key_write is not changed", clauses)
+
+    def test_the_copys_result_is_emptied_and_unsetting_removes_the_file(self) -> None:
+        names = [str(t.get("name")) for t in tasks()]
+        stop_task = named("Stop if the ledger writer key file is not the account's")
+        stop = names.index(str(stop_task.get("name")))
+        forget = named("Forget the result of the ledger writer key write")
+        self.assertEqual(module_of(forget), "set_fact")
+        self.assertEqual(args_of(forget), {"ring_controller_host_ledger_writer_key_write": {}})
+        self.assertGreater(names.index(str(forget.get("name"))), stop)
+        remove = named("Remove the ledger writer key file when the owner has not set")
+        self.assertEqual(module_of(remove), "file")
+        self.assertEqual(args_of(remove)["state"], "absent")
+        self.assertEqual(
+            args_of(remove)["path"], "{{ ring_controller_host_ledger_writer_key_file }}"
+        )
+        self.assertIn("length == 0", str(remove["when"]))
+        self.assertIs(remove.get("no_log"), True)
+        self.assertIs(remove.get("diff"), False)
+
+    def test_the_writer_key_shape_takes_two_tokens_and_nothing_more(self) -> None:
+        pattern = re.compile(str(role_vars()["ring_controller_host_ledger_writer_key_pattern"]))
+        self.assertTrue(pattern.match("AKIAEXAMPLE wJalrXUtnFEMI/K7MDENG+bPxRfiCY="))
+        for bad in ("AKIAEXAMPLE", "a  b", "a b c", "a\nb", "a b\n", " a b", "a\tb"):
+            self.assertIsNone(pattern.match(bad), repr(bad))
+
     def test_the_key_module_task_is_hidden_and_its_diff_is_off_and_it_is_the_only_one(self) -> None:
         users = [t for t in tasks() if module_of(t) == "ring_controller_host_record_key"]
         self.assertEqual(len(users), 1)
@@ -706,11 +882,16 @@ class InterfaceTests(unittest.TestCase):
             load(ROLE / "meta" / "argument_specs.yml"),
         )["argument_specs"]["main"]["options"]
         defaults = role_defaults()
+        # The writer key is a host_inputs secret: declared with no default, which its
+        # own test holds.
+        spec = {name: option for name, option in spec.items() if name != WRITER_KEY}
         self.assertEqual(sorted(spec), sorted(defaults))
         for name, option in spec.items():
             self.assertEqual(option["default"], defaults[name], name)
             self.assertEqual(option["type"], "str", name)
-            self.assertEqual(defaults[name], "", name)
+            # The endpoint is the account's own origin; every other input stays empty.
+            expected = ENDPOINT_DEFAULT if name == "ring_controller_host_ledger_endpoint" else ""
+            self.assertEqual(defaults[name], expected, name)
             self.assertNotIn("no_log", option, name)
 
     def pattern(self, name: str) -> re.Pattern[str]:
@@ -745,7 +926,42 @@ class InterfaceTests(unittest.TestCase):
             ):
                 self.assertIsNone(pattern.match(bad), bad)
 
-    def test_the_role_takes_exactly_two_inputs_and_none_of_them_is_a_push_input(self) -> None:
+    def test_a_ledger_endpoint_is_an_https_origin_and_nothing_more(self) -> None:
+        pattern = self.pattern("ring_controller_host_ledger_endpoint_pattern")
+        for good in (
+            "https://nbg1.your-objectstorage.com",
+            "https://example.test:8443",
+            "https://a.example.test",
+        ):
+            self.assertTrue(pattern.match(good), good)
+        for bad in (
+            "http://example.test",
+            "https://example.test/",
+            "https://example.test/bucket",
+            "https://user:pw@example.test",
+            "https://user@example.test",
+            "https://example.test?a=b",
+            "https://example.test#f",
+            "https://example.test x",
+            "https://example.test\n",
+            "https://$example.test",
+            "file:///tmp/x",
+            "",
+        ):
+            self.assertIsNone(pattern.match(bad), bad)
+
+    def test_the_writer_key_is_an_optional_secret_with_no_default(self) -> None:
+        """The control: a default, a required flag or a missing no_log on the key goes red here."""
+        option = cast(
+            "dict[str, dict[str, dict[str, dict[str, dict[str, object]]]]]",
+            load(ROLE / "meta" / "argument_specs.yml"),
+        )["argument_specs"]["main"]["options"][WRITER_KEY]
+        self.assertEqual(option["type"], "str")
+        self.assertIs(option["no_log"], True)
+        self.assertNotIn("default", option)
+        self.assertNotIn("required", option)
+
+    def test_the_role_takes_exactly_four_inputs_and_none_of_them_is_a_push_input(self) -> None:
         spec = cast(
             "dict[str, dict[str, dict[str, dict[str, dict[str, object]]]]]",
             load(ROLE / "meta" / "argument_specs.yml"),
@@ -755,6 +971,8 @@ class InterfaceTests(unittest.TestCase):
             [
                 "ring_controller_host_bundle_sha256",
                 "ring_controller_host_bundle_url",
+                "ring_controller_host_ledger_endpoint",
+                "ring_controller_host_ledger_writer_key",
             ],
         )
 

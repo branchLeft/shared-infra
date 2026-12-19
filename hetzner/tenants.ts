@@ -274,9 +274,11 @@ export const appT1PrivateIp = TENANTS_HOST_IPS.appT1;
 
 /**
  * micros1, the host of the storage gateway and our later internal services, is declared
- * only when `micros1Enabled` is true, and it defaults to false: the stack file carries no
- * key for it, so a merge creates no server and no firewall. A server costs money, so
- * switching it on is reviewed on its own, and the apply stays the owner's.
+ * only when `micros1Enabled` is true, and it defaults to false. The stack file switches it
+ * on with `micros1Adopt`: the owner made the server by hand in the Console, so the stack
+ * imports it by id and never creates or replaces it, and creates only its firewall, which is
+ * never attached (`RUNBOOK-adopt-console-servers.md`, "micros1"). A server costs money, so
+ * the switch is reviewed on its own, and the apply stays the owner's.
  * The gateway keeps the one real Object Storage key and the master secret, so micros1
  * never shares a host with the NAT, the jump or tenant code. Any other service on it is our
  * own code, on the private network only, as its own user, and none may read the gateway's

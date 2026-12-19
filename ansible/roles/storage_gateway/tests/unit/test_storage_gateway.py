@@ -569,12 +569,12 @@ class TasksTest(unittest.TestCase):
         self.assertIs(arguments["get_checksum"], False)
         self.assertIs(arguments["follow"], False)
 
-    def test_the_container_environment_file_hides_its_diff_and_the_other_shows_it(self) -> None:
+    def test_both_environment_files_show_their_diff(self) -> None:
         by_name = {str(task["name"]): task for task in tasks()}
-        hidden = by_name["Write the container's environment file of paths and public values"]
-        shown = by_name["Write the unit's environment file of public values"]
-        self.assertIs(hidden["diff"], False)
-        self.assertNotIn("diff", shown)
+        container = by_name["Write the container's environment file of paths and public values"]
+        unit = by_name["Write the unit's environment file of public values"]
+        self.assertNotIn("diff", container)
+        self.assertNotIn("diff", unit)
 
     def test_the_gateway_is_held_on_only_with_every_file(self) -> None:
         by_name = {str(task["name"]): task for task in tasks()}

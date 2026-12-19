@@ -8,11 +8,19 @@
 # R11), which reads the one root-only file the owner places on the host and stops the run if it is
 # missing or unsafe, the host baseline, then the NAT gateway (egress_nat, with
 # egress_nat_gateway_enabled on), then the jump account's key options (ci_jump; it only reports
-# until the owner turns it on in owner_vars/edget.yml). The gateway follows the baseline because its
-# reconciler needs Docker and iptables from it. edget is the gateway of the tenants network, which is
-# not the estate's network (a network does not span hcloud projects), so the switch is on here and
-# on edge1 and nowhere else: one gateway per network, pinned in checks/check_enrolment.py and
-# tested in checks/test_egress_nat_single_gateway.py.
+# until the owner turns it on in owner_vars/edget.yml), then the deploy verifier and the deploy
+# tooling (deploy_tooling, class internal: only edge1 names class gateway), then the edge stack
+# (edge_stack, with edge_stack_profile tenant, so it delivers hetzner/edge-t/stack, which names no
+# hostname). The gateway follows the baseline because its reconciler needs Docker and iptables from
+# it. The edge stack is held back by the owner's switch edge_stack_enabled, which owner_vars/edget.yml
+# ships false: while it is false every task of the role is skipped and nothing about the stack is
+# planned. Turned on, the role needs Docker from the baseline and the compose unit and deploy wrapper
+# from the deploy tooling, and it refuses to run, changing nothing, until the owner has placed
+# /etc/branchleft/edge.env and branchleft-deploy has written edge.image.env (roles/edge_stack/README.md,
+# "How it is delivered"). edget is the gateway of the tenants network, which is not the estate's
+# network (a network does not span hcloud projects), so the switch is on here and on edge1 and
+# nowhere else: one gateway per network, pinned in checks/check_enrolment.py and tested in
+# checks/test_egress_nat_single_gateway.py.
 #
 # The pipeline reaches edge-t in two hops, through edge1 and then through this host's jump account
 # (ws#2899). ci_jump is the same role edge1 applies, with no branch on the host
@@ -23,8 +31,9 @@
 # host's node exporter through) comes next to last, and the host's metrics exporter (node_exporter)
 # is last, so a disk refusal holds nothing back.
 #
-# Not here yet, each with its own change: ci_login and deploy_tooling (the pipeline account on
-# edge-t belongs to the edge-t server's own ticket, ws#2898) and the edge stack (Caddy).
+# Not here yet, with its own change: ci_login (the pipeline account on edge-t belongs to the edge-t
+# server's own ticket, ws#2898). The edge stack comes before the tunnel and the exporter, so a
+# refusal in the tunnel or the exporter cannot hold the stack back.
 #
 # The host's trigger runs this file on a signed checkout with the inventory `localhost,`,
 # which loads no group variables, so every value the roles read comes from vars_files: the
@@ -37,9 +46,94 @@
   vars:
     enrolled_host: edget
     egress_nat_gateway_enabled: true
+    deploy_tooling_host_class: internal
+    edge_stack_profile: tenant
+    # edge-t makes its own /etc/branchleft/edge.env when it is absent (roles/edge_stack README,
+    # "Generated secrets file"); edge1's playbook leaves this false and places its file by hand.
+    edge_stack_generate_env: true
     # The host's journal keeps an entry for at most 30 days, inside the 90 days the
     # website's privacy notice states for server logs. Pinned by checks/test_tenant_host_monitoring.py.
     host_baseline_journal_retention_days: 30
+    # The third-party image register (ansible/checks/third_party_images.yml), passed whole; the role
+    # keeps the rows that name this host (roles/deploy_tooling, deploy_tooling_third_party_register).
+    deploy_tooling_third_party_register:
+      - image: demo-edge@sha256:9dd44edaf5ac542bd4ac1c55d0f761a40b5d5531e31c9b78f5f5477ac325324d
+        hosts: [demo1]
+        route: push
+        check: digest
+      - image: docker.io/binwiederhier/ntfy:v2.28.0@sha256:6ef4b819f722fccdc036af611c4774cfdc2de821ab74fdd48bbf4c9d6f8973da
+        hosts: [edge1]
+        route: push
+        check: digest
+      - image: docker.io/crowdsecurity/crowdsec:v1.8.2@sha256:65b74942f7e7ed5c60fde4ac15fc4ba715904c398c8b16dd451f4907d90347d4
+        hosts: [edge1, edget]
+        route: push
+        check: digest
+      - image: docker.io/grafana/grafana:12.4.9@sha256:615caa575e7272e2f65f423f4c6b2c901334c5ba72bbae71f4bab1b7c3211fe9
+        hosts: [edge1]
+        route: push
+        check: digest
+      - image: docker.io/library/nextcloud:32-apache@sha256:5413dbd0a34e0cd2ba85d9434fb6ef7e9a918c37fd8553f0a419a66981141502
+        hosts: [ops1]
+        route: push
+        check: digest
+      - image: docker.io/library/postgres:16-alpine@sha256:3c5c8892d184f738f4fe282d14ddaa613a38f00f4189d2d94725ebe6f2909ddb
+        hosts: [ops1]
+        route: push
+        check: digest
+      - image: docker.io/library/postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
+        hosts: [ops1]
+        route: push
+        check: digest
+      - image: docker.io/library/redis:7-alpine@sha256:520775a41a63e77e06c73e35d2fd9cc15921a609516818796b4ecbb813078bc7
+        hosts: [ops1]
+        route: push
+        check: digest
+      - image: docker.io/nginxinc/nginx-unprivileged:1.31.7-alpine@sha256:b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e
+        hosts: [edget]
+        route: push
+        check: digest
+      - image: docker.io/prom/alertmanager:v0.34.0@sha256:268d4bf0e4bc0fe6dbdef6a59ce81a2918c88458bf8edf7dd0572ad372a093e6
+        hosts: [edge1]
+        route: push
+        check: digest
+      - image: docker.io/prom/blackbox-exporter:v0.28.0@sha256:43027b43fb785b7c5adc53bd3b5dbc1a258270a2e8aff24f477b45c4e38dac68
+        hosts: [edge1]
+        route: push
+        check: digest
+      - image: docker.io/prom/node-exporter:v1.13.1@sha256:7296504d4ada44b7d7ab4431e27e9f9900d8488f8d55842f4b12ae2704e16dfe
+        hosts: [edge1]
+        route: push
+        check: digest
+      - image: docker.io/prom/prometheus:v3.14.0@sha256:e906cef998316bbe319f98711e1b4d8613ad37e14b08ff831d7036e77b7464f9
+        hosts: [edge1]
+        route: push
+        check: digest
+      - image: ghcr.io/google/cadvisor:v0.60.5@sha256:763aecf1c32c2be8a1a75f9abfc2fc461005c9dbbaa39cb356b354aac1296dbe
+        hosts: [edge1]
+        route: push
+        check: digest
+      - image: ghcr.io/prymitive/karma:v0.134@sha256:479c7bfad3c176b9c35c5a48c2ad8fa72d748f204314daff748fb51488f043da
+        hosts: [edge1]
+        route: push
+        check: digest
+      - image: ghcr.io/twin/gatus:v5.37.0@sha256:094eb186e55235db367e90e9d56140e5897b7044c41de23cde4cc18e6da1242e
+        hosts: [ops1]
+        route: push
+        check: digest
+      - image: ghcr.io/zitadel/zitadel:v4.19.4@sha256:90a3045b80a2b5b395e1e770302076906af3a5911225af7c464b4f3bd00d0a1b
+        hosts: [ops1]
+        route: push
+        check: digest
+      - image: mysql:8.0@sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b
+        hosts: [app1, demo1]
+        route: push
+        check: digest
+      - image: node:26.13.1-alpine@sha256:a90bda2938f2b57112d94ee2e3722c5346efca76e4a034042b5223197567a16c
+        hosts: [app1, ops1]
+        route: push
+        check: digest
+
   vars_files:
     - '{{ playbook_dir }}/includes/pull_trigger_common.yml'
     - '{{ playbook_dir }}/../trust/edget.yml'
@@ -59,7 +153,11 @@
     - role: ../roles/host_inputs # noqa: role-name[path]
     - role: ../roles/host_baseline # noqa: role-name[path]
     - role: ../roles/host_look # noqa: role-name[path]
+    - role: ../roles/owner_login_keys # noqa: role-name[path]
     - role: ../roles/egress_nat # noqa: role-name[path]
     - role: ../roles/ci_jump # noqa: role-name[path]
+    - role: ../roles/deploy_verifier # noqa: role-name[path]
+    - role: ../roles/deploy_tooling # noqa: role-name[path]
+    - role: ../roles/edge_stack # noqa: role-name[path]
     - role: ../roles/tenant_scrape_tunnel # noqa: role-name[path]
     - role: ../roles/node_exporter # noqa: role-name[path]

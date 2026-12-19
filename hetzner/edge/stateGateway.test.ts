@@ -26,12 +26,7 @@ const DETECT_ONLY: EdgePosture = {
 const STATE_HOSTNAME = 'state.branchleft.co.uk';
 const registryEntry = sites.find((entry) => entry.name === 'state-gateway');
 
-/**
- * The registry entry with the two values this repository does not hold (the
- * gateway host's address and the state listener's port) filled in by a
- * stand-in. The stand-in is `app1` on an unused port: the real host is not in
- * the address plan yet, and this test must not invent an address for it.
- */
+/** See stateGateway.test.comments.md, block 1. */
 const named = (overrides: Partial<EdgeSite> = {}): EdgeSite => ({
   ...(registryEntry as EdgeSite),
   hostnames: [STATE_HOSTNAME],

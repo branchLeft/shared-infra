@@ -1,0 +1,159 @@
+---
+# Applies the role on a fresh container with the owner's switch on, then applies it again. The
+# second run must leave the identity's checksum where the first run put it (verify.yml repeats the
+# check on the bytes). Nothing here prints the identity: its checksum is the only thing compared.
+- name: Converge
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Apply the role as the owner turns it on for a host
+      ansible.builtin.include_role:
+        name: branchleft.host_age_identity
+      vars:
+        host_age_identity_enabled: true
+
+    - name: Read the identity's checksum after the first run
+      ansible.builtin.stat:
+        path: /etc/branchleft/host-age/identity.txt
+        checksum_algorithm: sha256
+      register: host_age_identity_first
+      when: not ansible_check_mode
+
+    - name: Apply the role a second time
+      ansible.builtin.include_role:
+        name: branchleft.host_age_identity
+      vars:
+        host_age_identity_enabled: true
+
+    - name: Read the identity's checksum after the second run
+      ansible.builtin.stat:
+        path: /etc/branchleft/host-age/identity.txt
+        checksum_algorithm: sha256
+      register: host_age_identity_second
+      when: not ansible_check_mode
+
+    - name: Refuse a second run that changed the existing identity
+      ansible.builtin.assert:
+        that:
+          - host_age_identity_second.stat.checksum == host_age_identity_first.stat.checksum
+        quiet: true
+        fail_msg: The existing identity changed on the second run.
+      when: not ansible_check_mode
+
+    # The orphan case: the identity is gone but the public half remains. The role must refuse, write
+    # no new identity, and leave the public half as it was. The original identity is then put back
+    # byte for byte, so verify.yml checks the one the first run made. No task prints the identity.
+    # cp -p keeps the mode and bytes. creates: makes a second run leave an existing backup alone.
+    # The whole case is skipped in check mode (ANS-10 reason: a command in check mode does not run,
+    # so there is no identity to keep aside and no file to remove or restore; the converge step, which
+    # applies for real, runs the case). Without this guard the check-fresh converge failed at the aside
+    # assert, because the copy never ran.
+    # The case runs once per container. Molecule's idempotence step re-runs this playbook, and the case
+    # changes files on every run, so a marker written at its end makes that re-run skip it (stated
+    # reason: the case is a test fixture, not part of the role's idempotence).
+    - name: Look for the marker that the orphan case already ran
+      ansible.builtin.stat:
+        path: /root/host-age-orphan-case.done
+      register: host_age_identity_orphan_marker
+
+    - name: Run the orphan case, which changes the identity and so only runs when applying once
+      when:
+        - not ansible_check_mode
+        - not host_age_identity_orphan_marker.stat.exists
+      block:
+        - name: Keep the identity aside for the orphan case
+          ansible.builtin.command:
+            argv:
+              - cp
+              - -p
+              - /etc/branchleft/host-age/identity.txt
+              - /root/host-age-identity.bak
+            creates: /root/host-age-identity.bak
+          register: host_age_identity_aside
+          changed_when: host_age_identity_aside.rc == 0
+          no_log: true
+          diff: false
+
+        - name: Read the aside copy, without its bytes
+          ansible.builtin.stat:
+            path: /root/host-age-identity.bak
+          register: host_age_identity_aside_stat
+
+        - name: Check the aside copy exists and is root-only mode 0600
+          ansible.builtin.assert:
+            that:
+              - host_age_identity_aside_stat.stat.exists
+              - host_age_identity_aside_stat.stat.mode == '0600'
+            quiet: true
+            fail_msg: The identity could not be kept aside before the orphan case; nothing was removed.
+
+        - name: Remove the identity, leaving the public half in place
+          ansible.builtin.file:
+            path: /etc/branchleft/host-age/identity.txt
+            state: absent
+
+        - name: Apply the role with the identity gone
+          block:
+            - name: Apply the role again, expecting it to refuse
+              ansible.builtin.include_role:
+                name: branchleft.host_age_identity
+              vars:
+                host_age_identity_enabled: true
+          rescue:
+            - name: Record that the role refused
+              ansible.builtin.set_fact:
+                host_age_identity_orphan_refused: true
+
+        - name: Refuse an orphan case that was not refused
+          ansible.builtin.assert:
+            that:
+              - host_age_identity_orphan_refused | default(false) | bool
+            quiet: true
+            fail_msg: The role did not refuse a missing identity beside a published public half.
+
+        - name: Confirm no new identity was written
+          ansible.builtin.stat:
+            path: /etc/branchleft/host-age/identity.txt
+          register: host_age_identity_orphan_after
+
+        - name: Refuse a run that wrote a new identity
+          ansible.builtin.assert:
+            that:
+              - not host_age_identity_orphan_after.stat.exists
+            quiet: true
+            fail_msg: A new identity was written beside the published public half.
+
+        - name: Put the original identity back byte for byte
+          ansible.builtin.command:
+            argv:
+              - cp
+              - -p
+              - /root/host-age-identity.bak
+              - /etc/branchleft/host-age/identity.txt
+          changed_when: true
+          no_log: true
+          diff: false
+
+        - name: Check the restored identity exists and is root-only mode 0600
+          ansible.builtin.stat:
+            path: /etc/branchleft/host-age/identity.txt
+          register: host_age_identity_restored
+
+        - name: Refuse a restore that left the identity missing or open
+          ansible.builtin.assert:
+            that:
+              - host_age_identity_restored.stat.exists
+              - host_age_identity_restored.stat.mode == '0600'
+            quiet: true
+            fail_msg: The identity was not restored root-only after the orphan case.
+
+        - name: Remove the backup
+          ansible.builtin.file:
+            path: /root/host-age-identity.bak
+            state: absent
+
+        - name: Record that the orphan case ran, so the idempotence re-run skips it
+          ansible.builtin.file:
+            path: /root/host-age-orphan-case.done
+            state: touch
+            mode: '0600'

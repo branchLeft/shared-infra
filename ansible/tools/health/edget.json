@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "host": "edget",
+  "units": ["node_exporter.service", "branchleft-host-egress.service", "branchleft-nat.service"],
+  "timers": [
+    {
+      "timer": "branchleft-host-egress.timer",
+      "service": "branchleft-host-egress.service"
+    },
+    {
+      "timer": "branchleft-docker-image-prune.timer",
+      "service": "branchleft-docker-image-prune.service"
+    }
+  ],
+  "compose": [
+    {
+      "instance": "edge",
+      "services": ["caddy", "crowdsec", "media-cache"]
+    }
+  ],
+  "ports": [],
+  "tenants": false,
+  "removed": {
+    "compose": [],
+    "timers": [],
+    "units": [],
+    "ports": []
+  }
+}

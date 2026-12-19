@@ -13,6 +13,7 @@
       vars:
         broker_tunnel_client_demo1_address: '{{ case.address }}'
         broker_tunnel_client_demo1_host_key: '{{ case.host_key }}'
+        broker_tunnel_client_container_bind_address: '{{ case.bind | default("") }}'
   rescue:
     - name: 'Keep the refusal ({{ case.name }})'
       ansible.builtin.set_fact:

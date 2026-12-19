@@ -118,14 +118,10 @@ step that adds the twelfth key, as root on the host:
 `python3 -I seed_host_inputs.py --host edge1 --set ci_jump_user`. Do not run the fill step with `--replace` between a `--set` and the apply that delivers it:
 the fill reads the live files, which still hold the old value.
 
-The broker tunnel's two ops1 inputs (`broker_tunnel_client_demo1_address`,
-`broker_tunnel_client_demo1_host_key`) are optional and set-only: the fill never asks for them,
-and the owner adds each once with `--host ops1 --set KEY` when the tunnel is turned on.
-
 The provisioning controller's two jump account names on ops1
 (`provisioning_controller_host_edge1_jump_user`, `provisioning_controller_host_edget_jump_user`) and
 the address of the demo tenant's Ghost owner (`provisioning_controller_host_demo_tenant_owner_email`)
-are optional and set-only in the same way. The fill never asks for them; each is typed once, at a hidden
+are optional and set-only. The fill never asks for them; each is typed once, at a hidden
 prompt, with `--host ops1 --set KEY` (run as root on ops1, after the apply that delivers this tool and
 the loader row). Each name is never printed. Run them one at a time:
 
@@ -133,6 +129,15 @@ the loader row). Each name is never printed. Run them one at a time:
 python3 -I /var/lib/pull-trigger/current/ansible/tools/seed_host_inputs.py --host ops1 --set provisioning_controller_host_edge1_jump_user
 python3 -I /var/lib/pull-trigger/current/ansible/tools/seed_host_inputs.py --host ops1 --set provisioning_controller_host_edget_jump_user
 python3 -I /var/lib/pull-trigger/current/ansible/tools/seed_host_inputs.py --host ops1 --set provisioning_controller_host_demo_tenant_owner_email
+```
+
+The ledger writer key (`ring_controller_host_ledger_writer_key`) is typed the same way, once, as one hidden line:
+the Proton Pass entry's access key id, one space, then its secret key. The role writes the two-line key file
+(`/etc/branchleft/ring-controller/ledger-writer/ledger-writer.key`, `0400`, owned by `ring-controller`, in a `0700` directory of its own) from it. Until it is
+set, the ledger is off and the ops1 run goes on.
+
+```text
+python3 -I /var/lib/pull-trigger/current/ansible/tools/seed_host_inputs.py --host ops1 --set ring_controller_host_ledger_writer_key
 ```
 
 `--set tenant_compose_stacks`, on a host whose row holds the key (none does yet, so today it is
@@ -350,9 +355,24 @@ check's fixed steps, then prints named fields from them. The answer is in the jo
 world-readable because this repository is public, so it holds fixed fields and nothing else (below).
 
 **One home.** `host_look.py` holds the list of hosts (`app1`, `appt1`, `db1`, `dbt1`, `demo1`,
-`ops1`; never `mx1`, and `edge1` only as the jump), the table of checks and the schema of the fields
-each may print. It is the
+`edge1`, `edget`, `micros1`, `ops1`; never `mx1`), the table of checks and the schema of the fields
+each may print. The jump chain is cut by host name: `edge1` connects with no jump, `edget` connects
+through `edge1` alone, and every other host through the full chain. The target's address must be the one
+its own jump secret names (`SSH_JUMP_HOST` for `edge1`, `SSH_JUMP2_HOST` for `edget`); a mismatch is
+refused, never routed through `edge1` quietly. It is the
 program on the host and the list the workflow's two menus must equal (a test holds them equal).
+
+**Host keys.** The client checks each host key strictly, against the repository secret `ANSIBLE_KNOWN_HOSTS`
+and, beside it, `look_known_hosts` in this directory: one `NAME ssh-ed25519 KEY` line per host, public
+keys only, by the look's host name and never an address (the repository is public). The client joins
+each name to the address it already holds in its own secrets (the target's by its name, `edge1` as the
+first jump, `edget` as the second hop) when it writes the temporary known-hosts file, so a line for one
+host never vouches for another's address. A line comes from the delivery, not from the look: the
+`host_look` role, run on the host by the gated pull, compares the line with the host's own
+`/etc/ssh/ssh_host_ed25519_key.pub` and stops that host's run when they differ, and for a host with
+no line its key is in the plan log as the look fact `NAME-ssh-host-key`. See the role's README, "Host keys". A malformed file
+refuses every look (`the-committed-host-keys-are-malformed`); `test_host_look.py` holds the file in the
+repository to the format and to the look's host list.
 
 **What a step is.** One of seven typed kinds (the last two are described under "Named reads"): a command as an argument list (`systemctl is-active` and
 `show` of named properties of named units, `docker ps` and `docker image ls`, `journalctl -u UNIT -n
@@ -389,14 +409,44 @@ database host's, `db_entry_created`, `db_entry_created_undelivered` and `db_entr
 approvals relay, `relay_runs_added`, `relay_approvals_added`, `relay_runs_unchanged` and
 `relay_runs_refused`. A line of another verb or result is counted nowhere.
 
+**The controller's run history.** `controller-pass` also reads one file on ops1, the controller's
+`/var/lib/branchleft/provisioning-controller/run-state.jsonl` (the named read `run-state`), for what
+the journal at `-n 200` no longer reaches: whether an approval's run ended in `run-complete`, and its
+step counts. It prints `run_state_status` (`ok`, or one word for why the file was not read),
+`run_state_lines` (lines of the controller's own shape), `run_state_lines_refused` (any other line, but
+for a last line with no newline, which is a write that never finished and is ignored as the executor
+ignores it), `run_state_approvals`, `run_state_approvals_run_complete`, and `run_state_first_record`
+and `run_state_last_record` (UTC, to the second). Then, by position (the order each approval first
+appears, the last 20 shown) and never by id, `run_state_N_*`: `final` (the approval's last event, one
+of the eight the controller writes), `tenant` (`demo-tenant` when its step keys name the register
+entry that keeps the demo slot, else `other`, `unknown`, `mixed` or `none`), `steps_complete` and
+`steps_not_applicable` (steps whose last done record is that event, each counted once), `steps_failed`,
+`attempts_failed`, `digest_mismatches`, `run_complete_records`, `last_failure` (the word of
+`STEP_FAILURE_WORDS` for the last failed step, else `other`, or `none`) and `last_record`. Steps a
+later pass found already done ("skipped" in the journal) are not recorded in the file, so they are not
+printed; a complete run's `steps_complete` plus `steps_not_applicable` is its whole plan. A line is
+accepted only when its approval id, time, event and step key (`TENANT/STEP`, the step one of the
+controller's) have the controller's shapes; no id, key, digest, reason or tenant id is printed.
+
 **Digests of delivered files.** `files-sha256` and `delivery` print `sha256_<name>` for each file in
-`DIGEST_FIELDS`: a 64-digit digest, or `absent`, `not-regular`, `too-large` or `unreadable`. To show a
+`DIGEST_FIELDS`: a 64-digit digest, or `absent`, `not-regular`, `too-large` or `unreadable`. `files-sha256`
+also prints `export_bundler_source_commit`: the commit id the export bundler was built from, read from
+`/root/export-bundler/COMMIT` (the role writes it as `export_bundler_source_sha`). It is the id itself, 40
+lower-case hex, or `absent` (no file) or `malformed`. `malformed` covers every other case: text that is not a
+commit id, a symlink, a file that is not regular, a file over 256 bytes, and an unreadable file. The text of
+a malformed file is never printed. Compare it with the pinned `export_bundler_source_sha` in the role's `defaults/main.yml` and with the
+ghost-platform main commit it names; the digests show the bytes beside it. To show a
 delivery, compute `git show <commit>:<path in the repository> | shasum -a 256` for the commit that was
 applied (or hand-delivered) and compare. Three are for ghost-platform and website files that no
 gated apply renders: `sha256_db_bounded_snapshot` and `sha256_db_rewrite_media_links` (db1,
 `/opt/branchleft/db/provision/`, the file `db/provision/` holds on `main`) and `sha256_website_compose`
 (app1, `deploy/compose.yml` of the website repository). A file that a role renders from a template (db1's
-`compose.yml`) is not listed: its digest equals no file on `main`. A listed file must sit directly in
+`compose.yml`) is not listed: its digest equals no file on `main`. edge1's monitoring stack lists
+three byte copies the `monitoring_stack` role delivers: `sha256_edge1_alertmanager_template`,
+`sha256_edge1_prometheus_alerts` and `sha256_edge1_prometheus_config` (compare with the file of the
+same name under `hetzner/monitoring/stack/`; the config is whichever of the role's two renderings it
+chose). Only the stack's `alertmanager` and `prometheus` directories are listed, never its root or
+`ntfy` and `grafana`. A listed file must sit directly in
 one of `DIGEST_DIRECTORIES` and must not be named like a secret (`SECRET_FILE_NAME`), checked by
 `assert_digest_path` on every digest step; a path outside both stops the check before any file is
 opened. Adding a file is a row in `DIGEST_FIELDS`, and a directory is a row in `DIGEST_DIRECTORIES`.
@@ -410,20 +460,124 @@ or has any component named like a secret (`SECRET_FILE_NAME`). The guard is not 
 added by naming its exact path in `FACT_FILES`, and `test_host_look.py` pins the whole table. The text
 of a file read this way is parsed in memory and never printed, and a link is not read (the resolver
 file is the one exception: it is a link to the resolver's stub on most hosts, and is read only).
+The one exemption from the secret rule is the read `jump-keys`, whose one file is the jump hosts' key
+file, `/etc/ssh/authorized_keys.d/branchleft-jump` (`JUMP_KEY_FILE`, the ci_jump role's
+`ci_jump_key_file`): its directory is named `authorized_keys.d`, which `SECRET_FILE_NAME` matches. The
+exemption (`FACT_PATH_EXEMPTIONS`) is by the read's name and that whole path together; the same path
+under another name, and any other path under this name, are still refused, and the path must still be
+clean. `NamedReadGuardTests` pins both, and holds a red-then-green test that a widened exemption would
+read another file in that directory.
 
 Which check shows which field, with no new check name (the workflow's menu is unchanged):
 
-| Check                      | Fields added                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `controller-pass` (ops1)   | `tenant_ids_*`: whether the controller's register and the API's demo register carry the same tenant ids (`tenant_ids_match`, `_both`, `_controller_only`, `_demo_only`, the entry counts and `tenant_ids_controller_demo_slot_entries`), never an id. `essentials_requests_*` and `essentials_pending_demo_tenant` / `_other_tenant`: the API's pending Essentials requests, by whether the tenant is in the demo register.  |
-| `delivery`, `files-sha256` | `sha256_db_extract_tenant_binlog` (db1), `sha256_demo_slot_wrapper`, `sha256_demo_go_live`, `sha256_demo_render_site` (demo1; the last two are read through the `current` link of the release directory).                                                                                                                                                                                                                    |
-| `delivery` (demo1)         | `demo_edge_*`: the staged candidate of the demo edge's site file, as the count of its site blocks, of its federation refusal matchers (one per slot) and of those that name exactly the ActivityPub, WebFinger and NodeInfo paths, of the handlers that answer 404 for them, and of any other line that names one of the paths (`demo_edge_federation_other_lines`, which is 0 when nothing could serve one).                |
-| `units`, `unit-status`     | The demo egress unit and its dead-man revert timer, and the host-egress service and timer, join `UNITS` like the others (active, since, restarts). The revert timer is a transient unit: `inactive` is no apply waiting to be confirmed.                                                                                                                                                                                     |
-| `unit-status`              | `broker_sandbox_*`: the broker unit's loaded sandbox, as `systemctl show` of four properties: `protect_system`, the counts of writable and read-only paths, whether `/var/lib/docker/volumes` and `/run/branchleft` are writable, and whether systemd needs a reload. It is the loaded unit, not the running process's namespace: compare it with the broker's `since` time.                                                 |
-| `containers`               | `docker_server_major`: the Docker server's major version number.                                                                                                                                                                                                                                                                                                                                                             |
-| `image-digests`            | `image_N_revision`: the revision label of the Nth listed image, or `none`.                                                                                                                                                                                                                                                                                                                                                   |
-| `etc-branchleft`           | `run_branchleft_*`: the slot wrapper's lock directory as a listing, with `run_branchleft_files_not_private` (lock files that are not root-owned and closed to group and others). `counter_volume_*`, `counter_file_*` and `run_branchleft_dir_*`: kind, mode, owner uid and group gid of the website's counter volume directory and its counter file (app1) and of the lock directory, by `lstat`; the file is never opened. |
-| `listeners`                | `default_route_v4_*` and `default_route_v6_count`: how many default routes the kernel holds and the kind of each IPv4 gateway (`onlink`, `private`, `public`, `loopback`, `link-local`, `other`) and its metric; `resolver_nameservers_*`: the resolver file's nameservers counted by kind of address. No address is printed.                                                                                                |
+| Check                      | Fields added                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `controller-pass` (ops1)   | `tenant_ids_*`: whether the controller's register and the API's demo register carry the same tenant ids (`tenant_ids_match`, `_both`, `_controller_only`, `_demo_only`, the entry counts and `tenant_ids_controller_demo_slot_entries`), never an id. `essentials_requests_*` and `essentials_pending_demo_tenant` / `_other_tenant`: the API's pending Essentials requests, by whether the tenant is in the demo register.                                                                                                                                                                                                                                                                                                                                                                                                |
+| `delivery`, `files-sha256` | `sha256_db_extract_tenant_binlog` (db1), `sha256_demo_slot_wrapper`, `sha256_demo_go_live`, `sha256_demo_render_site` (demo1; the last two are read through the `current` link of the release directory).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `delivery` (demo1)         | `demo_edge_*`: the staged candidate of the demo edge's site file, as the count of its site blocks, of its federation refusal matchers (one per slot) and of those that name exactly the ActivityPub, WebFinger and NodeInfo paths, of the handlers that answer 404 for them, and of any other line that names one of the paths (`demo_edge_federation_other_lines`, which is 0 when nothing could serve one).                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `units`, `unit-status`     | The demo egress unit and its dead-man revert timer, and the host-egress service and timer, join `UNITS` like the others (active, since, restarts). The revert timer is a transient unit: `inactive` is no apply waiting to be confirmed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `unit-status`              | `broker_sandbox_*`: the broker unit's loaded sandbox, as `systemctl show` of four properties: `protect_system`, the counts of writable and read-only paths, whether `/var/lib/docker/volumes` and `/run/branchleft` are writable, and whether systemd needs a reload. It is the loaded unit, not the running process's namespace: compare it with the broker's `since` time.                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `containers`               | `docker_server_major`: the Docker server's major version number.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `image-digests`            | `image_N_revision`: the revision label of the Nth listed image, or `none`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `etc-branchleft`           | `run_branchleft_*`: the slot wrapper's lock directory as a listing, with `run_branchleft_files_not_private` (lock files that are not root-owned and closed to group and others). `counter_volume_*`, `counter_file_*` and `run_branchleft_dir_*`: kind, mode, owner uid and group gid of the website's counter volume directory and its counter file (app1) and of the lock directory, by `lstat`; the file is never opened. `journey_dir_*`: on ops1, the journey directory as a listing (`journey_dir_files` is 2 once both the test user's password file and the mail sink read token exist; `journey_dir_files_not_private` is 0 while each is root-owned and closed to group and others). It prints no name, and no mtime: the token's name is refused as a named read by the secret-name rule, which is not widened. |
+| `listeners`                | `default_route_v4_*` and `default_route_v6_count`: how many default routes the kernel holds and the kind of each IPv4 gateway (`onlink`, `private`, `public`, `loopback`, `link-local`, `other`) and its metric; `resolver_nameservers_*`: the resolver file's nameservers counted by kind of address. No address is printed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+
+**`ssh-effective`** is a check of its own (it is in the workflow's menu). It runs `sshd -T` and
+`sshd -V`, each as the one exact argument list and nothing else (no `-f`, no `-C`, no path, user or
+address), and prints `openssh_major` and `openssh_minor` (the version), `kexalgorithms` (the key
+exchange the daemon resolves across every drop-in, as names from the closed list `KEX_NAMES`, any other
+name printed as `other`), `kexalgorithms_lines`, `kex_count`, `kex_other`, `kex_post_quantum_first` (a
+hybrid is first) and `kex_curve25519_offered` (a client without a hybrid can still connect). Nothing
+else that `sshd -T` prints (a key path, a user, an address, a banner) is printed. The exit code of
+either command is printed only when it is not 0.
+
+**`portal-settings`** is a check of its own (it is in the workflow's menu, which is why its PR is an owner merge). It reads the portal database on ops1 in two fixed statements, by the same `docker exec` shape as the migrations read in `controller-pass`: `portal_settings_migration_recorded` (the 0021 migration's hash is in drizzle's record), `portal_settings_columns_present` (of the register's nine settings and placement columns), `portal_history_table`, `portal_history_status` (`read`, `absent` or `unreadable`), `portal_history_rows` (the count only, printed when the table is there), `portal_tenant_role` and `portal_tenant_history_update` / `_delete` (whether the tenant role holds UPDATE or DELETE on the history, column grants included, which the answer expects to be `false`). No tenant, value or role password is read into the output.
+
+**`journal-ssh-keys`** is a check of its own (it is in the workflow's menu). It is one
+`journalctl -u ssh.service -n 5000 --no-pager -o short-iso --grep='Accepted \w+ for '`: the last 5000
+accepted logins, not the last 5000 lines, so the failed attempts a public host collects do not crowd
+a key that logs in rarely out of the window (the first and last entry times say how far back it
+reaches). That is the one journal read wider than 500 lines, and it is allowed by exact match:
+`_assert_journalctl` lets `JOURNAL_ACCEPTED_GREP` (no other `--grep`, and not twice) only for `-u
+ssh.service`, only up to `JOURNAL_WIDE_MAX_LINES`; every other journal read stays at 500
+(`JournalWindowGuardTests`, with a red-then-green test for the unit and the bound). It prints, for each distinct
+accepted key, source and account, one row `ssh_key_N_*`: `fingerprint` (the SHA256 fingerprint of
+the key's public half, 43 characters and no more; for a certificate login, the certificate's own),
+`label` (`controller` or `ci` when the fingerprint is in the closed table `KEY_LABELS`, else
+`other`), `source` (`edget` when the address is the second hop's, the one entry in `KEY_SOURCES`,
+else the kind of the address: `private`, `loopback`, `public`, `link-local`, `other`), `user` (the
+account when it is in the closed list `KEY_ACCOUNTS`, else `other`) and `count`. At most 60 rows;
+`journal_ssh_keys_groups` is how many there were. `journal_ssh_keys_accepted`,
+`_accepted_with_key` and `_accepted_without_key` count the accepted logins (a password login has
+no key and no row), and the entry counts and first and last times are those of every journal check.
+A line counts only when `Accepted` starts sshd's message (a refused user named `Accepted` does not
+make a login), and an IPv4-mapped IPv6 source is read as its IPv4 address. No address, no port and no account name outside the list is printed; a test holds each table equal
+to the repository's own copy (the second hop's owner variables and the roles' account names). The
+jump account's name is held out of this public repository, so a login as it prints `other`.
+Each host shows its own sshd: app-t1 and db-t1 show the controller's key arriving from `edget`, and
+edge1 and edge-t show it accepted by the jump account (printed as `other`, as its name is held out).
+
+**`journal-deploy`** (ops1) reads the deploy wrapper's refusals. `branchleft_deploy.py` writes each
+refused or failed deploy to the journal under the tag `branchleft-deploy` as `'<stack>': refused:
+<error>`. The check is `journalctl -t branchleft-deploy -n 20 --since=-14d`: the newest 20 entries in
+the last 14 days. It prints the usual journal counts, then `journal_deploy_refusals` and, for each
+refusal in those entries, `journal_deploy_refusal_<n>_at` (UTC), `_stack` (the stack when it is a
+valid stack name, else `other`) and `_class`, one closed word for the message. The message is never
+printed. `DEPLOY_REFUSAL_WORDS` in `host_look.py` holds one pattern per distinct message the wrapper
+can raise, and `other` is any text no pattern matches. Two raises with the same text share a word
+(`login_needed`), and a raise that only adds a prefix to another's message carries that message's
+word. `DeployRefusalTests` reads every raise in the wrapper's source and holds each to a word, so a
+new raise without a pattern fails the tests. A rollback line is not a refusal and is not counted.
+
+The same check reads the jump hosts' key file (the named read `jump-keys`) and prints the
+controller's line of it, and nothing else of the file: `jump_keys_state` (`ok`, `absent`,
+`unreadable`, `not-regular` or `too-large`; every host but edge1 and edge-t has no such file, so
+prints `absent`), `jump_controller_key_lines` (how many lines of the file hold the controller's
+key, found by the SHA256 fingerprint of each line's key, computed here; the other keys' lines are
+never looked at beyond that), `jump_controller_key_fingerprint` (only when a line was found, and
+only ever `CONTROLLER_FINGERPRINT`: the schema accepts no other), `jump_controller_key_permitopen_count`
+and `jump_controller_key_permitopen_N`: each `permitopen` option of those lines, as a label from the
+closed table `PERMITOPEN_TARGETS` (`edget:22`, `appt1:22`, `dbt1:22`), else `other`; an address, a
+port outside the table or a name is never printed. Options are read as sshd reads them: a
+`permitopen` inside another option's quoted value is not a target. The expectation: on edge1 the
+controller's line has one target, `edget:22`; on edge-t, two, `appt1:22` and `dbt1:22`; any `other`,
+or a count that differs, is the controller's key reaching more than the design says. A test holds the
+table, the file path and each host's expected destinations equal to the role's variables and the two
+jump hosts' owner variables. This is the file's `permitopen` set, not what sshd effectively allows
+(a `Match` block or another file could still narrow or widen it); `ssh-effective` and the role's own
+read-back cover the rest. The first and last entry times are the earliest and the latest of the
+window, whichever order `journalctl` lists them in (`JournalReachTests`).
+
+`controller-pass` also prints `readable_approvals`: the count the provisioning controller prints on
+each database-backed pass (`{"readable_approvals":N}`, the rows of the approvals table its database
+role can read), or the word `unreadable` when it could not read them. It is the latest such line in
+the controller's journal. A number is a non-negative integer of at most nine digits; anything else
+(text, a boolean, a negative or fractional number, an object) is refused, never printed, and counted
+in `fields_rejected`. No line, row, id, tenant or database message is printed. A journal with no such
+line prints no field (a controller that does not print it yet).
+
+`controller-pass` also reads the portal database once, by `docker exec` of a fixed `sh -c` script into
+`control-plane-db-1` (the one `docker exec` the look runs; `PORTAL_DB_ARGVS` holds it by exact match).
+The script passes the password by its variable name inside the container, asks the server for a
+read-only session, and prints one line that is read, never shown: `database_migrations_applied` (the
+count in drizzle's migration table), `database_migrations_last_applied` (its last UTC time), and the
+flags `database_approval_table`, `database_controller_role` (`portal_controller`) and
+`database_controller_login` (`portal_controller_login`). drizzle keeps no migration names, only a
+hash and a time, so names cannot be printed. Any other answer prints `database_status: unreadable`
+and nothing else.
+
+`backup-status` (ops1) is one named read, no command: the two metric
+files the control-plane backup program writes in `/var/lib/branchleft/backup-worker-exporter`. It
+prints the metric file states, the UTC times of the last `shipped_offsite` and `verified_on_host`
+stages, the age of the newest stored copy in whole hours (`backup_shipped_offsite_age_hours`), the
+last failure time, and `backup_failed_after_last_ship`. A file that is not `ok` prints its state word
+and no time. The program records no restore or offsite-check result on the host, so none is printed.
+
+`resources` (any host) is one named read, no command: `/proc/meminfo` and `statvfs` of `/`,
+`/var/backups` and `/var/lib/docker`. It prints `mem_total_mib`, `mem_available_mib`, `swap_total_mib`
+and `swap_free_mib` (MiB), and for each filesystem its `_total_mib` and `_free_mib`, where free is the
+space an unprivileged user may use. A value that cannot be read, and a path that does not exist, prints
+`absent`; no path is printed. `/` is allowed for this read alone.
 
 Second batch, the same rules (no new check name). `delivery` (demo1) prints `demo_content_volumes`,
 `demo_content_media_files` and `demo_content_media_capped`: the file count under `images`, `media`
@@ -444,7 +598,8 @@ verb in the app host's journal.
 Not shown by any field, by design: a tenant's active theme (it is a row in the tenant's database, which
 no read-only look opens), the report of the demo host's secret-holder scan (the scan runs inside a
 gated apply and keeps no report file; the look cannot rerun it, because it reads file content for
-secrets), the permit list of an entry host's key on the edge (the edge is not a look host), the demo
+secrets), the permit list of every key but the controller's on the edge (only the controller's line of
+the jump key file is read, by `journal-ssh-keys`), the demo
 gate and the edge's unit (neither has a unit name in the delivered code yet), the export directory of
 a promotion (an operator's `--dest-dir`, not a fixed path), and a growing or killed process's behaviour.
 
@@ -488,6 +643,27 @@ a promotion (an operator's `--dest-dir`, not a fixed path), and a growing or kil
   (`program-missing`, `owner`, `container-not-running`, ...), `none` for a done line, `other` for
   any word outside `ENTRY_REASON_WORDS`, which a test holds equal to the entry program's own words.
   Never a slug or a line's text.
+
+**Fourth batch: the health collector's journal (a new check name and two listed units).**
+
+- `journal-health` (ops1) is the `journalctl -u branchleft-health-collect.service -n 200` read, like
+  the other journal checks, and prints the usual `journal_health_*` counts and first and last entry
+  times. From the collector's own `health: run done: recorded=N unknown=N left_out=N failed=N` lines
+  (one per run, once a minute when its timer runs) it also prints `journal_health_runs`,
+  `journal_health_last_run` (UTC) and the four counts of the last run as
+  `journal_health_last_recorded`, `_unknown`, `_left_out` and `_failed`; and
+  `journal_health_tenants_recorded`, the count of the per-tenant `recorded` lines. No tenant slug,
+  address, version or reading is read out. A run line must be exactly the collector's, so a line that
+  carries anything more is not a run. `branchleft-health-collect.service` and `.timer` join `UNITS`, so
+  `units` and `unit-status` show whether the timer is active and the service's last result. The
+  collector reports what it wrote; this look does not read the database.
+
+**Fifth batch: the backup, binlog-pull and warm-up units (no new check name).** `branchleft-binlog-pull`
+(service and timer), `branchleft-control-plane-backup` (service, timer and its `-failed` unit) and
+`warmup-controller` (service and timer, the stage controller's timer too) join `UNITS`. `units` and
+`unit-status` then show whether each timer is active and each service's last result, through the
+existing `systemctl is-active`, `status` and `list-timers` reads. Nothing is started, stopped or read
+from the units' files.
 
 **What bounds it.** The sudoers grant is the one program with no argument (`SUDOERS_LINES`), so the
 look account can run nothing else as root, and the program accepts one check name and nothing else
@@ -534,3 +710,953 @@ the `backup_worker` role); wiring a host to call this tool is a separate change.
 **Sabotage.** `test_restore_order.py` runs the ordering test against a stand-in that sorts by slug
 alone (the Professional site is not first, red) and against the tool (first, green). The tests also
 hold the default window to 7 and a wider window to be a parameter, not a constant.
+
+## health_gate.py: is the host healthy after a release?
+
+    health_gate.py --mode apply|step|return|check --commit SHA --manifest FILE --state-dir DIR
+                   [--tenants-file FILE]
+
+Runs on the host, from the checkout being applied, after a release. The pull program calls it only on a
+host whose `pull_trigger_health` is `report` (see `ansible/roles/pull_trigger/README.md`, "The health
+report"), and it writes the answer to its log and changes nothing else. No host sets that yet. Standard
+library only, no network.
+
+**The answer.** Standard output is exactly one line, `health=green|red|known-red count=N`. Only
+`health=green` with exit status 0 is healthy: a missing line, a usage error, a timeout, a crash or
+an answer the gate cannot read is never green. `--help`, a mistyped option or a missing one prints
+nothing on standard output (argparse's usage goes to standard error) and exits 2. Exit status: 0
+green, 10 known-red, 30 red, 20 refused (`--mode check`: the gate never runs in a plan, prints
+nothing and touches nothing), 2 usage. `count` is the number of new reds for red, the number of
+known reds for known-red, 0 for green. Every name goes to the journal (syslog tag `health-gate`), a
+tenant stack only as `tenant#INDEX`.
+
+**How it judges.** The gate reads what the host must be running from the manifest, and reads the host
+through one small interface (systemctl, the compose and Docker reads, the socket table). Green needs
+three good reads in a row and sixty seconds in which no restart count rose above its value at the
+first read. A line of host output the reader cannot parse is red.
+
+The baseline is the red set held in the host's last-good record, never the host as it is now. A red
+is `known-red` only if the record holds the same name and the same failure signature. With no
+record every red is red. A compose instance or timer the record holds and the host lacks now is red
+unless a committed removal list (or, for a tenant stack, the file `tenant_compose` writes) names
+it, as is a unit, a port or any name the record holds that the new manifest no longer lists.
+
+The verdict is stored per commit when the host was really observed; a stored red is never turned
+green, and a stored green is replayed only while the last-good record names that same commit. A
+return re-reads the host, never lifts a stored red, and records only the commit the record already
+names.
+
+**The manifest** (`--manifest`, JSON, schema 1, unknown keys refused), repo-public names only. It
+is read without following a link, at most 1 MiB, and only if no one but its owner can write it. An
+empty manifest (no unit, timer, compose instance and port) is refused, since it would pass any host.
+
+- `schema` (1), `host` (a short name), `tenants` (true where the host runs tenant stacks).
+- `units`: services that must be active. `timers`: `{timer, service}` pairs, the timer active and
+  the service's last run not failed. `ports`: TCP ports that must be listening.
+- `compose`: `{instance, services}`, one `branchleft-compose@INSTANCE` unit active and each listed
+  service running and not unhealthy (an empty list judges every container of the instance).
+- `removed`: `{compose, timers, units, ports}`, all four lists required (they may be empty): the
+  committed list that lets a name the record holds be gone from the manifest. A removed name may
+  not also be declared.
+- `window_seconds` (optional, 70 to 120, default 120): how long reads may go on while looking for
+  the quiet minute and three good reads.
+
+**What it reads, and what is red.** One small interface (`Reader`) over `systemctl show`,
+`systemctl list-units`, `docker ps` and `docker inspect` by compose project label,
+`docker compose config --services`, and `ss`; the tests use a fake and the real one is
+`SystemReader`. Red: a declared unit, timer, instance or service missing, not active, failed,
+unhealthy or not running; a port closed; a failed unit nobody declared; a failed compose unit
+nobody declared (an undeclared stopped one is ignored); a restart count that moved; and any line
+of a `systemctl` listing the reader cannot parse (for example a failed unit whose name has an
+escaped character), which is counted and named only in the journal.
+
+**Tenant stacks** are the file `tenant_compose` writes (`--tenants-file`, default
+`/etc/branchleft/tenant-compose-desired.json`): JSON `{"schema": 1, "slugs": [...], "removed":
+[...]}`, root-only. Where the manifest says the host has tenants, a missing or unreadable file is
+red; otherwise it is not read. An instance is good only when every service its compose file
+defines (read by Compose itself from the stack's directory) has a container that is running and
+not unhealthy. A container that exited 0 is good only where that service's restart policy is
+`no`; a service defined and never created is red; a compose file that defines no service is red.
+
+**Green** is three good reads in a row, five seconds apart, after a fifteen second settle, and at
+least 60 seconds with no restart count above its value at the first read after the settle. Any
+change of a count starts that minute again (the new value then holds), so a unit that restarts
+every 20 seconds is red though no two reads in a row catch it twice. A red read starts the count
+of good reads again; the window ends the reading, and a window without both is red. The whole gate
+has 150 seconds (the program that asks it stops it at 170, so it ends with its own answer first). Each read is a command in its own process group and is killed with it when its
+time is spent; the real entry also arms a signal backstop just past the deadline that answers red
+and leaves. A timeout is red. **A service that restarts less often than once a minute is not
+seen**: one that restarts every two minutes can pass.
+
+**The record** is `DIR/health-record.json`, one root-only file, written whole and durably (a
+synced temporary file renamed over it) and only for a green or known-red verdict:
+`{"schema", "commit", "red": [{"name", "signature"}], "present": ["compose:X", "tenant:X",
+"timer:X", "unit:X", "port:N"]}`. `present` holds every unit, timer, compose instance, tenant
+stack and port the release judged. The baseline of a release is the record's `red` set and
+nothing else, never the host as it is. A red is `known-red` only with the same name and the same
+failure signature (a unit's is `ActiveState.SubState.Result` and its exit status); with no record
+every red is red; a damaged record is red and is left alone. A name in `present` that the new
+manifest no longer judges, or the host lacks now, is red (`absent`, never known) unless `removed`
+or, for a tenant stack, the tenant file's `removed` names it. So a release cannot hide a break by
+dropping the thing from its own manifest.
+
+**The verdict** is `DIR/health-verdicts/COMMIT.json`, written before the record. A red that was
+seen on the host is kept: asking again about that commit gets the same red, so a cut session
+asked twice cannot turn a red green. A red that is the gate's own trouble (an unreadable manifest
+or record, a timeout, a crash, a return to a commit the record does not name) is answered red but
+not kept, and the commit may be judged again. If a run ends in a timeout or an unreadable read and
+its latest complete read was red, that red is kept with the trouble; a red seen early and followed
+by complete good reads is a slow start and is not. A stored green or known-red is replayed only
+while the last-good record exists, reads cleanly and names that same commit; otherwise the host
+is judged again, and the older verdict of that commit is deleted before the new judging starts (if
+the deletion fails the answer is red), so a crash, timeout or kill later leaves nothing to
+replay. The verdict is written first and the record second, so a write that fails between
+them (a full disk, a kill) leaves a green no record names, which is never replayed. `--mode return`
+reads the host again and never lifts a stored red, and it records last good only for the commit
+the record already names; a return to any other commit is red and records nothing. A damaged
+verdict file is red. Files are mode 0600 in a directory of mode 0700 owned by the user running the
+gate; a link, another owner or any group or other bit is refused. One file lock serialises the gate.
+
+**Standing faults: strict, and no way to admit one.** A host with a fault that was there before
+the gate (a failed unit, a closed port) is red until the fault is fixed; only a record already
+holding the same name and signature makes it known-red, and no flag or file admits one. So before
+the pull program acts on the answer, the gate runs on each host in **report-only mode** (called
+after an apply, its answer logged and ignored), so standing faults are found and fixed first.
+
+**For the wiring change** (the pull program calls the gate): call it only after an apply of that
+exact commit succeeded; treat anything other than exit 0 plus the exact line `health=green
+count=0` as red; ask again at most once; put the manifests and their `removed` lists under
+CODEOWNERS, since a release that edits its own manifest chooses what is judged; and measure, on a
+real host with tenants, how long `docker compose config --services` takes per read, reading it
+once per run instead if it is slow.
+
+**How the record fits the pull program.** The pull program keeps `last-good` in the same kind of
+private directory, but as a bare commit it captures when the _next_ apply starts, from a release
+that proved itself with a clean second pass. The gate's record is written at the end of an apply by
+the gate, holds the red set and the present names, and is a separate file; the pull program does
+not read it and the gate does not read `last-good`.
+
+**What a container run cannot show here.** The `docker` and `systemctl` argument lists and the
+shape of what they print are read from the tool's own tests with canned answers; the pattern
+`ansible/patterns/health_gate` runs the gate against a real systemd. `docker compose config
+--services` run from the stack's directory with its image pin file is not run against a real
+tenant stack.
+
+**Sabotage.** `test_health_gate.py` breaks one mechanism at a time and requires the test that
+guards it to go red: a baseline read from live state, a vanished tenant stack ignored, a hung read
+left running, a re-ask that reads again, a name on standard output, one good read counted as
+green, a baseline that compares names only, a crash loop passing on three reads, unreadable lines
+dropped, a green replayed with no record naming it, a return that records another commit, a clean
+exit counted good whatever the policy, only the containers that exist judged, a manifest that
+hides a break or is empty, help on standard output, a manifest read through a link, and a crash
+kept as a permanent red.
+
+## service_register.py: the check of the service register
+
+    service_register.py check [--register FILE]
+    service_register.py hosts [--register FILE]
+
+Checks `ansible/service_register.yml` and prints each host's computed protection. It reads the
+inventory, the playbooks and the workflows and changes nothing. The fields, the rules and the way a
+service goes live are in `docs/service-register.md`.
+
+## health_lists.py: do the health lists match what the roles deliver?
+
+    health_lists.py check [--units FILE --round-trip OUTCOME [--if-present]]
+
+Each host has a list, `ansible/tools/health/HOST.json`, in the schema `health_gate.py` reads (the reader
+is imported, not copied). `ansible/tools/health/explained.json` says why a unit or compose stack that a
+role delivers is not in its host's list, with the file the reason rests on. The check reads each
+host's roles (`ansible/checks/host_roles`), the unit files those roles ship and the unit and compose
+names in their tasks, variables and handlers. It exits 1 and names the host, role and name for: a
+delivered name neither listed nor explained; a listed or explained name that no role delivers; a name
+both listed and explained; an explained file that is missing. With `--units FILE` (a container's
+`units.json`) it also goes red for a unit or timer the container shows active that the list does not
+name.
+
+In the nightly round trip, each leg of `.github/workflows/host-roundtrip.yml` runs
+`health_lists.py check --host HOST --units units.json --if-present --round-trip OUTCOME` after its round
+trip, whatever the round trip found, since its red is about going back and this is about the list. The
+output goes to the job log and the job summary alike (`tee -a`, with `pipefail`, so a red fails the
+step), headed apart from the round trip's. Its first line says what was judged, by counts only: how many
+active units and timers the container shows, how many the list or the explained file covers, and how many
+are new. A container with no active unit or timer compared nothing and is red. With no `units.json`, the
+step stays green and says the comparison was not made only when the round trip did not succeed; when the
+round trip succeeded and wrote none, it is red. A host with no list (micros1) is said to be not compared.
+The units file is judged only for its own host: a file for another host, an empty file, or one with no
+`units` list goes red.
+
+The container's units are read as the round trip's `units.json` writes them: the units the newer release
+left that the prepared container did not have, or had in another state. A unit active before the first
+apply and still active after is not in the file, so it is not judged. A unit the container shows active
+that the list does not name is red and named only when a role of the host delivers it; otherwise its name
+is withheld, because the log is public and such a name can be a tenant's, and the summary says how many. An instance of a template that a role delivers (`X@N.service` with `X@.service` shipped) is shown as `X@(withheld).service`, with the count of its instances, unless the repository names that instance literally.
+A listed name the container does not show active is not red: the container starts no compose stack and
+skips some role and host pairs, so the run prints one note with the count.
+
+It also refuses: a listed instance of a template (`X@N.service`) that no role of the host names
+literally or names as `X@{{ ... }}`; a oneshot listed under `units` whose shipped unit file lacks
+`RemainAfterExit=yes`; and an explained entry whose reason begins `off on HOST:` while a role of that
+host starts the unit in a task with no `when`. The third rule reads literal unit names only, so it
+does not see a start whose name is a variable; a role that starts an explained unit that way is not
+caught.
+
+What it does not read: names in comments, names a task computes, the system's own units (docker,
+nftables, ssh), `.path` units, because the gate's schema holds only services and timers, and the
+Docker label key `com.docker.compose.service` (a label, not a unit). The stack template
+`branchleft-compose@.service` is not a delivery of any one role.
+
+### Timers whose last run is not read
+
+A timer in a host's list may carry `"last_run": "outside"` (any other value is a manifest error).
+For such a timer the gate reads its last run no further than its service being loaded. The check
+refuses the key unless this table names the timer and why. The check reads the timer names from it.
+
+| Timer                  | Why its last run is not read                                                                                                                                                                                                                                                                                                                                             |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `snds-collector.timer` | Its service exits non-zero on any run where an outside SNDS feed is down, so a failed last run says nothing about the host. Its health file (`snds_collector_health.prom`) and the alerts `SNDSCollectorFailing` (last run failed for an hour) and `SNDSCollectorStale` (no success for 36 hours), in `hetzner/monitoring/stack/prometheus/alerts.yml`, report the feed. |
+
+Premises the lists rest on, read from the roles and owner inputs today:
+
+- `ops1`, `control-plane`: `portal`, `console` and `provisioning` carry `profiles: [apps]` in
+  `ansible/roles/control_plane/files/stack/compose.yml`. No role or owner input in the repository
+  sets `COMPOSE_PROFILES`, so those three services start only where the stack's environment file
+  carries it, which no role writes. Where it is absent they stay down and the gate reads them
+  inactive. The list names them regardless.
+- `ops1`, `ports: [8303]`: the status page publishes its port on the listen address its role sets
+  (`status_page_listen_address`). The gate reads `ss -ltn` and matches the port alone, whatever the
+  address. The status page's compose project is started by its role with no unit, so no list names
+  it; the port stands in for it.
+- `app1` and `appt1`, `"tenants": false`: nothing in the repository writes
+  `/etc/branchleft/tenant-compose-desired.json`, and the gate reads a missing file as red. Set this to
+  `true` in the same change that makes a role write that file. Until the file exists, the gate does
+  not see a stopped tenant stack on appt1.
+- `dbt1`, `exporter-account`: a long-running compose service (`restart: unless-stopped`, and its
+  program ends in `sleep infinity`), so it is listed with the other two services.
+- `edge1`, `branchleft-firewall.service`: a oneshot with `RemainAfterExit=yes`, enabled by
+  `edge_firewall` and wanted by `branchleft-nat.service`, which the role starts on this host.
+- `edge1`, `snds-collector.timer`: listed with `"last_run": "outside"` and its service. The timer must
+  be loaded and active and its service loaded; that service's failed last run is not a finding,
+  because its row in the table below gives the reason.
+
+When a role gains or loses a service, change the host's list (a unit or timer, or a compose stack
+with its services) or add or remove an explained entry with its reason and file, then run the check.
+Both files change in the same pull request as the role. Nothing on a host reads these lists yet: no
+tool writes a host's manifest from them, and `health_gate.py` runs on no host.
+
+## host_roundtrip.py: is a commit pair returnable for a host playbook?
+
+Applies one host playbook's whole role list in a container three times and compares the result
+with a second container that only ever had the older commit. A result describes the playbook as
+applied in a container; it is not a statement about a machine. The playbook's host name may have no
+delivered host behind it (`micros1` has none today), and the printed header reads
+`playbook NAME (container):` and `result.json` carries `"subject": "playbook-in-container"` so a
+record that copies the verdict cannot lose that. It decides nothing by itself: it prints
+`clean`, or each difference by name, or `not proven` with the reason, and what a container cannot
+prove.
+
+    host_roundtrip.py --host micros1 --older OLDER --newer NEWER [--out DIR]
+
+`--interrupt notify` is the interrupted case: the newer apply is stopped just after the first changed task that notifies a handler, before any handler runs, then the older is applied again and compared as above. The pending names it prints are the `notify` values as written, which may be a `listen` topic rather than a handler name.
+
+Result and exit code:
+
+| Result                                               | Exit | Means                                                                                                                                                                                                 |
+| ---------------------------------------------------- | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `clean`                                              | 0    | four complete captures were compared and matched, and the newer release changed something on this host                                                                                                |
+| `clean (newer release changed nothing on this host)` | 0    | the same, but the newer apply changed no task and no captured name, so this pair says nothing about whether a task change returns cleanly; it is a distinct value and not evidence of that            |
+| `leftover`                                           | 1    | each difference is named (`left behind`, `missing after return`, `differs`)                                                                                                                           |
+| refused                                              | 2    | an input was refused before anything ran (a commit, a scenario, a remote `DOCKER_HOST`, another round-trip container)                                                                                 |
+| `not proven: REASON`                                 | 3    | anything else: an apply failed, a capture failed or was empty or partial, the probe crashed, any uncaught exception, or the commit range changes a skipped role (`release changes skipped role NAME`) |
+
+`clean` is printed only when four complete captures were compared. A capture is refused, never
+read as empty, when a command it runs exits non-zero, times out or prints what cannot be parsed,
+when a directory or file cannot be read, when a section (units, packages, files, accounts) is
+empty, or when the state lacks what every host has (`user:root`, `file:/etc/passwd`, systemd, and
+a minimum number of files, units, packages and accounts).
+
+Both commits are checked out as detached worktrees of `--repo`; nothing in the checkout changes.
+It runs on this machine's Docker only (a `DOCKER_HOST` that is not a local socket is refused) and
+refuses to start while another round-trip container exists, so one container runs at a time.
+
+Per run: a preparing container is made from the image the role tests pin (read from
+`roles/host_baseline/molecule/default/molecule.yml`) and given the host's stand-in play. A snapshot
+of it (`docker commit`) is taken before any apply and the preparing container is removed. Neither
+side is the preparing container: A and B both start from the snapshot, so both share one prepared
+state, a package mirror that moves between two prepares cannot show as a difference, and both go
+through the same boot. (A container booted from the raw image runs systemd's first-boot units, the
+ones that run when `/etc` or `/usr` is newer than their stamp, and generates sockets such as
+`sshd-unix-local.socket` that start only at the next boot; a container booted from a snapshot does
+neither. When A was the preparing container and B the snapshot's, five units read as different
+between two equal hosts.) A then gets the playbook at the older commit, at the newer, and at the
+older again, with the state captured after each. B gets the older commit only. The result is A
+after the return against B. Before each capture the container is settled: `systemctl
+is-system-running --wait` has answered `running` or `degraded` and `systemctl list-jobs` is empty,
+and a container that does not settle in two minutes is `not proven`. Both sit on one Docker network
+in the estate's private prefix with one fixed address, so a role that binds the private address
+writes the same text in both. The snapshot holds the filesystem, not running processes: a service
+that was started but not enabled before the snapshot is stopped in both.
+
+Before every capture, on every side, the container is also brought quiet: each armed timer is
+stopped (and named in the capture as it was), the unit of each timer set by time elapsed
+(`OnActiveSec=`, `OnUnitActiveSec=` and the like) is run once to completion, and the capture waits
+until no unit or nested container is on its way from one state to another (its time starts after
+the units have run). The units run in the order of their timers' names. Which kind a timer is comes
+from systemd's own reading (`TimersCalendar`, `TimersMonotonic`), and a timer that cannot be read is
+`not proven`. Without the run, a timer that fired after the first capture had written its file on
+the container applied three times and not on the control applied once, though the two are equal
+hosts. A timer set by the wall clock only (`OnCalendar=`, such as the package index refresh) is not
+run: its time does not depend on how long the container ran, and its unit would change the
+container. A timer set by both is `not proven` and named, because its unit cannot be run on every
+side without knowing it leaves the container as it was, and leaving it would let its elapsed part
+fire on one side only. A file a newer release's own unit
+writes is still named when the return left that unit behind and the control has none. A unit that
+exits non-zero is captured as failed; one that does not finish in five minutes is `not proven`.
+
+The playbook is the host's real one at each commit. A role the container cannot run is left out of
+a copy of it, by name, and printed as "not proven"; no role is edited and no task is faked. The
+run first reads what reaches each skipped role (`skipped_reach.py`): a skipped role is applied on
+neither side, so a change to it cannot show, and a pair that changes any path in its reach is `not
+proven: release changes skipped role NAME via PATH` before any container starts. The reach, read
+at both commits, is:
+
+- the role's directory;
+- the target of every tracked symlink held in it (a role's `files/stack` leads out of the role),
+  and of every link held in a directory reached that way (links to links);
+- each path its payload files (`files`, `templates`, `defaults`, `vars`, `tasks`, `handlers`,
+  `meta`, `library`) name, including `ansible/patterns/...`, read as written, relative to the file,
+  to the role and to `ansible/`; a line that starts with `#` is not read;
+- the directory of each role it pulls in by bare name (`include_role`, `import_role`, a `meta`
+  `dependencies` entry, with or without a collection prefix), and of each role those pull in, and
+  of each role that pulls it in; a reference that is a template or a file that does not parse
+  stands for every role;
+- the shared module and plugin directories (`ansible/library`, `ansible/filter_plugins` and the
+  other `*_plugins` directories, here and beside the playbooks) and `ansible/ansible.cfg`;
+- its entry in the host playbook with that entry's `vars:`, the order of the roles before and
+  after it, and every play-level key but `roles` (`vars`, `vars_files`, `environment`, `become` and
+  the rest);
+- a changed top-level key of a file the play loads as `vars_files`, when one of the role's files or
+  its entry names it or it starts with the role's own name; a file that cannot be compared key by
+  key counts as reaching.
+
+An applied role that no skipped role pulls in or is pulled in by, and a vars-file key no skipped
+role names, are not refused by it.
+
+What it does not follow, and what guards each: a value a skipped role takes from a variable another
+role sets (the guard is the rule that a role's name is the prefix of every variable it reads, in
+ansible/README.md: a key that starts with the role's name, or that its files name, is followed
+here, and a variable read from another role's prefix is not); a fact another role sets on the host; the reach of a role it pulls in (that role's own
+links and path names are not read: only its directory is); a link, or a path named, inside a
+directory a link leads to (a file in a linked directory that names another path); a path built
+from a template variable or a string join; a `#` line that is content of a file the role renders
+(a comment in a template is skipped though the rendered file may keep it as a line that names a
+path); and files named in a dynamic `vars_files` entry, which is refused outright.
+
+A skipped role that one commit's host playbook does not have, but the other commit's does, is not
+an error: it is skipped where it is present, and the result records `role note: NAME: role absent
+at older` (or `newer`). A skipped role that neither commit's playbook has is still refused, which
+catches a typo in the scenario. A host needs `host_roundtrip_scenarios/HOST.yml`: `skip_roles`, `capabilities`, `extra_vars`,
+`excludes` (state-name patterns), `excluded_trees` and `names_only_trees`, each with its reason (an
+item without one is refused), and optionally `HOST.prepare.yml`, the stand-in play that makes the
+container look like the provisioned host (packages first boot installs, accounts it makes,
+placeholders for the Docker daemon). Docker writes `/etc/hosts`, `/etc/hostname` and
+`/etc/resolv.conf` per container, so a scenario lists them under `excludes` (micros1 does, because
+no micros1 role manages them); a host whose role does manage one lists the rest and not that one.
+A scenario may also carry `docker_expected: REASON` (the host runs a Docker daemon in the
+container, so a capture that finds none or cannot query it is `not proven`) or `docker_stand_in:
+REASON` (its Docker client is a stand-in with no daemon behind it, so the layer reads `absent`, and
+a daemon, or a sign of one, is `not proven`), never both; see "The Docker layer". `nested_docker: REASON`,
+allowed only together with `docker_expected`, starts the container with what a dockerd of its own
+needs (five capabilities, seccomp, apparmor and system paths unconfined, one sysctl, volumes for
+`/var/lib/docker` and `/var/lib/containerd`, four units that write the machine's kernel settings
+masked) and never `--privileged`; it relaxes no comparison or exclusion, refuses a role that writes
+a kernel setting, and a scenario without it starts exactly as before. With it there is no prepared
+snapshot (a nested daemon's volumes and images are in volumes a snapshot does not carry): each
+container boots the raw image and runs the stand-in play itself. `address: 10.20.1.N` gives
+both containers the host's own address instead of the estate gateway's, for a role that refuses the
+gateway's (app1's deploy policy does). When systemd does not settle,
+the `not proven` line names the container's state and exit code, and the units with a job pending
+or failed.
+
+`result.json` and the text carry: the verdict and the reason, the differences, how many captures
+were compared, the stand-in play, the roles applied, the roles skipped with their reasons, the
+names of the tasks the newer apply changed, how many captured names the newer release changed,
+every tree the capture leaves out or reads in part, every exclusion rule, what the Docker layer
+was (`docker layer:` in the text, `docker_layer` in the JSON), and what a container cannot prove.
+Schema 2 of `result.json` (`"schema": 2`) only adds keys, each described in the next section; no
+key of schema 1 changed its name or its meaning, so a reader of the earlier file reads this one.
+
+### Accepted gaps
+
+A host listed here has no automatic return, and a result for it is never counted as a return
+proven. The list is `ansible/checks/accepted_gaps.json`, one entry per host with its reason;
+`ansible/checks/test_accepted_gaps.py` holds this section equal to it, holds the set of hosts to
+the one named in the test, and fails when a host with an entry is counted as return-proven. A
+host is added or taken off only by editing the list, this section and that test together. What
+reads the list is described in `ansible/checks/accepted_gaps.md`.
+
+- `demo1`: no automatic return; container apply and re-apply test only; a push-route return can
+  be added later. Why: the host never fetches its release (a bundle of it is pushed to the host
+  through edge1) and no return route exists for the push route.
+
+### The runner guard: room, the pull, and whose fault a failure is
+
+`host_roundtrip_guard.py` (standard library only) holds what keeps a hosted runner's trouble from
+reading as a verdict. It changes no comparison, no verdict and no exit code; it only says more about
+a result that is `not proven` already, and never excuses a `leftover`, a clean result or a result
+whose captures were all compared.
+
+- **Samples.** The runner's free disk (the lowest of the work directory and Docker's own data
+  directory where this machine has one) and available memory, in MiB, are printed
+  (`runner before older: disk free N MiB, memory available N MiB`) and written under `resources`
+  at the start, before and after each apply (the stand-in play too), after a failed one and at the
+  end. They are numbers about the runner, never anything read from a container.
+- **The floor.** Before the pull and before each apply the disk must hold `DEFAULT_FLOOR_MIB` (3072
+  MiB) free, else the run stops as `not proven: disk: N MiB is free before X, below the floor of
+F MiB; the step was not begun`, before an apply can fail for want of space. `--min-free-mib` can
+  raise the floor and never lower it (a lower value is refused, exit 2). A disk that cannot be read
+  is a plain `not proven`, never an excuse. The canary pass is not held to the floor, so the real
+  verdict and its ordering before the pass are unchanged.
+- **The pull.** Before a container is made the pinned image is pulled once, by its digest
+  (`docker pull`, no retry) unless that digest is already on the machine, and the seconds, the
+  image's size on disk and whether it was already there are printed (`image pull: 14s, 412 MiB
+(fetched)`) and written under `image_pull`. A nested pull inside a container is not measured.
+  There is no retry in the tool: a pull that fails is classed below, and a caller that re-runs on
+  the class follows the rule that comes after the list of what the class holds.
+- **The class.** `failure_class` is `none` (clean), `leftover`, `not proven`, `world moved` (below)
+  or `infrastructure`, with `infrastructure` naming one of the kinds below. `infrastructure` is given only to a
+  `not proven` result that stopped before the comparison was complete, by the table below, and
+  where there is any doubt the class is `not proven`. A job that retries on `infrastructure` retries
+  a failed night, never one with a difference in it. `schema`, `harness_hash` and `scenario_hash`
+  (sha256 of the harness files, the callback included, and of the host's scenario and stand-in
+  play) say which tool and which scenario made the result, so a count of nights can restart when
+  either changes. `return_changed_tasks` lists the tasks the return's own apply changed.
+- **The world moved.** The returned container and the control container are applied minutes apart
+  from package repositories that are not ours, so a repository can publish a release between them.
+  When every difference is a package that the returned container still holds as its first apply
+  left it (its first capture) and the control holds at another version, together with that
+  package's own files (`dpkg -L` asked of the control), its `dpkg` bookkeeping files under
+  `/var/lib/dpkg/info` and `dpkg`'s `status` and `status-old` held as the first capture had them,
+  the result is `not proven: package world moved: NAME:ARCH VERSION (returned) / VERSION (control)`,
+  class `world moved`, red (exit 3), and never clean. The differences stay listed and
+  `world_moved` in the file names the packages and both versions, nothing else. It is a reading of
+  doubt that only ever turns a `leftover` into `not proven`: one difference nothing explains, a
+  package the newer release upgraded and the return left upgraded (its returned version is not the
+  first capture's), a package on one side only, or a control that cannot be asked, and the result
+  stays `leftover`. It is made before the canary pass, which is unchanged. The fix is to run the
+  night again; the same repository state in both containers is not promised.
+
+**The rule for any reader of the class.** `infrastructure` is a label on a result that is red
+already. It changes no verdict and no exit code, and it must never excuse a run. A reader that acts
+on it (a workflow that re-runs) may retry at most once, must report both runs, and must never call
+the result excused or read a second `infrastructure` as anything but red. The table below is what
+the runner's trouble usually looks like, not proof that the playbook did not cause it: a role that
+chooses the server it contacts (a URL, a proxy, a hosts entry, an apt source or mirror, a registry
+mirror) or prints a rule's text can produce a record that reads as infrastructure. No role in this
+repository does so today, and `ansible/checks/test_host_roundtrip_label_inputs.py` fails when one
+starts to (a proxy setting, an apt mirror or non-vendor source, a registry mirror or insecure
+registry, a `get_url` or `uri` to a loopback or private literal address, a `callback_plugins`
+directory or an `ansible.cfg`), so the table is revisited when it must be.
+
+What reads as the runner's:
+
+- The tool's own Docker commands, before any container exists: the pull and the network create. The
+  daemon cannot be reached (`docker daemon`, both); no space left on device (`disk`, pull only);
+  a registry rate limit, a 502, 503 or 504, a reset, a timeout, no such host or an EOF
+  (`image pull`, pull only).
+- `get_url`, rule `get_url answered try-later`: the status code is 429, 502, 503 or 504.
+  Kind: `download refused by the server`.
+- `apt` and `apt_repository`, rule `apt mirror not serving`: 502, 503 or 504 from the mirror, or its
+  "sync in progress" notice. Kind: `package mirror`.
+- The `community.docker` image, container and compose modules, rule
+  `docker module told to wait by the registry`: `toomanyrequests`, "pull rate limit", 429, or an
+  HTTP 502, 503 or 504 status, in the message or stderr. Kind: `registry reply`.
+- `command` and `shell`, rule `role's own docker pull told to wait by the registry`: the same
+  words, read from stderr only. Kind: `registry reply`.
+
+The pull and the network create are read before any playbook has run, from the image the tool's own
+checkout pins, so nothing the pair does can make them. For a task of a playbook, each row needs the
+module named (read from the task by `roundtrip_failures.py`, a notification callback loaded from the
+tool's own checkout through `ANSIBLE_CALLBACK_PLUGINS`) and the text in the named field. A
+`callback_plugins` directory beside the tree's playbook is searched first and can shadow the
+callback: one that records nothing reads as the playbook's, one that writes a record of its own can
+make a failure read as the runner's. That is no boundary (the tree's code runs on the runner
+anyway), so a repository check keeps such a directory, and an `ansible.cfg`, out of `ansible/`.
+Left out on purpose, and so the playbook's:
+`uri`, `wait_for`, `fail`, `assert` and `debug` (they speak for the role: a service that refuses
+a connection is the role's defect); connection refused, a timeout and a failure of name resolution
+in a task (a role that manages the resolver, a proxy, the apt sources or a route causes each); 404,
+401, 403 and 500; "manifest unknown", "denied", "unauthorized" and "not found" from a pull (a wrong
+name, tag or login is the role's mistake); and no space left on device in an apply (the role's own
+writes land on the same disk, so a full disk is only the runner's when the floor says so before
+the step, and the samples after a failed step show which). A task with `no_log` leaves no text to
+read, so it is the playbook's.
+
+A failed apply is read as the runner's only if all of these hold: the run's recap was read, no host
+was unreachable and no failure was rescued (a rescued failure's record could hide that the fatal
+one left none), there is exactly one record for each failed task, and every one satisfies a row; a
+loop needs every failed item to. One task the table does not know makes the whole apply the
+playbook's. The failure file lives in the run's work directory with the logs of the run, is never
+copied to `--out` and is deleted with the directory.
+
+A role that runs `docker pull` itself and fails is therefore read by its stderr: the registry's
+rate-limit or gateway reply reads as the runner's (the registry is speaking, whatever asked it), and
+every other thing a pull can print is the role's. `command` and `shell` match by what they print,
+not by who spoke: a task that only echoes a rule's text to stderr reads the same (`fail`, `assert`
+and `debug` with that text do not, and `2>&1` leaves stderr empty). That is harmless today because
+the class is a label on a red result and changes nothing, and no role or role-delivered program
+prints those words; it would matter only to a reader that trusted the class, which is why the rule
+above forbids that. A role that makes so many pulls that it causes the rate limit itself is a red
+night either way.
+
+The image pull is skipped when the pinned digest is already on the machine (`docker image inspect`
+finds it), so a re-run with no network, on a laptop for example, starts as it did before the guard.
+The result then says `image pull: skipped, the pinned digest is already on this machine (N MiB)`,
+and `image_pull` in the file has `was_present: true` and `seconds: 0`.
+
+The failure file is removed before each playbook run and again when it has been read, and only that
+file: a regular file (not a link) named `failures-NN.jsonl`, directly in the run's own work
+directory. The removal runs on a normal end and on an exception, not on a kill: a run that is
+killed with SIGKILL leaves its whole work directory, the failure file included (up to 600
+characters of each failed task's message), until the machine is cleaned. On a hosted runner the
+machine is discarded with the job.
+
+### What is captured
+
+State is captured by `host_roundtrip_probe.py`, run inside the container, behind one function
+(`capture`, which also checks the state complete). It records systemd units with their enabled
+and active states, packages, users and groups, and the type, mode, owner, size and sha256 of
+every path on the whole filesystem, minus the listed trees (each with its reason in the probe, and
+printed in every result). No time is recorded.
+
+- Left out (the directory's own entry is kept): `/proc`, `/sys`, `/dev`, `/run`, `/tmp`,
+  `/var/tmp`, `/var/cache`, `/var/backups`, `/var/lib/apt/lists`, `/var/lib/systemd/timers`,
+  `/var/log/journal`, and the controller's scratch under `/root` (`.ansible`, `.cache`,
+  `.local/state/gh`). Nothing is read under a directory named `__pycache__`.
+- Names, modes and owners but not content: `/var/lib/systemd`, `/var/lib/logrotate`, the one file
+  `/var/lib/fail2ban/fail2ban.sqlite3` (the ban database the fail2ban daemon rewrites as it runs, so
+  its bytes differ between two containers that ran for different lengths; a leftover that deleted or
+  re-owned it would still show, and the rest of `/var/lib/fail2ban` is read in full), and what a
+  scenario lists under `names_only_trees` (micros1: `/var/lib/branchleft/backup-worker-exporter`,
+  whose metric files carry the time of their run).
+- Directories only: `/var/log` (log files are written by time; a role's log directory, with its
+  mode and owner, is compared).
+
+#### The Docker layer
+
+The probe also asks the Docker daemon in the container what it holds, and the result compares it
+like any other state. Each object is one name in the state: `container:NAME`, `image:TAG` (or
+`image:ID` for an untagged image), `volume:NAME`, `network:NAME`, `compose:PROJECT`, and one marker,
+`docker:layer`, that is `absent` or `present` and is always there: a capture without it never looked
+at Docker and is `not proven`.
+
+- container: its name, image reference and image id, state, health, restart policy, the compose
+  project and service labels, and one `config` hash of its command, entrypoint, environment, user,
+  working directory, mounts, exposed and published ports, network mode, privilege and capabilities.
+  A volume Docker named itself, in a mount or a bind, counts as `anonymous`, and a network mode
+  `container:X` counts as the name or group key of the container it joins. X is a full id, an exact
+  name, or the first 12 or more hexadecimal digits of one id (never of a name); anything else, a
+  prefix of more than one id, or a container that is not listed is `not proven`.
+- image: each tag, the image id and the repository digests.
+- volume: its name, driver, compose project, the names of all its labels (`labels`) and one hash of
+  their values (`label_hash`; a label's value is never kept or printed), a `config` hash of its
+  driver and options, and a fingerprint of everything under it: every path with type, mode, owner and size, and the sha256 of
+  every regular file, streamed. A volume Docker named itself is `volume:anonymous#N`: the daemon's
+  label `com.docker.volume.anonymous` says so, and only a record with no labels (an older daemon)
+  is told by a name of 64 hexadecimal digits, so a compose volume with such a name is a named
+  volume. It is numbered in the order of where it is mounted (the image, destination and name of
+  each container that mounts it, or the group key of a generated name; those nothing mounts last),
+  its options and its files, with a
+  `mounted` hash: equal hosts with other random names pair up, and an extra or a changed one is
+  named.
+- network: its name, driver, scope, internal flag, compose project and a `config` hash of its
+  address ranges, options, flags and what is attached, each container by its name or, for one
+  Docker named itself, its group key (the three defaults are compared like any other).
+- compose project: each project a `com.docker.compose.project` label names on a container, volume
+  or network, with its services and the number of each. A project whose containers went but whose
+  volume or network stayed is still named.
+
+A leftover or a difference makes the result `leftover`, and the result names the object and, for a
+difference, the fields that differ (`state`, `image-id`, `listing`, `config`); it never prints a
+value. `host_roundtrip.py` prints `left behind: container:NAME = (value withheld)`. What is printed
+is names: the key of an object is its name, and a name can carry a reference (`image:TAG`, the
+`image=REF` in the key of a generated-name group) or a project, volume or network name. The values
+(labels, commands, environment, mounts, ports, digests) are hashed or withheld. A `config` hash is
+only compared and is never printed. An object the newer release adds and the return does not remove
+is a leftover: there is no allowance for an additive one, an extra image included.
+
+When it is read:
+
+- Docker is expected when the container has a Docker client, or when the scenario says
+  `docker_expected`. Where it is expected, the daemon must answer every question: a daemon that does
+  not answer within 30 seconds, a command that fails, a listing that does not parse, an inspect that
+  returns fewer records than objects listed, a record without a field every daemon prints (a
+  container's `Image`, `Config.Image`, `State.Status` and restart policy; a network's `Driver`,
+  `Scope` and `Internal`; a volume's `Driver`), or no network at all (every daemon has three) makes
+  the capture `not proven`. It is never read as a host with no Docker.
+- A scenario whose Docker client is a stand-in says so with `docker_stand_in`. Only `micros1`
+  carries it (its prepare play puts a client that does nothing at `/usr/bin/docker` beside a
+  placeholder unit), and a test fails when any other shipped scenario does. Under it the probe
+  refuses (`not proven`) when `docker info` prints a server version or hangs, when `/run/docker.sock`
+  or `/var/run/docker.sock` exists, when a `dockerd`, `containerd` or `containerd-shim` process
+  runs, or when `/var/lib/docker` holds anything. A client that fails or prints nothing is not
+  enough to read `absent`. Otherwise the layer reads `absent`.
+- A container with a health check that is still `starting`, or one that is `restarting`, is waited
+  for up to two minutes, then `not proven` naming it.
+- Where there is no Docker client and the scenario does not expect Docker, or the scenario says
+  its client is a stand-in, the layer is `absent` on both sides, printed as `absent on both sides`,
+  and is not an error. A capture that reads `absent` while holding Docker names, or reads `present`
+  with no network, a scenario that expects Docker and reads `absent`, or one that says there is no
+  daemon and reads `present`, is `not proven`.
+- A container is read as one Docker named itself only when all three hold: its name has the shape
+  Docker gives (two lower-case words joined by `_`), it has no compose project, and no applied role
+  gives a container that name. The harness reads the names the applied roles of both commits give
+  (a literal `--name X` or `container_name: X`, in every file of an applied role, symlinks followed and each directory read once, and of the
+  patterns, and in the scenario's prepare play; not documentation, tests or Molecule). When any
+  role names a container in a way it cannot read (a variable, an argument list, the
+  `docker_container` module, a file over two megabytes), no name is taken as generated and every
+  container is compared by name. A generated one is compared as a group by image reference and a
+  fingerprint of its entrypoint and command, with a count, the states and a `config` hash: two runs
+  of one thing under two generated names are equal, one more of them is a difference.
+- A name used twice (two networks of one name) keeps both, the second as `NAME#2`.
+- A volume holding more than 50,000 entries or 256 MiB of files is `not proven`, never read by size
+  alone. A volume whose driver is not `local` is named and its contents are not read.
+
+Limits, stated because a clean read does not cover them:
+
+- The `config` hashes are new and have met no real daemon: a field a daemon rewrites between two
+  runs would show as `config` on two equal hosts (a red, never a false clean), and the first runs
+  with a daemon say which fields are noisy.
+- Known sources of a red on two equal hosts, left as they are because a clean read of them would
+  hide a change: a compose network whose subnet Docker assigns (it follows the order networks were
+  created in), and an environment value a role templates per run (a timestamp, a generated token).
+  Each reads as `config`, never as clean.
+- What a container does is not compared: its processes, logs and addresses, or the layers of an
+  image. Plugins, the build cache and swarm objects (services, secrets, configs, nodes) are not
+  captured as objects; where the file walk reads `/var/lib/docker` the files show, and where a
+  scenario excludes that tree they do not.
+- The generated-name rule cannot see a name a role builds at run time, so such a role turns the
+  grouping off for the run; it never hides a name a role writes literally.
+- The file walk still reads `/var/lib/docker` as files where the container has a daemon, with the
+  noise that brings; a scenario lists what it excludes there. The layer is read by object, so
+  excluding that tree does not hide an object.
+- A daemon that runs only after the capture, a container that is not yet created, and anything
+  another host's daemon holds are not seen. The layer is the daemon in the container the playbook
+  was applied to.
+
+Per-container throwaways in what remains are removed by `DEFAULT_EXCLUDES` plus the scenario's
+`excludes`. A rule is an exact path or one path segment with a wildcard: `*` stays inside one
+segment (`file:/etc/*-` does not hide `/etc/sudoers.d/x-`) and `**` crosses directories only where
+a scenario writes it. `test_host_roundtrip` holds a list of paths a role could plausibly write
+(sudoers and cron drop-ins, apt sources and keyrings, root's and a user's `.ssh`, systemd units,
+`/usr/local`, `/opt/branchleft`, the role data directories, the CA directory, `/srv`, and the
+names Docker writes) and requires that no default rule and no excluded tree hides one of them;
+widening any rule or tree over any of the listed roots turns it red. The list is a sample of
+places, not every path a role will ever write, so a new place is covered by being outside every
+excluded tree, not by being on the list.
+
+What a container cannot prove, printed with every result: firewall rules as the host's kernel
+holds them (the container only has its own network namespace), kernel settings, mounts and disks,
+what a Docker object does (names, references, states, a `config` hash and a volume's files are
+compared, not behaviour), the content of data in databases, and a package install against a mirror
+that has changed since.
+
+Runs with this version, each a playbook applied in containers on an arm64 Mac (the playbook of
+`micros1`, which has no delivered host), one at a time, with `ansible-core` 2.21 and the pinned
+image. The pair `2fee7ad1` -> `969a0d53` (the newer commit changes `pull_trigger`):
+
+| Run                                       | Older -> newer                                    | Result                   | Differences                                                                                                                                                | Wall time |
+| ----------------------------------------- | ------------------------------------------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
+| the real pair                             | `2fee7ad1` -> `969a0d53`                          | `clean`, 4 of 4 captures | none                                                                                                                                                       | 423 s     |
+| a drop-in planted by a local commit       | `2fee7ad1` -> a never-pushed commit on `969a0d53` | `leftover`               | `left behind: file:/etc/systemd/system/node_exporter.service.d` (a directory) and `file:/etc/systemd/system/node_exporter.service.d/10-planted.conf`       | 510 s     |
+| a new unit, enabled, planted the same way | `2fee7ad1` -> a never-pushed commit on `969a0d53` | `leftover`               | `left behind: unit:planted-leftover.service` (`enabled-state=enabled`), its file under `/etc/systemd/system`, and its link under `multi-user.target.wants` | 519 s     |
+
+The planted commits add two tasks to the `node_exporter` role (a drop-in file in a new directory;
+a unit file and its enable) and were never pushed, so those two pairs cannot be re-run from the
+repository; the real pair can. The same pair read `leftover` before the capture was made equal:
+the one run at the earlier head named six differences, all noise (`fail2ban.sqlite3`, four
+first-boot units and `sshd-unix-local.socket`), and the three above have none of them.
+
+The planted unit is a unit the capture must not be blind to: no rule in the harness names a unit,
+so a unit left enabled is named. The only rules added for the noise are the one file under "Names,
+modes and owners but not content" above and the two equal-boot changes in the per-run paragraph.
+What is still not equal and is not hidden: nothing was seen in these runs, but a daemon whose
+state a role leaves different between two containers that ran for different lengths of time would
+still show, and so would a boot-time unit one side has run and the other has not.
+
+The runs recorded with the first version of the harness predate the whole-filesystem capture and
+the shared snapshot and are to be run again.
+
+### Canaries: would the comparison have seen a leftover?
+
+A `clean` is worth something only if the comparison could have seen a leftover. So in every real
+run, after the real verdict and its differences are made (the control included) and before the
+control's container is removed, the tool plants one known canary for each boundary the comparison
+claims to read, captures the container again and compares it with the capture before, with the same
+function and the same exclusion rules as the real comparison. Every canary must be named; one that
+is not makes the result `not proven: blind to BOUNDARY: NAME was planted and not named`, and the
+result and `result.json` say how many were planted and how many were seen
+(`canaries planted: N, seen: M`, and a `canaries` object).
+
+A second step changes what the first planted, and the comparison must name the property that
+changed. One that is not named makes the result `not proven: blind to change of PROPERTY`.
+
+- A file in a compared tree: `/etc/hostrt-canary-file`. A directory: `/opt/hostrt-canary-dir`.
+- A directory named like one the capture prunes (`__pycache__`):
+  `/opt/hostrt-canary-dirname-N/__pycache__`, which must keep its own entry.
+- Beside each exclusion rule, the default ones and the scenario's: in the rule's directory, the
+  nearest names a rule written wider would swallow, each one the rule does not match: for an exact
+  rule its name plus `.hostrt-canary`, its name with one character added, and a sibling that shares
+  all but its last character; for a wildcard rule the same, made from its fixed start cut by one
+  character, so that they fall just outside it.
+- Beside each excluded tree: a directory named like the tree plus `-hostrt-canary`, one named like
+  it with one character added, one with a suffix after a dot, and a sibling that shares all but its
+  last character, each with one entry in it, so a walk that drops whatever starts with the tree's
+  name is seen.
+- In each names-only tree: a new file. A names-only tree that is itself one file has its mode
+  flipped, because a name cannot be added to it. In each directories-only tree (`/var/log`): a new
+  directory.
+- A systemd unit (`hostrt-canary.service`) and an armed timer (`hostrt-canary-armed.timer`),
+  started, so the quiet capture stops it and records it.
+- An account and a group, `hostrt-canary`, made with `useradd` and `groupadd`.
+- A package, `hostrt-canary`, built with `dpkg-deb` and installed with `dpkg`; nothing is
+  downloaded.
+- Where a Docker layer is read: an imported one-file image `hostrt-canary:canary` (nothing is
+  pulled); a container made from it, in a compose project; a container with a name Docker would
+  generate (`hostrt_canary`), compared as a group by image and command, or by name when a role
+  names containers in a way the tool does not read; a volume and a network, each
+  `hostrt-canary`. The file in the volume is written in a second pass, and the volume must then
+  read as changed in its `listing` field.
+
+The changes, each made to a canary of the first step and each required to be named in the field
+that differs:
+
+- A file's content at the same size (`content`), its mode (`mode`) and its owner (`owner`), each on
+  a file of its own in `/etc`.
+- A package, rebuilt at a higher version (`version`).
+- A unit's enabled state (`enabled-state`) and the active state of a service that is not a timer
+  (`active`).
+- Where a Docker layer is read, each object made again under its name, as Docker cannot edit it: a
+  container's environment and, on another container, its command (`config`); an image imported
+  again under the same tag (`id`); a network's option and, on another, its internal flag
+  (`config`, `internal`); a volume's compose project label (`project`) and, on another volume,
+  a label that is not the compose project's (`label_hash`). A network's driver is not changed,
+  since another driver needs a parent interface of the host.
+
+How the real comparison is kept as it is. The canary pass runs after the real verdict is complete:
+the older, the newer and the older again are captured and the control is captured, the differences
+are made and the Docker layer is described, and only then are the canaries planted, in the control
+container, which nothing waits for. They never exist in the container that was returned, and the
+control container is removed (with the volumes of its Docker daemon) as soon as the pass ends, so a
+canary cannot be in the real comparison and cannot be a reported leftover. Whatever goes wrong in
+the pass, of any kind, is recorded as a canary failure, and the real result is kept: a `leftover` the
+real comparison named stays a `leftover` with its differences printed, and the canary reason is said
+beside it (`not proven (canaries): ...`; in `result.json` only under `canaries.reason`, the
+top-level `reason` of a leftover is empty).
+
+The real result does not wait for the pass. When the real comparison is complete and before the
+first canary is planted, the text prints `real comparison: clean|leftover|not proven` with each
+difference (no `result:` line, which is the final one's) and `result.json` is written, with
+`canaries.pending` true: a clean one reads `not proven: canary pass: not finished` there, a
+leftover reads `leftover`. When the pass ends both are said again, and a real clean may only become
+`not proven`; a real leftover never changes its verdict or exit code. The whole pass (every plant,
+capture and wait in it) has `CANARY_PASS_SECONDS` (600), after which it is a canary failure like
+any other (`canary pass: ran past its deadline of 600s`), so a hung daemon in it costs no more than
+that and a job cancelled in it has lost nothing. A `clean` becomes `not proven` by design when a canary is
+not named, the pass cannot be done (a planting error, a capture error, a bug), a canary name is
+already in the capture, or a scenario rule has no neighbour that can be told from it; when the
+result is already `not proven` for another reason, the canary reason is said as well. The planting
+runs inside the container
+(`host_roundtrip_plant.py`, standard library only, fed on stdin like the probe), and never
+overwrites what exists. A scenario cannot exclude a canary: a rule that hides one makes that
+boundary blind. A rule of a kind other than `file:` (a unit, a package) has no neighbour that can
+be planted, so a scenario that adds one is `not proven` until the kind is given one.
+
+Where a Docker layer is not read (a host with no daemon, or a stand-in client) no Docker canary is
+planted and the result says so (`canary note:`). A neighbour that falls inside another excluded
+tree is left out and the result says which.
+
+What a canary does not prove: that no leftover hides in a tree whose canary was named (a canary is
+one name in a tree, not every name), and that what a Docker object does is read (only its name,
+reference and fingerprint are). Nor does it show that a rule is not written too wide. A neighbour
+is made from the rule as written, so a canary shows that the walk and the comparison honour the
+rule, and that none of the nearest names beside it is swallowed; a rule that hides more than was
+meant is read by no canary, and review of the rule list remains the control for anything wider.
+
+### Nightly and on demand: `.github/workflows/host-roundtrip.yml`
+
+The workflow runs the tool on GitHub-hosted x86-64 runners (`ubuntu-24.04`, the image the other
+Ansible workflows hold; see "The CI runner image pin" in `ansible/README.md`) at 16:27 UTC each day
+and on `workflow_dispatch`. It has no `pull_request` or `push` trigger, is not a required check and
+gates nothing. It has a read-only token, no secret and no environment.
+
+The nightly run covers every scenario. A first job (`host_roundtrip_matrix.py`, standard library
+only) lists the `NAME.yml` files under `host_roundtrip_scenarios/` when the run starts, never a
+`NAME.prepare.yml`, so a scenario added to the repository is covered the next night with no list to
+keep. The round trip is then a matrix of one leg per scenario, each on its own runner with a 45
+minute limit and its own job summary; `fail-fast` is off, so one leg's leftover does not hide the
+others, and the run is red if any leg is. A dispatch covers every scenario when `host` is empty (the
+default, as the schedule does) and the one scenario it names otherwise; a name that is not a
+scenario is refused before any leg starts, and there is never a silent single default. `older` and
+`newer` name the pair and are run as named (an empty `newer` is the tip, an empty `older` the commit
+before the latest change under `ansible/`). With neither given, each leg chooses its own pair, as
+below.
+
+#### Which pair a night runs: `host_roundtrip_pick.py`
+
+A pair is two adjacent commits of the first-parent history of the branch the run is on (the older
+is the newer's first parent). Each leg reads the newest `SCAN_LIMIT` (60) pairs, newest first, for
+its own host, and runs the first that is worth running:
+
+- `empty`: the newer release changes no role the host applies (and nothing it loads): passed over.
+  The test is the reach reader the round trip itself uses (`skipped_reach.py`), asked about the
+  roles the host applies as well as the roles its scenario skips, in one reading. It is not the
+  whole of what the round trip reads: first, a pre-filter (`git diff -- ansible`) drops at once, as
+  `empty`, any pair that changes no path under `ansible/`. The reach reader also credits a role
+  with a file outside `ansible/` that the role names (the `deploy_verifier` role names this
+  workflow file), so a pair that changes only such a file is `empty` here though the round trip
+  would see a change. The pick can therefore under-count the pairs that change a host, and never
+  runs a pair the harness would refuse for what the pre-filter dropped.
+- `refused`: the pair changes a role the scenario skips, or cannot be read, so the round trip would
+  end `not proven` before a container starts: passed over.
+- `too old`: the host playbook is missing at either commit, a role the scenario skips is in
+  neither playbook, or the older commit is before the commit that added the scenario file: passed
+  over.
+- `beyond`: the newer commit landed before the tip the oldest run read ran on, so an earlier night
+  may have tested it and the record of that is gone: passed over (see the limit below).
+- `tested`: an earlier night gave a verdict on this pair (below): passed over, for at most
+  `CANDIDATE_LIMIT` (5) pairs that would have run. If all of those are tested, or none exists in 60
+  pairs, the leg has no pair: it says so in its summary, starts no container, writes the standing
+  `no pair` and proves nothing (a notice "Nothing proven tonight"; the leg is green).
+- `tried`: a leg picked this pair and gave no verdict (below) twice: passed over.
+
+Successive nights therefore cover different releases. A pair that finished with any verdict about
+the host (clean, changed nothing, or left something behind) is tested and the schedule never picks
+it again: a pair is two fixed commits, so another run could only say the same. The night that finds
+a leftover goes red, and that is the finding. A leg that gave no verdict (an infrastructure failure,
+a scenario or harness fault, not proven) is not tested: its pair is picked again, and after two
+such tries in the records read it is passed over, so it cannot block the host.
+
+How an earlier night's pair is known: the pick step prints a notice (title `Round trip pair
+picked`, message `older=ID newer=ID`), and a leg that returned clean, or whose pair changed
+nothing, prints another (title `Round trip pair tested`, message `standing=... older=ID newer=ID`;
+a leg that found a leftover prints one with `standing=leftover`). GitHub keeps both on the job. The
+next night's leg lists the last 10 completed scheduled runs of this workflow, reads its own host's
+legs (green or red) and their notices through the run's own read-only token. These are public run
+records, so no permission, secret or action is added; the one use of `github.token` is that step's
+environment, and a pin test holds it there. Artifacts are not used: downloading one needs the
+`actions: read` permission. A date-derived rotation was not used either: it would repeat or miss
+releases as commits land. If the records cannot be read the leg runs the newest pair and its
+record says `not read`, so a repeat is visible rather than silent.
+
+The limit of the records: a verdict is forgotten when its run is more than 10 runs old. A pair
+whose newer commit is not after the tip the oldest of those 10 runs ran on could have been tested
+before then, so it is passed over (`beyond`) rather than picked as if new. Every pair weighed
+therefore landed since then, and no run before then could have picked it. The cost is that on a
+quiet stretch the legs say "Nothing proven tonight" rather than reach back to older releases. At
+the pace of the last 30 days (24 first-parent commits a day on average; 120 in the quietest 10
+days) the 60 pairs scanned span about two and a half days, so the horizon seldom binds; it is what
+keeps this true on a quiet week.
+
+Coverage is said per host, because one pair is tested a night and most are not. The pick step's
+summary and the last job each print, for every host, how many pairs that change it were seen since
+last night's run (the pairs after the tip of the newest completed scheduled run; when that tip is not
+among the 60 pairs scanned, the newest 60 are counted and the line says so) and how many of those
+are not tested, counting the pair run tonight as tested. On ops1 at the time of writing, 57 of the
+newest 240 pairs change the host, about 5.7 a day against one test a night, so about four in five are
+never tested; nothing here changes that, it is now stated each night.
+
+A cancelled leg is never read as a verdict, but a leg that printed the `picked` notice and ended
+`cancelled` (a pair that hangs until `timeout-minutes` ends so) counts as one try, so a hanging
+pair is passed over after two nights. Only completed scheduled runs of this workflow on `main` are
+read: the query asks for them, and each run listed is checked for its event, status, branch and
+workflow path again. A reply cut short or malformed is treated as unreadable history: the leg runs
+the newest pair and its record says `not read`. The link on a leftover line must be a run of this
+repository, or the record is not read.
+
+For every leftover notice in the runs it reads, a leg records the host, pair and run, and the last
+job prints one line for each: `left something behind; not re-run, the commits are fixed`. That line
+alone does not make the run red.
+
+The last job prints, for each host, the pair that ran and why: how many newer pairs were passed
+over and why, and whether the history was read. A host is named there by its scenario file's name,
+which is in this repository; no value is printed.
+
+Every run is its own concurrency group (`github.workflow` and the run id), and nothing is
+cancelled. A group shared by runs would let a newer pending run replace an older pending one,
+silently dropping the nightly run (shown as cancelled, not red) when dispatches queue, and a group
+shared by the legs would do the same to a leg. Each leg is a separate hosted runner, so no two
+share a machine; `scripts/test_workflow_concurrency.py` also refuses an expression in a job's group.
+
+The leg fails when the tool exits non-zero: a leftover, `not proven`, or a refusal. The tool step
+always writes `result.json` first, and the last step prints the leg's job summary from it with
+`host_roundtrip_summary.py`: the verdict, the pair of commits, the Docker layer (counts only), the
+canaries planted and seen, and each name left behind as a path, a unit, a package, an account or a
+Docker container, image, volume, network or compose project, in plain words. It never prints a
+value (a Docker object is named, never described), a host name or an address, because the
+repository is public. The full tool output is in the job log. A line of a kind it does not know is
+listed as unreadable under a red alert and never dropped. A verdict it does not know, or a clean
+verdict that lists a difference or a canary not seen, prints "result not understood", never
+"matched", and the summary step exits non-zero, as it does for a missing or unreadable result file.
+No leg's summary says the host matched the control: a clean return says it left no difference in
+what the capture reads, and a result describes a playbook in containers, not a machine.
+Every leg's summary names the pair it ran (the older and newer commit, short ids, taken from the
+result or else from the pair the workflow chose, so a leg that stopped before it wrote a result
+still names it) and has one line, "Proved that night", saying what the leg proved: no difference
+from the control, a leftover, or nothing. The canary reason (`canaries.reason`) is shown whenever
+there is one, beside a `leftover` as well as under `not proven`.
+
+A leg that proved nothing is visible outside its summary text. A pair whose newer release changed
+nothing on the host leaves the leg green, with a notice annotation ("Nothing proven tonight"), and
+the heading of its summary says nothing was proven tonight; so does the heading of a leg that is
+not proven, left no result or left one the summary did not understand (those legs are red). Each
+leg keeps a one-line proof file, and the last job (`tally`) says "N of M legs proved something",
+where M is the number of legs the matrix started. A leg proves something only if it returned clean
+or found a leftover. A night where no leg proved anything is green when no leg is red and says so
+in one prominent line; it never names a leg, and it never decides whether the run is red.
+
+The summary reads `result.json` schema 2. A `failure_class` other than `none` is shown with its
+kind (`infrastructure` has one of: disk, image pull, Docker daemon, download refused by the
+server, package mirror, registry reply) in plain words, with the rule beside it: the class is a
+label for whoever decides what to do about it, the run is red, and nothing is excused. A class or
+kind the summary does not know is shown as the tool wrote it, never dropped, and a field it does
+not know is ignored. A `not proven` shows every line of the reason as the tool printed it, the
+runner's lowest free disk beside its floor, and how long the image pull took.
+
+The tool itself prints no values; hiding in the summary is a second lock, because the repository is
+public. It hides IPv4 and IPv6 addresses (any textual form: compressed, bracketed with a port, with
+a zone), long encoded values (a run of 32 or more letters and digits that is mixed case or hex; a
+`/` ends a run, so a path stays readable) and the scenario's name (as a whole word, so
+`/opt/app1/bin/app1-run` prints as `/opt/[host]/bin/[host]-run` and `myapp1` is left alone). It does
+not hide a host name other than the scenario's, a short key, a MAC address, a time or a `::` in a
+C++ or Ansible name; an eight-group string of hex pairs reads as an IPv6 address and is hidden.
+
+`workflow_dispatch` appears in the Actions tab only once the file is on the default branch, so the
+workflow cannot be run from a branch before it merges.
+
+### Which playbook first, and what blocks the others
+
+`micros1` is first, and it is a playbook with no delivered host behind it today (it is not an
+enrolled host; the other playbooks in the table below are read, not run): ten roles, none of them takes `host_inputs` (no private inputs to invent), none
+needs the Docker daemon (`storage_gateway` holds its unit off until the owner places its files),
+and its one firewall role loads its rule into the container's own namespace. Run, not read: it
+converges and a second apply changes at most one task. The table for the other nine is read from
+the playbooks and role tasks and has not been run.
+
+Every host also carries `ansible_runtime`, `pull_trigger`, `host_look`, `deploy_verifier` and
+`node_exporter`, which converge here (they download from the package mirrors, PyPI and GitHub
+releases), and `host_baseline`, which needs the Docker packages and unit stood in (see
+`micros1.prepare.yml`). Seven hosts also carry `egress_nat`, which sets `ip_forward` with sysctl
+and cannot run: it is a skipped, listed role.
+
+| Host  | Roles that would block it, and why                                                                                                                                                                                                                                                                                                    |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| dbt1  | `host_inputs` (a seeded root-only inputs file with the tenant entry key and an address: values to invent), `egress_nat`, `db_t1` (starts a database image through the deploy program: Docker daemon, data directory, DOCKER-USER rules), `db_t1_tenant_entry` (stand-in play of 149 lines for its own test)                           |
+| appt1 | `host_inputs`, `seed_host_inputs_tool`, `egress_nat`, `tenant_onboarding` (volume program drives Docker), `tenant_entry` (node runtime download, secrets program), `deploy_tooling` as class app (loads DOCKER-USER chains that Docker itself makes)                                                                                  |
+| edget | `host_inputs`, `egress_nat`, `ci_jump` (sshd and account arrangements; the role's own stand-in play is 283 lines), `edge_stack` (compose project and CrowdSec; may be held by the owner switch, which would let it run), `tenant_scrape_tunnel`, `deploy_tooling` class app                                                           |
+| app1  | `host_inputs` (needs at least one deploy slot and SMTP values), `breakglass_grant_host` (pulls an image by digest: Docker daemon), `website_app1` and `publicpress_website_app1` (compose files; with no image they deploy nothing, so likely run), `deploy_tooling` class app, `tenant_onboarding`, `promote_host`, `export_bundler` |
+| mx1   | `host_inputs` (optional there), `mx1_stack` (apt resolver and unbound on port 53, resolvconf mask, Stalwart compose project: Docker daemon, DNS), `mail_reconcilers` (mints mailbox credentials against a running Stalwart). An agent never touches mx1                                                                               |
+| db1   | `host_inputs`, `egress_nat`, `db1_stack` (MySQL packages from a vendor repository, data directory, compose project), `db1_grants` (needs a running MySQL), `deploy_tooling` class app                                                                                                                                                 |
+| demo1 | `host_inputs`, `demo1_build` (compose, router and broker accounts, uid register), `demo1_egress_spool` (DOCKER-USER rules, image carried by file), `broker_deploy`, `spool_path_account`, `node_exporter_public` (client-certificate web config)                                                                                      |
+| edge1 | twenty roles: `edge_firewall` (nftables, sysctl, masks `nftables.service`), `egress_nat`, `edge_stack`, `monitoring_stack` and `sweego_receiver` (compose, DOCKER-USER), `ci_jump`, `ntfy_pager`, `host_inputs` and more                                                                                                              |
+| ops1  | twenty-seven roles: compose stacks (`control_plane`, `nextcloud_stack`, `status_page`), databases that must be running (`control_plane_db`, `backup_worker`, `backup_restore`), `spool_paths` (a dummy network interface), `host_inputs`, `egress_nat`                                                                                |

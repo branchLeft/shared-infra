@@ -85,13 +85,10 @@ class DemoFetchError(Exception):
 
 
 def refuse(message: str) -> NoReturn:
-    """Stop the check with a message.
-
-    See test_demo1_no_github_fetch.comments.md, block 2.
+    """Stop the check with a message. See test_demo1_no_github_fetch.comments.md, block 2.
 
     Raises:
-        DemoFetchError: always, carrying the message.
-    """
+        DemoFetchError: always, carrying the message."""
     raise DemoFetchError(message)
 
 
@@ -554,6 +551,7 @@ class NoGithubFetchTest(unittest.TestCase):
                 "demo1_egress_spool",
                 "spool_path_account",
                 "host_look",
+                "owner_login_keys",
                 "host_tls_identity",
                 "node_exporter_public",
                 "export_bundler",

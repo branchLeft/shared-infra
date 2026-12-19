@@ -61,8 +61,8 @@ HOST_AVAILABLE_MB = 3009
 # reached its limit at once. A third of the available memory.
 REQUIRED_MARGIN_MB = 1000
 
-SERVICES = {"db", "zitadel", "portal", "console", "provisioning"}
-APPLICATION_SERVICES = {"portal", "console"}
+SERVICES = {"db", "zitadel", "portal", "console", "frontdoor", "provisioning"}
+APPLICATION_SERVICES = {"portal", "console", "frontdoor"}
 
 
 def compose_text() -> str:
@@ -152,10 +152,19 @@ def hba_rules() -> list[list[str]]:
     return rules
 
 
-# The four portal logins (ghost-platform portal/data/provision/manifest.ts) each need a rule. The provisioner
+# The six portal logins (ghost-platform portal/data/provision/manifest.ts) each need a rule. The provisioner
 # connects after provisioning commits, and the migrator is what the full provision and migrate-only runs use.
-# The migrator is not a superuser; the file admits it to the portal database alone.
-PORTAL_LOGINS = {"portal_tenant_login", "portal_owner_login", "portal_provisioner_login", "portal_migrator_login"}
+# The migrator is not a superuser; the file admits it to the portal database alone. The documents reader and the
+# prospect login are the front door's and the documents gate's: INSERT and a column-limited SELECT on the
+# demo-request tables for the prospect, two tables for the reader, each on the portal database alone.
+PORTAL_LOGINS = {
+    "portal_tenant_login",
+    "portal_owner_login",
+    "portal_provisioner_login",
+    "portal_migrator_login",
+    "portal_documents_reader_login",
+    "portal_prospect_login",
+}
 
 # Every reference to the migrator's credential: the login's name and the names of the
 # password and URL the owner places for it. No compose service may carry any of them.
@@ -170,6 +179,22 @@ EXPECTED_DATABASES: dict[str, frozenset[str]] = {
     **{login: frozenset({"portal"}) for login in sorted(PORTAL_LOGINS)},
     "postgres": frozenset({"postgres", "zitadel", "portal"}),
 }
+
+# The accepting local rules pg_hba.conf may hold: the administrator on every database of the stack, and the
+# read-only look login on the portal database alone, over the local socket and scram-sha-256. Nothing else.
+EXPECTED_LOCAL_RULES = [
+    ["local", "all", "postgres", "scram-sha-256"],
+    ["local", "portal", "look", "scram-sha-256"],
+]
+
+
+def local_admission_problem(rules: list[list[str]]) -> str | None:
+    """None when the accepting local rules are exactly EXPECTED_LOCAL_RULES, in order; else what differs."""
+    admitted = [r for r in rules if r[0] == "local" and r[-1] != "reject"]
+    if admitted != EXPECTED_LOCAL_RULES:
+        return f"accepting local rules are {admitted}, expected {EXPECTED_LOCAL_RULES}"
+    return None
+
 
 # Each row is one service's YAML fragment, with the sentinel value that must never be echoed.
 MASTER_KEY_ENVIRONMENT_ROWS = (
@@ -248,7 +273,7 @@ def assert_refused(test: unittest.TestCase, document: object, service: str, *exp
 
 
 class ControlPlaneStackTests(unittest.TestCase):
-    def test_the_parser_finds_exactly_the_four_services(self):
+    def test_the_parser_finds_exactly_the_six_services(self):
         self.assertEqual(set(service_blocks(compose_text())), SERVICES)
 
     def test_every_service_declares_a_memory_limit(self):
@@ -360,11 +385,14 @@ class ControlPlaneStackTests(unittest.TestCase):
     def test_the_applications_publish_the_ports_the_edge_routes_to(self):
         blocks = service_blocks(compose_text())
         sites = SITES.read_text(encoding="utf-8")
-        for name, port in (("portal", 8301), ("console", 8302)):
+        for name, port in (("portal", 8301), ("console", 8302), ("frontdoor", 8304)):
             with self.subTest(service=name):
                 self.assertEqual(published_ports(blocks[name]), [f"{OPS1_PRIVATE_IP}:{port}:{port}"])
                 self.assertIn(f"PORT: '{port}'", "\n".join(blocks[name]))
-                self.assertIn(f"port: {port}", sites, "sites.ts no longer routes this port")
+                # The front door's sites.ts entry is removed until it is switched on (workspace#4823);
+                # its compose service is held, not routed, so only the two live applications are routed.
+                if name != "frontdoor":
+                    self.assertIn(f"port: {port}", sites, "sites.ts no longer routes this port")
 
     def test_the_applications_trust_the_edge_as_their_one_proxy(self):
         """The compose gives each application its proxy list, and the list is the edge alone.
@@ -443,11 +471,49 @@ class ControlPlaneStackTests(unittest.TestCase):
         self.assertIn("console-database-url", console)
         self.assertNotIn("portal-database-url", console)
 
+    def test_the_front_door_holds_the_prospect_login_alone_and_none_of_the_other_applications_files(self):
+        blocks = service_blocks(compose_text())
+        front = "\n".join(blocks["frontdoor"])
+        self.assertIn("dist/frontdoor/main.js", front)
+        self.assertIn("prospect-database-url", front)
+        for other in ("portal-database-url", "console-database-url", "provisioning", "zitadel-masterkey"):
+            with self.subTest(other=other):
+                self.assertNotIn(other, front)
+        for name in ("portal", "console", "provisioning"):
+            with self.subTest(service=name):
+                self.assertNotIn("prospect-database-url", "\n".join(blocks[name]))
+        services = yaml.safe_load(compose_text())["services"]
+        self.assertEqual(services["frontdoor"]["secrets"], ["identity-outputs", "prospect-database-url"])
+        self.assertNotIn("volumes", services["frontdoor"])
+        self.assertEqual(
+            services["frontdoor"]["environment"]["FRONTDOOR_DATABASE_URL_FILE"], "/run/secrets/prospect-database-url"
+        )
+
+    def test_the_front_door_is_not_rendered_until_switch_on(self):
+        """Removed until switch-on (owner ruling): zero replicas, not read from
+        FRONTDOOR_SCALE, so no interpolation file can start the front door on ops1."""
+        services = yaml.safe_load(compose_text())["services"]
+        self.assertEqual(services["frontdoor"]["scale"], 0)
+        self.assertNotIn("FRONTDOOR_SCALE", compose_text())
+
+    def test_the_front_door_container_probe_needs_no_route_the_pinned_image_might_lack(self):
+        """Signed out, the form page answers 401, so the container probe accepts any answer under 500 and
+        needs no route the pinned image might lack: a stack is never rolled back over a probe. The external
+        probes read /healthz (sites.ts probePath, held by the monitoring render test). The probe refuses a
+        server error and follows no redirect."""
+        probe = " ".join(str(word) for word in yaml.safe_load(compose_text())["services"]["frontdoor"]["healthcheck"]["test"])
+        self.assertNotIn("healthz", probe)
+        self.assertIn("127.0.0.1:8304/", probe)
+        self.assertIn("redirect: 'manual'", probe)
+        self.assertIn("r.status < 500", probe)
+
     def test_the_hostnames_are_the_ruled_ones(self):
         text = compose_text()
         self.assertIn("ZITADEL_EXTERNALDOMAIN: id.publicpress.co.uk", text)
         self.assertIn("PORTAL_PUBLIC_ORIGIN: https://portal.publicpress.co.uk", text)
         self.assertIn("CONSOLE_PUBLIC_ORIGIN: https://console.branchleft.co.uk", text)
+        self.assertIn("FRONTDOOR_PUBLIC_ORIGIN: https://start.publicpress.co.uk", text)
+        self.assertIn("FRONTDOOR_ISSUER_URL: https://id.publicpress.co.uk", text)
 
     def test_nothing_touches_nextcloud_or_the_docker_socket(self):
         text = "\n".join(code_lines(compose_text())).lower()
@@ -529,9 +595,28 @@ class ControlPlaneStackTests(unittest.TestCase):
             with self.subTest(rule=rule):
                 self.assertEqual(rule[3], "samenet")
 
-    def test_the_local_socket_admits_only_the_administrator(self):
-        local = [r for r in hba_rules() if r[0] == "local" and r[-1] != "reject"]
-        self.assertEqual(local, [["local", "all", "postgres", "scram-sha-256"]])
+    def test_the_local_socket_admits_only_the_administrator_and_the_look_login(self):
+        self.assertIsNone(local_admission_problem(hba_rules()))
+
+    def test_a_look_rule_with_any_method_other_than_scram_is_refused(self):
+        # Sabotage: the same rule with trust must be named, so the guard goes red.
+        rules = [r for r in hba_rules()]
+        for index, rule in enumerate(rules):
+            if rule[:3] == ["local", "portal", "look"]:
+                rules[index] = ["local", "portal", "look", "trust"]
+        self.assertIsNotNone(local_admission_problem(rules))
+
+    def test_a_look_rule_on_another_database_is_refused(self):
+        rules = [r for r in hba_rules()]
+        for index, rule in enumerate(rules):
+            if rule[:3] == ["local", "portal", "look"]:
+                rules[index] = ["local", "zitadel", "look", "scram-sha-256"]
+        self.assertIsNotNone(local_admission_problem(rules))
+
+    def test_a_third_local_login_is_refused(self):
+        rules = [r for r in hba_rules()]
+        rules.insert(0, ["local", "portal", "portal_migrator_login", "scram-sha-256"])
+        self.assertIsNotNone(local_admission_problem(rules))
 
     def test_the_hba_file_carries_no_secret(self):
         self.assertNotRegex(PG_HBA.read_text(encoding="utf-8"), r"(?i)password\s*[:=]")

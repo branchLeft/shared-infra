@@ -410,11 +410,7 @@ describe.skipIf(!hasCli)(
       expect((failure as Error).message).not.toContain('could not be pulled');
     }, 20_000);
 
-    // The classifier must not depend on docker's wording: Docker 27 printed "Cannot
-    // connect to the Docker daemon at ...", Docker 29 prints "failed to connect to the
-    // docker API at ...". Each shim stands in for a stopped engine with that client's
-    // exact stderr (the Docker 29 line is what 29.8.2 printed for
-    // DOCKER_HOST=unix:///nonexistent), and both must read as an unreachable engine.
+    // See dockerHarness.test.comments.md, block 1.
     const STOPPED_ENGINE_STDERR = {
       'Docker 27':
         'Cannot connect to the Docker daemon at unix:///nonexistent. Is the docker daemon running?',

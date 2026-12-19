@@ -52,10 +52,10 @@ account's limit of 20 projects, and the keys towards its 200 credentials.
 The bucket-admin key already exists (`branchLeft storage`).
 
 1. Console, new project `branchLeft release-records writer`. Object Storage, Security, generate credentials. Save the
-   secret key in Proton Pass as the entry `hetzner object storage / release-records-writer`, fields `access key id`
+   secret key in Proton Pass as the entry `hetzner object storage / release-records-writer / writer-key`, fields `access key id`
    and `secret key`. Note the project's numeric id.
 2. The same for a second project, `branchLeft release-records reader`, entry
-   `hetzner object storage / release-records-reader`.
+   `hetzner object storage / release-records-reader / reader-key`.
 
 Each key lives alone in its project. The program refuses two keys in one project, or the same key twice.
 
@@ -145,7 +145,7 @@ it never sits in a process list:
     read -rs V; printf '%s' "$V" | gh secret set RELEASE_RECORD_S3_SECRET_ACCESS_KEY --env release-record-publish --repo branchLeft/ghost-platform; unset V
 
 (`V` is the writer key's `access key id`, then its `secret key`, from the Proton Pass entry
-`hetzner object storage / release-records-writer`.) The variables are not secret:
+`hetzner object storage / release-records-writer / writer-key`.) The variables are not secret:
 
     gh variable set RELEASE_RECORD_S3_ENDPOINT --env release-record-publish --repo branchLeft/ghost-platform --body https://nbg1.your-objectstorage.com
     gh variable set RELEASE_RECORD_S3_REGION --env release-record-publish --repo branchLeft/ghost-platform --body nbg1
@@ -162,7 +162,7 @@ and is what the publish job and, later, the ring controller trust.
     openssl genpkey -algorithm ed25519 -out release-record-signing.pem
     openssl pkey -in release-record-signing.pem -pubout -out release-record-signing.pub
 
-Save `release-record-signing.pem` in Proton Pass as the entry `release-record / signing-key (ed25519)`. Then:
+Save `release-record-signing.pem` in Proton Pass as the entry `openssl / release-record / signing-key`. Then:
 
     gh secret set RELEASE_RECORD_SIGNING_KEY --env release-record-signing --repo branchLeft/ghost-platform < release-record-signing.pem
     gh variable set RELEASE_RECORD_PUBLIC_KEYS --env release-record-publish --repo branchLeft/ghost-platform < release-record-signing.pub

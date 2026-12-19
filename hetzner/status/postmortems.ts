@@ -1,11 +1,6 @@
 import { execFileSync } from 'node:child_process';
 
-/**
- * Post-mortems of the status page. A post-mortem is a markdown file in
- * `postmortems/`, written by a person and merged by pull request. The renderer
- * turns each one that is merged and resolved into an archived announcement
- * that links to it. Nothing here writes or edits a post-mortem. See render.md.
- */
+/** See postmortems.comments.md, block 1. */
 
 /** Where the files live, relative to the repository root. */
 export const POSTMORTEM_DIR = 'hetzner/status/postmortems';
@@ -77,11 +72,7 @@ export function parsePostmortem(file: string, text: string): Postmortem | null {
 const git = (repo: string, args: string[]): string =>
   execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
 
-/**
- * The resolved post-mortems that are committed at `HEAD` of `repo`, newest
- * first. The committed tree is the one source: a file that is only in a working
- * tree, or on a branch that has not landed, is not read, so it cannot appear.
- */
+/** See postmortems.comments.md, block 2. */
 export function loadPostmortems(repo: string, dir: string = POSTMORTEM_DIR): Postmortem[] {
   const prefix = `${dir}/`;
   const files = git(repo, ['ls-tree', '-r', '--name-only', 'HEAD', '--', prefix])
@@ -101,11 +92,7 @@ export function loadPostmortems(repo: string, dir: string = POSTMORTEM_DIR): Pos
 /** A YAML single-quoted scalar, the style the repository's Prettier keeps. */
 const yamlSingleQuoted = (text: string): string => `'${text.replaceAll("'", "''")}'`;
 
-/**
- * The `announcements:` block of the Gatus config: one archived, resolved-type
- * announcement per post-mortem, stamped with when its incident resolved and
- * linking to the file. Empty when there is none, so the key is absent.
- */
+/** See postmortems.comments.md, block 3. */
 export function renderAnnouncements(postmortems: readonly Postmortem[]): string[] {
   if (postmortems.length === 0) {
     return [];

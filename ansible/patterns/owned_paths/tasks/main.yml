@@ -1,0 +1,107 @@
+---
+# The pattern's own use of the module, in the order a role must keep (README, "How a role uses
+# it"): plan, stop and disable, apply, deliver, reload, start, record. No handler is used: a
+# notification is lost when a later task fails (ANS-11), and the record must come last.
+- name: Plan what the present release no longer delivers
+  owned_paths:
+    state: plan
+    owner: '{{ owned_paths_owner }}'
+    roots: '{{ owned_paths_roots }}'
+    declared: '{{ owned_paths_items }}'
+  register: owned_paths_plan
+
+# systemd stops only a unit it has read. A unit file placed by a run that died before its reload
+# is on disk and unknown, and stopping it would fail.
+- name: Load unit files before systemd is asked to stop any
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: owned_paths_plan.units_to_stop | length > 0
+
+- name: Stop and disable each unit the present release no longer declares
+  ansible.builtin.systemd_service:
+    name: '{{ item }}'
+    state: stopped
+    enabled: false
+  loop: '{{ owned_paths_plan.units_to_stop }}'
+
+- name: Remove what the present release no longer declares
+  owned_paths:
+    state: apply
+    owner: '{{ owned_paths_owner }}'
+    roots: '{{ owned_paths_roots }}'
+    declared: '{{ owned_paths_items }}'
+    stopped_units: '{{ owned_paths_plan.units_to_stop }}'
+  register: owned_paths_apply
+
+- name: Create the root directory the release delivers into
+  ansible.builtin.file:
+    path: '{{ owned_paths_files_root }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Create the directories of the release
+  ansible.builtin.file:
+    path: '{{ item.path }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  loop: '{{ owned_paths_items | selectattr("kind", "equalto", "directory") | list }}'
+  loop_control:
+    label: '{{ item.path }}'
+
+- name: Place the files and units of the release
+  ansible.builtin.template:
+    src: '{{ item.path | basename }}.j2'
+    dest: '{{ item.path }}'
+    owner: root
+    group: root
+    mode: '0644'
+  loop: '{{ owned_paths_items | rejectattr("kind", "equalto", "directory") | list }}'
+  loop_control:
+    label: '{{ item.path }}'
+  register: owned_paths_placed
+
+# One reload after both the removals and the placements, read from results and not from a
+# notification, so a run that failed in between asks again on the next run (reload_needed).
+- name: Reload systemd after a unit file was placed or removed
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: >-
+    owned_paths_plan.reload_needed or
+    (owned_paths_placed.results | selectattr("item.kind", "equalto", "unit") | selectattr("changed") | list | length > 0)
+
+# Check mode places no unit file, so on a fresh host systemd cannot know the unit and the
+# enable below would fail. stat runs in check mode as in a real run.
+- name: Read back the unit files
+  ansible.builtin.stat:
+    path: '{{ item.path }}'
+  loop: '{{ owned_paths_items | selectattr("kind", "equalto", "unit") | list }}'
+  loop_control:
+    label: '{{ item.path }}'
+  register: owned_paths_unit_files
+
+- name: Enable and start the units
+  ansible.builtin.systemd_service:
+    name: '{{ item.item.path | basename }}'
+    enabled: true
+    state: started
+  loop: '{{ owned_paths_unit_files.results }}'
+  loop_control:
+    label: '{{ item.item.path }}'
+  when: item.stat.exists
+
+- name: Record what the present release delivered
+  owned_paths:
+    state: record
+    owner: '{{ owned_paths_owner }}'
+    roots: '{{ owned_paths_roots }}'
+    declared: '{{ owned_paths_items }}'
+
+- name: Keep what the sweep did, for the scenario to read
+  ansible.builtin.set_fact:
+    owned_paths_last_to_remove: '{{ owned_paths_apply.to_remove }}'
+    owned_paths_last_to_quarantine: '{{ owned_paths_apply.to_quarantine }}'
+    owned_paths_last_units: '{{ owned_paths_plan.units_to_stop }}'

@@ -97,7 +97,7 @@ TRIGGER_ENTRY = "    - role: ../roles/pull_trigger # noqa: role-name[path]\n"
 # variables, so it follows), then the node exporter, mail_collector_inputs (it only reads),
 # mail_collector, spool_paths (it reads mail_collector's descriptors), ring_controller_host,
 # provisioning_controller_host, health_collector_host (inert until its host list is written), then
-# broker_tunnel_client last of all (inert until the owner seeds it), and demo1's broker_deploy
+# broker_tunnel_client last of all (inert until demo1's values are set), and demo1's broker_deploy
 # (first: demo1_build reads what it leaves behind), two build roles and
 # spool_path_account. ops1 and db1 also apply
 # deploy_tooling (class internal) straight after deploy_verifier, before the deploy wrapper roles.
@@ -107,6 +107,7 @@ APPLIED_ON_MAIN = {
         "host_inputs",
         "host_baseline",
         "host_look",
+        "owner_login_keys",
         "edge_firewall",
         "egress_nat",
         "ci_login",
@@ -129,6 +130,7 @@ APPLIED_ON_MAIN = {
         "ci_step_login",
         "egress_nat",
         "host_look",
+        "owner_login_keys",
         "breakglass_mint_host",
         "safety_service",
         "safety_channel_key",
@@ -140,6 +142,7 @@ APPLIED_ON_MAIN = {
         "status_page",
         "backup_worker",
         "backup_restore",
+        "control_plane_backup",
         "node_exporter",
         "mail_collector_inputs",
         "mail_collector",
@@ -154,6 +157,7 @@ APPLIED_ON_MAIN = {
         "host_inputs",
         "host_baseline",
         "host_look",
+        "owner_login_keys",
         "breakglass_grant_host",
         "deploy_verifier",
         "website_app1",
@@ -171,6 +175,7 @@ APPLIED_ON_MAIN = {
         "host_baseline",
         "egress_nat",
         "host_look",
+        "owner_login_keys",
         "deploy_verifier",
         "deploy_tooling",
         "db1_stack",
@@ -185,6 +190,7 @@ APPLIED_ON_MAIN = {
         "demo1_egress_spool",
         "spool_path_account",
         "host_look",
+        "owner_login_keys",
         "host_tls_identity",
         "node_exporter_public",
         "export_bundler",
@@ -192,10 +198,6 @@ APPLIED_ON_MAIN = {
 }
 # The play-vars lines a playbook on main carries after enrolled_host (HOST_PLAY_VARS).
 PINNED_PLAY_VARS = {
-    "edge1": (
-        "    deploy_tooling_host_class: gateway\n    egress_nat_gateway_enabled: true\n"
-        "    edge_firewall_nat_source: 10.20.1.0/24\n    edge_firewall_enforce: false\n"
-    ),
     "app1": "    deploy_tooling_host_class: app\n    deploy_tooling_policy_variant: standard\n",
     "ops1": "    deploy_tooling_host_class: internal\n",
     "db1": "    deploy_tooling_host_class: internal\n",
@@ -464,6 +466,7 @@ class HostRoleLists(unittest.TestCase):
                 "host_baseline",
                 "egress_nat",
                 "host_look",
+                "owner_login_keys",
                 "deploy_verifier",
                 "deploy_tooling",
                 "db1_stack",
@@ -497,6 +500,7 @@ class HostRoleLists(unittest.TestCase):
                 "host_inputs",
                 "host_baseline",
                 "host_look",
+                "owner_login_keys",
                 "edge_firewall",
                 "egress_nat",
                 "ci_login",
@@ -534,6 +538,42 @@ class HostRoleLists(unittest.TestCase):
         self.assertLess(names.index("egress_nat"), names.index("edge_stack"))
         self.assertEqual(check(ROOT), [])
 
+    # edget (edge-t) applies the loader first, the NAT gateway after the baseline, then the deploy
+    # verifier and the deploy tooling, which install the compose unit and deploy wrapper the edge
+    # stack uses, then the edge stack, then the scrape tunnel and the node exporter, so a refusal in
+    # either cannot hold the stack back. The edge stack is listed here whether or not the owner has
+    # switched it on: edget applies it when switched on (edge_stack_enabled in owner_vars/edget.yml,
+    # false until the owner turns it on, test_edget_edge_stack_switch.py), and while it is off the
+    # role's tasks are skipped. Red when the stack is dropped from the playbook or moves ahead of
+    # the tooling, green with the roles named in this order.
+    def test_edget_applies_the_edge_stack_after_the_deploy_tooling(self) -> None:
+        text = (ROOT / "ansible" / "playbooks" / "edget.yml").read_text(encoding="utf-8")
+        names = [Path(entry["role"]).name for entry in yaml.safe_load(text)[0]["roles"]]
+        self.assertEqual(
+            names,
+            [
+                "ansible_runtime",
+                "pull_trigger",
+                "host_inputs",
+                "host_baseline",
+                "host_look",
+                "owner_login_keys",
+                "egress_nat",
+                "ci_jump",
+                "deploy_verifier",
+                "deploy_tooling",
+                "edge_stack",
+                "tenant_scrape_tunnel",
+                "node_exporter",
+            ],
+        )
+        self.assertLess(names.index("host_baseline"), names.index("edge_stack"))
+        self.assertLess(names.index("deploy_verifier"), names.index("deploy_tooling"))
+        self.assertLess(names.index("deploy_tooling"), names.index("edge_stack"))
+        self.assertLess(names.index("edge_stack"), names.index("tenant_scrape_tunnel"))
+        self.assertEqual(names[-1], "node_exporter")
+        self.assertEqual(check(ROOT), [])
+
     # ops1 applies the loader first (R11), the roles it had before (the status page follows
     # control_plane, which installs the drop for its port), then the roles that take the loader's
     # inputs or adopt a hand copy, last, so their failure holds nothing else back. The restore
@@ -556,6 +596,7 @@ class HostRoleLists(unittest.TestCase):
                 "ci_step_login",
                 "egress_nat",
                 "host_look",
+                "owner_login_keys",
                 "breakglass_mint_host",
                 "safety_service",
                 "safety_channel_key",
@@ -567,6 +608,7 @@ class HostRoleLists(unittest.TestCase):
                 "status_page",
                 "backup_worker",
                 "backup_restore",
+                "control_plane_backup",
                 "node_exporter",
                 "mail_collector_inputs",
                 "mail_collector",
@@ -681,6 +723,7 @@ class HostRoleLists(unittest.TestCase):
                 "host_inputs",
                 "host_baseline",
                 "host_look",
+                "owner_login_keys",
                 "breakglass_grant_host",
                 "deploy_verifier",
                 "website_app1",
@@ -735,6 +778,7 @@ class HostRoleLists(unittest.TestCase):
                 "demo1_egress_spool",
                 "spool_path_account",
                 "host_look",
+                "owner_login_keys",
                 "host_tls_identity",
                 "node_exporter_public",
                 "export_bundler",
@@ -934,8 +978,9 @@ class HostRoleLists(unittest.TestCase):
     # Rule: `vars` must also still hold the host name, and nothing else when it is empty or absent.
     def test_vars_without_the_host_name_is_refused(self) -> None:
         for host in ENROLLED:
-            # The whole vars block, so edge1's pinned class line goes with it (HOST_PLAY_VARS).
-            line = f"  vars:\n    enrolled_host: {host}\n{PINNED_PLAY_VARS.get(host, '')}"
+            # The whole vars block, first line to vars_files, so every pinned value goes with it.
+            text = self.original[host]
+            line = text[text.index("  vars:\n") : text.index("  vars_files:\n")]
             for kind, new in (
                 ("absent", ""),
                 ("empty", "  vars: {}\n"),

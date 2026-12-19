@@ -1,0 +1,50 @@
+---
+# Makes the throwaway old key on the controller (the image has no ssh-keygen for the host side),
+# then gives the instance a root authorised keys file that already holds that old key and one
+# other line the role must not touch.
+- name: Make the throwaway old key on the controller
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Make the directory for this run's throwaway key
+      ansible.builtin.file:
+        path: '{{ scenario_key_dir }}'
+        state: directory
+        mode: '0700'
+
+    - name: Make one throwaway key pair standing in for the owner's old key
+      ansible.builtin.command:
+        argv:
+          - ssh-keygen
+          - -q
+          - -t
+          - ed25519
+          - -N
+          - ''
+          - -C
+          - 'PLACEHOLDER_old'
+          - -f
+          - '{{ scenario_key_dir }}/old'
+        creates: '{{ scenario_key_dir }}/old.pub'
+
+- name: Prepare the instance with an existing authorised keys file
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Make root's ssh directory as a host has it
+      ansible.builtin.file:
+        path: /root/.ssh
+        state: directory
+        mode: '0700'
+
+    # The key body is written here, so no_log and diff are off only for this write of a public key
+    # that the scan must not find in the log (ANS-16).
+    - name: Write root's authorised keys with the old key and one other line
+      ansible.builtin.copy:
+        dest: /root/.ssh/authorized_keys
+        mode: '0600'
+        content: |
+          {{ scenario_old_public }}
+          # scenario: a line the role must not touch
+      no_log: true
+      diff: false

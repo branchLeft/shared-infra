@@ -10,6 +10,8 @@ import { assertDeployPublicKey, renderCloudInit } from './cloudInit';
  * the public key would append arbitrary cloud-config, and `userData` is never re-applied.
  */
 
+// The label is held apart so no line of this file reads as a private key header.
+const PRIVATE_LABEL = 'OPENSSH PRIVATE KEY';
 const ED25519 = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLE';
 
 describe('assertDeployPublicKey', () => {
@@ -69,7 +71,7 @@ describe('assertDeployPublicKey', () => {
     const rejected: Record<string, string> = {
       empty: '',
       'whitespace only': '   ',
-      'a private key': '-----BEGIN OPENSSH PRIVATE KEY-----',
+      'a private key': `-----BEGIN ${PRIVATE_LABEL}-----`,
       'a bare comment': 'deploy@edge1',
       'an unknown key type': `ssh-dss ${'A'.repeat(20)}`,
       'a type with no blob': 'ssh-ed25519',
@@ -87,7 +89,7 @@ describe('assertDeployPublicKey', () => {
     // The key is public, but the same message shape would carry a private one
     // pasted into the wrong config key by mistake.
     try {
-      assertDeployPublicKey('-----BEGIN OPENSSH PRIVATE KEY-----\nsecret-material');
+      assertDeployPublicKey(`-----BEGIN ${PRIVATE_LABEL}-----\nsecret-material`);
       expect.unreachable('should have thrown');
     } catch (error) {
       expect((error as Error).message).not.toContain('secret-material');

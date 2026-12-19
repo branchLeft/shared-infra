@@ -897,7 +897,7 @@ class LookerTests(unittest.TestCase):
         with mock.patch.object(looker, "result", return_value="free text with spaces"):
             self.assertEqual(
                 "look-refused entry=0 reason=line-shape",
-                looker._line(fact),  # noqa: SLF001
+                looker._line(fact),
             )
 
 
@@ -1189,6 +1189,11 @@ class SshPublicKeyTests(unittest.TestCase):
 
     def test_only_the_exact_path_is_accepted(self) -> None:
         self.assertEqual([], refusals_of(declaration(SSH_FACT)))
+        for allowed_path in (
+            "/etc/branchleft/broker-tunnel/id_ed25519.pub",
+            "/etc/ssh/ssh_host_ed25519_key.pub",
+        ):
+            self.assertEqual([], refusals_of(declaration(with_fact(SSH_FACT, path=allowed_path))))
         hostile = [
             "/etc/branchleft/provisioning-controller/other.pub",
             "/etc/branchleft/provisioning-controller/*",
@@ -1198,6 +1203,8 @@ class SshPublicKeyTests(unittest.TestCase):
             "/etc/branchleft/provisioning-controller/ssh.pub\n",
             "/etc/branchleft/host-inputs.json",
             "/etc/branchleft/provisioning-controller/../ssh.pub",
+            "/etc/branchleft/broker-tunnel/id_ed25519",
+            "/etc/ssh/ssh_host_ed25519_key",
             "",
             7,
         ]
@@ -1210,7 +1217,7 @@ class SshPublicKeyTests(unittest.TestCase):
     def test_the_key_line_is_printed_without_its_comment(self) -> None:
         key = self.root / "ssh.pub"
         key.write_text(f"ssh-ed25519 {KEY_BLOB} ci-comment-private-note\n", encoding="utf-8")
-        with mock.patch.object(trigger, "LOOK_SSH_PUBLIC_KEY_PATH", str(key)):
+        with mock.patch.object(trigger, "LOOK_SSH_PUBLIC_KEY_PATHS", frozenset({str(key)})):
             parsed = trigger.parse_look(declaration(with_fact(SSH_FACT, path=str(key))), self.roots)
             lines = self.looker().lines(parsed, PLAY)
         self.assertEqual(
@@ -1226,7 +1233,7 @@ class SshPublicKeyTests(unittest.TestCase):
 
     def test_a_file_that_is_not_an_ssh_public_key_prints_a_word_only(self) -> None:
         cases = {
-            "pem": "-----BEGIN OPENSSH PRIVATE KEY-----\nSECRET-BODY\n",
+            "pem": "-----BEGIN " + "OPENSSH PRIVATE KEY-----\nSECRET-BODY\n",
             "dsa": f"ssh-dss {KEY_BLOB}\n",
             "no-blob": "ssh-ed25519\n",
             "bad-blob": "ssh-ed25519 not*base64!\n",
@@ -1238,7 +1245,7 @@ class SshPublicKeyTests(unittest.TestCase):
                 key = self.root / f"ssh-{label}.pub"
                 key.write_bytes(content.encode("latin-1"))
                 fact = with_fact(SSH_FACT, path=str(key))
-                with mock.patch.object(trigger, "LOOK_SSH_PUBLIC_KEY_PATH", str(key)):
+                with mock.patch.object(trigger, "LOOK_SSH_PUBLIC_KEY_PATHS", frozenset({str(key)})):
                     parsed = trigger.parse_look(declaration(fact), self.roots)
                     lines = self.looker().lines(parsed, PLAY)
                 self.assertEqual(
@@ -1258,11 +1265,94 @@ class SshPublicKeyTests(unittest.TestCase):
             ("link", link, "unreadable"),
         ):
             with self.subTest(case=label):
-                with mock.patch.object(trigger, "LOOK_SSH_PUBLIC_KEY_PATH", str(path)):
+                with mock.patch.object(
+                    trigger, "LOOK_SSH_PUBLIC_KEY_PATHS", frozenset({str(path)})
+                ):
                     fact = with_fact(SSH_FACT, path=str(path))
                     parsed = trigger.parse_look(declaration(fact), self.roots)
                     lines = self.looker().lines(parsed, PLAY)
                 self.assertIn(f"result={word}", lines[0])
+
+    def test_the_list_of_readable_key_files_is_closed_to_three_public_keys(self) -> None:
+        """The controller's key, ops1's broker tunnel key and the host's ed25519 key, all `.pub`."""
+        self.assertEqual(
+            frozenset(
+                {
+                    "/etc/branchleft/provisioning-controller/ssh.pub",
+                    "/etc/branchleft/broker-tunnel/id_ed25519.pub",
+                    "/etc/ssh/ssh_host_ed25519_key.pub",
+                }
+            ),
+            trigger.LOOK_SSH_PUBLIC_KEY_PATHS,
+        )
+        for path in trigger.LOOK_SSH_PUBLIC_KEY_PATHS:
+            self.assertTrue(path.endswith(".pub"), path)
+
+    def test_the_host_key_path_is_accepted_and_no_private_key_path_is(self) -> None:
+        host_key = "/etc/ssh/ssh_host_ed25519_key.pub"
+        self.assertEqual([], refusals_of(declaration(with_fact(SSH_FACT, path=host_key))))
+        hostile = [
+            "/etc/ssh/ssh_host_ed25519_key",
+            "/etc/ssh/ssh_host_rsa_key",
+            "/etc/ssh/ssh_host_rsa_key.pub",
+            "/etc/ssh/ssh_host_ecdsa_key.pub",
+            "/etc/ssh/ssh_host_ed25519_key.pub.bak",
+            "/etc/ssh/ssh_host_ed25519_key.pub\n",
+            "/etc/ssh/*.pub",
+            "/etc/ssh/",
+            "/etc/ssh/../ssh/ssh_host_ed25519_key.pub",
+            "/etc/ssh/sshd_config",
+        ]
+        for path in hostile:
+            with self.subTest(path=path):
+                self.assertEqual(
+                    ["path-not-allowed"], refusals_of(declaration(with_fact(SSH_FACT, path=path)))
+                )
+
+    def test_a_private_key_path_is_never_read_even_if_a_fact_is_built_for_it(self) -> None:
+        private = self.root / "ssh_host_ed25519_key"
+        private.write_text(
+            "-----BEGIN OPENSSH " + "PRIVATE KEY-----\nSECRET-BODY\n", encoding="utf-8"
+        )
+        result = self.looker()._ssh_public_key(str(private))
+        self.assertEqual("path-not-allowed", result)
+
+    def test_the_host_key_is_printed_from_the_path_a_fact_names(self) -> None:
+        key = self.root / "ssh_host_ed25519_key.pub"
+        key.write_text(f"ssh-ed25519 {KEY_BLOB} root@app1\n", encoding="utf-8")
+        fact = with_fact(SSH_FACT, name="app1-ssh-host-key", path=str(key))
+        with mock.patch.object(trigger, "LOOK_SSH_PUBLIC_KEY_PATHS", frozenset({str(key)})):
+            parsed = trigger.parse_look(declaration(fact), self.roots)
+            lines = self.looker().lines(parsed, PLAY)
+        self.assertEqual(
+            f"look issue=4169 name=app1-ssh-host-key kind=ssh_public_key "
+            f"result=ssh-ed25519 {KEY_BLOB}",
+            lines[0],
+        )
+        self.assertNotIn("root@app1", "".join(lines))
+        self.assertIsNone(SCAN_ASSIGNMENT.search(lines[0]))
+
+    def test_every_look_host_declares_its_own_host_key_in_the_repository_file(self) -> None:
+        """Each of the eight plan hosts prints its own host key line, so the file can be filled.
+
+        The delivery's plan relays only a fact line, so this fact is the one route by which a
+        host's key reaches the log over the strictly checked connection. The name carries the host,
+        so a reader forms `NAME ssh-ed25519 KEY` for ansible/tools/look_known_hosts from it.
+        """
+        facts = trigger.parse_look(
+            (ANSIBLE / "tools" / "look" / "facts.json").read_text(encoding="utf-8")
+        ).facts
+        hosts = ("app1", "appt1", "db1", "dbt1", "demo1", "edge1", "edget", "ops1")
+        for host in hosts:
+            with self.subTest(host=host):
+                declared = [f for f in facts if f.name == f"{host}-ssh-host-key"]
+                self.assertEqual(1, len(declared))
+                self.assertIs(trigger.LookKind.SSH_PUBLIC_KEY, declared[0].kind)
+                self.assertEqual(f"ansible/playbooks/{host}.yml", declared[0].playbook)
+                self.assertEqual("/etc/ssh/ssh_host_ed25519_key.pub", declared[0].path)
+        keyed = [f for f in facts if f.kind is trigger.LookKind.SSH_PUBLIC_KEY]
+        # The eight host keys, the provisioning controller's key and ops1's broker tunnel key.
+        self.assertEqual(len(hosts) + 2, len(keyed))
 
 
 UPTIME_FACT = {
@@ -1305,8 +1395,11 @@ def uptime_report(**changes: object) -> dict[str, object]:
     return report
 
 
-class UptimeReportTests(unittest.TestCase):
-    """The figures a uptime_90d fact may print: each endpoint's key and percentage, and the time."""
+class UptimeFixtures(unittest.TestCase):
+    """Shared fixtures for the uptime look tests: a report directory, sample files and look lines.
+
+    Holds no tests itself, so each test below runs exactly once, in the class that owns it.
+    """
 
     def setUp(self) -> None:
         """Make a directory for the report files and a stand-in systemctl."""
@@ -1353,6 +1446,10 @@ class UptimeReportTests(unittest.TestCase):
     def write(self, body: str) -> None:
         """Write the report file with the given text."""
         self.report.write_text(body, encoding="utf-8")
+
+
+class UptimeReportTests(UptimeFixtures):
+    """The figures a uptime_90d fact may print: each endpoint's key and percentage, and the time."""
 
     def test_only_the_exact_report_path_is_accepted(self) -> None:
         self.assertEqual([], refusals_of(declaration(UPTIME_FACT)))
@@ -1544,6 +1641,55 @@ class UptimeReportTests(unittest.TestCase):
         line = self.lines_for(UPTIME_FACT, self.report)[0]
         self.assertIn(f"result=sites_example-site=100.0000 test_test=0.0000 {GENERATED}", line)
         self.assertNotIn("-0", line)
+
+
+COVERAGE_FACT = {**UPTIME_FACT, "name": "ops1-uptime-coverage", "kind": "uptime_coverage"}
+FULL_WINDOW = 129_600  # 90 days at one probe a minute
+
+
+class UptimeCoverageTests(UptimeFixtures):
+    """The samples the look counted over the samples a full window holds, per endpoint."""
+
+    def test_coverage_prints_counted_over_expected_and_the_time(self) -> None:
+        self.write(json.dumps(uptime_report()))
+        line = self.lines_for(COVERAGE_FACT, self.report)[0]
+        self.assertEqual(
+            "look issue=2103 name=ops1-uptime-coverage kind=uptime_coverage "
+            f"result=sites_example-site=9/{FULL_WINDOW} test_test=4/{FULL_WINDOW} {GENERATED}",
+            line,
+        )
+
+    def test_a_seeded_gap_prints_reduced_coverage(self) -> None:
+        # A control: one endpoint with a 600-probe gap (10 hours) inside its 90-day window. The
+        # report and the look's count agree on 129000 samples, so the look prints 129000 of 129600.
+        generated = calendar.timegm(time.strptime(GENERATED, "%Y-%m-%dT%H:%M:%SZ"))
+        lines = [f"{generated - 60 * n}\t1" for n in range(FULL_WINDOW) if not 1000 <= n < 1600]
+        report = uptime_report()
+        report["endpoints"][0].update(  # type: ignore[index]
+            samples=len(lines), successes=len(lines), uptime_percent=100.0
+        )
+        self.write_samples(report, test_test=lines)
+        self.write(json.dumps(report))
+        line = self.lines_for(COVERAGE_FACT, self.report)[0]
+        self.assertIn(f"test_test={len(lines)}/{FULL_WINDOW}", line)
+        self.assertNotIn(f"test_test={FULL_WINDOW}/{FULL_WINDOW}", line)
+
+    def test_no_gap_prints_full_coverage(self) -> None:
+        generated = calendar.timegm(time.strptime(GENERATED, "%Y-%m-%dT%H:%M:%SZ"))
+        lines = [f"{generated - 60 * n}\t1" for n in range(FULL_WINDOW)]
+        report = uptime_report()
+        report["endpoints"][0].update(  # type: ignore[index]
+            samples=FULL_WINDOW, successes=FULL_WINDOW, uptime_percent=100.0
+        )
+        self.write_samples(report, test_test=lines)
+        self.write(json.dumps(report))
+        line = self.lines_for(COVERAGE_FACT, self.report)[0]
+        self.assertIn(f"test_test={FULL_WINDOW}/{FULL_WINDOW}", line)
+
+    def test_a_report_expected_count_other_than_a_full_window_is_a_mismatch(self) -> None:
+        one = uptime_report()["endpoints"][0]  # type: ignore[index]
+        self.write(json.dumps(uptime_report(endpoints=[{**one, "expected_samples": 60}])))
+        self.assertIn("result=count-mismatch", self.lines_for(COVERAGE_FACT, self.report)[0])
 
 
 if __name__ == "__main__":

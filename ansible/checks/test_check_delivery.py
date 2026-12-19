@@ -9,18 +9,20 @@ import contextlib
 import copy
 import io
 import json
+import re
 import tempfile
 import unittest
 from collections.abc import Callable
 from pathlib import Path
+from unittest import mock
 
 import check_delivery
+import release_steps
 from check_pins import load_yaml
 from test_ci_watched_paths import parse_watched
 
 ROOT = check_delivery.REPO_ROOT
 WORKFLOWS = ROOT / ".github" / "workflows"
-GOOD_TAG = "branchLeft/github-workflows/.github/workflows/ansible-gated-apply.yml@v1.0.11"
 
 
 def mutable(value: object) -> dict[str, object]:
@@ -32,23 +34,6 @@ def mutable(value: object) -> dict[str, object]:
     if not isinstance(value, dict):
         raise TypeError(type(value).__name__)
     return value
-
-
-def committed() -> dict[str, object]:
-    """Return a fresh copy of the caller as committed; raises OSError if it is not readable YAML.
-
-    Raises:
-        OSError: the caller cannot be read as YAML.
-    """
-    document, problem = load_yaml(ROOT / check_delivery.CALLER)
-    if problem is not None:
-        raise OSError(problem)
-    return copy.deepcopy(mutable(document))
-
-
-def job_of(document: dict[str, object]) -> dict[str, object]:
-    """Return the delivery job of ``document``."""
-    return mutable(mutable(document["jobs"])["delivery"])
 
 
 def section(job: dict[str, object], key: str) -> dict[str, object]:
@@ -130,577 +115,6 @@ UNREADABLE_EXPRESSIONS = {
 }
 
 
-class CallerTests(unittest.TestCase):
-    """The caller as committed passes, and each weakening of it is named."""
-
-    def setUp(self) -> None:
-        self.others, problems = check_delivery.environments_used(
-            WORKFLOWS, Path(check_delivery.CALLER).name
-        )
-        self.assertEqual([], problems)
-
-    def weakened(self, change: Callable[[dict[str, object]], None]) -> list[str]:
-        document = committed()
-        change(document)
-        return check_delivery.caller_findings(document, self.others)
-
-    def assert_names(self, findings: list[str], mechanism: str) -> None:
-        self.assertTrue(
-            any(mechanism in finding for finding in findings),
-            f"no finding names {mechanism!r}: {findings}",
-        )
-
-    def test_the_caller_as_committed_has_no_finding(self) -> None:
-        self.assertEqual([], check_delivery.check_caller(ROOT))
-
-    def test_skip_failed_hosts_passes_only_as_the_boolean_true(self) -> None:
-        self.check_true_only(check_delivery.SKIP_FAILED_INPUT)
-
-    def test_continue_past_failed_apply_passes_only_as_the_boolean_true(self) -> None:
-        self.check_true_only(check_delivery.CONTINUE_INPUT)
-
-    def check_true_only(self, input_name: str) -> None:
-        def set_value(document: dict[str, object], value: object) -> None:
-            mutable(job_of(document)["with"])[input_name] = value
-
-        values: list[object] = [False, "true", "false", 1, 0, None, "", [], {}]
-        for value in values:
-
-            def change(document: dict[str, object], value: object = value) -> None:
-                set_value(document, value)
-
-            self.assert_names(self.weakened(change), input_name)
-
-        def set_true(document: dict[str, object]) -> None:
-            set_value(document, True)
-
-        self.assertEqual([], self.weakened(set_true))
-
-    def test_the_other_environments_are_read_from_the_other_workflows(self) -> None:
-        self.assertIn("production", self.others)
-        self.assertNotIn(check_delivery.ENVIRONMENT, self.others)
-
-    def test_a_pull_request_trigger_is_named(self) -> None:
-        def add_event(document: dict[str, object]) -> None:
-            mutable(document["on"])["pull_request"] = None
-
-        self.assert_names(self.weakened(add_event), "on has pull_request")
-
-    def test_other_triggers_are_named(self) -> None:
-        for event in ("workflow_dispatch", "schedule", "merge_group", "release"):
-
-            def add_event(document: dict[str, object], event: str = event) -> None:
-                mutable(document["on"])[event] = None
-
-            self.assert_names(self.weakened(add_event), f"on has {event}")
-
-    def test_a_filter_or_a_wider_push_is_named(self) -> None:
-        pushes: list[object] = [
-            {"branches": ["main"], "paths": ["ansible/**"]},
-            {"branches": ["main"], "paths-ignore": ["docs/**"]},
-            {"branches": ["main", "release"]},
-            {"branches": ["main"], "tags": ["v*"]},
-            {"branches": "main"},
-            None,
-        ]
-        for push in pushes:
-
-            def set_push(document: dict[str, object], push: object = push) -> None:
-                document["on"] = {"push": push}
-
-            self.assert_names(self.weakened(set_push), "on.push must be exactly")
-
-    def test_only_an_exact_tag_passes(self) -> None:
-        workflow = "branchLeft/github-workflows/.github/workflows/ansible-gated-apply.yml"
-        refused = ("@main", "@v1", "@v1.0", "@" + "a" * 40, "@v1.0.11-rc1", "@v1.0.11\n", "")
-        for ref in refused:
-
-            def set_uses(document: dict[str, object], ref: str = ref) -> None:
-                job_of(document)["uses"] = workflow + ref
-
-            self.assert_names(self.weakened(set_uses), "exact tag")
-        for ref in ("@v1.4.0", "@v1.4.1", "@v2.3.4"):
-
-            def set_good(document: dict[str, object], ref: str = ref) -> None:
-                job_of(document)["uses"] = workflow + ref
-
-            self.assertEqual([], self.weakened(set_good))
-
-    def test_a_pin_below_the_plan_environment_release_is_named(self) -> None:
-        # The call passes plan-environment, prepare-command and has no job before the call, and a
-        # release that does not declare the inputs fails it, or leaves the plan behind the shards.
-        workflow = "branchLeft/github-workflows/.github/workflows/ansible-gated-apply.yml"
-        for ref in ("@v1.3.4", "@v1.3.3", "@v1.2.7", "@v1.0.23", "@v1.0.22", "@v1.0.0", "@v0.9.99"):
-
-            def set_old(document: dict[str, object], ref: str = ref) -> None:
-                job_of(document)["uses"] = workflow + ref
-
-            self.assert_names(self.weakened(set_old), "the first release that declares")
-
-    def test_another_workflow_or_repository_is_named(self) -> None:
-        for uses in (
-            "branchLeft/github-workflows/.github/workflows/docs-lint.yml@v1.0.11",
-            "someone/github-workflows/.github/workflows/ansible-gated-apply.yml@v1.0.11",
-            "./.github/workflows/ansible.yml",
-        ):
-
-            def set_uses(document: dict[str, object], uses: str = uses) -> None:
-                job_of(document)["uses"] = uses
-
-            self.assert_names(self.weakened(set_uses), "exact tag")
-
-    def test_inherited_secrets_are_named(self) -> None:
-        def inherit(document: dict[str, object]) -> None:
-            job_of(document)["secrets"] = "inherit"
-
-        self.assert_names(self.weakened(inherit), "secrets: inherit")
-
-    def test_a_caller_without_the_apply_key_is_named(self) -> None:
-        def drop_key(document: dict[str, object]) -> None:
-            del section(job_of(document), "secrets")["ssh_apply_key"]
-
-        self.assert_names(self.weakened(drop_key), "secrets.ssh_apply_key must be")
-
-    def test_a_wrong_apply_key_expression_is_named(self) -> None:
-        for value in ("${{ secrets.APPLY }}", "", "${{ secrets.ANSIBLE_CHECK_KEY }}"):
-
-            def set_key(document: dict[str, object], value: str = value) -> None:
-                section(job_of(document), "secrets")["ssh_apply_key"] = value
-
-            self.assert_names(self.weakened(set_key), "secrets.ssh_apply_key must be")
-
-    def test_the_plan_environment_is_the_main_only_environment_with_no_reviewer(self) -> None:
-        # Never the apply's environment (its approval would hold the plan, with the plan's secrets
-        # behind it), never a Pulumi one, and never an expression or a missing input (the call
-        # fails on GitHub, as the input is required).
-        values = (
-            "ansible-hosts",
-            "Ansible-Hosts",
-            "production",
-            "production-free",
-            "",
-            None,
-            "Ansible-Plan",
-        )
-        for value in values:
-
-            def set_value(document: dict[str, object], value: object = value) -> None:
-                section(job_of(document), "with")[check_delivery.PLAN_ENVIRONMENT_INPUT] = value
-
-            self.assert_names(
-                self.weakened(set_value), "with.plan-environment must be ansible-plan"
-            )
-
-        def drop_input(document: dict[str, object]) -> None:
-            del section(job_of(document), "with")[check_delivery.PLAN_ENVIRONMENT_INPUT]
-
-        self.assert_names(self.weakened(drop_input), "with.plan-environment must be ansible-plan")
-
-    def test_a_plan_environment_equal_to_the_apply_environment_is_named_by_name(self) -> None:
-        # Both inputs the same environment, whatever its name: the finding that says why.
-        def same(document: dict[str, object]) -> None:
-            inputs = section(job_of(document), "with")
-            inputs["environment"] = check_delivery.PLAN_ENVIRONMENT
-            inputs[check_delivery.PLAN_ENVIRONMENT_INPUT] = check_delivery.PLAN_ENVIRONMENT
-
-        self.assert_names(self.weakened(same), "is the environment of the apply")
-
-    def test_the_moved_secrets_are_not_passed_from_the_call(self) -> None:
-        # Each is a secret of ansible-plan (and of ansible-hosts for the apply's eight). Passed from
-        # the call it would come from a repository secret, which a job on any branch can read.
-        moved = (
-            "ssh_hosts",
-            "ssh_known_hosts",
-            "ssh_check_key",
-            "ssh_host_check_keys",
-            "ssh_push_hosts",
-            "ssh_jump_host",
-            "ssh_jump_key",
-            "ssh_jump2_host",
-            "ssh_jump2_key",
-            "ssh_jump2_hosts",
-        )
-        self.assertEqual({"ssh_apply_key", "ssh_host_apply_keys"}, set(check_delivery.SECRETS))
-        for name in moved:
-
-            def pass_secret(document: dict[str, object], name: str = name) -> None:
-                expression = "${{ secrets." + name.upper() + " }}"
-                section(job_of(document), "secrets")[name] = expression
-
-            self.assert_names(self.weakened(pass_secret), f"secrets passes {name}")
-
-    def test_a_caller_without_a_host_key_map_is_named(self) -> None:
-        for name in ("ssh_host_apply_keys",):
-
-            def drop_secret(document: dict[str, object], name: str = name) -> None:
-                del section(job_of(document), "secrets")[name]
-
-            self.assert_names(self.weakened(drop_secret), f"secrets.{name} must be")
-
-    def test_a_wrong_host_key_map_expression_is_named(self) -> None:
-        # The apply map comes from the environment's own secret, never the shared apply key or
-        # the check map, and a literal is no secret.
-        wrong = (
-            "",
-            "literal-value",
-            "${{ secrets.SSH_APPLY_KEY }}",
-            "${{ secrets.ANSIBLE_CHECK_KEY }}",
-        )
-        for name in ("ssh_host_apply_keys",):
-            for value in wrong:
-
-                def set_secret(
-                    document: dict[str, object], name: str = name, value: str = value
-                ) -> None:
-                    section(job_of(document), "secrets")[name] = value
-
-                self.assert_names(self.weakened(set_secret), f"secrets.{name} must be")
-
-    def test_the_push_playbook_is_fixed(self) -> None:
-        # The control: each line is weakened from the committed caller, which is green. The push
-        # list is the SSH_PUSH_HOSTS secret of ansible-plan, which the call no longer names; the
-        # playbook is the one constant, and the pin a release that declares it.
-        self.assertEqual([], self.weakened(lambda document: None))
-
-        def drop_playbook(document: dict[str, object]) -> None:
-            del section(job_of(document), "with")[check_delivery.PUSH_PLAYBOOK_INPUT]
-
-        def pin_without_push_keys(document: dict[str, object]) -> None:
-            job_of(document)["uses"] = GOOD_TAG.replace("@v1.0.11", "@v1.0.18")
-
-        for change, mechanism in (
-            (drop_playbook, "with.push-playbook must be"),
-            (pin_without_push_keys, "the first release that declares"),
-        ):
-            with self.subTest(change=change.__name__):
-                self.assert_names(self.weakened(change), mechanism)
-        for path in ("ansible/playbooks/edge1.yml", "../ansible/playbooks/demo1.yml", "", None):
-            with self.subTest(playbook=path):
-
-                def set_playbook(document: dict[str, object], path: object = path) -> None:
-                    section(job_of(document), "with")[check_delivery.PUSH_PLAYBOOK_INPUT] = path
-
-                self.assert_names(self.weakened(set_playbook), "with.push-playbook must be")
-
-    def test_the_push_playbook_is_a_playbook_of_this_repository(self) -> None:
-        playbook = ROOT / check_delivery.PUSH_PLAYBOOK
-        self.assertTrue(playbook.is_file(), check_delivery.PUSH_PLAYBOOK)
-        self.assertEqual((ROOT / "ansible" / "playbooks").resolve(), playbook.resolve().parent)
-
-    def test_another_secret_or_a_swapped_secret_is_named(self) -> None:
-        def add_secret(document: dict[str, object]) -> None:
-            section(job_of(document), "secrets")["extra"] = "${{ secrets.OTHER }}"
-
-        def swap_secret(document: dict[str, object]) -> None:
-            wrong = "${{ secrets.ANSIBLE_CHECK_KEY }}"
-            section(job_of(document), "secrets")["ssh_apply_key"] = wrong
-
-        self.assert_names(self.weakened(add_secret), "secrets passes extra")
-        self.assert_names(self.weakened(swap_secret), "secrets.ssh_apply_key must be")
-
-    def test_an_environment_that_releases_a_pulumi_apply_is_named(self) -> None:
-        for environment in sorted(self.others):
-
-            def set_environment(
-                document: dict[str, object], environment: str = environment
-            ) -> None:
-                section(job_of(document), "with")["environment"] = environment
-
-            self.assert_names(self.weakened(set_environment), "so one approval could release both")
-
-    def test_an_environment_passed_through_a_called_workflow_is_read(self) -> None:
-        # The other workflow names ansible-hosts's neighbour in with.environment, not as a job key.
-        with tempfile.TemporaryDirectory() as directory:
-            workflows = Path(directory)
-            (workflows / "other.yml").write_text(
-                "jobs:\n  plan:\n    uses: org/repo/.github/workflows/x.yml@v1.0.0\n"
-                "    with:\n      environment: mail-plan\n",
-                encoding="utf-8",
-            )
-            names, findings = check_delivery.environments_used(workflows, "caller.yml")
-        self.assertEqual([], findings)
-        self.assertIn("mail-plan", names)
-
-    def test_an_environment_given_as_an_expression_is_a_finding(self) -> None:
-        # An expression cannot be read, so C4 refuses to pass it silently.
-        with tempfile.TemporaryDirectory() as directory:
-            workflows = Path(directory)
-            (workflows / "other.yml").write_text(
-                "jobs:\n  plan:\n    uses: org/repo/.github/workflows/x.yml@v1.0.0\n"
-                "    with:\n      environment: ${{ inputs.env }}\n",
-                encoding="utf-8",
-            )
-            _, findings = check_delivery.environments_used(workflows, "caller.yml")
-        self.assertTrue(any("by expression" in finding for finding in findings), findings)
-
-    def test_a_job_level_environment_expression_is_a_finding(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            workflows = Path(directory)
-            (workflows / "other.yml").write_text(
-                "jobs:\n  apply:\n    runs-on: ubuntu-latest\n"
-                "    environment: ${{ matrix.target }}\n",
-                encoding="utf-8",
-            )
-            _, findings = check_delivery.environments_used(workflows, "caller.yml")
-        self.assertTrue(any("by expression" in finding for finding in findings), findings)
-
-    def test_a_mapping_environment_expression_is_a_finding(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            workflows = Path(directory)
-            (workflows / "other.yml").write_text(
-                "jobs:\n  apply:\n    runs-on: ubuntu-latest\n    environment:\n"
-                "      name: ${{ matrix.target }}\n      url: https://example.org\n",
-                encoding="utf-8",
-            )
-            _, findings = check_delivery.environments_used(workflows, "caller.yml")
-        self.assertTrue(any("by expression" in finding for finding in findings), findings)
-
-    def test_a_mapping_environment_name_is_read(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            workflows = Path(directory)
-            (workflows / "other.yml").write_text(
-                "jobs:\n  apply:\n    runs-on: ubuntu-latest\n    environment:\n"
-                "      name: staging\n      url: https://example.org\n",
-                encoding="utf-8",
-            )
-            names, findings = check_delivery.environments_used(workflows, "caller.yml")
-        self.assertEqual([], findings)
-        self.assertIn("staging", names)
-
-    def test_environment_names_are_compared_without_regard_to_case(self) -> None:
-        # GitHub answers /environments/Production with the environment named production, so a
-        # workflow that spells the apply environment another way still shares its approval.
-        with tempfile.TemporaryDirectory() as directory:
-            workflows = Path(directory)
-            (workflows / "other.yml").write_text(
-                "jobs:\n  apply:\n    runs-on: ubuntu-latest\n    environment: Ansible-Hosts\n",
-                encoding="utf-8",
-            )
-            names, findings = check_delivery.environments_used(workflows, "caller.yml")
-        self.assertEqual([], findings)
-        document = committed()
-        self.assert_names(
-            check_delivery.caller_findings(document, names), "so one approval could release both"
-        )
-
-    def test_a_write_permission_is_named(self) -> None:
-        for key, value in (("contents", "write"), ("actions", "write"), ("id-token", "write")):
-
-            def widen(document: dict[str, object], key: str = key, value: str = value) -> None:
-                mutable(document["permissions"])[key] = value
-
-            self.assert_names(self.weakened(widen), "permissions must be exactly")
-
-    def test_a_missing_permissions_block_is_named(self) -> None:
-        def drop(document: dict[str, object]) -> None:
-            del document["permissions"]
-
-        self.assert_names(self.weakened(drop), "permissions must be exactly")
-
-    def test_a_job_key_that_skips_or_redirects_the_call_is_named(self) -> None:
-        extras: dict[str, object] = {
-            "if": "github.actor != 'x'",
-            "needs": ["other"],
-            "permissions": {"contents": "write"},
-            "environment": "production",
-        }
-        for key, value in extras.items():
-
-            def add_key(document: dict[str, object], key: str = key, value: object = value) -> None:
-                job_of(document)[key] = value
-
-            self.assert_names(self.weakened(add_key), f"job delivery has {key}")
-
-    def test_a_dry_run_is_named(self) -> None:
-        for key, value in (("dry-run", True), ("dry-run-stub", "stub.sh")):
-
-            def add_input(
-                document: dict[str, object], key: str = key, value: object = value
-            ) -> None:
-                section(job_of(document), "with")[key] = value
-
-            self.assert_names(self.weakened(add_input), f"with has {key}")
-
-    def test_the_delivery_retests_because_the_queue_does_not_run_the_container_shards(self) -> None:
-        # The merge queue's required check passes on the lint alone, as the shard job of ansible.yml
-        # is skipped there by its condition. A queue run therefore proves nothing about the
-        # containers, so the delivery must not take it as a reason to skip its own shards.
-        ansible, problem = load_yaml(WORKFLOWS / "ansible.yml")
-        self.assertIsNone(problem)
-        shard = mutable(mutable(mutable(ansible)["jobs"])["shard"])
-        self.assertIn("github.event_name != 'merge_group'", str(shard["if"]))
-        given = section(job_of(committed()), "with")
-        # The skip is on, and the reusable workflow skips only when the preparation says no shard
-        # is called for AND the queue passed (it reads both from prepare-command).
-        self.assertIs(True, given[check_delivery.SKIP_INPUT])
-        self.assertEqual(check_delivery.PREPARE_SCRIPT, given[check_delivery.PREPARE_INPUT])
-
-    def test_a_skip_that_is_not_the_boolean_true_is_named(self) -> None:
-        # An expression would let a job's answer stand in for the reusable workflow's own rule, and
-        # a false or missing skip would retest every push, which the owner's ruling removed.
-        for value in (
-            "true",
-            "false",
-            False,
-            0,
-            1,
-            "${{ true }}",
-            "${{ needs.queue-proof.outputs.tested == 'true' }}",
-            "${{ needs.select.outputs.shards == 'false' }}",
-            None,
-        ):
-
-            def set_skip(document: dict[str, object], value: object = value) -> None:
-                section(job_of(document), "with")[check_delivery.SKIP_INPUT] = value
-
-            self.assert_names(self.weakened(set_skip), f"with.{check_delivery.SKIP_INPUT} must be")
-
-    def test_a_missing_skip_prepare_or_check_name_input_is_named(self) -> None:
-        for key in (
-            check_delivery.SKIP_INPUT,
-            check_delivery.PREPARE_INPUT,
-            check_delivery.CHECK_NAME_INPUT,
-        ):
-
-            def drop(document: dict[str, object], key: str = key) -> None:
-                del section(job_of(document), "with")[key]
-
-            self.assert_names(self.weakened(drop), f"with.{key} must be")
-
-    def test_a_prepare_command_that_is_not_the_one_program_is_named(self) -> None:
-        for value in (
-            "ansible/checks/delivery_select.py",
-            "ansible/checks/merge_group_proof.py",
-            "ansible/checks/other.py",
-            "ansible/checks/delivery_prepare.py ",
-            "ansible/checks/delivery_prepare.py; echo shards=false",
-            "${{ needs.x.outputs.y }}",
-            "",
-            None,
-        ):
-
-            def set_prepare(document: dict[str, object], value: object = value) -> None:
-                section(job_of(document), "with")[check_delivery.PREPARE_INPUT] = value
-
-            self.assert_names(
-                self.weakened(set_prepare), f"with.{check_delivery.PREPARE_INPUT} must be"
-            )
-
-    def test_a_wrong_check_name_is_named(self) -> None:
-        for value in ("Ansible checks passed", "Lint and test the Ansible roles ", "", None):
-
-            def set_name(document: dict[str, object], value: object = value) -> None:
-                section(job_of(document), "with")[check_delivery.CHECK_NAME_INPUT] = value
-
-            self.assert_names(
-                self.weakened(set_name), f"with.{check_delivery.CHECK_NAME_INPUT} must be"
-            )
-
-    def test_the_check_name_is_the_name_of_the_gate_job_of_ansible_yml(self) -> None:
-        # The name is the one the merge queue run publishes, so it has one source: the job.
-        document, problem = load_yaml(WORKFLOWS / "ansible.yml")
-        self.assertIsNone(problem)
-        jobs = mutable(mutable(document)["jobs"])
-        self.assertEqual(check_delivery.GATE_CHECK_NAME, mutable(jobs["roles"])["name"])
-
-    def test_a_delivery_that_waits_for_anything_is_named(self) -> None:
-        # The delivery is the one job and waits for nothing: every needs is one more wait for a
-        # runner before the checks, and a dependency can skip the call without a red run.
-        for needs in (
-            ["other"],
-            ["queue-proof"],
-            ["select"],
-            ["select", "queue-proof"],
-            "queue-proof",
-            [],
-            None,
-        ):
-
-            def set_needs(document: dict[str, object], needs: object = needs) -> None:
-                job_of(document)["needs"] = needs
-
-            self.assert_names(self.weakened(set_needs), "job delivery has needs")
-
-    def test_a_missing_or_extra_job_is_named(self) -> None:
-        # A job before the call is a runner wait the delivery used to have three of (the queue
-        # proof, the selection and discover): they are one job now, inside the call.
-        def add_job(document: dict[str, object]) -> None:
-            mutable(document["jobs"])["queue-proof"] = {"runs-on": "ubuntu-24.04"}
-
-        def add_select(document: dict[str, object]) -> None:
-            mutable(document["jobs"])["select"] = {"runs-on": "ubuntu-24.04"}
-
-        def drop_delivery(document: dict[str, object]) -> None:
-            del mutable(document["jobs"])["delivery"]
-
-        for change in (add_job, add_select, drop_delivery):
-            self.assert_names(self.weakened(change), "jobs must hold exactly the one job")
-
-    def test_a_narrowed_or_changed_input_is_named(self) -> None:
-        def narrow(document: dict[str, object]) -> None:
-            section(job_of(document), "with")["role-directories"] = "roles/*\n"
-
-        def hardwire(document: dict[str, object]) -> None:
-            section(job_of(document), "with")["role-directories"] = "roles/ci_login\n"
-
-        def other_output(document: dict[str, object]) -> None:
-            section(job_of(document), "with")["role-directories"] = (
-                "${{ needs.select.outputs.directories }}"
-            )
-
-        def repoint(document: dict[str, object]) -> None:
-            section(job_of(document), "with")["python-paths"] = "."
-
-        def rename(document: dict[str, object]) -> None:
-            section(job_of(document), "with")["environment"] = "ansible"
-
-        def drop_role_test(document: dict[str, object]) -> None:
-            del section(job_of(document), "with")["role-test-command"]
-
-        def retarget_role_test(document: dict[str, object]) -> None:
-            section(job_of(document), "with")["role-test-command"] = "harness/other.py"
-
-        self.assert_names(self.weakened(narrow), "with.role-directories must name every role")
-        self.assert_names(self.weakened(hardwire), "with.role-directories must name every role")
-        self.assert_names(self.weakened(other_output), "with.role-directories must name every role")
-        self.assert_names(self.weakened(repoint), "with.python-paths must be")
-        self.assert_names(self.weakened(drop_role_test), "with.role-test-command must be")
-        self.assert_names(self.weakened(retarget_role_test), "with.role-test-command must be")
-        self.assert_names(self.weakened(rename), "with.environment must be")
-
-    def test_a_second_job_or_a_new_top_level_key_is_named(self) -> None:
-        def second_job(document: dict[str, object]) -> None:
-            mutable(document["jobs"])["extra"] = {"runs-on": "ubuntu-24.04"}
-
-        def add_env(document: dict[str, object]) -> None:
-            document["env"] = {"A": "b"}
-
-        self.assert_names(self.weakened(second_job), "jobs must hold exactly the one job")
-        self.assert_names(self.weakened(add_env), "the workflow has env")
-
-    def test_a_workflow_that_is_not_a_mapping_is_refused(self) -> None:
-        for document in (None, "push", ["on"], 3):
-            self.assertEqual(
-                [f"{check_delivery.CALLER} is not a YAML mapping"],
-                check_delivery.caller_findings(document, self.others),
-            )
-
-    def test_a_missing_caller_is_a_finding(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / ".github" / "workflows").mkdir(parents=True)
-            findings = check_delivery.check_caller(root)
-        self.assertEqual(1, len(findings))
-        self.assertIn("cannot be read", findings[0])
-
-    def test_the_pull_request_gate_runs_when_the_caller_alone_changes(self) -> None:
-        text = (WORKFLOWS / "ansible.yml").read_text(encoding="utf-8")
-        self.assertIn(check_delivery.CALLER, parse_watched(text))
-        without = text.replace(f"            {check_delivery.CALLER}\n", "")
-        self.assertNotEqual(text, without)
-        self.assertNotIn(check_delivery.CALLER, parse_watched(without))
-
-
 def reviewer(kind: str, label: str) -> dict[str, object]:
     """Return one reviewer entry shaped like the environment call answers."""
     key = "login" if kind == "User" else "slug"
@@ -773,6 +187,359 @@ WITH_KEY: dict[str, object] = {
 }
 
 
+def release_document() -> dict[str, object]:
+    """Return a fresh copy of release.yml as committed; raises OSError if it is not readable YAML.
+
+    Raises:
+        OSError: release.yml cannot be read as YAML.
+    """
+    document, problem = load_yaml(ROOT / check_delivery.RELEASE)
+    if problem is not None:
+        raise OSError(problem)
+    return copy.deepcopy(mutable(document))
+
+
+def set_call_uses(document: dict[str, object], name: str, ref: str) -> None:
+    """Pin the gated-apply call of job ``name`` to the ``ref`` given (``@tag`` or ``@main``)."""
+    job = mutable(mutable(document["jobs"])[name])
+    job["uses"] = str(job["uses"]).split("@")[0] + ref
+
+
+CALL_JOBS = ("deliver", "deliver-held")
+
+
+class ReleaseCallerTests(unittest.TestCase):
+    """The rules the removed push caller held, ported to the two calls of release.yml.
+
+    Each rule is held by check_delivery.release_findings (and the helpers it calls); every port
+    below asserts it through that check. The push caller's own pins, queue inputs and single-job
+    shape have no release counterpart and are not ported (see the PR body for the list).
+    """
+
+    def setUp(self) -> None:
+        self.others, problems = check_delivery.environments_used(WORKFLOWS, check_delivery.CALLERS)
+        self.assertEqual([], problems)
+
+    def weakened(self, change: Callable[[dict[str, object]], None]) -> list[str]:
+        document = release_document()
+        change(document)
+        return check_delivery.release_findings(document, self.others)
+
+    def assert_names(self, findings: list[str], mechanism: str) -> None:
+        self.assertTrue(
+            any(mechanism in finding for finding in findings),
+            f"no finding names {mechanism!r}: {findings}",
+        )
+
+    def test_the_release_as_committed_has_no_finding(self) -> None:
+        self.assertEqual([], self.weakened(lambda document: None))
+
+    def test_each_call_must_pin_an_exact_tag_at_or_after_the_floor(self) -> None:
+        for name in CALL_JOBS:
+            for ref in ("@v1.6.9", "@v1.0.11", "@main", "@v1.7.0\n", "@v1.7.0-rc1", "@" + "a" * 40):
+
+                def pin(document: dict[str, object], name: str = name, ref: str = ref) -> None:
+                    set_call_uses(document, name, ref)
+
+                with self.subTest(name=name, ref=ref):
+                    self.assert_names(self.weakened(pin), "exact tag of v1.7.0 or later")
+            for ref in ("@v1.7.0", "@v1.8.2"):
+
+                def pin_ok(document: dict[str, object], name: str = name, ref: str = ref) -> None:
+                    set_call_uses(document, name, ref)
+
+                with self.subTest(name=name, ref=ref):
+                    self.assertEqual([], self.weakened(pin_ok))
+
+    def test_another_workflow_or_repository_is_named(self) -> None:
+        for uses in (
+            "branchLeft/github-workflows/.github/workflows/docs-lint.yml@v1.7.0",
+            "someone/github-workflows/.github/workflows/ansible-gated-apply.yml@v1.7.0",
+            "./.github/workflows/ansible.yml",
+        ):
+
+            def set_uses(document: dict[str, object], uses: str = uses) -> None:
+                mutable(mutable(document["jobs"])["deliver"])["uses"] = uses
+
+            self.assert_names(self.weakened(set_uses), "exact tag of v1.7.0 or later")
+
+    def test_inherited_and_extra_secrets_are_named(self) -> None:
+        def inherit(document: dict[str, object]) -> None:
+            mutable(mutable(document["jobs"])["deliver"])["secrets"] = "inherit"
+
+        def extra(document: dict[str, object]) -> None:
+            section(mutable(mutable(document["jobs"])["deliver"]), "secrets")["extra"] = "x"
+
+        self.assert_names(self.weakened(inherit), "secrets: inherit")
+        self.assert_names(self.weakened(extra), "secrets passes extra")
+
+    def test_every_declared_secret_is_passed_by_its_own_name(self) -> None:
+        # GitHub reads a job's environment secret in a reusable workflow only for a name the
+        # caller passes. Fed from another name, the value would come from a repository secret.
+        self.assertEqual(
+            {
+                "ssh_hosts",
+                "ssh_known_hosts",
+                "ssh_check_key",
+                "ssh_host_check_keys",
+                "ssh_push_hosts",
+                "ssh_jump_host",
+                "ssh_jump_key",
+                "ssh_jump2_host",
+                "ssh_jump2_key",
+                "ssh_jump2_hosts",
+                "ssh_apply_key",
+                "ssh_host_apply_keys",
+            },
+            set(check_delivery.SECRETS),
+        )
+        for name in CALL_JOBS:
+            for name_of_secret in check_delivery.SECRETS:
+
+                def drop(
+                    document: dict[str, object], job: str = name, key: str = name_of_secret
+                ) -> None:
+                    del section(mutable(mutable(document["jobs"])[job]), "secrets")[key]
+
+                def feed(
+                    document: dict[str, object], job: str = name, key: str = name_of_secret
+                ) -> None:
+                    section(mutable(mutable(document["jobs"])[job]), "secrets")[key] = (
+                        "${{ secrets.ANSIBLE_HOSTS }}"
+                    )
+
+                for change in (drop, feed):
+                    with self.subTest(job=name, secret=name_of_secret, change=change.__name__):
+                        self.assert_names(
+                            self.weakened(change), f"secrets.{name_of_secret} must be"
+                        )
+
+    def test_the_fixed_inputs_of_each_call_are_named(self) -> None:
+        for name in CALL_JOBS:
+
+            def set_environment(document: dict[str, object], job: str = name) -> None:
+                section(mutable(mutable(document["jobs"])[job]), "with")["environment"] = "ansible"
+
+            def set_plan_environment(document: dict[str, object], job: str = name) -> None:
+                section(mutable(mutable(document["jobs"])[job]), "with")[
+                    check_delivery.PLAN_ENVIRONMENT_INPUT
+                ] = "production"
+
+            def narrow(document: dict[str, object], job: str = name) -> None:
+                section(mutable(mutable(document["jobs"])[job]), "with")["role-directories"] = (
+                    "roles/*\n"
+                )
+
+            def drop_role_test(document: dict[str, object], job: str = name) -> None:
+                del section(mutable(mutable(document["jobs"])[job]), "with")["role-test-command"]
+
+            def dry_run(document: dict[str, object], job: str = name) -> None:
+                section(mutable(mutable(document["jobs"])[job]), "with")["dry-run"] = True
+
+            def change_python_paths(document: dict[str, object], job: str = name) -> None:
+                section(mutable(mutable(document["jobs"])[job]), "with")["python-paths"] = "harness"
+
+            self.assert_names(self.weakened(set_environment), f"with.environment of job {name}")
+            self.assert_names(
+                self.weakened(set_plan_environment), f"with.plan-environment of job {name}"
+            )
+            self.assert_names(self.weakened(narrow), f"role-directories of job {name}")
+            self.assert_names(self.weakened(drop_role_test), f"role-test-command of job {name}")
+            self.assert_names(
+                self.weakened(change_python_paths), f"with.python-paths of job {name}"
+            )
+            self.assert_names(self.weakened(dry_run), "dry-run")
+
+    def test_continue_past_a_failed_apply_is_not_a_true_only_input(self) -> None:
+        # The release calls hold it to the boolean false in release_call_findings; the general
+        # rule for a call names only the inputs that must be the boolean true.
+        self.assertNotIn(check_delivery.CONTINUE_INPUT, check_delivery.TRUE_ONLY_INPUTS)
+        self.assertIn(check_delivery.SKIP_FAILED_INPUT, check_delivery.TRUE_ONLY_INPUTS)
+
+    def test_the_true_only_inputs_and_the_shards_flag_are_named(self) -> None:
+        for name in CALL_JOBS:
+            # skip-failed-hosts and continue-past-failed-apply are both the boolean true (carry on
+            # past a failed host); each has its own test that it is held when it is not true.
+            key = check_delivery.SKIP_FAILED_INPUT
+
+            def set_false(document: dict[str, object], job: str = name, key: str = key) -> None:
+                section(mutable(mutable(document["jobs"])[job]), "with")[key] = False
+
+            self.assert_names(self.weakened(set_false), f"with.{key} of job {name}")
+
+            def shards_on(document: dict[str, object], job: str = name) -> None:
+                section(mutable(mutable(document["jobs"])[job]), "with")[
+                    "run-shards-on-delivery"
+                ] = True
+
+            self.assert_names(self.weakened(shards_on), f"run-shards-on-delivery of job {name}")
+
+    def test_the_push_playbook_is_a_playbook_of_this_repository(self) -> None:
+        playbook = ROOT / check_delivery.PUSH_PLAYBOOK
+        self.assertTrue(playbook.is_file(), check_delivery.PUSH_PLAYBOOK)
+        self.assertEqual((ROOT / "ansible" / "playbooks").resolve(), playbook.resolve().parent)
+
+    def test_a_write_permission_or_a_missing_block_is_named(self) -> None:
+        def widen(document: dict[str, object]) -> None:
+            mutable(document["permissions"])["contents"] = "write"
+
+        def drop(document: dict[str, object]) -> None:
+            del document["permissions"]
+
+        self.assert_names(self.weakened(widen), "permissions must be exactly contents: read")
+        self.assert_names(self.weakened(drop), "permissions must be exactly contents: read")
+
+    def test_a_trigger_that_is_not_the_two_schedules_and_a_dispatch_is_named(self) -> None:
+        def push(document: dict[str, object]) -> None:
+            document["on"] = {"push": {"branches": ["main"]}}
+
+        def pull_request(document: dict[str, object]) -> None:
+            mutable(document["on"])["pull_request"] = None
+
+        for change in (push, pull_request):
+            self.assert_names(self.weakened(change), "must not start a release")
+
+    def test_a_job_that_is_added_or_a_need_that_changes_is_named(self) -> None:
+        def add_job(document: dict[str, object]) -> None:
+            mutable(document["jobs"])["extra"] = {"runs-on": "ubuntu-24.04"}
+
+        def need(document: dict[str, object]) -> None:
+            mutable(mutable(document["jobs"])["deliver-held"])["needs"] = ["decide"]
+
+        def top_key(document: dict[str, object]) -> None:
+            document["env"] = {"A": "b"}
+
+        self.assert_names(self.weakened(add_job), "jobs must be exactly")
+        self.assert_names(self.weakened(need), "job deliver-held must need exactly")
+        self.assert_names(self.weakened(top_key), "the workflow has env")
+
+    def test_a_pull_request_gate_runs_when_the_release_alone_changes(self) -> None:
+        text = (WORKFLOWS / "ansible.yml").read_text(encoding="utf-8")
+        self.assertIn(check_delivery.RELEASE, parse_watched(text))
+
+
+class OtherEnvironmentNamesTests(unittest.TestCase):
+    """Every workflow's environment names are read the same way, whichever caller reads them."""
+
+    def test_the_other_environments_are_read_from_the_other_workflows(self) -> None:
+        others, problems = check_delivery.environments_used(WORKFLOWS, check_delivery.CALLERS)
+        self.assertEqual([], problems)
+        self.assertIn("production", others)
+        self.assertNotIn(check_delivery.ENVIRONMENT, others)
+
+    def test_an_environment_that_releases_another_apply_is_named(self) -> None:
+        for claimed in sorted(check_delivery.CLAIMED_ENVIRONMENTS):
+            with self.subTest(environment=claimed):
+                found = check_delivery.release_findings(release_document(), frozenset({claimed}))
+                self.assertTrue(
+                    any("so one approval could release both" in item for item in found), found
+                )
+
+    def test_an_environment_passed_through_a_called_workflow_is_read(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            workflows = Path(directory)
+            (workflows / "other.yml").write_text(
+                "jobs:\n  plan:\n    uses: org/repo/.github/workflows/x.yml@v1.0.0\n"
+                "    with:\n      environment: mail-plan\n",
+                encoding="utf-8",
+            )
+            names, findings = check_delivery.environments_used(workflows, "caller.yml")
+        self.assertEqual([], findings)
+        self.assertIn("mail-plan", names)
+
+    def test_an_environment_given_as_an_expression_is_a_finding(self) -> None:
+        # An expression cannot be read, so C4 refuses to pass it silently.
+        with tempfile.TemporaryDirectory() as directory:
+            workflows = Path(directory)
+            (workflows / "other.yml").write_text(
+                "jobs:\n  plan:\n    uses: org/repo/.github/workflows/x.yml@v1.0.0\n"
+                "    with:\n      environment: ${{ inputs.env }}\n",
+                encoding="utf-8",
+            )
+            _, findings = check_delivery.environments_used(workflows, "caller.yml")
+        self.assertTrue(any("by expression" in finding for finding in findings), findings)
+
+    def test_a_job_level_or_mapping_environment_expression_is_a_finding(self) -> None:
+        for text in (
+            "jobs:\n  apply:\n    runs-on: ubuntu-latest\n    environment: ${{ matrix.target }}\n",
+            "jobs:\n  apply:\n    runs-on: ubuntu-latest\n    environment:\n"
+            "      name: ${{ matrix.target }}\n      url: https://example.org\n",
+        ):
+            with tempfile.TemporaryDirectory() as directory:
+                workflows = Path(directory)
+                (workflows / "other.yml").write_text(text, encoding="utf-8")
+                _, findings = check_delivery.environments_used(workflows, "caller.yml")
+            self.assertTrue(any("by expression" in finding for finding in findings), findings)
+
+    def test_a_mapping_environment_name_is_read(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            workflows = Path(directory)
+            (workflows / "other.yml").write_text(
+                "jobs:\n  apply:\n    runs-on: ubuntu-latest\n    environment:\n"
+                "      name: staging\n      url: https://example.org\n",
+                encoding="utf-8",
+            )
+            names, findings = check_delivery.environments_used(workflows, "caller.yml")
+        self.assertEqual([], findings)
+        self.assertIn("staging", names)
+
+    def test_environment_names_are_compared_without_regard_to_case(self) -> None:
+        # GitHub answers /environments/Production with the environment named production, so a
+        # workflow that spells the apply environment another way still shares its approval.
+        with tempfile.TemporaryDirectory() as directory:
+            workflows = Path(directory)
+            (workflows / "other.yml").write_text(
+                "jobs:\n  apply:\n    runs-on: ubuntu-latest\n    environment: Ansible-Hosts\n",
+                encoding="utf-8",
+            )
+            names, findings = check_delivery.environments_used(workflows, "caller.yml")
+        self.assertEqual([], findings)
+        found = check_delivery.release_findings(release_document(), names)
+        self.assertTrue(any("so one approval could release both" in item for item in found), found)
+
+    def test_the_name_in_any_value_of_another_workflow_is_read(self) -> None:
+        # Each spelling names the apply environment somewhere other than with.environment.
+        spellings = {
+            "plan-environment input": (
+                "jobs:\n  plan:\n    uses: a/b/.github/workflows/c.yml@v1.2.3\n"
+                "    with:\n      plan-environment: ' Ansible-Hosts '\n"
+            ),
+            "workflow env": "env:\n  TARGET: ansible-hosts\njobs:\n  x:\n    runs-on: u\n",
+            "matrix value": (
+                "jobs:\n  x:\n    runs-on: u\n    strategy:\n      matrix:\n"
+                "        target: [ansible-hosts]\n    steps:\n      - run: echo hi\n"
+            ),
+            "job environment mapping": (
+                "jobs:\n  x:\n    runs-on: u\n    environment:\n      name: ansible-hosts\n"
+            ),
+            "quoted inside an expression": (
+                "jobs:\n  x:\n    runs-on: u\n    steps:\n      - with:\n"
+                "          environment: ${{ 'ansible-hosts' }}\n"
+            ),
+        }
+        for label, text in spellings.items():
+            with self.subTest(spelling=label), tempfile.TemporaryDirectory() as directory:
+                workflows = Path(directory)
+                (workflows / "other.yml").write_text(text, encoding="utf-8")
+                names, _ = check_delivery.environments_used(workflows, "caller.yml")
+                self.assertIn(
+                    check_delivery.ENVIRONMENT, {name.strip().casefold() for name in names}
+                )
+
+    def test_a_run_script_that_mentions_the_environment_is_not_a_use(self) -> None:
+        # The probe reads the environment's URL in a run script: that is not a deployment.
+        with tempfile.TemporaryDirectory() as directory:
+            workflows = Path(directory)
+            (workflows / "probe.yml").write_text(
+                "jobs:\n  x:\n    runs-on: u\n    steps:\n"
+                "      - run: gh api repos/o/r/environments/ansible-hosts\n",
+                encoding="utf-8",
+            )
+            names, findings = check_delivery.environments_used(workflows, "caller.yml")
+        self.assertEqual([], findings)
+        self.assertNotIn(check_delivery.ENVIRONMENT, names)
+
+
 class ChosenEnvironmentTests(unittest.TestCase):
     """C4 reads the one closed expression for an environment name, and refuses every other."""
 
@@ -827,7 +594,7 @@ class ChosenEnvironmentTests(unittest.TestCase):
             names, findings = check_delivery.environments_used(workflows, "caller.yml")
         self.assertEqual([], findings)
         self.assertIn("ansible-hosts", names)
-        findings = check_delivery.caller_findings(committed(), names)
+        findings = check_delivery.release_findings(release_document(), names)
         self.assertTrue(
             any("so one approval could release both" in finding for finding in findings), findings
         )
@@ -866,13 +633,6 @@ class ChosenEnvironmentTests(unittest.TestCase):
         self.assertEqual(frozenset(), names)
         self.assertEqual(2, len(findings), findings)
 
-    def test_the_committed_workflows_name_the_spend_gate_routing(self) -> None:
-        names, findings = check_delivery.environments_used(
-            WORKFLOWS, Path(check_delivery.CALLER).name
-        )
-        self.assertEqual([], findings)
-        self.assertTrue({"production-free", "production"} <= names, names)
-
 
 class EnvironmentTests(unittest.TestCase):
     """The environment is ready only when it is protected as the reusable workflow assumes."""
@@ -884,8 +644,9 @@ class EnvironmentTests(unittest.TestCase):
         secrets: object | None = WITH_KEY,
         rules: object | None = None,
     ) -> list[str]:
+        # Switched off: the environment makes the apply wait for the owner, as it did before.
         return check_delivery.environment_findings(
-            "ansible-hosts", described, policies, secrets, rules
+            "ansible-hosts", described, policies, secrets, rules, delivery_enabled=False
         )
 
     def app_only(self) -> dict[str, object]:
@@ -932,7 +693,9 @@ class EnvironmentTests(unittest.TestCase):
                 }
             ],
         }
-        findings = check_delivery.environment_findings("production", live, NOT_FOUND, None)
+        findings = check_delivery.environment_findings(
+            "production", live, NOT_FOUND, None, delivery_enabled=False
+        )
         self.assert_names(findings, "no custom branch policy")
         self.assert_names(findings, "no branch policy list")
 
@@ -1107,12 +870,150 @@ class EnvironmentTests(unittest.TestCase):
             self.assertNotEqual([], self.judge(odd, odd, odd))
 
 
+class SwitchedOnEnvironmentTests(unittest.TestCase):
+    """Switched on, ansible-hosts must not make a routine release wait.
+
+    The wait for the owner is release-approval's alone.
+
+    The owner removes the App's rule (and any reviewer rule) from ansible-hosts in the hour of the
+    merge; until then the probe is red, and a rule left there is a finding.
+    """
+
+    def judge(
+        self,
+        described: object,
+        policies: object = MAIN_ONLY,
+        secrets: object | None = WITH_KEY,
+        rules: object | None = None,
+    ) -> list[str]:
+        return check_delivery.environment_findings(
+            "ansible-hosts", described, policies, secrets, rules, delivery_enabled=True
+        )
+
+    def no_wait(self) -> dict[str, object]:
+        """Return the environment as it must be switched on: no reviewer rule, branch rule on."""
+        described = environment()
+        described["protection_rules"] = [{"id": 2, "type": "branch_policy"}]
+        return described
+
+    def assert_names(self, findings: list[str], mechanism: str) -> None:
+        self.assertTrue(
+            any(mechanism in finding for finding in findings),
+            f"no finding names {mechanism!r}: {findings}",
+        )
+
+    def test_the_no_wait_environment_is_ready(self) -> None:
+        self.assertEqual([], self.judge(self.no_wait(), rules=NO_PROTECTION_RULES))
+
+    def test_a_reviewer_rule_left_on_is_a_finding(self) -> None:
+        # A routine release would wait for an approval nobody gives.
+        self.assert_names(
+            self.judge(environment(), rules=NO_PROTECTION_RULES),
+            "still has a required reviewers rule: routine releases would wait for nobody",
+        )
+
+    def test_the_app_rule_left_on_is_a_finding(self) -> None:
+        self.assert_names(
+            self.judge(self.no_wait(), rules=protection_rules()),
+            "enabled custom protection rule of the branchleft-reviewer app",
+        )
+
+    def test_any_other_enabled_custom_rule_is_a_finding(self) -> None:
+        self.assert_names(
+            self.judge(self.no_wait(), rules=protection_rules(slug="another-app")),
+            "enabled custom protection rule of the another-app app",
+        )
+
+    def test_a_disabled_custom_rule_is_ready(self) -> None:
+        self.assertEqual([], self.judge(self.no_wait(), rules=protection_rules(enabled=False)))
+
+    def test_a_wait_timer_is_a_finding_whatever_its_length(self) -> None:
+        # A timer holds a routine release as a reviewer would, so a zero timer is no exception.
+        for minutes in (0, 5):
+            with self.subTest(minutes=minutes):
+                described = self.no_wait()
+                described["protection_rules"] = [
+                    {"id": 2, "type": "branch_policy"},
+                    {"id": 3, "type": "wait_timer", "wait_timer": minutes},
+                ]
+                self.assert_names(
+                    self.judge(described, rules=NO_PROTECTION_RULES),
+                    "still has a wait timer: routine releases would wait for nobody",
+                )
+
+    def test_a_second_page_of_any_answer_is_a_finding(self) -> None:
+        # total_count says more than the list holds: an entry on page two is unread.
+        more = {"total_count": 2, "branch_policies": MAIN_ONLY["branch_policies"]}
+        rules = protection_rules()
+        rules["total_count"] = 2
+        secrets = {"total_count": 3, "secrets": WITH_KEY["secrets"]}
+        self.assert_names(
+            self.judge(self.no_wait(), policies=more, rules=NO_PROTECTION_RULES), "a second page"
+        )
+        self.assert_names(self.judge(self.no_wait(), rules=rules), "a second page")
+        self.assert_names(
+            self.judge(self.no_wait(), secrets=secrets, rules=NO_PROTECTION_RULES), "a second page"
+        )
+
+    def test_unreadable_protection_answers_are_findings_never_passes(self) -> None:
+        odd_answers: list[object] = [
+            None,
+            NOT_FOUND,
+            [],
+            "ok",
+            {"custom_deployment_protection_rules": "branchleft-reviewer"},
+            {"custom_deployment_protection_rules": [{"enabled": "true", "app": {}}]},
+            {"custom_deployment_protection_rules": [{"app": {"slug": "x"}}]},
+            {"custom_deployment_protection_rules": [3]},
+        ]
+        for rules in odd_answers:
+            with self.subTest(rules=rules):
+                self.assertNotEqual([], self.judge(self.no_wait(), rules=rules))
+
+    def test_an_unreadable_environment_rules_list_is_a_finding(self) -> None:
+        described = self.no_wait()
+        described["protection_rules"] = "branch_policy"
+        self.assert_names(
+            self.judge(described, rules=NO_PROTECTION_RULES), "has no readable protection rules"
+        )
+
+    def test_the_bypass_and_main_only_still_judged(self) -> None:
+        described = self.no_wait()
+        described["can_admins_bypass"] = False
+        self.assert_names(
+            self.judge(described, rules=NO_PROTECTION_RULES), "does not let administrators bypass"
+        )
+        self.assert_names(
+            self.judge(self.no_wait(), NOT_FOUND, rules=NO_PROTECTION_RULES),
+            "no branch policy list",
+        )
+
+    def test_the_same_answer_as_ruled_before_is_not_ready_now(self) -> None:
+        # Judged with the switch off, the reviewer rule passes; switched on, it is a finding.
+        off = check_delivery.environment_findings(
+            "ansible-hosts",
+            environment(),
+            MAIN_ONLY,
+            WITH_KEY,
+            NO_PROTECTION_RULES,
+            delivery_enabled=False,
+        )
+        self.assertEqual([], off)
+        self.assertNotEqual([], self.judge(environment(), rules=NO_PROTECTION_RULES))
+
+
 class CommandLineTests(unittest.TestCase):
     """The command exits 1 on a finding and 0 on none, and prints what it found."""
 
-    def run_main(self, argv: list[str]) -> tuple[int, str]:
+    def run_main(self, argv: list[str], *, switched_on: bool | None = False) -> tuple[int, str]:
+        """Run the command; ``switched_on`` sets the switch, or None reads the real one."""
         output = io.StringIO()
-        with contextlib.redirect_stdout(output):
+        patch = (
+            contextlib.nullcontext()
+            if switched_on is None
+            else mock.patch.object(release_steps, "DELIVERY_ENABLED", switched_on)
+        )
+        with patch, contextlib.redirect_stdout(output):
             status = check_delivery.main(argv)
         return status, output.getvalue()
 
@@ -1122,7 +1023,7 @@ class CommandLineTests(unittest.TestCase):
         return path
 
     def test_the_committed_caller_passes(self) -> None:
-        status, output = self.run_main(["caller"])
+        status, output = self.run_main(["caller"], switched_on=None)
         self.assertEqual(0, status)
         self.assertIn("0 finding(s)", output)
 
@@ -1212,6 +1113,50 @@ class CommandLineTests(unittest.TestCase):
             status, output = self.run_main(args)
         self.assertEqual(1, status)
         self.assertIn("e.json cannot be read as JSON", output)
+
+    def test_switched_on_with_no_wait_passes_from_the_command_line(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            status, output = self.run_main(
+                self.environment_args(Path(directory), NO_PROTECTION_RULES), switched_on=True
+            )
+        self.assertEqual(0, status, output)
+        self.assertIn("0 finding(s)", output)
+
+    def test_switched_on_with_the_app_rule_left_fails_from_the_command_line(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            status, output = self.run_main(
+                self.environment_args(Path(directory), protection_rules()), switched_on=True
+            )
+        self.assertEqual(1, status)
+        self.assertIn("routine releases would wait for nobody", output)
+
+
+LINT_COMMANDS = {
+    "mypy": r'bin/mypy" (.*)$',
+    "ruff check": r'bin/ruff" check (.*)$',
+    "ruff format --check": r'bin/ruff" format --check (.*)$',
+}
+
+
+class LintPathsTests(unittest.TestCase):
+    def test_the_pull_request_lint_checks_the_delivery_paths(self) -> None:
+        document, problem = load_yaml(WORKFLOWS / "ansible.yml")
+        self.assertIsNone(problem)
+        steps = mutable(mutable(mutable(document)["jobs"])["lint"])["steps"]
+        if not isinstance(steps, list):
+            self.fail("the lint job has no list of steps")
+        for label, pattern in LINT_COMMANDS.items():
+            found: list[str] = []
+            for step in steps:
+                run = step.get("run") if isinstance(step, dict) else None
+                match = re.search(pattern, run) if isinstance(run, str) else None
+                if match is not None:
+                    found.append(match.group(1))
+            self.assertEqual(
+                [check_delivery.PYTHON_PATHS],
+                found,
+                f"the lint job's {label} step must check exactly {check_delivery.PYTHON_PATHS!r}",
+            )
 
 
 if __name__ == "__main__":

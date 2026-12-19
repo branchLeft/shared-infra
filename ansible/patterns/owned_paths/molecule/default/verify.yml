@@ -1,0 +1,117 @@
+---
+# release A applied after release B must leave what a fresh release A leaves: the paths below the
+# release's directories, the units' files and enable links, the units systemd holds, and the
+# manifest. The only differences allowed are the quarantine directory the round_trip instance
+# gained for the file edited by hand, and nothing else.
+- name: Describe each instance
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: List the paths below the release's directory
+      ansible.builtin.find:
+        paths: /opt/owned_paths_example
+        file_type: any
+        recurse: true
+        hidden: true
+        get_checksum: true
+      register: verify_opt
+
+    - name: List the unit files and enable links the release made
+      ansible.builtin.find:
+        paths: /etc/systemd/system
+        patterns: 'owned_paths_example*'
+        file_type: any
+        recurse: true
+        hidden: true
+        get_checksum: true
+      register: verify_units
+
+    - name: Ask systemd which of the release's units it holds
+      ansible.builtin.command:
+        argv:
+          [systemctl, list-units, --all, --plain, --no-legend, --no-pager, 'owned_paths_example*']
+      register: verify_loaded
+      changed_when: false
+
+    - name: Ask systemd which of the release's unit files it knows
+      ansible.builtin.command:
+        argv: [systemctl, list-unit-files, --plain, --no-legend, --no-pager, 'owned_paths_example*']
+      register: verify_known
+      changed_when: false
+      # list-unit-files exits 1 when no file matches.
+      failed_when: verify_known.rc not in [0, 1]
+
+    - name: Read the manifest
+      ansible.builtin.stat:
+        path: /var/lib/branchleft/owned_paths/owned_paths_example.json
+      register: verify_manifest
+
+    - name: Look for the quarantine directory
+      ansible.builtin.find:
+        paths: /var/lib/branchleft/owned_paths/quarantine
+        file_type: file
+        recurse: true
+        hidden: true
+      register: verify_quarantine
+      failed_when: false
+
+    - name: Keep each instance's description where the other can read it
+      ansible.builtin.set_fact:
+        verify_tree: |-
+          {% for item in (verify_opt.files + verify_units.files) | sort(attribute='path') %}
+          {{ item.path }} {{ item.mode }} {{ item.pw_name }} {{ item.checksum | default('-') }} {{ item.lnk_source | default('-') }}
+          {% endfor %}
+        verify_loaded_units: >-
+          {{ verify_loaded.stdout_lines | map('regex_replace', '^(\S+)\s+(\S+)\s+(\S+)\s+(\S+).*$', '\1 \2 \3 \4') | list }}
+        verify_known_units: >-
+          {{ verify_known.stdout_lines | map('regex_replace', '^(\S+)\s+(\S+)\s+(\S+).*$', '\1 \2 \3') | list }}
+
+- name: Compare the round-trip instance with the fresh one
+  hosts: round_trip
+  gather_facts: false
+  vars:
+    verify_fresh: "{{ hostvars[groups['fresh'][0]] }}"
+  tasks:
+    - name: Assert release A is on the instance, so the comparison is not empty
+      ansible.builtin.assert:
+        that:
+          - "'/opt/owned_paths_example/files/base.conf' in verify_tree"
+          - verify_loaded_units | select('search', 'owned_paths_example_base.service loaded active running') | list | length == 1
+        quiet: true
+
+    - name: Assert nothing release B added is left, on disk or in systemd
+      ansible.builtin.assert:
+        that:
+          - "'extra' not in verify_tree"
+          - verify_loaded_units | select('search', 'extra') | list | length == 0
+          - verify_known_units | select('search', 'extra') | list | length == 0
+        quiet: true
+
+    - name: Assert the instance equals a fresh release A instance
+      ansible.builtin.assert:
+        that:
+          - verify_tree == verify_fresh.verify_tree
+          - verify_loaded_units == verify_fresh.verify_loaded_units
+          - verify_known_units == verify_fresh.verify_known_units
+          - verify_manifest.stat.checksum == verify_fresh.verify_manifest.stat.checksum
+          - verify_fresh.verify_quarantine.files | default([]) | length == 0
+        quiet: true
+        fail_msg: The round-trip instance differs from a fresh release A instance.
+
+    - name: Assert the file edited by hand was quarantined, not deleted
+      ansible.builtin.assert:
+        that:
+          - verify_quarantine.files | length == 1
+          - verify_quarantine.files[0].path is search('extra.conf$')
+        quiet: true
+
+    - name: Read the quarantined file
+      ansible.builtin.slurp:
+        src: '{{ verify_quarantine.files[0].path }}'
+      register: verify_kept
+
+    - name: Assert the quarantined file kept the hand edit
+      ansible.builtin.assert:
+        that:
+          - (verify_kept.content | b64decode) is search('edited by hand')
+        quiet: true

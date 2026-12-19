@@ -12,7 +12,7 @@
   vars:
     verify_slots: ['0', '1', '2', '3', '4', '5', '6']
     verify_colours: [a, b]
-    verify_release: /opt/branchleft/demo-host/releases/3c48e4ee6b16aa54d6dce393b43b5c978ac594db
+    verify_release: /opt/branchleft/demo-host/releases/eef44a82c7cf4f0a010bc6977b37bb5c12991bbe
     verify_wrapper: /usr/local/sbin/branchleft-slot
     verify_sidecar: /usr/local/lib/branchleft/demo_sidecar.py
     verify_router: /usr/local/lib/branchleft/health_router.py
@@ -48,7 +48,7 @@
       loop_control:
         label: '{{ item.item.path }}'
 
-    - name: Assert the release holds exactly the ten pinned programs and no bytecode
+    - name: Assert the release holds exactly the twelve pinned programs and no bytecode
       ansible.builtin.find:
         paths: /opt/branchleft/demo-host
         recurse: true
@@ -58,10 +58,10 @@
     - name: Compare the files found with the pins
       ansible.builtin.assert:
         that:
-          - demo1_build_verify_release_tree.files | length == 10
+          - demo1_build_verify_release_tree.files | length == 12
           - demo1_build_verify_release_tree.files | map(attribute='path') | select('search', '__pycache__|[.]pyc') | list | length == 0
         quiet: true
-        fail_msg: The release holds a file that is not one of the ten pinned programs, or Python wrote bytecode into it.
+        fail_msg: The release holds a file that is not one of the twelve pinned programs, or Python wrote bytecode into it.
 
     - name: Look at the directories of the release and the link
       ansible.builtin.stat:
@@ -89,6 +89,22 @@
       loop: '{{ demo1_build_verify_release_dirs.results }}'
       loop_control:
         label: '{{ item.item }}'
+
+    - name: List the releases directory
+      ansible.builtin.find:
+        paths: /opt/branchleft/demo-host/releases
+        file_type: any
+        hidden: true
+      register: demo1_build_verify_releases
+
+    - name: Assert the release of the older pin the converge left is gone and only the pinned release is left
+      ansible.builtin.assert:
+        that:
+          - demo1_build_verify_releases.files | map(attribute='path') | list == [verify_release]
+        quiet: true
+        fail_msg: >-
+          The releases directory holds {{ demo1_build_verify_releases.files | map(attribute='path') | list }}:
+          the role left the release of an older pin, or removed the pinned one.
 
     - name: Look at the three installed programs and their directory
       ansible.builtin.stat:
@@ -451,7 +467,7 @@
     # step has already shown a second run changes nothing.
     - name: Case dns_token_group_readable_by_the_edge_image, look at the DNS token file, without reading it
       ansible.builtin.stat:
-        path: /etc/branchleft/secrets/demo-dns-caddy-demo1-wildcard
+        path: /etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard
         follow: false
         get_checksum: false
         get_mime: false
@@ -518,8 +534,8 @@
           - text | regex_findall('demo-1[.]site-fixture[.]invalid') | length == 1
           - lines | select('match', '^\s*handle @slot[0-9]+ [{]$') | map('trim') | list == ['handle @slot0 {', 'handle @slot1 {']
           - lines | select('match', '^\s*tls(\s|$)') | map('trim') | list == ['tls {']
-          - lines | select('search', 'demo-dns-caddy-demo1-wildcard') | map('trim') | list
-            == ['dns hetzner {file./etc/branchleft/secrets/demo-dns-caddy-demo1-wildcard}']
+          - lines | select('search', 'demo-zone-caddy-demo1-wildcard') | map('trim') | list
+            == ['dns hetzner {file./etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard}']
           - text is not search('(?i)internal|local_certs')
         quiet: true
         fail_msg: >-

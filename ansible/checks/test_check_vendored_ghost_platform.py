@@ -126,5 +126,50 @@ class VendoredCheckTest(unittest.TestCase):
             self.assertTrue(check.vendored_files(role_dir), role)
 
 
+SHA = "5c2519bf785d670f753ba131af674c3fc5da8a5b"
+
+
+class PinLocationTest(unittest.TestCase):
+    """The pin may sit in defaults or in vars, never in both, and never missing from both."""
+
+    def setUp(self) -> None:
+        scratch = tempfile.TemporaryDirectory(prefix="pin-location-test-")
+        self.addCleanup(scratch.cleanup)
+        self.role_dir = Path(scratch.name) / ROLE
+        (self.role_dir / "defaults").mkdir(parents=True)
+        (self.role_dir / "vars").mkdir()
+
+    def write(self, where: str, text: str) -> None:
+        (self.role_dir / where / "main.yml").write_text(text, encoding="utf-8")
+
+    def test_a_pin_in_vars_only_is_read_and_defaults_may_be_absent(self) -> None:
+        (self.role_dir / "defaults" / "main.yml").unlink(missing_ok=True)
+        (self.role_dir / "defaults").rmdir()
+        self.write("vars", f"---\n{ROLE}_source_sha: {SHA}\n")
+        self.assertEqual(check.read_pin(self.role_dir, ROLE), SHA)
+
+    def test_a_pin_in_defaults_only_is_read_and_vars_may_be_absent(self) -> None:
+        self.write("defaults", f"---\n{ROLE}_source_sha: {SHA}\n")
+        (self.role_dir / "vars").rmdir()
+        self.assertEqual(check.read_pin(self.role_dir, ROLE), SHA)
+
+    def test_a_pin_in_both_places_is_refused(self) -> None:
+        self.write("defaults", f"{ROLE}_source_sha: {SHA}\n")
+        self.write("vars", f"{ROLE}_source_sha: {SHA}\n")
+        with self.assertRaises(check.VendoredCheckError):
+            check.read_pin(self.role_dir, ROLE)
+
+    def test_no_pin_file_at_all_is_refused(self) -> None:
+        (self.role_dir / "defaults").rmdir()
+        (self.role_dir / "vars").rmdir()
+        with self.assertRaises(check.VendoredCheckError):
+            check.read_pin(self.role_dir, ROLE)
+
+    def test_a_pin_that_is_not_a_full_sha_is_refused(self) -> None:
+        self.write("vars", f"{ROLE}_source_sha: 5c2519bf\n")
+        with self.assertRaises(check.VendoredCheckError):
+            check.read_pin(self.role_dir, ROLE)
+
+
 if __name__ == "__main__":
     unittest.main()

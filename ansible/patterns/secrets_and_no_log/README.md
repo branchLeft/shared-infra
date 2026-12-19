@@ -424,7 +424,6 @@ wrong source. To add a secret option, add its row here.
 | `binlog_pull`                  | `binlog_pull_db_ca_pem`                                | none                      |
 | `binlog_pull`                  | `binlog_pull_db_password`                              | none                      |
 | `broker_deploy`                | `broker_deploy_owner_due_diligence_email`              | host_inputs: demo1        |
-| `broker_tunnel_client`         | `broker_tunnel_client_demo1_address`                   | host_inputs: ops1         |
 | `ci_jump`                      | `ci_jump_spool_user`                                   | host_inputs: edget        |
 | `ci_jump`                      | `ci_jump_user`                                         | host_inputs: edge1, edget |
 | `control_plane`                | `control_plane_env_content`                            | none                      |
@@ -433,6 +432,7 @@ wrong source. To add a secret option, add its row here.
 | `db1_stack`                    | `db1_stack_exporter_password`                          | host_inputs: db1          |
 | `db_t1_tenant_depart_entry`    | `db_t1_tenant_depart_entry_key`                        | none                      |
 | `db_t1_tenant_entry`           | `db_t1_tenant_entry_controller_key`                    | host_inputs: dbt1         |
+| `edge_entry`                   | `edge_entry_key`                                       | none                      |
 | `export_bundler`               | `export_bundler_controller_key`                        | host_inputs: demo1        |
 | `monitoring_stack`             | `monitoring_stack_alert_recipient_email`               | host_inputs: edge1        |
 | `monitoring_stack`             | `monitoring_stack_grafana_admin_password`              | host_inputs: edge1        |
@@ -447,6 +447,7 @@ wrong source. To add a secret option, add its row here.
 | `ntfy_pager`                   | `ntfy_pager_owner_password_hash`                       | host_inputs: edge1        |
 | `ntfy_pager`                   | `ntfy_pager_pager_token`                               | host_inputs: edge1        |
 | `ntfy_pager`                   | `ntfy_pager_watcher_token`                             | host_inputs: edge1        |
+| `ring_controller_host`         | `ring_controller_host_ledger_writer_key`               | host_inputs: ops1         |
 | `provisioning_controller_host` | `provisioning_controller_host_demo_tenant_owner_email` | host_inputs: ops1         |
 | `provisioning_controller_host` | `provisioning_controller_host_edge1_jump_user`         | host_inputs: ops1         |
 | `provisioning_controller_host` | `provisioning_controller_host_edget_jump_user`         | host_inputs: ops1         |

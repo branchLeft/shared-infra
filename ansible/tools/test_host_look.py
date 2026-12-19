@@ -10,6 +10,8 @@ input of every check and holds that none reaches its output.
 
 from __future__ import annotations
 
+import ast
+import base64
 import hashlib
 import io
 import json
@@ -18,6 +20,7 @@ import re
 import tempfile
 import unittest
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest import mock
 
@@ -27,6 +30,9 @@ import yaml  # type: ignore[import-untyped]
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "host-look.yml"
+ROLE_DEFAULTS = ROOT / "ansible" / "roles" / "host_age_identity" / "defaults" / "main.yml"
+# A well-formed age public key shape (58 bech32 characters after age1), public by design.
+AGE_PUBLIC_KEY = "age1" + "q" * 58
 
 # Planted in the input of every check. None may ever reach an output.
 TENANT = "tnt-9f3a2c71e5"
@@ -61,7 +67,7 @@ class TableTests(unittest.TestCase):
     def test_every_step_of_every_check_is_read_only(self) -> None:
         look.validate_table()
 
-    def test_mx1_edge1_and_the_second_hop_are_never_a_host(self) -> None:
+    def test_mx1_is_never_a_host(self) -> None:
         for host in look.NEVER_HOSTS:
             self.assertNotIn(host, look.HOSTS)
 
@@ -69,24 +75,35 @@ class TableTests(unittest.TestCase):
         for steps in look.CHECKS.values():
             for step in steps:
                 # The one exception: the exact volume listing, allowed by exact match.
-                if isinstance(step, look.Run) and step.argv != look.VOLUME_LS_ARGV:
+                if isinstance(step, look.Run) and step.argv not in (
+                    *look.PORTAL_DB_ARGVS,
+                    look.VOLUME_LS_ARGV,
+                ):
                     for word in step.argv[1:]:
                         self.assertNotIn(word, look._FORBIDDEN_WORDS)
 
-    def test_only_four_programs_are_ever_started(self) -> None:
+    def test_only_six_programs_are_ever_started(self) -> None:
         programs = {
             step.argv[0]
             for steps in look.CHECKS.values()
             for step in steps
             if isinstance(step, look.Run)
         }
-        self.assertEqual(programs, {look.SYSTEMCTL, look.DOCKER, look.JOURNALCTL, look.SS})
+        self.assertEqual(
+            programs,
+            {look.SYSTEMCTL, look.DOCKER, look.JOURNALCTL, look.SS, look.SSHD, look.IPTABLES},
+        )
 
     def test_a_journal_read_is_bounded_and_not_a_follow(self) -> None:
         for steps in look.CHECKS.values():
             for step in steps:
                 if isinstance(step, look.Run) and step.argv[0] == look.JOURNALCTL:
-                    self.assertLessEqual(int(step.argv[step.argv.index("-n") + 1]), 500)
+                    # Only the ssh unit's accepted logins are read wider (JournalWindowGuardTests).
+                    wide = look.JOURNAL_ACCEPTED_GREP in step.argv
+                    bound = look.JOURNAL_WIDE_MAX_LINES if wide else 500
+                    self.assertLessEqual(int(step.argv[step.argv.index("-n") + 1]), bound)
+                    if wide:
+                        self.assertEqual(step.argv[1:3], ("-u", look.SSH_UNIT))
                     self.assertNotIn("-f", step.argv)
 
     def test_the_inspect_format_never_reads_the_environment_or_a_label(self) -> None:
@@ -312,6 +329,12 @@ DELIVERED_FILES = {
     "/opt/branchleft/db/provision/bounded_snapshot.py": "sha256_db_bounded_snapshot",
     "/opt/branchleft/db/provision/rewrite_media_links.py": "sha256_db_rewrite_media_links",
     "/opt/branchleft/website/compose.yml": "sha256_website_compose",
+    "/usr/local/sbin/branchleft-deploy": "sha256_branchleft_deploy",
+    "/opt/branchleft/monitoring/alertmanager/alertmanager.yml.tmpl": (
+        "sha256_edge1_alertmanager_template"
+    ),
+    "/opt/branchleft/monitoring/prometheus/alerts.yml": "sha256_edge1_prometheus_alerts",
+    "/opt/branchleft/monitoring/prometheus/prometheus.yml": "sha256_edge1_prometheus_config",
 }
 # Paths a digest could be guessed back from, or that no delivery put there. Each must be refused.
 SECRET_DIGEST_PATHS = (
@@ -331,6 +354,11 @@ SECRET_DIGEST_PATHS = (
     "/opt/branchleft/demo-host/current/demo-host/provision/../../../../../etc/shadow",
     "/opt/branchleft/demo-host/current/demo-host/.env",
     "/opt/branchleft/demo-host/current/broker.env",
+    "/opt/branchleft/monitoring/compose.yml",
+    "/opt/branchleft/monitoring/ntfy/server.yml.tmpl",
+    "/opt/branchleft/monitoring/grafana/provisioning/datasources/prometheus.yaml",
+    "/opt/branchleft/monitoring/alertmanager/../ntfy/server.yml.tmpl",
+    "/opt/branchleft/monitoring/prometheus/prometheus-token.yml",
 )
 
 
@@ -360,6 +388,27 @@ class DeliveredFileDigestTests(unittest.TestCase):
             self.assertEqual(got[field], "absent")
         self.assertEqual(got["sha256_pull_trigger"], "unreadable", "a path is not a digest")
         self.assertNotIn("/", "".join(got.values()))
+
+    def test_the_edge1_monitoring_files_are_the_roles_own_and_only_their_two_directories(
+        self,
+    ) -> None:
+        role = yaml.safe_load(
+            (ROOT / "ansible/roles/monitoring_stack/vars/main.yml").read_text(encoding="utf-8")
+        )
+        project = role["monitoring_stack_project_dir"]
+        delivered = {f"{project}/{name}" for name in role["monitoring_stack_files"]}
+        listed = {path for path in look.DIGEST_PATHS if path.startswith(f"{project}/")}
+        self.assertEqual(len(listed), 3)
+        self.assertLessEqual(listed, delivered, "a listed file the role does not deliver")
+        self.assertEqual(
+            {path.rpartition("/")[0] for path in listed},
+            {f"{project}/alertmanager", f"{project}/prometheus"},
+        )
+        for directory in look.DIGEST_DIRECTORIES:
+            if directory.startswith(project):
+                self.assertIn(directory, {f"{project}/alertmanager", f"{project}/prometheus"})
+        for name in ("ntfy", "grafana", "blackbox"):
+            self.assertNotIn(f"{project}/{name}", look.DIGEST_DIRECTORIES)
 
     def test_every_digest_path_is_a_delivered_program_or_config_never_a_secret(self) -> None:
         look.validate_table()
@@ -487,6 +536,7 @@ CONTROLLER_MESSAGES = (
 )
 DIGEST_A = "a" * 64
 # A volume listing: two of the demo slots' fixed names, and volumes named for a tenant and a secret.
+DB_OUT = "12|2026-12-14T21:12:03Z|1|1|0\n"
 VOLUME_LIST = (
     f"ghost-slot-0-content\nghost-demo-30001-data\nghost-{TENANT}-content\n{SECRET_FILE}\n"
     f"{CONTAINER}-data\n"
@@ -517,6 +567,19 @@ SS_OUT = (
 )
 
 
+KEX_KNOWN = (
+    "mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,"
+    "curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256"
+)
+# `sshd -T` as it prints: every resolved keyword, with the planted values in the free positions.
+SSHD_T_OUT = (
+    f"port 22\nlistenaddress {IP}:22\nlistenaddress [{IP6}]:22\nhostkey {SECRET_PATH}\n"
+    f"allowusers {LOGIN}\nbanner {BLOB}\nkexalgorithms {KEX_KNOWN},{TENANT}-sha256\n"
+    f"macs hmac-sha2-256\nauthorizedkeysfile {SECRET_PATH}\n"
+)
+SSHD_V_OUT = f"OpenSSH_10.0p1 Debian-7, OpenSSL 3.5.1 1 Jul 2025 {TENANT} {IP}\n"
+
+
 def hostile_runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
     """Answers each command in its real shape, with the planted values in every free position."""
     program, rest = argv[0], tuple(argv[1:])
@@ -540,12 +603,16 @@ def hostile_runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
         return 0, f"27.5.1+{TENANT}\n"
     if program == look.DOCKER and rest[:2] == ("image", "inspect"):
         return 0, f"{REVISION}\n"
+    if tuple(argv) == look.PORTAL_DB_ARGV:
+        return 0, DB_OUT
     if program == look.DOCKER and rest[:2] == ("volume", "ls"):
         return 0, VOLUME_LIST
     if program == look.DOCKER:
         return 0, f"{IMAGE}\t{IMAGE_DIGEST}\t{IMAGE_ID}\n<none>:<none>\t<none>\t{IMAGE_ID}\n"
     if program == look.SS:
         return 0, SS_OUT
+    if program == look.SSHD:
+        return 0, SSHD_T_OUT if rest == ("-T",) else SSHD_V_OUT
     ident = rest[1]
     if rest[0] == "-t":
         by_ident = {
@@ -579,6 +646,53 @@ REQUEST_STATE = json.dumps(
         ]
     }
 )
+APPROVAL_A = f"apr-{BLOB}"
+APPROVAL_B = f"apr-{LOGIN}.{IP}"
+APPROVAL_C = "apr-c"
+OTHER_TENANT = f"other-{LOGIN}"
+
+
+def _state(
+    approval: str,
+    event: str,
+    step: str | None = None,
+    *,
+    at: str = "2026-12-04T14:52:50.079Z",
+    reason: str | None = None,
+    tenant: str = TENANT,
+) -> str:
+    """One run-history line, as the controller's store writes it."""
+    record: dict[str, object] = {"at": at, "approvalId": approval, "event": event}
+    if step is not None:
+        record |= {"key": f"{tenant}/{step}", "inputDigest": f"sha256:{'a' * 64}", "attempt": 1}
+    if reason is not None:
+        record["reason"] = reason
+    return json.dumps(record)
+
+
+# Approval A is the demo tenant's run, finished with two steps not applicable; B is another
+# tenant's, stopped by a failed step whose reason holds an address and a path; C was halted.
+RUN_STATE = "\n".join(
+    (
+        _state(APPROVAL_A, "started", "create-database", at="2026-12-04T14:52:41.001Z"),
+        _state(APPROVAL_A, "complete", "create-database", at="2026-12-04T14:52:42.002Z"),
+        _state(APPROVAL_A, "not-applicable", "publish-mail-dns", reason=f"mail off {IP}"),
+        _state(APPROVAL_A, "not-applicable", "enrol-backups", reason="backups off"),
+        _state(APPROVAL_A, "started", "first-deploy"),
+        _state(APPROVAL_A, "complete", "first-deploy"),
+        _state(APPROVAL_A, "run-complete", at="2026-12-04T14:52:55.500Z"),
+        _state(APPROVAL_B, "started", "create-database", tenant=OTHER_TENANT),
+        _state(APPROVAL_B, "attempt-failed", "create-database", tenant=OTHER_TENANT, reason="x"),
+        _state(
+            APPROVAL_B,
+            "step-failed",
+            "create-database",
+            tenant=OTHER_TENANT,
+            reason=f"SshTransportError: {LOGIN}@{IP} {SECRET_PATH}",
+        ),
+        _state(APPROVAL_C, "run-halted", reason=f"approval withdrawn {SECRET_FILE}"),
+    )
+)
 EDGE_FILE = (
     f"{{\n\temail {LOGIN}@{IP}\n}}\n(slot1-upstream) {{\n\treverse_proxy {IP}:8101\n}}\n"
     f"demo-{TENANT}.example.test {{\n"
@@ -602,6 +716,31 @@ OWNER_LINES = (
     "present dir 0755 1000 1000",
     "present file 0644 1000 1000",
     "present dir 0755 0 0",
+)
+
+
+# The two keys of the jump hosts' owner variables (public keys), and a key file built from them:
+# the CI key's line lists a planted address, the controller's lists a real target and the planted
+# address, a comment and a trailing comment hold plants, and a quoted option holds a `permitopen`.
+CI_PUBLIC_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOXEOya/JF6dWqkYRMusenbM7/5Qzah8JNUs/qtdCCVl"
+CONTROLLER_PUBLIC_KEY = (
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH4BMWTrLt4jaXNkHrNI6ELNNRRBbUzK5TpuWOSinHMU"
+)
+JUMP_KEY_OPTIONS = "restrict,port-forwarding"
+JUMP_KEY_FORCED = 'command="/usr/sbin/nologin"'
+
+
+def _jump_line(key: str, *targets: str, comment: str = "") -> str:
+    permits = "".join(f',permitopen="{target}"' for target in targets)
+    return f"{JUMP_KEY_OPTIONS}{permits},{JUMP_KEY_FORCED} {key} {comment}".rstrip()
+
+
+JUMP_KEY_FILE_TEXT = (
+    f"# {TENANT} {SECRET_PATH}\n"
+    + _jump_line(CI_PUBLIC_KEY, f"{IP}:22", comment=f"{LOGIN}@{IP}")
+    + "\n"
+    + _jump_line(CONTROLLER_PUBLIC_KEY, "94.130.108.53:22", f"{IP}:22", comment=BLOB)
+    + "\n"
 )
 
 
@@ -639,10 +778,22 @@ class HostileFiles(look.Files):
                 "ok",
                 REQUEST_STATE,
             ),
+            "run-state": ("ok", RUN_STATE + "\n"),
             "demo-edge": ("ok", EDGE_FILE),
             "routes": ("ok", ROUTE_V4, "ok", ROUTE_V6),
             "resolver": ("ok", RESOLV_CONF),
             "owners": OWNER_LINES,
+            "jump-keys": ("ok", JUMP_KEY_FILE_TEXT),
+            "backup-status": ("ok", BACKUP_METRICS, "ok", BACKUP_FAILURE),
+            "host-age-public": ("ok", AGE_PUBLIC_KEY + "\n"),
+            "edge-live-colours": ("ok", f"{TENANT}.sites.example.test b 40000 40001\n"),
+            "resources": (
+                "ok",
+                f"MemTotal: {TENANT} kB\nMemAvailable:    {IP} kB\nSwapTotal: 4096 kB\n",
+                f"ok 1073741824 {TENANT}",
+                "unreadable none none",
+                f"ok 2147483648 {SECRET_PATH}",
+            ),
         }
         return look.Raw(0, texts[name])
 
@@ -667,6 +818,8 @@ class HostileFiles(look.Files):
             return look.Raw(0, ("dir 0755 0 0", "file 0644 1000 1000", "file 0644 1000 1000"))
         if directory.endswith("secrets"):
             return look.Raw(0, ("file 0600 0 0",) * 7)
+        if directory.endswith("control-plane/journey"):
+            return look.Raw(0, ("file 0400 0 0", "file 0400 0 0"))
         if directory.endswith("control-plane"):
             return look.Raw(0, ("file 0644 1000 1000", "dir 0700 0 0"))
         return look.Raw(0, ("dir 0700 0 0", "link 0777 0 0", "file 0600 0 0"))
@@ -676,6 +829,9 @@ class HostileFiles(look.Files):
 
     def media_trees(self) -> look.Raw:
         return look.Raw(0, ("7 0", "3 1"))
+
+    def export_manifest(self) -> look.Raw:
+        return look.Raw(1)
 
 
 def allowed_lines(check: str, text: str) -> list[tuple[str, str]]:
@@ -759,6 +915,26 @@ class FieldTests(unittest.TestCase):
             self.assertIn("_exit: 1\n", text)
             for plant in PLANTS:
                 self.assertNotIn(plant, text)
+
+    def test_the_health_line_is_not_a_run_and_its_newest_shows_as_its_own_fields(self) -> None:
+        run = "verdict=unchanged exit=0 reason=ok mode=apply commit=" + "a" * 40
+        health_old = "health-report=red count=2 commit=" + "b" * 40
+        health_new = "health-report=known-red count=1 commit=" + "c" * 40 + " reason=none"
+
+        class LogFiles(HostileFiles):
+            """The hostile files, with a delivery log of two runs and two health lines."""
+
+            def tail(self, path: str) -> look.Raw:
+                if path.endswith("pull-trigger.log"):
+                    return look.Raw(0, (run, health_old, run, health_new))
+                return super().tail(path)
+
+        text = look.run_check("delivery", hostile_runner, LogFiles())
+        got = dict(allowed_lines("delivery", text))
+        self.assertEqual(got["runs_logged"], "2")
+        self.assertEqual(got["health_report_last_word"], "known-red")
+        self.assertEqual(got["health_report_last_count"], "1")
+        self.assertEqual(got["health_report_last_commit"], "c" * 12)
 
     def test_delivery_names_the_floor_the_last_runs_and_the_digests(self) -> None:
         got = self.fields("delivery")
@@ -1140,7 +1316,18 @@ class FieldSabotageTests(unittest.TestCase):
                     raw_text += hostile_runner(step.argv, 1)[1]
                 elif isinstance(step, look.EachContainer):
                     raw_text += hostile_runner((look.DOCKER, "ps", "--format", "{{.Names}}"), 1)[1]
-            if check not in ("delivery", "files-sha256", "etc-branchleft"):
+                elif isinstance(step, look.Fact):
+                    raw_text += "".join(HostileFiles().fact(step.name).lines)
+            # host-age-key's fixture is a public key, not a planted value: not counted here.
+            # secret-file-mode reads metadata only (SecretStat), so it has no planted text to find.
+            if check not in (
+                "delivery",
+                "demo-export-manifest",
+                "files-sha256",
+                "etc-branchleft",
+                "host-age-key",
+                "secret-file-mode",
+            ):
                 self.assertTrue(any(plant in raw_text for plant in PLANTS), check)
 
 
@@ -1160,8 +1347,7 @@ class ClientTests(unittest.TestCase):
     def test_an_input_outside_the_lists_is_refused_before_any_connection(self) -> None:
         for host, check in (
             ("mx1", "units"),
-            ("edge1", "units"),
-            ("edget", "units"),
+            ("unknown-host", "units"),
             ("ops1; id", "units"),
             ("ops1", "restart"),
             ("ops1", "units; id"),
@@ -1238,6 +1424,90 @@ class ClientTests(unittest.TestCase):
         self.assertIn("ProxyJump=jump_hop", argv)
         self.assertNotIn("ProxyJump=jump_hop,jump_hop2", argv)
 
+    def test_edge1_is_the_first_hop_so_it_connects_with_no_jump(self) -> None:
+        env = {
+            **self.ENV,
+            "HOST": "edge1",
+            "TARGETS": json.dumps({"edge1": "ansible-look@203.0.113.1"}),
+            "JUMP2_HOST": "hop@203.0.113.2",
+            "JUMP2_KEY": "K2",
+            "JUMP2_HOSTS": "ansible-look@203.0.113.1\nansible-look@203.0.113.2\n",
+        }
+        recorder = Recorder()
+        client.look_at(env, recorder)
+        (argv,) = recorder.calls
+        self.assertNotIn("-F", argv)
+        self.assertFalse(any(word.startswith("ProxyJump=") for word in argv))
+        self.assertEqual(argv[-2], "ansible-look@203.0.113.1")
+
+    def test_edget_takes_edge1_as_its_only_jump(self) -> None:
+        env = {
+            **self.ENV,
+            "HOST": "edget",
+            "TARGETS": json.dumps({"edget": "ansible-look@203.0.113.2"}),
+            "JUMP2_HOST": "hop@203.0.113.2",
+            "JUMP2_KEY": "K2",
+            "JUMP2_HOSTS": "ansible-look@203.0.113.2\n",
+        }
+        recorder = Recorder()
+        client.look_at(env, recorder)
+        (argv,) = recorder.calls
+        self.assertIn("ProxyJump=jump_hop", argv)
+        self.assertNotIn("ProxyJump=jump_hop,jump_hop2", argv)
+        self.assertEqual(argv[-2], "ansible-look@203.0.113.2")
+
+    def test_an_ordinary_host_keeps_the_full_chain_unchanged(self) -> None:
+        env = {
+            **self.ENV,
+            "HOST": "app1",
+            "TARGETS": json.dumps({"app1": "ansible-look@198.51.100.8"}),
+            "JUMP2_HOST": "hop@203.0.113.2",
+            "JUMP2_KEY": "K2",
+            "JUMP2_HOSTS": "ansible-look@198.51.100.8\n",
+        }
+        recorder = Recorder()
+        client.look_at(env, recorder)
+        (argv,) = recorder.calls
+        self.assertIn("ProxyJump=jump_hop,jump_hop2", argv)
+        self.assertEqual(argv[-2], "ansible-look@198.51.100.8")
+
+    def test_edge1_whose_address_is_not_its_jump_secret_is_refused_loudly(self) -> None:
+        env = {
+            **self.ENV,
+            "HOST": "edge1",
+            "TARGETS": json.dumps({"edge1": "ansible-look@203.0.113.9"}),
+        }
+        recorder = Recorder()
+        code, text = client.look_at(env, recorder)
+        self.assertEqual(code, 2)
+        self.assertIn("refused", text)
+        self.assertEqual(recorder.calls, [])
+
+    def test_edget_whose_address_is_not_its_second_hop_secret_is_refused_loudly(self) -> None:
+        env = {
+            **self.ENV,
+            "HOST": "edget",
+            "TARGETS": json.dumps({"edget": "ansible-look@203.0.113.2"}),
+            "JUMP2_HOST": "hop@203.0.113.3",
+            "JUMP2_KEY": "K2",
+        }
+        recorder = Recorder()
+        code, text = client.look_at(env, recorder)
+        self.assertEqual(code, 2)
+        self.assertIn("refused", text)
+        self.assertEqual(recorder.calls, [])
+
+    def test_the_cut_is_by_name_not_by_address(self) -> None:
+        env = {
+            **self.ENV,
+            "HOST": "app1",
+            "TARGETS": json.dumps({"app1": "ansible-look@203.0.113.1"}),
+        }
+        recorder = Recorder()
+        client.look_at(env, recorder)
+        (argv,) = recorder.calls
+        self.assertIn("ProxyJump=jump_hop", argv)
+
     def test_the_key_files_are_private_and_gone_after(self) -> None:
         seen: list[Path] = []
 
@@ -1261,6 +1531,112 @@ class ClientTests(unittest.TestCase):
         self.assertTrue(out.getvalue().startswith("::add-mask::ansible-look@198.51.100.7\n"))
 
 
+class PortalDatabaseTests(unittest.TestCase):
+    """The portal database's migrations, approval table and controller roles, by one fixed query.
+
+    The read runs inside the database container as the server's own superuser login, with the
+    password taken from the container's environment by name (never its value), and the session is
+    forced read-only by the server. Red then green: the exec guard widened lets a write script
+    through, and the real guard refuses it.
+    """
+
+    def test_the_read_is_one_fixed_argument_list_into_the_database_container(self) -> None:
+        self.assertEqual(
+            look.PORTAL_DB_ARGV,
+            (
+                look.DOCKER,
+                "exec",
+                look.CONTROL_PLANE_DB_CONTAINER,
+                "sh",
+                "-c",
+                look.PORTAL_DB_SCRIPT,
+            ),
+        )
+        self.assertEqual(look.CONTROL_PLANE_DB_CONTAINER, "control-plane-db-1")
+
+    def test_the_script_asks_the_server_for_a_read_only_session_and_names_no_write(self) -> None:
+        self.assertIn("default_transaction_read_only=on", look.PORTAL_DB_SCRIPT)
+        writes = re.compile(r"\b(insert|update|delete|create|alter|drop|grant|truncate)\b", re.I)
+        self.assertIsNone(writes.search(look.PORTAL_DB_SCRIPT))
+
+    def test_the_password_is_named_by_its_variable_and_its_value_is_never_in_the_script(
+        self,
+    ) -> None:
+        self.assertIn('"$POSTGRES_PASSWORD"', look.PORTAL_DB_SCRIPT)
+        self.assertNotIn("PGPASSWORD=sk", look.PORTAL_DB_SCRIPT)
+
+    def test_any_other_exec_is_refused(self) -> None:
+        for argv in (
+            (look.DOCKER, "exec", "other-container", "sh", "-c", look.PORTAL_DB_SCRIPT),
+            (look.DOCKER, "exec", "-i", look.CONTROL_PLANE_DB_CONTAINER, "sh", "-s"),
+            (
+                look.DOCKER,
+                "exec",
+                look.CONTROL_PLANE_DB_CONTAINER,
+                "sh",
+                "-c",
+                look.PORTAL_DB_SCRIPT + "; psql -c 'drop table portal.approval'",
+            ),
+        ):
+            with self.subTest(argv=argv[2:4]), self.assertRaises(look.NotReadOnly):
+                look.assert_read_only(look.Run(argv))
+
+    def test_the_answer_prints_counts_a_time_and_flags_and_nothing_else(self) -> None:
+        out = look.Out(look.SCHEMAS["controller-pass"])
+        look.fmt_portal_database(out, look.Raw(0, (DB_OUT.strip(),)))
+        got = dict(allowed_lines("controller-pass", out.text()))
+        self.assertEqual(got["database_status"], "read")
+        self.assertEqual(got["database_migrations_applied"], "12")
+        self.assertEqual(got["database_migrations_last_applied"], "2026-12-14T21:12:03Z")
+        self.assertEqual(got["database_approval_table"], "true")
+        self.assertEqual(got["database_controller_role"], "true")
+        self.assertEqual(got["database_controller_login"], "false")
+
+    def test_an_error_or_an_odd_answer_prints_unreadable_and_no_text(self) -> None:
+        for answer in (
+            "",
+            "ERROR: password authentication failed for user postgres",
+            "12|not-a-time|1|1|1",
+            "12|2026-12-14T21:12:03Z|1|1",
+        ):
+            with self.subTest(answer=answer[:20]):
+                out = look.Out(look.SCHEMAS["controller-pass"])
+                look.fmt_portal_database(out, look.Raw(0, (answer,)) if answer else look.Raw(1))
+                text = out.text()
+                self.assertIn("database_status: unreadable", text)
+                self.assertNotIn("database_migrations_applied", text)
+                self.assertNotIn("password", text)
+                self.assertNotIn("ERROR", text)
+
+    def test_the_read_reaches_the_controller_pass_output_through_its_one_step(self) -> None:
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if tuple(argv) == look.PORTAL_DB_ARGV:
+                return 0, DB_OUT
+            return hostile_runner(argv, timeout)
+
+        text = look.run_check("controller-pass", runner, HostileFiles())
+        self.assertIn("database_controller_role: true\n", text)
+        self.assertIn("database_migrations_applied: 12\n", text)
+
+    def test_red_then_green_an_exec_guard_that_allows_any_exec_lets_a_write_script_through(
+        self,
+    ) -> None:
+        write = (
+            look.DOCKER,
+            "exec",
+            look.CONTROL_PLANE_DB_CONTAINER,
+            "sh",
+            "-c",
+            "psql -c 'drop table portal.approval'",
+        )
+        # Red: with the guard widened to take the write, the write is accepted.
+        with mock.patch.object(look, "PORTAL_DB_ARGVS", look.PORTAL_DB_ARGVS | {write}):
+            look.assert_read_only(look.Run(write))
+        # Green: the real guard refuses it.
+        with self.assertRaises(look.NotReadOnly):
+            look.assert_read_only(look.Run(write))
+
+
 class WorkflowTests(unittest.TestCase):
     def setUp(self) -> None:
         self.text = WORKFLOW.read_text()
@@ -1275,7 +1651,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.inputs["check"]["options"], sorted(look.CHECKS))
         self.assertEqual({i["type"] for i in self.inputs.values()}, {"choice"})
 
-    def test_mx1_and_edge1_are_named_nowhere_as_a_choice(self) -> None:
+    def test_mx1_is_named_nowhere_as_a_choice(self) -> None:
         for name in look.NEVER_HOSTS:
             self.assertNotIn(name, self.inputs["host"]["options"])
 
@@ -1326,6 +1702,129 @@ class WorkflowTests(unittest.TestCase):
             self.assertRegex(uses, r"@[0-9a-f]{40}\Z")
 
 
+class SshEffectiveTests(unittest.TestCase):
+    """The ssh-effective check prints the version and the exchange names of the closed list, and
+    nothing else `sshd -T` says."""
+
+    def runner(self, effective: str, version: str = SSHD_V_OUT, code: int = 0) -> look.Runner:
+        def run(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            self.assertIn(tuple(argv), look.SSHD_ARGVS)
+            return (code, effective) if tuple(argv) == look.SSHD_EFFECTIVE_ARGV else (0, version)
+
+        return run
+
+    def fields(self, runner: look.Runner) -> dict[str, str]:
+        return dict(allowed_lines("ssh-effective", look.run_check("ssh-effective", runner)))
+
+    def test_the_two_commands_are_the_one_exact_argument_lists(self) -> None:
+        self.assertEqual(
+            look.CHECKS["ssh-effective"],
+            (look.Run((look.SSHD, "-T")), look.Run((look.SSHD, "-V"))),
+        )
+        look.validate_table()
+
+    def test_it_prints_the_version_and_the_exchange_and_nothing_else(self) -> None:
+        got = self.fields(self.runner(SSHD_T_OUT))
+        self.assertEqual(
+            got,
+            {
+                "openssh_major": "10",
+                "openssh_minor": "0",
+                "kexalgorithms_lines": "1",
+                "kexalgorithms": f"{KEX_KNOWN},other",
+                "kex_count": "7",
+                "kex_other": "1",
+                "kex_post_quantum_first": "true",
+                "kex_curve25519_offered": "true",
+            },
+        )
+        text = look.run_check("ssh-effective", self.runner(SSHD_T_OUT))
+        for plant in PLANTS:
+            self.assertNotIn(plant, text)
+        for word in ("hostkey", "listenaddress", "allowusers", "banner", "macs"):
+            self.assertNotIn(word, text)
+
+    def test_a_classical_first_list_says_so_and_a_list_without_curve25519_says_so(self) -> None:
+        got = self.fields(self.runner("kexalgorithms curve25519-sha256,ecdh-sha2-nistp256\n"))
+        self.assertEqual(got["kex_post_quantum_first"], "false")
+        self.assertEqual(got["kex_curve25519_offered"], "true")
+        got = self.fields(self.runner("kexalgorithms mlkem768x25519-sha256\n"))
+        self.assertEqual(got["kex_post_quantum_first"], "true")
+        self.assertEqual(got["kex_curve25519_offered"], "false")
+
+    def test_no_line_or_two_lines_of_the_keyword_print_a_count_and_no_exchange(self) -> None:
+        for text, lines in (("port 22\n", "0"), ("kexalgorithms a\nkexalgorithms b\n", "2")):
+            got = self.fields(self.runner(text))
+            self.assertEqual(got["kexalgorithms_lines"], lines)
+            self.assertNotIn("kexalgorithms", got)
+
+    def test_a_failed_daemon_prints_its_exit_code_and_no_exchange(self) -> None:
+        got = self.fields(self.runner(f"kexalgorithms {KEX_KNOWN}\n", code=255))
+        self.assertEqual(got["sshd_effective_exit"], "255")
+        self.assertNotIn("kexalgorithms", got)
+        self.assertEqual(got["openssh_major"], "10")
+
+    def test_only_t_and_v_are_read_only_and_each_alone(self) -> None:
+        refused: tuple[tuple[str, ...], ...] = (
+            (look.SSHD, "-T", "-f", "/etc/ssh/sshd_config"),
+            (look.SSHD, "-T", "-C", f"user={LOGIN}"),
+            (look.SSHD, "-T", "-V"),
+            (look.SSHD, "-t"),
+            (look.SSHD, "-G"),
+            (look.SSHD,),
+            ("sshd", "-T"),
+        )
+        for argv in refused:
+            with self.subTest(argv=argv), self.assertRaises(look.NotReadOnly):
+                look.assert_read_only(look.Run(argv))
+        for allowed in look.SSHD_ARGVS:
+            look.assert_read_only(look.Run(allowed))
+
+    def test_red_then_green_a_wider_guard_lets_a_path_through_the_real_one_refuses(self) -> None:
+        wide = (look.SSHD, "-T", "-C", f"user={LOGIN}")
+        # Red: with the guard widened the sabotaged step is accepted.
+        with mock.patch.object(look, "SSHD_ARGVS", look.SSHD_ARGVS | {wide}):
+            look.assert_read_only(look.Run(wide))
+        # Green: the real guard refuses it.
+        with self.assertRaises(look.NotReadOnly):
+            look.assert_read_only(look.Run(wide))
+
+    def test_red_then_green_a_formatter_that_prints_the_raw_line_is_stopped_by_the_schema(
+        self,
+    ) -> None:
+        def leaky(out: look.Out, results: Sequence[look.Raw]) -> None:
+            for line in results[0].lines:
+                out.put("kexalgorithms", line)
+                out.put("kexalgorithms", line.partition(" ")[2])
+                out.put("kex_count", line)
+
+        with mock.patch.dict(look.FORMATTERS, {"ssh-effective": leaky}):
+            text = look.run_check("ssh-effective", self.runner(SSHD_T_OUT))
+        for plant in PLANTS:
+            self.assertNotIn(plant, text)
+        self.assertIn("fields_rejected", text)
+
+    def test_red_then_green_an_unknown_name_has_two_guards_the_list_and_the_schema(self) -> None:
+        # Red: the formatter's list widened to the planted name hands the name to the schema, which
+        # refuses the whole field (the second guard) and counts it.
+        with mock.patch.object(look, "KEX_NAMES", (*look.KEX_NAMES, f"{TENANT}-sha256")):
+            red = look.run_check("ssh-effective", self.runner(SSHD_T_OUT))
+        self.assertNotIn(TENANT, red)
+        self.assertNotIn("kexalgorithms:", red)
+        self.assertIn("fields_rejected: 1", red)
+        # Green: with the real list the name is `other` and the field is printed.
+        green = look.run_check("ssh-effective", self.runner(SSHD_T_OUT))
+        self.assertNotIn(TENANT, green)
+        self.assertIn(",other\n", green)
+
+    def test_the_known_names_include_everything_the_role_pins(self) -> None:
+        pinned = yaml.safe_load((ROOT / "ansible/roles/host_baseline/vars/main.yml").read_text())[
+            "host_baseline_kex_algorithms"
+        ]
+        self.assertEqual(set(pinned) - set(look.KEX_NAMES), set())
+        self.assertEqual(pinned[: len(look.KEX_HYBRIDS)], list(look.KEX_HYBRIDS))
+
+
 class ExportDigestTests(unittest.TestCase):
     """The files-sha256 check prints the export bundler's files as the role ships them, only those.
 
@@ -1368,6 +1867,61 @@ class ExportDigestTests(unittest.TestCase):
         self.assertEqual(len(set(names)), len(names))
         self.assertFalse(set(names) & set(look.DIGEST_FIELDS.values()))
 
+    COMMIT_ID = "664ef25ffa3c4dbc5b5d727e8113ce5d110c923f"
+
+    def test_the_commit_is_printed_as_its_id_when_the_file_holds_one(self) -> None:
+        commit_id = self.COMMIT_ID
+
+        class Holds(HostileFiles):
+            def commit(self, path: str) -> look.Raw:
+                return look.Raw(0, (f"{commit_id}\n",))
+
+        text = look.run_check("files-sha256", hostile_runner, Holds())
+        got = dict(allowed_lines("files-sha256", text))
+        self.assertEqual(got["export_bundler_source_commit"], self.COMMIT_ID)
+
+    def test_a_commit_file_that_is_not_an_id_is_a_word_and_its_text_is_not_printed(self) -> None:
+        class Junk(HostileFiles):
+            def commit(self, path: str) -> look.Raw:
+                return look.Raw(0, ("token=abc123 " + "x" * 40,))
+
+        text = look.run_check("files-sha256", hostile_runner, Junk())
+        got = dict(allowed_lines("files-sha256", text))
+        self.assertEqual(got["export_bundler_source_commit"], "malformed")
+        self.assertNotIn("token=abc123", text)
+
+    def test_an_absent_commit_file_is_the_word_absent(self) -> None:
+        class Absent(HostileFiles):
+            def commit(self, path: str) -> look.Raw:
+                return look.Raw(1)
+
+        text = look.run_check("files-sha256", hostile_runner, Absent())
+        got = dict(allowed_lines("files-sha256", text))
+        self.assertEqual(got["export_bundler_source_commit"], "absent")
+
+    def test_the_real_commit_reader_gives_the_id_a_plain_file_holds(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "release-id.txt"
+            path.write_text(f"{self.COMMIT_ID}\n", encoding="ascii")
+            raw = look.Files().commit(str(path))
+            self.assertEqual(look._commit(raw), self.COMMIT_ID)
+            missing = look.Files().commit(str(Path(tmp) / "missing"))
+            self.assertEqual(look._commit(missing), "absent")
+            link = Path(tmp) / "link"
+            link.symlink_to(path)
+            self.assertEqual(look._commit(look.Files().commit(str(link))), "malformed")
+
+    def test_the_commit_step_reads_only_the_role_commit_file(self) -> None:
+        look.assert_read_only(look.Commit(look.EXPORT_COMMIT_PATH))
+        for path in (
+            "/root/export-bundler/package.json",
+            "/root/export-bundler/dist/operatorToken.js",
+            "/root/export-bundler-state/COMMIT",
+            "/etc/passwd",
+        ):
+            with self.subTest(path), self.assertRaises(look.NotReadOnly):
+                look.assert_read_only(look.Commit(path))
+
     def test_the_guard_allows_the_export_files_and_nothing_else(self) -> None:
         for path in look.EXPORT_DIGEST_PATHS:
             look.assert_read_only(look.Digest(path))
@@ -1404,6 +1958,12 @@ SLOT_FIELDS = tuple(
 NEW_FIELDS: dict[str, tuple[str, ...]] = {
     "controller-pass": (
         "tenant_ids_controller_status",
+        "database_status",
+        "database_migrations_applied",
+        "database_migrations_last_applied",
+        "database_approval_table",
+        "database_controller_role",
+        "database_controller_login",
         "tenant_ids_controller_parse",
         "tenant_ids_controller_entries",
         "tenant_ids_controller_demo_slot_entries",
@@ -1418,6 +1978,23 @@ NEW_FIELDS: dict[str, tuple[str, ...]] = {
         "essentials_requests_pending",
         "essentials_pending_demo_tenant",
         "essentials_pending_other_tenant",
+        "run_state_status",
+        "run_state_lines",
+        "run_state_lines_refused",
+        "run_state_approvals",
+        "run_state_approvals_run_complete",
+        "run_state_first_record",
+        "run_state_last_record",
+        "run_state_1_final",
+        "run_state_1_tenant",
+        "run_state_1_steps_complete",
+        "run_state_1_steps_not_applicable",
+        "run_state_1_steps_failed",
+        "run_state_1_attempts_failed",
+        "run_state_1_digest_mismatches",
+        "run_state_1_run_complete_records",
+        "run_state_1_last_failure",
+        "run_state_1_last_record",
         "journal_ssh_accepted_from_private",
         "entry_owner_first_result",
         "entry_owner_last_result",
@@ -1461,6 +2038,10 @@ NEW_FIELDS: dict[str, tuple[str, ...]] = {
         "run_branchleft_files",
         "run_branchleft_root_only",
         "run_branchleft_files_not_private",
+        "journey_dir_state",
+        "journey_dir_files",
+        "journey_dir_root_only",
+        "journey_dir_files_not_private",
         "counter_volume_state",
         "counter_volume_owner_uid",
         "counter_volume_owner_gid",
@@ -1619,6 +2200,43 @@ class NewFieldTests(unittest.TestCase):
             self.assertIn(unit, look.UNITS)
             self.assertRegex(unit, look.UNIT_NAME)
 
+    def test_the_backup_pull_warm_up_and_stage_units_are_in_the_unit_checks(self) -> None:
+        for unit in (
+            "branchleft-binlog-pull.service",
+            "branchleft-binlog-pull.timer",
+            "branchleft-control-plane-backup.service",
+            "branchleft-control-plane-backup.timer",
+            "branchleft-control-plane-backup-failed.service",
+            "warmup-controller.service",
+            "warmup-controller.timer",
+        ):
+            self.assertIn(unit, look.UNITS)
+            self.assertRegex(unit, look.UNIT_NAME)
+
+    def test_the_demo_tenant_slot_unit_is_read_for_its_three_states(self) -> None:
+        unit = "branchleft-compose@demo-tenant.service"
+        self.assertIn(unit, look.UNITS)
+        self.assertRegex(unit, look.UNIT_NAME)
+        got = _fields("unit-status")
+        slug = look._slug(unit)
+        self.assertEqual(got[f"unit_{slug}_load"], "loaded")
+        self.assertEqual(got[f"unit_{slug}_active"], "active")
+        self.assertEqual(got[f"unit_{slug}_sub"], "running")
+
+    def test_a_host_without_the_demo_tenant_unit_reads_not_found_and_inactive(self) -> None:
+        unit = "branchleft-compose@demo-tenant.service"
+        absent = "LoadState=not-found\nActiveState=inactive\nSubState=dead\nUnitFileState=\n"
+
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if argv[-1] == unit and look.SYSTEMCTL in argv and "show" in argv:
+                return 0, absent
+            return hostile_runner(argv, timeout)
+
+        got = _fields("unit-status", runner=runner)
+        slug = look._slug(unit)
+        self.assertEqual(got[f"unit_{slug}_load"], "not-found")
+        self.assertEqual(got[f"unit_{slug}_active"], "inactive")
+
     def test_the_broker_sandbox_is_counts_and_two_facts_never_a_path(self) -> None:
         got = _fields("unit-status")
         self.assertEqual(got["broker_sandbox_protect_system"], "strict")
@@ -1735,6 +2353,28 @@ class NewFieldTests(unittest.TestCase):
         self.assertEqual(got["run_branchleft_root_only"], "true")
         self.assertEqual(got["run_branchleft_files_not_private"], "0")
 
+    def test_the_journey_directory_shows_the_two_files_and_that_each_is_private_to_root(
+        self,
+    ) -> None:
+        got = _fields("etc-branchleft")
+        self.assertEqual(got["journey_dir_state"], "present")
+        self.assertEqual(got["journey_dir_files"], "2")
+        self.assertEqual(got["journey_dir_root_only"], "true")
+        self.assertEqual(got["journey_dir_files_not_private"], "0")
+        self.assertIn("/var/lib/branchleft/control-plane/journey", look.LIST_DIRECTORIES)
+
+    def test_a_journey_file_open_to_others_is_counted_not_private(self) -> None:
+        class Open(HostileFiles):
+            def names(self, directory: str) -> look.Raw:
+                if directory.endswith("journey"):
+                    return look.Raw(0, ("file 0400 0 0", "file 0644 1000 1000"))
+                return super().names(directory)
+
+        got = _fields("etc-branchleft", Open())
+        self.assertEqual(got["journey_dir_files"], "2")
+        self.assertEqual(got["journey_dir_root_only"], "false")
+        self.assertEqual(got["journey_dir_files_not_private"], "1")
+
     def test_the_counter_volume_and_file_owners_are_numbers_and_never_a_path(self) -> None:
         got = _fields("etc-branchleft")
         self.assertEqual(got["counter_volume_kind"], "dir")
@@ -1824,6 +2464,7 @@ class NamedReadGuardTests(unittest.TestCase):
             "/etc/branchleft/control-plane/provisioning/demos/demos.json",
             "/var/lib/branchleft/control-plane/provisioning/state.json",
         ),
+        "run-state": ("/var/lib/branchleft/provisioning-controller/run-state.jsonl",),
         "demo-edge": ("/var/lib/branchleft/demo-candidates/Caddyfile",),
         "resolver": ("/etc/resolv.conf",),
         "routes": ("/proc/net/route", "/proc/net/ipv6_route"),
@@ -1832,14 +2473,22 @@ class NamedReadGuardTests(unittest.TestCase):
             "/var/lib/docker/volumes/website_contact-metrics/_data/contact-send-failures.count",
             "/run/branchleft",
         ),
+        "jump-keys": ("/etc/ssh/authorized_keys.d/branchleft-jump",),
+        "backup-status": (
+            "/var/lib/branchleft/backup-worker-exporter/control_plane_backup.prom",
+            "/var/lib/branchleft/backup-worker-exporter/control_plane_backup_failed.prom",
+        ),
+        "resources": ("/proc/meminfo", "/", "/var/backups", "/var/lib/docker"),
+        "host-age-public": ("/etc/branchleft/host-age.pub",),
+        "edge-live-colours": ("/etc/branchleft/edge-tenants/live-colours.txt",),
     }
 
     def test_the_files_the_program_may_read_are_exactly_these(self) -> None:
         self.assertEqual(dict(look.FACT_FILES), self.EXPECTED)
-        for paths in look.FACT_FILES.values():
+        for name, paths in look.FACT_FILES.items():
             for path in paths:
                 with self.subTest(path):
-                    look.assert_fact_path(path)
+                    look.assert_fact_path(path, name)
 
     def test_the_secret_rule_and_the_digest_directories_are_not_widened(self) -> None:
         self.assertNotIn("/var/lib/branchleft", look.DIGEST_DIRECTORIES)
@@ -1893,7 +2542,7 @@ class NamedReadGuardTests(unittest.TestCase):
         with (
             mock.patch.object(look, "FACT_FILES", poisoned),
             mock.patch.object(look, "CHECKS", {"listeners": (look.Fact("resolver"),)}),
-            mock.patch.object(look, "assert_fact_path", lambda candidate: None),
+            mock.patch.object(look, "assert_fact_path", lambda candidate, name="": None),
         ):
             look.run_check("listeners", Recorder(), red)
         self.assertEqual(red.read, [path], "red: with the guard removed the file is read")
@@ -1905,6 +2554,67 @@ class NamedReadGuardTests(unittest.TestCase):
         ):
             look.run_check("listeners", Recorder(), green)
         self.assertEqual(green.read, [], "green: the file was never read")
+
+    def test_the_jump_key_file_is_the_one_exemption_from_the_secret_rule_by_name_and_path(
+        self,
+    ) -> None:
+        path = look.JUMP_KEY_FILE
+        self.assertEqual(look.FACT_PATH_EXEMPTIONS, {"jump-keys": path})
+        self.assertTrue(look.SECRET_FILE_NAME.search(path), "the rule still matches the path")
+        look.assert_fact_path(path, "jump-keys")
+        # The same path under any other name, or none, is refused.
+        for name in ("", "resolver", "owners", "tenant-ids", "jump-key", "JUMP-KEYS"):
+            with self.subTest(name), self.assertRaises(look.NotReadOnly):
+                look.assert_fact_path(path, name)
+        # Under its own name, every other path stays refused: a neighbour, a prefix, a longer name,
+        # another key file, a walk, a double slash, a trailing slash, a link-like spelling.
+        for other in (
+            "/etc/ssh/authorized_keys.d/other",
+            "/etc/ssh/authorized_keys.d/branchleft-jump2",
+            "/etc/ssh/authorized_keys.d/branchleft-jump-spool",
+            "/etc/ssh/authorized_keys.d",
+            "/etc/ssh/authorized_keys",
+            "/root/.ssh/authorized_keys",
+            "/etc/ssh/authorized_keys.d/../ssh_host_ed25519_key",
+            "/etc/ssh/authorized_keys.d//branchleft-jump",
+            "/etc/ssh/authorized_keys.d/branchleft-jump/",
+            "/etc/ssh/./authorized_keys.d/branchleft-jump",
+            "etc/ssh/authorized_keys.d/branchleft-jump",
+        ):
+            with self.subTest(other), self.assertRaises(look.NotReadOnly):
+                look.assert_fact_path(other, "jump-keys")
+
+    def test_red_then_green_the_jump_key_exemption_does_not_let_another_path_be_read(self) -> None:
+        other = "/etc/ssh/authorized_keys.d/branchleft-jump-spool"
+        poisoned = {**look.FACT_FILES, "jump-keys": (other,)}
+
+        class Files(look.Files):
+            def __init__(self) -> None:
+                self.read: list[str] = []
+
+            def fact(self, name: str) -> look.Raw:
+                self.read += list(poisoned[name])
+                return look.Raw(0, ("ok", ""))
+
+        step = {"journal-ssh-keys": (look.Fact("jump-keys"),)}
+        red = Files()
+        # Red: an exemption that is by name alone lets the table name another path in the folder.
+        with (
+            mock.patch.object(look, "FACT_FILES", poisoned),
+            mock.patch.object(look, "CHECKS", step),
+            mock.patch.object(look, "FACT_PATH_EXEMPTIONS", {"jump-keys": other}),
+        ):
+            look.run_check("journal-ssh-keys", Recorder(), red)
+        self.assertEqual(red.read, [other], "red: the exemption was widened and the file is read")
+        # Green: with the real exemption the same table is refused and nothing is read.
+        green = Files()
+        with (
+            mock.patch.object(look, "FACT_FILES", poisoned),
+            mock.patch.object(look, "CHECKS", step),
+            self.assertRaises(look.NotReadOnly),
+        ):
+            look.run_check("journal-ssh-keys", Recorder(), green)
+        self.assertEqual(green.read, [], "green: the other path was never read")
 
     def test_a_check_that_names_a_read_outside_the_list_runs_nothing(self) -> None:
         recorder = Recorder()
@@ -2003,7 +2713,14 @@ class NewFieldSabotageTests(unittest.TestCase):
         class Garbage(HostileFiles):
             def fact(self, name: str) -> look.Raw:
                 junk = f"{TENANT} {IP} {SECRET_PATH}\x00\n{{{{ ]["
-                counts = {"tenant-ids": 6, "demo-edge": 2, "routes": 4, "resolver": 2, "owners": 3}
+                counts = {
+                    "tenant-ids": 6,
+                    "run-state": 2,
+                    "demo-edge": 2,
+                    "routes": 4,
+                    "resolver": 2,
+                    "owners": 3,
+                }
                 return look.Raw(
                     0, ("ok", junk) * (counts[name] // 2) + (("ok",) * (counts[name] % 2))
                 )
@@ -2453,7 +3170,45 @@ class PortalStackTests(unittest.TestCase):
         self.assertEqual(got["portal_stack_other_containers"], "0")
         for plant in PLANTS:
             self.assertNotIn(plant, text)
-        self.assertNotIn("ghcr.io", text)
+        self.assertNotIn("registry.example", text)
+
+    def test_each_container_prints_its_reference_as_name_tag_and_digest(self) -> None:
+        got, _ = self.look_at(list(STACK_NAMES.values()))
+        self.assertEqual(
+            got["portal_stack_portal_image"], f"ghcr.io/branchleft/portal-apps@{STACK_PIN}"
+        )
+        self.assertEqual(
+            got["portal_stack_zitadel_image"],
+            f"ghcr.io/zitadel/zitadel:v4.19.4@{ZITADEL_DIGEST}",
+        )
+
+    def test_a_tenant_registry_reference_is_other_and_its_name_never_prints(self) -> None:
+        refs = {**STACK_REFS, STACK_NAMES["console"]: f"registry.example/{TENANT}/x@{STACK_PIN}"}
+        got, text = self.look_at(list(STACK_NAMES.values()), refs)
+        self.assertEqual(got["portal_stack_console_image"], "other")
+        self.assertEqual(got["portal_stack_console_digest"], STACK_PIN)
+        self.assertNotIn(TENANT, text)
+        self.assertNotIn("registry.example", text)
+
+    def test_a_stopped_container_or_a_tagless_reference_is_none_or_digest_only(self) -> None:
+        refs = {**STACK_REFS, STACK_NAMES["portal"]: f"ghcr.io/branchleft/portal-apps@{STACK_PIN}"}
+        got, _ = self.look_at([STACK_NAMES["portal"]], refs)
+        self.assertEqual(
+            got["portal_stack_portal_image"], f"ghcr.io/branchleft/portal-apps@{STACK_PIN}"
+        )
+        self.assertEqual(got["portal_stack_console_image"], "none")
+
+    def test_a_reference_with_no_digest_prints_other_never_the_text(self) -> None:
+        refs = {**STACK_REFS, STACK_NAMES["portal"]: "ghcr.io/branchleft/portal-apps:latest"}
+        got, text = self.look_at(list(STACK_NAMES.values()), refs)
+        self.assertEqual(got["portal_stack_portal_image"], "other")
+        self.assertNotIn("latest", text)
+
+    def test_the_closed_list_is_the_only_repositories_a_line_may_name(self) -> None:
+        self.assertEqual(
+            set(look.PORTAL_IMAGE_REPOSITORIES),
+            {"ghcr.io/branchleft/portal-apps", "ghcr.io/zitadel/zitadel"},
+        )
 
     def test_another_container_is_counted_never_named_and_never_inspected(self) -> None:
         calls: list[tuple[str, ...]] = []
@@ -2650,6 +3405,83 @@ class BatchTwoTests(unittest.TestCase):
                 raw = look.Files().media_trees()
         self.assertEqual(raw.lines, ("2 1",))
 
+    def _export_root(self, root: Path) -> tuple[Path, Path]:
+        out = root / "out"
+        out.mkdir()
+        volumes = root / "volumes"
+        return out, volumes
+
+    def _manifest(self, out: Path, name: str, body: str, mtime: float) -> Path:
+        path = out / name
+        path.write_text(body)
+        os.utime(path, (mtime, mtime))
+        return path
+
+    def test_the_newest_export_manifest_gives_its_counts_and_the_served_tree(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as root:
+            out, volumes = self._export_root(Path(root))
+            old = '{"tenantId": "demo-1", "mediaFiles": {"treeFileCount": 9, "carried": 9}}'
+            self._manifest(out, "a.manifest.json", old, 1.0)
+            self._manifest(
+                out,
+                "b.manifest.json",
+                '{"tenantId": "demo-2", "mediaFiles": {"treeFileCount": 2, "carried": 2}}',
+                2.0,
+            )
+            data = volumes / "ghost-demo-2-content" / "_data"
+            for rel in ("images/a.jpg", "images/size/a-600.jpg", "media/m.mp4"):
+                (data / rel).parent.mkdir(parents=True, exist_ok=True)
+                (data / rel).write_bytes(b"x")
+            with (
+                mock.patch.object(look, "EXPORT_OUT_DIR", out),
+                mock.patch.object(look, "DOCKER_VOLUME_ROOT", volumes),
+            ):
+                fields = _fields("demo-export-manifest", files=look.Files())
+        values = dict(fields)
+        self.assertEqual(values["export_manifest_status"], "ok")
+        self.assertEqual(values["export_manifest_tree_files"], "2")
+        self.assertEqual(values["export_manifest_carried"], "2")
+        self.assertEqual(values["export_manifest_served_files"], "2")
+        self.assertEqual(values["export_manifest_agree"], "yes")
+        self.assertNotIn("demo-2", dict(fields).values())
+
+    def test_a_manifest_link_or_an_oversized_one_is_refused_and_nothing_is_read(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as root:
+            out, volumes = self._export_root(Path(root))
+            target = Path(root) / "elsewhere.json"
+            target.write_text(
+                '{"tenantId": "demo-1", "mediaFiles": {"treeFileCount": 1, "carried": 1}}'
+            )
+            (out / "x.manifest.json").symlink_to(target)
+            with (
+                mock.patch.object(look, "EXPORT_OUT_DIR", out),
+                mock.patch.object(look, "DOCKER_VOLUME_ROOT", volumes),
+            ):
+                self.assertEqual(look.Files().export_manifest().code, 3)
+                (out / "x.manifest.json").unlink()
+                self._manifest(out, "y.manifest.json", "x" * (look.EXPORT_MANIFEST_LIMIT + 1), 1.0)
+                self.assertEqual(look.Files().export_manifest().code, 4)
+
+    def test_no_export_yet_and_no_media_section_are_words_not_counts(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as root:
+            out, volumes = self._export_root(Path(root))
+            with (
+                mock.patch.object(look, "EXPORT_OUT_DIR", out),
+                mock.patch.object(look, "DOCKER_VOLUME_ROOT", volumes),
+            ):
+                first = dict(_fields("demo-export-manifest", files=look.Files()))
+                self.assertEqual(first["export_manifest_status"], "absent")
+                self._manifest(out, "c.manifest.json", '{"tenantId": "demo-3"}', 1.0)
+                values = dict(_fields("demo-export-manifest", files=look.Files()))
+        self.assertEqual(values["export_manifest_status"], "no-media")
+        self.assertNotIn("export_manifest_tree_files", values)
+
     def test_accepted_ssh_logins_are_counted_by_kind_of_source(self) -> None:
         text = "\n".join(
             [
@@ -2733,5 +3565,2432 @@ class BatchTwoTests(unittest.TestCase):
         self.assertEqual(_fields("delivery")["demo_content_media_files"], "10")
 
 
+COLLECTOR_UNIT = "branchleft-health-collect.service"
+COLLECTOR_MESSAGES = (
+    f"health: {TENANT}: recorded healthy",
+    f"health: acme-{LOGIN}: left out: unknown-tenant",
+    "health: run done: recorded=3 unknown=1 left_out=0 failed=0",
+    f"health: {LOGIN}-site: recorded unknown",
+    "health: run done: recorded=4 unknown=0 left_out=2 failed=1",
+)
+
+
+def _collector_runner(messages: Sequence[str]) -> look.Runner:
+    def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+        return 0, _journal_text("branchleft-health-collect", messages)
+
+    return runner
+
+
+class JournalHealthTests(unittest.TestCase):
+    """journal-health: the collector's own journal, by the allowed `journalctl -u UNIT -n N`."""
+
+    def test_the_check_is_one_bounded_journal_read_of_the_collectors_unit(self) -> None:
+        self.assertEqual(look.CHECKS["journal-health"], (look._journal_unit(COLLECTOR_UNIT, 200),))
+        argv = look.CHECKS["journal-health"][0].argv  # type: ignore[union-attr]
+        self.assertEqual(argv[0], look.JOURNALCTL)
+        self.assertEqual(argv[1:4], ("-u", COLLECTOR_UNIT, "-n"))
+        self.assertLessEqual(int(argv[4]), look.JOURNAL_MAX_LINES)
+        look.validate_table()
+
+    def test_the_unit_and_its_timer_are_on_the_list_of_units_a_look_may_name(self) -> None:
+        self.assertIn(COLLECTOR_UNIT, look.UNITS)
+        self.assertIn("branchleft-health-collect.timer", look.UNITS)
+        got = _fields("unit-status")
+        self.assertIn("unit_branchleft_health_collect_timer_active", got)
+        self.assertIn("unit_branchleft_health_collect_service_load", got)
+
+    def test_without_the_unit_on_the_list_the_journal_read_is_refused(self) -> None:
+        shorter = tuple(unit for unit in look.UNITS if unit != COLLECTOR_UNIT)
+        with (
+            mock.patch.object(look, "UNITS", shorter),
+            self.assertRaises(look.NotReadOnly),
+        ):
+            look.assert_read_only(look._journal_unit(COLLECTOR_UNIT, 200))
+        look.assert_read_only(look._journal_unit(COLLECTOR_UNIT, 200))
+
+    def test_the_last_run_gives_its_time_and_four_counts(self) -> None:
+        got = _fields("journal-health", runner=_collector_runner(COLLECTOR_MESSAGES))
+        self.assertEqual(got["journal_health_runs"], "2")
+        self.assertEqual(got["journal_health_last_run"], "2026-12-02T10:04:00Z")
+        self.assertEqual(got["journal_health_last_recorded"], "4")
+        self.assertEqual(got["journal_health_last_unknown"], "0")
+        self.assertEqual(got["journal_health_last_left_out"], "2")
+        self.assertEqual(got["journal_health_last_failed"], "1")
+        self.assertEqual(got["journal_health_entries"], "5")
+
+    def test_the_newest_versions_line_gives_its_counts_and_its_versions(self) -> None:
+        messages = (
+            *COLLECTOR_MESSAGES,
+            "health: health_versions tenants=1 version_match_true=1 "
+            "version_match_false=0 unrecognised=0 versions=6.50.0",
+            "health: health_versions tenants=3 version_match_true=2 "
+            "version_match_false=1 unrecognised=0 versions=6.54.0,6.55.0",
+            "health: run done: recorded=3 unknown=0 left_out=0 failed=0",
+        )  # fmt: skip
+        got = _fields("journal-health", runner=_collector_runner(messages))
+        self.assertEqual(got["journal_health_versions_tenants"], "3")
+        self.assertEqual(got["journal_health_versions_match_true"], "2")
+        self.assertEqual(got["journal_health_versions_match_false"], "1")
+        self.assertEqual(got["journal_health_version_1"], "6.54.0")
+        self.assertEqual(got["journal_health_version_2"], "6.55.0")
+        self.assertNotIn("journal_health_version_3", got)
+        self.assertEqual(got["journal_health_last_recorded"], "3")
+
+    def test_a_run_with_no_versions_line_prints_no_version_fields(self) -> None:
+        got = _fields("journal-health", runner=_collector_runner(COLLECTOR_MESSAGES))
+        self.assertFalse([name for name in got if name.startswith("journal_health_version")])
+
+    def test_a_label_that_is_not_a_version_shape_is_dropped_and_never_printed(self) -> None:
+        messages = (
+            "health: health_versions tenants=0 version_match_true=0 version_match_false=0 "
+            "unrecognised=1 versions=demo-tenant",
+        )
+        text = look.run_check("journal-health", _collector_runner(messages))
+        self.assertNotIn("demo-tenant", text)
+        self.assertNotIn("journal_health_versions_tenants", text)
+
+    def test_an_empty_version_list_prints_counts_and_no_version_name(self) -> None:
+        messages = (
+            "health: health_versions tenants=0 version_match_true=0 "
+            "version_match_false=0 unrecognised=0 versions=",
+        )
+        got = _fields("journal-health", runner=_collector_runner(messages))
+        self.assertEqual(got["journal_health_versions_tenants"], "0")
+        self.assertFalse([name for name in got if name.startswith("journal_health_version_")])
+
+    def test_a_versions_line_with_a_tenant_name_is_dropped_not_printed(self) -> None:
+        messages = (
+            "health: health_versions tenants=1 version_match_true=1 "
+            "version_match_false=0 unrecognised=0 versions=6.55.0 acme-site",
+        )
+        text = look.run_check("journal-health", _collector_runner(messages))
+        self.assertNotIn("acme", text)
+        self.assertNotIn("journal_health_versions_tenants", text)
+
+    def test_a_tenant_line_is_counted_and_its_name_never_printed(self) -> None:
+        text = _look("journal-health", runner=_collector_runner(COLLECTOR_MESSAGES))
+        got = dict(allowed_lines("journal-health", text))
+        self.assertEqual(got["journal_health_tenants_recorded"], "2")
+        for plant in (TENANT, LOGIN, "acme", "unknown-tenant", "healthy"):
+            self.assertNotIn(plant, text)
+
+    def test_no_run_line_is_zero_runs_and_no_last_run_field(self) -> None:
+        got = _fields("journal-health", runner=_collector_runner(("started", "stopped")))
+        self.assertEqual(got["journal_health_runs"], "0")
+        self.assertNotIn("journal_health_last_run", got)
+
+    def test_a_run_line_that_is_not_exactly_the_collectors_is_not_a_run(self) -> None:
+        odd = (
+            f"health: run done: recorded={TENANT} unknown=0 left_out=0 failed=0",
+            "health: run done: recorded=1 unknown=0 left_out=0 failed=0 extra",
+            f"health: run done: recorded=1 unknown=0 left_out=0 failed=0 {SECRET_PATH}",
+            "run done: recorded=999999999 unknown=0 left_out=0 failed=0",
+        )
+        got = _fields("journal-health", runner=_collector_runner(odd))
+        self.assertEqual(got["journal_health_runs"], "0")
+
+    def test_a_journal_that_fails_is_an_exit_code_and_no_run_field(self) -> None:
+        got = _fields(
+            "journal-health", runner=lambda argv, timeout: (1, f"No journal for {TENANT} {IP}\n")
+        )
+        self.assertEqual(got["journal_health_exit"], "1")
+        self.assertEqual(got["journal_health_runs"], "0")
+        self.assertNotIn("journal_health_last_run", got)
+
+    def test_a_formatter_that_prints_a_line_is_stopped_by_the_schema(self) -> None:
+        def leaky(out: look.Out, results: Sequence[look.Raw]) -> None:
+            for line in results[0].lines:
+                out.put("journal_health_last_recorded", line)
+                out.put("journal_health_last_run", line)
+                out.put("journal_health_line", line)
+
+        with mock.patch.dict(look.FORMATTERS, {"journal-health": leaky}):
+            text = _look("journal-health", runner=_collector_runner(COLLECTOR_MESSAGES))
+        for plant in (TENANT, LOGIN, "recorded healthy"):
+            self.assertNotIn(plant, text)
+        self.assertIn("fields_rejected", text)
+
+
+def _key_fingerprint(line: str) -> str:
+    """The OpenSSH SHA256 fingerprint of one `ssh-ed25519 AAAA...` public key line."""
+    blob = base64.b64decode(line.split()[1])
+    return "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
+
+
+EDGET_VARS = ROOT / "ansible" / "owner_vars" / "edget.yml"
+CONTROLLER_FP = "SHA256:Lm48k5iloLSnPjuaSFRxmNr/fmHTi59fVmWQ1sqlVoI"
+CI_FP = "SHA256:MDIsZuEy3wpzqeeRSwksfA82kcNUyryjj0S6AjGr4gQ"
+OTHER_FP = "SHA256:" + "A" * 43
+EDGET_ADDRESS = "10.20.1.210"
+
+
+def _accepted(user: str, source: str, fingerprint: str | None, method: str = "publickey") -> str:
+    tail = f": ED25519 {fingerprint}" if fingerprint else ""
+    return f"Accepted {method} for {user} from {source} port 40022 ssh2{tail}"
+
+
+class _JumpKeyFiles(look.Files):
+    """The jump key file's state word and text; nothing else is read."""
+
+    def __init__(self, state: str = "absent", text: str = "") -> None:
+        self.reply = look.Raw(0, (state, text))
+
+    def fact(self, name: str) -> look.Raw:
+        if name != "jump-keys":
+            raise AssertionError(name)
+        return self.reply
+
+
+def _ssh_keys(*messages: str, code: int = 0) -> str:
+    text = _journal_text("sshd", messages)
+    return look.run_check("journal-ssh-keys", lambda argv, timeout: (code, text), _JumpKeyFiles())
+
+
+def _jump_keys(text: str, state: str = "ok") -> dict[str, str]:
+    """The fields of journal-ssh-keys for a journal with no login and this jump key file."""
+    out = look.run_check(
+        "journal-ssh-keys", lambda argv, timeout: (0, ""), _JumpKeyFiles(state, text)
+    )
+    return dict(allowed_lines("journal-ssh-keys", out))
+
+
+def _ssh_key_rows(text: str) -> dict[str, dict[str, str]]:
+    """The indexed `ssh_key_N_*` fields of an output, by N."""
+    rows: dict[str, dict[str, str]] = {}
+    for name, value in allowed_lines("journal-ssh-keys", text):
+        found = re.fullmatch(r"ssh_key_(\d+)_(\w+)", name)
+        if found:
+            rows.setdefault(found[1], {})[found[2]] = value
+    return rows
+
+
+class JournalSshKeysTests(unittest.TestCase):
+    """journal-ssh-keys: which key was accepted, from what kind of source, for which account.
+
+    It is one bounded read of ssh.service's journal. It prints the key's SHA256 fingerprint (a hash
+    of a public key), a label from a closed table of fingerprints, the source as a label from a
+    closed table of addresses or else the kind of address, and the account only from a closed list.
+    Never an address, and never an account name outside the list.
+    """
+
+    def test_the_check_is_one_bounded_read_of_the_ssh_units_accepted_logins_and_one_file(
+        self,
+    ) -> None:
+        self.assertEqual(
+            look.CHECKS["journal-ssh-keys"],
+            (look._journal_accepted("ssh.service", 5000), look.Fact("jump-keys")),
+        )
+        argv = look.CHECKS["journal-ssh-keys"][0].argv  # type: ignore[union-attr]
+        self.assertEqual(argv[0], look.JOURNALCTL)
+        self.assertEqual(argv[1:4], ("-u", "ssh.service", "-n"))
+        self.assertEqual(int(argv[4]), look.JOURNAL_WIDE_MAX_LINES)
+        self.assertEqual(look.JOURNAL_WIDE_MAX_LINES, 5000)
+        self.assertEqual(argv[5:], ("--no-pager", "-o", "short-iso", look.JOURNAL_ACCEPTED_GREP))
+        self.assertNotIn("-f", argv)
+        look.validate_table()
+
+    def test_each_distinct_key_source_and_account_is_one_row_with_a_count(self) -> None:
+        text = _ssh_keys(
+            _accepted("tenant-entry", EDGET_ADDRESS, CONTROLLER_FP),
+            _accepted("tenant-entry", EDGET_ADDRESS, CONTROLLER_FP),
+            _accepted("tenantdb", EDGET_ADDRESS, CONTROLLER_FP),
+            _accepted("ansible-ci", "10.0.0.5", CI_FP),
+            _accepted(LOGIN, "8.8.8.8", OTHER_FP),
+        )
+        self.assertNotIn("8.8.8.8", text)
+        self.assertEqual(
+            _ssh_key_rows(text),
+            {
+                "1": {
+                    "fingerprint": CONTROLLER_FP,
+                    "label": "controller",
+                    "source": "edget",
+                    "user": "tenant-entry",
+                    "count": "2",
+                },
+                "2": {
+                    "fingerprint": CONTROLLER_FP,
+                    "label": "controller",
+                    "source": "edget",
+                    "user": "tenantdb",
+                    "count": "1",
+                },
+                "3": {
+                    "fingerprint": CI_FP,
+                    "label": "ci",
+                    "source": "private",
+                    "user": "ansible-ci",
+                    "count": "1",
+                },
+                "4": {
+                    "fingerprint": OTHER_FP,
+                    "label": "other",
+                    "source": "public",
+                    "user": "other",
+                    "count": "1",
+                },
+            },
+        )
+        got = dict(allowed_lines("journal-ssh-keys", text))
+        self.assertEqual(got["journal_ssh_keys_accepted"], "5")
+        self.assertEqual(got["journal_ssh_keys_accepted_with_key"], "5")
+        self.assertEqual(got["journal_ssh_keys_accepted_without_key"], "0")
+        self.assertEqual(got["journal_ssh_keys_groups"], "4")
+
+    def test_no_address_and_no_unlisted_account_is_ever_printed(self) -> None:
+        text = _ssh_keys(
+            _accepted(LOGIN, IP, CONTROLLER_FP),
+            _accepted("tenant-entry", IP6, CONTROLLER_FP),
+            _accepted("tenant-entry", "10.20.1.99", CONTROLLER_FP),
+            _accepted("tenant-entry", "8.8.8.8", CONTROLLER_FP),
+            _accepted("tenant-entry", "127.0.0.1", CONTROLLER_FP),
+            _accepted("tenant-entry", EDGET_ADDRESS, CONTROLLER_FP),
+        )
+        for plant in (*PLANTS, "10.20.1.99", EDGET_ADDRESS, "10.20.1", "2001", "8.8.8", "127.0"):
+            self.assertNotIn(plant, text)
+        self.assertEqual(
+            [row["source"] for row in _ssh_key_rows(text).values()],
+            ["private", "private", "public", "loopback", "edget"],
+        )
+
+    def test_red_then_green_an_unknown_account_prints_other_not_its_name(self) -> None:
+        lines = (_accepted(LOGIN, EDGET_ADDRESS, CONTROLLER_FP),)
+        # The list alone is not the only guard: widened, the schema's own enum still refuses it.
+        with mock.patch.object(look, "KEY_ACCOUNTS", (*look.KEY_ACCOUNTS, LOGIN)):
+            second = _ssh_keys(*lines)
+        self.assertNotIn(LOGIN, second)
+        self.assertIn("fields_rejected", second)
+        # Red: with the planted name on the list and in the schema it is printed.
+        widened = {**look.SCHEMAS["journal-ssh-keys"], "ssh_key_#_user": re.compile(LOGIN)}
+        with (
+            mock.patch.object(look, "KEY_ACCOUNTS", (*look.KEY_ACCOUNTS, LOGIN)),
+            mock.patch.dict(look.SCHEMAS, {"journal-ssh-keys": widened}),
+        ):
+            red = _ssh_keys(*lines)
+        self.assertIn(f"ssh_key_1_user: {LOGIN}\n", red)
+        # Green: the real list does not hold it, so the row says `other`.
+        green = _ssh_keys(*lines)
+        self.assertEqual(_ssh_key_rows(green)["1"]["user"], "other")
+        self.assertNotIn(LOGIN, green)
+
+    def test_red_then_green_a_source_label_that_is_an_address_is_stopped_by_the_schema(
+        self,
+    ) -> None:
+        lines = (_accepted("tenant-entry", IP, CONTROLLER_FP),)
+        # Red: a table that labels the planted address with itself would print it, so the formatter
+        # hands it to the schema, which refuses the field (the second guard) and counts it.
+        with mock.patch.object(look, "KEY_SOURCES", {IP: IP}):
+            red = _ssh_keys(*lines)
+        self.assertNotIn(IP, red)
+        self.assertIn("fields_rejected", red)
+        # Green: with the real table the address is only a kind, and nothing is refused.
+        green = _ssh_keys(*lines)
+        self.assertEqual(_ssh_key_rows(green)["1"]["source"], "private")
+        self.assertNotIn("fields_rejected", green)
+
+    def test_red_then_green_a_formatter_that_prints_the_raw_line_is_stopped_by_the_schema(
+        self,
+    ) -> None:
+        def leaky(out: look.Out, results: Sequence[look.Raw]) -> None:
+            for line in results[0].lines:
+                out.put("ssh_key_1_source", line)
+                out.put("ssh_key_1_user", line.split(" for ")[-1].split()[0])
+                out.put("ssh_key_1_fingerprint", line)
+
+        text = _journal_text("sshd", (_accepted(LOGIN, IP, OTHER_FP),))
+        with mock.patch.dict(look.FORMATTERS, {"journal-ssh-keys": leaky}):
+            red = look.run_check(
+                "journal-ssh-keys", lambda argv, timeout: (0, text), _JumpKeyFiles()
+            )
+        for plant in (IP, LOGIN):
+            self.assertNotIn(plant, red)
+        self.assertIn("fields_rejected: 3", red)
+
+    def test_a_fingerprint_is_exactly_43_characters_after_sha256_and_ends_the_word(self) -> None:
+        long = f"SHA256:{BLOB}"
+        text = _ssh_keys(
+            _accepted("tenant-entry", EDGET_ADDRESS, long),
+            _accepted("tenant-entry", EDGET_ADDRESS, "SHA256:short"),
+            _accepted("tenant-entry", EDGET_ADDRESS, f"MD5:{'a' * 43}"),
+        )
+        self.assertNotIn(BLOB[:43], text)
+        self.assertEqual(_ssh_key_rows(text), {})
+        got = dict(allowed_lines("journal-ssh-keys", text))
+        self.assertEqual(got["journal_ssh_keys_accepted"], "3")
+        self.assertEqual(got["journal_ssh_keys_accepted_without_key"], "3")
+
+    def test_a_login_without_a_key_is_counted_and_has_no_row(self) -> None:
+        text = _ssh_keys(
+            _accepted(LOGIN, IP, None, method="password"),
+            _accepted("tenant-entry", EDGET_ADDRESS, CONTROLLER_FP),
+            "Failed publickey for tenant-entry from 10.20.1.99 port 1 ssh2: ED25519 " + OTHER_FP,
+            "Connection closed by authenticating user tenant-entry 10.20.1.99 port 2",
+        )
+        got = dict(allowed_lines("journal-ssh-keys", text))
+        self.assertEqual(got["journal_ssh_keys_accepted"], "2")
+        self.assertEqual(got["journal_ssh_keys_accepted_with_key"], "1")
+        self.assertEqual(got["journal_ssh_keys_accepted_without_key"], "1")
+        self.assertEqual(list(_ssh_key_rows(text)), ["1"])
+        self.assertNotIn(OTHER_FP, text)
+
+    def test_a_certificate_login_prints_the_certificate_fingerprint_and_not_its_name(self) -> None:
+        line = (
+            f"Accepted publickey for tenant-entry from {EDGET_ADDRESS} port 5 ssh2: ED25519-CERT "
+            f'{OTHER_FP} ID "{TENANT} {LOGIN}" (serial 9) CA ED25519 {CONTROLLER_FP}'
+        )
+        text = _ssh_keys(line)
+        self.assertEqual(_ssh_key_rows(text)["1"]["fingerprint"], OTHER_FP)
+        self.assertEqual(_ssh_key_rows(text)["1"]["label"], "other")
+        for plant in PLANTS:
+            self.assertNotIn(plant, text)
+
+    def test_rows_are_capped_and_the_group_count_says_how_many_there_were(self) -> None:
+        many = "\n".join(
+            f"2026-12-02T10:00:{n % 60:02d}+0000 h sshd[1]: "
+            + _accepted("tenant-entry", EDGET_ADDRESS, "SHA256:" + f"{n:043d}")
+            for n in range(70)
+        )
+        text = look.run_check("journal-ssh-keys", lambda argv, timeout: (0, many), _JumpKeyFiles())
+        self.assertEqual(len(_ssh_key_rows(text)), look.MAX_ITEMS)
+        got = dict(allowed_lines("journal-ssh-keys", text))
+        self.assertEqual(got["journal_ssh_keys_groups"], "70")
+
+    def test_a_failed_read_prints_its_exit_code_and_no_row(self) -> None:
+        text = _ssh_keys(code=1)
+        got = dict(allowed_lines("journal-ssh-keys", text))
+        self.assertEqual(got["journal_ssh_keys_exit"], "1")
+        self.assertEqual(_ssh_key_rows(text), {})
+
+    FORGED = (
+        # The words are inside another message: a refused login that names a user `Accepted ...`.
+        f"Invalid user Accepted publickey for tenant-entry from {EDGET_ADDRESS} port 1 ssh2: "
+        f"ED25519 {CONTROLLER_FP}",
+        # A user name that carries a whole sshd prefix and an accepted line.
+        f"Invalid user x sshd[2]: Accepted publickey for tenant-entry from {EDGET_ADDRESS} "
+        f"port 1 ssh2: ED25519 {CONTROLLER_FP}",
+        f"Failed password for invalid user Accepted x for a from {EDGET_ADDRESS} port 1 ssh2",
+    )
+
+    def test_red_then_green_an_accepted_line_inside_another_message_is_not_a_login(self) -> None:
+        text = _ssh_keys(*self.FORGED)
+        got = dict(allowed_lines("journal-ssh-keys", text))
+        self.assertEqual(got["journal_ssh_keys_accepted"], "0")
+        self.assertEqual(got["journal_ssh_keys_accepted_with_key"], "0")
+        self.assertEqual(got["journal_ssh_keys_groups"], "0")
+        self.assertEqual(_ssh_key_rows(text), {})
+        self.assertNotIn(EDGET_ADDRESS, text)
+        # The real line, with the same fields, still counts: the anchor refuses only the forgery.
+        real = _ssh_keys(_accepted("tenant-entry", EDGET_ADDRESS, CONTROLLER_FP))
+        self.assertEqual(_ssh_key_rows(real)["1"]["source"], "edget")
+
+    def test_the_same_forgery_is_not_counted_by_the_journal_ssh_check_either(self) -> None:
+        text = _journal_text("sshd", self.FORGED)
+        got = dict(
+            allowed_lines(
+                "journal-ssh", look.run_check("journal-ssh", lambda argv, timeout: (0, text))
+            )
+        )
+        self.assertEqual(got["journal_ssh_accepted"], "0")
+        for kind in look.SOURCE_CLASSES:
+            self.assertEqual(got[f"journal_ssh_accepted_from_{kind}"], "0", kind)
+
+    def test_an_ipv4_mapped_address_is_matched_as_the_ipv4_address(self) -> None:
+        text = _ssh_keys(
+            _accepted("tenant-entry", f"::ffff:{EDGET_ADDRESS}", CONTROLLER_FP),
+            _accepted("tenant-entry", "::ffff:8.8.8.8", CONTROLLER_FP),
+            _accepted("tenant-entry", "::ffff:10.20.1.99", CONTROLLER_FP),
+        )
+        self.assertEqual(
+            [row["source"] for row in _ssh_key_rows(text).values()],
+            ["edget", "public", "private"],
+        )
+        for plant in (EDGET_ADDRESS, "ffff", "8.8.8"):
+            self.assertNotIn(plant, text)
+
+    def test_the_tables_are_held_equal_to_the_repository(self) -> None:
+        doc = yaml.safe_load(EDGET_VARS.read_text())
+        by_label = {
+            ("controller" if "destinations" in entry else "ci"): _key_fingerprint(entry["key"])
+            for entry in doc["ci_jump_keys"]
+        }
+        self.assertEqual(dict(look.KEY_LABELS), {fp: label for label, fp in by_label.items()})
+        self.assertEqual(look.KEY_SOURCES, {doc["ci_jump_own_address"]: "edget"})
+        owners = {
+            "tenant-entry": "ansible/roles/tenant_entry/vars/main.yml",
+            "tenantdb": "ansible/roles/db_t1_tenant_entry/vars/main.yml",
+            "ansible-look": "ansible/roles/host_look/vars/main.yml",
+            "ansible-ci": "ansible/roles/ci_login/vars/main.yml",
+            "dbtunnel": "ansible/roles/tunnel_account/vars/main.yml",
+        }
+        for account, path in owners.items():
+            self.assertIn(account, (ROOT / path).read_text(), path)
+            self.assertIn(account, look.KEY_ACCOUNTS)
+        self.assertEqual(set(look.KEY_ACCOUNTS), {*owners, "root"})
+
+    def test_the_jump_account_is_not_named_in_the_source(self) -> None:
+        # The jump account's name is held out of this public repository (ci_jump vars), so the
+        # list of accounts cannot hold it; a login as it prints `other`.
+        for account in look.KEY_ACCOUNTS:
+            self.assertRegex(account, r"[a-z][a-z-]{1,31}\Z")
+        # The key file's own path is the one place the word appears: it is the role's file name.
+        text = Path(look.__file__).read_text().replace(look.JUMP_KEY_FILE, "")
+        self.assertNotIn("branchleft-jump", text)
+
+
+class StateFiles(HostileFiles):
+    """The planted files, with the run history (and the register) replaced by a test's own."""
+
+    def __init__(
+        self,
+        state: tuple[str, str] | None = None,
+        register: tuple[str, str] | None = None,
+    ) -> None:
+        self.state = state
+        self.register = register
+
+    def fact(self, name: str) -> look.Raw:
+        raw = super().fact(name)
+        if name == "run-state" and self.state is not None:
+            return look.Raw(0, self.state)
+        if name == "tenant-ids" and self.register is not None:
+            return look.Raw(0, (*self.register, *raw.lines[2:]))
+        return raw
+
+
+def _state_fields(text: str, register: tuple[str, str] | None = None) -> dict[str, str]:
+    return _fields("controller-pass", StateFiles(("ok", text), register))
+
+
+def _registered(tenant: str, slot: str) -> tuple[str, str]:
+    return "ok", json.dumps({"entries": [{"tenantId": tenant, "appHostSlot": slot}]})
+
+
+class RunStateTests(unittest.TestCase):
+    """The controller's run history, read for each approval's final event and step counts."""
+
+    def test_each_approval_prints_its_final_event_tenant_and_step_counts_by_position(self) -> None:
+        got = _fields("controller-pass")
+        self.assertEqual(got["run_state_status"], "ok")
+        self.assertEqual(got["run_state_lines"], "11")
+        self.assertEqual(got["run_state_lines_refused"], "0")
+        self.assertEqual(got["run_state_approvals"], "3")
+        self.assertEqual(got["run_state_approvals_run_complete"], "1")
+        self.assertEqual(got["run_state_first_record"], "2026-12-04T14:52:41Z")
+        self.assertEqual(got["run_state_last_record"], "2026-12-04T14:52:55Z")
+        demo = {
+            "final": "run-complete",
+            "tenant": "demo-tenant",
+            "steps_complete": "2",
+            "steps_not_applicable": "2",
+            "steps_failed": "0",
+            "attempts_failed": "0",
+            "digest_mismatches": "0",
+            "run_complete_records": "1",
+            "last_failure": "none",
+            "last_record": "2026-12-04T14:52:55Z",
+        }
+        stopped = {
+            "final": "step-failed",
+            "tenant": "unknown",
+            "steps_complete": "0",
+            "steps_not_applicable": "0",
+            "steps_failed": "1",
+            "attempts_failed": "1",
+            "run_complete_records": "0",
+            "last_failure": "ssh_transport",
+        }
+        halted = {"final": "run-halted", "tenant": "none", "last_failure": "none"}
+        for position, want in ((1, demo), (2, stopped), (3, halted)):
+            for field, value in want.items():
+                with self.subTest(position=position, field=field):
+                    self.assertEqual(got[f"run_state_{position}_{field}"], value)
+        self.assertNotIn("run_state_4_final", got)
+
+    def test_no_id_key_digest_reason_or_tenant_id_is_printed(self) -> None:
+        text = _look("controller-pass")
+        for plant in (*PLANTS, APPROVAL_A, APPROVAL_B, OTHER_TENANT, "sha256", "mail off", "apr-"):
+            self.assertNotIn(plant, text)
+        shown = [line for line in text.splitlines() if line.startswith("run_state_")]
+        self.assertTrue(shown)
+        for line in shown:
+            name, _, value = line.partition(": ")
+            self.assertTrue(look.field_ok(look.SCHEMAS["controller-pass"], name, value), line)
+
+    def test_the_tenant_is_the_test_slug_only_when_the_register_says_so(self) -> None:
+        keyed = "\n".join((_state(APPROVAL_A, "complete", "create-database"), ""))
+        cases = (
+            (_registered(TENANT, "demo-tenant"), "demo-tenant"),
+            (_registered(TENANT, f"slot-{LOGIN}"), "other"),
+            (_registered(f"x-{TENANT}", "demo-tenant"), "unknown"),
+            (("absent", ""), "unknown"),
+            (("ok", "not json"), "unknown"),
+        )
+        for register, word in cases:
+            with self.subTest(register=register[0], word=word):
+                got = _state_fields(keyed, register)
+                self.assertEqual(got["run_state_1_tenant"], word)
+
+    def test_a_key_that_says_demo_tenant_is_not_the_test_tenant_unless_registered(self) -> None:
+        forged = "\n".join(
+            (_state(APPROVAL_A, "complete", "create-database", tenant="demo-tenant"), "")
+        )
+        got = _state_fields(forged, _registered(TENANT, "demo-tenant"))
+        self.assertEqual(got["run_state_1_tenant"], "unknown")
+        got = _state_fields(forged, _registered("demo-tenant", f"slot-{LOGIN}"))
+        self.assertEqual(got["run_state_1_tenant"], "other")
+
+    def test_step_keys_of_two_tenants_in_one_approval_are_mixed(self) -> None:
+        text = "\n".join(
+            (
+                _state(APPROVAL_A, "complete", "create-database"),
+                _state(APPROVAL_A, "complete", "first-deploy", tenant=OTHER_TENANT),
+                "",
+            )
+        )
+        got = _state_fields(text, _registered(TENANT, "demo-tenant"))
+        self.assertEqual(got["run_state_1_tenant"], "mixed")
+
+    def test_a_step_done_twice_counts_once_and_the_last_record_of_a_step_wins(self) -> None:
+        text = "\n".join(
+            (
+                _state(APPROVAL_A, "complete", "create-database"),
+                _state(APPROVAL_A, "complete", "create-database"),
+                _state(APPROVAL_A, "complete", "first-deploy"),
+                _state(APPROVAL_A, "not-applicable", "first-deploy"),
+                "",
+            )
+        )
+        got = _state_fields(text)
+        self.assertEqual(got["run_state_1_steps_complete"], "1")
+        self.assertEqual(got["run_state_1_steps_not_applicable"], "1")
+
+    def test_a_line_not_of_the_controllers_shape_is_refused_counted_and_never_read(self) -> None:
+        good = _state(APPROVAL_A, "complete", "create-database")
+        base = json.loads(good)
+        bad_lines = [
+            "not json " + SECRET_PATH,
+            "",
+            json.dumps([base]),
+            json.dumps({**base, "approvalId": f"{TENANT}/{IP}"}),
+            json.dumps({**base, "approvalId": 7}),
+            json.dumps({k: v for k, v in base.items() if k != "approvalId"}),
+            json.dumps({**base, "event": "run-deleted"}),
+            json.dumps({**base, "event": ["complete"]}),
+            json.dumps({**base, "at": "yesterday"}),
+            json.dumps({**base, "at": 1733323970}),
+            json.dumps({k: v for k, v in base.items() if k != "key"}),
+            json.dumps({k: v for k, v in base.items() if k != "inputDigest"}),
+            json.dumps({**base, "key": f"{TENANT}/{SECRET_FILE}"}),
+            json.dumps({**base, "key": f"{TENANT}/{TENANT}/create-database"}),
+            json.dumps({**base, "key": "/create-database"}),
+            json.dumps({**base, "attempt": True}),
+            json.dumps({**base, "attempt": "1"}),
+            json.dumps({**base, "reason": {"secret": IP}}),
+            json.dumps({**base, "event": "run-complete"}),
+            json.dumps({**base, "at": "٢٠٢٦-12-04T14:52:50Z"}),
+            json.dumps({**base, "at": "２０２６-12-04T14:52:50Z"}),
+            json.dumps({**base, "at": "9999-99-99T99:99:99Z"}),
+            json.dumps({**base, "at": "2026-02-30T14:52:50Z"}),
+            json.dumps({**base, "at": "2026-12-04T14:52:50Zjunk"}),
+            json.dumps({**base, "at": "2026-12-04T14:52:50Z\n"}),
+            json.dumps({**base, "at": "2026-12-04T14:52:50+00:00"}),
+            json.dumps({**base, "approvalId": "a" * 129}),
+            json.dumps({**base, "approvalId": f"{TENANT}\n"}),
+            json.dumps({**base, "reason": "x" * (look.RUN_STATE_REASON_LIMIT + 1)}),
+            "[" * 100000,
+            "[" * 100000 + "]" * 100000,
+        ]
+        text = "\n".join((good, *bad_lines, good, ""))
+        got = _state_fields(text)
+        self.assertEqual(got["run_state_lines"], "2")
+        self.assertEqual(got["run_state_lines_refused"], str(len(bad_lines)))
+        self.assertEqual(got["run_state_approvals"], "1")
+        self.assertEqual(got["run_state_1_final"], "complete")
+        printed = _look("controller-pass", StateFiles(("ok", text)))
+        self.assertNotIn(
+            "fields_rejected", printed, "the schema is the second guard, not the first"
+        )
+        for plant in PLANTS:
+            self.assertNotIn(plant, printed)
+
+    def test_a_time_is_printed_only_as_ascii_digits_of_a_real_date(self) -> None:
+        for at, want in (
+            ("2026-12-04T14:52:50Z", "2026-12-04T14:52:50Z"),
+            ("2026-12-04T14:52:50.123456789Z", "2026-12-04T14:52:50Z"),
+            ("2028-02-29T00:00:00Z", "2028-02-29T00:00:00Z"),
+            ("2026-02-29T00:00:00Z", None),
+            ("٢٠٢٦-12-04T14:52:50Z", None),
+            ("2026-12-04T24:00:00Z", None),
+            ("2026-12-04T14:52:50", None),
+            (None, None),
+            (1733323970, None),
+        ):
+            with self.subTest(at=at):
+                self.assertEqual(look._run_state_time(at), want)
+
+    def test_a_last_line_with_no_newline_is_a_write_that_never_finished_and_is_ignored(
+        self,
+    ) -> None:
+        good = _state(APPROVAL_A, "complete", "create-database")
+        got = _state_fields(good + "\n" + _state(APPROVAL_A, "run-complete"))
+        self.assertEqual(got["run_state_lines"], "1")
+        self.assertEqual(got["run_state_lines_refused"], "0")
+        self.assertEqual(got["run_state_1_final"], "complete")
+
+    def test_an_empty_history_prints_zero_counts_and_no_approval(self) -> None:
+        got = _state_fields("")
+        self.assertEqual(got["run_state_status"], "ok")
+        self.assertEqual(got["run_state_lines"], "0")
+        self.assertEqual(got["run_state_approvals"], "0")
+        self.assertNotIn("run_state_1_final", got)
+        self.assertNotIn("run_state_first_record", got)
+
+    def test_a_file_that_was_not_read_is_one_word(self) -> None:
+        for state, word in (
+            ("absent", "absent"),
+            ("unreadable", "unreadable"),
+            ("not-regular", "not-regular"),
+            ("too-large", "too-large"),
+            (f"{TENANT}", "unreadable"),
+        ):
+            with self.subTest(state=state):
+                text = _look("controller-pass", StateFiles((state, RUN_STATE + "\n")))
+                got = dict(allowed_lines("controller-pass", text))
+                self.assertEqual(got["run_state_status"], word)
+                self.assertNotIn("run_state_lines", got)
+                self.assertNotIn("run_state_1_final", got)
+                self.assertNotIn(TENANT, text)
+
+    def test_only_the_last_twenty_approvals_are_shown_and_all_are_counted(self) -> None:
+        lines = [
+            _state(f"apr-{n}", "run-complete", at=f"2026-12-04T14:52:{n:02d}Z") for n in range(25)
+        ]
+        got = _state_fields("\n".join((*lines, "")))
+        self.assertEqual(got["run_state_approvals"], "25")
+        self.assertEqual(got["run_state_approvals_run_complete"], "25")
+        self.assertEqual(got["run_state_1_last_record"], "2026-12-04T14:52:05Z")
+        self.assertEqual(got["run_state_20_last_record"], "2026-12-04T14:52:24Z")
+        self.assertNotIn("run_state_21_final", got)
+
+    def test_the_failure_word_is_the_last_failed_step_and_text_outside_the_words_is_other(
+        self,
+    ) -> None:
+        text = "\n".join(
+            (
+                _state(APPROVAL_A, "step-failed", "create-database", reason="SshTransportError: x"),
+                _state(APPROVAL_A, "step-failed", "first-deploy", reason=f"surprise {SECRET_PATH}"),
+                "",
+            )
+        )
+        got = _state_fields(text)
+        self.assertEqual(got["run_state_1_last_failure"], "other")
+        self.assertEqual(got["run_state_1_steps_failed"], "2")
+
+    def test_the_run_history_is_one_named_read_of_one_file(self) -> None:
+        self.assertEqual(
+            look.FACT_FILES["run-state"],
+            ("/var/lib/branchleft/provisioning-controller/run-state.jsonl",),
+        )
+        steps = look.CHECKS["controller-pass"]
+        self.assertEqual(
+            [s for s in steps if s == look.Fact("run-state")], [look.Fact("run-state")]
+        )
+        for check, others in look.CHECKS.items():
+            if check != "controller-pass":
+                self.assertNotIn(look.Fact("run-state"), others, check)
+
+    def test_the_event_words_are_the_controllers_own(self) -> None:
+        self.assertEqual(
+            look.RUN_STATE_EVENTS,
+            (
+                "started", "complete", "not-applicable", "attempt-failed", "step-failed",
+                "digest-mismatch", "run-halted", "run-complete",
+            ),
+        )  # fmt: skip
+
+
+def _loose_times() -> dict[str, re.Pattern[str]]:
+    """The time fields of the run history with the old, Unicode-digit pattern."""
+    loose = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+    return {name: loose for name in look.SCHEMAS["controller-pass"] if name.endswith("_record")}
+
+
+class RunStateSabotageTests(unittest.TestCase):
+    """Red then green: each guard removed lets its case through; the real guard stops it."""
+
+    def test_with_a_loose_time_pattern_unicode_digits_are_printed_and_with_it_they_are_not(
+        self,
+    ) -> None:
+        arabic = "٢٠٢٦-12-04T14:52:50Z"
+        line = json.dumps({**json.loads(_state(APPROVAL_A, "run-complete")), "at": arabic})
+        loose = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d{1,9})?Z\Z")
+        with (
+            mock.patch.object(look, "RUN_STATE_AT", loose),
+            mock.patch.object(look, "_TS", re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")),
+            mock.patch.dict(
+                look.SCHEMAS,
+                {"controller-pass": {**look.SCHEMAS["controller-pass"], **_loose_times()}},
+            ),
+        ):
+            red = _state_fields(line + "\n")
+        self.assertEqual(red.get("run_state_first_record"), arabic, "red: the time is printed")
+        green = _state_fields(line + "\n")
+        self.assertEqual(green["run_state_lines_refused"], "1", "green: the line is refused")
+        self.assertNotIn("run_state_first_record", green)
+
+    HOSTILE = "\n".join(
+        (
+            _state(APPROVAL_A, "complete", "create-database"),
+            json.dumps({"approvalId": f"{TENANT}/{IP}", "event": "complete", "at": "x"}),
+            json.dumps({"approvalId": APPROVAL_B, "event": "run-deleted", "at": "x"}),
+            "",
+        )
+    )
+
+    def test_without_the_shape_check_a_malformed_line_is_read_and_with_it_it_is_refused(
+        self,
+    ) -> None:
+        def lenient(text: str) -> look._StateLine | None:
+            try:
+                value = json.loads(text)
+            except ValueError:
+                return None
+            return look._StateLine(
+                str(value["approvalId"]),
+                str(value["event"]),
+                None,
+                None,
+                "2026-12-04T14:52:50Z",
+                None,
+            )
+
+        with mock.patch.object(look, "_state_line", lenient):
+            red = _state_fields(self.HOSTILE)
+        self.assertEqual(red["run_state_lines_refused"], "0", "red: the lines were read")
+        self.assertEqual(red["run_state_approvals"], "3")
+        green = _state_fields(self.HOSTILE)
+        self.assertEqual(green["run_state_lines_refused"], "2", "green: both are refused")
+        self.assertEqual(green["run_state_approvals"], "1")
+
+    def test_without_the_schema_a_leaking_tenant_word_is_printed_and_with_it_it_is_not(
+        self,
+    ) -> None:
+        def leaky(tenants: set[str], demo: set[str], known: set[str] | None) -> str:
+            return ",".join(sorted(tenants))
+
+        schema = look.SCHEMAS["controller-pass"]
+        open_schema = {**schema, "run_state_#_tenant": re.compile(r".*")}
+        with mock.patch.object(look, "_run_state_tenant", leaky):
+            with mock.patch.dict(look.SCHEMAS, {"controller-pass": open_schema}):
+                red = _look("controller-pass")
+            green = _look("controller-pass")
+        self.assertIn(TENANT, red, "red: with no schema the tenant id reaches the output")
+        self.assertNotIn(TENANT, green)
+        self.assertIn("fields_rejected", green)
+
+
+def _journal_step(unit: str, count: int, *extra: str, selector: str = "-u") -> look.Run:
+    return look.Run(
+        (look.JOURNALCTL, selector, unit, "-n", str(count), "--no-pager", "-o", "short-iso", *extra)
+    )
+
+
+class JournalReachTests(unittest.TestCase):
+    """The first and last entry times are the earliest and the latest, in either listing order."""
+
+    @staticmethod
+    def _lists(order: Sequence[str]) -> look.Runner:
+        answer = "\n".join(order) + "\n"
+
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            return 0, answer
+
+        return runner
+
+    def test_the_times_do_not_depend_on_the_order_journalctl_lists_the_entries(self) -> None:
+        lines = _journal_text("sshd", [_accepted("root", "10.0.0.5", CI_FP) for _ in range(3)])
+        forward = lines.splitlines()
+        for order in (forward, forward[::-1]):
+            text = look.run_check("journal-ssh-keys", self._lists(order), _JumpKeyFiles())
+            got = dict(allowed_lines("journal-ssh-keys", text))
+            self.assertLess(got["journal_ssh_keys_first_entry"], got["journal_ssh_keys_last_entry"])
+        self.assertEqual(got["journal_ssh_keys_entries"], "3")
+
+
+class JournalWindowGuardTests(unittest.TestCase):
+    """The wide read is the ssh unit's accepted logins, by one filter and one bound, alone."""
+
+    GREP = look.JOURNAL_ACCEPTED_GREP
+
+    def test_the_one_wide_read_is_allowed_and_every_other_over_500_is_refused(self) -> None:
+        look.assert_read_only(_journal_step("ssh.service", 5000, self.GREP))
+        look.assert_read_only(_journal_step("ssh.service", 1, self.GREP))
+        look.assert_read_only(_journal_step("ssh.service", 500))
+        look.assert_read_only(_journal_step("docker.service", 500))
+        for step in (
+            _journal_step("ssh.service", 501),
+            _journal_step("ssh.service", 5000),
+            _journal_step("ssh.service", 5001, self.GREP),
+            _journal_step("ssh.service", 0, self.GREP),
+            _journal_step("ssh.service", 100000, self.GREP),
+            _journal_step("docker.service", 501),
+            _journal_step("docker.service", 5000, self.GREP),
+            _journal_step("branchleft-broker.service", 600, self.GREP),
+            _journal_step("branchleft-tenant-entry", 5000, self.GREP, selector="-t"),
+            _journal_step("ssh.service", 5000, self.GREP, self.GREP),
+        ):
+            with self.subTest(step.argv), self.assertRaises(look.NotReadOnly):
+                look.assert_read_only(step)
+
+    def test_no_other_filter_and_no_other_flag_is_allowed(self) -> None:
+        for flag in (
+            "--grep=.*",
+            "--grep=Accepted",
+            "--grep=Accepted \\w+ for",
+            "--grep=Accepted \\w+ for .*",
+            "-g",
+            "--grep",
+            "--since=-7d",
+            "--case-sensitive=no",
+            "--output-fields=MESSAGE",
+            "--file=/etc/shadow",
+            "-f",
+        ):
+            with self.subTest(flag), self.assertRaises(look.NotReadOnly):
+                look.assert_read_only(_journal_step("ssh.service", 5000, flag))
+            with self.subTest(flag + " with the filter"), self.assertRaises(look.NotReadOnly):
+                look.assert_read_only(_journal_step("ssh.service", 5000, self.GREP, flag))
+
+    def test_red_then_green_the_wide_window_cannot_be_used_on_another_unit(self) -> None:
+        step = _journal_step("docker.service", 5000, self.GREP)
+        poisoned = {"journal-docker": (step,)}
+        red = Recorder()
+        # Red: with the journal guard removed the oversized read of another unit starts.
+        with (
+            mock.patch.object(look, "CHECKS", poisoned),
+            mock.patch.object(look, "_assert_journalctl", lambda args: None),
+        ):
+            look.run_check("journal-docker", red)
+        self.assertEqual(red.calls, [step.argv], "red: the read starts")
+        green = Recorder()
+        with mock.patch.object(look, "CHECKS", poisoned), self.assertRaises(look.NotReadOnly):
+            look.run_check("journal-docker", green)
+        self.assertEqual(green.calls, [], "green: nothing is started")
+
+    def test_red_then_green_the_wide_window_is_bounded(self) -> None:
+        step = _journal_step("ssh.service", 5001, self.GREP)
+        poisoned = {"journal-ssh": (step,)}
+        red = Recorder()
+        with (
+            mock.patch.object(look, "CHECKS", poisoned),
+            mock.patch.object(look, "JOURNAL_WIDE_MAX_LINES", 10**6),
+        ):
+            look.run_check("journal-ssh", red)
+        self.assertEqual(red.calls, [step.argv], "red: with the bound lifted the read starts")
+        green = Recorder()
+        with mock.patch.object(look, "CHECKS", poisoned), self.assertRaises(look.NotReadOnly):
+            look.run_check("journal-ssh", green)
+        self.assertEqual(green.calls, [], "green: nothing is started")
+
+
+class JumpKeyReadTests(unittest.TestCase):
+    """The controller's line of the jump key file: its fingerprint and the labels of its targets."""
+
+    EDGE1_LINE = _jump_line(CONTROLLER_PUBLIC_KEY, "94.130.108.53:22")
+    EDGET_LINE = _jump_line(CONTROLLER_PUBLIC_KEY, "10.20.1.201:22", "10.20.1.200:22")
+
+    def test_the_path_and_the_targets_are_held_equal_to_the_repository(self) -> None:
+        roles = yaml.safe_load((ROOT / "ansible/roles/ci_jump/vars/main.yml").read_text())
+        self.assertEqual(look.JUMP_KEY_FILE, roles["ci_jump_key_file"])
+        self.assertEqual(look.FACT_FILES["jump-keys"], (roles["ci_jump_key_file"],))
+        port = f":{roles['ci_jump_port']}"
+        names = {"10.20.1.201": "appt1", "10.20.1.200": "dbt1", "94.130.108.53": "edget"}
+        edge1 = yaml.safe_load((ROOT / "ansible/owner_vars/edge1.yml").read_text())
+        edget = yaml.safe_load((ROOT / "ansible/owner_vars/edget.yml").read_text())
+        listed = []
+        for doc in (edge1, edget):
+            (entry,) = (entry for entry in doc["ci_jump_keys"] if "destinations" in entry)
+            self.assertEqual(entry["key"], CONTROLLER_PUBLIC_KEY)
+            listed += [f"{address}{port}" for address in entry["destinations"]]
+        self.assertEqual(
+            dict(look.PERMITOPEN_TARGETS),
+            {target: names[target.removesuffix(port)] + port for target in listed},
+        )
+
+    def test_edge1s_controller_line_prints_edget_alone(self) -> None:
+        got = _jump_keys(f"{_jump_line(CI_PUBLIC_KEY, '8.8.8.8:22')}\n{self.EDGE1_LINE}\n")
+        self.assertEqual(
+            got,
+            {
+                "journal_ssh_keys_entries": "0",
+                "journal_ssh_keys_entries_error": "0",
+                "journal_ssh_keys_entries_timeout": "0",
+                "journal_ssh_keys_entries_denied": "0",
+                "journal_ssh_keys_first_entry": "none",
+                "journal_ssh_keys_last_entry": "none",
+                "journal_ssh_keys_accepted": "0",
+                "journal_ssh_keys_accepted_with_key": "0",
+                "journal_ssh_keys_accepted_without_key": "0",
+                "journal_ssh_keys_groups": "0",
+                "jump_keys_state": "ok",
+                "jump_controller_key_lines": "1",
+                "jump_controller_key_fingerprint": CONTROLLER_FP,
+                "jump_controller_key_permitopen_count": "1",
+                "jump_controller_key_permitopen_1": "edget:22",
+            },
+        )
+
+    def test_edgets_controller_line_prints_the_two_tenants_hosts(self) -> None:
+        got = _jump_keys(f"{_jump_line(CI_PUBLIC_KEY, '10.20.1.210:22')}\n{self.EDGET_LINE}\n")
+        self.assertEqual(got["jump_controller_key_permitopen_count"], "2")
+        self.assertEqual(got["jump_controller_key_permitopen_1"], "appt1:22")
+        self.assertEqual(got["jump_controller_key_permitopen_2"], "dbt1:22")
+        self.assertNotIn("jump_controller_key_permitopen_3", got)
+
+    def test_a_target_outside_the_table_prints_other_and_never_itself(self) -> None:
+        for target in (f"{IP}:22", "94.130.108.53:2222", "94.130.108.53", "[::1]:22", "edge-t:22"):
+            with self.subTest(target):
+                text = look.run_check(
+                    "journal-ssh-keys",
+                    lambda argv, timeout: (0, ""),
+                    _JumpKeyFiles("ok", _jump_line(CONTROLLER_PUBLIC_KEY, target) + "\n"),
+                )
+                self.assertNotIn(target, text)
+                self.assertIn("jump_controller_key_permitopen_1: other\n", text)
+                self.assertNotIn("fields_rejected", text)
+
+    def test_the_ci_keys_targets_and_every_other_line_are_never_printed(self) -> None:
+        files = _JumpKeyFiles("ok", JUMP_KEY_FILE_TEXT)
+        text = look.run_check("journal-ssh-keys", lambda argv, timeout: (0, ""), files)
+        for plant in (*PLANTS, "94.130.108.53", "AAAAC3", "ssh-ed25519", "restrict", "nologin"):
+            self.assertNotIn(plant, text)
+        got = dict(allowed_lines("journal-ssh-keys", text))
+        self.assertEqual(got["jump_controller_key_lines"], "1")
+        self.assertEqual(got["jump_controller_key_permitopen_count"], "2")
+        self.assertEqual(got["jump_controller_key_permitopen_1"], "edget:22")
+        self.assertEqual(got["jump_controller_key_permitopen_2"], "other")
+
+    def test_a_permitopen_inside_another_options_quotes_is_not_a_target(self) -> None:
+        line = (
+            'restrict,command="echo permitopen=\\"10.20.1.200:22\\" and, more",'
+            f'permitopen="94.130.108.53:22" {CONTROLLER_PUBLIC_KEY}'
+        )
+        got = _jump_keys(line)
+        self.assertEqual(got["jump_controller_key_permitopen_count"], "1")
+        self.assertEqual(got["jump_controller_key_permitopen_1"], "edget:22")
+
+    def test_option_names_are_case_insensitive_and_a_bare_line_has_no_target(self) -> None:
+        got = _jump_keys(f'PermitOpen="10.20.1.201:22",restrict {CONTROLLER_PUBLIC_KEY} x\n')
+        self.assertEqual(got["jump_controller_key_permitopen_1"], "appt1:22")
+        bare = _jump_keys(f"{CONTROLLER_PUBLIC_KEY} x\n")
+        self.assertEqual(bare["jump_controller_key_lines"], "1")
+        self.assertEqual(bare["jump_controller_key_permitopen_count"], "0")
+        self.assertNotIn("jump_controller_key_permitopen_1", bare)
+
+    def test_a_file_without_the_controllers_key_says_none_and_prints_no_fingerprint(self) -> None:
+        for text in ("", "\n# only a comment\n", _jump_line(CI_PUBLIC_KEY, "94.130.108.53:22")):
+            with self.subTest(text):
+                got = _jump_keys(text)
+                self.assertEqual(got["jump_keys_state"], "ok")
+                self.assertEqual(got["jump_controller_key_lines"], "0")
+                self.assertEqual(got["jump_controller_key_permitopen_count"], "0")
+                self.assertNotIn("jump_controller_key_fingerprint", got)
+
+    def test_two_controller_lines_are_counted_and_their_targets_listed_together(self) -> None:
+        got = _jump_keys(f"{self.EDGE1_LINE}\n{self.EDGE1_LINE}\n")
+        self.assertEqual(got["jump_controller_key_lines"], "2")
+        self.assertEqual(got["jump_controller_key_permitopen_count"], "2")
+
+    def test_a_state_other_than_ok_prints_the_state_alone(self) -> None:
+        for state in ("absent", "unreadable", "not-regular", "too-large"):
+            with self.subTest(state):
+                got = _jump_keys(self.EDGE1_LINE, state)
+                self.assertEqual(got["jump_keys_state"], state)
+                self.assertNotIn("jump_controller_key_lines", got)
+
+    def test_a_malformed_line_is_skipped_without_an_error(self) -> None:
+        text = "\n".join(
+            (
+                "ssh-ed25519 not*base64",
+                "ssh-ed25519",
+                'restrict,permitopen="unterminated ssh-ed25519 AAAA',
+                "\x00 \\ \" ' {{",
+                "ssh-ed25519 " + "A" * 5000,
+                self.EDGE1_LINE,
+            )
+        )
+        got = _jump_keys(text)
+        self.assertNotIn("check_format_error", got)
+        self.assertEqual(got["jump_controller_key_lines"], "1")
+
+    def test_the_fingerprint_field_accepts_the_controllers_alone_and_a_label_only_its_words(
+        self,
+    ) -> None:
+        schema = look.SCHEMAS["journal-ssh-keys"]
+        self.assertTrue(look.field_ok(schema, "jump_controller_key_fingerprint", CONTROLLER_FP))
+        self.assertFalse(look.field_ok(schema, "jump_controller_key_fingerprint", CI_FP))
+        self.assertFalse(look.field_ok(schema, "jump_controller_key_fingerprint", OTHER_FP))
+        for value in ("edget:22", "appt1:22", "dbt1:22", "other"):
+            self.assertTrue(look.field_ok(schema, "jump_controller_key_permitopen_1", value))
+        for value in ("94.130.108.53:22", "10.20.1.201:22", IP, "edget:23", "edget", ""):
+            self.assertFalse(look.field_ok(schema, "jump_controller_key_permitopen_1", value))
+
+    def test_red_then_green_a_target_label_that_is_an_address_is_stopped_by_the_schema(
+        self,
+    ) -> None:
+        line = _jump_line(CONTROLLER_PUBLIC_KEY, f"{IP}:22") + "\n"
+        files = _JumpKeyFiles("ok", line)
+
+        def run() -> str:
+            return look.run_check("journal-ssh-keys", lambda argv, timeout: (0, ""), files)
+
+        # Red: a table that labels the planted address with itself is stopped by the schema, which
+        # refuses the field and counts it.
+        with mock.patch.object(look, "PERMITOPEN_TARGETS", {f"{IP}:22": f"{IP}:22"}):
+            second = run()
+        self.assertNotIn(IP, second)
+        self.assertIn("fields_rejected", second)
+        # Red: with the schema widened too, the address is printed. That is what the schema stops.
+        widened = {
+            **look.SCHEMAS["journal-ssh-keys"],
+            "jump_controller_key_permitopen_#": re.compile(re.escape(f"{IP}:22")),
+        }
+        with (
+            mock.patch.object(look, "PERMITOPEN_TARGETS", {f"{IP}:22": f"{IP}:22"}),
+            mock.patch.dict(look.SCHEMAS, {"journal-ssh-keys": widened}),
+        ):
+            red = run()
+        self.assertIn(f"jump_controller_key_permitopen_1: {IP}:22\n", red)
+        # Green: the real table says `other`.
+        green = run()
+        self.assertIn("jump_controller_key_permitopen_1: other\n", green)
+        self.assertNotIn(IP, green)
+        self.assertNotIn("fields_rejected", green)
+
+    def test_red_then_green_only_the_controllers_line_is_read(self) -> None:
+        ci_only = _jump_line(CI_PUBLIC_KEY, "94.130.108.53:22") + "\n"
+        self.assertEqual(_jump_keys(ci_only)["jump_controller_key_permitopen_count"], "0")
+        # Red: a formatter that does not select by fingerprint reads the CI key's line too.
+        with mock.patch.object(look, "CONTROLLER_FINGERPRINT", CI_FP):
+            red = _jump_keys(ci_only)
+        self.assertEqual(red["jump_controller_key_permitopen_count"], "1")
+        # Green: the real fingerprint does not match the CI key.
+        self.assertNotIn("jump_controller_key_fingerprint", _jump_keys(ci_only))
+
+
+def _readable(*messages: str) -> str:
+    """The `controller-pass` output for a controller journal holding exactly these messages."""
+    text = _journal_text("provisioning-controller", messages)
+
+    def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+        return (0, text) if "provisioning-controller.service" in argv else (0, "")
+
+    return look.run_check("controller-pass", runner, HostileFiles())
+
+
+class ReadableApprovalsTests(unittest.TestCase):
+    """controller-pass prints `readable_approvals`: the controller's count, or `unreadable`.
+
+    The controller prints `{"readable_approvals":N}` on each pass (N rows of the approvals table
+    that its database role can read), or the fixed word `unreadable`. Nothing else is accepted.
+    """
+
+    def value(self, *messages: str) -> str | None:
+        text = _readable(*messages)
+        return dict(allowed_lines("controller-pass", text)).get("readable_approvals")
+
+    def test_a_count_and_the_word_unreadable_are_printed(self) -> None:
+        self.assertEqual(self.value('{"readable_approvals":3}'), "3")
+        self.assertEqual(self.value('{"readable_approvals":0}'), "0")
+        self.assertEqual(self.value('{"readable_approvals":"unreadable"}'), "unreadable")
+
+    def test_the_latest_pass_is_the_one_shown(self) -> None:
+        got = self.value(
+            '{"readable_approvals":1}',
+            json.dumps(RUN_COMPLETE),
+            '{"readable_approvals":"unreadable"}',
+            '{"readable_approvals":4}',
+        )
+        self.assertEqual(got, "4")
+
+    def test_no_such_line_prints_no_field(self) -> None:
+        self.assertIsNone(self.value(json.dumps(RUN_COMPLETE)))
+        self.assertNotIn("fields_rejected", _readable(json.dumps(RUN_COMPLETE)))
+
+    def test_the_line_does_not_change_what_the_other_fields_say(self) -> None:
+        plain = dict(allowed_lines("controller-pass", _readable(json.dumps(RUN_COMPLETE))))
+        counted = dict(
+            allowed_lines(
+                "controller-pass", _readable(json.dumps(RUN_COMPLETE), '{"readable_approvals":2}')
+            )
+        )
+        self.assertEqual(counted.pop("readable_approvals"), "2")
+        for name in ("journal_controller_entries", "journal_controller_last_entry"):
+            plain.pop(name)
+            counted.pop(name)
+        self.assertEqual(plain, counted)
+
+    BAD = (
+        ('"' + TENANT + '"', "a tenant name"),
+        ('"' + LOGIN + '"', "a name"),
+        ("-1", "a negative number"),
+        ("3.5", "a fraction"),
+        ("1000000000", "ten digits"),
+        ("true", "a boolean"),
+        ("null", "null"),
+        ('"3"', "a number as text"),
+        ('"Unreadable"', "another case of the word"),
+        ('"unreadable "', "the word with a space"),
+        ('{"tenant":"' + TENANT + '"}', "a nested object"),
+        ('["' + TENANT + '"]', "a list"),
+    )
+
+    def test_red_then_green_anything_else_is_refused_and_never_printed(self) -> None:
+        for value, label in self.BAD:
+            with self.subTest(label):
+                text = _readable('{"readable_approvals":' + value + "}")
+                self.assertNotIn("readable_approvals", text)
+                for plant in (TENANT, LOGIN, "1000000000", "3.5"):
+                    self.assertNotIn(plant, text)
+                self.assertIn("fields_rejected: 1", text)
+
+    def test_red_then_green_each_of_the_two_guards_alone_keeps_a_tenant_name_out(self) -> None:
+        line = '{"readable_approvals":"' + TENANT + '"}'
+
+        def raw(out: look.Out, records: Sequence[dict[str, object]]) -> None:
+            out.put("readable_approvals", records[-1]["readable_approvals"])
+
+        widened = {**look.SCHEMAS["controller-pass"], "readable_approvals": re.compile(r".+")}
+        # Red: with both guards removed (the formatter passes the value on, the schema takes any
+        # text) the tenant name is printed.
+        with (
+            mock.patch.object(look, "_readable_approvals", raw),
+            mock.patch.dict(look.SCHEMAS, {"controller-pass": widened}),
+        ):
+            red = _readable(line)
+        self.assertIn(f"readable_approvals: {TENANT}", red)
+        # Each guard alone is enough: the formatter's check with a schema that takes any text ...
+        with mock.patch.dict(look.SCHEMAS, {"controller-pass": widened}):
+            formatter_only = _readable(line)
+        self.assertNotIn(TENANT, formatter_only)
+        # ... and the schema with a formatter that passes the value on.
+        with mock.patch.object(look, "_readable_approvals", raw):
+            schema_only = _readable(line)
+        self.assertNotIn(TENANT, schema_only)
+        self.assertIn("fields_rejected: 1", schema_only)
+        # Green: both in place, nothing printed and the refusal counted.
+        green = _readable(line)
+        self.assertNotIn(TENANT, green)
+        self.assertIn("fields_rejected: 1", green)
+
+    def test_another_key_in_the_line_is_not_the_count(self) -> None:
+        text = _readable('{"readable_approvals_extra":5,"tenant":"' + TENANT + '"}')
+        self.assertNotIn("readable_approvals", text)
+        self.assertNotIn(TENANT, text)
+
+
+class SshFailureTests(unittest.TestCase):
+    """An ssh exit 255 names its hop and reason from closed lists; the raw text is not printed."""
+
+    CASES = (
+        ("open failed: administratively prohibited: open failed\n", "jump", "refused"),
+        ("channel 0: open failed: connect failed: Connection refused\n", "target", "refused"),
+        ("ssh: connect to host 198.51.100.7 port 22: Operation timed out\n", "jump", "timeout"),
+        ("ssh: connect to host 198.51.100.7 port 22: Connection refused\n", "jump", "refused"),
+        ("Host key verification failed.\n", "unknown", "hostkey"),
+        ("ansible-look@198.51.100.8: Permission denied (publickey).\n", "unknown", "auth"),
+        ("Connection timed out during banner exchange\n", "unknown", "timeout"),
+        ("kex_exchange_identification: Connection closed by remote host\n", "unknown", "other"),
+    )
+
+    def test_each_raw_text_is_classed_into_the_closed_lists(self) -> None:
+        for raw, hop, reason in self.CASES:
+            self.assertEqual(client.classify_ssh_failure(raw), (hop, reason), raw)
+            self.assertIn(hop, client.HOPS)
+            self.assertIn(reason, client.REASONS)
+
+    def test_the_header_names_the_hop_and_reason_and_never_the_raw_text(self) -> None:
+        env = {
+            "HOST": "app1",
+            "CHECK": "units",
+            "TARGETS": json.dumps({"app1": "ansible-look@198.51.100.8"}),
+            "KEY": "KEYBODY",
+            "KNOWN_HOSTS": "198.51.100.8 ssh-ed25519 AAAA",
+            "JUMP_HOST": "jump@203.0.113.1",
+            "JUMP_KEY": "JUMPKEYBODY",
+        }
+        for raw, hop, reason in self.CASES:
+
+            def runner(argv: Sequence[str], timeout: int, raw: str = raw) -> tuple[int, str]:
+                return 255, raw
+
+            code, text = client.look_at(env, runner)
+            self.assertEqual(code, 1)
+            self.assertIn(f"look_ssh_fail_hop={hop} look_ssh_fail_reason={reason}\n", text)
+            leaks = ("198.51.100.8", "203.0.113.1", "ansible-look", "Permission", "Connection")
+            for address in leaks:
+                self.assertNotIn(address, text, (raw, address))
+
+    HOSTKEY_ENV = {
+        "HOST": "app1",
+        "CHECK": "units",
+        "TARGETS": json.dumps({"app1": "ansible-look@198.51.100.80"}),
+        "KEY": "KEYBODY",
+        "KNOWN_HOSTS": "198.51.100.8 ssh-ed25519 AAAA",
+        "JUMP_HOST": "jump@198.51.100.8",
+        "JUMP_KEY": "JUMPKEYBODY",
+        "JUMP2_HOST": "hop@203.0.113.2",
+        "JUMP2_KEY": "JUMP2KEYBODY",
+        "JUMP2_HOSTS": "ansible-look@198.51.100.80\n",
+    }
+
+    @staticmethod
+    def _missing(address: str) -> str:
+        return (
+            f"No ED25519 host key is known for {address} and you have requested strict "
+            "checking.\nHost key verification failed.\n"
+        )
+
+    def _hop_of(self, raw: str, env: dict[str, str]) -> str:
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            return 255, raw
+
+        _, text = client.look_at(env, runner)
+        self.assertIn("look_ssh_fail_reason=hostkey\n", text)
+        for address in ("198.51.100.8", "198.51.100.80", "203.0.113.2", "known for"):
+            self.assertNotIn(address, text, (raw, address))
+        return next(
+            word.partition("=")[2] for word in text.split() if word.startswith("look_ssh_fail_hop=")
+        )
+
+    def test_a_missing_host_key_names_the_hop_whose_address_it_names(self) -> None:
+        env = self.HOSTKEY_ENV
+        self.assertEqual(self._hop_of(self._missing("198.51.100.80"), env), "target")
+        self.assertEqual(self._hop_of(self._missing("198.51.100.8"), env), "jump")
+        self.assertEqual(self._hop_of(self._missing("203.0.113.2"), env), "jump2")
+
+    def test_a_changed_host_key_and_a_port_form_name_the_hop_too(self) -> None:
+        changed = (
+            "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n"
+            "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\n"
+            "Offending ED25519 key in /tmp/x/known_hosts:3\n"
+            "Host key for 198.51.100.80 has changed and you have requested strict checking.\n"
+            "Host key verification failed.\n"
+        )
+        self.assertEqual(self._hop_of(changed, self.HOSTKEY_ENV), "target")
+        ported = self._missing("[198.51.100.8]:2222")
+        self.assertEqual(self._hop_of(ported, self.HOSTKEY_ENV), "jump")
+
+    def test_a_longer_address_is_not_taken_for_a_shorter_one(self) -> None:
+        # The jump is 198.51.100.8 and the target 198.51.100.80: each is its own hop.
+        env = {**self.HOSTKEY_ENV, "JUMP2_HOSTS": ""}
+        self.assertEqual(self._hop_of(self._missing("198.51.100.80"), env), "target")
+        self.assertEqual(self._hop_of(self._missing("198.51.100.8"), env), "jump")
+
+    def test_an_address_of_no_hop_in_the_chain_stays_unknown(self) -> None:
+        env = {**self.HOSTKEY_ENV, "JUMP2_HOSTS": ""}
+        # jump2 is not in this chain, so its address names no hop; nor does a stranger's.
+        self.assertEqual(self._hop_of(self._missing("203.0.113.2"), env), "unknown")
+        self.assertEqual(self._hop_of(self._missing("192.0.2.9"), env), "unknown")
+        self.assertEqual(self._hop_of("Host key verification failed.\n", env), "unknown")
+
+    def test_edge1_and_edget_name_their_own_hop(self) -> None:
+        edge1 = {
+            "HOST": "edge1",
+            "CHECK": "units",
+            "TARGETS": json.dumps({"edge1": "ansible-look@198.51.100.8"}),
+            "KEY": "K",
+            "KNOWN_HOSTS": "x",
+            "JUMP_HOST": "jump@198.51.100.8",
+            "JUMP_KEY": "J",
+        }
+        self.assertEqual(self._hop_of(self._missing("198.51.100.8"), edge1), "target")
+        edget = {
+            **edge1,
+            "HOST": "edget",
+            "TARGETS": json.dumps({"edget": "ansible-look@203.0.113.2"}),
+            "JUMP2_HOST": "hop@203.0.113.2",
+            "JUMP2_KEY": "J2",
+        }
+        self.assertEqual(self._hop_of(self._missing("203.0.113.2"), edget), "target")
+        self.assertEqual(self._hop_of(self._missing("198.51.100.8"), edget), "jump")
+
+    def test_a_clean_exit_carries_no_failure_field(self) -> None:
+        env = {**ClientTests.ENV}
+        _, text = client.look_at(env, Recorder("active\n"))
+        self.assertNotIn("look_ssh_fail", text)
+
+
+KEY_A = "ssh-ed25519 " + "A" * 68
+KEY_B = "ssh-ed25519 " + "B" * 68
+KEY_C = "ssh-ed25519 " + "C" * 68
+
+
+def _known_hosts_of(env: dict[str, str], committed: str) -> str:
+    """The text of the known_hosts file the one ssh call is given (read before it is removed)."""
+    seen: list[str] = []
+
+    def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+        option = next(a for a in argv if a.startswith("UserKnownHostsFile="))
+        seen.append(Path(option.partition("=")[2]).read_text())
+        return 0, "ok\n"
+
+    client.look_at(env, runner, committed)
+    return seen[0]
+
+
+class CommittedHostKeyTests(unittest.TestCase):
+    """The look also trusts the committed public keys, by host name, never by address.
+
+    The control: a committed key is written to the temporary known_hosts only under the address
+    of the hop of that name (the target, edge1 as the first jump, edget as the second), so a line
+    for one host never vouches for another host's address, and the file holds no address.
+    """
+
+    ENV = {
+        "HOST": "app1",
+        "CHECK": "units",
+        "TARGETS": json.dumps(
+            {"app1": "ansible-look@198.51.100.8", "ops1": "ansible-look@10.0.0.7"}
+        ),
+        "KEY": "KEYBODY",
+        "KNOWN_HOSTS": "198.51.100.7 ssh-ed25519 SECRETLINE",
+        "JUMP_HOST": "jump@203.0.113.1",
+        "JUMP_KEY": "JUMPKEYBODY",
+    }
+
+    def test_the_target_gets_its_committed_key_under_its_address_beside_the_secret(self) -> None:
+        text = _known_hosts_of(self.ENV, f"app1 {KEY_A}\n")
+        lines = text.splitlines()
+        self.assertIn("198.51.100.7 ssh-ed25519 SECRETLINE", lines)
+        self.assertIn(f"198.51.100.8 {KEY_A}", lines)
+
+    def test_another_hosts_line_is_never_written_under_this_hosts_address(self) -> None:
+        text = _known_hosts_of(self.ENV, f"ops1 {KEY_B}\napp1 {KEY_A}\n")
+        self.assertNotIn(KEY_B, text)
+        self.assertEqual(text.count(KEY_A), 1)
+
+    def test_the_first_jump_is_edge1_and_the_second_is_edget(self) -> None:
+        env = {
+            **self.ENV,
+            "JUMP2_HOST": "hop@203.0.113.2",
+            "JUMP2_KEY": "J2",
+            "JUMP2_HOSTS": "ansible-look@198.51.100.8\n",
+        }
+        text = _known_hosts_of(env, f"edge1 {KEY_A}\nedget {KEY_B}\napp1 {KEY_C}\n")
+        lines = text.splitlines()
+        self.assertIn(f"203.0.113.1 {KEY_A}", lines)
+        self.assertIn(f"203.0.113.2 {KEY_B}", lines)
+        self.assertIn(f"198.51.100.8 {KEY_C}", lines)
+
+    def test_a_hop_the_chain_does_not_use_gets_nothing(self) -> None:
+        # No second hop for this address: edget's committed key is not written at all.
+        text = _known_hosts_of({**self.ENV, "JUMP2_HOST": "hop@203.0.113.2"}, f"edget {KEY_B}\n")
+        self.assertNotIn(KEY_B, text)
+        self.assertNotIn("203.0.113.2", text)
+
+    def test_edge1_and_edget_as_targets_get_their_own_key(self) -> None:
+        edge1 = {
+            **self.ENV,
+            "HOST": "edge1",
+            "TARGETS": json.dumps({"edge1": "ansible-look@203.0.113.1"}),
+        }
+        self.assertIn(f"203.0.113.1 {KEY_A}", _known_hosts_of(edge1, f"edge1 {KEY_A}\n"))
+        edget = {
+            **self.ENV,
+            "HOST": "edget",
+            "TARGETS": json.dumps({"edget": "ansible-look@203.0.113.2"}),
+            "JUMP2_HOST": "hop@203.0.113.2",
+            "JUMP2_KEY": "J2",
+        }
+        text = _known_hosts_of(edget, f"edge1 {KEY_A}\nedget {KEY_B}\n")
+        self.assertIn(f"203.0.113.1 {KEY_A}", text.splitlines())
+        self.assertIn(f"203.0.113.2 {KEY_B}", text.splitlines())
+
+    def test_with_nothing_committed_the_file_is_the_secret_alone(self) -> None:
+        text = _known_hosts_of(self.ENV, "# nothing yet\n\n")
+        self.assertEqual(text, "198.51.100.7 ssh-ed25519 SECRETLINE\n")
+
+    def test_a_malformed_committed_file_is_refused_and_repeats_nothing(self) -> None:
+        bad = (
+            f"mx1 {KEY_A}",  # never a look host
+            f"198.51.100.8 {KEY_A}",  # an address, not a name
+            f"app1 {KEY_A}\napp1 {KEY_B}",  # two lines for one host
+            "app1 ssh-rsa " + "A" * 68,  # not ed25519
+            "app1 ssh-ed25519 " + "A" * 40,  # a short body
+            f"app1 {KEY_A} trailing",  # anything after the key
+            f"app1,198.51.100.8 {KEY_A}",  # an address smuggled in the name field
+            f"@cert-authority app1 {KEY_A}",  # a marker
+            f"app1 {KEY_A}\r",  # a stray carriage return is not whitespace here
+        )
+        for text in bad:
+            recorder = Recorder()
+            code, out = client.look_at(self.ENV, recorder, text)
+            self.assertEqual((code, recorder.calls), (2, []), text)
+            self.assertEqual(out, "host-look refused: the-committed-host-keys-are-malformed\n")
+
+    def test_the_committed_file_in_the_repository_is_well_formed_and_holds_no_address(self) -> None:
+        text = client.COMMITTED_HOST_KEYS.read_text()
+        keys = client.parse_committed(text)
+        self.assertLessEqual(set(keys), set(look.HOSTS))
+        self.assertNotIn("mx1", keys)
+        self.assertNotRegex(text, r"\d+\.\d+\.\d+\.\d+|[0-9a-f]*:[0-9a-f]*:")
+
+    def test_the_key_shape_is_the_one_the_role_pins(self) -> None:
+        role = (ROOT / "ansible/roles/host_look/vars/main.yml").read_text()
+        shape = re.search(r"^host_look_key_shape: '(.*)'$", role, re.MULTILINE)
+        self.assertIsNotNone(shape)
+        assert shape is not None  # noqa: S101 (narrows the type for mypy)
+        self.assertEqual(client.KEY_SHAPE, shape.group(1))
+
+
+# The last controller run, one record per step place (ws#4173): the record of a run is the closed
+# step list of the controller, and a step key of any other name is never printed.
+LAST_RUN = {
+    "status": "stopped",
+    "approvalId": "a3",
+    "tenantId": TENANT,
+    "ran": [f"{TENANT}/confirm-register-assignment", f"{TENANT}/{SECRET_FILE}"],
+    "skipped": [f"{TENANT}/escrow-stack-passphrase"],
+    "notApplicable": [f"{TENANT}/create-database"],
+    "stoppedAt": {"key": f"{TENANT}/render-host-secrets", "reason": "step-failed"},
+    "reportFailures": 0,
+}
+
+
+def _controller_output(records: Sequence[dict[str, object]]) -> str:
+    text = _journal_text("provisioning-controller.service", [json.dumps(r) for r in records])
+
+    def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+        if argv[0] == look.JOURNALCTL and argv[2] == "provisioning-controller.service":
+            return 0, text
+        return hostile_runner(argv, timeout)
+
+    return look.run_check("controller-pass", runner, HostileFiles())
+
+
+# The provisioning service's container, read for one fact (ws#4749): whether the owner login's
+# secret file is mounted in it. The inspect answers with the format's own words, or with nothing.
+PROVISIONING = look.PORTAL_STACK_CONTAINERS["provisioning"]
+
+
+def _secret_runner(*, running: bool, answer: str, code: int = 0) -> look.Runner:
+    def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+        if tuple(argv) == (look.DOCKER, "ps", "--format", "{{.Names}}"):
+            return 0, (f"{PROVISIONING}\n" if running else "")
+        if tuple(argv[:2]) == (look.DOCKER, "inspect") and look.OWNER_SECRET_FORMAT in argv:
+            return code, answer
+        return hostile_runner(argv, timeout)
+
+    return runner
+
+
+def _secret_fields(runner: look.Runner) -> dict[str, str]:
+    text = look.run_check("container-health", runner, HostileFiles())
+    return dict(allowed_lines("container-health", text))
+
+
+class Town2FactTests(unittest.TestCase):
+    """The facts added for the Town 2 issues. Each is red before its change, green after."""
+
+    def test_the_last_run_gives_each_known_step_its_place(self) -> None:
+        got = dict(allowed_lines("controller-pass", _controller_output([RUN_COMPLETE, LAST_RUN])))
+        self.assertEqual(got["controller_last_run_step_confirm_register_assignment"], "ran")
+        self.assertEqual(got["controller_last_run_step_escrow_stack_passphrase"], "skipped")
+        self.assertEqual(got["controller_last_run_step_create_database"], "not-applicable")
+        self.assertEqual(got["controller_last_run_step_render_host_secrets"], "stopped")
+        self.assertEqual(got["controller_last_run_step_publish_mail_dns"], "not-reached")
+
+    def test_only_the_last_run_is_reported(self) -> None:
+        got = dict(allowed_lines("controller-pass", _controller_output([LAST_RUN, RUN_COMPLETE])))
+        self.assertEqual(got["controller_last_run_step_confirm_register_assignment"], "not-reached")
+        self.assertEqual(got["controller_last_run_step_create_database"], "not-reached")
+
+    def test_no_run_prints_no_step_place(self) -> None:
+        text = _controller_output([])
+        self.assertNotIn("controller_last_run_step_", text)
+
+    def test_a_step_key_outside_the_list_is_never_printed(self) -> None:
+        text = _controller_output([LAST_RUN])
+        self.assertNotIn(TENANT, text)
+        self.assertNotIn(SECRET_FILE, text)
+
+    def test_every_step_place_is_a_field_of_the_check(self) -> None:
+        text = _controller_output([LAST_RUN])
+        for step in look.CONTROLLER_STEPS:
+            self.assertIn(f"controller_last_run_step_{look._slug(step)}: ", text)
+
+    def test_the_secret_mount_is_yes_when_the_destination_is_mounted(self) -> None:
+        got = _secret_fields(_secret_runner(running=True, answer="checked owner-secret\n"))
+        self.assertEqual(got["provisioning_owner_login_secret_mounted"], "yes")
+
+    def test_the_secret_mount_is_no_when_the_destination_is_not_mounted(self) -> None:
+        got = _secret_fields(_secret_runner(running=True, answer="checked\n"))
+        self.assertEqual(got["provisioning_owner_login_secret_mounted"], "no")
+
+    def test_the_secret_mount_is_not_running_when_the_container_is_not(self) -> None:
+        got = _secret_fields(_secret_runner(running=False, answer=""))
+        self.assertEqual(got["provisioning_owner_login_secret_mounted"], "not-running")
+
+    def test_an_inspect_that_fails_is_unreadable(self) -> None:
+        got = _secret_fields(_secret_runner(running=True, answer="", code=1))
+        self.assertEqual(got["provisioning_owner_login_secret_mounted"], "unreadable")
+
+    def test_text_that_is_not_the_format_is_unreadable_and_never_printed(self) -> None:
+        hostile = "checked owner-secret " + " ".join(PLANTS)
+        text = look.run_check(
+            "container-health",
+            _secret_runner(running=True, answer=hostile + "\n"),
+            HostileFiles(),
+        )
+        self.assertIn("provisioning_owner_login_secret_mounted: unreadable", text)
+        for plant in PLANTS:
+            self.assertNotIn(plant, text)
+
+    def test_the_format_reads_the_destination_of_mounts_and_nothing_else(self) -> None:
+        fmt = look.OWNER_SECRET_FORMAT
+        self.assertIn(".Mounts", fmt)
+        self.assertIn(".Destination", fmt)
+        self.assertIn(look.OWNER_FILE_MOUNT, fmt)
+        for forbidden in (".Source", ".Name", ".Env", ".Labels", ".HostConfig", ".Config"):
+            self.assertNotIn(forbidden, fmt)
+        look.assert_read_only(look.NamedContainers(fmt))
+
+    def test_the_guard_accepts_only_the_exact_format_words(self) -> None:
+        self.assertIsNotNone(look._OWNER_SECRET_LINE.fullmatch("checked"))
+        self.assertIsNotNone(look._OWNER_SECRET_LINE.fullmatch("checked owner-secret"))
+        self.assertIsNone(look._OWNER_SECRET_LINE.fullmatch("checked owner-secret PLANT"))
+
+
+SHIPPED_AT = 1765700000
+VERIFIED_AT = 1765699000
+FAILED_AT = 1765600000
+BACKUP_METRICS = (
+    "# HELP control_plane_backup_last_success_timestamp_seconds Unix time of the last success.\n"
+    "# TYPE control_plane_backup_last_success_timestamp_seconds gauge\n"
+    f'control_plane_backup_last_success_timestamp_seconds{{stage="shipped_offsite"}} {SHIPPED_AT}\n'
+    "control_plane_backup_last_success_timestamp_seconds"
+    f'{{stage="verified_on_host"}} {VERIFIED_AT}\n'
+    f'control_plane_backup_last_success_timestamp_seconds{{stage="{TENANT}"}} 1\n'
+)
+BACKUP_FAILURE = (
+    "# HELP control_plane_backup_last_failure_timestamp_seconds Unix time of a failure.\n"
+    "# TYPE control_plane_backup_last_failure_timestamp_seconds gauge\n"
+    f"control_plane_backup_last_failure_timestamp_seconds {FAILED_AT}\n"
+)
+
+
+def _stamp(seconds: int) -> str:
+    return datetime.fromtimestamp(seconds, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _backup_fields(metrics: tuple[str, str], now: float) -> dict[str, str]:
+    out = look.Out(look.SCHEMAS["backup-status"])
+    look._backup_status(out, look.Raw(0, ("ok", metrics[0], "ok", metrics[1])), now)
+    return dict(allowed_lines("backup-status", out.text()))
+
+
+class BackupStatusTests(unittest.TestCase):
+    """The newest stored portal copy's age and the backup timer's last results, read from the
+    program's own metric files on ops1. Red before the check, green after."""
+
+    def test_the_check_reads_exactly_the_two_metric_files(self) -> None:
+        self.assertEqual(
+            look.FACT_FILES["backup-status"],
+            (
+                f"{look.BACKUP_METRICS_DIR}/control_plane_backup.prom",
+                f"{look.BACKUP_METRICS_DIR}/control_plane_backup_failed.prom",
+            ),
+        )
+        for path in look.FACT_FILES["backup-status"]:
+            look.assert_fact_path(path, "backup-status")
+
+    def test_the_program_writes_the_two_files_this_check_reads(self) -> None:
+        files_dir = ROOT / "ansible" / "roles" / "control_plane_backup" / "files"
+        program = (files_dir / "branchleft_control_plane_backup.py").read_text()
+        self.assertIn(f'METRICS_DIR = pathlib.Path("{look.BACKUP_METRICS_DIR}")', program)
+        self.assertIn('METRICS_FILE = "control_plane_backup.prom"', program)
+        self.assertIn('FAILED_METRICS_FILE = "control_plane_backup_failed.prom"', program)
+        success = "control_plane_backup_last_success_timestamp_seconds"
+        failure = "control_plane_backup_last_failure_timestamp_seconds"
+        self.assertIn(f'SUCCESS_METRIC = "{success}"', program)
+        self.assertIn(f'FAILURE_METRIC = "{failure}"', program)
+
+    def test_the_check_is_one_named_read_and_no_command(self) -> None:
+        self.assertEqual(look.CHECKS["backup-status"], (look.Fact("backup-status"),))
+
+    def test_the_age_of_the_newest_copy_is_whole_hours_from_its_ship_time(self) -> None:
+        now = SHIPPED_AT + 5 * 3600 + 1800
+        got = _backup_fields((BACKUP_METRICS, BACKUP_FAILURE), now)
+        self.assertEqual(got["backup_metrics_status"], "ok")
+        self.assertEqual(got["backup_shipped_offsite_last"], _stamp(SHIPPED_AT))
+        self.assertEqual(got["backup_shipped_offsite_age_hours"], "5")
+        self.assertEqual(got["backup_verified_on_host_last"], _stamp(VERIFIED_AT))
+        self.assertEqual(got["backup_failure_status"], "ok")
+        self.assertEqual(got["backup_failure_last"], _stamp(FAILED_AT))
+        self.assertEqual(got["backup_failed_after_last_ship"], "false")
+
+    def test_a_failure_after_the_last_copy_is_flagged(self) -> None:
+        later = f"control_plane_backup_last_failure_timestamp_seconds {SHIPPED_AT + 60}\n"
+        got = _backup_fields((BACKUP_METRICS, later), SHIPPED_AT + 3600)
+        self.assertEqual(got["backup_failed_after_last_ship"], "true")
+
+    def test_absent_metric_files_print_their_state_and_no_time(self) -> None:
+        out = look.Out(look.SCHEMAS["backup-status"])
+        look._backup_status(out, look.Raw(0, ("absent", "", "absent", "")), SHIPPED_AT)
+        got = dict(allowed_lines("backup-status", out.text()))
+        self.assertEqual(
+            got, {"backup_metrics_status": "absent", "backup_failure_status": "absent"}
+        )
+
+    def test_no_shipped_copy_prints_none_and_no_age(self) -> None:
+        only_verified = "".join(
+            line for line in BACKUP_METRICS.splitlines(True) if "shipped_offsite" not in line
+        )
+        got = _backup_fields((only_verified, ""), SHIPPED_AT + 3600)
+        self.assertEqual(got["backup_shipped_offsite_last"], "none")
+        self.assertNotIn("backup_shipped_offsite_age_hours", got)
+
+    def test_text_outside_the_two_metric_lines_is_never_printed(self) -> None:
+        out = look.Out(look.SCHEMAS["backup-status"])
+        look._backup_status(
+            out, look.Raw(0, ("ok", BACKUP_METRICS, "ok", BACKUP_FAILURE)), SHIPPED_AT
+        )
+        text = out.text()
+        self.assertNotIn(TENANT, text)
+        self.assertNotIn("stage=", text)
+
+    def test_the_check_runs_through_run_check_with_the_planted_files(self) -> None:
+        class Planted(look.Files):
+            def fact(self, name: str) -> look.Raw:
+                if name != "backup-status":
+                    raise AssertionError(name)
+                return look.Raw(0, ("ok", BACKUP_METRICS, "ok", BACKUP_FAILURE))
+
+        text = look.run_check("backup-status", hostile_runner, Planted())
+        self.assertIn("backup_shipped_offsite_last: ", text)
+        for line in text.splitlines():
+            name, _, value = line.partition(": ")
+            self.assertTrue(look.field_ok(look.SCHEMAS["backup-status"], name, value), line)
+
+
+MEMINFO = (
+    "MemTotal:       16384000 kB\n"
+    "MemFree:          100000 kB\n"
+    "MemAvailable:    8192000 kB\n"
+    "SwapTotal:       2097148 kB\n"
+    "SwapFree:        2097000 kB\n"
+    "HugePages_Total:       0\n"
+)
+GIB = 1024**3
+
+
+class ResourcesTests(unittest.TestCase):
+    """Memory, swap and the three filesystems' totals and free bytes, read by one named read with
+    no command. Red before the check, green after."""
+
+    def _fields(self, raw: look.Raw) -> dict[str, str]:
+        out = look.Out(look.SCHEMAS["resources"])
+        look._resources(out, raw)
+        return dict(allowed_lines("resources", out.text()))
+
+    def test_the_check_reads_meminfo_and_the_three_filesystems_only(self) -> None:
+        self.assertEqual(
+            look.FACT_FILES["resources"],
+            ("/proc/meminfo", "/", "/var/backups", "/var/lib/docker"),
+        )
+        for path in look.FACT_FILES["resources"]:
+            look.assert_fact_path(path, "resources")
+
+    def test_the_check_is_one_named_read_and_no_command(self) -> None:
+        self.assertEqual(look.CHECKS["resources"], (look.Fact("resources"),))
+
+    def test_the_root_path_is_allowed_for_this_read_only(self) -> None:
+        look.assert_fact_path("/", "resources")
+        for name in ("", "backup-status", "owners"):
+            with self.subTest(name), self.assertRaises(look.NotReadOnly):
+                look.assert_fact_path("/", name)
+
+    def test_memory_and_swap_are_whole_mib_from_kib(self) -> None:
+        raw = look.Raw(
+            0,
+            (
+                "ok",
+                MEMINFO,
+                f"ok {100 * GIB} {50 * GIB}",
+                f"ok {10 * GIB} {GIB}",
+                f"ok {20 * GIB} {2 * GIB}",
+            ),
+        )
+        got = self._fields(raw)
+        self.assertEqual(got["mem_total_mib"], "16000")
+        self.assertEqual(got["mem_available_mib"], "8000")
+        self.assertEqual(got["swap_total_mib"], "2047")
+        self.assertEqual(got["swap_free_mib"], "2047")
+        self.assertEqual(got["disk_root_total_mib"], str(100 * 1024))
+        self.assertEqual(got["disk_root_free_mib"], str(50 * 1024))
+        self.assertEqual(got["disk_var_backups_total_mib"], str(10 * 1024))
+        self.assertEqual(got["disk_var_backups_free_mib"], "1024")
+        self.assertEqual(got["disk_var_lib_docker_total_mib"], str(20 * 1024))
+        self.assertEqual(got["disk_var_lib_docker_free_mib"], "2048")
+
+    def test_an_absent_path_prints_absent_and_no_number(self) -> None:
+        raw = look.Raw(
+            0,
+            (
+                "ok",
+                MEMINFO,
+                f"ok {GIB} {GIB}",
+                "absent none none",
+                "unreadable none none",
+            ),
+        )
+        got = self._fields(raw)
+        self.assertEqual(got["disk_var_backups_total_mib"], "absent")
+        self.assertEqual(got["disk_var_backups_free_mib"], "absent")
+        self.assertEqual(got["disk_var_lib_docker_total_mib"], "absent")
+        self.assertEqual(got["disk_var_lib_docker_free_mib"], "absent")
+
+    def test_an_unreadable_meminfo_prints_absent_for_its_four_keys(self) -> None:
+        raw = look.Raw(0, ("absent", "", f"ok {GIB} {GIB}", "absent none none", "absent none none"))
+        got = self._fields(raw)
+        for key in ("mem_total_mib", "mem_available_mib", "swap_total_mib", "swap_free_mib"):
+            self.assertEqual(got[key], "absent")
+
+    def test_text_outside_the_fixed_fields_is_never_printed(self) -> None:
+        hostile = look.Raw(
+            0,
+            (
+                "ok",
+                f"MemTotal: {TENANT} kB\nMemAvailable: {IP} kB\n{SECRET_PATH}\n",
+                f"ok {GIB} {TENANT}",
+                f"ok {GIB} {GIB}",
+                f"ok {GIB} {GIB}",
+            ),
+        )
+        out = look.Out(look.SCHEMAS["resources"])
+        look._resources(out, hostile)
+        text = out.text()
+        for planted in (TENANT, IP, SECRET_PATH):
+            self.assertNotIn(planted, text)
+        self.assertIn("mem_total_mib: absent", text)
+
+    def test_the_check_runs_through_run_check_with_planted_files(self) -> None:
+        class Planted(look.Files):
+            def fact(self, name: str) -> look.Raw:
+                if name != "resources":
+                    raise AssertionError(name)
+                return look.Raw(
+                    0,
+                    ("ok", MEMINFO, f"ok {GIB} {GIB}", "absent none none", "absent none none"),
+                )
+
+        text = look.run_check("resources", hostile_runner, Planted())
+        self.assertIn("mem_total_mib: 16000", text)
+        for line in text.splitlines():
+            name, _, value = line.partition(": ")
+            self.assertTrue(look.field_ok(look.SCHEMAS["resources"], name, value), line)
+
+    def test_a_real_read_gives_integers_or_absent_for_a_missing_path(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as scratch:
+            meminfo = Path(scratch) / "meminfo"
+            meminfo.write_text(MEMINFO)
+            missing = str(Path(scratch) / "no-such-directory")
+            with mock.patch.dict(
+                look.FACT_FILES,
+                {"resources": (str(meminfo), scratch, missing, scratch)},
+            ):
+                raw = look.Files().fact("resources")
+        self.assertEqual(raw.lines[0], "ok")
+        self.assertIn("MemTotal:", raw.lines[1])
+        self.assertEqual(raw.lines[3], "absent none none")
+        self.assertRegex(raw.lines[4], r"^ok \d+ \d+$")
+
+
+class SecretFileModeTests(unittest.TestCase):
+    """Mode, owner, group and age of each host-only secret file, from its metadata alone. The file
+    is never opened. Red before the check, green after."""
+
+    def test_the_check_is_one_secret_stat_per_listed_file(self) -> None:
+        self.assertEqual(
+            look.CHECKS["secret-file-mode"],
+            tuple(look.SecretStat(path) for _slug, path in look.SECRET_STAT_FILES),
+        )
+
+    def test_only_the_listed_paths_pass_the_read_only_rules(self) -> None:
+        for _slug, path in look.SECRET_STAT_FILES:
+            look.assert_read_only(look.SecretStat(path))
+        for path in ("/etc/branchleft/secrets/stripe-live-key", "/etc/passwd"):
+            with self.subTest(path), self.assertRaises(look.NotReadOnly):
+                look.assert_read_only(look.SecretStat(path))
+
+    def test_the_listed_paths_are_the_roles_paths(self) -> None:
+        paths = dict(look.SECRET_STAT_FILES)
+        self.assertEqual(paths["edge_env"], "/etc/branchleft/edge.env")
+        edge = (ROOT / "ansible/roles/edge_stack/vars/main.yml").read_text(encoding="utf-8")
+        self.assertIn("edge_stack_env_file: /etc/branchleft/edge.env", edge)
+        tunnel = (ROOT / "ansible/roles/tunnel_account/vars/main.yml").read_text(encoding="utf-8")
+        self.assertIn("tunnel_account_key_dir: /etc/branchleft/db-tunnel", tunnel)
+        self.assertIn("tunnel_account_key_file: '{{ tunnel_account_key_dir }}/id_ed25519'", tunnel)
+
+    def test_the_stat_never_opens_the_file(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as scratch:
+            secret = Path(scratch) / "x.env"
+            secret.write_text("TOKEN=planted\n", encoding="utf-8")
+            secret.chmod(0o600)
+            with (
+                mock.patch("builtins.open", side_effect=AssertionError("opened")),
+                mock.patch.object(Path, "read_bytes", side_effect=AssertionError("read")),
+                mock.patch.object(Path, "read_text", side_effect=AssertionError("read")),
+            ):
+                raw = look.Files().secret_stat(str(secret))
+        self.assertEqual(raw.code, 0)
+        mode, _uid, _gid, mtime = raw.lines[0].split()
+        self.assertEqual(mode, "0600")
+        self.assertTrue(mtime.isdigit())
+
+    def test_a_symlink_at_a_listed_path_is_not_regular(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as scratch:
+            target = Path(scratch) / "real.env"
+            target.write_text("TOKEN=planted\n", encoding="utf-8")
+            target.chmod(0o600)
+            link = Path(scratch) / "link.env"
+            link.symlink_to(target)
+            raw = look.Files().secret_stat(str(link))
+        self.assertEqual(raw.code, 3)
+        out = look.Out(look.SCHEMAS["secret-file-mode"])
+        look.fmt_secret_file_mode(out, [raw] * len(look.SECRET_STAT_FILES))
+        self.assertIn("_state: not-regular", out.text())
+        self.assertNotIn("_mode:", out.text())
+
+    def test_an_absent_file_prints_absent_and_no_mode(self) -> None:
+        out = look.Out(look.SCHEMAS["secret-file-mode"])
+        look.fmt_secret_file_mode(out, [look.Raw(1)] * len(look.SECRET_STAT_FILES))
+        text = out.text()
+        self.assertEqual(text.count("_state: absent"), len(look.SECRET_STAT_FILES))
+        self.assertNotIn("_mode:", text)
+
+    def test_a_present_file_prints_mode_owner_group_and_age_days(self) -> None:
+        import time
+
+        slug, _path = look.SECRET_STAT_FILES[0]
+        results = [look.Raw(1)] * len(look.SECRET_STAT_FILES)
+        results[0] = look.Raw(0, (f"0600 0 0 {int(time.time()) - 3 * 86400}",))
+        out = look.Out(look.SCHEMAS["secret-file-mode"])
+        look.fmt_secret_file_mode(out, results)
+        fields = dict(allowed_lines("secret-file-mode", out.text()))
+        self.assertEqual(fields[f"secret_{slug}_state"], "present")
+        self.assertEqual(fields[f"secret_{slug}_mode"], "0600")
+        self.assertEqual(fields[f"secret_{slug}_owner"], "0")
+        self.assertEqual(fields[f"secret_{slug}_group"], "0")
+        self.assertEqual(fields[f"secret_{slug}_age_days"], "3")
+
+    def test_every_printed_line_is_allowed_by_the_schema(self) -> None:
+        out = look.Out(look.SCHEMAS["secret-file-mode"])
+        look.fmt_secret_file_mode(out, [look.Raw(0, ("0400 0 0 0",))] * len(look.SECRET_STAT_FILES))
+        for line in out.text().splitlines():
+            name, _, value = line.partition(": ")
+            self.assertTrue(look.field_ok(look.SCHEMAS["secret-file-mode"], name, value), line)
+
+
+class DockerUserChainTests(unittest.TestCase):
+    """The docker-user-chain check: the policy unit is watched, and the verdict is the checks
+    module's own. Red is a chain that lacks an owned rule; green is the policy's own listing."""
+
+    POLICY = (
+        Path(__file__).resolve().parents[1]
+        / "roles/deploy_tooling/files/branchleft_docker_user_policy.py"
+    )
+    CHECKS = (
+        Path(__file__).resolve().parents[1] / "roles/deploy_tooling/library/deploy_tooling_chain.py"
+    )
+
+    def _listing(self, drop: int | None = None, variant: str = "standard") -> str:
+        """The DOCKER-USER listing the policy's own rules give, one rule optionally left out."""
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("deploy_tooling_chain", self.CHECKS)
+        if spec is None or spec.loader is None:
+            self.fail("the checks module cannot be loaded from its file")
+        checks = importlib.util.module_from_spec(spec)
+        import sys
+
+        sys.modules["deploy_tooling_chain"] = checks
+        spec.loader.exec_module(checks)
+        literals = checks.read_literals(self.POLICY.read_text(encoding="utf-8"))
+        chain = next(
+            item
+            for item in checks.policies(literals, variant)
+            if item.family == "iptables" and item.chain == "DOCKER-USER"
+        )
+        lines = ["-N DOCKER-USER"]
+        for index, owned in enumerate(chain.owned):
+            if index != drop:
+                lines.append(f"-A DOCKER-USER {checks.render(owned.rule)}")
+        return "\n".join(lines) + "\n"
+
+    def _verdict(self, listing: str, code: int = 0) -> dict[str, str]:
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            self.assertEqual(tuple(argv), look.DOCKER_USER_ARGV)
+            return code, listing
+
+        with (
+            mock.patch.object(look, "POLICY_PROGRAM_PATH", str(self.POLICY)),
+            mock.patch.object(look, "CHAIN_MODULE_PATH", str(self.CHECKS)),
+        ):
+            text = look.run_check("docker-user-chain", runner)
+        return dict(line.split(": ", 1) for line in text.splitlines() if ": " in line)
+
+    def test_the_unit_and_the_chain_listing_are_the_closed_ones(self) -> None:
+        self.assertIn("branchleft-docker-user-policy.service", look.UNITS)
+        self.assertEqual(
+            look.DOCKER_USER_ARGV, (look.IPTABLES, "-t", "filter", "-S", "DOCKER-USER")
+        )
+        self.assertIn("docker-user-chain", look.CHECKS)
+
+    def test_a_listing_with_no_docker_user_rule_missing_is_intact(self) -> None:
+        got = self._verdict(self._listing())
+        self.assertEqual(got["docker_user_chain"], "intact")
+        self.assertEqual(got["docker_user_variant"], "standard")
+
+    def test_sabotage_a_chain_missing_the_policy_is_red(self) -> None:
+        # Sabotage: the first owned rule (the established accept) is left out: reopened.
+        listing = self._listing(drop=0)
+        got = self._verdict(listing)
+        self.assertNotEqual(got["docker_user_chain"], "intact")
+        self.assertEqual(got["docker_user_chain"], "reopened")
+
+    def test_a_failed_listing_is_cannot_check_and_no_rule_text_is_printed(self) -> None:
+        got = self._verdict("", code=1)
+        self.assertEqual(got["docker_user_chain"], "cannot-check")
+        self.assertEqual(got["docker_user_listing_exit"], "1")
+        self.assertEqual(
+            set(got),
+            {
+                "docker_user_listing_exit",
+                "docker_user_chain",
+                "docker_user_variant",
+                "docker_user_policy_rules",
+                "docker_user_foreign_rules",
+            },
+        )
+
+
+# The answer of the settings read: migration recorded, columns, table, role, UPDATE, DELETE.
+SETTINGS_OUT = "1|9|1|1|0|0\n"
+HISTORY_OUT = "12\n"
+
+
+class PortalSettingsTests(unittest.TestCase):
+    """The `portal-settings` check: the migration, the settings columns, the history table, its
+    row count and the tenant role's grants on it, read by two fixed statements in the database
+    container.
+
+    The read is the migrations read's shape (one container, a read-only session, the password by
+    name), so the exec guard refuses any other script, and nothing it prints names a tenant.
+    Red then green for the guard is `test_red_then_green_an_allowlist_that_takes_a_write...`.
+    """
+
+    def test_the_two_reads_are_fixed_argument_lists_into_the_database_container(self) -> None:
+        for argv in (look.PORTAL_SETTINGS_ARGV, look.PORTAL_HISTORY_ARGV):
+            with self.subTest(argv=argv[-1][-60:]):
+                self.assertEqual(argv[:5], (look.DOCKER, "exec", "control-plane-db-1", "sh", "-c"))
+                self.assertIn("default_transaction_read_only=on", argv[5])
+                self.assertIn('"$POSTGRES_PASSWORD"', argv[5])
+                self.assertIn("ON_ERROR_STOP=1", argv[5])
+                self.assertIn(argv, look.PORTAL_DB_ARGVS)
+
+    def test_the_queries_name_no_write_statement(self) -> None:
+        # The privilege names are quoted literals that a grant check reads; no statement writes.
+        for query in (look.PORTAL_SETTINGS_QUERY, look.PORTAL_HISTORY_QUERY):
+            with self.subTest(query=query[:30]):
+                bare = re.sub(r"'[^']*'", "''", query)
+                writes = r"\b(insert|update|delete|alter|drop|grant|truncate|create)\b"
+                self.assertIsNone(re.search(writes, bare, re.I))
+
+    def test_the_migration_hash_is_a_sha256_of_the_file(self) -> None:
+        self.assertRegex(look.SETTINGS_MIGRATION_HASH, r"[0-9a-f]{64}\Z")
+        self.assertIn(f"hash = '{look.SETTINGS_MIGRATION_HASH}'", look.PORTAL_SETTINGS_QUERY)
+
+    def test_the_answer_prints_facts_and_the_row_count_and_no_name(self) -> None:
+        out = look.Out(look.SCHEMAS["portal-settings"])
+        flags = look.Raw(0, (SETTINGS_OUT.strip(),))
+        look.fmt_portal_settings(out, (flags, look.Raw(0, (HISTORY_OUT.strip(),))))
+        got = dict(allowed_lines("portal-settings", out.text()))
+        self.assertEqual(got["portal_settings_status"], "read")
+        self.assertEqual(got["portal_settings_migration_recorded"], "true")
+        self.assertEqual(got["portal_settings_columns_present"], "9")
+        self.assertEqual(got["portal_history_table"], "true")
+        self.assertEqual(got["portal_history_status"], "read")
+        self.assertEqual(got["portal_history_rows"], "12")
+        self.assertEqual(got["portal_tenant_role"], "true")
+        self.assertEqual(got["portal_tenant_history_update"], "false")
+        self.assertEqual(got["portal_tenant_history_delete"], "false")
+        self.assertNotIn("tenant", out.text().replace("portal_tenant", ""))
+
+    def test_a_missing_history_table_is_absent_and_prints_no_count(self) -> None:
+        out = look.Out(look.SCHEMAS["portal-settings"])
+        flags = look.Raw(0, ("0|0|0|0|0|0",))
+        look.fmt_portal_settings(out, (flags, look.Raw(3, ())))
+        got = dict(allowed_lines("portal-settings", out.text()))
+        self.assertEqual(got["portal_history_status"], "absent")
+        self.assertEqual(got["portal_settings_migration_recorded"], "false")
+        self.assertNotIn("portal_history_rows", got)
+
+    def test_a_grant_on_the_history_is_printed_as_true(self) -> None:
+        out = look.Out(look.SCHEMAS["portal-settings"])
+        look.fmt_portal_settings(out, (look.Raw(0, ("1|9|1|1|1|0",)), look.Raw(0, ("3",))))
+        got = dict(allowed_lines("portal-settings", out.text()))
+        self.assertEqual(got["portal_tenant_history_update"], "true")
+        self.assertEqual(got["portal_tenant_history_delete"], "false")
+
+    def test_an_error_or_an_odd_answer_prints_unreadable_and_no_text(self) -> None:
+        for flags in (
+            look.Raw(1),
+            look.Raw(0, ("ERROR: password authentication failed",)),
+            look.Raw(0, ("1|9|1|1|0",)),
+        ):
+            with self.subTest(flags=flags.lines[:1]):
+                out = look.Out(look.SCHEMAS["portal-settings"])
+                look.fmt_portal_settings(out, (flags, look.Raw(0, ("12",))))
+                text = out.text()
+                self.assertIn("portal_settings_status: unreadable", text)
+                self.assertNotIn("password", text)
+                self.assertNotIn("ERROR", text)
+                self.assertNotIn("portal_settings_migration_recorded", text)
+
+    def test_a_history_count_that_is_not_one_number_is_unreadable_not_printed(self) -> None:
+        out = look.Out(look.SCHEMAS["portal-settings"])
+        look.fmt_portal_settings(out, (look.Raw(0, ("1|9|1|1|0|0",)), look.Raw(0, ("ERROR: x",))))
+        text = out.text()
+        self.assertIn("portal_history_status: unreadable", text)
+        self.assertNotIn("portal_history_rows", text)
+
+    def test_the_check_prints_only_its_allowed_fields_under_a_hostile_runner(self) -> None:
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if tuple(argv) == look.PORTAL_SETTINGS_ARGV:
+                return 0, SETTINGS_OUT
+            if tuple(argv) == look.PORTAL_HISTORY_ARGV:
+                return 0, HISTORY_OUT
+            return hostile_runner(argv, timeout)
+
+        text = look.run_check("portal-settings", runner, HostileFiles())
+        self.assertIn("portal_history_rows: 12\n", text)
+        self.assertNotIn("fields_rejected", text)
+        for word in PLANTS:
+            self.assertNotIn(word, text)
+        self.assertEqual(
+            {name for name, _ in allowed_lines("portal-settings", text)},
+            {
+                "portal_settings_status",
+                "portal_settings_migration_recorded",
+                "portal_settings_columns_present",
+                "portal_history_table",
+                "portal_history_status",
+                "portal_history_rows",
+                "portal_tenant_role",
+                "portal_tenant_history_update",
+                "portal_tenant_history_delete",
+            },
+        )
+
+    def test_red_then_green_an_allowlist_that_takes_a_write_lets_it_through(self) -> None:
+        write = (
+            look.DOCKER,
+            "exec",
+            look.CONTROL_PLANE_DB_CONTAINER,
+            "sh",
+            "-c",
+            "psql -c 'delete from portal.tenant_history'",
+        )
+        # Red: with the write in the allowlist, the write is accepted.
+        with mock.patch.object(look, "PORTAL_DB_ARGVS", look.PORTAL_DB_ARGVS | {write}):
+            look.assert_read_only(look.Run(write))
+        # Green: the real allowlist refuses it.
+        with self.assertRaises(look.NotReadOnly):
+            look.assert_read_only(look.Run(write))
+
+    def test_any_other_exec_or_a_write_script_is_refused(self) -> None:
+        write = (
+            look.DOCKER,
+            "exec",
+            look.CONTROL_PLANE_DB_CONTAINER,
+            "sh",
+            "-c",
+            "psql -c 'delete from portal.tenant_history'",
+        )
+        with self.assertRaises(look.NotReadOnly):
+            look.assert_read_only(look.Run(write))
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class HostAgeKeyTests(unittest.TestCase):
+    """The host-age-key check prints the age public key only, and only when it is well formed."""
+
+    class OneFile(look.Files):
+        """A Files whose one named read is the given state and text, and nothing else."""
+
+        def __init__(self, state: str, text: str) -> None:
+            self.state = state
+            self.text = text
+
+        def fact(self, name: str) -> look.Raw:
+            return look.Raw(0, (self.state, self.text))
+
+    def run_with(self, state: str, text: str) -> dict[str, str]:
+        text_out = look.run_check("host-age-key", hostile_runner, self.OneFile(state, text))
+        return dict(allowed_lines("host-age-key", text_out))
+
+    def test_a_well_formed_key_is_printed(self) -> None:
+        got = self.run_with("ok", AGE_PUBLIC_KEY + "\n")
+        expected = {"host_age_public_status": "ok", "host_age_public_key": AGE_PUBLIC_KEY}
+        self.assertEqual(expected, got)
+
+    def test_a_missing_file_prints_a_word_and_no_key(self) -> None:
+        got = self.run_with("absent", "")
+        self.assertEqual({"host_age_public_status": "absent"}, got)
+
+    def test_a_malformed_file_prints_malformed_and_never_its_text(self) -> None:
+        # A planted stand-in shaped like a private identity, never a real one.
+        planted = "AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ"
+        text_out = look.run_check("host-age-key", hostile_runner, self.OneFile("ok", planted))
+        self.assertNotIn("AGE-SECRET", text_out)
+        got = dict(allowed_lines("host-age-key", text_out))
+        self.assertEqual({"host_age_public_status": "malformed"}, got)
+
+    def test_the_published_path_is_the_roles_default(self) -> None:
+        text = ROLE_DEFAULTS.read_text(encoding="utf-8")
+        self.assertIn(f"host_age_identity_public_file: {look.HOST_AGE_PUBLIC_FILE}", text)
+
+
+class EdgeLiveColourTests(unittest.TestCase):
+    """The edge-live-colour check prints, per tenant name, a short hash of the name, the live
+    colour, the port routes.map sends it to, the live colour's port and whether they agree; then the
+    counts. A name is never printed."""
+
+    class OneFile(look.Files):
+        """A Files whose one named read is the given state and text, and nothing else."""
+
+        def __init__(self, state: str, text: str) -> None:
+            self.state = state
+            self.text = text
+
+        def fact(self, name: str) -> look.Raw:
+            return look.Raw(0, (self.state, self.text))
+
+    @staticmethod
+    def hashed(name: str) -> str:
+        return hashlib.sha256(name.encode("ascii")).hexdigest()[:12]
+
+    def run_with(self, state: str, text: str) -> tuple[str, dict[str, str]]:
+        raw_out = look.run_check("edge-live-colour", hostile_runner, self.OneFile(state, text))
+        return raw_out, dict(allowed_lines("edge-live-colour", raw_out))
+
+    def test_a_route_that_agrees_with_its_live_colour_passes(self) -> None:
+        text = "alpha.sites.example.test b 40001 40001\nbeta.sites.example.test a 40000 40000\n"
+        _, got = self.run_with("ok", text)
+        expected = {
+            "edge_live_status": "ok",
+            "edge_live_1_hash": self.hashed("alpha.sites.example.test"),
+            "edge_live_1_colour": "b",
+            "edge_live_1_port": "40001",
+            "edge_live_1_live_port": "40001",
+            "edge_live_1_agree": "yes",
+            "edge_live_2_hash": self.hashed("beta.sites.example.test"),
+            "edge_live_2_colour": "a",
+            "edge_live_2_port": "40000",
+            "edge_live_2_live_port": "40000",
+            "edge_live_2_agree": "yes",
+            "edge_live_tenants": "2",
+            "edge_live_agree": "2",
+        }
+        self.assertEqual(expected, got)
+
+    def test_a_route_to_port_a_while_b_is_live_reports_agree_no(self) -> None:
+        # The route goes to ports.a (40000) but the live colour is b, whose port is 40001.
+        _, got = self.run_with("ok", "alpha.sites.example.test b 40000 40001\n")
+        self.assertEqual("no", got["edge_live_1_agree"])
+        self.assertEqual("0", got["edge_live_agree"])
+        self.assertEqual("1", got["edge_live_tenants"])
+
+    def test_a_tenant_name_is_never_printed(self) -> None:
+        raw_out, _ = self.run_with("ok", f"{TENANT}.sites.example.test b 40001 40001\n")
+        self.assertNotIn(TENANT, raw_out)
+        self.assertNotIn("sites.example.test", raw_out)
+
+    def test_the_count_line_comes_last(self) -> None:
+        raw_out, _ = self.run_with("ok", "alpha.sites.example.test a 40000 40000\n")
+        self.assertTrue(raw_out.splitlines()[-1].startswith("edge_live_agree: "), raw_out)
+
+    def test_a_missing_file_prints_its_status_and_nothing_else(self) -> None:
+        _, got = self.run_with("absent", "")
+        self.assertEqual({"edge_live_status": "absent"}, got)
+
+    def test_a_line_that_is_not_four_fields_is_malformed_and_never_printed(self) -> None:
+        raw_out, got = self.run_with("ok", f"{TENANT}.sites.example.test b 40000\n")
+        self.assertEqual({"edge_live_status": "malformed"}, got)
+        self.assertNotIn(TENANT, raw_out)
+
+    def test_more_tenants_than_the_index_allows_is_too_many(self) -> None:
+        text = "".join(f"h{number}.example a 40000 40000\n" for number in range(1000))
+        _, got = self.run_with("ok", text)
+        self.assertEqual({"edge_live_status": "too-many"}, got)
+
+    def test_the_file_is_the_one_the_entry_program_writes_beside_routes_map(self) -> None:
+        entry = (ROOT / "hetzner" / "edge-t" / "entry" / "branchleft_edge_entry.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn('ROUTES_DIR = "/etc/branchleft/edge-tenants"', entry)
+        self.assertIn('LIVE_COLOURS_NAME = "live-colours.txt"', entry)
+        self.assertEqual(look.EDGE_LIVE_COLOURS_FILE, f"{look.EDGE_ROUTES_DIR}/live-colours.txt")
+
+
+# The deploy wrapper's source, read for its raise sites: the words must cover every message it can
+# raise, so a new raise without a pattern fails here rather than printing `other` on the host.
+DEPLOY_SOURCE = ROOT / "hetzner" / "provision" / "branchleft_deploy.py"
+# A raise that only adds the stack or service in front of another's message (its own word is the
+# inner one's); the text of such a raise is this, with each `{...}` written as PLACEHOLDER.
+DEPLOY_PREFIX_ONLY = re.compile(r"service PLACEHOLDER: PLACEHOLDER")
+
+
+def _message_text(node: ast.expr) -> str:
+    """A raise's message as the program writes it, each `{...}` replaced by the word PLACEHOLDER.
+
+    Raises:
+        AssertionError: when the message is built any other way than a literal or an f-string.
+    """
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.JoinedStr):
+        return "".join(
+            str(part.value) if isinstance(part, ast.Constant) else "PLACEHOLDER"
+            for part in node.values
+        )
+    raise AssertionError(ast.dump(node))
+
+
+def _is_deploy_error(node: ast.AST | None) -> bool:
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "DeployError"
+    )
+
+
+def _deploy_raise_texts() -> list[str]:
+    """Every message the wrapper builds as a DeployError: raised here, or returned for a raise
+    elsewhere (`_refuse_offline` returns its error, and each caller raises it)."""
+    tree = ast.parse(DEPLOY_SOURCE.read_text(encoding="utf-8"))
+    texts = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call):
+            if _is_deploy_error(node.exc):
+                texts.append(_message_text(node.exc.args[0]))
+        elif isinstance(node, ast.Return) and isinstance(node.value, ast.Call):
+            if _is_deploy_error(node.value):
+                texts.append(_message_text(node.value.args[0]))
+    return texts
+
+
+def _journal_deploy_line(message: str) -> str:
+    return f"2026-12-17T12:05:00+0000 ops1 branchleft-deploy: {message}"
+
+
+class DeployRefusalTests(unittest.TestCase):
+    """The journal check `journal-deploy`: one stack and one closed word per refusal, no text."""
+
+    def fields(self, lines: str) -> dict[str, str]:
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            return 0, lines
+
+        return dict(allowed_lines("journal-deploy", look.run_check("journal-deploy", runner)))
+
+    def test_every_message_the_wrapper_raises_has_a_word_other_than_other(self) -> None:
+        # Fifty messages today: a new DeployError in the wrapper changes this count on purpose, so
+        # that its word is added with it.
+        texts = [t for t in _deploy_raise_texts() if not DEPLOY_PREFIX_ONLY.fullmatch(t)]
+        self.assertEqual(len(texts), 50)
+        for text in texts:
+            with self.subTest(text=text[:70]):
+                self.assertNotEqual(look.deploy_refusal_word(text), look.OTHER)
+
+    def test_every_word_is_the_message_of_some_raise_in_the_wrapper(self) -> None:
+        texts = [t for t in _deploy_raise_texts() if not DEPLOY_PREFIX_ONLY.fullmatch(t)]
+        reached = {look.deploy_refusal_word(text) for text in texts}
+        self.assertEqual(set(look.DEPLOY_REFUSAL_CLASSES) - reached, set())
+
+    def test_a_prefix_only_raise_is_the_two_known_ones(self) -> None:
+        prefixed = [t for t in _deploy_raise_texts() if DEPLOY_PREFIX_ONLY.fullmatch(t)]
+        self.assertEqual(len(prefixed), 2)
+
+    def test_a_refusal_prints_its_time_stack_and_word_and_never_its_message(self) -> None:
+        digest = "ghcr.io/branchleft/x@sha256:" + "a" * 64
+        got = self.fields(
+            _journal_deploy_line(
+                "'control-plane': refused: restart of branchleft-compose@control-plane "
+                f"failed; rolled back to {digest}"
+            )
+            + "\n"
+        )
+        self.assertEqual(got["journal_deploy_refusals"], "1")
+        self.assertEqual(got["journal_deploy_refusal_1_at"], "2026-12-17T12:05:00Z")
+        self.assertEqual(got["journal_deploy_refusal_1_stack"], "control-plane")
+        self.assertEqual(got["journal_deploy_refusal_1_class"], "rolled_back")
+
+    def test_a_stack_that_is_not_a_valid_name_is_other_and_no_planted_value_prints(self) -> None:
+        text = self.fields(
+            _journal_deploy_line(f"'{TENANT} {IP}': refused: invalid stack name: '{LOGIN}'") + "\n"
+        )
+        self.assertEqual(text["journal_deploy_refusal_1_stack"], "other")
+        self.assertEqual(text["journal_deploy_refusal_1_class"], "stack_name")
+        rendered = "\n".join(f"{k}: {v}" for k, v in text.items())
+        for plant in (TENANT, IP, LOGIN):
+            self.assertNotIn(plant, rendered)
+
+    def test_a_message_no_pattern_matches_is_other(self) -> None:
+        got = self.fields(_journal_deploy_line("'ops1': refused: something new") + "\n")
+        self.assertEqual(got["journal_deploy_refusal_1_class"], "other")
+
+    def test_only_refusals_are_counted_a_rollback_line_is_not_one(self) -> None:
+        got = self.fields(
+            _journal_deploy_line("'ops1': automatic rollback from a to b -- restart failed")
+            + "\n"
+            + _journal_deploy_line("'ops1': refused: no compose file at /opt/x")
+            + "\n"
+        )
+        self.assertEqual(got["journal_deploy_entries"], "2")
+        self.assertEqual(got["journal_deploy_refusals"], "1")
+        self.assertEqual(got["journal_deploy_refusal_1_class"], "no_compose_file")
+
+    def test_the_read_is_the_newest_twenty_since_a_fixed_bound(self) -> None:
+        calls: list[tuple[str, ...]] = []
+
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            calls.append(tuple(argv))
+            return 0, ""
+
+        look.run_check("journal-deploy", runner)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(
+            calls[0][1:],
+            (
+                "-t", "branchleft-deploy", "-n", "20", "--no-pager", "-o", "short-iso",
+                "--since=-14d",
+            ),
+        )  # fmt: skip
+
+    def test_a_refusal_word_is_a_closed_word_in_the_schema(self) -> None:
+        for word in look.DEPLOY_REFUSAL_CLASSES:
+            self.assertRegex(word, r"[a-z_]+\Z")
+        schema = look.SCHEMAS["journal-deploy"]
+        self.assertIn(look.OTHER, schema["journal_deploy_refusal_#_class"].pattern)

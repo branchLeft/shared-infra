@@ -5,6 +5,7 @@ Reasons: ansible/checks/test_ci_gate_order.md.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -14,13 +15,13 @@ import unittest
 from pathlib import Path
 
 from ruamel.yaml import YAML
-from shard_results import ADVISORY_PREFIX, BLOCKING_PREFIX
+from shard_results import BLOCKING_PREFIX
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
 
 # The jobs that restore the tool environment and so carry the same install steps.
-TOOL_JOBS = ("quick-lint", "lint", "shard", "shard-advisory")
+TOOL_JOBS = ("quick-lint", "lint", "shard")
 
 # The steps that build or restore the tool environment. The quick gate copies these from the
 # full lint, so a test holds the copy equal to the original and the two cannot drift.
@@ -59,9 +60,9 @@ LINT_STEPS_THAT_STILL_RUN = (
     "Run every role's unit tests",
 )
 
-# Legs of the full lint, run at once so the job takes as long as the longest: static (cheap checks),
-# checks (harness, tools, most checks), slow (run_check_tests.py's slowest modules), units (every
-# role's unit tests).
+# Legs of the full lint, run at once so the job takes as long as the longest: static (cheap
+# checks), checks (harness and most checks), slow (run_check_tests.py's SLOW_MODULES and the
+# tools), units (every role's unit tests).
 LINT_LEGS = ["static", "checks", "slow", "units"]
 LINT_LEG_STEPS = {
     "static": (
@@ -76,8 +77,8 @@ LINT_LEG_STEPS = {
         "Lint the typed_module pattern",
         "Check the typed_module pattern's formatting",
     ),
-    "checks": ("Test the harness", "Test the checks", "Test the tools"),
-    "slow": ("Test the slow checks",),
+    "checks": ("Test the harness", "Test the checks"),
+    "slow": ("Test the slow checks", "Test the tools"),
     "units": (
         "Run every role's unit tests",
         "Run the typed_module pattern's unit tests",
@@ -283,7 +284,6 @@ class AnsibleWorkflowOrderTest(unittest.TestCase):
                 "quick-lint",
                 "lint",
                 "shard",
-                "shard-advisory",
                 "roles",
                 "report",
                 "daily-summary",
@@ -387,51 +387,37 @@ class AnsibleWorkflowOrderTest(unittest.TestCase):
         self.assertGreater(limit, 10, "the ruling rerun-si771 needs headroom over a ten-minute leg")
         self.assertLessEqual(limit, 15, "the ruling rerun-si771 forbids raising the limit above 15")
 
-    def test_each_shard_job_runs_only_when_discover_chose_some_of_its_kind(self) -> None:
-        for name, output in (("shard", "blocking"), ("shard-advisory", "advisory")):
-            condition = str(get(self.job(name), "if"))
-            with self.subTest(job=name):
-                self.assertIn(f"needs.discover.outputs.{output} == 'true'", condition)
-                self.assertIn("needs.discover.outputs.ansible == 'true'", condition)
-                self.assertEqual(
-                    f"${{{{ fromJSON(needs.discover.outputs.{output}_matrix) }}}}",
-                    get(self.job(name), "strategy", "matrix"),
-                )
+    def test_the_shard_job_runs_only_when_discover_chose_some_shards(self) -> None:
+        condition = str(get(self.job("shard"), "if"))
+        self.assertIn("needs.discover.outputs.blocking == 'true'", condition)
+        self.assertIn("needs.discover.outputs.ansible == 'true'", condition)
+        self.assertEqual(
+            "${{ fromJSON(needs.discover.outputs.blocking_matrix) }}",
+            get(self.job("shard"), "strategy", "matrix"),
+        )
 
     def test_discover_publishes_the_choice(self) -> None:
         outputs = keys(get(self.job("discover"), "outputs"))
-        self.assertLessEqual(
-            {"ansible", "matrix", "shards", "blocking", "blocking_matrix"}
-            | {"advisory", "advisory_matrix"},
-            outputs,
+        self.assertEqual(
+            {"ansible", "matrix", "shards", "blocking", "blocking_matrix"}, set(outputs)
         )
 
     def test_the_entry_that_stands_for_no_shard_is_refused(self) -> None:
-        for name in ("shard", "shard-advisory"):
-            refusal = get(self.job(name), "steps", 0)
-            with self.subTest(job=name):
-                self.assertIn("matrix.kind != 'role'", str(get(refusal, "if")))
-                self.assertIn("exit 1", str(get(refusal, "run")))
+        refusal = get(self.job("shard"), "steps", 0)
+        self.assertIn("matrix.kind != 'role'", str(get(refusal, "if")))
+        self.assertIn("exit 1", str(get(refusal, "run")))
 
-    def test_the_advisory_job_runs_the_same_steps_as_the_blocking_job(self) -> None:
-        # The copy is held equal step for step, so a fix to one cannot miss the other.
-        shard, advisory = self.job("shard"), self.job("shard-advisory")
-        self.assertEqual(get(shard, "steps"), get(advisory, "steps"))
-        for key in ("runs-on", "timeout-minutes", "needs"):
-            self.assertEqual(get(shard, key), get(advisory, key), key)
-        self.assertEqual(False, get(advisory, "strategy", "fail-fast"))
-        self.assertIsNone(get(advisory, "continue-on-error"))
-        self.assertIsNone(get(shard, "continue-on-error"))
+    def test_no_container_job_may_fail_without_failing_the_gate(self) -> None:
+        # There is one kind of container job, and it is not allowed to continue on error.
+        self.assertEqual(False, get(self.job("shard"), "strategy", "fail-fast"))
+        self.assertIsNone(get(self.job("shard"), "continue-on-error"))
 
     def test_the_shard_jobs_are_named_the_way_the_readers_of_the_results_expect(self) -> None:
         # shard_results.py reads the shard id from the job name; a rename here silently
         # empties the report, the daily issue and the pass counter.
         self.assertEqual(f"{BLOCKING_PREFIX}${{{{ matrix.name }}}}", get(self.job("shard"), "name"))
-        self.assertEqual(
-            f"{ADVISORY_PREFIX}${{{{ matrix.name }}}}", get(self.job("shard-advisory"), "name")
-        )
 
-    def test_the_gate_needs_every_job_but_the_advisory_shards_and_the_reports(self) -> None:
+    def test_the_gate_needs_every_job_but_the_reports(self) -> None:
         gate = self.job("roles")
         self.assertEqual({"discover", "quick-lint", "lint", "shard"}, needs(gate))
         self.assertEqual("always()", str(get(gate, "if")).strip())
@@ -486,9 +472,7 @@ class AnsibleWorkflowOrderTest(unittest.TestCase):
             for name, job in (jobs.items() if isinstance(jobs, dict) else [])
             if "run_harness.py" in script(job)
         ]
-        self.assertEqual(
-            ["shard", "shard-advisory"], shard_jobs, "a control: the harness runs in two jobs"
-        )
+        self.assertEqual(["shard"], shard_jobs, "a control: the harness runs in one job")
         for name in shard_jobs:
             condition = str(get(self.job(name), "if"))
             with self.subTest(job=name):
@@ -586,10 +570,10 @@ class AnsibleWorkflowOrderTest(unittest.TestCase):
 
 SUMMARY_PERMISSIONS = {"contents": "read", "actions": "read"}
 SUMMARY_CONDITION = "always() && github.event_name == 'schedule' && needs.roles.result == 'failure'"
-# The only workflow file that may still grant issues: write. It calls a reusable workflow whose
-# alert job opens the drift issue; moving that off this repository needs a change in
-# branchLeft/github-workflows and a new tag, so it is the next slice, not this one.
-ISSUE_WRITE_ALLOWLIST = frozenset({"ansible-drift-check.yml"})
+# The only workflow files that may grant issues: write. The CrowdSec pin check opens or updates
+# one issue with its own token and writes nothing else. The drift caller grants no issues: write
+# (its reusable workflow opens no issue since v1.9.0), so it is not listed.
+ISSUE_WRITE_ALLOWLIST = frozenset({"crowdsec-hub-pin-check.yml"})
 # What a step of this workflow must never contain: nothing here starts, wakes or prompts an
 # agent, or dispatches another workflow. The summary of a red daily run is read by a person.
 FORBIDDEN_IN_STEPS = (
@@ -673,15 +657,14 @@ class AnsibleIssueAndReportJobsTest(unittest.TestCase):
             summary_job_problems(wider),
         )
 
-    def test_no_workflow_grants_issues_write_except_the_allowlisted_drift_caller(self) -> None:
+    def test_no_workflow_grants_issues_write_except_the_allowlisted_crowdsec_check(self) -> None:
         # A workflow's own token files an issue in this repository, outside the one place issues
-        # live. The one allowlisted caller is moved by a change in github-workflows first.
+        # live. The drift caller is not on the list: a grant there is found here as well.
         writers = issue_writers(WORKFLOWS)
         self.assertEqual(
             [],
             [entry for entry in writers if entry.split(":")[0] not in ISSUE_WRITE_ALLOWLIST],
         )
-        self.assertIn("ansible-drift-check.yml:workflow", writers, "a control: the scan sees it")
 
     def test_the_issue_write_scan_sees_a_job_a_workflow_and_write_all(self) -> None:
         # The control of the test above, on files made here: each way of granting the write is found
@@ -705,7 +688,7 @@ class AnsibleIssueAndReportJobsTest(unittest.TestCase):
     def test_the_report_job_only_reads_and_never_fails_the_run_for_a_red_shard(self) -> None:
         report = self.job("report")
         self.assertEqual({"contents": "read", "actions": "read"}, get(report, "permissions"))
-        self.assertEqual({"discover", "shard", "shard-advisory"}, needs(report))
+        self.assertEqual({"discover", "shard"}, needs(report))
         self.assertIn("github.event_name != 'merge_group'", str(get(report, "if")))
         self.assertIn("always()", str(get(report, "if")))
         self.assertIn(
@@ -737,23 +720,157 @@ class AnsibleIssueAndReportJobsTest(unittest.TestCase):
         )
 
 
+# Stand-ins for gh and curl, first on PATH, so the report step runs for real with no network.
+# Each call is logged as its argument list; gh answers an issue list with the number the test set.
+GH_SHIM = """#!/usr/bin/env python3
+import json
+import os
+import sys
+
+with open(os.environ["SHIM_LOG"], "a", encoding="utf-8") as log:
+    log.write(json.dumps(sys.argv[1:]) + "\\n")
+if sys.argv[1:3] == ["issue", "list"]:
+    sys.stdout.write(os.environ.get("SHIM_OPEN_ISSUE", ""))
+"""
+CURL_SHIM = """#!/usr/bin/env python3
+import sys
+
+if "version.crowdsec.net" in " ".join(sys.argv[1:]):
+    print('{"name": "v1.7.0"}')
+elif "auth.docker.io" in " ".join(sys.argv[1:]):
+    print('{"token": "test"}')
+elif "--head" in sys.argv:
+    print("Docker-Content-Digest: sha256:" + "b" * 64)
+else:
+    sys.exit(22)
+"""
+PIN_DIGEST = "sha256:" + "a" * 64
+ISSUE_LABEL = "crowdsec-pin-stale"
+
+
 class CrowdsecPinCheckTest(unittest.TestCase):
     workflow = load(WORKFLOWS / "crowdsec-hub-pin-check.yml")
 
-    def test_the_job_can_open_a_pull_request_with_its_own_token(self) -> None:
-        job = only_job(self.workflow)
-        self.assertEqual("write", get(job, "permissions", "pull-requests"))
-        self.assertEqual("write", get(job, "permissions", "contents"))
-
-    def test_the_pull_request_step_runs_only_for_a_stale_pin(self) -> None:
+    def step(self, name_part: str) -> object:
         steps = [
             step
             for step in items(get(only_job(self.workflow), "steps"))
-            if "pull request" in str(get(step, "name"))
+            if name_part in str(get(step, "name"))
         ]
-        self.assertEqual(1, len(steps))
-        self.assertEqual("steps.check.outputs.status == '1'", get(steps[0], "if"))
-        self.assertEqual("${{ secrets.GITHUB_TOKEN }}", get(steps[0], "env", "GH_TOKEN"))
+        self.assertEqual(1, len(steps), name_part)
+        return steps[0]
+
+    def run_step(self, name_part: str, open_issue: str) -> tuple[int, list[list[str]], str]:
+        """Run one step's script in a scratch repository and return its status, calls and body."""
+        bash = shutil.which("bash")
+        self.assertIsNotNone(bash, "bash is needed to run the step")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            compose = root / "hetzner" / "edge" / "stack" / "compose.yml"
+            compose.parent.mkdir(parents=True)
+            compose.write_text(
+                "services:\n  crowdsec:\n"
+                f"    image: docker.io/crowdsecurity/crowdsec:v1.6.0@{PIN_DIGEST}\n",
+                encoding="utf-8",
+            )
+            shims = root / "bin"
+            shims.mkdir()
+            for name, source in (("gh", GH_SHIM), ("curl", CURL_SHIM)):
+                (shims / name).write_text(source, encoding="utf-8")
+                (shims / name).chmod(0o755)
+            runner = root / "runner"
+            runner.mkdir()
+            log = root / "calls.log"
+            environment = {
+                "PATH": f"{shims}{os.pathsep}{os.environ.get('PATH', '')}",
+                "SHIM_LOG": str(log),
+                "SHIM_OPEN_ISSUE": open_issue,
+                "GH_TOKEN": "test-token",
+                "REPOSITORY": "branchLeft/shared-infra",
+                "LABEL": ISSUE_LABEL,
+                "RUN_URL": "https://example.invalid/run/1",
+                "RUNNER_TEMP": str(runner),
+            }
+            done = subprocess.run(  # noqa: S603 - the workflow's own step, run with fixed values
+                [str(bash), "-c", str(get(self.step(name_part), "run"))],
+                cwd=root,
+                env=environment,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=60,
+            )
+            calls = (
+                [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+                if log.exists()
+                else []
+            )
+            body = runner / "pin-issue-body.md"
+            text = body.read_text(encoding="utf-8") if body.exists() else ""
+            self.assertEqual(0, done.returncode, done.stderr)
+            return done.returncode, calls, text
+
+    def test_the_workflow_token_reads_and_files_an_issue_and_nothing_else(self) -> None:
+        self.assertEqual(
+            {"contents": "read", "issues": "write"}, get(only_job(self.workflow), "permissions")
+        )
+        self.assertIsNone(get(only_job(self.workflow), "environment"))
+
+    def test_nothing_in_the_workflow_uses_an_app_key_or_a_pull_request_token(self) -> None:
+        text = (WORKFLOWS / "crowdsec-hub-pin-check.yml").read_text(encoding="utf-8")
+        for word in ("create-github-app-token", "RELEASE_APP", "pull-requests", "gh pr "):
+            with self.subTest(word=word):
+                self.assertNotIn(word, text)
+
+    def test_the_report_step_runs_only_for_a_stale_pin_and_closes_nothing_else(self) -> None:
+        self.assertEqual(
+            "steps.check.outputs.status == '1'", get(self.step("Report the stale pin"), "if")
+        )
+        self.assertEqual(
+            "steps.check.outputs.status == '0'", get(self.step("Close the pin issue"), "if")
+        )
+
+    def test_values_reach_the_shell_through_env_not_inside_the_script(self) -> None:
+        for step in items(get(only_job(self.workflow), "steps")):
+            if get(step, "run") is not None:
+                with self.subTest(step=get(step, "name")):
+                    self.assertNotIn("${{", str(get(step, "run")))
+
+    def test_a_stale_pin_with_no_open_issue_opens_one_that_names_the_pin(self) -> None:
+        status, calls, body = self.run_step("Report the stale pin", open_issue="")
+        self.assertEqual(0, status)
+        verbs = {tuple(call[:2]) for call in calls}
+        self.assertIn(("issue", "create"), verbs)
+        self.assertNotIn(("issue", "edit"), verbs)
+        create = [call for call in calls if call[:2] == ["issue", "create"]][0]
+        self.assertIn(ISSUE_LABEL, create)
+        self.assertIn("CrowdSec image pin is behind upstream", create)
+        new_digest = "sha256:" + "b" * 64
+        for expected in ("line 3", "`v1.6.0`", f"`{PIN_DIGEST}`", "`v1.7.0`", f"`{new_digest}`"):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, body)
+
+    def test_a_stale_pin_with_an_open_issue_updates_that_issue(self) -> None:
+        status, calls, _ = self.run_step("Report the stale pin", open_issue="7")
+        self.assertEqual(0, status)
+        verbs = {tuple(call[:2]) for call in calls}
+        self.assertIn(("issue", "edit"), verbs)
+        self.assertNotIn(("issue", "create"), verbs)
+        edit = [call for call in calls if call[:2] == ["issue", "edit"]]
+        self.assertEqual(["issue", "edit", "7"], edit[0][:3])
+
+    def test_a_current_pin_with_an_open_issue_closes_it(self) -> None:
+        status, calls, _ = self.run_step("Close the pin issue", open_issue="7")
+        self.assertEqual(0, status)
+        close = [call for call in calls if call[:2] == ["issue", "close"]]
+        self.assertEqual(1, len(close))
+        self.assertEqual("7", close[0][2])
+
+    def test_a_current_pin_with_no_open_issue_writes_nothing(self) -> None:
+        status, calls, _ = self.run_step("Close the pin issue", open_issue="")
+        self.assertEqual(0, status)
+        writes = [call for call in calls if call[:1] == ["issue"] and call[1] != "list"]
+        self.assertEqual([], writes)
 
     def test_a_check_that_could_not_run_still_goes_red(self) -> None:
         text = script(only_job(self.workflow))

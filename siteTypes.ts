@@ -16,6 +16,18 @@ export interface SiteMedia {
   bucket: string;
 }
 
+/** One literal path of a site that goes to a different private upstream. See siteTypes.comments.md, block 18. */
+export interface PathRoute {
+  /** The one literal path, matched exactly as the client sent it. */
+  path: string;
+  /** The one method proxied; every other method on the path is answered 405 by the edge. */
+  method: 'POST';
+  /** Where a request for `path` goes instead of the site's own `privateUpstream`. */
+  upstream: PrivateUpstream;
+  /** The body cap on `path`, in binary units; it replaces the site's cap on this path only. */
+  requestBodyMaxSize: string;
+}
+
 export interface EdgeSite {
   /** This site's identifier in generated config and log output. */
   name: string;
@@ -45,6 +57,8 @@ export interface EdgeSite {
   probePath?: string;
   /** One literal path of a site that exists only to receive signed callbacks from an outside sender. See siteTypes.comments.md, block 14. */
   inboundWebhookPath?: string;
+  /** See siteTypes.comments.md, block 18. */
+  pathRoute?: PathRoute;
   /** See siteTypes.comments.md, block 15. */
   signedObjectGateway?: boolean;
   /** Where the Hetzner edge proxies this site. See siteTypes.comments.md, block 16. */

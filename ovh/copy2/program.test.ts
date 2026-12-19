@@ -1,12 +1,7 @@
 import * as pulumi from '@pulumi/pulumi';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 
-/**
- * `index.ts` under the mock runtime: the stack config it reads is the real
- * path from the committed probe stack file to the guards. A program that
- * stopped calling `buildStack`, or read the wrong config key, would pass every
- * unit test of the guards and refuse nothing.
- */
+/** See program.test.comments.md, block 1. */
 
 const PROJECT = '0123456789abcdef0123456789abcdef';
 const NS = 'branchleft-ovh-copy2';

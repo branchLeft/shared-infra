@@ -43,6 +43,13 @@ services:
       # the media address's site block and its folder map (render.md, "The media address").
       # Empty until the register holds a tenant.
       - /etc/branchleft/edge-media:/etc/caddy-media:ro
+      # The routes file the edge entry program writes from the descriptor directory: one line per
+      # published name and its backend (render.md, "Tenant names are data"). Empty until a tenant
+      # is published.
+      - /etc/branchleft/edge-tenants:/etc/caddy-tenants:ro
+      # Caddy's admin socket, in a directory only root can enter (render.md, "How a change is served").
+      # Not read-only: Caddy creates the socket there. No port is published for the admin interface.
+      - /var/lib/branchleft/edge-admin:/run/caddy-admin
     depends_on:
       crowdsec:
         condition: service_started

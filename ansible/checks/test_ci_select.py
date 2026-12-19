@@ -16,6 +16,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import blocking_shards
 import ci_select
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -191,7 +192,7 @@ class SelectionTest(unittest.TestCase):
             "ansible/playbooks/app1.yml",
             "ansible/tools/pull_bootstrap.py",
             "ansible/trust/app1.yml",
-            ".github/workflows/ansible-delivery.yml",
+            ".github/workflows/release.yml",
             "README.md",
         ):
             with self.subTest(path=path):
@@ -228,30 +229,27 @@ class SelectionTest(unittest.TestCase):
         )
         self.assertEqual(own, chosen)
 
-    def test_an_owner_values_file_runs_only_the_shards_of_its_hosts_roles(self) -> None:
-        # ansible/owner_vars/HOST.yml is loaded by the HOST playbook's vars_files, so only the
-        # roles that host runs can read it. An owner-values change runs those roles and no others.
-        chosen = {shard["path"] for shard in self.pull_request("ansible/owner_vars/edge1.yml")}
-        self.assertIn("ansible/roles/ci_jump", chosen)
-        self.assertIn("ansible/roles/sweego_receiver", chosen)
-        self.assertNotIn("ansible/roles/db1_stack", chosen)
-        self.assertLess(len(chosen), len(self.shards))
-
-    def test_an_owner_values_file_runs_the_pull_roles_its_host_applies(self) -> None:
-        # Every enrolled playbook applies ansible_runtime and pull_trigger before its own roles.
-        # check_enrolment R9 keeps them off the host lists, so the selection must add them: the
-        # pull roles read owner_vars (ops1's pull_trigger_steps), and a change there must run them.
-        for host in ("edge1", "ops1"):
+    def test_an_owner_values_file_runs_no_shard_when_no_scenario_reads_it(self) -> None:
+        # No Molecule scenario reads ansible/owner_vars/HOST.yml. The offline render and the
+        # host-inputs checks read it, and they run on every pull request that touches ansible/,
+        # so a change to it selects no shard. Checked against the tree on 13 Dec 2026.
+        for host in ("demo1", "edge1", "edget", "ops1"):
             with self.subTest(host=host):
-                chosen = {
-                    shard["path"] for shard in self.pull_request(f"ansible/owner_vars/{host}.yml")
-                }
-                self.assertIn("ansible/roles/ansible_runtime", chosen)
-                self.assertIn("ansible/roles/pull_trigger", chosen)
+                self.assertEqual([], self.pull_request(f"ansible/owner_vars/{host}.yml"))
 
-    def test_an_owner_values_file_for_a_host_with_no_role_list_runs_every_shard(self) -> None:
-        # Control: a host that has no role list cannot say which shards read its file.
-        self.assertEqual(self.shards, self.pull_request("ansible/owner_vars/mx9.yml"))
+    def test_an_owner_values_file_for_a_host_with_no_role_list_runs_no_shard_either(self) -> None:
+        # A host that has no role list is no reason to run every shard: only a scenario that
+        # names the file selects a shard for it.
+        self.assertEqual([], self.pull_request("ansible/owner_vars/mx9.yml"))
+
+    def test_an_owner_values_change_beside_a_role_change_still_runs_that_role(self) -> None:
+        own = [shard for shard in self.shards if shard["path"] == "ansible/roles/egress_nat"]
+        self.assertEqual(
+            own,
+            self.pull_request(
+                "ansible/roles/egress_nat/tasks/main.yml", "ansible/owner_vars/edge1.yml"
+            ),
+        )
 
     def test_the_three_checks_files_the_shards_read_run_every_shard(self) -> None:
         # A shard that is wrongly left out is a gate that passes without running. Each file is
@@ -313,8 +311,10 @@ class SelectionTest(unittest.TestCase):
     def test_a_role_that_another_names_runs_with_it(self) -> None:
         chosen = self.pull_request("ansible/roles/backup_worker/tasks/main.yml")
         self.assertIn("ansible/roles/backup_restore", paths_of(chosen))
+        # program_and_timer names files_and_units only in its README, which is prose, so it
+        # does not run with files_and_units.
         chosen = self.pull_request("ansible/patterns/files_and_units/tasks/main.yml")
-        self.assertIn("ansible/patterns/program_and_timer", paths_of(chosen))
+        self.assertNotIn("ansible/patterns/program_and_timer", paths_of(chosen))
 
     def test_a_role_that_nothing_names_runs_alone(self) -> None:
         # The control of the test above: the closure does not widen a selection that has nothing
@@ -433,6 +433,65 @@ class TreeFixtureTest(unittest.TestCase):
 
     def test_a_deleted_role_selects_nothing_for_itself(self) -> None:
         self.assertEqual([], self.names("ansible/roles/gone/tasks/main.yml"))
+
+
+class OwnerValuesFixtureTest(unittest.TestCase):
+    """A change to a host's owner values runs the roles whose scenario names that file, only."""
+
+    def setUp(self) -> None:
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+        self.write("ansible/owner_vars/zed.yml", "zed_value: 1\n")
+        self.write("ansible/owner_vars/other.yml", "other_value: 1\n")
+        self.write(
+            "ansible/roles/reader/molecule/default/converge.yml",
+            "vars_files:\n  - ../../../owner_vars/zed.yml\n",
+        )
+        self.write("ansible/roles/other/molecule/default/converge.yml", "name: nothing\n")
+        self.write(
+            "ansible/roles/commented/molecule/default/converge.yml",
+            "# owner_vars/zed.yml is read by the reader scenario, not here\nname: nothing\n",
+        )
+        self.shards = [
+            {
+                "name": "reader",
+                "path": "ansible/roles/reader",
+                "scenario": "default",
+                "kind": "role",
+            },
+            {"name": "other", "path": "ansible/roles/other", "scenario": "default", "kind": "role"},
+            {
+                "name": "commented",
+                "path": "ansible/roles/commented",
+                "scenario": "default",
+                "kind": "role",
+            },
+        ]
+
+    def write(self, name: str, text: str) -> None:
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def names(self, *changed: str) -> list[str]:
+        chosen = ci_select.select("pull_request", list(changed), self.shards, self.root)
+        return [shard["name"] for shard in chosen]
+
+    def test_a_scenario_that_names_the_owner_values_file_runs_its_role(self) -> None:
+        self.assertEqual(["reader"], self.names("ansible/owner_vars/zed.yml"))
+
+    def test_a_comment_that_names_the_file_selects_nothing(self) -> None:
+        self.assertNotIn("commented", self.names("ansible/owner_vars/zed.yml"))
+
+    def test_an_owner_values_file_no_scenario_names_runs_no_shard(self) -> None:
+        self.assertEqual([], self.names("ansible/owner_vars/other.yml"))
+
+    def test_a_role_change_beside_an_owner_values_change_runs_both_roles(self) -> None:
+        self.assertEqual(
+            ["reader", "other"],
+            self.names("ansible/owner_vars/zed.yml", "ansible/roles/other/tasks/main.yml"),
+        )
 
 
 class CommandFixture(unittest.TestCase):
@@ -578,35 +637,135 @@ class DirectSelectionTest(unittest.TestCase):
         self.assertEqual([], ci_select.run_everything_files(["ansible/roles/x/tasks/main.yml"]))
 
 
-class DirectOutputTest(CommandFixture):
-    """The extra output lines of the command, which blocking_shards.py reads."""
+class GateCommandTest(CommandFixture):
+    """What the command prints for the shard job: a pull request runs its own files' shards."""
 
-    def run_lines(self, *args: str) -> dict[str, str]:
-        return self.run_main("--event", "pull_request", *args)[1]
+    def names(self, *files: str, event: str = "pull_request") -> tuple[str, list[str]]:
+        changed = self.changed(*files)
+        _, outputs = self.run_main("--event", event, "--changed-file", str(changed))
+        included = [s["name"] for s in json.loads(outputs["matrix"])["include"]]
+        return outputs["shards"], included
 
-    def test_a_run_everything_file_prints_the_direct_shards_and_the_files(self) -> None:
-        changed = self.changed(".yamllint", "ansible/roles/a/tasks/main.yml")
-        outputs = self.run_lines("--changed-file", str(changed))
-        self.assertEqual(["a", "b"], [s["name"] for s in json.loads(outputs["matrix"])["include"]])
-        self.assertEqual(["a"], json.loads(outputs["direct"]))
-        self.assertEqual([".yamllint"], json.loads(outputs["run_everything_files"]))
+    def test_a_run_everything_file_beside_a_role_runs_that_role_alone(self) -> None:
+        shards, names = self.names(".yamllint", "ansible/roles/a/tasks/main.yml")
+        self.assertEqual("true", shards)
+        self.assertEqual(["a"], names)
 
-    def test_no_run_everything_file_prints_neither_line(self) -> None:
-        changed = self.changed("ansible/roles/a/tasks/main.yml")
-        outputs = self.run_lines("--changed-file", str(changed))
-        self.assertNotIn("direct", outputs)
-        self.assertNotIn("run_everything_files", outputs)
+    def test_a_run_everything_file_alone_runs_no_shard_on_a_pull_request(self) -> None:
+        for file in ci_select.EVERY_SHARD:
+            if file.endswith("/"):
+                file += "x"
+            with self.subTest(file=file):
+                shards, names = self.names(file)
+                self.assertEqual("false", shards)
+                self.assertEqual([ci_select.NO_SHARD["name"]], names)
 
-    def test_unknown_changes_print_neither_line(self) -> None:
-        outputs = self.run_lines()
-        self.assertNotIn("direct", outputs)
-
-    def test_the_sweep_and_the_queue_print_neither_line(self) -> None:
-        changed = self.changed(".yamllint")
-        for event in ("schedule", "workflow_dispatch", "merge_group"):
+    def test_the_sweep_runs_every_shard_for_a_run_everything_file(self) -> None:
+        for event in ("schedule", "workflow_dispatch"):
             with self.subTest(event=event):
-                _, outputs = self.run_main("--event", event, "--changed-file", str(changed))
-                self.assertNotIn("direct", outputs)
+                self.assertEqual(("true", ["a", "b"]), self.names(".yamllint", event=event))
+
+    def test_the_merge_queue_still_selects_every_shard_for_a_run_everything_file(self) -> None:
+        # The shard job is skipped for the queue by its own condition, so this changes nothing
+        # there; the queue reads the same rule through select().
+        self.assertEqual(("true", ["a", "b"]), self.names(".yamllint", event="merge_group"))
+
+    def test_the_command_prints_no_line_for_the_advisory_tier(self) -> None:
+        changed = self.changed(".yamllint", "ansible/roles/a/tasks/main.yml")
+        _, outputs = self.run_main("--event", "pull_request", "--changed-file", str(changed))
+        self.assertEqual({"shards", "matrix"}, set(outputs))
+
+
+class GateShardsTest(unittest.TestCase):
+    """The gate's shard job, on the real tree: one role changed, that role's container tests run."""
+
+    def setUp(self) -> None:
+        self.shards = real_shards()
+
+    def gate(self, *changed: str, event: str = "pull_request") -> list[dict[str, str]]:
+        return ci_select.gate_shards(event, list(changed), self.shards, ROOT)
+
+    def test_a_run_everything_file_selects_no_container_test_on_a_pull_request(self) -> None:
+        for entry in ci_select.EVERY_SHARD:
+            path = entry + "x" if entry.endswith("/") else entry
+            with self.subTest(path=path):
+                self.assertEqual([], self.gate(path))
+
+    def test_a_run_everything_file_beside_a_role_selects_what_the_role_selects(self) -> None:
+        role = "ansible/roles/egress_nat/tasks/main.yml"
+        own = ci_select.select("pull_request", [role], self.shards, ROOT)
+        self.assertTrue(own)
+        self.assertEqual(own, self.gate(".yamllint", "ansible/requirements.txt", role))
+
+    def test_an_unrecognised_file_under_ansible_still_selects_every_shard(self) -> None:
+        # The one remaining fail-open: a new kind of file must be named before it may skip.
+        self.assertEqual(self.shards, self.gate("ansible/mystery/file.txt"))
+        self.assertEqual(self.shards, self.gate(".yamllint", "ansible/mystery/file.txt"))
+
+    def test_the_other_events_keep_the_rules_they_had(self) -> None:
+        self.assertEqual(self.shards, self.gate(".yamllint", event="schedule"))
+        self.assertEqual(self.shards, self.gate(".yamllint", event="merge_group"))
+        self.assertEqual(
+            self.shards, ci_select.gate_shards("pull_request", None, self.shards, ROOT)
+        )
+        self.assertEqual([], self.gate("ansible/harness/x.py", event="push"))
+
+    def test_select_still_answers_every_shard_for_a_run_everything_file(self) -> None:
+        # select() answers every shard when a shared file changed, for the merge queue to read; the
+        # pull request's narrower choice lives in gate_shards alone.
+        for entry in ("ansible/harness/run_harness.py", "ansible/requirements.txt", ".yamllint"):
+            with self.subTest(entry=entry):
+                chosen = ci_select.select("pull_request", [entry], self.shards, ROOT)
+                self.assertEqual(self.shards, chosen)
+
+    def test_a_change_to_a_lockout_role_selects_every_listed_scenario_of_it(self) -> None:
+        by_path: dict[str, set[str]] = {}
+        for shard in self.shards:
+            by_path.setdefault(shard["path"], set()).add(shard["name"])
+        listed = blocking_shards.read_list()
+        lockout = sorted({path for path, names in by_path.items() if names & set(listed)})
+        # A control: with no lock-out role found the loop below would prove nothing.
+        self.assertGreaterEqual(len(lockout), 8)
+        for path in lockout:
+            with self.subTest(role=path):
+                chosen = {shard["name"] for shard in self.gate(f"{path}/tasks/main.yml")}
+                missing = sorted((by_path[path] & set(listed)) - chosen)
+                self.assertEqual([], missing, f"a change to {path} must run all its lock-out tests")
+
+
+def unselected_own_shards(module: types.ModuleType) -> list[str]:
+    """Return the roles and patterns whose own change does not select all of their container tests.
+
+    The rule: a pull request that changes a file of a role or pattern runs every container test
+    of that role or pattern.
+    """
+    shards = real_shards()
+    found = []
+    for unit in sorted(paths_of(shards) - {ci_select.SKELETON}):
+        chosen = {
+            shard["name"]
+            for shard in module.gate_shards("pull_request", [f"{unit}/x"], shards, ROOT)
+        }
+        own = {shard["name"] for shard in shards if shard["path"] == unit}
+        if own - chosen:
+            found.append(unit)
+    return found
+
+
+class ChangedRoleRuleTest(unittest.TestCase):
+    """A change to role X selects X's container tests, for every role and pattern of the tree."""
+
+    def test_every_role_and_pattern_change_selects_its_own_container_tests(self) -> None:
+        unselected = unselected_own_shards(ci_select)
+        self.assertEqual(
+            [], unselected, "a change to these roles did not select their container tests"
+        )
+
+    def test_the_tree_has_roles_and_patterns_and_a_role_with_more_than_one_scenario(self) -> None:
+        # A control: an empty tree read would pass the test above.
+        shards = real_shards()
+        self.assertGreater(len(paths_of(shards)), 40)
+        self.assertGreater(len(shards), len(paths_of(shards)))
 
 
 @dataclass(frozen=True)
@@ -1049,6 +1208,209 @@ def _readable(path: Path) -> bool:
     return True
 
 
+README_CASE = Case(
+    {**PLAIN, role_file("b", "README.md"): "Uses branchleft.a for its files.\n"},
+    (role_file("a"),),
+    ["a"],
+)
+
+
+class TextReferenceTest(unittest.TestCase):
+    """A role reaches another by its text only where the text is code, never by prose."""
+
+    def selected(self, case: Case) -> list[str]:
+        return chosen_by(ci_select, case)
+
+    def test_a_readme_that_names_a_role_makes_no_link(self) -> None:
+        self.assertEqual(README_CASE.expected, self.selected(README_CASE))
+
+    def test_a_comment_that_names_a_role_makes_no_link(self) -> None:
+        for label, comment in (
+            ("a name", "# Copied from branchleft.a\n"),
+            ("a path", "# Copied from ../../a/files/x\n"),
+        ):
+            with self.subTest(comment=label):
+                case = Case({**PLAIN, role_file("b"): comment + QUIET}, (role_file("a"),), ["a"])
+                self.assertEqual(["a"], self.selected(case))
+
+    def test_a_path_to_another_role_in_a_task_is_a_link(self) -> None:
+        task = "- ansible.builtin.copy:\n    src: ../../a/files/x\n    dest: /tmp/x\n"
+        case = Case({**PLAIN, role_file("b"): task}, (role_file("a"),), ["a", "b"])
+        self.assertEqual(["a", "b"], self.selected(case))
+
+    def test_a_path_to_another_role_in_a_test_is_a_link(self) -> None:
+        test = 'PATH = "../../a/files/x"\n'
+        case = Case(
+            {**PLAIN, role_file("b", "tests/test_x.py"): test}, (role_file("a"),), ["a", "b"]
+        )
+        self.assertEqual(["a", "b"], self.selected(case))
+
+    def test_a_path_in_a_quoted_string_after_a_hash_is_a_link(self) -> None:
+        # The hash is inside a quote, so it is text, and the path after it is kept.
+        for label, text in (
+            ("yaml", 'msg: "# and ../../a/files/x"\n'),
+            ("python", 'LABEL = "#"; PATH = "../../a/files/x"\n'),
+        ):
+            with self.subTest(form=label):
+                case = Case(
+                    {**PLAIN, role_file("b", "tests/t.txt"): text}, (role_file("a"),), ["a", "b"]
+                )
+                self.assertEqual(["a", "b"], self.selected(case))
+
+    def test_a_path_in_a_triple_quoted_string_after_a_hash_line_is_a_link(self) -> None:
+        # Quotes are read one line at a time, so a line that opens with a hash inside a
+        # multi-line string must not be taken for a comment and cut.
+        text = 'TEXT = """\n  # reads ../../a/files/x\n"""\n'
+        case = Case({**PLAIN, role_file("b", "tests/t.py"): text}, (role_file("a"),), ["a", "b"])
+        self.assertEqual(["a", "b"], self.selected(case))
+
+    def test_the_caddyfile_selects_only_edge_stack_shards(self) -> None:
+        # The measured case of 12 December: a Caddyfile named in prose by 29 other roles.
+        shards = real_shards()
+        changed = "hetzner/edge-t/stack/caddy/Caddyfile"
+        chosen = ci_select.select("pull_request", [changed], shards, ROOT)
+        self.assertEqual({"ansible/roles/edge_stack"}, paths_of(chosen))
+        self.assertEqual(5, len(chosen))
+
+
+class TextReferenceSabotageTest(unittest.TestCase):
+    """The two rules of the text scan, broken in the source, each turn their case red."""
+
+    def mutant(self, marker: str, replacement: str) -> types.ModuleType:
+        source = CI_SELECT.read_text(encoding="utf-8")
+        # A marker that matched nothing, or twice, would make the mutation a no-op or a mess.
+        self.assertEqual(1, source.count(marker), marker)
+        return load_variant(source.replace(marker, replacement))
+
+    def test_reading_the_markdown_again_links_a_readme(self) -> None:
+        mutant = self.mutant(' and path.suffix != ".md"', "")
+        self.assertEqual(["a", "b"], chosen_by(mutant, README_CASE))
+        self.assertNotEqual(README_CASE.expected, chosen_by(mutant, README_CASE))
+
+    def test_reading_the_comments_again_links_a_comment(self) -> None:
+        mutant = self.mutant(
+            'without_comments_for_links(path.read_text(encoding="utf-8", errors="ignore"))',
+            'path.read_text(encoding="utf-8", errors="ignore")',
+        )
+        case = Case(
+            {**PLAIN, role_file("b"): "# Copied from branchleft.a\n" + QUIET},
+            (role_file("a"),),
+            ["a"],
+        )
+        self.assertEqual(["a"], chosen_by(ci_select, case))
+        self.assertEqual(["a", "b"], chosen_by(mutant, case))
+
+    def test_dropping_the_triple_quote_guard_loses_a_path_in_a_string(self) -> None:
+        mutant = self.mutant(
+            "    if '\"\"\"' in text or \"'''\" in text:\n        return text\n", ""
+        )
+        text = 'TEXT = """\n  # reads ../../a/files/x\n"""\n'
+        case = Case({**PLAIN, role_file("b", "tests/t.py"): text}, (role_file("a"),), ["a", "b"])
+        self.assertEqual(["a", "b"], chosen_by(ci_select, case))
+        self.assertEqual(["a"], chosen_by(mutant, case))
+
+
+class UnitSuiteLinksNothingTest(unittest.TestCase):
+    """A unit's own tests/unit may name a sibling by path or by name and links nothing.
+
+    Every unit's tests/unit runs in the lint job's units leg on each change to Ansible, so a
+    link there would only widen a selection the leg already runs.
+    """
+
+    def selected(self, name: str, text: str) -> list[str]:
+        case = Case({**PLAIN, role_file("b", name): text}, (role_file("a"),), None)
+        return chosen_by(ci_select, case)
+
+    def test_a_unit_suite_that_names_a_sibling_by_path_makes_no_link(self) -> None:
+        self.assertEqual(["a"], self.selected("tests/unit/test_x.py", 'P = "../../a/files/x"\n'))
+
+    def test_a_unit_suite_that_names_a_sibling_by_name_makes_no_link(self) -> None:
+        for label, text in (
+            ("a variable", 'VARS = ROOT / "a" / "vars"\n'),
+            ("a role name", "ROLE = branchleft.a\n"),
+        ):
+            with self.subTest(form=label):
+                self.assertEqual(["a"], self.selected("tests/unit/test_x.py", text))
+
+
+class OtherFilesStillLinkTest(unittest.TestCase):
+    """A Molecule file, a task, vars and a program under files/ that name a sibling still link."""
+
+    def test_each_file_outside_the_unit_suite_that_names_a_sibling_links(self) -> None:
+        for name in (
+            "molecule/default/verify.yml",
+            "tasks/main.yml",
+            "vars/main.yml",
+            "files/program.py",
+        ):
+            with self.subTest(file=name):
+                text = 'SRC = "../../a/files/x"\nNAME = branchleft.a\n'
+                case = Case({**PLAIN, role_file("b", name): text}, (role_file("a"),), None)
+                self.assertEqual(["a", "b"], chosen_by(ci_select, case))
+
+
+class UnitSuiteSabotageTest(unittest.TestCase):
+    """The exclusion of a unit's tests/unit, broken in the source, turns its case red."""
+
+    def test_reading_the_unit_suite_again_links_a_sibling(self) -> None:
+        source = CI_SELECT.read_text(encoding="utf-8")
+        marker = " and not in_unit_suite(path, unit)"
+        self.assertEqual(1, source.count(marker), marker)
+        mutant = load_variant(source.replace(marker, ""))
+        case = Case(
+            {**PLAIN, role_file("b", "tests/unit/test_x.py"): 'P = "../../a/files/x"\n'},
+            (role_file("a"),),
+            None,
+        )
+        self.assertEqual(["a"], chosen_by(ci_select, case))
+        self.assertEqual(["a", "b"], chosen_by(mutant, case))
+
+
+class UnitsLegTest(unittest.TestCase):
+    """Premise: the lint job's units leg runs every role's unit tests on every change to Ansible."""
+
+    def setUp(self) -> None:
+        self.lines = (
+            (ROOT / ".github" / "workflows" / "ansible.yml")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        )
+
+    def job(self, name: str) -> list[str]:
+        """The lines of the job named ``name``, from its key to the next job."""
+        start = self.lines.index(f"  {name}:")
+        end = next(
+            (i for i in range(start + 1, len(self.lines)) if re.match(r"  \S", self.lines[i])),
+            len(self.lines),
+        )
+        return self.lines[start:end]
+
+    def step(self, name: str) -> list[str]:
+        """The lines of the step whose ``- name:`` is ``name``, to the next step."""
+        lines = self.job("lint")
+        start = lines.index(f"      - name: {name}")
+        end = next(
+            (i for i in range(start + 1, len(lines)) if lines[i].startswith("      - ")),
+            len(lines),
+        )
+        return lines[start:end]
+
+    def test_the_lint_job_runs_on_every_change_to_ansible(self) -> None:
+        self.assertIn("    if: needs.discover.outputs.ansible == 'true'", self.job("lint"))
+
+    def test_every_role_test_step_runs_in_the_units_leg_whatever_changed(self) -> None:
+        step = self.step("Run every role's unit tests")
+        self.assertIn("        if: matrix.part == 'units'", step)
+        self.assertTrue(
+            any(line.endswith("run_role_unit_tests.py ansible'") for line in step),
+            "the step must give run_role_unit_tests.py the ansible directory and no list of roles",
+        )
+
+    def test_the_typed_module_steps_run_in_the_units_leg_whatever_changed(self) -> None:
+        step = self.step("Run the typed_module pattern's unit tests")
+        self.assertIn("        if: matrix.part == 'units'", step)
+
+
 class RealTreeScanTest(unittest.TestCase):
     """The structured scan on this repository, where one new templated name must not slip by."""
 
@@ -1164,6 +1526,53 @@ class SabotageTest(unittest.TestCase):
     def test_dropping_the_symlink_edge_narrows_the_case(self) -> None:
         marker = "            self.reach(unit, {owner}, relative, inside_root)\n"
         self.prove(marker, "            pass\n", LINK_CASE, ["a"])
+
+
+class ChangedRoleSabotageTest(unittest.TestCase):
+    """The rule above, broken in the source for one role, turns its test red naming that role."""
+
+    GATE_RETURN = "    return select(event, changed, shards, root) if own is None else own\n"
+
+    def mutant_for(self, unit: str) -> types.ModuleType:
+        source = CI_SELECT.read_text(encoding="utf-8")
+        # A marker that matched nothing, or twice, would make the mutation a no-op or a mess.
+        self.assertEqual(1, source.count(self.GATE_RETURN))
+        dropped = (
+            "    chosen = select(event, changed, shards, root) if own is None else own\n"
+            f'    return [shard for shard in chosen if shard["path"] != "{unit}"]\n'
+        )
+        return load_variant(source.replace(self.GATE_RETURN, dropped))
+
+    def test_the_unbroken_selector_leaves_nothing_unselected(self) -> None:
+        self.assertEqual([], unselected_own_shards(load_variant(CI_SELECT.read_text("utf-8"))))
+
+    def test_a_selector_that_drops_one_role_is_found_whichever_role_it_is(self) -> None:
+        for unit in (
+            "ansible/roles/egress_nat",
+            "ansible/roles/pull_trigger",
+            "ansible/roles/host_baseline",
+            "ansible/roles/mx1_stack",
+            "ansible/patterns/typed_module",
+        ):
+            with self.subTest(unit=unit):
+                self.assertEqual([unit], unselected_own_shards(self.mutant_for(unit)))
+
+    def test_a_selector_that_drops_a_lockout_role_fails_the_lockout_test(self) -> None:
+        mutant = self.mutant_for("ansible/roles/ci_jump")
+        shards = real_shards()
+        chosen = mutant.gate_shards("pull_request", ["ansible/roles/ci_jump/x"], shards, ROOT)
+        names = {shard["name"] for shard in chosen}
+        listed = set(blocking_shards.read_list())
+        scenarios = {s["name"] for s in shards if s["path"] == "ansible/roles/ci_jump"}
+        self.assertTrue((scenarios & listed) - names)
+
+    def test_a_selector_that_selects_every_shard_for_a_shared_file_is_found(self) -> None:
+        source = CI_SELECT.read_text(encoding="utf-8")
+        marker = "    own = direct_selection(event, changed, shards, root)\n"
+        self.assertEqual(1, source.count(marker))
+        mutant = load_variant(source.replace(marker, "    own = None\n"))
+        chosen = mutant.gate_shards("pull_request", [".yamllint"], real_shards(), ROOT)
+        self.assertNotEqual([], chosen, "a run-everything file must select no container test")
 
 
 if __name__ == "__main__":

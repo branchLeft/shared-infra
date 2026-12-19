@@ -31,7 +31,7 @@ The source of truth is the directory `hetzner/edge/stack` (the link `files/stack
 **What it does not do.**
 
 - It never runs `docker compose up`. The unit `branchleft-compose@edge.service` is the only path that does (`up -d --remove-orphans --wait`, no force-recreate), and the role only restarts it. `branchleft-deploy` restarts the same unit when the image digest changes, so `edge.image.env` is in no fingerprint.
-- It never writes `/etc/branchleft/edge.image.env` (`branchleft-deploy` does) and never writes `/etc/branchleft/edge.env` (the owner places it). No value of `edge.env` comes into the Ansible run or its log; "Environment semantics" below says which processes read the file on the host. Only its sha256 comes back, for the Compose fingerprint, so a rotated key reaches the containers by restarting the unit, which recreates them. Every task that handles that hash has `no_log: true`.
+- It never writes `/etc/branchleft/edge.image.env` (`branchleft-deploy` does) and writes `/etc/branchleft/edge.env` only on edge-t, where the owner's opt-in makes it when it is absent ("Generated secrets file"). On edge1 the owner places it (RUNBOOK-edge step 3), and this role never writes it there. No value of `edge.env` comes into the Ansible run or its log; "Environment semantics" below says which processes read the file on the host. Only its sha256 comes back, for the Compose fingerprint, so a rotated key reaches the containers by restarting the unit, which recreates them. Every task that handles that hash has `no_log: true`.
 - It never restarts Caddy for a config change, and it does not apply a posture flip. A posture flip (`docker restart` of Caddy, RUNBOOK-edge 10a) stays an owner step, verified by step 8a.
 - It starts no unit that is not enabled, installs no package, and removes nothing outside `crowdsec/acquis.d`. It restarts the unit for no change to the unit's drop-in.
 - It has no saved-file or rollback path (see "Rollback").
@@ -63,6 +63,7 @@ The paths, the stamp names, the classes and the pin pattern are constants in `va
 - `/opt/branchleft/edge`, `crowdsec` and `crowdsec/acquis.d`: root:root, mode 0755. Every file in them: root:root, mode 0644. A container reads its bind-mounted configuration as its own user, so a tighter mode would break it. The shell copy this role replaces made the same modes (rsync `--no-owner --no-group --chmod=u=rwX,go=rX`).
 - `/etc/systemd/system/branchleft-compose@edge.service.d` (0755) and `override.conf` in it (0644, root:root), and one `systemctl daemon-reload` when that file changed or systemd holds an older one ("The unit's drop-in").
 - `/var/lib/branchleft` (0755; monitoring_stack creates it in the same mode, so whichever runs first creates it) and the three stamps in it (0600).
+- The tenant profile only, after the stack ("The tenant edge's entry files"): `/var/lib/branchleft/edge-descriptors` and `/etc/branchleft/edge-tenants` (root:root, 0755), `/usr/local/sbin/branchleft-edge-entry` (root:root, 0755), `/etc/branchleft/edge-zones.json` (root:root, 0644) and `/etc/branchleft/edge-targets.json` (root:root, 0644).
 - Candidates, while the role runs, in `/var/lib/branchleft/edge.candidate` (root, 0700), removed at the end of every run, a failed one included. A leftover would make the next check-mode run report a change.
 - The Caddyfile on a host that has none is created by the locked module, root:root 0644, before it is written, so Docker never creates a directory where the file is expected (the directory `caddy/` is created first, from `edge_stack_dirs`).
 - Calls: `docker run --rm` (validate, nothing contacted, no certificate issued), `docker compose ... config -q`, `systemctl restart/is-active`, `docker compose ... restart crowdsec`, `docker compose ... exec` (read-backs, `caddy reload`, `cscli lapi status`). Compose is always given the project directory and both env files, exactly as the unit has them, so `${IMAGE}` and the required keys interpolate.
@@ -80,11 +81,31 @@ The role delivers one of two stacks, chosen by `edge_stack_profile`, and every p
 | `estate` | edge1          | `hetzner/edge/stack` (`files/stack`)          | the eight named in `edge_stack_crowdsec_files`, and every file in `crowdsec/acquis.d`                                                           |
 | `tenant` | edge-t (edget) | `hetzner/edge-t/stack` (`files/stack-tenant`) | the seven named in `edge_stack_tenant_crowdsec_files` (no verified-session parser, no Nextcloud profile), and every file in `crowdsec/acquis.d` |
 
-The tenant stack is its own because the estate's names the estate's hostnames in its Caddyfile and in four CrowdSec files, and a tenant edge serves names that are data, not repository text. Its files, and why each differs, are in `hetzner/edge-t/render.md`. The profile is a play variable of the host's playbook (`playbooks/edget.yml`, not yet wired); a host that sets nothing is the estate.
+The tenant stack is its own because the estate's names the estate's hostnames in its Caddyfile and in four CrowdSec files, and a tenant edge serves names that are data, not repository text. Its files, and why each differs, are in `hetzner/edge-t/render.md`. The profile is a play variable of the host's playbook: `playbooks/edget.yml` sets `edge_stack_profile: tenant` (pinned for edget in `checks/check_enrolment.py`, `HOST_PLAY_VARS`); a host that sets nothing is the estate.
 
 How it works: for `tenant`, `tasks/main.yml` includes `_run.yml` with `edge_stack_source_dir`, `edge_stack_crowdsec_files` and `edge_stack_dirs` set to the tenant's as task vars of that include, before any task reads the stack (a `set_fact` would stay on the host and reach the next run of the role in the same play, and a caller's own `edge_stack_source_dir` does not move the tenant profile), and the locked module reads back only the CrowdSec files of the profile (its `crowdsec_files` argument). A stack that belongs to the other profile is refused by the existing classification before anything is changed: the tenant profile refuses the estate's stack for the two files it has no class for, and the estate profile refuses the tenant's for the named files it lacks (`molecule/default/verify.yml`, case `p15t`). `tests/unit/test_tenant_profile.py` holds the tenant class lists to the tenant stack directory.
 
 Named limit: nothing in the role stops a play from setting `edge_stack_profile: tenant` on edge1. The estate's stack would then be refused as above, so the host is left as it was; the playbooks are the owner's review.
+
+### The tenant edge's entry files
+
+The tenant profile also makes what the edge entry program needs, so that the program (`hetzner/edge-t/entry/branchleft_edge_entry.py`, the only writer of the tenant descriptors and the routes file) can run on edge-t. The tasks are `tasks/_tenant_entry.yml`, included last in `tasks/_run.yml` for the tenant profile, so only a switched-on role reaches them and only after the stack's own run. A refusal in that run (no pin, no secrets file) stops the role before these tasks, and the estate profile never reaches them.
+
+| What                               | Path                                    | Owner and mode | Who reads it                                                                                                                                  |
+| ---------------------------------- | --------------------------------------- | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| The descriptor directory           | `/var/lib/branchleft/edge-descriptors`  | root, `0755`   | The certificate check, when it is added to the stack. The program writes it.                                                                  |
+| The routes directory               | `/etc/branchleft/edge-tenants`          | root, `0755`   | Caddy, through the read-only mount in `hetzner/edge-t/stack/compose.yml`.                                                                     |
+| The program (a link into `files/`) | `/usr/local/sbin/branchleft-edge-entry` | root, `0755`   | `sudo`, once the `edge_entry` role grants one account that one program.                                                                       |
+| The zone file                      | `/etc/branchleft/edge-zones.json`       | root, `0644`   | The program, which refuses with exit 3 while it is absent. Public values only.                                                                |
+| The targets file                   | `/etc/branchleft/edge-targets.json`     | root, `0644`   | The program, which refuses with exit 3 while it is absent or not root's. The tenant app host addresses (`appHostIps`), from the address plan. |
+
+Both directories are empty until a tenant is published, and an empty descriptor directory serves no name. Nothing here starts, enables or runs the program, and no account, key or sudoers line is made: those are the `edge_entry` role's. The paths and the zone values are constants in `vars/main.yml` (`edge_stack_entry_*`), not inputs. The program holds its own copy of the three paths, the stack's Compose file mounts the routes directory, and the demo broker's environment template holds the zone values; `tests/unit/test_tenant_entry_files.py` holds each pair equal. The program's first line names `/usr/bin/python3`, which is what `sudo` runs it with. The zone file is written with `to_nice_json`, so a changed value is a visible change in the plan.
+
+In check mode the tasks report what they would change and fail on no host state: `file` and `copy` plan a directory or file that is absent as a change, so the first plan shows every task as changed and a second plan shows none.
+
+Case `p36` of the `envgen` scenario proves it in a container: a plan on a host with none of it makes none; the estate profile, a switched-off role and a run that refuses a stack of the other profile place none; the tenant profile places all four with the owners and modes above, the program byte for byte the repository's and the zone file holding the declared values; a second run and a plan of the configured host write nothing (same inode and time); and a changed mode, program or zone file is left alone by a plan and put back by a run.
+
+The directory a read-only mount of the certificate check will see, and the check's answers (403 for a name nobody published), belong to the check's own change.
 
 ### The unit's drop-in
 
@@ -243,10 +264,34 @@ Named limits. The files are placed before the deploy program takes the deploy lo
 A role reaches a host only through the gated workflow (ANS-17), never by running `ansible-playbook` by hand. `playbooks/edge1.yml` applies this role after `host_baseline` (which installs Docker), `ci_login` and `deploy_tooling` (which installs the `branchleft-deploy` wrapper that writes `edge.image.env` and the `branchleft-compose@.service` template unit). A merge changes no host; the gated run does, after the owner approves it. The owner order for the first live apply is:
 
 1. edge1's bootstrap (the owner's step).
-2. The owner places `/etc/branchleft/edge.env` (root, 0600). The role asserts it and fails the run loudly until it is there.
+2. The owner places `/etc/branchleft/edge.env` (root, 0600). The role asserts it and fails the run loudly until it is there. (On edge-t the role makes this file itself; see "Generated secrets file".)
 3. `branchleft-deploy` writes `edge.image.env` with the live digest.
 4. The check-mode output for edge1 is put on the PR before the approval; every class that would be acted on is named in it.
 5. The gated run on `main`. It installs the edge unit's drop-in itself ("The unit's drop-in"), so nothing else needs to have placed it. The first apply adopts the host's existing files where they equal `hetzner/edge/stack` and acts only on a class that differs (see "Adoption"): if the plan job shows a Caddy restart rather than an adoption, reject the apply and read the difference first.
+
+### The first apply on edge-t
+
+`playbooks/edget.yml` applies this role with `edge_stack_profile: tenant`, after `deploy_verifier` and `deploy_tooling` (class `internal`: only edge1 names `gateway`). Those two roles install the deploy wrapper and the compose unit, so on a host that has had neither, nothing writes `edge.image.env` before this role's check of it. The role reads before it changes anything, so what it refuses leaves the host as it was, and the delivery drops that host from the apply (`skip-failed-hosts`) without holding the others back.
+
+edge-t's owner file, `owner_vars/edget.yml`, holds `edge_stack_enabled: false`, the owner's switch. While it is false, the role's two task includes are skipped on edge-t, so the plan has no edge stack tasks and reads, changes and refuses nothing here; the other roles on edge-t still run. The switch defaults to true in the role, so edge1 (which has no such key) applies the role as before. The owner turns edge-t on by setting the key to `true` in `owner_vars/edget.yml` (a pull request, then the gated run). From then on the steps below apply exactly as they do on edge1, including the refusal of a missing secrets file.
+
+1. The plan refuses at "Refuse a pin that is not exactly one IMAGE line holding a digest" until the owner has a pin on the host, and at "Refuse a secrets file that is missing" until `/etc/branchleft/edge.env` (root, 0600) is there. On edge-t that file is generated by this role in the same run, before the check (see below), so only the mailbox is the owner's to supply.
+2. With both in place, the first apply adopts each class whose files equal `hetzner/edge-t/stack`, acts only on a class that differs (the Compose class restarts `branchleft-compose@edge.service`, the Caddy class reloads Caddy, the CrowdSec class restarts CrowdSec), and places the files and leaves the Compose class `pending` if the unit is not enabled.
+3. Read the plan before approving it: a Caddy restart rather than an adoption means a difference to read first.
+
+### Generated secrets file
+
+The rule is one line: edge-t's `/etc/branchleft/edge.env` is generated on the host; edge1's is still hand-placed.
+
+`edge_stack_generate_env` (default false) is the owner's opt-in. edge-t's playbook sets it true, and edge1's does not, so edge1 never runs the generation tasks at all: `_run.yml` includes them only when the option is on. With it on and the file absent, the role:
+
+1. refuses, before anything is made, unless `edge_stack_acme_email` (the owner's mailbox in `owner_vars/edget.yml`) is a plain address; an empty placeholder stops the run with nothing written;
+2. makes a 32-byte bouncer key on the host with `openssl rand -hex 32`;
+3. writes `/etc/branchleft/edge.env` root:root mode 0600 with `CROWDSEC_BOUNCER_KEY` and `ACME_EMAIL`, once, with `force: false`.
+
+Compose hands the same `CROWDSEC_BOUNCER_KEY` to the Caddy service and to the CrowdSec service, which registers the bouncer `caddy` from `BOUNCER_KEY_caddy` at start, so the bouncer and the LAPI it authenticates to hold one key from one file. The generating and writing tasks are `no_log` and `diff: false`, and no task prints the key.
+
+A file that is there, of any content, is never regenerated and its key is never rotated: the generation is due only while the file is absent, and the existing refusal of a file that is missing, not a plain file, not root's or not mode 0600 still applies to it. In check mode a file that would be generated is not planned further, as for a first delivery.
 
 ## How to change it safely
 

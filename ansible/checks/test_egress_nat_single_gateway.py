@@ -15,6 +15,9 @@ ANSIBLE = ROOT / "ansible"
 SWITCH = "egress_nat_gateway_enabled"
 CLASS_KEY = "deploy_tooling_host_class"
 ROLE = "egress_nat"
+REGISTER_ROWS = yaml.safe_load(
+    (ROOT / "ansible" / "checks" / "third_party_images.yml").read_text(encoding="utf-8")
+)["images"]
 # Every host that may be a gateway, and the network it is the gateway of. A new gateway is a
 # new row here, in the same owner-merged change that adds its pin to HOST_PLAY_VARS.
 GATEWAYS = {"edge1": "estate", "edget": "tenants"}
@@ -109,14 +112,30 @@ class EgressNatSingleGateway(unittest.TestCase):
         )
         self.assertEqual(
             set(row) - {CLASS_KEY, SWITCH},
-            {"edge_firewall_nat_source", "edge_firewall_enforce"},
+            {
+                "edge_firewall_nat_source",
+                "edge_firewall_enforce",
+                "edge_stack_generate_env",
+                "deploy_tooling_third_party_register",
+            },
         )
 
-    def test_the_checker_table_pins_edget_to_exactly_the_switch_and_its_journal_retention(
+    def test_the_checker_table_pins_edget_to_the_switch_its_tooling_class_and_the_rest(
         self,
     ) -> None:
+        # The switch and the journal retention are the gateway's; the tooling class is internal
+        # (only edge1 names gateway) and the edge stack's profile is the tenant's. The generated
+        # secrets file opt-in (edge_stack_generate_env) is on edge-t and edge1 (the row above).
         self.assertEqual(
-            HOST_PLAY_VARS["edget"], {SWITCH: True, "host_baseline_journal_retention_days": 30}
+            HOST_PLAY_VARS["edget"],
+            {
+                SWITCH: True,
+                CLASS_KEY: "internal",
+                "edge_stack_profile": "tenant",
+                "edge_stack_generate_env": True,
+                "host_baseline_journal_retention_days": 30,
+                "deploy_tooling_third_party_register": REGISTER_ROWS,
+            },
         )
 
     # (b) one gateway per network, and no host outside the listed gateways.

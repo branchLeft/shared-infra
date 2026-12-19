@@ -28,12 +28,7 @@ import {
 } from './pageRegister';
 import { renderAlertmanagerTemplate, renderAlertRules } from './render';
 
-/**
- * The owner ruled on 26 Nov that a ban never pages, so the register holds the
- * edge-ban entry dormant and no owned-ban route is rendered. The tests of the
- * owned-ban route below still run against this register with that one entry
- * live, so a page a later ruling restores starts from a route already proven.
- */
+/** See pageRegister.test.comments.md, block 1. */
 const EDGE_BAN_PAGING: readonly PageRegisterEntry[] = PAGE_REGISTER.map((entry) =>
   entry.id === 'edge-ban' ? { ...entry, dormant: false } : entry
 );
@@ -83,12 +78,7 @@ describe('PAGE_REGISTER', () => {
   });
 });
 
-/**
- * The stopped demo reaper is registered before the reaper exists, so its
- * entry must be dormant: a live entry would put its alertname in the page
- * route while no rule can ever raise it. These tests prove a dormant entry
- * does not page, and that dormancy alone is what keeps it off the route.
- */
+/** See pageRegister.test.comments.md, block 2. */
 describe('the stopped-demo-reaper entry', () => {
   const reaper = PAGE_REGISTER.find((entry) => entry.id === 'stopped-demo-reaper');
 
@@ -139,12 +129,7 @@ describe('the stopped-demo-reaper entry', () => {
   });
 });
 
-/**
- * The secret-scanning page is posted to ntfy by a scheduled workflow, not by
- * Alertmanager. Its entry must therefore leave every Alertmanager check and
- * route exactly as it found them: these tests prove it, and that the checks
- * still bite on an Alertmanager entry with the same shape.
- */
+/** See pageRegister.test.comments.md, block 3. */
 describe('the secret-scanning-alert entry', () => {
   const SECRET_ENTRY_ID = 'secret-scanning-alert';
   const withoutSecretEntry = PAGE_REGISTER.filter((entry) => entry.id !== SECRET_ENTRY_ID);
@@ -729,12 +714,7 @@ describe('renderAlertmanagerTemplate wired to the page register', () => {
   });
 });
 
-/**
- * The control sabotage the issue names: a page-severity alert with no
- * register entry must be a build failure. `findUnregisteredPageSeverityAlerts`
- * is the mechanism; these tests prove it catches the gap and, separately,
- * that it says nothing about the estate as the register stands today.
- */
+/** See pageRegister.test.comments.md, block 4. */
 describe('findUnregisteredPageSeverityAlerts', () => {
   it('says nothing about a properly registered page-severity alert', () => {
     const rules = [
@@ -810,12 +790,7 @@ describe('findUnregisteredPageSeverityAlerts', () => {
   });
 });
 
-/**
- * The opposite direction to the block above: a live Alertmanager entry whose
- * alertname no `severity: page` rule raises would register a route for a page
- * that never fires. Each live entry must carry such a rule in the rendered
- * rules, or a named exemption saying who raises it instead.
- */
+/** See pageRegister.test.comments.md, block 5. */
 describe('findLiveEntriesWithoutPageRule', () => {
   const rulesRaising = (alertName: string) =>
     [
@@ -986,13 +961,7 @@ function childRoutes(template: string): string[] {
   return blocks;
 }
 
-/**
- * Alertmanager's route walk for `labels` over the rendered template: every
- * child in order, the first match wins unless it says `continue`, and the
- * root receiver applies only when no child matched. Settings a child leaves
- * out come from the root. Ported from the Python walker that tests the
- * committed template.
- */
+/** See pageRegister.test.comments.md, block 6. */
 function walkRoutes(template: string, labels: Readonly<Record<string, string>>): RouteDelivery[] {
   const root = template.slice(template.indexOf('\nroute:\n'), template.indexOf('\n  routes:\n'));
   const rootGroupBy = routeGroupBy(root, '  ') ?? [];

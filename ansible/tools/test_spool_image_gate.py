@@ -1,9 +1,4 @@
-"""Tests for the gate that stops the demo1 bootstrap while the mail spool's image is not there.
-
-Fixtures are real `docker image inspect` output. Each bad state is refused with its own reason
-code, and a pass-everything stand-in must go red on each. The pattern and service are held to the
-demo1_egress_spool role.
-"""
+"""See test_spool_image_gate.comments.md, block 1."""
 
 from __future__ import annotations
 

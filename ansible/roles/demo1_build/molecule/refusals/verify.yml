@@ -76,7 +76,7 @@
 
     - name: Look at the staged release
       ansible.builtin.stat:
-        path: /opt/branchleft/demo-host/releases/3c48e4ee6b16aa54d6dce393b43b5c978ac594db/demo-host/provision/render_slot_sudoers.py
+        path: /opt/branchleft/demo-host/releases/eef44a82c7cf4f0a010bc6977b37bb5c12991bbe/demo-host/provision/render_slot_sudoers.py
         follow: false
         checksum_algorithm: sha256
       register: demo1_build_verify_generator
@@ -113,7 +113,7 @@
     # The token cases put back the token file prepare placed, in every outcome.
     - name: Look at the DNS token file after the cases
       ansible.builtin.stat:
-        path: /etc/branchleft/secrets/demo-dns-caddy-demo1-wildcard
+        path: /etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard
         follow: false
         get_checksum: false
         get_mime: false

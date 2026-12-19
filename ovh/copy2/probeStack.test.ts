@@ -8,14 +8,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { PROBE_PREFIX, type Settings } from './configGuard';
 import { buildStack } from './stack';
 
-/**
- * The committed probe stack file, read as the engine would read it. It carries
- * the owner's project id. The first tests pin that the committed file names a
- * well-formed id, that the program refuses the UNSET marker and any other value
- * the environment may carry, accepts a well-formed id only when the config and
- * the environment agree, and refuses a mismatch, a missing variable and a
- * malformed id.
- */
+/** See probeStack.test.comments.md, block 1. */
 
 const NS = 'branchleft-ovh-copy2';
 const FILE = join(__dirname, 'Pulumi.probe.yaml');

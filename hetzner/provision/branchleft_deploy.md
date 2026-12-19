@@ -333,8 +333,9 @@ lists, and that a sidecar not named for its stack is refused.
 `localhost`. On a Docker Hub namespace, `prom:5000/mysqld-exporter` is another
 registry named `prom`, so the port stays in the name and matches no table entry.
 
-Not covered: a `COMPOSE_FILE` or `COMPOSE_PROFILES` set in
-`/etc/branchleft/<stack>.env` (a root-owned file nothing here writes); what a
+Not covered by this image check: a `COMPOSE_PROFILES` set in
+`/etc/branchleft/<stack>.env` (`COMPOSE_FILE` there is refused, see
+"refuse_nextcloud_target"); what a
 Compose file's image does once running; and the gap between this read and the
 unit's own. The files are read here, and `docker compose up` reads them again at
 start. They are root-owned, so closing the gap needs a second writer. It could be
@@ -483,6 +484,37 @@ at apply. The first check gates the rest.
 
 Until check 2 passes, a tenant deploy that lands is refused, which is the
 intended failure.
+
+## refuse_nextcloud_target
+
+Nextcloud shares a host with deployed stacks and is not a deploy target. The unit's
+`docker compose up --remove-orphans`, run under Nextcloud's project name, would
+remove its containers; a stack naming one of its volumes would mount its data. The
+refusal runs first in `deploy()`, before the attestation check, the lock, the pin
+write and any restart.
+
+It refuses:
+
+- a stack called by Nextcloud's project name;
+- any `COMPOSE_*` variable other than `COMPOSE_PROFILES` in
+  `/etc/branchleft/<stack>.env`, which the unit reads and a render in the stack
+  directory does not (`COMPOSE_PROJECT_NAME`, `COMPOSE_FILE`, `COMPOSE_ENV_FILES`),
+  and an environment file that cannot be read;
+- a Nextcloud project or volume name, or a `container:` reference to a Nextcloud
+  container, in any key or string of the model Compose renders for the stack.
+
+Compose does the reading, so `compose.yaml` taking precedence over `compose.yml`,
+override files, `include:` and a project `.env` are seen as the unit sees them. Two
+renders are walked. The interpolated one gets the unit's environment (the pin, then
+the stack's file): without it Compose prints `name: ${P}` as the project `p`. It
+drops a volume that nothing mounts, which the `--no-interpolate` render keeps.
+
+The interpolated model holds secrets. It is parsed in memory, never logged, and a
+refusal prints only the matched name. A render that fails refuses the deploy.
+
+Not covered: systemd's backslash and quote-joining rules in the environment file,
+which `read_env_file` does not reproduce; and a bind mount of a directory above
+Nextcloud's volumes, which names none of them.
 
 ## LOCK_TIMEOUT_ENV_VAR
 

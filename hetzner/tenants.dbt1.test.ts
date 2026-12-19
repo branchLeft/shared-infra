@@ -2,11 +2,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 
 import { type Created, installTenantsMocks, ofType, settle, TYPES } from './tenants.fixtures';
 
-/**
- * The tenants program with `dbt1Enabled` on: db-t1, the shared MySQL host, as
- * a private-only server on the tenants network. A separate file from
- * `tenants.test.ts` because the program reads its config once, at import.
- */
+/** See tenants.dbt1.test.comments.md, block 1. */
 
 let created: Created[] = [];
 let plan: typeof import('@branchleft/hetzner-host');

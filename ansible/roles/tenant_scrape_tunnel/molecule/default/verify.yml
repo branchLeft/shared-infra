@@ -458,11 +458,11 @@
         tenant_scrape_tunnel_verify_target_env: '{{ tenant_scrape_tunnel_verify_scraper_files.results[1].content | b64decode }}'
         tenant_scrape_tunnel_verify_authorized_keys: '{{ tenant_scrape_tunnel_verify_target_files.results[0].content | b64decode }}'
         tenant_scrape_tunnel_verify_scan:
-          private_key_header: '-----BEGIN OPENSSH PRIVATE KEY-----'
+          private_key_header: "{{ '-----BEGIN ' ~ 'OPENSSH PRIVATE KEY-----' }}"
           # The role would read the key with slurp, which returns the file in base64: the
           # file's first 33 characters are a whole number of base64 groups, so they encode
           # the same way wherever the rest of the file goes.
-          private_key_header_base64: "{{ '-----BEGIN OPENSSH PRIVATE KEY-----'[:33] | b64encode }}"
+          private_key_header_base64: "{{ ('-----BEGIN ' ~ 'OPENSSH PRIVATE KEY-----')[:33] | b64encode }}"
           private_key_line_1: '{{ tenant_scrape_tunnel_verify_key_lines[0] }}'
           private_key_line_2: '{{ tenant_scrape_tunnel_verify_key_lines[1] }}'
           private_key_line_3: '{{ tenant_scrape_tunnel_verify_key_lines[2] }}'

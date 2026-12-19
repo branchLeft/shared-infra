@@ -10,6 +10,7 @@ the daemon does, and permitrootlogin prohibit-password prints as without-passwor
 from __future__ import annotations
 
 import glob
+import os
 import sys
 
 KNOWN = {
@@ -39,6 +40,9 @@ KEX_KNOWN = {
 DEFAULT_CONFIG = "/etc/ssh/sshd_config"
 DUMP_LOG = "/var/lib/host_baseline_test/sshd-dumps"
 USAGE_STATUS = 64
+# A case writes a path into this file to model a configuration that is valid only while that file
+# exists (another file depends on it): -t of the whole configuration fails while it is missing.
+NEEDED_LOG = "/var/lib/host_baseline_test/needed-dropin"
 
 
 class Reader:
@@ -138,6 +142,12 @@ def main(argv: list[str]) -> int:
         return 1
     if reader.status != 0:
         return reader.status
+    if config == DEFAULT_CONFIG and os.path.exists(NEEDED_LOG):
+        with open(NEEDED_LOG, encoding="utf-8") as needed:
+            path = needed.read().strip()
+        if not os.path.exists(path):
+            print(f"{config}: a file this configuration needs is missing", file=sys.stderr)
+            return 255
     if mode == "dump":
         # Each dump is logged, so a case can show whether the role asked for the settings at all.
         with open(DUMP_LOG, "a", encoding="utf-8") as log:

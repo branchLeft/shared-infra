@@ -1,18 +1,4 @@
-/**
- * The estate's three shared media buckets, as data and as pure policy.
- *
- * The design is `ghost-platform-docs/21-storage-decision.md`, decision 1 ("Buckets")
- * and "One Hetzner project per storage key". The access policy here is the same
- * statement set as `ghost-platform/infra/provisioning/scripts/render-shared-media-buckets.py`,
- * the renderer that prints it today; this module is its Pulumi-side twin and must
- * stay statement-for-statement equal to it. Nothing in this file talks to Hetzner.
- *
- * Why there is no `Principal: *` write or delete anywhere: the buckets are public
- * for reads only (`GetObject`, `GetObjectVersion`, by unsigned URL). Every other
- * right is named to one key, and the key is alone in its own Hetzner project,
- * because object ownership is by project and a bucket policy cannot tell two keys
- * of one project apart.
- */
+/** See mediaBuckets.comments.md, block 1. */
 
 export const SHARED_BUCKET_NAMES = [
   'branchleft-shared-media-1',
@@ -57,12 +43,7 @@ export const LISTING_ACTIONS = [
   's3:ListBucketMultipartUploads',
 ] as const;
 
-/**
- * Bucket configuration actions the parser accepts, minus the listing reads
- * (`LISTING_ACTIONS` handles those). Mirrors `BUCKET_CONFIGURATION_ACTIONS` in
- * `ghost-platform/infra/provisioning/scripts/bucketpolicy.py`. Every name here is
- * one the engine's parser knows: one unknown name rejects the whole document.
- */
+/** See mediaBuckets.comments.md, block 2. */
 export const CONFIGURATION_ACTIONS = [
   's3:GetBucketPolicy',
   's3:PutBucketPolicy',

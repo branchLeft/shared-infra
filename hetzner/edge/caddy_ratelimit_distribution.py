@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 """Print the request distribution per client address and minute of a Caddy JSON access log.
 
-Reads the log on stdin. Used by the pre-apply go/no-go check in
-hetzner/RUNBOOK-edge.md. It prints counts and percentiles only, never a client
-address, so client IPs stay on the host.
+See caddy_ratelimit_distribution.comments.md, block 1.
 """
 
 from __future__ import annotations

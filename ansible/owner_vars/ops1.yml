@@ -31,6 +31,7 @@
 #
 # control_plane_db_identity_hostnames is not set here. With it unset the identity step refuses
 # by name.
+#
 pull_trigger_steps:
   - id: migrate
     tag: control_plane_db_migrate
@@ -41,12 +42,22 @@ pull_trigger_steps:
   - id: provision
     tag: control_plane_db_provision
     word: PROVISION-OPS1
-control_plane_db_apps_image: 'ghcr.io/branchleft/portal-apps@sha256:258eea0c9dab3f76edb8352ea3a69279b8826b3e0776f14d9e4f62ab9533ad4c'
-control_plane_app_image: 'ghcr.io/branchleft/portal-apps@sha256:258eea0c9dab3f76edb8352ea3a69279b8826b3e0776f14d9e4f62ab9533ad4c'
+control_plane_db_apps_image: 'ghcr.io/branchleft/portal-apps@sha256:35fc4f3267721529675aa7b67a1050f6d8416eb694fb8cb0ca731af4f362864f'
+control_plane_app_image: 'ghcr.io/branchleft/portal-apps@sha256:35fc4f3267721529675aa7b67a1050f6d8416eb694fb8cb0ca731af4f362864f'
 #
 # The provisioning API's switch (ws#4526). true runs the API on the pinned image above (PROVISIONING_SCALE=1);
 # the apply makes the two provisioning credentials on the host when their files are absent. Absent or false keeps the API off.
 control_plane_provisioning_enabled: true
+#
+# The demo lifecycle worker's broker address: the address a container on ops1 reaches the demo broker
+# on, through the broker_tunnel_client forward. It is Docker's default bridge address on ops1, which no
+# other host or public side routes to. Public text, not a secret.
+demo_lifecycle_broker_url: 'http://172.17.0.1:18090'
+#
+# The control-plane backup's nightly timer on ops1 (control_plane_backup role, README): on, so the 02:40 UTC run
+# dumps portal and zitadel, proves the copy in a throwaway restore, seals it and ships the ciphertext to
+# backup copy 1. A production apply: the owner's merge of this line starts the nightly copy.
+control_plane_backup_timer_enabled: true
 #
 # The step account's route (the ci_step_login role). ci_step_login_key is the public half of the
 # step key the owner's deployment environment holds the private half of; the host keeps it as the
@@ -94,3 +105,9 @@ provisioning_controller_host_db_t1_host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AA
 health_collector_host_hosts:
   - name: app-t1
     address: '10.20.1.201'
+#
+# The broker tunnel (the broker_tunnel_client role): demo1's public IPv4 address and its sshd host
+# key, 'ssh-ed25519 <base64>' with no comment. Both are public. Empty text keeps the tunnel off; set
+# them together. The host key is the delivery look demo1-ssh-host-key.
+broker_tunnel_client_demo1_address: ''
+broker_tunnel_client_demo1_host_key: ''

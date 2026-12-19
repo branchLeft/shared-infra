@@ -303,6 +303,60 @@ def verify_attestation_offline(image: str, signer: str, *, run=subprocess.run) -
     print(f"branchleft-deploy: verified {image} attested by {signer} (offline)", file=sys.stderr)
 
 
+# The third-party images this host is delivered by push and checks by digest. The deploy_tooling
+# role renders them on the host from ansible/checks/third_party_images.yml: this host's rows with
+# route push and check digest, as {"images": [{"image": "<name>@sha256:<digest>"}, ...]}.
+THIRD_PARTY_IMAGES = "/etc/branchleft/third_party_images.json"
+THIRD_PARTY_FILE_LIMIT = 256 * 1024
+
+
+def push_image_rows(path: str | None = None) -> frozenset[str]:
+    """Return the image references this host is delivered by push, read as root-owned data.
+
+    A missing file is no rows. A file that is a link, not a regular file, hard linked, not owned
+    by root, group or world writable, too large, or not that shape is refused, as the offline
+    staging is: the rows decide what this host runs.
+    """
+    path = THIRD_PARTY_IMAGES if path is None else path
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return frozenset()
+    except OSError as error:
+        raise DeployError(
+            f"{path} cannot be opened ({error.strerror or error}) or is a link; refusing a "
+            "third-party image without its push row"
+        ) from None
+    with os.fdopen(descriptor, "rb") as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise DeployError(f"{path} is not a regular file; refusing a third-party image")
+        if info.st_nlink != 1:
+            raise DeployError(f"{path} is hard linked; refusing a third-party image")
+        if info.st_uid != OFFLINE_OWNER_UID:
+            raise DeployError(f"{path} is not owned by root; refusing a third-party image")
+        if info.st_mode & 0o022:
+            raise DeployError(f"{path} is group or world writable; refusing a third-party image")
+        if info.st_size > THIRD_PARTY_FILE_LIMIT:
+            raise DeployError(f"{path} is larger than {THIRD_PARTY_FILE_LIMIT} bytes; refusing a third-party image")
+        data = handle.read(THIRD_PARTY_FILE_LIMIT + 1)
+    if len(data) > THIRD_PARTY_FILE_LIMIT:
+        raise DeployError(f"{path} is larger than {THIRD_PARTY_FILE_LIMIT} bytes; refusing a third-party image")
+    try:
+        document = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise DeployError(f"{path} is not JSON; refusing a third-party image") from None
+    rows = document.get("images") if isinstance(document, dict) else None
+    if not isinstance(rows, list):
+        raise DeployError(f"{path} has no images list; refusing a third-party image")
+    images: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("image"), str):
+            raise DeployError(f"{path} has a row that is not {{'image': ...}}; refusing a third-party image")
+        images.add(row["image"])
+    return frozenset(images)
+
+
 def verify_attestation(image: str, *, stack: str, run=subprocess.run) -> bool:
     """Verify a registered image's attestation before anything touches the host.
 
@@ -325,6 +379,13 @@ def verify_attestation(image: str, *, stack: str, run=subprocess.run) -> bool:
     signer = ATTESTED_IMAGES.get(name)
     if signer is None:
         if name in UNATTESTED_STACK_IMAGES.get(stack, frozenset()):
+            return False
+        if image in push_image_rows():
+            print(
+                f"branchleft-deploy: {image} is a third-party image delivered by push and "
+                "checked by its digest; it is not attested",
+                file=sys.stderr,
+            )
             return False
         raise DeployError(
             f"{name} is not a registered image and stack {stack!r} has no reviewed "
@@ -640,11 +701,17 @@ DOCKER = "/usr/bin/docker"
 COMPOSE_RENDER_ARGV = (
     "compose", "--profile", "*", "config", "--format", "json", "--no-interpolate",
 )
+# The same, with `${...}` resolved as the unit resolves it, for refuse_nextcloud_target.
+COMPOSE_RESOLVED_ARGV = ("compose", "--profile", "*", "config", "--format", "json")
 
 # Nothing is inherited. No COMPOSE_* variable of the caller can change which file
 # is read, and Compose needs neither the daemon nor the network to render.
 COMPOSE_RENDER_ENV = {"PATH": "/usr/bin:/bin", "HOME": "/root", "LC_ALL": "C"}
 COMPOSE_RENDER_TIMEOUT = 60.0
+
+# How much of a failed render's stderr reaches the journal: its first lines, each bounded.
+COMPOSE_REASON_LINES = 10
+COMPOSE_REASON_CHARS = 300
 
 # What the rendered model may carry at its top level. `models` and anything new
 # pull artifacts this program does not know to look at, so they refuse.
@@ -655,17 +722,24 @@ MODEL_REFUSED_SERVICE_KEYS = frozenset({"build", "extends", "provider", "models"
 
 
 def render_compose(
-    directory: str, *, run=subprocess.run, docker: str = DOCKER, env=None
+    directory: str,
+    *,
+    run=subprocess.run,
+    docker: str = DOCKER,
+    env=None,
+    interpolate=False,
+    env_values: frozenset[str] = frozenset(),
 ) -> dict:
     """The stack's Compose model, parsed in memory. Nothing it prints is logged: it can hold inline values."""
     try:
         result = run(
-            [docker, *COMPOSE_RENDER_ARGV],
+            [docker, *(COMPOSE_RESOLVED_ARGV if interpolate else COMPOSE_RENDER_ARGV)],
             cwd=directory,
             env=COMPOSE_RENDER_ENV if env is None else env,
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            errors="replace",
             check=False,
             timeout=COMPOSE_RENDER_TIMEOUT,
         )
@@ -675,9 +749,10 @@ def render_compose(
             "refusing to deploy images it could not list"
         ) from None
     if result.returncode != 0:
+        reason = compose_failure_reason(result.stderr, interpolate=interpolate, env_values=env_values)
         raise DeployError(
             f"`docker compose config` failed in {directory} (exit {result.returncode}); "
-            "refusing to deploy images it could not list. Run it there by hand to read why"
+            f"refusing to deploy images it could not list. {reason}"
         )
     try:
         model = json.loads(result.stdout)
@@ -689,6 +764,34 @@ def render_compose(
             "refusing to deploy"
         )
     return model
+
+
+# A `failed to read <path>: line N:` line names a file and a line; what follows it is the
+# file's content, which can be a secret with no key beside it.
+_FAILED_TO_READ = re.compile(r"^\s*(failed to read .+?): line (\d+):")
+
+
+def compose_failure_reason(stderr: str | None, *, interpolate: bool, env_values: frozenset[str]) -> str:
+    """What a failed render says about itself, safe for the journal. Stdout is never an input.
+
+    Only the no-interpolate render's stderr is shown: the resolved render's stderr can
+    carry env values with no key beside them. Each of the first lines is taken raw, then
+    a line that holds an env value is replaced whole, a `failed to read` line is cut to its
+    path and line, and the rest is redacted and trimmed.
+    """
+    if interpolate:
+        return "its stderr is not logged, as the resolved render can carry env values; run it there by hand to read why"
+    reasons = []
+    for raw in [line for line in (stderr or "").splitlines() if line.strip()][:COMPOSE_REASON_LINES]:
+        if any(value in raw for value in env_values):
+            reasons.append(f"{REDACTED} (line carries a value from the stack's env file)")
+            continue
+        cut = _FAILED_TO_READ.match(raw)
+        line = f"{cut.group(1)}: line {cut.group(2)}" if cut else raw
+        reasons.append(redact_diagnostic_line(line).strip()[:COMPOSE_REASON_CHARS])
+    if not reasons:
+        return "compose printed no reason on stderr; run it there by hand to read why"
+    return "compose said: " + " | ".join(reasons)
 
 
 def _holds_image_mount(node) -> bool:
@@ -1042,6 +1145,102 @@ def restart_diagnosis(
     return text
 
 
+# Nextcloud shares ops1 and is not a deploy target. These are its compose project
+# and volume names as hetzner/nextcloud1/stack/compose.yml declares them, and
+# test_branchleft_deploy.py holds them to that file. Docker prefixes a named
+# volume with its project, so both forms are refused.
+NEXTCLOUD_PROJECTS = frozenset({"nextcloud1"})
+NEXTCLOUD_VOLUMES = frozenset({"nextcloud-app", "nextcloud-db"})
+NEXTCLOUD_NAMES = NEXTCLOUD_PROJECTS | NEXTCLOUD_VOLUMES | frozenset(
+    f"{project}_{volume}" for project in NEXTCLOUD_PROJECTS for volume in NEXTCLOUD_VOLUMES
+)
+# A whole Nextcloud name, or a `container:` reference to one of its containers, which
+# mounts its volumes (`volumes_from`) or joins its namespaces without naming them.
+NEXTCLOUD_REFERENCE = re.compile(
+    r"(?<![\w.-])(?:"
+    + "|".join(re.escape(name) for name in sorted(NEXTCLOUD_NAMES, key=len, reverse=True))
+    + r")(?![\w.-])|\bcontainer:(?:"
+    + "|".join(re.escape(name) for name in sorted(NEXTCLOUD_PROJECTS))
+    + r")[-_]"
+)
+
+# The only COMPOSE_* variable a stack's environment file may set. Others can change
+# which files, or which project, the unit's `docker compose up` acts on.
+ALLOWED_STACK_COMPOSE_VARIABLES = frozenset({"COMPOSE_PROFILES"})
+
+
+def nextcloud_reference(node) -> str | None:
+    """The first Nextcloud name in any key or string of a rendered Compose model."""
+    if isinstance(node, str):
+        match = NEXTCLOUD_REFERENCE.search(node)
+        return match.group(0) if match else None
+    if isinstance(node, dict):
+        children = [*node.keys(), *node.values()]
+    elif isinstance(node, list):
+        children = node
+    else:
+        return None
+    for child in children:
+        found = nextcloud_reference(child)
+        if found:
+            return found
+    return None
+
+
+def refuse_nextcloud_target(
+    stack: str, image: str, *, config_dir: str = CONFIG_DIR, stack_dir: str = STACK_DIR
+) -> None:
+    """Refuse a deploy that Compose resolves to Nextcloud's project or volumes.
+
+    See branchleft_deploy.md, "refuse_nextcloud_target".
+    """
+    if stack in NEXTCLOUD_PROJECTS:
+        raise DeployError(
+            f"stack {stack!r} is Nextcloud's compose project; "
+            "Nextcloud is not a deploy target, refusing to deploy"
+        )
+    env_path = os.path.join(config_dir, f"{stack}.env")
+    try:
+        stack_env = read_env_file(env_path)
+    except (OSError, UnicodeDecodeError) as error:
+        raise DeployError(
+            f"could not read {env_path} ({type(error).__name__}), so the project the unit "
+            "would run cannot be checked against Nextcloud's; refusing to deploy"
+        ) from None
+    refused = sorted(
+        key
+        for key in stack_env
+        if key.startswith("COMPOSE_") and key not in ALLOWED_STACK_COMPOSE_VARIABLES
+    )
+    if refused:
+        raise DeployError(
+            f"{env_path} sets {', '.join(refused)}, which can point the unit's "
+            "`docker compose up` at another project, such as Nextcloud's; refusing to deploy"
+        )
+    compose_file = compose_file_path(stack, stack_dir)
+    if not os.path.exists(compose_file):
+        return  # deploy() refuses this itself, and nothing starts.
+    # The unit's environment: the pin, then the stack's own file, which wins.
+    unit_env = {**COMPOSE_RENDER_ENV, "IMAGE": image, **stack_env}
+    directory = os.path.dirname(compose_file)
+    # Both renders: only the resolved one has the names the unit will use, and only
+    # the unresolved one keeps a volume that is declared and not yet mounted.
+    stack_env_values = frozenset(
+        value for value in stack_env.values() if len(value) >= DIAGNOSIS_MIN_SECRET_VALUE
+    )
+    for interpolate in (True, False):
+        model = render_compose(
+            directory, env=unit_env, interpolate=interpolate, env_values=stack_env_values
+        )
+        found = nextcloud_reference(model)
+        if found:
+            # Only the matched name is printed: the resolved model holds secrets.
+            raise DeployError(
+                f"the Compose model of {directory} names {found!r}, a Nextcloud project "
+                "or volume; Nextcloud is not a deploy target, refusing to deploy"
+            )
+
+
 def deploy(
     stack: str,
     image: str,
@@ -1055,6 +1254,8 @@ def deploy(
 ) -> None:
     validate_stack_name(stack)
     validate_image_ref(image)
+    # First, before any check that reaches the network, and so before anything starts.
+    refuse_nextcloud_target(stack, image, config_dir=config_dir, stack_dir=stack_dir)
     # Before the lock, the compose read, the pin write and any restart: a
     # refusal here leaves the pin file and the running stack exactly as they were.
     verify_attestation(image, stack=stack, run=run)

@@ -9,6 +9,7 @@
 # mailbox through the Stalwart that mx1_stack brings up.
 - host_inputs
 - host_baseline
+- owner_login_keys
 - mx1_stack
 - mail_reconcilers
 - mx1_abuse_page

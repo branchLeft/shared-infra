@@ -676,11 +676,7 @@ describe.skipIf(!dockerUp)(caddyTitle, { timeout: 180_000 }, () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// The two log paths the site `log` block does not cover: Caddy's default logger.
-// A handler that fails (here a refused upstream, 502) writes an `http.log.error`
-// line, and a request whose Host matches no site writes its own line. Both go to
-// stderr, so to the container log. See render.md "defaultLogDirective".
+// See breakGlassToken.test.comments.md, block 1.
 
 /**
  * The global options' own `log { }` block (Caddy's default logger) as the renderer

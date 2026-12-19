@@ -56,24 +56,18 @@ class SpoolAgreeError(Exception):
 
 
 def refuse(message: str) -> NoReturn:
-    """Stop the check with a message.
-
-    See test_demo1_egress_spool_agree.comments.md, block 2.
+    """Stop the check with a message. See test_demo1_egress_spool_agree.comments.md, block 2.
 
     Raises:
-        SpoolAgreeError: always, carrying the message.
-    """
+        SpoolAgreeError: always, carrying the message."""
     raise SpoolAgreeError(message)
 
 
 def yaml_of(path: Path) -> object:
-    """Return the parsed YAML of a file.
-
-    See test_demo1_egress_spool_agree.comments.md, block 3.
+    """Return the parsed YAML of a file. See test_demo1_egress_spool_agree.comments.md, block 3.
 
     Raises:
-        SpoolAgreeError: when the file cannot be read as YAML.
-    """
+        SpoolAgreeError: when the file cannot be read as YAML."""
     document, problem = load_yaml(path)
     if problem is not None:
         raise SpoolAgreeError(problem)
@@ -81,13 +75,10 @@ def yaml_of(path: Path) -> object:
 
 
 def mapping_of(value: object) -> dict[str, object]:
-    """Return a YAML mapping.
-
-    See test_demo1_egress_spool_agree.comments.md, block 4.
+    """Return a YAML mapping. See test_demo1_egress_spool_agree.comments.md, block 4.
 
     Raises:
-        SpoolAgreeError: when the value is not a mapping.
-    """
+        SpoolAgreeError: when the value is not a mapping."""
     if not isinstance(value, dict):
         refuse("expected a YAML mapping")
     return cast("dict[str, object]", value)

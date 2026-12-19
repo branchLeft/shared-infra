@@ -22,6 +22,10 @@ from check_enrolment import (
 LOADER = "host_inputs"
 ROW_VAR = "host_inputs_required_by_host"
 OPTIONAL_VAR = "host_inputs_optional_by_host"
+ESCROW_VAR = "host_inputs_escrow_by_host"
+# The only escrow class an input may carry today (the owner's ruling of 18 Dec 2026).
+# A class added later is an edit here.
+ESCROW_ALLOWED = frozenset(("all",))
 SET_TASK_PREFIX = "Set each input"
 VALUE_EXPRESSION = "{{{{ host_inputs_doc['{key}'] | default(omit) }}}}"
 # Keys that make a task skippable, ignorable, or re-routable. None may appear on any task. A
@@ -96,6 +100,12 @@ def optional_of(ansible: Path) -> dict[str, list[str]]:
     return {host: _names(names) for host, names in _mapping(doc.get(OPTIONAL_VAR)).items()}
 
 
+def escrow_of(ansible: Path) -> dict[str, dict[str, object]]:
+    """The escrow class of each row input, by host and name. Values are kept as written."""
+    doc = _mapping(_read(ansible / "roles" / LOADER / "vars" / "main.yml"))
+    return {host: _mapping(classes) for host, classes in _mapping(doc.get(ESCROW_VAR)).items()}
+
+
 def _top_tasks(ansible: Path) -> list[dict[str, object]]:
     doc = _read(ansible / "roles" / LOADER / "tasks" / "main.yml")
     return [_mapping(entry) for entry in doc] if isinstance(doc, list) else []
@@ -157,6 +167,27 @@ def _check_optional(
         for name in names:
             if name not in rows[host]:
                 findings.append(f"{label}: {name} is not in the host's row")
+
+
+def _check_escrow(
+    rows: dict[str, list[str]], escrow: dict[str, dict[str, object]], findings: list[str]
+) -> None:
+    """Every row input carries an escrow class, the allowed one, and nothing else is classed."""
+    for host, names in sorted(rows.items()):
+        classes = escrow.get(host, {})
+        for name in names:
+            if name not in classes:
+                findings.append(f"escrow {host}: {name} has no escrow class in {ESCROW_VAR}")
+            elif classes[name] not in ESCROW_ALLOWED:
+                findings.append(
+                    f"escrow {host}: {name} has escrow class {classes[name]!r}, not allowed"
+                )
+        for name in classes:
+            if name not in names:
+                findings.append(f"escrow {host}: {name} is classed but is not in the host's row")
+    for host in sorted(escrow):
+        if host not in rows:
+            findings.append(f"escrow {host}: the host has no row in {ROW_VAR}")
 
 
 def _check_rows(
@@ -275,6 +306,7 @@ def problems(ansible: Path) -> list[str]:
         findings.append(f"vars/main.yml: {ROW_VAR} holds no host")
     optional = optional_of(ansible)
     _check_optional(rows, optional, findings)
+    _check_escrow(rows, escrow_of(ansible), findings)
     _check_rows(ansible, rows, optional, findings)
     _check_set_task(_top_tasks(ansible), rows, findings)
     _check_tasks(ansible, findings)
@@ -327,12 +359,11 @@ class RealTree(unittest.TestCase):
                     "backup_restore_state_copy_tenant_endpoint",
                     "backup_restore_state_copy_tenant_region",
                     "backup_restore_state_copy_tenant_access_key_id",
-                    "broker_tunnel_client_demo1_address",
-                    "broker_tunnel_client_demo1_host_key",
                     "control_plane_portal_support_smtp_password",
                     "provisioning_controller_host_edge1_jump_user",
                     "provisioning_controller_host_edget_jump_user",
                     "provisioning_controller_host_demo_tenant_owner_email",
+                    "ring_controller_host_ledger_writer_key",
                 ],
                 "db1": [
                     "db1_stack_exporter_password",
@@ -369,12 +400,11 @@ class RealTree(unittest.TestCase):
             {
                 "edge1": ["ntfy_pager_mx1_token", "ci_jump_user"],
                 "ops1": [
-                    "broker_tunnel_client_demo1_address",
-                    "broker_tunnel_client_demo1_host_key",
                     "control_plane_portal_support_smtp_password",
                     "provisioning_controller_host_edge1_jump_user",
                     "provisioning_controller_host_edget_jump_user",
                     "provisioning_controller_host_demo_tenant_owner_email",
+                    "ring_controller_host_ledger_writer_key",
                 ],
                 "edget": ["ci_jump_user", "ci_jump_spool_user"],
                 "mx1": ["mx1_abuse_page_token"],
@@ -397,6 +427,7 @@ class RealTree(unittest.TestCase):
                 LOADER,
                 "host_baseline",
                 "host_look",
+                "owner_login_keys",
                 "breakglass_grant_host",
                 "deploy_verifier",
                 "website_app1",
@@ -447,6 +478,7 @@ class Mutations(unittest.TestCase):
             "broker_tunnel_client",
             "export_bundler",
             "provisioning_controller_host",
+            "ring_controller_host",
             "health_collector_host",
         ):
             shutil.copytree(real / "roles" / role, self.ansible / "roles" / role, ignore=leave_out)
@@ -554,6 +586,22 @@ class Mutations(unittest.TestCase):
             "      ci_jump_user_renamed:\n",
         )
         self._expect("ci_jump_user is optional but no role on edge1's list declares it")
+
+    def test_a_row_input_with_no_escrow_class_is_found(self) -> None:
+        self._edit(
+            "roles/host_inputs/vars/main.yml",
+            "    db1_grants_ops1_host: all\n",
+            "",
+        )
+        self._expect("escrow db1: db1_grants_ops1_host has no escrow class")
+
+    def test_an_escrow_class_other_than_all_is_found(self) -> None:
+        self._edit(
+            "roles/host_inputs/vars/main.yml",
+            "    db1_grants_ops1_host: all\n",
+            "    db1_grants_ops1_host: none\n",
+        )
+        self._expect("escrow db1: db1_grants_ops1_host has escrow class 'none'")
 
     def test_a_protected_name_in_a_row_is_found(self) -> None:
         self._edit(

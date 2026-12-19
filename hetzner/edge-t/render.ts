@@ -29,16 +29,18 @@ import {
   renderMediaCaddyfileSections,
   type MediaShard,
 } from './media';
+import {
+  renderTenantHttpsBlock,
+  tenantAdminOption,
+  tenantGlobalOptions,
+  tenantRedirectLines,
+} from './tenants';
 
 // Why: the tenant edge's profile of the estate renderer. Pure strings, committed to
 // stack/. It takes no hostname and no registry: every name it serves is a tenant's and
 // is data this repository does not hold. See render.md §"The tenant profile".
 
-/**
- * The tenant edge's posture, spelled out and not borrowed from the estate's
- * `POSTURE`: an incident that puts the estate edge back to detect-only must not
- * move this one, and the reverse. The values are the estate's today.
- */
+/** See render.comments.md, block 1. */
 export const TENANT_POSTURE: EdgePosture = {
   crowdsec: 'enforcing',
   rateLimit: 'enforcing',
@@ -58,11 +60,7 @@ const TENANT_BANNER = [
   '# Regenerate with `npm run render` in hetzner/. Hand edits are overwritten.',
 ].join('\n');
 
-/**
- * Puts this profile's banner on a file the estate renderer made. It refuses a
- * file that does not begin with the estate's banner, so a change to that banner
- * fails here and is never carried onto this edge by accident.
- */
+/** See render.comments.md, block 2. */
 function tenantBanner(text: string): string {
   if (!text.startsWith(`${ESTATE_BANNER}\n`)) {
     throw new Error('the estate renderer no longer begins its files with its banner');
@@ -70,15 +68,7 @@ function tenantBanner(text: string): string {
   return `${TENANT_BANNER}\n${text.slice(ESTATE_BANNER.length + 1)}`;
 }
 
-/**
- * The tenant edge's Caddyfile: the estate's global options and its two probe
- * listeners, one metrics listener, and the one catch-all. The catch-all answers
- * every request whose Host no tenant block claims with `UNKNOWN_HOST_STATUS`,
- * behind the throttle and the CrowdSec bouncer so a scanner walking names is
- * counted and banned, and not behind AppSec, which has nothing to inspect on a
- * request that is refused. Tenant site blocks are data the edge reconciles
- * from the tenant hostname descriptors and are not rendered here.
- */
+/** See render.comments.md, block 3. */
 export function renderTenantCaddyfile(
   posture: EdgePosture = TENANT_POSTURE,
   shards: readonly MediaShard[] = MEDIA_SHARDS
@@ -89,6 +79,7 @@ export function renderTenantCaddyfile(
       ...logDirective(ACCESS_LOG),
       'route {',
       ...protectionChain(posture, UNKNOWN_HOST_ZONE, { appsec: 'none' }).map((line) => `\t${line}`),
+      ...tenantRedirectLines().map((line) => `\t${line}`),
       `\trespond "${UNKNOWN_HOST_BODY}" ${UNKNOWN_HOST_STATUS}`,
       '}',
     ],
@@ -103,12 +94,15 @@ export function renderTenantCaddyfile(
     ),
     probeBlock(posture, `:${PROBE_PORT}`, 'probe_per_ip', PROBE_MARKER_BARE),
     metricsBlock(),
+    renderTenantHttpsBlock(posture),
   ];
   const options = globalOptions();
   const lines = [
     ...TENANT_BANNER.split('\n'),
     ...options.slice(0, -1),
     ...mediaGlobalOptions(),
+    ...tenantAdminOption(),
+    ...tenantGlobalOptions(),
     ...options.slice(-1),
   ];
   for (const block of blocks) {
@@ -144,11 +138,7 @@ export function renderTenantHubAdminProbingPostoverflow(): string {
   return tenantBanner(renderHubAdminProbingPostoverflow());
 }
 
-/**
- * The admin-interface probing scenario, with no hostname list: every site this edge
- * serves is a tenant's Ghost, so a 403 or 404 on the Ghost admin API prefix is never
- * counted, on any name (`render.md`, "Host scope of the Ghost files").
- */
+/** See render.comments.md, block 4. */
 export function renderTenantAdminProbingScenario(): string {
   return tenantBanner(renderAdminProbingScenario(EVERY_HOST));
 }
@@ -168,12 +158,7 @@ export function renderTenantSimulation(): string {
   return tenantBanner(renderSimulation());
 }
 
-/**
- * Every generated file of the tenant stack, by its path under `stack/`. The
- * hand-written files (`compose.yml`, `crowdsec/config.yaml.local`) are not here.
- * `ansible/roles/edge_stack` classifies the same paths
- * (`edge_stack_tenant_crowdsec_files`), and its unit test holds the two lists equal.
- */
+/** See render.comments.md, block 5. */
 export function renderTenantStack(
   posture: EdgePosture = TENANT_POSTURE
 ): ReadonlyMap<string, string> {

@@ -1,0 +1,457 @@
+name: Release
+
+# Releases the tip of main to the delivered hosts. Three things start a run: a push to main, the
+# backstop schedules at 00:30, 06:30, 12:30 and 18:30 UTC, and a manual run with a justification.
+# A run reads the clock when it starts: the day window is 08:00 to 20:00 UTC. Before go-live
+# (NIGHT_DELIVERY is True in release_steps.py) a push, a scheduled start and a follow-on deliver at
+# night as they do by day. With NIGHT_DELIVERY False, a push, a scheduled start or a follow-on that
+# lands at night delivers nothing and says why. A manual run by a person may release at night only
+# when the nightly sweep (ansible.yml) finished green at this same commit, whatever NIGHT_DELIVERY
+# says. A day release does not wait for the sweep.
+#
+# A host that fails is not a reason to stop the others. The calls skip a host whose plan fails
+# (skip-failed-hosts: true) and carry on past a failed apply (continue-past-failed-apply: true). True
+# applies the servers in waves, the jump servers last, every failure named and the run red. Decided
+# 18 Dec on the owner's delegation, with its pros and cons stated. The guards that stay: the plan-diff
+# gate, `only-hosts` one server at a time for a change that needs an order, and a page on any failure.
+# The check that holds both settings is check_delivery.py `release`.
+# Rules: ansible/checks/check_delivery.py `release` (which reads this file), ansible/checks/
+# release_steps.py and release_gate.py (which the steps call).
+#
+# The one switch is DELIVERY_ENABLED in ansible/checks/release_steps.py (True, pinned by
+# test_release_steps.py): the decide job prints it as the output `switch`, and every later job runs
+# only when that output is `on`. With the switch off, a run does only the first job: it reads,
+# prints what it would do in the run summary, and stops.
+#
+# Carrying a merge. A merge that lands while a release is busy is not dropped by the run that found
+# the busy one: that run is refused, says which run it waited for, and stays green. Its follow-on
+# job starts one run of main's tip whenever main's tip is not the commit this run was started on,
+# and, while NIGHT_DELIVERY is False, the time is in the day window, unless this run's own delivering
+# job failed. A failed release is carried by a new push or a manual start. A scheduled start
+# delivers nothing while the newest run that delivered has failed, so a merge whose release failed
+# waits for one of those. A release whose plan GitHub's queue replaces with the drift check's plan
+# ends red and waits the same way, for the next merge or a manual start. Two runs at the same tip are
+# harmless: the second is refused while the first delivers, or finds every host at its target.
+#
+# An unreadable list of the other runs is read three times in all, ten seconds apart. If the last
+# read fails too, the job ends red and says nothing was delivered by this run and that the next
+# push carries the merge. A refusal because an older run is busy stays green.
+#
+# The jobs, in order:
+#   decide        reads main and every host tag, holds no secret, and prints the host lists. A list
+#                 with no host is the word `none`, never an empty value: an empty `only-hosts`
+#                 means every host downstream. It also prints `changes`: `no` when every host is
+#                 already at the target, `yes` otherwise.
+#   deliver       plans every host and applies only the routine hosts, through ansible-hosts.
+#   approve       the wait for the owner, in release-approval (no secret). It runs only by day and
+#                 only when a host that is held would change. Its first step re-reads the held
+#                 hosts' tags and refuses if any moved.
+#   deliver-held  runs only when approve passed: plans again and applies only the held hosts.
+#   cut           writes the tag of each routine host that settled, never a held host's, through
+#                 release_cut.py, in release-cut.
+#   cut-held      writes the tag of each held host that settled, only when approve passed in this
+#                 same run: a clean plan alone never clears a hold.
+#   follow-on     after deliver and cut have ended, starts the next release when main moved on
+#                 since this run read it. It holds no secret and reaches no host.
+#   follow-on-held after approve, deliver-held and cut-held have ended, only when approve succeeded or
+#                 failed (never when it was skipped or cancelled): the same check, for a merge that
+#                 landed while the held hosts waited.
+#
+# When decide finds every host already at its target (`changes` is `no`), deliver, approve,
+# deliver-held, cut and cut-held are skipped. Only decide and the follow-on jobs run, and no job
+# after decide reaches a host.
+#
+# Only the first attempt of a run may release. A re-run of failed jobs would reuse the approval and
+# the lists of the attempt before it, so every job after decide stops on a later attempt (the call
+# jobs are skipped, the two cut jobs fail with a message saying to start a new run).
+#
+# Overlap: decide reads the older runs of this workflow on main (by the job names below, which
+# release_steps.py JOB_NAMES holds equal). While an older run has a deliver, deliver-held, cut or
+# cut-held job not finished, this run delivers nothing and says which run. An older run that is
+# between jobs is read again for two minutes before it counts. An older run that only waits for the
+# owner at approve, or has only follow-on jobs left, does not block; its recheck refuses if a newer
+# release tagged one of its held hosts, and its follow-on carries any merge it could not. Anything
+# unreadable is retried as above, then refused.
+#
+# Only this workflow delivers on a push. Two deliveries that can both tag would let a push apply a
+# commit a release had already tagged, so check_delivery.py refuses a switch that is on beside any
+# other workflow that delivers on a push.
+#
+# This file sets no workflow-level concurrency group: a newer run's plan must stay readable. The
+# reusable workflow's own groups (ansible-plan-<repo>, ansible-apply-<repo>-ansible-hosts) queue one
+# plan and one apply per repository, and a queued plan is replaced by a newer queued plan, so a
+# release's plan can be replaced by a later one and the run then ends red with nothing applied.
+#
+# Waiting deliveries are not cancelled. The one exception is the approve job, which cancels an
+# older approve job still waiting for the owner: a newer release has passed its deliver job, which
+# needs a green plan, so it replaces that approval. The two follow-on jobs hold `actions: write`
+# only to start the next run of this workflow; they hold no environment and no secret, and the
+# script they run cancels, reruns and deletes nothing. Pinned by scripts/test_workflow_concurrency.py.
+#
+# Every job's token is the least it needs, every action is pinned to a commit, and no `run:` holds
+# an expression: values reach a script only through `env:`. TARGET is always github.sha, the
+# commit this run was started on, never a branch name or a fresh read of main.
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '30 0 * * *'
+    - cron: '30 6 * * *'
+    - cron: '30 12 * * *'
+    - cron: '30 18 * * *'
+  workflow_dispatch:
+    inputs:
+      expedite:
+        description: Why this release must not wait for the next scheduled one. It is written to the run summary.
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  decide:
+    name: Decide what this release does
+    # Pinned until the harness is verified on the next Ubuntu LTS image (ansible/README.md, "The
+    # CI runner image pin"); the other runner jobs of this file are pinned the same way.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # One decide runs at a time; the newest waits, and GitHub drops an older waiting one. Never
+    # cancels a running decide: a run that has begun reading is left to finish.
+    concurrency:
+      group: release-decide
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      switch: ${{ steps.decide.outputs.switch }}
+      changes: ${{ steps.decide.outputs.changes }}
+      window: ${{ steps.decide.outputs.window }}
+      routine_only: ${{ steps.decide.outputs.routine_only }}
+      held_only: ${{ steps.decide.outputs.held_only }}
+      held_hosts: ${{ steps.decide.outputs.held_hosts }}
+      held_tags: ${{ steps.decide.outputs.held_tags }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          fetch-tags: true
+
+      # split reads main's tip and every host tag from this checkout.
+      - name: Fetch main and every host tag
+        run: git fetch --force --tags origin '+refs/heads/main:refs/remotes/origin/main'
+
+      - name: Decide
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          TARGET: ${{ github.sha }}
+          REPOSITORY: ${{ github.repository }}
+          EXPEDITE: ${{ inputs.expedite }}
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: python3 ansible/checks/release_steps.py decide
+
+  deliver:
+    name: Plan every host, apply the routine hosts
+    needs: [decide]
+    # An empty list is never passed on: only-hosts empty means every host.
+    if: >-
+      needs.decide.outputs.switch == 'on'
+      && github.run_attempt == 1
+      && needs.decide.outputs.changes == 'yes'
+      && needs.decide.outputs.routine_only != ''
+    permissions:
+      contents: read
+      actions: read
+    uses: branchLeft/github-workflows/.github/workflows/ansible-gated-apply.yml@v2.2.1
+    with:
+      environment: ansible-hosts
+      plan-environment: ansible-plan
+      push-playbook: ansible/playbooks/demo1.yml
+      role-directories: |
+        roles/*
+        patterns/*
+      python-paths: harness checks tools
+      role-test-command: harness/run_harness.py
+      run-shards-on-delivery: false
+      skip-failed-hosts: true
+      continue-past-failed-apply: true
+      only-hosts: ${{ needs.decide.outputs.routine_only }}
+    secrets:
+      ssh_hosts: ${{ secrets.SSH_HOSTS }}
+      ssh_known_hosts: ${{ secrets.SSH_KNOWN_HOSTS }}
+      ssh_check_key: ${{ secrets.SSH_CHECK_KEY }}
+      ssh_host_check_keys: ${{ secrets.SSH_HOST_CHECK_KEYS }}
+      ssh_push_hosts: ${{ secrets.SSH_PUSH_HOSTS }}
+      ssh_jump_host: ${{ secrets.SSH_JUMP_HOST }}
+      ssh_jump_key: ${{ secrets.SSH_JUMP_KEY }}
+      ssh_jump2_host: ${{ secrets.SSH_JUMP2_HOST }}
+      ssh_jump2_key: ${{ secrets.SSH_JUMP2_KEY }}
+      ssh_jump2_hosts: ${{ secrets.SSH_JUMP2_HOSTS }}
+      ssh_apply_key: ${{ secrets.SSH_APPLY_KEY }}
+      ssh_host_apply_keys: ${{ secrets.SSH_HOST_APPLY_KEYS }}
+
+  approve:
+    name: Wait for the owner, then re-check the held hosts
+    needs: [decide, deliver]
+    if: >-
+      needs.decide.outputs.switch == 'on'
+      && github.run_attempt == 1
+      && needs.decide.outputs.changes == 'yes'
+      && needs.decide.outputs.window == 'day'
+      && needs.decide.outputs.held_hosts != 'none'
+      && needs.deliver.result == 'success'
+      && needs.deliver.outputs.unnamed_changing_hosts != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release-approval
+    # A newer release that needs the owner replaces an older one still waiting for the owner, so
+    # there is never more than one approval to give. It reaches no host.
+    concurrency:
+      group: release-approve
+      cancel-in-progress: true
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The owner may have waited for hours: read the held hosts' newest tags again, from GitHub.
+      - name: Re-check the held hosts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ github.sha }}
+          REPOSITORY: ${{ github.repository }}
+          HELD_HOSTS: ${{ needs.decide.outputs.held_hosts }}
+          HELD_TAGS: ${{ needs.decide.outputs.held_tags }}
+        run: python3 ansible/checks/release_steps.py recheck
+
+  deliver-held:
+    name: Plan again, apply the held hosts the owner approved
+    needs: [decide, deliver, approve]
+    if: >-
+      needs.decide.outputs.switch == 'on'
+      && github.run_attempt == 1
+      && needs.decide.outputs.changes == 'yes'
+      && needs.approve.result == 'success'
+      && needs.decide.outputs.held_only != ''
+    permissions:
+      contents: read
+      actions: read
+    uses: branchLeft/github-workflows/.github/workflows/ansible-gated-apply.yml@v2.2.1
+    with:
+      environment: ansible-hosts
+      plan-environment: ansible-plan
+      push-playbook: ansible/playbooks/demo1.yml
+      role-directories: |
+        roles/*
+        patterns/*
+      python-paths: harness checks tools
+      role-test-command: harness/run_harness.py
+      run-shards-on-delivery: false
+      skip-failed-hosts: true
+      continue-past-failed-apply: true
+      only-hosts: ${{ needs.decide.outputs.held_only }}
+    secrets:
+      ssh_hosts: ${{ secrets.SSH_HOSTS }}
+      ssh_known_hosts: ${{ secrets.SSH_KNOWN_HOSTS }}
+      ssh_check_key: ${{ secrets.SSH_CHECK_KEY }}
+      ssh_host_check_keys: ${{ secrets.SSH_HOST_CHECK_KEYS }}
+      ssh_push_hosts: ${{ secrets.SSH_PUSH_HOSTS }}
+      ssh_jump_host: ${{ secrets.SSH_JUMP_HOST }}
+      ssh_jump_key: ${{ secrets.SSH_JUMP_KEY }}
+      ssh_jump2_host: ${{ secrets.SSH_JUMP2_HOST }}
+      ssh_jump2_key: ${{ secrets.SSH_JUMP2_KEY }}
+      ssh_jump2_hosts: ${{ secrets.SSH_JUMP2_HOSTS }}
+      ssh_apply_key: ${{ secrets.SSH_APPLY_KEY }}
+      ssh_host_apply_keys: ${{ secrets.SSH_HOST_APPLY_KEYS }}
+
+  # Each routine host a call settled gets its tag: its plan was clean, or it was applied and the
+  # second run changed nothing. A call that ended red still names the hosts that individually
+  # passed. A host held for the owner is not tagged here, whatever its plan said.
+  cut:
+    name: Tag the routine hosts that settled
+    needs: [decide, deliver]
+    if: >-
+      !cancelled()
+      && needs.decide.outputs.switch == 'on'
+      && needs.decide.outputs.changes == 'yes'
+      && needs.decide.result == 'success'
+      && (github.run_attempt != 1 || needs.deliver.outputs.settled_hosts != '')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release-cut
+    concurrency:
+      group: release-cut
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Fetch main and every host tag
+        run: git fetch --force --tags origin '+refs/heads/main:refs/remotes/origin/main'
+
+      # A later attempt would tag from the first attempt's lists: refuse it, say to start a new run.
+      - name: Refuse a run started again
+        env:
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: python3 ansible/checks/release_steps.py attempt
+
+      # A secret's presence cannot be read by an agent token, so say plainly here, before any token
+      # is minted or any tag touched, when the key is not set. Only whether it is set is passed on.
+      - name: Check the App key is set
+        env:
+          KEY_SET: ${{ secrets.RELEASE_APP_PRIVATE_KEY != '' }}
+        run: python3 ansible/checks/release_steps.py check-key
+
+      # The App's id is not a secret: it is the constant TAG_APP_ID of release_steps.py, which
+      # check_delivery.py holds this literal equal to. The key is the one secret of this environment.
+      - name: Mint the token that can write a tag
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: '6125341'
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+
+      - name: Cut the tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_TOKEN: ${{ steps.app-token.outputs.token }}
+          TARGET: ${{ github.sha }}
+          REPOSITORY: ${{ github.repository }}
+          SETTLED_ROUTINE: ${{ needs.deliver.outputs.settled_hosts }}
+          HELD_HOSTS: ${{ needs.decide.outputs.held_hosts }}
+        run: python3 ansible/checks/release_steps.py cut
+
+  # Each held host the second call settled gets its tag, and only when the owner approved the held
+  # hosts in this same run: approve passed. The second call's list alone: it plans every held host
+  # again, so a host that was clean in the first call but whose apply then failed is not in it.
+  cut-held:
+    name: Tag the held hosts the owner approved
+    needs: [decide, approve, deliver-held]
+    if: >-
+      !cancelled()
+      && needs.decide.outputs.switch == 'on'
+      && needs.decide.outputs.changes == 'yes'
+      && needs.decide.result == 'success'
+      && needs.approve.result == 'success'
+      && (github.run_attempt != 1 || needs.deliver-held.outputs.settled_hosts != '')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release-cut
+    concurrency:
+      group: release-cut-held
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Fetch main and every host tag
+        run: git fetch --force --tags origin '+refs/heads/main:refs/remotes/origin/main'
+
+      - name: Refuse a run started again
+        env:
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: python3 ansible/checks/release_steps.py attempt
+
+      - name: Check the App key is set
+        env:
+          KEY_SET: ${{ secrets.RELEASE_APP_PRIVATE_KEY != '' }}
+        run: python3 ansible/checks/release_steps.py check-key
+
+      - name: Mint the token that can write a tag
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: '6125341'
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+
+      - name: Cut the held hosts' tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_TOKEN: ${{ steps.app-token.outputs.token }}
+          TARGET: ${{ github.sha }}
+          REPOSITORY: ${{ github.repository }}
+          SETTLED_HELD: ${{ needs.deliver-held.outputs.settled_hosts }}
+          HELD_HOSTS: ${{ needs.decide.outputs.held_hosts }}
+        run: python3 ansible/checks/release_steps.py cut-held
+
+  # After the deliveries and the cuts have ended in any way: a merge that landed while this run
+  # delivered starts the next release. Holds no secret and no environment, and reaches no host.
+  follow-on:
+    name: Start the next release when main moved on
+    needs: [decide, deliver, cut]
+    if: always() && needs.decide.outputs.switch == 'on'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Start the next release if main moved on
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ github.sha }}
+          REPOSITORY: ${{ github.repository }}
+        run: python3 ansible/checks/release_steps.py follow-on
+
+  # The same check after the owner's approval: a merge that landed while the held hosts waited.
+  # It runs only when approve succeeded or failed: not when it was skipped (a run that never asked the
+  # owner) and not when it was cancelled (a newer release replaced its approval, and that run has its
+  # own follow-on jobs), so a cancelled approval never starts a second run at the same tip.
+  follow-on-held:
+    name: Start the next release when main moved on after the approval
+    needs: [decide, approve, deliver-held, cut-held]
+    if: always() && needs.decide.outputs.switch == 'on' && (needs.approve.result == 'success' || needs.approve.result == 'failure')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Start the next release if main moved on
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ github.sha }}
+          REPOSITORY: ${{ github.repository }}
+        run: python3 ansible/checks/release_steps.py follow-on

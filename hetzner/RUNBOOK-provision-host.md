@@ -282,7 +282,7 @@ puts the previous files back if the run fails. The reconciler reads the firewall
 table: finding the masquerade there it inserts only the two `DOCKER-USER` forwarding
 accepts, and it refuses to run (so the apply fails) if forwarding is off. A host with no
 such table gets the `iptables` masquerade from the reconciler, as before. The route to the host is
-the gated `ansible-delivery` run on `main` (the plan job, the approval, then the
+the gated release run (`release.yml`: the plan, the owner's approval of a held host, then the
 apply); wait for that run to finish on edge1 before step 3, and before any
 private-only host is created.
 
@@ -524,10 +524,11 @@ decides again at the next boot unless the script itself can re-derive it.
 
 **`ops1` also gets a source rule on its published control-plane ports.** The
 same self-identification adds, on `ops1` only, a drop of every new connection
-to ports 8300, 8301 and 8302 from any source but `edge1`, matched on the
+to ports 8300, 8301, 8302, 8303, 8304 and 8305 from any source but `edge1`, matched on the
 original destination because a published port is a DNAT.
 Port 8300 is the sign-in service's private listener, which the edge proxies to;
-8301 and 8302 are the portal and the console.
+8301 and 8302 are the portal and the console, 8303 the status page, 8304 the front door and
+8305 the test mail sink reader (the edge proxies `POST /test-mail/read` to it).
 
 **App hosts only, and the reconciler enforces that itself.** `edge1` is the
 estate's NAT gateway: it forwards every private-only host's own internet

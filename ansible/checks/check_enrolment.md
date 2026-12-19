@@ -29,12 +29,12 @@ file that owns it, and a loader it cannot read.
 
 It does not judge what a role does. The roles run as root, so a change to `roles/` can
 change what a host does with its signers, and this check does not see that.
-`.github/workflows/ansible-delivery.yml` calls the reusable gated apply in
+`.github/workflows/release.yml` calls the reusable gated apply in
 `branchLeft/github-workflows`, and the control on a role edit is the owner's deploy
 approval of that gated apply.
 
 Limits of R2. It pins `vars` to exactly `enrolled_host: HOST` plus the entry pinned for that
-host in `HOST_PLAY_VARS` in `check_enrolment.py` (seven rows: ops1's, db1's and dbt1's are each `deploy_tooling_host_class: internal` alone; edge1's `deploy_tooling_host_class`
+host in `HOST_PLAY_VARS` in `check_enrolment.py` (nine rows, micros1 included: ops1's, db1's and dbt1's are each `deploy_tooling_host_class: internal` alone; edge1's `deploy_tooling_host_class`
 with `egress_nat_gateway_enabled: true`, the one switch that makes a host a NAT gateway, and the
 `edge_firewall` role's `edge_firewall_nat_source` (the estate subnet it masquerades) and
 `edge_firewall_enforce` (`false`, monitor mode, until the owner merges the one-line flip to
@@ -165,7 +165,9 @@ is not loaded there.
   The `ring_controller_host` role adds two more, both text and both allowed on ops1 only:
   `ring_controller_host_bundle_sha256` and `ring_controller_host_bundle_url`. Each may be the
   empty string, which is how the role starts inert; what a value may look like is the role's
-  rule alone. The role's old `ring_controller_host_ledger_url` is no longer allowed: an owner
+  rule alone. A third, `ring_controller_host_ledger_endpoint`, is text, allowed on ops1 only and
+  optional (`RING_CONTROLLER_OPTIONAL_TEXT_KEYS`): absent or empty, the controller publishes no
+  ledger. The role's old `ring_controller_host_ledger_url` is no longer allowed: an owner
   file that still sets it is refused here, and the role refuses the name too. The push remote and the
   known-hosts line it used to take are no longer allowed, so an owner file that still sets one is
   refused here (Ansible's own spec check does not read an owner file's values).

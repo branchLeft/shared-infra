@@ -26,8 +26,6 @@ ansible/roles/deploy_tooling/vars/main.yml:
   - hetzner/provision/30-install-deploy-tooling.sh
   - hetzner/provision/app-host-isolation.sh
   - hetzner/provision/branchleft_docker_user_policy.sh
-ansible/roles/deploy_verifier/README.md:
-  - hetzner/provision/30-install-deploy-tooling.sh
 ansible/roles/egress_nat/README.md:
   - hetzner/provision/05-configure-host-egress.sh
   - hetzner/provision/branchleft_nat.sh
@@ -97,8 +95,6 @@ ansible/roles/mx1_stack/vars/main.yml:
   - mail/provision/70-schedule-dnsbl-check.sh
 ansible/roles/node_exporter/files/node-exporter.service:
   - hetzner/provision/branchleft_docker_user_policy.sh
-ansible/roles/tunnel_account/README.md:
-  - hetzner/provision/45-install-db-tunnel.sh
 ansible/roles/tunnel_account/files/branchleft-db-tunnel.service:
   - hetzner/provision/45-install-db-tunnel.sh
 hetzner-host/README.md:
@@ -249,8 +245,6 @@ hetzner/scripts/prove_control_plane_port_policy.py:
 hetzner/scripts/prove_spool_bridge_egress.py:
   - hetzner/provision/branchleft_docker_user_policy.sh
 hetzner/scripts/test_probe_edget_gateway.py:
-  - hetzner/provision/branchleft_nat.sh
-hetzner/tenants/RUNBOOK-edget-gateway-proof.md:
   - hetzner/provision/branchleft_nat.sh
 mail/RUNBOOK-mx1-disaster-recovery.md:
   - hetzner/provision/run-all.sh

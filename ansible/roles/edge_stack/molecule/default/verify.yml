@@ -47,6 +47,8 @@
       p32: adoption
       p33: adoption
       p34: adoption
+      p35: envgen
+      p36: envgen
       p13: refusals
       p14: refusals
       p15: refusals
@@ -72,6 +74,25 @@
     edge_stack_verify_pin_good: IMAGE=ghcr.io/branchleft/edge-caddy@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
     edge_stack_verify_first_image: ghcr.io/branchleft/edge-caddy@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     edge_stack_verify_hex64: '^[0-9a-f]{64}$'
+    # The generated secrets file the p35 case runs (the envgen scenario's home; README, "Generated
+    # secrets file"). Its mailbox is a test value, and the shape pattern holds the one key line and the mailbox line.
+    edge_stack_envgen_source: '{{ playbook_dir }}/../../files/stack'
+    edge_stack_envgen_path: /etc/branchleft/edge.env
+    edge_stack_envgen_mailbox: validation@test.invalid
+    # The tenant edge's entry files the p36 case looks for: the two directories (descriptors first),
+    # the program, the zone file and the zone values, written out here so a changed constant fails.
+    edge_stack_entry_dirs:
+      - /var/lib/branchleft/edge-descriptors
+      - /etc/branchleft/edge-tenants
+    edge_stack_entry_program: /usr/local/sbin/branchleft-edge-entry
+    edge_stack_entry_zones_path: /etc/branchleft/edge-zones.json
+    edge_stack_entry_zones:
+      platformZone: sites.publicpress.co.uk
+      ownedDomains:
+        - trypublicpress.co.uk
+        - publicpress.co.uk
+    edge_stack_entry_program_source: '{{ playbook_dir }}/../../../../../hetzner/edge-t/entry/branchleft_edge_entry.py'
+    edge_stack_envgen_shape: '(?s)\ACROWDSEC_BOUNCER_KEY=[0-9a-f]{64}\nACME_EMAIL={{ edge_stack_envgen_mailbox | regex_escape }}\n\Z'
   tasks:
     - name: Check that every case has a scenario that runs it
       ansible.builtin.include_tasks:
@@ -2341,6 +2362,428 @@
           ansible.builtin.set_fact:
             edge_stack_verify_log: ''
           no_log: true
+
+    - name: Case p35, the generated secrets file is made once, kept, and refused when wrong
+      tags: [p35]
+      when: edge_stack_verify_homes.p35 == edge_stack_verify_part
+      block:
+        - name: Return to the converged host
+          ansible.builtin.include_tasks: tasks/reset.yml
+
+        - name: Remove the secrets file so generation starts from none
+          ansible.builtin.file:
+            path: '{{ edge_stack_envgen_path }}'
+            state: absent
+
+        # Option off (edge1): the run refuses the missing file and writes none. A valid mailbox is
+        # passed, so the option is the only guard that keeps the file unwritten.
+        - name: Apply the role with the option off
+          block:
+            - name: Apply the role, option off
+              ansible.builtin.include_role:
+                name: branchleft.edge_stack
+              vars:
+                edge_stack_source_dir: '{{ edge_stack_envgen_source }}'
+                edge_stack_profile: estate
+                edge_stack_generate_env: false
+                edge_stack_acme_email: '{{ edge_stack_envgen_mailbox }}'
+          rescue:
+            - name: Note that the role refused, as it must
+              ansible.builtin.set_fact:
+                edge_stack_envgen_off_refused: true
+
+        - name: Look for a file after the option-off run
+          ansible.builtin.stat:
+            path: '{{ edge_stack_envgen_path }}'
+          register: edge_stack_envgen_off_stat
+
+        - name: Assert the option-off run refused and wrote no file
+          ansible.builtin.assert:
+            that:
+              - edge_stack_envgen_off_refused | default(false) | bool
+              - not edge_stack_envgen_off_stat.stat.exists
+            quiet: true
+            fail_msg: The option-off run wrote a secrets file or did not refuse the missing one.
+
+        # The option on, no file: the role writes it, with a key it made and the mailbox.
+        - name: Apply the role with the option on, no file present
+          ansible.builtin.include_role:
+            name: branchleft.edge_stack
+          vars:
+            edge_stack_source_dir: '{{ edge_stack_envgen_source }}'
+            edge_stack_profile: estate
+            edge_stack_generate_env: true
+            edge_stack_acme_email: '{{ edge_stack_envgen_mailbox }}'
+
+        - name: Look at the generated file
+          ansible.builtin.stat:
+            path: '{{ edge_stack_envgen_path }}'
+            checksum_algorithm: sha256
+          register: edge_stack_envgen_first_stat
+          no_log: true
+
+        - name: Assert the file is root:root 0600 and a regular file
+          ansible.builtin.assert:
+            that:
+              - edge_stack_envgen_first_stat.stat.exists
+              - edge_stack_envgen_first_stat.stat.isreg
+              - edge_stack_envgen_first_stat.stat.pw_name == 'root'
+              - edge_stack_envgen_first_stat.stat.gr_name == 'root'
+              - edge_stack_envgen_first_stat.stat.mode == '0600'
+            quiet: true
+            fail_msg: The generated secrets file is not a root:root 0600 regular file.
+          no_log: true
+
+        - name: Read the generated file for the shape check only
+          ansible.builtin.slurp:
+            src: '{{ edge_stack_envgen_path }}'
+          register: edge_stack_envgen_first_content
+          no_log: true
+
+        - name: Assert the file holds one 64-hex key and the mailbox, and nothing else
+          ansible.builtin.assert:
+            that:
+              - (edge_stack_envgen_first_content.content | b64decode) is match(edge_stack_envgen_shape)
+            quiet: true
+            fail_msg: The generated secrets file does not have the expected two lines.
+          no_log: true
+
+        # The option on again: the file is there, so nothing is generated and its bytes are kept.
+        - name: Apply the role again with the option on
+          ansible.builtin.include_role:
+            name: branchleft.edge_stack
+          vars:
+            edge_stack_source_dir: '{{ edge_stack_envgen_source }}'
+            edge_stack_profile: estate
+            edge_stack_generate_env: true
+            edge_stack_acme_email: '{{ edge_stack_envgen_mailbox }}'
+
+        - name: Look at the file after the second run
+          ansible.builtin.stat:
+            path: '{{ edge_stack_envgen_path }}'
+            checksum_algorithm: sha256
+          register: edge_stack_envgen_second_stat
+          no_log: true
+
+        - name: Assert the second run kept the same key
+          ansible.builtin.assert:
+            that:
+              - edge_stack_envgen_second_stat.stat.checksum == edge_stack_envgen_first_stat.stat.checksum
+            quiet: true
+            fail_msg: The second run changed the secrets file, so the key was regenerated.
+          no_log: true
+
+        # A wrong mode: refused, and the mode is left as it was.
+        - name: Make the secrets file mode 0644
+          ansible.builtin.file:
+            path: '{{ edge_stack_envgen_path }}'
+            mode: '0644'
+
+        - name: Apply the role over a file of the wrong mode
+          block:
+            - name: Apply the role, wrong mode
+              ansible.builtin.include_role:
+                name: branchleft.edge_stack
+              vars:
+                edge_stack_source_dir: '{{ edge_stack_envgen_source }}'
+                edge_stack_profile: estate
+                edge_stack_generate_env: true
+                edge_stack_acme_email: '{{ edge_stack_envgen_mailbox }}'
+          rescue:
+            - name: Note that the role refused the wrong mode
+              ansible.builtin.set_fact:
+                edge_stack_envgen_mode_refused: true
+
+        - name: Look at the mode after the refused run
+          ansible.builtin.stat:
+            path: '{{ edge_stack_envgen_path }}'
+          register: edge_stack_envgen_mode_stat
+
+        - name: Assert the wrong mode was refused and kept
+          ansible.builtin.assert:
+            that:
+              - edge_stack_envgen_mode_refused | default(false) | bool
+              - edge_stack_envgen_mode_stat.stat.mode == '0644'
+            quiet: true
+            fail_msg: The role did not refuse a secrets file of mode 0644.
+
+        - name: Restore the mode to 0600
+          ansible.builtin.file:
+            path: '{{ edge_stack_envgen_path }}'
+            mode: '0600'
+
+        # A wrong owner: refused, and the owner is left as it was.
+        - name: Give the secrets file to another account
+          ansible.builtin.file:
+            path: '{{ edge_stack_envgen_path }}'
+            owner: daemon
+            group: daemon
+
+        - name: Apply the role over a file of the wrong owner
+          block:
+            - name: Apply the role, wrong owner
+              ansible.builtin.include_role:
+                name: branchleft.edge_stack
+              vars:
+                edge_stack_source_dir: '{{ edge_stack_envgen_source }}'
+                edge_stack_profile: estate
+                edge_stack_generate_env: true
+                edge_stack_acme_email: '{{ edge_stack_envgen_mailbox }}'
+          rescue:
+            - name: Note that the role refused the wrong owner
+              ansible.builtin.set_fact:
+                edge_stack_envgen_owner_refused: true
+
+        - name: Look at the owner after the refused run
+          ansible.builtin.stat:
+            path: '{{ edge_stack_envgen_path }}'
+          register: edge_stack_envgen_owner_stat
+
+        - name: Assert the wrong owner was refused and kept
+          ansible.builtin.assert:
+            that:
+              - edge_stack_envgen_owner_refused | default(false) | bool
+              - edge_stack_envgen_owner_stat.stat.pw_name == 'daemon'
+            quiet: true
+            fail_msg: The role did not refuse a secrets file owned by another account.
+
+        - name: Restore the owner to root
+          ansible.builtin.file:
+            path: '{{ edge_stack_envgen_path }}'
+            owner: root
+            group: root
+
+    # The tenant edge's entry files (README, "The tenant edge's entry files"). The paths, modes and
+    # zone values are written out here and not read from the role, so a changed constant fails.
+    - name: Case p36, the tenant profile places the entry files, repairs drift and changes nothing the second time
+      tags: [p36]
+      when: edge_stack_verify_homes.p36 == edge_stack_verify_part
+      block:
+        - name: Return to the converged host
+          ansible.builtin.include_tasks: tasks/reset.yml
+
+        - name: Remove everything the case looks for, so each step starts from none
+          ansible.builtin.file:
+            path: '{{ item }}'
+            state: absent
+          loop: '{{ edge_stack_entry_dirs + [edge_stack_entry_program, edge_stack_entry_zones_path] }}'
+
+        # Check mode, tenant profile: a plan on a host with none of it makes none of it.
+        - name: Plan the tenant profile on a host that has none of the entry files
+          ansible.builtin.include_role:
+            name: branchleft.edge_stack
+            apply:
+              check_mode: true
+          vars:
+            edge_stack_profile: tenant
+
+        - name: Look for the entry files after the plan
+          ansible.builtin.stat:
+            path: '{{ item }}'
+          loop: '{{ edge_stack_entry_dirs + [edge_stack_entry_program, edge_stack_entry_zones_path] }}'
+          register: edge_stack_p36_after_plan
+
+        - name: Assert the plan changed nothing
+          ansible.builtin.assert:
+            that:
+              - edge_stack_p36_after_plan.results | map(attribute='stat.exists') | select | list | length == 0
+            quiet: true
+            fail_msg: A check-mode run of the tenant profile made an entry file or directory.
+
+        # The estate profile and a switched-off role never reach the tasks.
+        - name: Apply the estate profile
+          ansible.builtin.include_role:
+            name: branchleft.edge_stack
+          vars:
+            edge_stack_profile: estate
+            edge_stack_source_dir: '{{ edge_stack_verify_real_stack }}'
+
+        - name: Apply the tenant profile with the owner's switch off
+          ansible.builtin.include_role:
+            name: branchleft.edge_stack
+          vars:
+            edge_stack_profile: tenant
+            edge_stack_enabled: false
+
+        # A stack of the other profile is refused before anything is changed, and these tasks come after it.
+        - name: Apply the tenant profile to the estate's stack, which it refuses
+          block:
+            - name: Apply the tenant profile to the estate's stack
+              ansible.builtin.include_role:
+                name: branchleft.edge_stack
+              vars:
+                edge_stack_profile: tenant
+                edge_stack_tenant_source_dir: '{{ edge_stack_verify_real_stack }}'
+          rescue:
+            - name: Note that the role refused
+              ansible.builtin.set_fact:
+                edge_stack_p36_refused: true
+
+        - name: Look for the entry files after the three runs that must not place them
+          ansible.builtin.stat:
+            path: '{{ item }}'
+          loop: '{{ edge_stack_entry_dirs + [edge_stack_entry_program, edge_stack_entry_zones_path] }}'
+          register: edge_stack_p36_after_none
+
+        - name: Assert the estate profile, the switch and the refusal placed nothing
+          ansible.builtin.assert:
+            that:
+              - edge_stack_p36_refused | default(false) | bool
+              - edge_stack_p36_after_none.results | map(attribute='stat.exists') | select | list | length == 0
+            quiet: true
+            fail_msg: >-
+              An entry file or directory was made by the estate profile, by a switched-off role or by a run
+              that refused the stack.
+
+        - name: Return to the converged host after the estate run
+          ansible.builtin.include_tasks: tasks/reset.yml
+
+        - name: Apply the tenant profile
+          ansible.builtin.include_role:
+            name: branchleft.edge_stack
+          vars:
+            edge_stack_profile: tenant
+
+        - name: Read the entry files
+          ansible.builtin.stat:
+            path: '{{ item }}'
+            checksum_algorithm: sha256
+          loop: '{{ edge_stack_entry_dirs + [edge_stack_entry_program, edge_stack_entry_zones_path] }}'
+          register: edge_stack_p36_first
+
+        - name: Read the program in the repository, on the machine that runs the test
+          ansible.builtin.stat:
+            path: '{{ edge_stack_entry_program_source }}'
+            checksum_algorithm: sha256
+          delegate_to: localhost
+          register: edge_stack_p36_source
+
+        - name: Read the zone file
+          ansible.builtin.slurp:
+            src: '{{ edge_stack_entry_zones_path }}'
+          register: edge_stack_p36_zones
+
+        - name: Assert the directories, the program and the zone file are what the README says
+          ansible.builtin.assert:
+            that:
+              - edge_stack_p36_first.results | map(attribute='stat.exists') | list == [true, true, true, true]
+              - edge_stack_p36_first.results[0].stat.isdir and edge_stack_p36_first.results[1].stat.isdir
+              - edge_stack_p36_first.results | map(attribute='stat.pw_name') | unique | list == ['root']
+              - edge_stack_p36_first.results | map(attribute='stat.gr_name') | unique | list == ['root']
+              - edge_stack_p36_first.results[0].stat.mode == '0755'
+              - edge_stack_p36_first.results[1].stat.mode == '0755'
+              - edge_stack_p36_first.results[2].stat.isreg and edge_stack_p36_first.results[2].stat.mode == '0755'
+              - edge_stack_p36_first.results[2].stat.checksum == edge_stack_p36_source.stat.checksum
+              - edge_stack_p36_first.results[3].stat.isreg and edge_stack_p36_first.results[3].stat.mode == '0644'
+              - (edge_stack_p36_zones.content | b64decode | from_json) == edge_stack_entry_zones
+            quiet: true
+            fail_msg: >-
+              The tenant profile's entry files are not root's, 0755 for the directories and the program, 0644
+              for the zone file, byte for byte the repository's program and the declared zone values.
+
+        # The second run, and a plan of a configured host, change nothing: no file is written again
+        # (same inode and time) and the program stays the same bytes.
+        - name: Apply the tenant profile again
+          ansible.builtin.include_role:
+            name: branchleft.edge_stack
+          vars:
+            edge_stack_profile: tenant
+
+        - name: Plan the tenant profile on the configured host
+          ansible.builtin.include_role:
+            name: branchleft.edge_stack
+            apply:
+              check_mode: true
+          vars:
+            edge_stack_profile: tenant
+
+        - name: Read the entry files after the second run and the plan
+          ansible.builtin.stat:
+            path: '{{ item }}'
+            checksum_algorithm: sha256
+          loop: '{{ edge_stack_entry_dirs + [edge_stack_entry_program, edge_stack_entry_zones_path] }}'
+          register: edge_stack_p36_second
+
+        - name: Assert the second run and the plan wrote nothing
+          ansible.builtin.assert:
+            that:
+              - edge_stack_p36_second.results | map(attribute='stat.inode') | list == edge_stack_p36_first.results | map(attribute='stat.inode') | list
+              - edge_stack_p36_second.results | map(attribute='stat.mtime') | list == edge_stack_p36_first.results | map(attribute='stat.mtime') | list
+              - edge_stack_p36_second.results | map(attribute='stat.mode') | list == edge_stack_p36_first.results | map(attribute='stat.mode') | list
+            quiet: true
+            fail_msg: The second run of the tenant profile, or a plan of it, changed an entry file or directory.
+
+        # Drift: another mode on a directory, a changed program and a changed zone file are put back.
+        - name: Open the routes directory to its group
+          ansible.builtin.file:
+            path: '{{ edge_stack_entry_dirs[1] }}'
+            mode: '0775'
+
+        - name: Change the program
+          ansible.builtin.copy:
+            content: "#!/bin/sh\nexit 0\n"
+            dest: '{{ edge_stack_entry_program }}'
+            owner: root
+            group: root
+            mode: '0755'
+
+        - name: Change the zone file
+          ansible.builtin.copy:
+            content: "{}\n"
+            dest: '{{ edge_stack_entry_zones_path }}'
+            owner: root
+            group: root
+            mode: '0644'
+
+        - name: Plan the tenant profile over the drifted host
+          ansible.builtin.include_role:
+            name: branchleft.edge_stack
+            apply:
+              check_mode: true
+          vars:
+            edge_stack_profile: tenant
+
+        - name: Read the drifted files after the plan
+          ansible.builtin.stat:
+            path: '{{ item }}'
+            checksum_algorithm: sha256
+          loop: '{{ [edge_stack_entry_dirs[1], edge_stack_entry_program] }}'
+          register: edge_stack_p36_drift_plan
+
+        - name: Assert the plan left the drift as it was
+          ansible.builtin.assert:
+            that:
+              - edge_stack_p36_drift_plan.results[0].stat.mode == '0775'
+              - edge_stack_p36_drift_plan.results[1].stat.checksum != edge_stack_p36_source.stat.checksum
+            quiet: true
+            fail_msg: A check-mode run repaired the drift, so a plan would not have been a plan.
+
+        - name: Apply the tenant profile over the drifted host
+          ansible.builtin.include_role:
+            name: branchleft.edge_stack
+          vars:
+            edge_stack_profile: tenant
+
+        - name: Read the files after the repair
+          ansible.builtin.stat:
+            path: '{{ item }}'
+            checksum_algorithm: sha256
+          loop: '{{ edge_stack_entry_dirs + [edge_stack_entry_program, edge_stack_entry_zones_path] }}'
+          register: edge_stack_p36_repaired
+
+        - name: Read the zone file after the repair
+          ansible.builtin.slurp:
+            src: '{{ edge_stack_entry_zones_path }}'
+          register: edge_stack_p36_zones_repaired
+
+        - name: Assert the drift was put back
+          ansible.builtin.assert:
+            that:
+              - edge_stack_p36_repaired.results[1].stat.mode == '0755'
+              - edge_stack_p36_repaired.results[2].stat.checksum == edge_stack_p36_source.stat.checksum
+              - (edge_stack_p36_zones_repaired.content | b64decode | from_json) == edge_stack_entry_zones
+            quiet: true
+            fail_msg: The tenant profile did not put back a changed mode, program or zone file.
 
     - name: Remove the variants
       ansible.builtin.file:

@@ -1,0 +1,49 @@
+---
+# The look trusts the committed host keys of ansible/tools/look_known_hosts. The gated delivery
+# reaches this host under strict host-key checking, so what it prints here came from this host, and
+# the committed line for it is held to the host's own key on every run. Public keys only: nothing
+# here is a secret, and a host key is meant to be seen. Every task reads and none changes anything,
+# in check mode too (slurp and assert both run there).
+- name: Read the host's own ed25519 public key
+  ansible.builtin.slurp:
+    src: '{{ host_look_hostkey_file }}'
+  register: host_look_hostkey_read
+  # A host with no such file is reported below, with the other cases, not as a bare module failure.
+  failed_when: false
+  when: host_look_host_name | length > 0
+
+- name: Compare the committed line with the host's own key, or print the key to commit
+  vars:
+    host_look_hostkey_actual: >-
+      {{ (host_look_hostkey_read.content | ansible.builtin.b64decode).split(' ')[:2] | join(' ') }}
+    host_look_hostkey_committed: >-
+      {{ lookup('ansible.builtin.file', host_look_committed_keys_src).splitlines()
+      | select('match', '^' ~ host_look_host_name ~ ' ssh-ed25519 ') | list }}
+  when: host_look_host_name | length > 0
+  block:
+    - name: Refuse a host with no ed25519 host key where one is committed for it
+      ansible.builtin.assert:
+        that: host_look_hostkey_read.content is defined
+        fail_msg: 'host_look_hostkey: the host has no readable ed25519 host key file'
+        quiet: true
+      when: host_look_hostkey_committed | length > 0
+
+    - name: Refuse a committed line that is not this host's key
+      ansible.builtin.assert:
+        that:
+          - host_look_hostkey_committed | length == 1
+          - host_look_hostkey_committed[0] == host_look_host_name ~ ' ' ~ host_look_hostkey_actual
+        fail_msg: >-
+          host_look_hostkey: the committed line for this host is not its own key; the host's key is
+          {{ host_look_host_name }} {{ host_look_hostkey_actual }}
+        quiet: true
+      when: host_look_hostkey_committed | length > 0
+
+    - name: Print the line to commit for a host that has none
+      ansible.builtin.debug:
+        msg: >-
+          host_look_hostkey: no committed line for this host; add this line to
+          ansible/tools/look_known_hosts: {{ host_look_host_name }} {{ host_look_hostkey_actual }}
+      when:
+        - host_look_hostkey_committed | length == 0
+        - host_look_hostkey_read.content is defined

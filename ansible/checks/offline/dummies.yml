@@ -5,6 +5,12 @@
 # it. The key and address below are throwaways: the key is a public half whose private half was
 # deleted when it was made.
 overrides:
+  # The third-party image rows: set by a task of the deploy_tooling role from the register, so the
+  # render has no value for them. The template only writes the list, so an empty one renders; no row
+  # is written here, because a row would be a third-party image the register scan reads.
+  deploy_tooling_push_image_rows:
+    type: list
+    value: []
   host_baseline_docker_arch:
     type: str
     value: amd64
@@ -44,6 +50,10 @@ overrides:
   broker_tunnel_client_host_key_in:
     type: str
     value: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF3xICRFpjKLiQq57/folErnf7oXJM0jK69qF5sHHm10
+  # The container forward's address as the role holds it: one private IPv4 address, or empty (unset).
+  broker_tunnel_client_bind_in:
+    type: str
+    value: 172.17.0.1
   demo1_build_tunnel_ops1_key:
     type: str
     value: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF3xICRFpjKLiQq57/folErnf7oXJM0jK69qF5sHHm10 offline-render-dummy
@@ -167,6 +177,10 @@ overrides:
   db_t1_tenant_depart_entry_address:
     type: str
     value: 192.0.2.20
+  # The tenant edge's entry account takes the controller's key: a throwaway public key, no comment.
+  edge_entry_key:
+    type: str
+    value: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF3xICRFpjKLiQq57/folErnf7oXJM0jK69qF5sHHm10
   tenant_depart_entry_key:
     type: str
     value: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF3xICRFpjKLiQq57/folErnf7oXJM0jK69qF5sHHm10

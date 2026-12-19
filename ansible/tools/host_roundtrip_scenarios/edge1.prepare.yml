@@ -1,0 +1,98 @@
+---
+# The host as it is provisioned, before its playbook runs. Everything here is a stand-in or a
+# fixture, and the round trip lists it in its result. The base packages and accounts are what the
+# host's first boot leaves. The inputs are invented placeholders with no meaning outside this file
+# (the mail and URL values are under the reserved .invalid domain, the tokens and hashes are not
+# credentials). They stand in for the owner's thirteen private inputs, which no round trip may
+# hold; the jump account's name is one invented word, and the account it names is the one the
+# owner makes by hand on the real host, because the jump role never makes it. Both containers of a
+# run get the same file and the same account.
+#
+# The host's own name is set to edge1 in the container's own namespace, because the Sweego receiver
+# refuses any host not named so (it binds that host's private address). The host's first boot names
+# the real host; a container is named by Docker.
+#
+# The host's earlier delivery of the host baseline is applied here as a real role, as the host's
+# history applied it before the rest: it installs Docker, and the nested test daemon has to be
+# running before the first capture. It comes from the older commit, as the stand-in play always
+# does. The deploy tooling is not applied here: on this host class it installs no policy program
+# and needs no daemon, so the playbook applies it for real.
+- name: Provision the container as a host would be
+  hosts: all
+  gather_facts: false
+  vars:
+    prepare_fixture_inputs:
+      monitoring_stack_smtp_username: fixture-smtp-user
+      monitoring_stack_smtp_password: fixture-not-a-password
+      monitoring_stack_healthchecks_ping_url: https://ping.fixture.invalid/fixture-ping-uuid
+      monitoring_stack_alert_recipient_email: alerts@fixture.invalid
+      monitoring_stack_mailhost_ping_url: https://ping.fixture.invalid/fixture-mailhost-uuid
+      monitoring_stack_grafana_admin_password: fixture-not-a-password
+      monitoring_stack_snds_data_url: https://snds.fixture.invalid/data?key=fixture-not-a-key
+      ntfy_pager_pager_token: fixture-pager-token-0001
+      ntfy_pager_watcher_token: fixture-watcher-token-0002
+      ntfy_pager_owner_password_hash: fixture-owner-hash-0003
+      ntfy_pager_machine_password_hash: fixture-machine-hash-0004
+      ntfy_pager_mx1_token: fixture-mx1-token-0005
+      ci_jump_user: fixturejump
+  tasks:
+    - name: Refresh the apt index, which the image ships empty
+      ansible.builtin.apt:
+        update_cache: true
+
+    - name: Install the packages every provisioned host already has
+      ansible.builtin.apt:
+        name:
+          - openssh-server
+          - sudo
+          - acl
+          - iptables
+          - iproute2
+        state: present
+
+    - name: Name the host, as its first boot does
+      ansible.builtin.command:
+        argv: [hostname, edge1]
+      changed_when: true
+
+    - name: Make the CI deploy account, as the host's first boot does
+      ansible.builtin.user:
+        name: deploy
+        shell: /usr/sbin/nologin
+        create_home: false
+
+    - name: Put the deploy sudoers drop-in in place, as the host's first boot does
+      ansible.builtin.copy:
+        content: "deploy ALL=(root) NOPASSWD: /usr/local/sbin/branchleft-deploy\n"
+        dest: /etc/sudoers.d/50-branchleft-deploy
+        owner: root
+        group: root
+        mode: '0440'
+        validate: /usr/sbin/visudo -cf %s
+
+    - name: Make the jump account, as the owner does by hand on the real host
+      ansible.builtin.user:
+        name: '{{ prepare_fixture_inputs.ci_jump_user }}'
+        shell: /usr/sbin/nologin
+        create_home: false
+
+    - name: Make the directory of the inputs file, root's
+      ansible.builtin.file:
+        path: /etc/branchleft
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Place the fixture inputs file, root-only
+      ansible.builtin.copy:
+        content: '{{ prepare_fixture_inputs | to_json }}'
+        dest: /etc/branchleft/host-inputs.json
+        owner: root
+        group: root
+        mode: '0600'
+      no_log: true
+
+    - name: Apply the host baseline, as the host's earlier delivery did
+      ansible.builtin.include_role:
+        name: branchleft.host_baseline

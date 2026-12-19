@@ -6,15 +6,7 @@ import {
   renderReleaseRecordsPolicy,
 } from './releaseRecordsBucket';
 
-/**
- * The Pulumi resources for the release-records bucket. Pure policy lives in
- * `releaseRecordsBucket.ts`; this file only wires it to the S3-compatible provider,
- * which is the media stack's (`mediaProvider`: nbg1 Object Storage, path-style, no
- * AWS-only lookups).
- *
- * The bucket is private, versioned, never force-destroyed, and expires nothing but a
- * stranded multipart upload.
- */
+/** See releaseRecordsBucketResources.comments.md, block 1. */
 export function createReleaseRecordsBucket(
   provider: aws.Provider,
   keys: ReleaseRecordKeys

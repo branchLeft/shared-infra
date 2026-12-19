@@ -25,3 +25,13 @@ Two limits: preview compares to Pulumi state, never to live Hetzner; and a
 resource that migrates out of a program dir leaves the coverage map stale.
 Narrative and reasons: scripts/assert-no-hetzner-deletes.md.
 ```
+
+## Block 2 (above `"aws:s3/bucket:Bucket",`)
+
+```text
+The release-records bucket. Deleting or replacing
+it drops every signed release record the ring controller reads, and a
+versioning resource that is destroyed suspends versioning, so an overwritten
+record would no longer keep its history. `forceDestroy` is false, which
+protects a bucket that holds objects but not an empty one.
+```

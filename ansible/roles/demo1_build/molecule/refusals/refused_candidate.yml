@@ -15,7 +15,7 @@
   hosts: all
   gather_facts: false
   vars:
-    converge_default_tls: "tls {\n        dns hetzner {file./etc/branchleft/secrets/demo-dns-caddy-demo1-wildcard}\n    }"
+    converge_default_tls: "tls {\n        dns hetzner {file./etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard}\n    }"
     converge_tls: '{{ converge_case.tls | default(converge_default_tls) }}'
     converge_global: "{{ converge_case.global_option | default('') }}"
     converge_text: '{{ converge_good_text }}{{ converge_case.append | default("") }}'

@@ -117,12 +117,11 @@ HOSTS: Final[dict[str, tuple[str, ...]]] = {
         "backup_restore_state_copy_tenant_endpoint",
         "backup_restore_state_copy_tenant_region",
         "backup_restore_state_copy_tenant_access_key_id",
-        "broker_tunnel_client_demo1_address",
-        "broker_tunnel_client_demo1_host_key",
         "control_plane_portal_support_smtp_password",
         "provisioning_controller_host_edge1_jump_user",
         "provisioning_controller_host_edget_jump_user",
         "provisioning_controller_host_demo_tenant_owner_email",
+        "ring_controller_host_ledger_writer_key",
     ),
     "app1": (
         "website_app1_smtp_host",
@@ -151,12 +150,11 @@ NOT_YET_ROUTED: Final = frozenset({STACKS_KEY})
 # its own with --set once the owner turns its role on, and a file without it is complete.
 SET_ONLY: Final = frozenset(
     {
-        "broker_tunnel_client_demo1_address",
-        "broker_tunnel_client_demo1_host_key",
         "export_bundler_controller_key",
         "provisioning_controller_host_edge1_jump_user",
         "provisioning_controller_host_edget_jump_user",
         "provisioning_controller_host_demo_tenant_owner_email",
+        "ring_controller_host_ledger_writer_key",
     }
 )
 
@@ -256,12 +254,12 @@ SOURCES: Final[dict[str, tuple[Source, ...]]] = {
     "provisioning_controller_host_edge1_jump_user": (Source(TYPED, ""),),
     "provisioning_controller_host_edget_jump_user": (Source(TYPED, ""),),
     "provisioning_controller_host_demo_tenant_owner_email": (Source(TYPED, ""),),
-    # The broker tunnel's two inputs have no live file: the owner types each once with --set.
-    "broker_tunnel_client_demo1_address": (Source(TYPED, ""),),
-    "broker_tunnel_client_demo1_host_key": (Source(TYPED, ""),),
     "broker_deploy_owner_due_diligence_email": (Source(TYPED, ""),),
     # ops1's public key for demo1's export route: one ssh-ed25519 line, typed once with --set.
     "export_bundler_controller_key": (Source(KEYLINE, ""),),
+    # The ledger writer key: one hidden line, the access key id and the secret key split by a space.
+    # Typed once with --set; the role writes it as the two-line file.
+    "ring_controller_host_ledger_writer_key": (Source(TYPED, ""),),
 }
 
 # Fixed texts. Nothing here ever holds a value: an error is a code, and a code is one of these.
@@ -645,12 +643,7 @@ PRIVATE_KEY_MARK: Final = "PRIVATE KEY"
 
 
 def parse_slot_line(line: str) -> dict[str, str | bool] | None:
-    """A stack, an ed25519 public key (type, then base64), an optional comment, then the literal
-    word adopt if already run.
-
-    The comment is dropped; a comment that is exactly ``adopt`` is read as the flag. This refuses a
-    line that cannot be one at the prompt.
-    """
+    """See seed_host_inputs.comments.md, block 1."""
     words = line.split()
     if len(words) < 3 or words[1] != SLOT_KEY_TYPE or not SLOT_KEY_BLOB.fullmatch(words[2]):
         return None

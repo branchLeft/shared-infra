@@ -53,6 +53,19 @@ ring_controller_host_record_key_id: record-signing
 # service account and mode 0400. The role never creates, reads or copies it.
 ring_controller_host_hold_gauge_dir: /var/lib/branchleft/ring-controller-exporter
 ring_controller_host_hold_app_key_file: /etc/branchleft/ring-controller/hold-app-key.pem
+
+# The promotion ledger's publisher (services/ring-controller). The bucket and its region are the
+# controller's own constants, not this role's. The writer key is a host_inputs secret (one hidden
+# line: the access key id, one space, the secret key). The role writes it as the two-line file below,
+# owned by the service account and mode 0400, and only when the owner has set it (a file left from an
+# earlier set is removed when the owner unsets it). The key can put under
+# the ledger folder and nothing else, so it is held to the hold App key's standard.
+# The file sits in a directory of its own, the account's and mode 0700, made before the file: the copy
+# module makes a new file at the umask mode and only then sets 0400, and no other account can enter this
+# directory to reach it in between. The controller reads the path from the environment file.
+ring_controller_host_ledger_writer_key_directory: /etc/branchleft/ring-controller/ledger-writer
+ring_controller_host_ledger_writer_key_directory_mode: '0700'
+ring_controller_host_ledger_writer_key_file: '{{ ring_controller_host_ledger_writer_key_directory }}/ledger-writer.key'
 # The hold sink's GitHub App ids: public numbers, set by the owner once the App exists, with the key
 # placement. Empty means the sink cannot file and each hold stays unfiled. Digits only (tasks/main.yml).
 ring_controller_host_hold_app_id: ''
@@ -79,4 +92,9 @@ ring_controller_host_unit_path: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bi
 # not pass. None admits a space, a quote, a backslash, a dollar sign or a hash, so a value is one
 # plain word in the environment file. A URL carries no user name, password, query or fragment.
 ring_controller_host_sha256_pattern: '^[0-9a-f]{64}\Z'
+# The ledger endpoint is an https origin: a host and an optional port, no path, user name, query or fragment.
+ring_controller_host_ledger_endpoint_pattern: '^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?\Z'
+# The writer key's one line: the access key id, one space, the secret key. Neither has a space, a quote,
+# a backslash or a line break, so the two halves split on that one space and nothing else.
+ring_controller_host_ledger_writer_key_pattern: '^[A-Za-z0-9]+ [A-Za-z0-9/+=_.-]+\Z'
 ring_controller_host_bundle_url_pattern: '^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?(/[A-Za-z0-9._~/+-]*)?\Z'

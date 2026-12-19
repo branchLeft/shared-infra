@@ -4,13 +4,11 @@ These tests hold the CI workflows to what `ci_select.py` assumes:
 
 - the shard job waits for the quick lint gate (yamllint and `test_ci_select.py`) and not for
   the full lint, so a malformed file starts no container and the shards start sooner;
-- the blocking shard job and the advisory shard job each run only when discover chose shards
-  of their kind, and refuse the entry that stands for none; the advisory job runs the same
-  steps as the blocking job (compared step for step), and both are named
-  `Harness: <id>` and `Advisory harness: <id>`, which `shard_results.py` reads;
+- the one shard job runs only when discover chose shards, refuses the entry that stands for
+  none, and is named `Harness: <id>`, which `shard_results.py` reads; no job of the workflow
+  is an advisory one, and discover publishes no advisory output;
 - the gate job (the check the ruleset requires) fails unless the quick gate and the full lint
-  both passed, and fails when blocking shards were chosen and did not all pass. It needs the
-  blocking shard job and not the advisory one. The one exception is
+  both passed, and fails when shards were chosen and did not all pass. The one exception is
   the merge queue, where the shard job is skipped by a condition on `github.event_name`
   and the gate accepts the skip for that event alone; a skipped, failed or cancelled shard job
   fails it on every other event. The gate's own script is run under bash against a table of

@@ -74,6 +74,14 @@ SPOOL_JUMP_HOSTS = frozenset(("edget",))
 # its pin made by hand, and the role's input is the owner's per host.
 EDGE_STACK_FIRST_IMAGE_KEY = "edge_stack_first_image"
 EDGE_STACK_FIRST_IMAGE_HOSTS = frozenset(("edget",))
+# The owner's switch for edge-t's edge stack: a bool the role reads. Required on edget, where the
+# file ships it false; edge1 has no such key and its role applies as before (role default true).
+EDGE_STACK_SWITCH_KEY = "edge_stack_enabled"
+# The mailbox for the ACME_EMAIL the role generates into edge-t's secrets file (roles/edge_stack,
+# "Generated secrets file"). Required on edget, where the file ships it empty until the owner writes
+# it; text only, and the role refuses an empty or malformed value before it writes anything. edge1
+# holds the same mailbox (owner_vars/edge1.yml), with its own generate-once opt-in in the playbook.
+EDGE_STACK_ACME_EMAIL_KEY = "edge_stack_acme_email"
 APPS_IMAGE_KEY = "control_plane_db_apps_image"
 # See check_enrolment.comments.md, block 4.
 CONTROL_PLANE_IMAGE_KEY = "control_plane_app_image"
@@ -81,6 +89,9 @@ CONTROL_PLANE_IMAGE_KEY = "control_plane_app_image"
 # turns into the API's scale: absent or false keeps the API at scale 0. The role holds its default
 # (false), so only the type is read here. It is optional, since the role's default is the off state.
 CONTROL_PLANE_PROVISIONING_KEY = "control_plane_provisioning_enabled"
+# The owner's switch for the control-plane backup's nightly timer on ops1. A bool the
+# control_plane_backup role reads; absent keeps the timer off (the role's default). Optional.
+CONTROL_PLANE_BACKUP_TIMER_KEY = "control_plane_backup_timer_enabled"
 # The two inputs of the ring_controller_host role. Each is public text that is empty until the
 # owner sets it, and an empty digest keeps the controller's timer off. The role holds the shapes
 # (its vars/main.yml patterns), so only the type is read here, as for APPS_IMAGE_KEY.
@@ -90,6 +101,11 @@ RING_CONTROLLER_TEXT_KEYS = frozenset(
         "ring_controller_host_bundle_url",
     )
 )
+# The ring controller's ledger endpoint: the https address of the Object Storage the promotion
+# ledger is published to. Public text, empty until the owner sets it, and optional, since an
+# empty endpoint is the role's inert default (no publishing). The role holds the shape (its
+# vars/main.yml pattern), so only the type is read here.
+RING_CONTROLLER_OPTIONAL_TEXT_KEYS = frozenset(("ring_controller_host_ledger_endpoint",))
 # The two inputs of the ci_step_login role, which only ops1 applies: the step key's public half
 # and the source addresses it may connect from. The role holds the shapes (key type and length,
 # an address or a /24 to /32 range), so only the types are read here.
@@ -126,11 +142,21 @@ MAIL_COLLECTOR_KEYS = (
 # what a name and an address may be (its argument_specs and vars), so only that it is a list is read
 # here, as for MAIL_COLLECTOR_HOSTS_KEY.
 HEALTH_COLLECTOR_HOSTS_KEY = "health_collector_host_hosts"
+# The address the demo lifecycle worker reaches the demo broker on, through the broker_tunnel_client
+# forward. Text only: the demo lifecycle role holds the shape (a private IPv4 http URL), so only the
+# type is read here.
+DEMO_LIFECYCLE_BROKER_URL_KEY = "demo_lifecycle_broker_url"
 # Keys a host's file may omit, by host. Every other allowed key is required.
 OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
     "ops1": frozenset(
-        (CONTROL_PLANE_IMAGE_KEY, CONTROL_PLANE_PROVISIONING_KEY, HEALTH_COLLECTOR_HOSTS_KEY)
+        (
+            CONTROL_PLANE_BACKUP_TIMER_KEY,
+            CONTROL_PLANE_IMAGE_KEY,
+            CONTROL_PLANE_PROVISIONING_KEY,
+            HEALTH_COLLECTOR_HOSTS_KEY,
+        )
     )
+    | RING_CONTROLLER_OPTIONAL_TEXT_KEYS
     | MAIL_COLLECTOR_KEYS,
     **{
         host: SPOOL_JUMP_VARS
@@ -157,22 +183,34 @@ PROVISIONING_CONTROLLER_TEXT_KEYS = frozenset(
         "provisioning_controller_host_db_t1_host_key",
     )
 )
+# The broker tunnel's public values: demo1's address and host key for ops1's client, and the
+# public half of ops1's key for demo1. Each is text, empty until it has been read off the host.
+BROKER_TUNNEL_CLIENT_KEYS = frozenset(
+    ("broker_tunnel_client_demo1_address", "broker_tunnel_client_demo1_host_key")
+)
+BROKER_TUNNEL_ACCOUNT_KEYS = frozenset(("demo1_build_tunnel_ops1_public_key",))
 _BASE_OWNER_KEYS = {
-    "edge1": CI_LOGIN_VARS | SWEEGO_RECEIVER_PORT_KEYS,
-    "edget": frozenset((EDGE_STACK_FIRST_IMAGE_KEY,)),
+    "demo1": BROKER_TUNNEL_ACCOUNT_KEYS,
+    "edge1": CI_LOGIN_VARS | SWEEGO_RECEIVER_PORT_KEYS | frozenset((EDGE_STACK_ACME_EMAIL_KEY,)),
+    "edget": frozenset(
+        (EDGE_STACK_FIRST_IMAGE_KEY, EDGE_STACK_SWITCH_KEY, EDGE_STACK_ACME_EMAIL_KEY)
+    ),
     "ops1": frozenset(
         (
             "pull_trigger_steps",
             APPS_IMAGE_KEY,
             CONTROL_PLANE_IMAGE_KEY,
             CONTROL_PLANE_PROVISIONING_KEY,
+            CONTROL_PLANE_BACKUP_TIMER_KEY,
         )
     )
     | STEP_LOGIN_VARS
     | RING_CONTROLLER_TEXT_KEYS
+    | RING_CONTROLLER_OPTIONAL_TEXT_KEYS
     | PROVISIONING_CONTROLLER_TEXT_KEYS
+    | BROKER_TUNNEL_CLIENT_KEYS
     | MAIL_COLLECTOR_KEYS
-    | frozenset((HEALTH_COLLECTOR_HOSTS_KEY,)),
+    | frozenset((HEALTH_COLLECTOR_HOSTS_KEY, DEMO_LIFECYCLE_BROKER_URL_KEY)),
 }
 OWNER_VARS_KEYS = {
     host: _BASE_OWNER_KEYS.get(host, frozenset())
@@ -254,14 +292,28 @@ EXPECTED_ROLES = [
     {"role": "../roles/pull_trigger"},
 ]
 # See check_enrolment.comments.md, block 7.
-HOST_PLAY_VARS: dict[str, dict[str, str | bool | int]] = {
+# The third-party image register: the rows the edge playbooks pass to deploy_tooling. Read here,
+# so the playbooks' copies are held to the register by R2 and not to a second literal.
+_THIRD_PARTY_REGISTER: list[object] = list(
+    yaml.safe_load((ROOT / "ansible" / "checks" / "third_party_images.yml").read_text())["images"]
+)
+HOST_PLAY_VARS: dict[str, dict[str, object]] = {
     "edge1": {
         "deploy_tooling_host_class": "gateway",
+        "deploy_tooling_third_party_register": _THIRD_PARTY_REGISTER,
         "egress_nat_gateway_enabled": True,
         "edge_firewall_nat_source": "10.20.1.0/24",
         "edge_firewall_enforce": False,
+        "edge_stack_generate_env": True,
     },
-    "edget": {"egress_nat_gateway_enabled": True, "host_baseline_journal_retention_days": 30},
+    "edget": {
+        "egress_nat_gateway_enabled": True,
+        "deploy_tooling_third_party_register": _THIRD_PARTY_REGISTER,
+        "deploy_tooling_host_class": "internal",
+        "edge_stack_profile": "tenant",
+        "edge_stack_generate_env": True,
+        "host_baseline_journal_retention_days": 30,
+    },
     "app1": {"deploy_tooling_host_class": "app", "deploy_tooling_policy_variant": "standard"},
     "ops1": {"deploy_tooling_host_class": "internal"},
     "db1": {"deploy_tooling_host_class": "internal"},
@@ -273,6 +325,8 @@ HOST_PLAY_VARS: dict[str, dict[str, str | bool | int]] = {
     # mx1's jail has no ignoreip line (the opt-out of host_baseline). The pin is here, and the
     # playbook must carry the same value (R2 holds it exactly).
     "mx1": {"host_baseline_fail2ban_ignoreip_none": True},
+    # micros1, the private storage gateway host: no policy program, not the gateway.
+    "micros1": {"deploy_tooling_host_class": "internal"},
 }
 PLAY_KEYS = frozenset(("name", "hosts", "gather_facts", "vars", "vars_files", "pre_tasks", "roles"))
 # R12: a bootstrap playbook, playbooks/bootstrap/HOST.yml, is the one entry for the owner's hand
@@ -1047,14 +1101,24 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
         problems.append(f"{CONTROL_PLANE_IMAGE_KEY} must be text")
     if EDGE_STACK_FIRST_IMAGE_KEY in doc and not isinstance(doc[EDGE_STACK_FIRST_IMAGE_KEY], str):
         problems.append(f"{EDGE_STACK_FIRST_IMAGE_KEY} must be text")
+    if EDGE_STACK_ACME_EMAIL_KEY in doc and not isinstance(doc[EDGE_STACK_ACME_EMAIL_KEY], str):
+        problems.append(f"{EDGE_STACK_ACME_EMAIL_KEY} must be text")
     # A bool is an int in Python, but the role reads this one as a switch: only true or false.
+    if EDGE_STACK_SWITCH_KEY in doc and not isinstance(doc[EDGE_STACK_SWITCH_KEY], bool):
+        problems.append(f"{EDGE_STACK_SWITCH_KEY} must be a bool")
     if CONTROL_PLANE_PROVISIONING_KEY in doc and not isinstance(
         doc[CONTROL_PLANE_PROVISIONING_KEY], bool
     ):
         problems.append(f"{CONTROL_PLANE_PROVISIONING_KEY} must be a bool")
     problems.extend(
         f"{key} must be text"
-        for key in sorted(RING_CONTROLLER_TEXT_KEYS | PROVISIONING_CONTROLLER_TEXT_KEYS)
+        for key in sorted(
+            RING_CONTROLLER_TEXT_KEYS
+            | RING_CONTROLLER_OPTIONAL_TEXT_KEYS
+            | PROVISIONING_CONTROLLER_TEXT_KEYS
+            | BROKER_TUNNEL_CLIENT_KEYS
+            | BROKER_TUNNEL_ACCOUNT_KEYS
+        )
         if key in doc and not isinstance(doc[key], str)
     )
     # A bool is an int in Python, so it is refused by name: true would read as port 1.
@@ -1065,6 +1129,10 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
     )
     if HOST_TLS_KEY in doc and not isinstance(doc[HOST_TLS_KEY], str):
         problems.append(f"{HOST_TLS_KEY} must be text")
+    if DEMO_LIFECYCLE_BROKER_URL_KEY in doc and not isinstance(
+        doc[DEMO_LIFECYCLE_BROKER_URL_KEY], str
+    ):
+        problems.append(f"{DEMO_LIFECYCLE_BROKER_URL_KEY} must be text")
     problems.extend(_mail_collector_problems(doc))
     if HEALTH_COLLECTOR_HOSTS_KEY in doc and not isinstance(doc[HEALTH_COLLECTOR_HOSTS_KEY], list):
         problems.append(f"{HEALTH_COLLECTOR_HOSTS_KEY} must be a list")

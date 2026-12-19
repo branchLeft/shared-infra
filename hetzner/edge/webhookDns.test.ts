@@ -51,13 +51,7 @@ function edgeAddresses(registry: EdgeSite[], all: ZoneData[]): Set<string> {
   return found;
 }
 
-/**
- * Everything wrong with the hostnames of every inbound-webhook site: a name
- * that is not a real hostname, one outside the managed zones, no address
- * record for it, one that points anywhere but the edge, or one the zone
- * comparison would never probe. An unnamed entry has none and so has no
- * problem: it serves nothing.
- */
+/** See webhookDns.test.comments.md, block 1. */
 function webhookDnsProblems(registry: EdgeSite[], all: ZoneData[]): string[] {
   const edge = edgeAddresses(registry, all);
   const problems: string[] = [];

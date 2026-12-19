@@ -3,30 +3,7 @@ import * as pulumi from '@pulumi/pulumi';
 
 import { PROJECT_NAMES, PROJECTS, type ProjectName } from './projects';
 
-/**
- * Fails a preview whose token addresses a different project from the one the
- * program is written for.
- *
- * hcloud has no fine-grained IAM: a token has full power over everything in
- * its project, and nothing in the API tells a caller which project it is
- * holding — there is no project endpoint to ask. So the guard reads what the
- * token can *see* and compares it with `projects.ts`:
- *
- * - any other project's server or marker in view is a refusal;
- * - where the project is one of the new, initially empty ones, the project's
- *   own marker must also be in view. Without that, an empty tenants project
- *   and an empty demos project are indistinguishable, and a demos token in a
- *   tenants stack would plan a clean create of the tenant estate inside the
- *   demos project — every create succeeding.
- *
- * The existing mail and org stacks keep the narrower, servers-only form below
- * (`verifyEstateProject`). Their state already names their resources by id, so
- * a wrong token there plans replacements, which no operator confirms by
- * accident; the silent case is only ever a stack whose state is still empty.
- *
- * It has no bypass. `RUNBOOK-estate-project-move.md` sequenced the one
- * operation that needed one before this guard existed.
- */
+/** See projectGuard.comments.md, block 1. */
 
 export interface ProjectView {
   readonly servers: readonly string[];
@@ -39,11 +16,7 @@ export interface Sighting {
   readonly name: string;
 }
 
-/**
- * Everything in `view` that belongs to a project other than `expected`.
- * Exact, case-sensitive matches only: hcloud names are case-sensitive, and a
- * substring match would make `mx10` a sentinel for `mx1`.
- */
+/** See projectGuard.comments.md, block 2. */
 export function foreignSightings(expected: ProjectName, view: ProjectView): Sighting[] {
   const servers = new Set(view.servers);
   const firewalls = new Set(view.firewalls ?? []);
@@ -72,13 +45,7 @@ export function mailProjectServersIn(serverNames: readonly string[]): string[] {
     .map((sighting) => sighting.name);
 }
 
-/**
- * Throws unless `view` is consistent with the token addressing `expected`.
- *
- * The message names only the sentinels it matched, never the rest of what it
- * was shown: that is another project's inventory, and a failed preview is the
- * kind of output that gets pasted into an issue.
- */
+/** See projectGuard.comments.md, block 3. */
 export function assertProject(
   expected: ProjectName,
   view: ProjectView,
@@ -122,11 +89,7 @@ export function assertEstateProject(serverNames: readonly string[]): void {
   );
 }
 
-/**
- * The assertion as the data source hands it over. Split out so the
- * shape-reading — which field holds the list, which field holds the name — is
- * covered by a test: getting it wrong reads as a guard that passes everything.
- */
+/** See projectGuard.comments.md, block 4. */
 export function checkServersResult(result: { servers: { name: string }[] }): boolean {
   assertEstateProject(result.servers.map((server) => server.name));
   return true;
@@ -149,12 +112,7 @@ export function checkProjectResults(
   return true;
 }
 
-/**
- * Exported as a stack output by both existing callers rather than left as a
- * loose `apply`: an output is awaited by construction and survives a refactor
- * that stops importing the module for its side effect. A constant `true`, so
- * it never adds a diff.
- */
+/** See projectGuard.comments.md, block 5. */
 export function verifyEstateProject(): pulumi.Output<boolean> {
   return pulumi.output(hcloud.getServers()).apply(checkServersResult);
 }

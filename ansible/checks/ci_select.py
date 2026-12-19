@@ -56,13 +56,11 @@ JOINED = re.compile(r'"(' + OUTSIDE + r')"((?:\s*/\s*"[^"]+")+)')
 PART = re.compile(r'"([^"]+)"')
 # A role or pattern directory, with a file or directory inside it.
 UNIT = re.compile(r"^(ansible/(?:roles|patterns)/[^/]+)/")
-# A host's owner values, ansible/owner_vars/HOST.yml. The HOST playbook loads it through its
-# vars_files, so only the roles that host runs can read it. The host's list is
-# ansible/checks/host_roles/HOST.yml: a document, then comments, then one "- role" line each.
+# A host's owner values, ansible/owner_vars/HOST.yml. Only a Molecule scenario that names the file
+# reads it, so a change to it runs the roles whose scenarios name it (owner_readers), and none
+# when none does. The offline render and the host-inputs checks read it too, on every pull
+# request that touches ansible/, so they still run.
 OWNER_VALUES = re.compile(r"^ansible/owner_vars/([a-z][a-z0-9]*)\.yml$")
-HOST_ROLE_LINE = re.compile(r"^- ([a-z][a-z0-9_]*)$")
-# The two pull roles every enrolled playbook applies first; they never appear on a host list.
-PULL_ROLE_NAMES = ("ansible_runtime", "pull_trigger")
 
 # The entry that stands in for "no shard" in the matrix: GitHub refuses an empty one, and
 # the shard job refuses to run for it.
@@ -135,6 +133,18 @@ def strip_comment(line: str) -> str:
 def without_comments(text: str) -> str:
     """Return ``text`` with every YAML, shell or Python comment removed, line by line."""
     return "\n".join(strip_comment(line) for line in text.splitlines())
+
+
+def without_comments_for_links(text: str) -> str:
+    """Return ``text`` for the textual scan: without its comments, unless it holds a triple quote.
+
+    ``strip_comment`` reads quotes one line at a time, so a line inside a multi-line string that
+    starts with a hash would be cut and a path in it lost. Such a file is read whole: a comment
+    kept by mistake is harmless, a reference lost is not.
+    """
+    if '"""' in text or "'''" in text:
+        return text
+    return without_comments(text)
 
 
 def unit_text(unit: Path, areas: tuple[str, ...]) -> str:
@@ -629,6 +639,15 @@ def unresolved_references(root: Path) -> list[tuple[str, str]]:
     return scan_references(root).unresolved
 
 
+def in_unit_suite(path: Path, unit: Path) -> bool:
+    """Return whether ``path`` lies under the unit's own ``tests/unit`` suites.
+
+    Those run in the lint job's units leg on every pull request that changes Ansible, whatever
+    they name, so a name in one links nothing. See ci_select.comments.md, block 12.
+    """
+    return (unit / "tests" / "unit") in path.parents
+
+
 @functools.cache
 def text_references(root: Path) -> dict[str, set[str]]:
     """Map each role or pattern to the other ones whose files name it.
@@ -638,10 +657,15 @@ def text_references(root: Path) -> dict[str, set[str]]:
     paths = [unit_path(unit, root) for unit in units(root)]
     texts: dict[str, str] = {}
     for unit in units(root):
+        # A README names a role in prose, which links nothing; a comment is not code either;
+        # a unit's own unit suite is run on every change to Ansible.
         chunks = [
-            path.read_text(encoding="utf-8", errors="ignore")
+            without_comments_for_links(path.read_text(encoding="utf-8", errors="ignore"))
             for path in sorted(unit.rglob("*"))
-            if path.is_file() and not path.is_symlink()
+            if path.is_file()
+            and not path.is_symlink()
+            and path.suffix != ".md"
+            and not in_unit_suite(path, unit)
         ]
         texts[unit_path(unit, root)] = "\n".join(chunks)
     named_by: dict[str, set[str]] = {path: set() for path in paths}
@@ -668,29 +692,18 @@ def references(root: Path) -> dict[str, set[str]]:
     return joined
 
 
-def host_role_units(root: Path, host: str) -> set[str] | None:
-    """Return the role directories a host runs, from its host_roles list, or None.
+def owner_readers(root: Path, host: str) -> set[str]:
+    """Return the roles and patterns whose Molecule scenario names a host's owner values file.
 
-    See ci_select.comments.md, block 14.
+    A comment that names the file is no read, so the comments are removed first. See
+    ci_select.comments.md, block 14.
     """
-    listing = root / "ansible" / "checks" / "host_roles" / f"{host}.yml"
-    if not listing.is_file():
-        return None
-    # check_enrolment R9 keeps the two pull roles off every list, yet each enrolled playbook
-    # applies both before its own roles, so they are always among the host's roles.
-    found: set[str] = {f"ansible/roles/{name}" for name in PULL_ROLE_NAMES}
-    for raw in listing.read_text(encoding="utf-8").splitlines():
-        line = raw.rstrip()
-        if not line or line.startswith("#") or line == "---":
-            continue
-        match = HOST_ROLE_LINE.match(line)
-        if match is None:
-            return None
-        unit = f"ansible/roles/{match.group(1)}"
-        if not (root / unit).is_dir():
-            return None
-        found.add(unit)
-    return found or None
+    needle = re.compile(r"(?<![\w.-])owner_vars/" + re.escape(host) + r"\.yml(?![\w.-])")
+    return {
+        unit_path(unit, root)
+        for unit in units(root)
+        if needle.search(without_comments(unit_text(unit, ("molecule",)))) is not None
+    }
 
 
 def needed_units(changed: Sequence[str], root: Path) -> set[str] | None:
@@ -708,10 +721,7 @@ def needed_units(changed: Sequence[str], root: Path) -> set[str] | None:
         if match is not None:
             wanted.add(match.group(1))
         elif owner is not None:
-            host_units = host_role_units(root, owner.group(1))
-            if host_units is None:
-                return None
-            wanted |= host_units
+            wanted |= owner_readers(root, owner.group(1))
         elif path.startswith("ansible/role_skeleton/"):
             wanted.add(SKELETON)
         elif path.startswith("ansible/"):
@@ -776,6 +786,17 @@ def direct_selection(
     return [shard for shard in shards if shard["path"] in wanted]
 
 
+def gate_shards(
+    event: str, changed: Sequence[str] | None, shards: list[dict[str, str]], root: Path
+) -> list[dict[str, str]]:
+    """Return the shards the gate's shard job runs for ``event``.
+
+    See ci_select.comments.md, block 19.
+    """
+    own = direct_selection(event, changed, shards, root)
+    return select(event, changed, shards, root) if own is None else own
+
+
 def parse_matrix(text: str) -> list[dict[str, str]] | None:
     """Return the shards of the matrix list_shards.py prints, or None when it is malformed."""
     try:
@@ -820,7 +841,7 @@ def main(argv: Sequence[str]) -> int:
         )
         return 1
     changed = read_changed(args.changed_file)
-    chosen = select(args.event, changed, every, args.root)
+    chosen = gate_shards(args.event, changed, every, args.root)
     unresolved = unresolved_references(args.root) if changed is not None else []
     if unresolved and args.event in (PULL_REQUEST, MERGE_GROUP):
         print(
@@ -830,19 +851,18 @@ def main(argv: Sequence[str]) -> int:
         )
         for where, text in unresolved[:5]:
             print(f"  {where}: {text}", file=sys.stderr)
+    triggers = run_everything_files(changed) if changed is not None else []
+    if triggers and args.event == PULL_REQUEST:
+        print(
+            f"{', '.join(triggers[:5])} would run every shard; on a pull request only the "
+            "shards of the pull request's own files run, and the nightly run does the rest.",
+            file=sys.stderr,
+        )
     print(f"{args.event}: {len(chosen)} of {len(every)} shard(s) selected.", file=sys.stderr)
     for shard in chosen:
         print(f"  {shard['name']}", file=sys.stderr)
     print(f"shards={'true' if chosen else 'false'}")
     print("matrix=" + json.dumps({"include": chosen or [NO_SHARD]}, separators=(",", ":")))
-    direct = direct_selection(args.event, changed, every, args.root)
-    if direct is not None and changed is not None:
-        # Printed only when a run-everything file made every shard run on a pull request:
-        # blocking_shards.py leaves the advisory shards not named here to the nightly run.
-        names = [shard["name"] for shard in direct]
-        print("direct=" + json.dumps(names, separators=(",", ":")))
-        triggers = run_everything_files(changed)
-        print("run_everything_files=" + json.dumps(triggers, separators=(",", ":")))
     return 0
 
 

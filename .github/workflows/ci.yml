@@ -504,6 +504,89 @@ jobs:
       - name: Verify the address plan against its shell-side literals
         run: python3 hetzner/scripts/check-address-plan-drift.py
 
+  # The real previews the nightly drift check judges, recorded (scripts/pulumi_real_preview_cases.py).
+  # Each case brings a throwaway stack up against a file backend under the runner's temporary
+  # directory, runs the drift check's own preview commands, judges the result with the drift
+  # check's own scripts (the verdict script under test, and plan-has-changes.py from the revision
+  # the drift check pins), and asserts the verdict the case must get. No secret, no environment,
+  # no credential: it reads this repository and that pinned revision, and nothing else.
+  pulumi-real-preview:
+    name: Real Pulumi previews (drift check cases)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Decides from the changed paths whether the steps below need to run (scripts/ci_skip.md).
+      - name: Decide whether this job's inputs changed
+        id: skip
+        uses: ./.github/actions/ci-skip
+        with:
+          unit: pulumi-real-preview
+
+      # The plan-has-changes script the drift check runs, at the same revision the drift check
+      # pins. This job runs the script and does not copy it.
+      - name: Checkout plan-has-changes at the drift check's pinned revision
+        if: steps.skip.outputs.run != 'false'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: branchLeft/github-workflows
+          ref: 809172b1979e60311c2c1ebf79ee25344acdb1b0
+          path: github-workflows
+          persist-credentials: false
+
+      # The verdict matches the pinned action's not-understood headline; a pin bump that renames it goes red here.
+      - name: Check the verdict's headline against the pinned plan-has-changes
+        if: steps.skip.outputs.run != 'false'
+        env:
+          PLAN_HAS_CHANGES_SCRIPT: ${{ github.workspace }}/github-workflows/.github/actions/plan-has-changes/plan-has-changes.py
+        working-directory: scripts
+        run: python3 -m unittest test_pulumi_drift_verdict.PinnedHeadlineTests -v
+
+      # The same CLI version as the drift check's preview steps.
+      - name: Install Pulumi CLI
+        if: steps.skip.outputs.run != 'false'
+        uses: pulumi/actions@0ce33695f880624d4f27bd6db25e680c7df4d551 # v7.2.0
+        with:
+          pulumi-version: '3.278.0'
+
+      # The Node version of hetzner, whose lock pins the SDK and the compiler this job uses.
+      - name: Setup Node
+        if: steps.skip.outputs.run != 'false'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: hetzner/.nvmrc
+
+      - name: Record each case's preview and assert its verdict
+        if: steps.skip.outputs.run != 'false'
+        run: |
+          python3 -I scripts/pulumi_real_preview_cases.py \
+            --work "$RUNNER_TEMP/pulumi-real-preview" \
+            --record-dir "$RUNNER_TEMP/pulumi-real-preview-record" \
+            --template scripts/pulumi_real_preview \
+            --verdict-script scripts/pulumi_drift_verdict.py \
+            --plan-checkout github-workflows \
+            --workflow .github/workflows/pulumi-drift-check.yml
+
+      - name: Write the recorded table to the job summary
+        if: always() && steps.skip.outputs.run != 'false'
+        run: cat "$RUNNER_TEMP/pulumi-real-preview-record/summary.md" >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Upload the recorded previews
+        if: always() && steps.skip.outputs.run != 'false'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pulumi-real-preview
+          path: ${{ runner.temp }}/pulumi-real-preview-record
+          retention-days: 3
+          if-no-files-found: warn
+
   scripts-tests:
     name: Test (scripts)
     runs-on: ubuntu-latest
@@ -533,6 +616,9 @@ jobs:
           python3 -m pip install --quiet mypy==2.4.1
           python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
           python3 -m mypy --strict .github/scripts/secret_alert_pager.py
+          python3 -m mypy --strict .github/scripts/release_failure_page.py
+          python3 -m mypy --strict scripts/pulumi_drift_verdict.py
+          python3 -m mypy --strict scripts/pulumi_real_preview_cases.py
 
       # demo1's roles carry ghost-platform files and hold each to a sha256 in this
       # repository, which a change to a file and its pin together passes. This fetches
@@ -555,7 +641,7 @@ jobs:
       # The no-op gate's contract is checked by the shared action, which reads
       # only this workflow file, so this repo keeps no test of its own for it.
       - name: Check the no-op gate contract
-        uses: branchLeft/github-workflows/.github/actions/check-apply-gate@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
+        uses: branchLeft/github-workflows/.github/actions/check-apply-gate@bbe80d9cb286c42a88da610aca6e9893dc841c6b # v1.8.0
         with:
           workflow: .github/workflows/ci.yml
           pairs: mail-plan:mail-apply hetzner-network-plan:hetzner-network-apply hetzner-estate-plan:hetzner-estate-apply hetzner-dns-plan:hetzner-dns-apply hetzner-tenants-plan:hetzner-tenants-apply hetzner-release-records-plan:hetzner-release-records-apply hetzner-promotion-ledger-plan:hetzner-promotion-ledger-apply
@@ -810,11 +896,6 @@ jobs:
     # location is `hel1` (not the servers' `nbg1`); a mismatch fails as an
     # opaque 403.
     env:
-      PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_MAIL }}
-      PULUMI_SALT_MAIL: ${{ secrets.PULUMI_SALT_MAIL }}
-      HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_MAIL }}
-      AWS_ACCESS_KEY_ID: ${{ secrets.MAIL_S3_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.MAIL_S3_SECRET_ACCESS_KEY }}
       AWS_REGION: hel1
 
     steps:
@@ -891,6 +972,12 @@ jobs:
       # must additionally carry Pulumi's `v1:` prefix — a truncated paste
       # passes an emptiness check and still corrupts every decrypt.
       - name: Verify the deploy secrets are present
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_MAIL }}
+          PULUMI_SALT_MAIL: ${{ secrets.PULUMI_SALT_MAIL }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_MAIL }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.MAIL_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.MAIL_S3_SECRET_ACCESS_KEY }}
         run: |
           fail=0
           [ -n "$PULUMI_CONFIG_PASSPHRASE" ] || { echo "::error::PULUMI_PASSPHRASE_MAIL is empty or unset" ; fail=1; }
@@ -907,10 +994,18 @@ jobs:
       # not carry the offline passphrase verifier, so it is appended on the
       # runner, for this job only.
       - name: Restore the stack's encryption salt
+        env:
+          PULUMI_SALT_MAIL: ${{ secrets.PULUMI_SALT_MAIL }}
         run: |
           printf '\nencryptionsalt: %s\n' "$PULUMI_SALT_MAIL" >> Pulumi.production.yaml
 
       - name: Preview the plan
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_MAIL }}
+          PULUMI_SALT_MAIL: ${{ secrets.PULUMI_SALT_MAIL }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_MAIL }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.MAIL_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.MAIL_S3_SECRET_ACCESS_KEY }}
         run: pulumi preview --stack production --json > preview.json
 
       # The update plan is saved by a second preview, apart from the one above,
@@ -922,6 +1017,12 @@ jobs:
       # ciphertext, and is never uploaded, printed or summarised.
       - name: Save the update plan for the no-change check
         continue-on-error: true
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_MAIL }}
+          PULUMI_SALT_MAIL: ${{ secrets.PULUMI_SALT_MAIL }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_MAIL }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.MAIL_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.MAIL_S3_SECRET_ACCESS_KEY }}
         run: pulumi preview --stack production --save-plan preview-plan.json > /dev/null
 
       - name: Refuse a plan that destroys the mail host
@@ -942,7 +1043,7 @@ jobs:
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
-        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
+        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@809172b1979e60311c2c1ebf79ee25344acdb1b0 # v2.2.0
         with:
           preview-json: preview.json
           plan-file: preview-plan.json
@@ -992,11 +1093,6 @@ jobs:
         working-directory: mail
 
     env:
-      PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_MAIL }}
-      PULUMI_SALT_MAIL: ${{ secrets.PULUMI_SALT_MAIL }}
-      HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_MAIL }}
-      AWS_ACCESS_KEY_ID: ${{ secrets.MAIL_S3_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.MAIL_S3_SECRET_ACCESS_KEY }}
       AWS_REGION: hel1
 
     steps:
@@ -1042,6 +1138,12 @@ jobs:
           pulumi-version: '3.278.0'
 
       - name: Verify the deploy secrets are present
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_MAIL }}
+          PULUMI_SALT_MAIL: ${{ secrets.PULUMI_SALT_MAIL }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_MAIL }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.MAIL_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.MAIL_S3_SECRET_ACCESS_KEY }}
         run: |
           fail=0
           [ -n "$PULUMI_CONFIG_PASSPHRASE" ] || { echo "::error::PULUMI_PASSPHRASE_MAIL is empty or unset" ; fail=1; }
@@ -1055,6 +1157,8 @@ jobs:
           exit "$fail"
 
       - name: Restore the stack's encryption salt
+        env:
+          PULUMI_SALT_MAIL: ${{ secrets.PULUMI_SALT_MAIL }}
         run: |
           printf '\nencryptionsalt: %s\n' "$PULUMI_SALT_MAIL" >> Pulumi.production.yaml
 
@@ -1062,6 +1166,12 @@ jobs:
       # job: two jobs are two runners, and the guard must see the exact plan
       # this apply acts on.
       - name: Preview the plan
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_MAIL }}
+          PULUMI_SALT_MAIL: ${{ secrets.PULUMI_SALT_MAIL }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_MAIL }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.MAIL_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.MAIL_S3_SECRET_ACCESS_KEY }}
         run: pulumi preview --stack production --json > preview.json
 
       - name: Refuse to apply a plan that destroys the mail host
@@ -1076,6 +1186,12 @@ jobs:
           fi
 
       - name: Apply
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_MAIL }}
+          PULUMI_SALT_MAIL: ${{ secrets.PULUMI_SALT_MAIL }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_MAIL }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.MAIL_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.MAIL_S3_SECRET_ACCESS_KEY }}
         run: pulumi up --stack production --yes
 
       - name: Write outcome to job summary
@@ -1146,11 +1262,6 @@ jobs:
     # outright if a mail-project token is ever wired in by mistake. The state
     # backend is pinned in hetzner/Pulumi.yaml — no `pulumi login` step.
     env:
-      PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_NETWORK }}
-      PULUMI_SALT_HETZNER_NETWORK: ${{ secrets.PULUMI_SALT_HETZNER_NETWORK }}
-      HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_ESTATE }}
-      AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
       AWS_REGION: hel1
 
     steps:
@@ -1221,6 +1332,12 @@ jobs:
           pulumi-version: '3.278.0'
 
       - name: Verify the deploy secrets are present
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_NETWORK }}
+          PULUMI_SALT_HETZNER_NETWORK: ${{ secrets.PULUMI_SALT_HETZNER_NETWORK }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_ESTATE }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: |
           fail=0
           [ -n "$PULUMI_CONFIG_PASSPHRASE" ] || { echo "::error::PULUMI_PASSPHRASE_HETZNER_NETWORK is empty or unset" ; fail=1; }
@@ -1234,16 +1351,30 @@ jobs:
           exit "$fail"
 
       - name: Restore the stack's encryption salt
+        env:
+          PULUMI_SALT_HETZNER_NETWORK: ${{ secrets.PULUMI_SALT_HETZNER_NETWORK }}
         run: |
           printf '\nencryptionsalt: %s\n' "$PULUMI_SALT_HETZNER_NETWORK" >> Pulumi.production.yaml
 
       - name: Preview the plan
         id: preview
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_NETWORK }}
+          PULUMI_SALT_HETZNER_NETWORK: ${{ secrets.PULUMI_SALT_HETZNER_NETWORK }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_ESTATE }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: pulumi preview --stack production --json > preview.json
 
       # See mail-plan: a second preview saves the update plan, best effort.
       - name: Save the update plan for the no-change check
         continue-on-error: true
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_NETWORK }}
+          PULUMI_SALT_HETZNER_NETWORK: ${{ secrets.PULUMI_SALT_HETZNER_NETWORK }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_ESTATE }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: pulumi preview --stack production --save-plan preview-plan.json > /dev/null
 
       - name: Refuse a plan that destroys the network
@@ -1311,7 +1442,7 @@ jobs:
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
-        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
+        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@809172b1979e60311c2c1ebf79ee25344acdb1b0 # v2.2.0
         with:
           preview-json: preview.json
           plan-file: preview-plan.json
@@ -1362,11 +1493,6 @@ jobs:
 
     env:
       APPLY_ENVIRONMENT: ${{ needs.hetzner-network-plan.outputs.apply_environment == 'production-free' && 'production-free' || 'production' }}
-      PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_NETWORK }}
-      PULUMI_SALT_HETZNER_NETWORK: ${{ secrets.PULUMI_SALT_HETZNER_NETWORK }}
-      HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_ESTATE }}
-      AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
       AWS_REGION: hel1
 
     steps:
@@ -1433,6 +1559,12 @@ jobs:
           pulumi-version: '3.278.0'
 
       - name: Verify the deploy secrets are present
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_NETWORK }}
+          PULUMI_SALT_HETZNER_NETWORK: ${{ secrets.PULUMI_SALT_HETZNER_NETWORK }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_ESTATE }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: |
           fail=0
           [ -n "$PULUMI_CONFIG_PASSPHRASE" ] || { echo "::error::PULUMI_PASSPHRASE_HETZNER_NETWORK is empty or unset" ; fail=1; }
@@ -1446,6 +1578,8 @@ jobs:
           exit "$fail"
 
       - name: Restore the stack's encryption salt
+        env:
+          PULUMI_SALT_HETZNER_NETWORK: ${{ secrets.PULUMI_SALT_HETZNER_NETWORK }}
         run: |
           printf '\nencryptionsalt: %s\n' "$PULUMI_SALT_HETZNER_NETWORK" >> Pulumi.production.yaml
 
@@ -1453,6 +1587,12 @@ jobs:
       # job: two jobs are two runners, and the guard must see the exact plan
       # this apply acts on.
       - name: Preview the plan
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_NETWORK }}
+          PULUMI_SALT_HETZNER_NETWORK: ${{ secrets.PULUMI_SALT_HETZNER_NETWORK }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_ESTATE }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: pulumi preview --stack production --json > preview.json
 
       - name: Refuse to apply a plan that destroys the network
@@ -1499,6 +1639,12 @@ jobs:
           fi
 
       - name: Apply
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_NETWORK }}
+          PULUMI_SALT_HETZNER_NETWORK: ${{ secrets.PULUMI_SALT_HETZNER_NETWORK }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_ESTATE }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: pulumi up --stack production --yes
 
       - name: Write outcome to job summary
@@ -1577,11 +1723,6 @@ jobs:
         working-directory: hetzner/estate
 
     env:
-      PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_ESTATE }}
-      PULUMI_SALT_HETZNER_ESTATE: ${{ secrets.PULUMI_SALT_HETZNER_ESTATE }}
-      HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_ESTATE }}
-      AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
       AWS_REGION: hel1
 
     steps:
@@ -1656,6 +1797,12 @@ jobs:
           pulumi-version: '3.278.0'
 
       - name: Verify the deploy secrets are present
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_ESTATE }}
+          PULUMI_SALT_HETZNER_ESTATE: ${{ secrets.PULUMI_SALT_HETZNER_ESTATE }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_ESTATE }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: |
           fail=0
           [ -n "$PULUMI_CONFIG_PASSPHRASE" ] || { echo "::error::PULUMI_PASSPHRASE_HETZNER_ESTATE is empty or unset" ; fail=1; }
@@ -1669,16 +1816,30 @@ jobs:
           exit "$fail"
 
       - name: Restore the stack's encryption salt
+        env:
+          PULUMI_SALT_HETZNER_ESTATE: ${{ secrets.PULUMI_SALT_HETZNER_ESTATE }}
         run: |
           printf '\nencryptionsalt: %s\n' "$PULUMI_SALT_HETZNER_ESTATE" >> Pulumi.production.yaml
 
       - name: Preview the plan
         id: preview
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_ESTATE }}
+          PULUMI_SALT_HETZNER_ESTATE: ${{ secrets.PULUMI_SALT_HETZNER_ESTATE }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_ESTATE }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: pulumi preview --stack production --json > preview.json
 
       # See mail-plan: a second preview saves the update plan, best effort.
       - name: Save the update plan for the no-change check
         continue-on-error: true
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_ESTATE }}
+          PULUMI_SALT_HETZNER_ESTATE: ${{ secrets.PULUMI_SALT_HETZNER_ESTATE }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_ESTATE }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: pulumi preview --stack production --save-plan preview-plan.json > /dev/null
 
       - name: Refuse a plan that destroys the estate
@@ -1739,7 +1900,7 @@ jobs:
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
-        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
+        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@809172b1979e60311c2c1ebf79ee25344acdb1b0 # v2.2.0
         with:
           preview-json: preview.json
           plan-file: preview-plan.json
@@ -1766,10 +1927,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     needs: [hetzner-estate-plan]
-    # See mail-apply: a no-op plan skips this job before its environment is asked.
+    # The plan can run after a skipped upstream stack (see hetzner-estate-plan),
+    # and then the implicit success() gate skips this job even when the plan
+    # succeeded with changes. The status function below replaces that gate: this
+    # job starts only on a successful plan with changes, never on a skipped or
+    # failed one. A no-op plan (has_changes 'false') is skipped before the
+    # environment is asked.
     if: >-
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      needs.hetzner-estate-plan.outputs.has_changes != 'false'
+      needs.hetzner-estate-plan.result == 'success' &&
+      needs.hetzner-estate-plan.outputs.has_changes != 'false' &&
+      !failure() && !cancelled()
 
     # See hetzner-network-apply: `production`, or `production-free` only when
     # the plan job routed this free. The same expression is APPLY_ENVIRONMENT.
@@ -1785,11 +1953,6 @@ jobs:
 
     env:
       APPLY_ENVIRONMENT: ${{ needs.hetzner-estate-plan.outputs.apply_environment == 'production-free' && 'production-free' || 'production' }}
-      PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_ESTATE }}
-      PULUMI_SALT_HETZNER_ESTATE: ${{ secrets.PULUMI_SALT_HETZNER_ESTATE }}
-      HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_ESTATE }}
-      AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
       AWS_REGION: hel1
 
     steps:
@@ -1857,6 +2020,12 @@ jobs:
           pulumi-version: '3.278.0'
 
       - name: Verify the deploy secrets are present
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_ESTATE }}
+          PULUMI_SALT_HETZNER_ESTATE: ${{ secrets.PULUMI_SALT_HETZNER_ESTATE }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_ESTATE }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: |
           fail=0
           [ -n "$PULUMI_CONFIG_PASSPHRASE" ] || { echo "::error::PULUMI_PASSPHRASE_HETZNER_ESTATE is empty or unset" ; fail=1; }
@@ -1870,10 +2039,18 @@ jobs:
           exit "$fail"
 
       - name: Restore the stack's encryption salt
+        env:
+          PULUMI_SALT_HETZNER_ESTATE: ${{ secrets.PULUMI_SALT_HETZNER_ESTATE }}
         run: |
           printf '\nencryptionsalt: %s\n' "$PULUMI_SALT_HETZNER_ESTATE" >> Pulumi.production.yaml
 
       - name: Preview the plan
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_ESTATE }}
+          PULUMI_SALT_HETZNER_ESTATE: ${{ secrets.PULUMI_SALT_HETZNER_ESTATE }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_ESTATE }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: pulumi preview --stack production --json > preview.json
 
       - name: Refuse to apply a plan that destroys the estate
@@ -1917,6 +2094,12 @@ jobs:
           fi
 
       - name: Apply
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_ESTATE }}
+          PULUMI_SALT_HETZNER_ESTATE: ${{ secrets.PULUMI_SALT_HETZNER_ESTATE }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_ESTATE }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: pulumi up --stack production --yes
 
       - name: Write outcome to job summary
@@ -1953,7 +2136,7 @@ jobs:
     # The plan reads the DNS credentials, so it has an environment of its own,
     # as `mail-plan` does (issue #2195): `dns-plan` carries no reviewer and
     # deploys from `main` only. The token can repoint the zone for the website,
-    # the edge and mail, so the three DNS secrets live in `dns-plan` and
+    # the edge and mail, so the DNS secrets live in `dns-plan` and
     # `production-dns` and not at repository level, where a job on a branch
     # could read them. A job without one of these environments reads them
     # empty. This job runs on a push to `main` alone (the `if` above), so a
@@ -1983,11 +2166,9 @@ jobs:
     # `production-dns` as well (they open the state bucket; they cannot write
     # a zone).
     env:
-      PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_DNS }}
-      PULUMI_SALT_HETZNER_DNS: ${{ secrets.PULUMI_SALT_HETZNER_DNS }}
-      HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_DNS }}
-      AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
+      # The demo-dns Hetzner project's own token (the demo domain's zone):
+      # dnsZone.ts reads it into a second provider and refuses any other
+      # project's. Held by `dns-plan` and `production-dns` alone, like the rest.
       AWS_REGION: hel1
 
     steps:
@@ -2062,10 +2243,18 @@ jobs:
           pulumi-version: '3.278.0'
 
       - name: Verify the deploy secrets are present
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_DNS }}
+          PULUMI_SALT_HETZNER_DNS: ${{ secrets.PULUMI_SALT_HETZNER_DNS }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_DNS }}
+          HCLOUD_TOKEN_DEMO_DNS: ${{ secrets.HCLOUD_TOKEN_DEMO_DNS }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: |
           fail=0
           [ -n "$PULUMI_CONFIG_PASSPHRASE" ] || { echo "::error::PULUMI_PASSPHRASE_HETZNER_DNS is empty or unset" ; fail=1; }
           [ -n "$HCLOUD_TOKEN" ] || { echo "::error::HCLOUD_TOKEN_DNS is empty or unset" ; fail=1; }
+          [ -n "$HCLOUD_TOKEN_DEMO_DNS" ] || { echo "::error::HCLOUD_TOKEN_DEMO_DNS is empty or unset" ; fail=1; }
           [ -n "$AWS_ACCESS_KEY_ID" ] || { echo "::error::HETZNER_S3_ACCESS_KEY_ID is empty or unset" ; fail=1; }
           [ -n "$AWS_SECRET_ACCESS_KEY" ] || { echo "::error::HETZNER_S3_SECRET_ACCESS_KEY is empty or unset" ; fail=1; }
           case "$PULUMI_SALT_HETZNER_DNS" in
@@ -2075,15 +2264,31 @@ jobs:
           exit "$fail"
 
       - name: Restore the stack's encryption salt
+        env:
+          PULUMI_SALT_HETZNER_DNS: ${{ secrets.PULUMI_SALT_HETZNER_DNS }}
         run: |
           printf '\nencryptionsalt: %s\n' "$PULUMI_SALT_HETZNER_DNS" >> Pulumi.production.yaml
 
       - name: Preview the plan
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_DNS }}
+          PULUMI_SALT_HETZNER_DNS: ${{ secrets.PULUMI_SALT_HETZNER_DNS }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_DNS }}
+          HCLOUD_TOKEN_DEMO_DNS: ${{ secrets.HCLOUD_TOKEN_DEMO_DNS }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: pulumi preview --stack production --json > preview.json
 
       # See mail-plan: a second preview saves the update plan, best effort.
       - name: Save the update plan for the no-change check
         continue-on-error: true
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_DNS }}
+          PULUMI_SALT_HETZNER_DNS: ${{ secrets.PULUMI_SALT_HETZNER_DNS }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_DNS }}
+          HCLOUD_TOKEN_DEMO_DNS: ${{ secrets.HCLOUD_TOKEN_DEMO_DNS }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: pulumi preview --stack production --save-plan preview-plan.json > /dev/null
 
       # The zone is the one protected type: deleting or replacing it takes the
@@ -2104,7 +2309,7 @@ jobs:
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
-        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
+        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@809172b1979e60311c2c1ebf79ee25344acdb1b0 # v2.2.0
         with:
           preview-json: preview.json
           plan-file: preview-plan.json
@@ -2154,11 +2359,6 @@ jobs:
         working-directory: hetzner/dns
 
     env:
-      PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_DNS }}
-      PULUMI_SALT_HETZNER_DNS: ${{ secrets.PULUMI_SALT_HETZNER_DNS }}
-      HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_DNS }}
-      AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
       AWS_REGION: hel1
 
     steps:
@@ -2210,10 +2410,18 @@ jobs:
           pulumi-version: '3.278.0'
 
       - name: Verify the deploy secrets are present
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_DNS }}
+          PULUMI_SALT_HETZNER_DNS: ${{ secrets.PULUMI_SALT_HETZNER_DNS }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_DNS }}
+          HCLOUD_TOKEN_DEMO_DNS: ${{ secrets.HCLOUD_TOKEN_DEMO_DNS }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: |
           fail=0
           [ -n "$PULUMI_CONFIG_PASSPHRASE" ] || { echo "::error::PULUMI_PASSPHRASE_HETZNER_DNS is empty or unset" ; fail=1; }
           [ -n "$HCLOUD_TOKEN" ] || { echo "::error::HCLOUD_TOKEN_DNS is empty or unset" ; fail=1; }
+          [ -n "$HCLOUD_TOKEN_DEMO_DNS" ] || { echo "::error::HCLOUD_TOKEN_DEMO_DNS is empty or unset" ; fail=1; }
           [ -n "$AWS_ACCESS_KEY_ID" ] || { echo "::error::HETZNER_S3_ACCESS_KEY_ID is empty or unset" ; fail=1; }
           [ -n "$AWS_SECRET_ACCESS_KEY" ] || { echo "::error::HETZNER_S3_SECRET_ACCESS_KEY is empty or unset" ; fail=1; }
           case "$PULUMI_SALT_HETZNER_DNS" in
@@ -2223,6 +2431,8 @@ jobs:
           exit "$fail"
 
       - name: Restore the stack's encryption salt
+        env:
+          PULUMI_SALT_HETZNER_DNS: ${{ secrets.PULUMI_SALT_HETZNER_DNS }}
         run: |
           printf '\nencryptionsalt: %s\n' "$PULUMI_SALT_HETZNER_DNS" >> Pulumi.production.yaml
 
@@ -2230,6 +2440,13 @@ jobs:
       # job: two jobs are two runners, and the guard must see the exact plan
       # this apply acts on.
       - name: Preview the plan
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_DNS }}
+          PULUMI_SALT_HETZNER_DNS: ${{ secrets.PULUMI_SALT_HETZNER_DNS }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_DNS }}
+          HCLOUD_TOKEN_DEMO_DNS: ${{ secrets.HCLOUD_TOKEN_DEMO_DNS }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: pulumi preview --stack production --json > preview.json
 
       - name: Refuse to apply a plan that destroys the DNS zone
@@ -2244,6 +2461,13 @@ jobs:
           fi
 
       - name: Apply
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_DNS }}
+          PULUMI_SALT_HETZNER_DNS: ${{ secrets.PULUMI_SALT_HETZNER_DNS }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_DNS }}
+          HCLOUD_TOKEN_DEMO_DNS: ${{ secrets.HCLOUD_TOKEN_DEMO_DNS }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: pulumi up --stack production --yes
 
       - name: Write outcome to job summary
@@ -2328,10 +2552,6 @@ jobs:
     # Object Storage key, which is
     # the estate stack's too (one backend, pinned in hetzner/tenants/Pulumi.yaml).
     env:
-      PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_TENANTS }}
-      HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_TENANTS }}
-      AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
       AWS_REGION: hel1
 
     steps:
@@ -2401,6 +2621,11 @@ jobs:
           pulumi-version: '3.278.0'
 
       - name: Verify the deploy secrets are present
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_TENANTS }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_TENANTS }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: |
           fail=0
           [ -n "$PULUMI_CONFIG_PASSPHRASE" ] || { echo "::error::PULUMI_PASSPHRASE_HETZNER_TENANTS is empty or unset" ; fail=1; }
@@ -2413,6 +2638,11 @@ jobs:
       # at run time (`stack export` needs no passphrase and prints no secret),
       # so a rewrite of the state's secrets provider needs no secret change.
       - name: Restore the stack's encryption salt
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_TENANTS }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_TENANTS }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: |
           set -euo pipefail
           salt=$(pulumi stack export --stack production | jq -r '.deployment.secrets_providers.state.salt // empty')
@@ -2425,11 +2655,21 @@ jobs:
 
       - name: Preview the plan
         id: preview
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_TENANTS }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_TENANTS }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: pulumi preview --stack production --json > preview.json
 
       # See mail-plan: a second preview saves the update plan, best effort.
       - name: Save the update plan for the no-change check
         continue-on-error: true
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_TENANTS }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_TENANTS }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: pulumi preview --stack production --save-plan preview-plan.json > /dev/null
 
       - name: Refuse a plan that destroys the tenants estate
@@ -2448,7 +2688,7 @@ jobs:
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
-        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
+        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@809172b1979e60311c2c1ebf79ee25344acdb1b0 # v2.2.0
         with:
           preview-json: preview.json
           plan-file: preview-plan.json
@@ -2483,10 +2723,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     needs: [hetzner-tenants-plan]
-    # See mail-apply: a no-op plan skips this job before its environment is asked.
+    # The plan can run after skipped upstream stacks (see hetzner-tenants-plan),
+    # and then the implicit success() gate skips this job even when the plan
+    # succeeded with changes. The status function below replaces that gate: this
+    # job starts only on a successful plan with changes, never on a skipped or
+    # failed one. A no-op plan (has_changes 'false') is skipped before the
+    # environment is asked.
     if: >-
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      needs.hetzner-tenants-plan.outputs.has_changes != 'false'
+      needs.hetzner-tenants-plan.result == 'success' &&
+      needs.hetzner-tenants-plan.outputs.has_changes != 'false' &&
+      !failure() && !cancelled()
 
     # Always `production`, a literal: this apply is never routed to the free
     # environment (the reviewer App does not answer a tenants plan on its own),
@@ -2504,10 +2751,6 @@ jobs:
         working-directory: hetzner/tenants
 
     env:
-      PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_TENANTS }}
-      HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_TENANTS }}
-      AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
       AWS_REGION: hel1
 
     steps:
@@ -2565,6 +2808,11 @@ jobs:
           pulumi-version: '3.278.0'
 
       - name: Verify the deploy secrets are present
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_TENANTS }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_TENANTS }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: |
           fail=0
           [ -n "$PULUMI_CONFIG_PASSPHRASE" ] || { echo "::error::PULUMI_PASSPHRASE_HETZNER_TENANTS is empty or unset" ; fail=1; }
@@ -2575,6 +2823,11 @@ jobs:
 
       # See hetzner-tenants-plan: the salt comes from the stack's state.
       - name: Restore the stack's encryption salt
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_TENANTS }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_TENANTS }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: |
           set -euo pipefail
           salt=$(pulumi stack export --stack production | jq -r '.deployment.secrets_providers.state.salt // empty')
@@ -2586,6 +2839,11 @@ jobs:
           printf '\nencryptionsalt: %s\n' "$salt" >> Pulumi.production.yaml
 
       - name: Preview the plan
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_TENANTS }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_TENANTS }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: pulumi preview --stack production --json > preview.json
 
       - name: Refuse to apply a plan that destroys the tenants estate
@@ -2600,6 +2858,11 @@ jobs:
           fi
 
       - name: Apply
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_TENANTS }}
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_TENANTS }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: pulumi up --stack production --yes
 
       - name: Write outcome to job summary
@@ -2691,15 +2954,7 @@ jobs:
     # a secret key once, at creation in the Console, and the writer's is held by the
     # release workflow's GitHub environment alone.
     env:
-      PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_RELEASE_RECORDS }}
-      AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
       AWS_REGION: hel1
-      RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID: ${{ secrets.RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID }}
-      RELEASE_RECORDS_BUCKET_ADMIN_SECRET_ACCESS_KEY: ${{ secrets.RELEASE_RECORDS_BUCKET_ADMIN_SECRET_ACCESS_KEY }}
-      RELEASE_RECORDS_ADMIN_KEY: ${{ secrets.RELEASE_RECORDS_ADMIN_KEY }}
-      RELEASE_RECORDS_WRITER_KEY: ${{ secrets.RELEASE_RECORDS_WRITER_KEY }}
-      RELEASE_RECORDS_READER_KEY: ${{ secrets.RELEASE_RECORDS_READER_KEY }}
 
     steps:
       - name: Checkout
@@ -2769,6 +3024,15 @@ jobs:
           pulumi-version: '3.278.0'
 
       - name: Verify the deploy secrets are present
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_RELEASE_RECORDS }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
+          RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID: ${{ secrets.RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID }}
+          RELEASE_RECORDS_BUCKET_ADMIN_SECRET_ACCESS_KEY: ${{ secrets.RELEASE_RECORDS_BUCKET_ADMIN_SECRET_ACCESS_KEY }}
+          RELEASE_RECORDS_ADMIN_KEY: ${{ secrets.RELEASE_RECORDS_ADMIN_KEY }}
+          RELEASE_RECORDS_WRITER_KEY: ${{ secrets.RELEASE_RECORDS_WRITER_KEY }}
+          RELEASE_RECORDS_READER_KEY: ${{ secrets.RELEASE_RECORDS_READER_KEY }}
         run: |
           fail=0
           [ -n "$PULUMI_CONFIG_PASSPHRASE" ] || { echo "::error::PULUMI_PASSPHRASE_HETZNER_RELEASE_RECORDS is empty or unset" ; fail=1; }
@@ -2790,6 +3054,15 @@ jobs:
       # and prints no secret), so a rewrite of the secrets provider needs no secret
       # change.
       - name: Open the stack, creating it only when the state holds none
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_RELEASE_RECORDS }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
+          RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID: ${{ secrets.RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID }}
+          RELEASE_RECORDS_BUCKET_ADMIN_SECRET_ACCESS_KEY: ${{ secrets.RELEASE_RECORDS_BUCKET_ADMIN_SECRET_ACCESS_KEY }}
+          RELEASE_RECORDS_ADMIN_KEY: ${{ secrets.RELEASE_RECORDS_ADMIN_KEY }}
+          RELEASE_RECORDS_WRITER_KEY: ${{ secrets.RELEASE_RECORDS_WRITER_KEY }}
+          RELEASE_RECORDS_READER_KEY: ${{ secrets.RELEASE_RECORDS_READER_KEY }}
         run: |
           set -euo pipefail
           stacks=$(pulumi stack ls --json)
@@ -2814,6 +3087,15 @@ jobs:
       # secret, and stay out of the repository because they name every principal the
       # policy admits. The file this writes is on the runner only.
       - name: Set the stack's configuration
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_RELEASE_RECORDS }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
+          RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID: ${{ secrets.RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID }}
+          RELEASE_RECORDS_BUCKET_ADMIN_SECRET_ACCESS_KEY: ${{ secrets.RELEASE_RECORDS_BUCKET_ADMIN_SECRET_ACCESS_KEY }}
+          RELEASE_RECORDS_ADMIN_KEY: ${{ secrets.RELEASE_RECORDS_ADMIN_KEY }}
+          RELEASE_RECORDS_WRITER_KEY: ${{ secrets.RELEASE_RECORDS_WRITER_KEY }}
+          RELEASE_RECORDS_READER_KEY: ${{ secrets.RELEASE_RECORDS_READER_KEY }}
         run: |
           set -euo pipefail
           printf '%s' "$RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID" | pulumi config set --stack production --secret releaseRecords:accessKey
@@ -2824,11 +3106,29 @@ jobs:
 
       - name: Preview the plan
         id: preview
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_RELEASE_RECORDS }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
+          RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID: ${{ secrets.RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID }}
+          RELEASE_RECORDS_BUCKET_ADMIN_SECRET_ACCESS_KEY: ${{ secrets.RELEASE_RECORDS_BUCKET_ADMIN_SECRET_ACCESS_KEY }}
+          RELEASE_RECORDS_ADMIN_KEY: ${{ secrets.RELEASE_RECORDS_ADMIN_KEY }}
+          RELEASE_RECORDS_WRITER_KEY: ${{ secrets.RELEASE_RECORDS_WRITER_KEY }}
+          RELEASE_RECORDS_READER_KEY: ${{ secrets.RELEASE_RECORDS_READER_KEY }}
         run: pulumi preview --stack production --json > preview.json
 
       # See mail-plan: a second preview saves the update plan, best effort.
       - name: Save the update plan for the no-change check
         continue-on-error: true
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_RELEASE_RECORDS }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
+          RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID: ${{ secrets.RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID }}
+          RELEASE_RECORDS_BUCKET_ADMIN_SECRET_ACCESS_KEY: ${{ secrets.RELEASE_RECORDS_BUCKET_ADMIN_SECRET_ACCESS_KEY }}
+          RELEASE_RECORDS_ADMIN_KEY: ${{ secrets.RELEASE_RECORDS_ADMIN_KEY }}
+          RELEASE_RECORDS_WRITER_KEY: ${{ secrets.RELEASE_RECORDS_WRITER_KEY }}
+          RELEASE_RECORDS_READER_KEY: ${{ secrets.RELEASE_RECORDS_READER_KEY }}
         run: pulumi preview --stack production --save-plan preview-plan.json > /dev/null
 
       - name: Refuse a plan that destroys the release-records bucket
@@ -2847,7 +3147,7 @@ jobs:
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
-        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
+        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@809172b1979e60311c2c1ebf79ee25344acdb1b0 # v2.2.0
         with:
           preview-json: preview.json
           plan-file: preview-plan.json
@@ -2882,10 +3182,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     needs: [hetzner-release-records-plan]
-    # See mail-apply: a no-op plan skips this job before its environment is asked.
+    # The plan can run after skipped upstream stacks (see hetzner-release-records-plan),
+    # and then the implicit success() gate skips this job even when the plan
+    # succeeded with changes. The status function below replaces that gate: this
+    # job starts only on a successful plan with changes, never on a skipped or
+    # failed one. A no-op plan (has_changes 'false') is skipped before the
+    # environment is asked.
     if: >-
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      needs.hetzner-release-records-plan.outputs.has_changes != 'false'
+      needs.hetzner-release-records-plan.result == 'success' &&
+      needs.hetzner-release-records-plan.outputs.has_changes != 'false' &&
+      !failure() && !cancelled()
 
     # Always `production`, a literal: this apply is never routed to the free
     # environment, so the owner approves each one. The network, estate and tenants
@@ -2903,15 +3210,7 @@ jobs:
         working-directory: hetzner/release-records
 
     env:
-      PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_RELEASE_RECORDS }}
-      AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
       AWS_REGION: hel1
-      RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID: ${{ secrets.RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID }}
-      RELEASE_RECORDS_BUCKET_ADMIN_SECRET_ACCESS_KEY: ${{ secrets.RELEASE_RECORDS_BUCKET_ADMIN_SECRET_ACCESS_KEY }}
-      RELEASE_RECORDS_ADMIN_KEY: ${{ secrets.RELEASE_RECORDS_ADMIN_KEY }}
-      RELEASE_RECORDS_WRITER_KEY: ${{ secrets.RELEASE_RECORDS_WRITER_KEY }}
-      RELEASE_RECORDS_READER_KEY: ${{ secrets.RELEASE_RECORDS_READER_KEY }}
 
     steps:
       # The environment must pause this job: a required-reviewer rule, or an
@@ -2968,6 +3267,15 @@ jobs:
           pulumi-version: '3.278.0'
 
       - name: Verify the deploy secrets are present
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_RELEASE_RECORDS }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
+          RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID: ${{ secrets.RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID }}
+          RELEASE_RECORDS_BUCKET_ADMIN_SECRET_ACCESS_KEY: ${{ secrets.RELEASE_RECORDS_BUCKET_ADMIN_SECRET_ACCESS_KEY }}
+          RELEASE_RECORDS_ADMIN_KEY: ${{ secrets.RELEASE_RECORDS_ADMIN_KEY }}
+          RELEASE_RECORDS_WRITER_KEY: ${{ secrets.RELEASE_RECORDS_WRITER_KEY }}
+          RELEASE_RECORDS_READER_KEY: ${{ secrets.RELEASE_RECORDS_READER_KEY }}
         run: |
           fail=0
           [ -n "$PULUMI_CONFIG_PASSPHRASE" ] || { echo "::error::PULUMI_PASSPHRASE_HETZNER_RELEASE_RECORDS is empty or unset" ; fail=1; }
@@ -2983,6 +3291,15 @@ jobs:
       # See hetzner-release-records-plan: the salt comes from the stack's state. The
       # plan made the stack, so it exists here, and this job never creates one.
       - name: Restore the stack's encryption salt
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_RELEASE_RECORDS }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
+          RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID: ${{ secrets.RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID }}
+          RELEASE_RECORDS_BUCKET_ADMIN_SECRET_ACCESS_KEY: ${{ secrets.RELEASE_RECORDS_BUCKET_ADMIN_SECRET_ACCESS_KEY }}
+          RELEASE_RECORDS_ADMIN_KEY: ${{ secrets.RELEASE_RECORDS_ADMIN_KEY }}
+          RELEASE_RECORDS_WRITER_KEY: ${{ secrets.RELEASE_RECORDS_WRITER_KEY }}
+          RELEASE_RECORDS_READER_KEY: ${{ secrets.RELEASE_RECORDS_READER_KEY }}
         run: |
           set -euo pipefail
           salt=$(pulumi stack export --stack production | jq -r '.deployment.secrets_providers.state.salt // empty')
@@ -2995,6 +3312,15 @@ jobs:
 
       # See hetzner-release-records-plan.
       - name: Set the stack's configuration
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_RELEASE_RECORDS }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
+          RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID: ${{ secrets.RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID }}
+          RELEASE_RECORDS_BUCKET_ADMIN_SECRET_ACCESS_KEY: ${{ secrets.RELEASE_RECORDS_BUCKET_ADMIN_SECRET_ACCESS_KEY }}
+          RELEASE_RECORDS_ADMIN_KEY: ${{ secrets.RELEASE_RECORDS_ADMIN_KEY }}
+          RELEASE_RECORDS_WRITER_KEY: ${{ secrets.RELEASE_RECORDS_WRITER_KEY }}
+          RELEASE_RECORDS_READER_KEY: ${{ secrets.RELEASE_RECORDS_READER_KEY }}
         run: |
           set -euo pipefail
           printf '%s' "$RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID" | pulumi config set --stack production --secret releaseRecords:accessKey
@@ -3004,6 +3330,15 @@ jobs:
           printf '%s' "$RELEASE_RECORDS_READER_KEY" | pulumi config set --stack production releaseRecords:readerKey
 
       - name: Preview the plan
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_RELEASE_RECORDS }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
+          RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID: ${{ secrets.RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID }}
+          RELEASE_RECORDS_BUCKET_ADMIN_SECRET_ACCESS_KEY: ${{ secrets.RELEASE_RECORDS_BUCKET_ADMIN_SECRET_ACCESS_KEY }}
+          RELEASE_RECORDS_ADMIN_KEY: ${{ secrets.RELEASE_RECORDS_ADMIN_KEY }}
+          RELEASE_RECORDS_WRITER_KEY: ${{ secrets.RELEASE_RECORDS_WRITER_KEY }}
+          RELEASE_RECORDS_READER_KEY: ${{ secrets.RELEASE_RECORDS_READER_KEY }}
         run: pulumi preview --stack production --json > preview.json
 
       - name: Refuse to apply a plan that destroys the release-records bucket
@@ -3018,6 +3353,15 @@ jobs:
           fi
 
       - name: Apply
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_RELEASE_RECORDS }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
+          RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID: ${{ secrets.RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID }}
+          RELEASE_RECORDS_BUCKET_ADMIN_SECRET_ACCESS_KEY: ${{ secrets.RELEASE_RECORDS_BUCKET_ADMIN_SECRET_ACCESS_KEY }}
+          RELEASE_RECORDS_ADMIN_KEY: ${{ secrets.RELEASE_RECORDS_ADMIN_KEY }}
+          RELEASE_RECORDS_WRITER_KEY: ${{ secrets.RELEASE_RECORDS_WRITER_KEY }}
+          RELEASE_RECORDS_READER_KEY: ${{ secrets.RELEASE_RECORDS_READER_KEY }}
         run: pulumi up --stack production --yes
 
       # The apply is not proof: Hetzner can store something other than what was sent
@@ -3027,6 +3371,15 @@ jobs:
       # of them differs from the program. A red here means do not apply again over it:
       # fix the program through a pull request.
       - name: Read the bucket back from Hetzner and compare it with the program
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_RELEASE_RECORDS }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
+          RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID: ${{ secrets.RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID }}
+          RELEASE_RECORDS_BUCKET_ADMIN_SECRET_ACCESS_KEY: ${{ secrets.RELEASE_RECORDS_BUCKET_ADMIN_SECRET_ACCESS_KEY }}
+          RELEASE_RECORDS_ADMIN_KEY: ${{ secrets.RELEASE_RECORDS_ADMIN_KEY }}
+          RELEASE_RECORDS_WRITER_KEY: ${{ secrets.RELEASE_RECORDS_WRITER_KEY }}
+          RELEASE_RECORDS_READER_KEY: ${{ secrets.RELEASE_RECORDS_READER_KEY }}
         run: pulumi preview --stack production --refresh --expect-no-changes
 
       - name: Write outcome to job summary

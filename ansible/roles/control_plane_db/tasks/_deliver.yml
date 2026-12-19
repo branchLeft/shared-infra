@@ -98,6 +98,8 @@
       block:
         - name: Check the database runs on rules that admit the portal logins
           ansible.builtin.import_tasks: _hba.yml
+          vars:
+            control_plane_db_hba_check_logins: '{{ control_plane_db_hba_delivery_logins }}'
       rescue:
         - name: Name the access-rule refusal of the migration
           ansible.builtin.fail:

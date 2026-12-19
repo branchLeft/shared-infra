@@ -125,6 +125,9 @@ CONTRACT_DOES_NOT_REACH: dict[str, str] = {
         "registered because the scan reads the path as a stack name. No Compose "
         "file exists for it anywhere."
     ),
+    "demo-gate": (
+        "A ghost-platform demo-host stack, vendored: branchLeft/ghost-platform owns it."
+    ),
     "demo-sidecar": (
         "Not an instance of the template: `/etc/branchleft/demo-sidecar.image.env` "
         "is the image pin the drain sidecar of branchLeft/ghost-platform's "
@@ -349,6 +352,7 @@ SCANNED_SUFFIXES = frozenset(
         ".mode",
         ".netdev",
         ".path",
+        ".path-route",
         ".py",
         ".service",
         ".sh",
@@ -585,6 +589,7 @@ def last_assignment(lines: list[str], directive: str) -> str | None:
 
 MINIMUM_RESTART_SECONDS = 15
 MINIMUM_START_LIMIT_BURST = 3
+MAXIMUM_START_LIMIT_BURST = 10
 RESTART_DIRECTIVES = ("Restart", "RestartSec")
 START_LIMIT_PREFIX = "StartLimit"
 
@@ -647,6 +652,8 @@ def retry_faults(unit_text: str) -> list[str]:
             raise UnparseableUnitValue(f"`{burst}` is not a whole number")
         if int(count) < MINIMUM_START_LIMIT_BURST:
             faults.append(f"[Unit] `{burst}` is under {MINIMUM_START_LIMIT_BURST}")
+        elif int(count) > MAXIMUM_START_LIMIT_BURST:
+            faults.append(f"[Unit] `{burst}` is over {MAXIMUM_START_LIMIT_BURST}")
         elif (
             pause_seconds is not None
             and interval_seconds is not None
@@ -1297,6 +1304,15 @@ class UnitRetryContractTests(unittest.TestCase):
                 self.assertEqual(len(faults), 1, faults)
                 self.assertIn(f"`StartLimitBurst={burst}` is under 3", faults[0])
 
+    def test_a_start_limit_burst_over_the_cap_is_refused_naming_its_line(self):
+        for burst in ("11", "31", "1000"):
+            with self.subTest(burst=burst):
+                faults = retry_faults(self.with_line("StartLimitBurst", burst))
+                self.assertEqual(len(faults), 1, faults)
+                self.assertIn(
+                    f"`StartLimitBurst={burst}` is over {MAXIMUM_START_LIMIT_BURST}", faults[0]
+                )
+
     def test_a_start_limit_that_can_never_trip_is_refused_naming_its_lines(self):
         # A start that hangs runs to its timeout, then waits one restart pause, so
         # the burst-th start is (burst - 1) x (timeout + pause) after the first.
@@ -1304,11 +1320,9 @@ class UnitRetryContractTests(unittest.TestCase):
         # fifteen-minute limit, which a hung start never reached.
         for burst, pause, interval in (
             ("5", "30s", "900"),
-            ("1000", "30s", "3600"),
             ("5", "30s", "2520"),
             ("5", "30s", "2519"),
             ("5", "5min", "3600"),
-            ("31", "30s", "3600"),
         ):
             with self.subTest(burst=burst, pause=pause, interval=interval):
                 text = self.with_line("StartLimitBurst", burst)

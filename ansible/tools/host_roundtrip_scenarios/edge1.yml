@@ -1,0 +1,105 @@
+---
+# edge1 is the estate's edge and first jump host: the proxy and intrusion agent, the firewall and the
+# NAT gateway, the jump account every other host's pipeline rides, and the monitoring stack. The
+# scenario applies seventeen of its twenty roles in a container; the three it skips are named below,
+# each with its reason. A round trip of it describes the playbook applied in a container, not the
+# machine: no firewall rule or kernel setting, no proxy, no monitoring container and no route to
+# another host is exercised.
+#
+# Several applied roles are inert here as they are in production, so a clean read proves that the
+# inert state returns and not that the role works. The owner's secret files the Sweego receiver
+# waits for are not there, so that role checks its host and stops. The jump scrape tunnel has no
+# target data, so it makes its account and its key and installs no unit. The monitoring stack's unit
+# is not enabled on a fresh host, so the role writes its files and starts nothing. The edge ban
+# owner is off by default. The pipeline account's key management is off in the owner's values.
+#
+# The keys. Two applied roles make a key on the host from the system's random source the first time
+# they run: the tenant scrape tunnel's ssh key, and the host's own client key and certificate for the
+# demo host's metrics. Two equal hosts hold different ones, so their content cannot be compared.
+# They are listed under names_only_trees, not excluded: for each, the round trip proves that the
+# file is present and that its mode and owner are the older release's, after a release and its
+# return. It does NOT prove anything about the content of those four files: a return that left a
+# different key, or a release that replaced one, would not show. The roles' units, directories and
+# other files are compared in full.
+#
+# The collector's files. The harness fires the SNDS collector's timer before every capture, and the
+# collector writes a health metric file and a link-state file that carry the time of the run. The
+# link-state file is listed under names_only_trees with the same limit as the keys: its name, mode
+# and owner are compared, not its content. The health file is an exact file exclude, because the
+# collector rewrites it with a fixed mode on each firing, after anything a comparison could plant,
+# so nothing about it can be observed. What is therefore NOT proven: that a return removes that file
+# when a release stops delivering the collector. Every other file in that directory, the pager
+# gauge the monitoring stack delivers included, is compared in full.
+#
+# The collector fails by design here. Its URL is the invented fixture address under the reserved
+# .invalid domain, so its one fetch ends in a failed name lookup (the one thing that leaves the
+# container is that single DNS query), it exits 1 and writes its health file. The unit is failed
+# alike on every side, and a failed unit is captured by name.
+#
+# What the Sweego receiver does not do here. It ends early in a container: the owner's secret files
+# are absent, so it ends after its host checks and its rule, stack and readback tasks never run. A
+# change to those tasks is not exercised by this scenario, and a pair that changes only them can
+# read clean. The risk list calls the role unexercisable by a container for the same reason.
+#
+# The test daemon's own bookkeeping. Five files of the nested Docker daemon differ between two
+# equal hosts; each was measured (a hosted run with none excluded named exactly these five) and
+# is excluded as a file, with its objects compared through the Docker layer.
+host: edge1
+skip_roles:
+  egress_nat: its reconciler sets a kernel switch with sysctl; a nested-Docker container shares the machine's kernel, so the harness refuses it
+  edge_firewall: >-
+    it writes kernel settings with sysctl and loads nftables rules, and masks the stock nftables unit; a nested-Docker
+    container shares the machine's kernel, so the harness refuses it and the role would change the machine and not the container
+  edge_stack: >-
+    it delivers and starts the edge proxy and the intrusion agent from pulled images, from a secrets file the owner places
+    on the host by hand and an image pin the deploy program writes, and judges the running proxy; none of those exists in
+    a container, and the proxy binds the host's public ports
+# A test address of the estate's private range that no registered host holds. The host's own address
+# (10.20.1.10, the harness's default) is the one the Sweego receiver and the tenant scrape tunnel
+# bind, but neither binds it in this scenario (the first waits for the owner's files, the second for
+# its target data). The one role that reads the machine's own address, the node exporter, binds the
+# first address it finds in the estate range, so any address of it serves; the jump role's
+# own-address value comes from the owner's values and is never read from the container.
+address: 10.20.1.230
+# The container runs the Docker daemon the host baseline installs, so it is given the
+# capabilities that daemon needs to run its own storage and network namespaces, without
+# --privileged. Rules load into the container's own network namespace only.
+capabilities:
+  NET_ADMIN: the firewall roles' own tests add it; rules load into the container's own network namespace only
+  SYS_ADMIN: the Docker daemon mounts its own storage and namespaces inside the container
+  NET_RAW: the Docker daemon opens raw sockets for its bridge network inside the container
+  MKNOD: the Docker daemon creates device nodes its storage driver needs, inside the container
+  SYS_RESOURCE: the Docker daemon raises its own limits, inside the container
+docker_expected: >-
+  the host runs a Docker daemon (installed by host_baseline); the Sweego receiver's checks need it active,
+  so the daemon must answer, or the capture is not proven
+nested_docker: the container runs its own dockerd; the host baseline installs Docker and the roles need a daemon that answers
+extra_vars:
+  node_exporter_disk_stop_percent: 100
+excludes:
+  'file:/etc/hostname': Docker writes it per container; no edge1 role manages the host name
+  'file:/etc/hosts': Docker writes it per container; no edge1 role manages it
+  'file:/etc/resolv.conf': Docker writes it per container; no edge1 role manages the resolver
+  'file:/var/lib/branchleft/snds-exporter/snds_collector_health.prom': >-
+    the harness fires the SNDS collector before every capture and the collector rewrites this file with a fixed mode each time,
+    so nothing about it can be observed by a comparison (a names-only entry fails its mode canary for the same reason); what is
+    therefore not proven is that a return removes this file when a release stops delivering the collector
+  # The test daemon's own bookkeeping. Each of the five was measured to differ between two equal hosts with none of them excluded.
+  'file:/var/lib/containerd/io.containerd.grpc.v1.introspection/uuid': the test daemon's own random id, measured to differ between two equal hosts
+  'file:/var/lib/containerd/io.containerd.metadata.v1.bolt/meta.db': the test daemon's own metadata database, measured to differ between two equal hosts
+  'file:/var/lib/docker/buildkit/containerd-overlayfs/workerid': the test daemon's own random worker id, measured to differ between two equal hosts
+  'file:/var/lib/docker/engine-id': the test daemon's own random engine id, measured to differ between two equal hosts
+  'file:/var/lib/docker/network/files/local-kv.db': the test daemon's own network database, measured to differ between two equal hosts
+# Files whose content differs between two equal hosts but whose presence, mode and owner are
+# compared. Each was measured to differ between two containers that ran the same older commit.
+names_only_trees:
+  /etc/branchleft/tenant-scrape/id_ed25519: >-
+    the key tenant_scrape_tunnel makes at random on first run; the content differs between two equal hosts
+  /etc/branchleft/tenant-scrape/id_ed25519.pub: >-
+    the public half of the random key of tenant_scrape_tunnel; the content differs between two equal hosts
+  /etc/branchleft/demo1-metrics-tls/client.key: >-
+    the client key host_tls_identity makes at random on first run; the content differs between two equal hosts
+  /etc/branchleft/demo1-metrics-tls/client.crt: >-
+    the certificate host_tls_identity makes for that random key; the content differs between two equal hosts
+  /var/lib/branchleft/snds-exporter/snds-link-state.json: >-
+    the link-state file the SNDS collector writes carries the time of its run; the content differs between two equal hosts
