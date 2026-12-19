@@ -29,8 +29,15 @@
 # makes itself (the owner's ruling of 27 Nov 2026; the role's README, "The delivery's migration"). Move
 # them together: a control_plane_app_image that is not the migration image migrates nothing.
 #
-# control_plane_db_identity_hostnames is not set here. With it unset the identity step refuses
-# by name.
+# control_plane_db_identity_hostnames: the four public hostnames the identity step is configured
+# with, bare lower-case hostnames (the role's control_plane_db_hostname_pattern), each the name
+# compose.yml already serves: console, portal, frontdoor (the front door) and identity (the sign-in
+# service, ZITADEL_EXTERNALDOMAIN). Public text, not a secret.
+control_plane_db_identity_hostnames:
+  console: 'console.branchleft.co.uk'
+  portal: 'portal.publicpress.co.uk'
+  frontdoor: 'start.publicpress.co.uk'
+  identity: 'id.publicpress.co.uk'
 #
 pull_trigger_steps:
   - id: migrate

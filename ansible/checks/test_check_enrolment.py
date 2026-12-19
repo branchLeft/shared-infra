@@ -1710,6 +1710,7 @@ class Sabotage(unittest.TestCase):
                     "ci_step_login_key",
                     "control_plane_app_image",
                     "control_plane_db_apps_image",
+                    "control_plane_db_identity_hostnames",
                     "broker_tunnel_client_demo1_address",
                     "broker_tunnel_client_demo1_host_key",
                     CONTROL_PLANE_BACKUP_TIMER_KEY,
@@ -1733,6 +1734,27 @@ class Sabotage(unittest.TestCase):
             "demo_lifecycle_broker_url: 7\n#",
         )
         self._assert_one(f"R10 owner_vars/ops1.yml: {DEMO_LIFECYCLE_BROKER_URL_KEY} must be text")
+
+    # The identity hostnames are a mapping of exactly the four names, each text. A fifth name, a
+    # missing name or a non-text value is refused by name, so the identity step never gets a
+    # configuration the role's pattern check would have to catch.
+    def test_r10_ops1_identity_hostnames_must_be_four_text_names(self) -> None:
+        self._edit(
+            "owner_vars/ops1.yml",
+            "  frontdoor: 'start.publicpress.co.uk'\n",
+            "  frontdoor: 7\n",
+        )
+        self._assert_one(
+            "R10 owner_vars/ops1.yml: control_plane_db_identity_hostnames values must be text"
+        )
+
+    def test_r10_ops1_identity_hostnames_must_name_exactly_four_hosts(self) -> None:
+        self._edit(
+            "owner_vars/ops1.yml",
+            "  identity: 'id.publicpress.co.uk'\n",
+            "  identity: 'id.publicpress.co.uk'\n  extra: 'x.publicpress.co.uk'\n",
+        )
+        self._assert_one("R10 owner_vars/ops1.yml: control_plane_db_identity_hostnames must hold")
 
     # The step account's two values are public text and a list of text, read by type only (the
     # role holds the shapes). Each wrong type is refused by name, each missing key is refused as a
