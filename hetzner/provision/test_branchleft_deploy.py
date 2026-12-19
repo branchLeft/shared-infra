@@ -3051,6 +3051,30 @@ class ThirdPartyPushRowTests(unittest.TestCase):
             with self.assertRaises(bd.DeployError):
                 self.verify(self.NGINX)
 
+    def test_a_hard_linked_rows_file_is_refused(self):
+        self.write_rows([self.NGINX])
+        os.link(self.rows_path, os.path.join(self.directory.name, "second-name.json"))
+        with self.assertRaises(bd.DeployError) as raised:
+            self.verify(self.NGINX)
+        self.assertIn("hard linked", str(raised.exception))
+
+    def test_an_oversize_rows_file_is_refused(self):
+        with open(self.rows_path, "w", encoding="utf-8") as handle:
+            handle.write(" " * (bd.THIRD_PARTY_FILE_LIMIT + 1))
+        os.chmod(self.rows_path, 0o644)
+        with self.assertRaises(bd.DeployError) as raised:
+            self.verify(self.NGINX)
+        self.assertIn("larger than", str(raised.exception))
+
+    def test_a_rows_file_of_the_wrong_shape_is_refused(self):
+        for shape in ('{"images": "docker.io/x"}', "[]", '{"images": [{"name": "x"}]}', "not json"):
+            with self.subTest(shape=shape):
+                with open(self.rows_path, "w", encoding="utf-8") as handle:
+                    handle.write(shape)
+                os.chmod(self.rows_path, 0o644)
+                with self.assertRaises(bd.DeployError):
+                    self.verify(self.NGINX)
+
     def test_an_exempt_sidecar_is_unchanged_and_never_reads_the_rows(self):
         with open(self.rows_path, "w", encoding="utf-8") as handle:
             handle.write("not json")

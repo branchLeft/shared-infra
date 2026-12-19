@@ -49,7 +49,9 @@
 # ----- The third-party image rows -----
 
 # This host's rows of the register: the images it is delivered by push and checked by digest.
-# The playbook passes the whole register; only the rows that name this host are kept.
+# The playbook passes the whole register. The pull runs every playbook with `-i localhost,`, so
+# inventory_hostname is always localhost here: the filter names the host by enrolled_host, which
+# check_enrolment pins in each enrolled playbook.
 - name: Work out this host's push rows of the third-party image register
   ansible.builtin.set_fact:
     deploy_tooling_push_image_rows: []
@@ -61,7 +63,7 @@
   loop_control:
     label: '{{ item.image }}'
   when: >-
-    inventory_hostname in item.hosts and item.route == 'push' and item.check == 'digest'
+    enrolled_host is defined and enrolled_host in item.hosts and item.route == 'push' and item.check == 'digest'
 
 # ----- The directories above the targets -----
 
