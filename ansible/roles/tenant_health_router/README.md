@@ -16,8 +16,9 @@ claim's health port, and the collector's header).
 - It installs the program at `/usr/local/lib/branchleft-tenant-health/health_router.py`, held to the
   sha256 in `tenant_health_router_program_sha256`. The copy under `files/` is the ghost-platform bytes
   at that commit.
-- Per claim, it writes `/etc/branchleft/tenant-health/<uid>.env` (app port, health port = app port
-  + 2, bind address), and it runs `branchleft-tenant-health@<uid>.service`.
+- Per claim, it writes `/etc/branchleft/tenant-health/<uid>.env` (the app port, the health port
+  which is the app port plus two, and the bind address), and it runs
+  `branchleft-tenant-health@<uid>.service`.
 - The unit runs as the claim's own uid (`User=%i`). The register allocated that uid, so no fixed
   uid is used. The router needs no filesystem access, and the unit adds `NoNewPrivileges`,
   `PrivateTmp`, `ProtectSystem=strict` and `ProtectHome`.
