@@ -180,6 +180,22 @@ EXPECTED_DATABASES: dict[str, frozenset[str]] = {
     "postgres": frozenset({"postgres", "zitadel", "portal"}),
 }
 
+# The accepting local rules pg_hba.conf may hold: the administrator on every database of the stack, and the
+# read-only look login on the portal database alone, over the local socket and scram-sha-256. Nothing else.
+EXPECTED_LOCAL_RULES = [
+    ["local", "all", "postgres", "scram-sha-256"],
+    ["local", "portal", "look", "scram-sha-256"],
+]
+
+
+def local_admission_problem(rules: list[list[str]]) -> str | None:
+    """None when the accepting local rules are exactly EXPECTED_LOCAL_RULES, in order; else what differs."""
+    admitted = [r for r in rules if r[0] == "local" and r[-1] != "reject"]
+    if admitted != EXPECTED_LOCAL_RULES:
+        return f"accepting local rules are {admitted}, expected {EXPECTED_LOCAL_RULES}"
+    return None
+
+
 # Each row is one service's YAML fragment, with the sentinel value that must never be echoed.
 MASTER_KEY_ENVIRONMENT_ROWS = (
     ("mapping", "environment:\n  ZITADEL_MASTERKEY: NEVERECHO\n", "ZITADEL_MASTERKEY"),
@@ -579,9 +595,28 @@ class ControlPlaneStackTests(unittest.TestCase):
             with self.subTest(rule=rule):
                 self.assertEqual(rule[3], "samenet")
 
-    def test_the_local_socket_admits_only_the_administrator(self):
-        local = [r for r in hba_rules() if r[0] == "local" and r[-1] != "reject"]
-        self.assertEqual(local, [["local", "all", "postgres", "scram-sha-256"]])
+    def test_the_local_socket_admits_only_the_administrator_and_the_look_login(self):
+        self.assertIsNone(local_admission_problem(hba_rules()))
+
+    def test_a_look_rule_with_any_method_other_than_scram_is_refused(self):
+        # Sabotage: the same rule with trust must be named, so the guard goes red.
+        rules = [r for r in hba_rules()]
+        for index, rule in enumerate(rules):
+            if rule[:3] == ["local", "portal", "look"]:
+                rules[index] = ["local", "portal", "look", "trust"]
+        self.assertIsNotNone(local_admission_problem(rules))
+
+    def test_a_look_rule_on_another_database_is_refused(self):
+        rules = [r for r in hba_rules()]
+        for index, rule in enumerate(rules):
+            if rule[:3] == ["local", "portal", "look"]:
+                rules[index] = ["local", "zitadel", "look", "scram-sha-256"]
+        self.assertIsNotNone(local_admission_problem(rules))
+
+    def test_a_third_local_login_is_refused(self):
+        rules = [r for r in hba_rules()]
+        rules.insert(0, ["local", "portal", "portal_migrator_login", "scram-sha-256"])
+        self.assertIsNotNone(local_admission_problem(rules))
 
     def test_the_hba_file_carries_no_secret(self):
         self.assertNotRegex(PG_HBA.read_text(encoding="utf-8"), r"(?i)password\s*[:=]")

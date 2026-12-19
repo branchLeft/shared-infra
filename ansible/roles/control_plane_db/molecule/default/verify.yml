@@ -134,6 +134,11 @@
             group: root
             mode: '0750'
 
+        # The calls of the earlier applies are not this request's: forget them, so the request's own calls are all
+        # the assertion below counts.
+        - name: Forget the calls the earlier applies made
+          ansible.builtin.import_tasks: tasks/reset_calls.yml
+
         # This role runs before the control_plane role, which makes the directory. A plain apply that would
         # move the stack onto an image whose migration is not done must refuse by name, and migrate nothing.
         - name: Move the configuration directory away, as on a host the control_plane role has not reached
@@ -1869,9 +1874,11 @@
           ansible.builtin.assert:
             that:
               - control_plane_db_ask_result.rc == 0
-              - control_plane_db_verify_calls | length == 0
+              - control_plane_db_verify_calls | selectattr('argv.0', 'equalto', 'run') | list | length == 0
+              - control_plane_db_verify_calls | selectattr('argv', 'contains', '--migrate-only') | list | length == 0
+              - control_plane_db_verify_calls | selectattr('argv.0', 'ne', 'exec') | selectattr('argv.0', 'ne', 'inspect') | list | length == 0
             quiet: true
-            fail_msg: An apply that deploys no image touched the database or started a container.
+            fail_msg: An apply that deploys no image migrated, started a container, or made a call other than the look login's reads.
 
         - name: Refuse while the database is stopped, while it runs on stale access rules, and with no configuration directory
           ansible.builtin.include_tasks: tasks/delivery_hold.yml

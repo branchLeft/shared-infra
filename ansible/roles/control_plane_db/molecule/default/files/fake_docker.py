@@ -5,16 +5,22 @@ It records every call as one JSON line, with the state of each file the call mou
 at the moment of the call, and it answers the way the applications image's programs
 do: the lines the real ones print, read from the files they are told about. The mode
 file picks a behaviour: ok, fail, leak, drift, no-flag, no-network, stale-hba, not-reloaded, no-db,
-stopped, sql-leak, no-principals-mode (an image without --add-principals), principals-fail (the program
-refuses) or no-admin-password (the db container holds none). It never starts a container and never opens a network connection.
+stopped, sql-leak, no-principals-mode (an image without --add-principals), principals-fail (the
+program
+refuses) or no-admin-password (the db container holds none). It never starts a container and never
+opens a network connection.
 
 It also stands in for the database's psql, for the delivery's login module. The state of that
-database is one file (pg.json): whether the migration login exists and the verifier it holds, who owns
-the portal database, and how many objects the administrator still owns in it. The statements the module
+database is one file (pg.json): whether the migration login exists and the verifier it holds, who
+owns
+the portal database, and how many objects the administrator still owns in it. The statements the
+module
 sends change that file the way the real ones change the server, and the file is all the test reads.
 
-The database container also answers the one exec that reads its administrator's password, from a file
-the scenario's prepare step wrote (admin-password). The principals program is given the administrator's
+The database container also answers the one exec that reads its administrator's password, from a
+file
+the scenario's prepare step wrote (admin-password). The principals program is given the
+administrator's
 URL on standard input; the log records only whether what arrived is that URL, never the URL.
 """
 
@@ -109,7 +115,8 @@ def snapshot(path: str) -> dict[str, object]:
 
 
 def record(argv: list[str], mounts: dict[str, str], stdin_is_admin_url: bool | None = None) -> None:
-    """Append the call to the log. `stdin_is_admin_url` is set only for a call that kept standard input open."""
+    """Append the call to the log. `stdin_is_admin_url` is set only for a call with open standard
+    input."""
     STATE.mkdir(parents=True, exist_ok=True)
     entry: dict[str, object] = {
         "argv": argv,
@@ -166,7 +173,8 @@ def read_input(
 
 
 def run_principals(mounts: dict[str, str], env: dict[str, str], stdin: str) -> int:
-    """Answer the principals mode: it reads the administrator's URL and the migrator's URL, no password."""
+    """Answer the principals mode: it reads the administrator's and the migrator's URL, no
+    password."""
     for name in ("PORTAL_ADMIN_URL_FILE", "PORTAL_MIGRATOR_URL_FILE"):
         if read_input(mounts, env, name, stdin) is None:
             print(f"provision failed: {name}: cannot read the file", file=sys.stderr)
@@ -198,7 +206,8 @@ def run_principals(mounts: dict[str, str], env: dict[str, str], stdin: str) -> i
         # server then has them: the test reads which were given a file from this record.
         state["new_logins"] = sorted(GIVABLE.values())
         state["given"] = sorted(GIVABLE[name] for name in given)
-        # What each given file held, so the test can compare it with the credential the delivery kept.
+        # What each given file held, so the test can compare it with the credential the delivery
+        # kept.
         state["given_passwords"] = {GIVABLE[name]: read_input(mounts, env, name) for name in given}
     pg_write(state)
     lines = list(PRINCIPALS_ADDED) if absent else list(PRINCIPALS_NONE)
@@ -287,8 +296,50 @@ def pg_write(state: dict[str, object]) -> None:
     PG.write_text(json.dumps(state), encoding="utf-8")
 
 
+def is_look_statement(sql: str) -> bool:
+    """True for the statements the look login module makes: its role, its grants and its audit."""
+    return (
+        "rolname = 'look'" in sql
+        or "role_table_grants" in sql
+        or "has_database_privilege('look'" in sql
+        or sql.startswith(("create role look", "alter role look"))
+        or " to look;" in sql
+    )
+
+
+def run_look_sql(sql: str, state: dict[str, object]) -> int:
+    """Answer the look login's statements against the stand-in database.
+
+    Its state is kept beside the migration login's, and its writes stay out of the write log
+    that the other checks count."""
+    if "rolname = 'look'" in sql:
+        verifier = state.get("look_verifier")
+        if verifier is not None:
+            print(f"f|f|f|f|f|t|f|{verifier}|0")
+        return 0
+    if "role_table_grants" in sql:
+        for grant in state.get("look_grants", []):
+            print(grant)
+        return 0
+    if "has_database_privilege('look'" in sql:
+        print("0")
+        return 0
+    match = re.search(r"password '([^']+)'", sql)
+    if sql.startswith(("create role look", "alter role look")):
+        if match is None:
+            return 2
+        state["look_verifier"] = match.group(1)
+    elif " to look;" in sql:
+        state["look_grants"] = ["drizzle.__drizzle_migrations|SELECT"]
+    else:
+        print(f"fake docker: unknown look SQL {sql[:60]!r}", file=sys.stderr)
+        return 2
+    pg_write(state)
+    return 0
+
+
 def run_psql(args: list[str]) -> int:
-    """Answer the exec the login module makes: `-i <db> sh -c <script> sh <database> <login> <portal>`.
+    """Answer the exec the login module makes: `-i <db> sh -c <script> sh <db> <login> <portal>`.
 
     The SQL arrives on standard input. The answers are the rows psql prints with the module's
     flags (tuples only, unaligned, separated by a bar). A statement that writes changes the state,
@@ -300,6 +351,8 @@ def run_psql(args: list[str]) -> int:
     state = pg_read()
     writes = state["writes"]
     assert isinstance(writes, list)  # noqa: S101 - the test's own state file
+    if is_look_statement(sql):
+        return run_look_sql(sql, state)
     if "select count(*) from pg_catalog.pg_roles where rolname = :'login'" in sql:
         # The exec the new-login module makes: `-i <db> sh -c <script> sh <login>`, one count back.
         present = state.get("new_logins", [])
@@ -362,13 +415,13 @@ def run_server_check(args: list[str]) -> int:
         )
         return 1
     print(
-        "server_loaded_hba: the server reloaded after the rules file last changed, and the file parses"
+        "server_loaded_hba: the server reloaded after the rules file last changed, and it parses"
     )
     return 0
 
 
 def run_exec(args: list[str]) -> int:
-    """Answer the two execs the role makes: cat the access rules the running database holds, and ask it.
+    """Answer the two execs the role makes: cat the access rules the database holds, and ask it.
 
     The database is stood in for by the file the stack delivered, so the rules it "holds"
     are that file's content exactly, with no line break added. The stale-hba mode serves
