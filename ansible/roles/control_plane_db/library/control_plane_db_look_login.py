@@ -122,7 +122,7 @@ CONTAINER_SHELL: Final = (
     "export PGPASSWORD; "
     'PGOPTIONS="-c search_path=pg_catalog,pg_temp"; export PGOPTIONS; '
     f"exec psql --username=postgres --dbname={DATABASE} --no-password --no-psqlrc --quiet "
-    "--set=ON_ERROR_STOP=1 --tuples-only --no-align --field-separator='|'"
+    "--set=ON_ERROR_STOP=1 --set=VERBOSITY=verbose --tuples-only --no-align --field-separator='|'"
 )
 # The login's attributes and stored verifier, with its memberships: one row, or none when absent.
 ROLE_SQL: Final = (
@@ -137,11 +137,17 @@ TABLE_GRANTS_SQL: Final = (
     f"from information_schema.role_table_grants where grantee = '{LOGIN}';\n"  # noqa: S608 (constant)
 )
 # Database and schema privileges the login must not hold: one row of 0 or 1 values.
+# The three flags are added, not joined with ||: PostgreSQL has no operator for two integers, so the
+# || form fails with 42883 (operator does not exist) on every server. The sum is 0 when none
+# is held.
+# TEMP is not checked: PostgreSQL grants it to PUBLIC on every database by default, so every
+# login holds it. It lets a session make a temporary table that vanishes with the session; it
+# cannot write the migration table or any schema, and revoking it would change every role's
+# rights on the database.
 NO_WRITE_SQL: Final = (
     f"select has_database_privilege('{LOGIN}', '{DATABASE}', 'CREATE')::int"  # noqa: S608 (constant)
-    f" || has_database_privilege('{LOGIN}', '{DATABASE}', 'TEMP')::int"  # noqa: S608 (constant)
-    f" || has_schema_privilege('{LOGIN}', 'public', 'CREATE')::int"  # noqa: S608 (constant)
-    f" || has_schema_privilege('{LOGIN}', '{SCHEMA}', 'CREATE')::int;\n"  # noqa: S608 (constant)
+    f" + has_schema_privilege('{LOGIN}', 'public', 'CREATE')::int"  # noqa: S608 (constant)
+    f" + has_schema_privilege('{LOGIN}', '{SCHEMA}', 'CREATE')::int;\n"  # noqa: S608 (constant)
 )
 GRANT_SQL: Final = (
     f"grant connect on database {DATABASE} to {LOGIN};\n"  # noqa: S608 (constant)
@@ -169,7 +175,27 @@ class Refusal(StrEnum):
 
 
 class LookError(Exception):
-    """A refusal, named by its reason (a Refusal)."""
+    """A refusal, named by its reason (a Refusal). Its text holds no server output but a SQLSTATE.
+
+    Refusals are raised with a reason, or with statement_refusal for a database refusal.
+    """
+
+
+# psql's verbose error line: `ERROR:  42883: <message>`. Only the five-character SQLSTATE is kept;
+# the message after it is the server's text, which can echo a value, so it is never read or printed.
+SQLSTATE_LINE: Final = re.compile(r"^ERROR:\s+([0-9A-Z]{5}):", re.MULTILINE)
+
+
+def statement_refusal(step: str, stderr: str) -> LookError:
+    """The refusal for a statement the database rejected: which step, and its SQLSTATE.
+
+    Args:
+        step: the fixed name of the step that failed, from this module's code.
+        stderr: the program's error output. It is searched for a SQLSTATE and nothing else is used.
+    """
+    found = SQLSTATE_LINE.search(stderr)
+    sqlstate = found.group(1) if found else "none (the database did not return a server error)"
+    return LookError(f"{Refusal.SERVER_STATEMENT} [step: {step}; SQLSTATE {sqlstate}]")
 
 
 def run_process(argv: Sequence[str], stdin: str | None) -> subprocess.CompletedProcess[str]:
@@ -257,15 +283,16 @@ def is_running(runner: Runner, docker: str, container: str) -> bool:
     return done.returncode == 0 and done.stdout.strip() == "true"
 
 
-def query(runner: Runner, docker: str, container: str, sql: str) -> list[list[str]]:
+def query(runner: Runner, docker: str, container: str, sql: str, step: str) -> list[list[str]]:
     """Runs one SQL text as the administrator inside the database container and returns its rows.
 
     Raises:
-        LookError: the database refused the statement.
+        statement_refusal: the database refused the statement; the step and SQLSTATE are named, and
+            the server's text is not included.
     """
     done = runner([docker, "exec", "-i", container, "sh", "-c", CONTAINER_SHELL], sql)
     if done.returncode != 0:
-        raise LookError(Refusal.SERVER_STATEMENT)
+        raise statement_refusal(step, done.stderr or "")
     return [line.split("|") for line in done.stdout.splitlines() if line.strip()]
 
 
@@ -280,7 +307,7 @@ def server_actions(
         LookError: the login is not the one this module makes, or holds more than it may.
     """
     actions: list[str] = []
-    rows = query(runner, docker, container, ROLE_SQL)
+    rows = query(runner, docker, container, ROLE_SQL, "read the login")
     if not rows:
         actions.append("login: created")
         verifier = scram_verifier(password, secrets.token_bytes(SALT_BYTES))
@@ -289,7 +316,7 @@ def server_actions(
             f"noreplication nobypassrls password '{verifier}';\n"
         )
         if not check:
-            query(runner, docker, container, statement)
+            query(runner, docker, container, statement, "create the login")
     else:
         attributes = rows[0]
         if (
@@ -305,18 +332,27 @@ def server_actions(
             actions.append("password: set to the kept password")
             verifier = scram_verifier(password, secrets.token_bytes(SALT_BYTES))
             if not check:
-                query(runner, docker, container, f"alter role {LOGIN} password '{verifier}';\n")
+                query(
+                    runner,
+                    docker,
+                    container,
+                    f"alter role {LOGIN} password '{verifier}';\n",
+                    "set the login's password",
+                )
     if check and not rows:
         # The login is not made in check mode, so the server has nothing to audit yet.
         return actions
     if not check:
-        query(runner, docker, container, GRANT_SQL)
-    grants = {"|".join(row) for row in query(runner, docker, container, TABLE_GRANTS_SQL)}
+        query(runner, docker, container, GRANT_SQL, "grant the login its privileges")
+    grants = {
+        "|".join(row)
+        for row in query(runner, docker, container, TABLE_GRANTS_SQL, "read the table grants")
+    }
     if not grants <= EXPECTED_TABLE_GRANTS:
         raise LookError(Refusal.EXTRA_TABLE_GRANT)
     if not EXPECTED_TABLE_GRANTS <= grants and not check:
         raise LookError(Refusal.MISSING_SELECT)
-    writes = query(runner, docker, container, NO_WRITE_SQL)
+    writes = query(runner, docker, container, NO_WRITE_SQL, "read the write privileges")
     if not writes or writes[0] != ["0"]:
         raise LookError(Refusal.WRITE_PRIVILEGE)
     return actions
