@@ -338,10 +338,10 @@ def push_image_rows(path: str | None = None) -> frozenset[str]:
         if info.st_mode & 0o022:
             raise DeployError(f"{path} is group or world writable; refusing a third-party image")
         if info.st_size > THIRD_PARTY_FILE_LIMIT:
-            raise DeployError(f"{path} is larger than {THIRD_PARTY_FILE_LIMIT} bytes")
+            raise DeployError(f"{path} is larger than {THIRD_PARTY_FILE_LIMIT} bytes; refusing a third-party image")
         data = handle.read(THIRD_PARTY_FILE_LIMIT + 1)
     if len(data) > THIRD_PARTY_FILE_LIMIT:
-        raise DeployError(f"{path} is larger than {THIRD_PARTY_FILE_LIMIT} bytes")
+        raise DeployError(f"{path} is larger than {THIRD_PARTY_FILE_LIMIT} bytes; refusing a third-party image")
     try:
         document = json.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
@@ -352,7 +352,7 @@ def push_image_rows(path: str | None = None) -> frozenset[str]:
     images: set[str] = set()
     for row in rows:
         if not isinstance(row, dict) or not isinstance(row.get("image"), str):
-            raise DeployError(f"{path} has a row that is not {{'image': ...}}; refusing")
+            raise DeployError(f"{path} has a row that is not {{'image': ...}}; refusing a third-party image")
         images.add(row["image"])
     return frozenset(images)
 

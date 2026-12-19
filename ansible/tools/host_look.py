@@ -1820,6 +1820,7 @@ DEPLOY_REFUSAL_WORDS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
     ("slot_too_long", re.compile(r"exceeds \S+ bytes; expected one")),
     ("slot_empty", re.compile(r"no image reference on stdin")),
     ("slot_lines", re.compile(r"expected exactly one line on stdin")),
+    ("third_party_row", re.compile(r"refusing a third-party image")),
 )
 DEPLOY_REFUSAL_CLASSES: Final[tuple[str, ...]] = tuple(word for word, _ in DEPLOY_REFUSAL_WORDS)
 # The stack a refusal names: a valid stack name (the wrapper's own rule), else `other`.
