@@ -135,7 +135,9 @@ class TestRealTree(unittest.TestCase):
         # The role renders this file from the register; the hand scripts predate it and do not
         # write it, so a host they alone set up refuses third-party images (as before).
         variables = role_vars.load_vars(role_vars.ROLE)
-        rendered = [entry["path"] for entry in variables["deploy_tooling_rendered_file_targets"]]
+        entries = variables["deploy_tooling_rendered_file_targets"]
+        assert isinstance(entries, list)
+        rendered = [entry["path"] for entry in entries]
         self.assertEqual(rendered, ["{{ deploy_tooling_third_party_images_path }}"])
         for name in SCRIPTS:
             _, files, _ = _script_installs(role_vars.PROVISION / name)
