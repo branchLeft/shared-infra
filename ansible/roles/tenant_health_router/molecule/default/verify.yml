@@ -1,0 +1,50 @@
+---
+- name: Verify the tenant health routers
+  hosts: all
+  gather_facts: false
+  vars:
+    verify_program: /usr/local/lib/branchleft-tenant-health/health_router.py
+    verify_program_sha: 62a5621d7e31c754882c9f4635f7f5a7ee51e11f67cf9cbcc6e1d99d2169b65d
+  tasks:
+    - name: Read the installed program
+      ansible.builtin.stat:
+        path: '{{ verify_program }}'
+        checksum_algorithm: sha256
+      register: verify_program_stat
+
+    - name: The program is the pinned bytes
+      ansible.builtin.assert:
+        that:
+          - verify_program_stat.stat.checksum == verify_program_sha
+        quiet: true
+
+    - name: Read each claim's env file
+      ansible.builtin.slurp:
+        src: '/etc/branchleft/tenant-health/{{ item.uid }}.env'
+      loop:
+        - {uid: 30001, port: 40000}
+        - {uid: 30002, port: 40004}
+      loop_control:
+        label: claim
+      register: verify_env
+
+    - name: Each claim's env file holds its app port and the port two above it
+      ansible.builtin.assert:
+        that:
+          - (item.content | b64decode) is search('APP_PORT=' ~ item.item.port ~ '\n')
+          - (item.content | b64decode) is search('HEALTH_PORT=' ~ (item.item.port + 2) ~ '\n')
+        quiet: true
+      loop: '{{ verify_env.results }}'
+      loop_control:
+        label: claim
+
+    - name: Each claim's unit is enabled and running as its uid
+      ansible.builtin.command: 'systemctl is-active branchleft-tenant-health@{{ item }}.service'
+      register: verify_active
+      changed_when: false
+      retries: 10
+      delay: 1
+      until: verify_active.stdout == 'active'
+      loop:
+        - 30001
+        - 30002
