@@ -64,6 +64,17 @@
     - control_plane_db_plain_apply | ansible.builtin.bool
     - control_plane_db_delivery_image | length > 0
 
+# While the look login's flag is off, the three direct grants a failed look login run leaves are revoked
+# before the migrations are delivered: the portal's migration check refuses a login it does not know that
+# holds any grant. The module changes only those three, only when the login exists, and never drops it.
+# Nothing here runs when the flag is on.
+- name: Revoke the look login's leftover grants while its flag is off
+  control_plane_db_look_revoke:
+    container: '{{ control_plane_db_hba_container }}'
+  when:
+    - control_plane_db_plain_apply | ansible.builtin.bool
+    - not (control_plane_db_look_enabled | ansible.builtin.bool)
+
 - name: Deliver the migrations of the image this apply deploys
   ansible.builtin.import_tasks: _deliver.yml
   when:
