@@ -99,8 +99,11 @@
     mode: '0755'
   when:
     - control_plane_db_plain_apply | ansible.builtin.bool
+    - control_plane_db_look_enabled | ansible.builtin.bool
     - control_plane_db_look_stack_stat.stat.isdir | default(false)
 
+# Off until the look login is proven on a host. Its failure stopped the whole ops1 apply (run 50512508697, 19 Dec 2026,
+# exit 30, reason playbook-failed), and no_log hides the module's reason. Gated so an apply never fails here.
 - name: Make the look login, its privileges and its password files
   control_plane_db_look_login:
     container: '{{ control_plane_db_hba_container }}'
@@ -109,6 +112,7 @@
   no_log: true
   when:
     - control_plane_db_plain_apply | ansible.builtin.bool
+    - control_plane_db_look_enabled | ansible.builtin.bool
     - control_plane_db_look_config_stat.stat.exists | default(false)
     - control_plane_db_look_stack_stat.stat.isdir | default(false)
 

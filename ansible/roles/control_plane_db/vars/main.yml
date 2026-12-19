@@ -157,6 +157,9 @@ control_plane_db_hba_file: /opt/branchleft/control-plane/postgres/pg_hba.conf
 # unit test pins these to the compose file and to the module's own defaults.
 control_plane_db_look_password_file: /etc/branchleft/control-plane/look-password
 control_plane_db_look_pgpass_file: /opt/branchleft/control-plane/look/pgpass
+# Off by default: the look login's tasks (tasks/main.yml) make nothing on a host until this is true. Enabling it is a
+# later change, once the login has been seen to apply on a host.
+control_plane_db_look_enabled: false
 control_plane_db_hba_container: control-plane-db-1
 control_plane_db_hba_container_file: /etc/postgresql-hba/pg_hba.conf
 
