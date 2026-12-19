@@ -278,7 +278,12 @@ class DriftWorkflowTests(unittest.TestCase):
     def test_every_stack_with_a_plan_job_but_release_records_is_covered(self) -> None:
         plans = sorted(name for name in self.ci["jobs"] if name.endswith("-plan"))
         covered = sorted(plan for plan, _ in STACKS.values())
-        self.assertEqual(sorted(set(plans) - set(covered)), ["hetzner-release-records-plan"])
+        # Exempt: the plan job writes the stack's config (the bucket keys), can run `stack init`,
+        # and holds the bucket administrator's key, as release-records' does.
+        self.assertEqual(
+            sorted(set(plans) - set(covered)),
+            ["hetzner-promotion-ledger-plan", "hetzner-release-records-plan"],
+        )
 
     def test_each_drift_group_is_its_own_plain_literal_and_no_apply_group(self) -> None:
         groups = other_groups()

@@ -3665,7 +3665,9 @@ jobs:
     # See mail-apply: a no-op plan skips this job before its environment is asked.
     if: >-
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      needs.hetzner-promotion-ledger-plan.outputs.has_changes != 'false'
+      needs.hetzner-promotion-ledger-plan.result == 'success' &&
+      needs.hetzner-promotion-ledger-plan.outputs.has_changes != 'false' &&
+      !failure() && !cancelled()
 
     # Always `production`, a literal: this apply is never routed to the free
     # environment, so the owner approves each one. The network, estate, tenants and
