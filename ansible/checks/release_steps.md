@@ -52,6 +52,9 @@ a push or a scheduled start at night is read, printed and green, and delivers no
 day start unless the hold described under the backstop applies, since main's tip is what a release
 delivers. A manual run by a person is unaffected by `NIGHT_DELIVERY`: it keeps the sweep rule below.
 
+`NIGHT_DELIVERY` is `not GO_LIVE`, the one switch in `go_live.py`. Going live (owner only) makes it
+False, and the gate holds every changed host for the owner's approval (`release_gate.md`).
+
 The backstop is `on.schedule` with exactly the four crons `SCHEDULE_CRONS`, evenly spaced six hours
 apart from 00:30 UTC (00:30, 06:30, 12:30 and 18:30). GitHub starts each scheduled run late, and each
 start is late by its own amount, so no single delay stands for all of them. A scheduled start obeys

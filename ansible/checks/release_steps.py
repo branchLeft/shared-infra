@@ -21,6 +21,8 @@ from collections.abc import Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+import go_live
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CHECKS = REPO_ROOT / "ansible" / "checks"
 SCHEDULE_EVENT = "schedule"
@@ -39,9 +41,9 @@ DELIVERY_ENABLED = True
 
 # Before go-live a night push, a night scheduled start and a night follow-on deliver like a day one.
 # The night rule of night_problem existed so that a failed night release did not page the owner at
-# night. A manual run by a person keeps its own rule at night. The go-live switch sets this to
-# False, which restores the night rule for every automatic start.
-NIGHT_DELIVERY = True
+# night. A manual run by a person keeps its own rule at night. Derived from go_live.GO_LIVE (the one
+# switch): once live, every automatic start at night delivers nothing.
+NIGHT_DELIVERY = not go_live.GO_LIVE
 
 # The window of every run is read from the clock when it starts: the day window is from
 # DAY_FROM_HOUR up to, not including, DAY_UNTIL_HOUR (UTC), the night window the rest. While

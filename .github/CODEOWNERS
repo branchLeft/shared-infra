@@ -52,6 +52,7 @@
 /README.md                                                   @branchLeft/branchleft-admin
 # The programs in ansible/checks decide what a release contains (kind (i) above), and the list of what is never returned automatically is one of their files. The whole directory is the owner's to review.
 /ansible/checks/                         @branchLeft/branchleft-admin
+/ansible/checks/go_live.py                    @branchLeft/branchleft-admin
 /ansible/owner_vars/mx1.yml                                  @branchLeft/branchleft-admin
 /ansible/playbooks/includes/require_signers.yml              @branchLeft/branchleft-admin
 /ansible/playbooks/mx1.yml                                   @branchLeft/branchleft-admin

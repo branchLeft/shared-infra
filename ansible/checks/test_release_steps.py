@@ -12,16 +12,18 @@ import contextlib
 import copy
 import datetime
 import hashlib
+import importlib
 import io
 import json
 import os
 import subprocess
 import tempfile
 import unittest
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from unittest import mock
 
+import go_live
 import release_cut
 import release_gate
 import release_steps
@@ -748,6 +750,48 @@ class DecideTests(Quiet):
             night_switch_pin_findings(False),
         )
 
+    def test_the_night_switch_follows_the_one_go_live_setting(self) -> None:
+        self.assertIs(False, go_live.GO_LIVE)
+        self.assertEqual(not go_live.GO_LIVE, release_steps.NIGHT_DELIVERY)
+        with go_live_on():
+            self.assertIs(False, release_steps.NIGHT_DELIVERY)
+        self.assertIs(True, release_steps.NIGHT_DELIVERY)
+
+    def test_live_a_night_push_schedule_and_follow_on_deliver_nothing(self) -> None:
+        starts = (
+            ({"EVENT_NAME": "push"}, "outside the day window"),
+            ({"EVENT_NAME": "schedule"}, "outside the day window"),
+            (
+                {
+                    "EVENT_NAME": "workflow_dispatch",
+                    "TRIGGERING_ACTOR": "github-actions[bot]",
+                    "EXPEDITE": "follow-on of run 1000",
+                },
+                "follow-on delivers by day only",
+            ),
+        )
+        with go_live_on():
+            for overrides, reason in starts:
+                label = (overrides["EVENT_NAME"], overrides.get("TRIGGERING_ACTOR"))
+                with self.subTest(label):
+                    fake = green_sweep_runner()
+                    with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
+                        _, outputs = self.decide(fake, now=NIGHT, **overrides)
+                    self.assertEqual("off", outputs["switch"])
+                    self.assertIn(reason, self.summary.read_text(encoding="utf-8"))
+                    self.outputs.unlink()
+                    self.summary.unlink()
+
+    def test_live_a_scheduled_day_start_is_read_and_its_hosts_are_held_by_the_gate(self) -> None:
+        # The day start still runs its gate, which now holds every changed host (see the gate's
+        # tests); the switch stays on by day, so nothing is refused here for the clock.
+        day = datetime.datetime(2026, 12, 12, 8, 30, tzinfo=datetime.UTC)
+        with go_live_on(), mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
+            _, outputs = self.decide(now=day, EVENT_NAME="schedule")
+        self.assertEqual(("day", "on"), (outputs["window"], outputs["switch"]))
+        self.outputs.unlink()
+        self.summary.unlink()
+
     def test_the_bot_by_day_goes_ahead_and_a_person_at_night_still_needs_the_sweep(
         self,
     ) -> None:
@@ -1139,6 +1183,17 @@ class DecideTests(Quiet):
 def switch_pin_findings(enabled: bool) -> list[str]:
     """The pin the committed tree is held to: the release delivers, so the switch is on."""
     return [] if enabled else ["the delivery switch is off in the committed tree"]
+
+
+@contextlib.contextmanager
+def go_live_on() -> Iterator[None]:
+    """Run with go_live.GO_LIVE True and release_steps re-read, so NIGHT_DELIVERY follows it."""
+    try:
+        with mock.patch.object(go_live, "GO_LIVE", True):
+            importlib.reload(release_steps)
+            yield
+    finally:
+        importlib.reload(release_steps)
 
 
 def night_switch_pin_findings(enabled: bool) -> list[str]:
