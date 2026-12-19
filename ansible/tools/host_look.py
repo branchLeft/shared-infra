@@ -1891,6 +1891,7 @@ def deploy_refusal_word(error: str) -> str:
     """The closed word for a refusal's message, or `other` when no pattern matches it."""
     return next((word for word, pattern in DEPLOY_REFUSAL_WORDS if pattern.search(error)), OTHER)
 
+
 _CADDY_DIGEST: Final = re.compile(r"[0-9a-f]{64}|absent|unreadable|too-large|none")
 _CADDY_IMAGE: Final = re.compile(r"sha256:[0-9a-f]{64}|none")
 _SHA_HEX: Final = re.compile(r"[0-9a-f]{64}")

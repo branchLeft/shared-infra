@@ -5915,6 +5915,8 @@ class DeployRefusalTests(unittest.TestCase):
             self.assertRegex(word, r"[a-z_]+\Z")
         schema = look.SCHEMAS["journal-deploy"]
         self.assertIn(look.OTHER, schema["journal_deploy_refusal_#_class"].pattern)
+
+
 class CaddyConfigTests(unittest.TestCase):
     """The caddy-config check reads the Caddyfile the running caddy container sees (through the
     container's root), the host's Caddyfile, and the container's state and mount words. It prints
@@ -5947,9 +5949,7 @@ class CaddyConfigTests(unittest.TestCase):
             patch.stop()
         self.tmp.cleanup()
 
-    def fake(
-        self, ps: str, inspect: str, pid: str, calls: list[tuple[str, ...]]
-    ) -> look.Runner:
+    def fake(self, ps: str, inspect: str, pid: str, calls: list[tuple[str, ...]]) -> look.Runner:
         def run(argv: Sequence[str], timeout: int) -> tuple[int, str]:
             calls.append(tuple(argv))
             if tuple(argv) == look.CADDY_PS_ARGV:
