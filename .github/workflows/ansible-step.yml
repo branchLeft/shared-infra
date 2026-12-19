@@ -30,3 +30,6 @@ jobs:
       owner-login: ${{ vars.STEP_OWNER_LOGIN }}
       owner-id: ${{ vars.STEP_OWNER_ID }}
       step-inventory: ansible/owner_vars/ops1.yml
+      step-inputs: |
+        migrate=ansible/owner_vars/ops1.yml
+        identity=ansible/owner_vars/ops1.yml
