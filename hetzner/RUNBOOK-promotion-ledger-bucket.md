@@ -30,7 +30,7 @@ Two named keys, each alone in a Hetzner project of its own, because object owner
 CI applies this stack like the others (`.github/workflows/ci.yml`, `.github/workflows/ci.md`): a merge to `main` that
 touches the stack's inputs starts `hetzner-promotion-ledger-plan`, which makes the stack on its first run, sets its
 configuration from the secrets of Part 2, and writes the real plan to its job summary. `hetzner-promotion-ledger-apply`
-then waits in `production` for the owner, applies, and ends by reading the bucket back from Hetzner. Nobody runs
+then waits in `production` for the owner, applies, and ends by reading the bucket back from Hetzner and probing the public folder anonymously (Part 4). Nobody runs
 `pulumi` against this stack by hand, and the stack's passphrase, bucket-admin key and key identifiers reach no
 workstation. It runs after the release-records apply, because both applies wait in `production` and one approval
 releases every job waiting in an environment for a run.
@@ -106,57 +106,56 @@ from the live bucket and fails on any difference from the program. Hetzner can s
 sent, so a red there is the signal to stop: do not re-apply over it. Record it on branchLeft/workspace#4788 and fix the
 program through a pull request, not by hand in the Console.
 
-## Part 4. Probe the keys (owner, after the first apply and after Part 5; kept by hand)
+## Part 4. Anonymous probes (automatic, in the apply)
 
-Kept by hand because it needs the writer's secret key, which the apply never holds. The writer probes run with that
-key's credentials in the environment (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_DEFAULT_REGION=nbg1`,
-`--endpoint-url https://nbg1.your-objectstorage.com`), against a throwaway object
-`promotion-ledger/v1/probe-<today>.json` that holds the text `probe`. The anonymous probes use no credentials. Record the
-results on branchLeft/workspace#4788.
+The apply reads the bucket back (its read-back step), then runs `scripts/promotion_ledger_probe.py` with no
+credential at all. Three probes, each one line in the job log:
 
-| Key (credentials in the environment) | Command                                                                           | Must                      |
-| ------------------------------------ | --------------------------------------------------------------------------------- | ------------------------- |
-| writer                               | `s3api put-object` of the throwaway object                                        | succeed                   |
-| writer                               | `s3api put-object` of `elsewhere/probe.json`                                      | be refused (AccessDenied) |
-| writer                               | `s3api get-object` of the throwaway                                               | succeed (public folder)   |
-| writer                               | `s3api list-objects-v2`, `delete-object` of the throwaway                         | each be refused           |
-| none (no credentials)                | `curl -sS -o /dev/null -w '%{http_code}'` of the throwaway object's https address | print 200                 |
-| none (no credentials)                | `--no-sign-request s3api list-objects-v2`                                         | be refused                |
-| none (no credentials)                | `--no-sign-request s3api put-object` of `promotion-ledger/v1/probe-anon.json`     | be refused                |
+| Probe                              | Must answer                                                       |
+| ---------------------------------- | ----------------------------------------------------------------- |
+| anonymous get of the ledger object | 200 once the controller has published, 404 before that; never 403 |
+| anonymous list of the folder       | 403                                                               |
+| anonymous list of the bucket       | 403                                                               |
 
-Remove the throwaway object last, with the bucket-admin key (`s3api delete-object --version-id` for each version;
-versioning keeps a delete marker otherwise).
+The 404 is proof, not a gap: a bucket whose folder grants no read answers 403 for a missing object too, so a 404
+means the public read grant applies. Good looks like: the apply's job log shows three `PASS` lines. A `FAIL` means
+the public policy differs from the program. Do not re-apply over it; record it on branchLeft/workspace#4788 and
+fix the program through a pull request, as in Part 3.
 
-## Part 5. Where the writer key goes (owner, on ops1)
+Writer behaviour is not probed live. The first publish by the ring controller proves that the writer can put under
+the folder, and the policy tests (`hetzner/promotionLedgerBucket.test.ts`) hold the rules the program writes: the
+writer may put under the folder and nothing else. No owner step is needed for this part.
 
-The controller holds the writer key as a file it reads at the start of a tick, the way the hold sink holds its App key:
-the role never creates, reads or copies it (`ansible/roles/ring_controller_host/README.md`, "The ledger's host side").
-The file has two lines, the access key id and then the secret key, is owned by `ring-controller` and is mode 0400. Read
-each value into the shell, so neither sits in history or a process list, then write the file as root:
+## Part 5. The writer key (owner, once, on ops1)
 
-    read -rs ID; read -rs SECRET
-    printf '%s\n%s\n' "$ID" "$SECRET" | sudo install -o ring-controller -g ring-controller -m 0400 /dev/stdin /etc/branchleft/ring-controller/ledger-writer.key
-    unset ID SECRET
+The writer key reaches ops1 as a host input, the way every ops1 secret does (`ansible/tools/README.md`). The owner
+types it once; the pull then writes the controller's key file, owned by `ring-controller`, mode `0400`, from
+`ring_controller_host` (`ansible/roles/ring_controller_host/README.md`, "The ledger's host side"). The endpoint is
+the role's default, so no owner file changes.
 
-(`ID` and `SECRET` are the `access key id` and `secret key` of the Proton Pass entry
-`hetzner object storage / promotion-ledger-writer`.) Good looks like: `sudo ls -l /etc/branchleft/ring-controller/ledger-writer.key`
-shows `-r-------- 1 ring-controller ring-controller`, and `sudo wc -l` of it prints `2`.
+1. After the ops1 apply that delivers the seed tool and the host input row (the host_inputs row PR, owner-merged),
+   run as root on ops1:
 
-Then set the endpoint in `ansible/owner_vars/ops1.yml`:
+   ```text
+   sudo python3 -I /var/lib/pull-trigger/current/ansible/tools/seed_host_inputs.py --host ops1 --set ring_controller_host_ledger_writer_key
+   ```
 
-    ring_controller_host_ledger_endpoint: 'https://nbg1.your-objectstorage.com'
+2. At the hidden prompt, type one line: the Proton Pass entry `hetzner object storage / promotion-ledger-writer`,
+   field `access key id`, one space, then field `secret key`. The tool prints the key name and nothing else, and it
+   writes nothing if the line is not two tokens split by one space.
+3. The next ops1 apply writes the file. Good looks like: `sudo ls -l /etc/branchleft/ring-controller/ledger-writer.key`
+   shows `-r-------- 1 ring-controller ring-controller`, and `sudo wc -l` on it prints `2`.
 
-Merging that and the next gated apply of ops1 writes `RING_CONTROLLER_LEDGER_S3_ENDPOINT` into the controller's
-environment file. With the endpoint set and the key file missing, loose or malformed, the controller's tick refuses and
-runs nothing, naming the refusal. The controller does not publish until the code that decides what the ledger says
-(adapter 4, branchLeft/workspace#4285) is wired into a tick.
+Until step 2, the key is unset: the role writes no file, the controller refuses its tick and publishes nothing, and
+ops1's run goes on.
 
-## Part 6. Turn on the app host (owner, once)
+## Part 6. Turn on the app host (not on this ledger's owner list)
 
-In `ansible/owner_vars/app1.yml`, set `promote_host_ledger_url` to the address at the top of this runbook, and
-`promote_host_signer_key` to the `ssh-ed25519` line derived from the public half the `ring_controller_host` role printed
-on ops1 (`ghost-platform/services/ring-controller`, `sshPublicKeyLine`). This is what turns the app host's timer on
-(branchLeft/workspace#3132).
+Not needed for the ledger to publish. When the app host should read the ledger, the owner sets
+`promote_host_ledger_url` in `ansible/owner_vars/app1.yml` to the address at the top of this runbook, and
+`promote_host_signer_key` to the `ssh-ed25519` line derived from the public half the `ring_controller_host` role
+printed on ops1 (`ghost-platform/services/ring-controller`, `sshPublicKeyLine`). That is what turns the app host's
+timer on (branchLeft/workspace#3132). Taken as its own step, later, once the first ledger is published.
 
 ## What this does not do
 
