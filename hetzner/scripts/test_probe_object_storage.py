@@ -395,6 +395,41 @@ class ProtectedBucketTests(unittest.TestCase):
         self.assertEqual(self._run("branchleft-pulumi-state")[0], 2)
 
 
+class ScratchAllowlistTests(unittest.TestCase):
+    """The probe writes and publishes an anonymous-read grant, so it may run
+    against one bucket only: the throwaway scratch bucket. Every other name,
+    including the production backup bucket, is refused before any request."""
+
+    def _run(self, name):
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code = probe.main(
+                ["--bucket", name, "--endpoint", "hel1.your-objectstorage.com", "--region", "hel1"]
+            )
+        return code, stderr.getvalue()
+
+    def test_refuses_the_production_backup_bucket(self):
+        code, err = self._run("branchleft-db-backups")
+        self.assertEqual(code, 2)
+        self.assertIn("refusing to probe", err)
+
+    def test_refuses_an_arbitrary_bucket(self):
+        self.assertEqual(self._run("branchleft-shared-media-1")[0], 2)
+
+    def test_refuses_a_name_that_only_contains_the_scratch_name(self):
+        self.assertEqual(self._run(probe.SCRATCH_BUCKET + "-copy")[0], 2)
+
+    def test_accepts_the_scratch_bucket_name(self):
+        """Gets past the allowlist and stops at credential sourcing, which fails with no keys set."""
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code = probe.main(
+                ["--bucket", probe.SCRATCH_BUCKET, "--endpoint", "hel1.your-objectstorage.com", "--region", "hel1"]
+            )
+        self.assertEqual(code, 2)
+        self.assertNotIn("refusing to probe", stderr.getvalue())
+
+
 class CredentialSourcingTests(unittest.TestCase):
     def test_missing_credentials_exit_without_probing(self):
         for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
@@ -407,7 +442,7 @@ class CredentialSourcingTests(unittest.TestCase):
             code = probe.main(
                 [
                     "--bucket",
-                    "branchleft-lab-probe",
+                    probe.SCRATCH_BUCKET,
                     "--endpoint",
                     "hel1.your-objectstorage.com",
                     "--region",
@@ -738,7 +773,7 @@ class EndToEndTests(unittest.TestCase):
             code = probe.main(
                 [
                     "--bucket",
-                    "branchleft-lab-probe",
+                    probe.SCRATCH_BUCKET,
                     "--endpoint",
                     "hel1.your-objectstorage.com",
                     "--region",

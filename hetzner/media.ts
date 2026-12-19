@@ -1,6 +1,6 @@
 import * as pulumi from '@pulumi/pulumi';
 import { makeMediaKeys } from './mediaBuckets';
-import { createMediaBuckets, mediaProvider } from './mediaBucketResources';
+import { createMediaBuckets, createScratchProbeBucket, mediaProvider } from './mediaBucketResources';
 
 /** See media.comments.md, block 1. */
 const config = new pulumi.Config('mediaBuckets');
@@ -18,5 +18,8 @@ const keys = makeMediaKeys({
 });
 
 const buckets = createMediaBuckets(provider, keys);
+
+/** Throwaway; nothing depends on it. See mediaBuckets.ts. */
+export const scratchProbeBucket = createScratchProbeBucket(provider);
 
 export const bucketNames = buckets.map((b) => b.bucket);
