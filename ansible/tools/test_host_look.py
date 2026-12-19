@@ -19,7 +19,7 @@ import os
 import re
 import tempfile
 import unittest
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest import mock
@@ -1320,6 +1320,8 @@ class FieldSabotageTests(unittest.TestCase):
                     raw_text += "".join(HostileFiles().fact(step.name).lines)
             # host-age-key's fixture is a public key, not a planted value: not counted here.
             # secret-file-mode reads metadata only (SecretStat), so it has no planted text to find.
+            # caddy-config prints only words, the image id and digests; its no-content property is
+            # CaddyConfigTests.test_the_content_is_never_printed.
             if check not in (
                 "delivery",
                 "demo-export-manifest",
@@ -1327,6 +1329,7 @@ class FieldSabotageTests(unittest.TestCase):
                 "etc-branchleft",
                 "host-age-key",
                 "secret-file-mode",
+                "caddy-config",
             ):
                 self.assertTrue(any(plant in raw_text for plant in PLANTS), check)
 
@@ -1983,6 +1986,7 @@ NEW_FIELDS: dict[str, tuple[str, ...]] = {
         "run_state_lines_refused",
         "run_state_approvals",
         "run_state_approvals_run_complete",
+        "run_state_approvals_run_halted",
         "run_state_first_record",
         "run_state_last_record",
         "run_state_1_final",
@@ -3567,10 +3571,10 @@ class BatchTwoTests(unittest.TestCase):
 
 COLLECTOR_UNIT = "branchleft-health-collect.service"
 COLLECTOR_MESSAGES = (
-    f"health: {TENANT}: recorded healthy",
+    f"health: {TENANT}: recorded read",
     f"health: acme-{LOGIN}: left out: unknown-tenant",
     "health: run done: recorded=3 unknown=1 left_out=0 failed=0",
-    f"health: {LOGIN}-site: recorded unknown",
+    f"health: {LOGIN}-site: recorded unknown: a colour was not read",
     "health: run done: recorded=4 unknown=0 left_out=2 failed=1",
 )
 
@@ -3674,6 +3678,21 @@ class JournalHealthTests(unittest.TestCase):
         self.assertEqual(got["journal_health_tenants_recorded"], "2")
         for plant in (TENANT, LOGIN, "acme", "unknown-tenant", "healthy"):
             self.assertNotIn(plant, text)
+
+    def test_the_collectors_real_tenant_lines_are_all_counted(self) -> None:
+        # Lines copied from healthCollect.ts: `recorded read`, and `recorded unknown: <reason>`
+        # (the reason was missed before, so the count fell short of the tenants recorded).
+        real = (
+            f"health: {TENANT}: recorded read",
+            f"health: {LOGIN}-site: recorded unknown: a colour was not read",
+            f"health: {LOGIN}-web: recorded unknown: not one colour serving",
+            f"health: {LOGIN}-api: write failed",
+        )
+        text = _look("journal-health", runner=_collector_runner(real))
+        got = dict(allowed_lines("journal-health", text))
+        self.assertEqual(got["journal_health_tenants_recorded"], "3")
+        self.assertNotIn(TENANT, text)
+        self.assertNotIn("not one colour", text)
 
     def test_no_run_line_is_zero_runs_and_no_last_run_field(self) -> None:
         got = _fields("journal-health", runner=_collector_runner(("started", "stopped")))
@@ -4076,6 +4095,7 @@ class RunStateTests(unittest.TestCase):
         self.assertEqual(got["run_state_lines_refused"], "0")
         self.assertEqual(got["run_state_approvals"], "3")
         self.assertEqual(got["run_state_approvals_run_complete"], "1")
+        self.assertEqual(got["run_state_approvals_run_halted"], "1")
         self.assertEqual(got["run_state_first_record"], "2026-12-04T14:52:41Z")
         self.assertEqual(got["run_state_last_record"], "2026-12-04T14:52:55Z")
         demo = {
@@ -5916,10 +5936,10 @@ class DeployRefusalTests(unittest.TestCase):
         return dict(allowed_lines("journal-deploy", look.run_check("journal-deploy", runner)))
 
     def test_every_message_the_wrapper_raises_has_a_word_other_than_other(self) -> None:
-        # Forty messages today: a new DeployError in the wrapper changes this count on purpose, so
+        # Fifty messages today: a new DeployError in the wrapper changes this count on purpose, so
         # that its word is added with it.
         texts = [t for t in _deploy_raise_texts() if not DEPLOY_PREFIX_ONLY.fullmatch(t)]
-        self.assertEqual(len(texts), 40)
+        self.assertEqual(len(texts), 50)
         for text in texts:
             with self.subTest(text=text[:70]):
                 self.assertNotEqual(look.deploy_refusal_word(text), look.OTHER)
@@ -5994,3 +6014,113 @@ class DeployRefusalTests(unittest.TestCase):
             self.assertRegex(word, r"[a-z_]+\Z")
         schema = look.SCHEMAS["journal-deploy"]
         self.assertIn(look.OTHER, schema["journal_deploy_refusal_#_class"].pattern)
+
+
+class CaddyConfigTests(unittest.TestCase):
+    """The caddy-config check reads the Caddyfile the running caddy container sees (through the
+    container's root), the host's Caddyfile, and the container's state and mount words. It prints
+    no content, names no path, and runs only the fixed commands."""
+
+    CONTENT_RUNNING = b"reverse_proxy running\n"
+    CONTENT_HOST = b"reverse_proxy host\n"
+    PID = "4242"
+    IMAGE = "sha256:" + "a" * 64
+    INSPECT = f"state=running image={IMAGE} mount=expected:ro file-mount"
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        container_etc = root / "proc" / self.PID / "root" / "etc" / "caddy"
+        container_etc.mkdir(parents=True)
+        (container_etc / "Caddyfile").write_bytes(self.CONTENT_RUNNING)
+        host_dir = root / "host-caddy"
+        host_dir.mkdir()
+        (host_dir / "Caddyfile").write_bytes(self.CONTENT_HOST)
+        self.patches = [
+            mock.patch.object(look, "PROC_ROOT", str(root / "proc")),
+            mock.patch.object(look, "EDGE_CADDY_DIR", str(host_dir)),
+        ]
+        for patch in self.patches:
+            patch.start()
+
+    def tearDown(self) -> None:
+        for patch in self.patches:
+            patch.stop()
+        self.tmp.cleanup()
+
+    def fake(
+        self, ps: str, inspect: str, pid: str, calls: list[tuple[str, ...]]
+    ) -> Callable[[Sequence[str], int], tuple[int, str]]:
+        def run(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            calls.append(tuple(argv))
+            if tuple(argv) == look.CADDY_PS_ARGV:
+                return 0, ps
+            if tuple(argv) == look.CADDY_INSPECT_ARGV:
+                return 0, inspect
+            if tuple(argv) == look.CADDY_PID_ARGV:
+                return 0, pid
+            self.fail(f"unexpected command {argv!r}")
+
+        return run
+
+    def look_at(
+        self, ps: str = "edge-caddy-1\n", inspect: str | None = None, pid: str = PID
+    ) -> tuple[dict[str, str], str, list[tuple[str, ...]]]:
+        calls: list[tuple[str, ...]] = []
+        text = look.run_check(
+            "caddy-config", self.fake(ps, inspect or self.INSPECT, pid, calls), look.Files()
+        )
+        return dict(allowed_lines("caddy-config", text)), text, calls
+
+    def test_the_check_is_the_one_fixed_step(self) -> None:
+        self.assertEqual(tuple(look.CHECKS["caddy-config"]), (look.CaddyConfig(),))
+        look.assert_read_only(look.CaddyConfig())
+
+    def test_the_running_file_is_read_through_the_container_root(self) -> None:
+        got, _, _ = self.look_at()
+        running = hashlib.sha256(self.CONTENT_RUNNING).hexdigest()
+        self.assertEqual(running, got["caddy_running_sha256"])
+        self.assertEqual(hashlib.sha256(self.CONTENT_HOST).hexdigest(), got["caddy_host_sha256"])
+        self.assertEqual("no", got["caddy_running_matches_host"])
+        self.assertEqual("running", got["caddy_state"])
+        self.assertEqual(self.IMAGE, got["caddy_image_id"])
+        self.assertEqual("expected", got["caddy_dir_mount"])
+        self.assertEqual("ro", got["caddy_dir_mode"])
+        self.assertEqual("yes", got["caddy_file_mount"])
+
+    def test_the_same_bytes_on_both_sides_match(self) -> None:
+        (Path(look.EDGE_CADDY_DIR) / "Caddyfile").write_bytes(self.CONTENT_RUNNING)
+        got, _, _ = self.look_at()
+        self.assertEqual("yes", got["caddy_running_matches_host"])
+
+    def test_a_stopped_container_says_absent_and_is_never_inspected(self) -> None:
+        got, _, calls = self.look_at(ps="", inspect="")
+        self.assertEqual("absent", got["caddy_state"])
+        self.assertEqual("none", got["caddy_running_sha256"])
+        self.assertEqual("unknown", got["caddy_running_matches_host"])
+        self.assertNotIn(look.CADDY_INSPECT_ARGV, calls)
+
+    def test_a_pid_that_is_not_a_number_is_never_used(self) -> None:
+        got, _, _ = self.look_at(pid="../../etc")
+        self.assertEqual("none", got["caddy_running_sha256"])
+
+    def test_a_directory_mount_of_another_source_is_reported_as_other(self) -> None:
+        got, _, _ = self.look_at(inspect=f"state=running image={self.IMAGE} mount=other:rw")
+        self.assertEqual("other", got["caddy_dir_mount"])
+        self.assertEqual("rw", got["caddy_dir_mode"])
+        self.assertEqual("no", got["caddy_file_mount"])
+
+    def test_the_content_is_never_printed(self) -> None:
+        planted = "PLANTED-CADDYFILE-CONTENT"
+        container_file = Path(look.PROC_ROOT) / self.PID / "root" / "etc" / "caddy" / "Caddyfile"
+        container_file.write_text(planted, encoding="utf-8")
+        _, text, _ = self.look_at()
+        self.assertNotIn(planted, text)
+        self.assertIn(hashlib.sha256(planted.encode()).hexdigest(), text)
+
+    def test_the_inspect_arguments_are_refused_unless_they_are_the_fixed_ones(self) -> None:
+        look._assert_command(look.CADDY_INSPECT_ARGV)
+        with self.assertRaises(look.NotReadOnly):
+            look._assert_command(
+                (look.DOCKER, "inspect", "--format", "{{.Config.Env}}", look.EDGE_CADDY_CONTAINER)
+            )
