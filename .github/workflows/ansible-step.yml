@@ -28,7 +28,7 @@ jobs:
       step: ${{ inputs.step }}
       confirm: ${{ inputs.confirm }}
       # The owner's account, from merged_by on shared-infra #1620 and #1621 and ghost-platform
-      # #1509 (all Rob-branchLeft, type User). Public values, not secrets.
+      # #1509 (the owner's account, all User accounts). Public values, not secrets.
       owner-login: Rob-branchLeft
       owner-id: '311375434'
       step-inventory: ansible/owner_vars/ops1.yml
