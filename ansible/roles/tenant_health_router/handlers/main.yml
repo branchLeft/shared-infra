@@ -1,0 +1,15 @@
+---
+- name: Reload systemd manager
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+
+# A running router keeps the code and env it started with, so a changed program or env file
+# restarts each tenant's router. Skipped in check mode only, which writes nothing to restart.
+- name: Restart the tenant health routers
+  ansible.builtin.systemd_service:
+    name: 'branchleft-tenant-health@{{ item.uid }}.service'
+    state: restarted
+  loop: '{{ tenant_health_router_claims | default([]) }}'
+  loop_control:
+    label: claim
+  when: not ansible_check_mode

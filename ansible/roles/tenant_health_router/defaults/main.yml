@@ -1,0 +1,26 @@
+---
+# Off by default. The host's variables turn the router on; until then the role installs and
+# starts nothing. Turning it off again later does not stop a running router (see README).
+tenant_health_router_enabled: false
+
+# The ghost-platform commit the vendored router is from: the one that holds tenant mode
+# (ghost-platform PR 1502). The copy under files/ is held to its sha256 below, and the
+# CI step that compares vendored bytes with the commit is ansible/checks/check_vendored_ghost_platform.py.
+tenant_health_router_source_sha: 7136a6dfc96db3dcdd1836cc78930a684ae6daca
+tenant_health_router_program_sha256: 62a5621d7e31c754882c9f4635f7f5a7ee51e11f67cf9cbcc6e1d99d2169b65d
+tenant_health_router_program_dir: /usr/local/lib/branchleft-tenant-health
+tenant_health_router_program: '{{ tenant_health_router_program_dir }}/health_router.py'
+tenant_health_router_python: /usr/bin/python3
+
+# The tenant entry point's register: one marker per claimed tenant, '<slug>.json', holding
+# its uid and its app port (the claim's port_a). The bind address file beside it is the host's
+# own private address, written by tenant_entry from this host's inputs.
+tenant_health_router_register_dir: /etc/branchleft/tenant-entry
+tenant_health_router_bind_address_file: '{{ tenant_health_router_register_dir }}/bind-address'
+tenant_health_router_private_octet: '(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+tenant_health_router_private_pattern: '^(10(\.{{ tenant_health_router_private_octet }}){3}|172\.(1[6-9]|2[0-9]|3[01])(\.{{ tenant_health_router_private_octet }}){2}|192\.168(\.{{ tenant_health_router_private_octet }}){2})\Z'
+
+# Each tenant's router reads its own env file: <uid>.env, holding its app port, health port
+# (app port + 2, the claim's port_health) and bind address.
+tenant_health_router_env_dir: /etc/branchleft/tenant-health
+tenant_health_router_unit_name: 'branchleft-tenant-health@.service'
