@@ -1,6 +1,10 @@
 import * as pulumi from '@pulumi/pulumi';
 import { makeMediaKeys } from './mediaBuckets';
-import { createMediaBuckets, createScratchProbeBucket, mediaProvider } from './mediaBucketResources';
+import {
+  createMediaBuckets,
+  createScratchProbeBucket,
+  mediaProvider,
+} from './mediaBucketResources';
 
 /** See media.comments.md, block 1. */
 const config = new pulumi.Config('mediaBuckets');
