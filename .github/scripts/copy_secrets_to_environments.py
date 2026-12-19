@@ -41,6 +41,9 @@ def _same(name: str, *environments: str) -> Placement:
 # are renamed, four keep their names. The apply job reads all but the two check keys.
 _PLAN_AND_APPLY = ("ansible-plan", "ansible-hosts")
 _PLAN_ONLY = ("ansible-plan",)
+# The owner's gated control-plane step (the ansible-step caller) reads these three by their
+# environment names, ssh_known_hosts, ssh_jump_host and ssh_jump_key.
+_CONTROL_PLANE_STEP = ("control-plane-step",)
 
 PLACEMENTS: tuple[Placement, ...] = (
     Placement("ANSIBLE_HOSTS", "SSH_HOSTS", _PLAN_AND_APPLY),
@@ -53,6 +56,9 @@ PLACEMENTS: tuple[Placement, ...] = (
     Placement("ANSIBLE_JUMP2_HOSTS", "SSH_JUMP2_HOSTS", _PLAN_AND_APPLY),
     Placement("ANSIBLE_CHECK_KEY", "SSH_CHECK_KEY", _PLAN_ONLY),
     Placement("ANSIBLE_HOST_CHECK_KEYS", "SSH_HOST_CHECK_KEYS", _PLAN_ONLY),
+    Placement("ANSIBLE_KNOWN_HOSTS", "SSH_KNOWN_HOSTS", _CONTROL_PLANE_STEP),
+    _same("SSH_JUMP_HOST", *_CONTROL_PLANE_STEP),
+    _same("SSH_JUMP_KEY", *_CONTROL_PLANE_STEP),
 )
 
 # --- Everything below follows the ghost-platform copy of this script, bar the empty check -----
