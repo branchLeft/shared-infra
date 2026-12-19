@@ -142,6 +142,10 @@ MAIL_COLLECTOR_KEYS = (
 # what a name and an address may be (its argument_specs and vars), so only that it is a list is read
 # here, as for MAIL_COLLECTOR_HOSTS_KEY.
 HEALTH_COLLECTOR_HOSTS_KEY = "health_collector_host_hosts"
+# The four public hostnames the control_plane_db identity step is configured with: a mapping of
+# exactly console, portal, frontdoor and identity, each text (the role holds the hostname pattern).
+IDENTITY_HOSTNAMES_KEY = "control_plane_db_identity_hostnames"
+IDENTITY_HOSTNAME_NAMES = frozenset(("console", "portal", "frontdoor", "identity"))
 # The address the demo lifecycle worker reaches the demo broker on, through the broker_tunnel_client
 # forward. Text only: the demo lifecycle role holds the shape (a private IPv4 http URL), so only the
 # type is read here.
@@ -210,7 +214,9 @@ _BASE_OWNER_KEYS = {
     | PROVISIONING_CONTROLLER_TEXT_KEYS
     | BROKER_TUNNEL_CLIENT_KEYS
     | MAIL_COLLECTOR_KEYS
-    | frozenset((HEALTH_COLLECTOR_HOSTS_KEY, DEMO_LIFECYCLE_BROKER_URL_KEY)),
+    | frozenset(
+        (HEALTH_COLLECTOR_HOSTS_KEY, DEMO_LIFECYCLE_BROKER_URL_KEY, IDENTITY_HOSTNAMES_KEY)
+    ),
 }
 OWNER_VARS_KEYS = {
     host: _BASE_OWNER_KEYS.get(host, frozenset())
@@ -1129,6 +1135,14 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
     problems.extend(_mail_collector_problems(doc))
     if HEALTH_COLLECTOR_HOSTS_KEY in doc and not isinstance(doc[HEALTH_COLLECTOR_HOSTS_KEY], list):
         problems.append(f"{HEALTH_COLLECTOR_HOSTS_KEY} must be a list")
+    if IDENTITY_HOSTNAMES_KEY in doc:
+        hostnames = doc[IDENTITY_HOSTNAMES_KEY]
+        if not isinstance(hostnames, dict) or set(hostnames) != IDENTITY_HOSTNAME_NAMES:
+            problems.append(
+                f"{IDENTITY_HOSTNAMES_KEY} must hold exactly {sorted(IDENTITY_HOSTNAME_NAMES)}"
+            )
+        elif not all(isinstance(hostnames[name], str) for name in IDENTITY_HOSTNAME_NAMES):
+            problems.append(f"{IDENTITY_HOSTNAMES_KEY} values must be text")
     problems.extend(_step_login_problems(doc))
     problems.extend(_jump_key_problems(doc))
     problems.extend(_spool_key_problems(doc))
