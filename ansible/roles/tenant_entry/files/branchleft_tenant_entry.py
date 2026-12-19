@@ -34,6 +34,9 @@ STEP_TIMEOUT_SECONDS: Final = 120
 # The tenant uid range is the volume program's own (TENANT_UID_MIN, TENANT_UID_MAX).
 UID_MIN: Final = 30000
 UID_MAX: Final = 30999
+# uids inside the tenant range that another role owns on the same host. demo-router runs as
+# 30008 (demo1_build's health_router.py, ROUTER_UID), so a tenant must never be given it.
+RESERVED_UIDS: Final = frozenset({30008})
 # Four ports to a tenant: colour a, colour b, the health router, and port_front, reserved for the
 # per-tenant front that the swap will later write (nothing listens on it yet).
 PORT_BASE: Final = 40000
@@ -580,7 +583,7 @@ def slug_in_use(host: Host, slug: str) -> bool:
 
 def first_free_uid(taken: set[int]) -> int:
     for uid in range(UID_MIN, UID_MAX + 1):
-        if uid not in taken:
+        if uid not in taken and uid not in RESERVED_UIDS:
             return uid
     refuse("no-free-uid")
 

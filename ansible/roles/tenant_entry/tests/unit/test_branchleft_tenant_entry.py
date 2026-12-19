@@ -489,6 +489,15 @@ class ClaimTests(EntryTestCase):
             out, "claimed uid=30003 port_a=40004 port_b=40005 port_health=40006 port_front=40007\n"
         )
 
+    def test_a_claim_never_takes_the_demo_router_uid_30008(self) -> None:
+        # Guard: demo-router's fixed uid 30008 lies inside the tenant range. With eight tenants
+        # claimed (30000-30007), the ninth must skip 30008, which demo-router already runs as.
+        for index in range(8):
+            self.host.claims[f"example-hand{index}"] = 30000 + index
+        code, out, _err = self.host.request(f"claim {OTHER}")
+        self.assertEqual(code, entry.EXIT_DONE)
+        self.assertTrue(out.startswith("claimed uid=30009 "), out)
+
     def test_a_slug_that_exists_anywhere_is_refused_and_nothing_is_written(self) -> None:
         # Guard: slug_in_use and the claim check. A tenant set up by hand is never touched.
         for existing in ("claim", "env", "stack", "slot", "marker"):
