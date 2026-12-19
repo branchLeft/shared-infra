@@ -1194,6 +1194,11 @@ STATUS_GATED_APPLY_OPERANDS = {
         "!failure()",
         "!cancelled()",
     ],
+    "hetzner-promotion-ledger-apply": [
+        "needs.hetzner-promotion-ledger-plan.result == 'success'",
+        "!failure()",
+        "!cancelled()",
+    ],
 }
 
 SPEND_GATE_USES = re.compile(
