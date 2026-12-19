@@ -465,6 +465,13 @@ class DiagnosticsTests(unittest.TestCase):
         for char in "|`<>[]$\\&":
             self.assertNotIn(char, line)
 
+    def test_an_output_name_in_a_long_summary_line_is_kept_whole(self) -> None:
+        # Three output names of plan-has-changes, each with its kinds, run past the old 120-character cut.
+        names = "output(s): hcloud:index/server:Server updates firewall.applyTos old=list new=list; " * 2
+        self.assertGreater(len(names), 120)
+        self.assertLessEqual(len(names), verdict.SUMMARY_LIMIT)
+        self.assertEqual(verdict.summary_line(names), names.strip())
+
     def test_the_summary_is_cut_and_has_a_fallback(self) -> None:
         self.assertEqual(len(verdict.summary_line("x" * 500)), verdict.SUMMARY_LIMIT)
         for message in (None, 3, "", "\n \n", "\x1b[0m"):
@@ -521,10 +528,10 @@ class RedactionTests(unittest.TestCase):
         self.assertNotIn("K7MDENG", reason)
 
     def test_a_secret_at_the_end_of_a_long_error_line_is_never_printed(self) -> None:
-        # The line is cut at 120 characters: a secret redacted only after the cut would leave its first
+        # The line is cut at SUMMARY_LIMIT (240) characters: a secret redacted only after the cut would leave its first
         # characters, which are too short to match a run.
         secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
-        reason = self.failed("step " * 22 + "key " + secret)
+        reason = self.failed("step " * 46 + "key " + secret)
         self.assertNotIn(secret[:10], reason)
         self.assertNotIn("wJalrX", reason)
 
