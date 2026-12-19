@@ -667,14 +667,20 @@ PROC_ROOT: Final = "/proc"
 # compared with `EDGE_CADDY_DIR` inside the template, so no path is printed), and its init pid.
 CADDY_INSPECT_FORMAT: Final = (
     "state={{.State.Status}} image={{.Image}}"
-    '{{range .Mounts}}{{if eq .Destination "' + EDGE_CADDY_MOUNT + '"}} mount={{if eq .Source "'
+    '{{range .Mounts}}{{if eq .Destination "'
+    + EDGE_CADDY_MOUNT
+    + '"}} mount={{if eq .Source "'
     + EDGE_CADDY_DIR
     + '"}}expected{{else}}other{{end}}:{{if .RW}}rw{{else}}ro{{end}}{{end}}'
     '{{if eq .Destination "' + EDGE_CADDY_FILE_IN_CONTAINER + '"}} file-mount{{end}}{{end}}'
 )
 CADDY_PID_FORMAT: Final = "{{.State.Pid}}"
 CADDY_INSPECT_ARGV: Final = (
-    DOCKER, "inspect", "--format", CADDY_INSPECT_FORMAT, EDGE_CADDY_CONTAINER
+    DOCKER,
+    "inspect",
+    "--format",
+    CADDY_INSPECT_FORMAT,
+    EDGE_CADDY_CONTAINER,
 )
 CADDY_PID_ARGV: Final = (DOCKER, "inspect", "--format", CADDY_PID_FORMAT, EDGE_CADDY_CONTAINER)
 CADDY_INSPECT_ARGVS: Final[frozenset[tuple[str, ...]]] = frozenset(
