@@ -22,12 +22,14 @@ from __future__ import annotations
 
 import base64
 import binascii
+import grp
 import hashlib
 import http.client
 import importlib.util
 import ipaddress
 import json
 import os
+import pwd
 import re
 import stat
 import subprocess  # noqa: S404 (the one place a command is started, argument list only)
@@ -426,6 +428,15 @@ HOST_AGE_PUBLIC_FILE: Final = "/etc/branchleft/host-age.pub"
 # (hetzner/edge-t/entry). One exact path; a test pins it to the entry program's directory and name.
 EDGE_ROUTES_DIR: Final = "/etc/branchleft/edge-tenants"
 EDGE_LIVE_COLOURS_FILE: Final = f"{EDGE_ROUTES_DIR}/live-colours.txt"
+# The paths the file-stat check reads the existence, kind, mode, owner and group names of, and the
+# SHA-256 of a regular file's content (never printed). One exact path each, printed under its
+# prefix. Both are the tenant edge's entry program's (hetzner/edge-t/entry); a test pins them to it.
+STAT_PATHS: Final[Mapping[str, str]] = {
+    "/etc/branchleft/edge-targets.json": "edge_targets",
+    "/var/lib/branchleft/edge-descriptors": "edge_descriptors",
+}
+# The only owner and group names a stat prints. Any other name prints as `other`.
+STAT_OWNER_NAMES: Final[tuple[str, ...]] = ("root", "nobody")
 # The named reads: a fixed list of files whose text this program reads and prints only as counts,
 # booleans and closed words (never a line, an id, an address or a path). A read is a name; its files
 # are fixed here, one exact path each, never a directory and never a pattern. `assert_fact_path`
@@ -559,6 +570,14 @@ class Commit:
 
 
 @dataclass(frozen=True)
+class Stat:
+    """One path of `STAT_PATHS`: its existence, kind, mode, owner and group by `lstat`, and the
+    SHA-256 of a regular file's content. Nothing else of it is printed."""
+
+    path: str
+
+
+@dataclass(frozen=True)
 class Names:
     """The kinds, modes and owners of one named directory's entries; never a name or content."""
 
@@ -649,6 +668,7 @@ Step = (
     | Tail
     | Digest
     | Commit
+    | Stat
     | Names
     | EachImage
     | Fact
@@ -962,6 +982,8 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # The edge's Caddy: its state, image and directory mount; the digest of the Caddyfile its
     # running process reads and of the host's; and whether the two agree.
     "caddy-config": (CaddyConfig(),),
+    # The owner, group, mode and existence of each path of `STAT_PATHS`, and a digest of a file.
+    "file-stat": tuple(Stat(path) for path in STAT_PATHS),
     # The listening sockets, and the host's way out: its default routes and its resolver.
     "listeners": (Run((SS, "-H", "-l", "-t", "-n")), Fact("routes"), Fact("resolver")),
     # What sshd resolves for its key exchange and which OpenSSH it is. The output of `sshd -T` is
@@ -1088,6 +1110,10 @@ def assert_read_only(step: Step) -> None:
     elif isinstance(step, Document):
         if step.path not in DOCUMENT_PATHS:
             raise NotReadOnly("document-path-not-allowed")
+    elif isinstance(step, Stat):
+        if step.path not in STAT_PATHS:
+            raise NotReadOnly("stat-path-not-allowed")
+        assert_fact_path(step.path)
     elif isinstance(step, EachContainer):
         if step.format not in INSPECT_FORMATS:
             raise NotReadOnly("inspect-format-not-allowed")
@@ -1928,6 +1954,21 @@ _CADDY_DIGEST: Final = re.compile(r"[0-9a-f]{64}|absent|unreadable|too-large|non
 _CADDY_IMAGE: Final = re.compile(r"sha256:[0-9a-f]{64}|none")
 _SHA_HEX: Final = re.compile(r"[0-9a-f]{64}")
 
+_STAT_DIGEST: Final = re.compile(r"[0-9a-f]{64}|dir|too-large|unreadable|none")
+_STAT_NAME: Final = _enum(*STAT_OWNER_NAMES, "unknown", OTHER, "none")
+
+
+def _stat_schema(prefix: str) -> dict[str, re.Pattern[str]]:
+    return {
+        f"{prefix}_state": _enum("present", "absent", "unreadable"),
+        f"{prefix}_kind": _enum(*PATH_KIND),
+        f"{prefix}_mode": _MODE_OR_NONE,
+        f"{prefix}_owner": _STAT_NAME,
+        f"{prefix}_group": _STAT_NAME,
+        f"{prefix}_sha256": _STAT_DIGEST,
+    }
+
+
 SCHEMAS: Final[Mapping[str, Schema]] = {
     "delivery": _schema(
         {
@@ -2040,6 +2081,9 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "caddy_host_sha256": _CADDY_DIGEST,
             "caddy_running_matches_host": _enum("yes", "no", "unknown"),
         }
+    ),
+    "file-stat": _schema(
+        *(_stat_schema(prefix) for prefix in STAT_PATHS.values()),
     ),
     "etc-branchleft": _schema(
         _dir_schema("etc_branchleft"),
@@ -2287,6 +2331,49 @@ def _read_text(path: str, *, follow: bool = False) -> tuple[str, str]:
         return "ok", target.read_bytes().decode("utf-8", errors="replace")
     except OSError:
         return "unreadable", ""
+
+
+def _stat_name(name: str) -> str:
+    """An account name as read, or `unknown` when it is not a plain account name (never raw)."""
+    return name if re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", name) else "unknown"
+
+
+def _regular_digest(path: str, size: int) -> str:
+    """The SHA-256 of one regular file's content, or the word why it was not read."""
+    if size > FILE_LIMIT:
+        return "too-large"
+    try:
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    except OSError:
+        return "unreadable"
+
+
+def _stat_line(path: str) -> str:
+    """`STATE KIND MODE OWNER GROUP DIGEST` of one path by `lstat`; a link is not followed, and a
+    file's content is hashed, never printed. Names are plain account names or `unknown`."""
+    try:
+        info = Path(path).lstat()
+    except FileNotFoundError:
+        return "absent none none none none none"
+    except OSError:
+        return "unreadable none none none none none"
+    if stat.S_ISLNK(info.st_mode):
+        kind, digest = "link", "none"
+    elif stat.S_ISDIR(info.st_mode):
+        kind, digest = "dir", "dir"
+    elif stat.S_ISREG(info.st_mode):
+        kind, digest = "file", _regular_digest(path, info.st_size)
+    else:
+        kind, digest = OTHER, "none"
+    try:
+        owner = _stat_name(pwd.getpwuid(info.st_uid).pw_name)
+    except KeyError:
+        owner = "unknown"
+    try:
+        group = _stat_name(grp.getgrgid(info.st_gid).gr_name)
+    except KeyError:
+        group = "unknown"
+    return f"present {kind} {info.st_mode & 0o7777:04o} {owner} {group} {digest}"
 
 
 def _owner_line(path: str) -> str:
@@ -2580,6 +2667,11 @@ class Files:
         mode = f"{info.st_mode & 0o7777:04o} {info.st_uid} {info.st_gid} {int(info.st_mtime)}"
         return Raw(0, (mode,))
 
+    def file_stat(self, path: str) -> Raw:
+        """The one line `_stat_line` makes for one allowed path: state, kind, mode, owner, group and
+        the content's digest. Nothing is opened except a regular file, which is hashed."""
+        return Raw(0, (_stat_line(path),))
+
     def pin(self, path: str) -> Raw:
         """The digest one allowed pin file names, as the only line. Codes: 1 absent, 2 unreadable,
         3 not a regular file, 4 too large. The image name in the line is never kept."""
@@ -2753,6 +2845,8 @@ def run_step(step: Step, runner: Runner, files: Files) -> Raw:
         return files.digest(step.path)
     if isinstance(step, Commit):
         return files.commit(step.path)
+    if isinstance(step, Stat):
+        return files.file_stat(step.path)
     if isinstance(step, Document):
         return files.document(step.path)
     if isinstance(step, SecretStat):
@@ -4480,8 +4574,27 @@ def fmt_caddy_config(out: Out, results: Sequence[Raw]) -> None:
     out.put("caddy_running_matches_host", same if both else "unknown")
 
 
+def _stat_word(name: str) -> str:
+    """An owner or group name the schema allows, `other` for any other name, else as it is."""
+    return name if name in (*STAT_OWNER_NAMES, "unknown", "none") else OTHER
+
+
+def fmt_file_stat(out: Out, results: Sequence[Raw]) -> None:
+    """For each allowed path: its state, kind, octal mode, owner and group names (a name outside
+    `STAT_OWNER_NAMES` prints as `other`), and the SHA-256 of a file's content or `dir`."""
+    for prefix, raw in zip(STAT_PATHS.values(), results, strict=True):
+        state, kind, mode, owner, group, digest = raw.lines[0].split()
+        out.put(f"{prefix}_state", state)
+        out.put(f"{prefix}_kind", kind)
+        out.put(f"{prefix}_mode", mode)
+        out.put(f"{prefix}_owner", _stat_word(owner))
+        out.put(f"{prefix}_group", _stat_word(group))
+        out.put(f"{prefix}_sha256", digest)
+
+
 FORMATTERS: Final[Mapping[str, Formatter]] = {
     "caddy-config": fmt_caddy_config,
+    "file-stat": fmt_file_stat,
     "delivery": fmt_delivery,
     "units": fmt_units,
     "unit-status": fmt_unit_status,
