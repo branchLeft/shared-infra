@@ -57,6 +57,5 @@
     - role: ../roles/deploy_slot_keys # noqa: role-name[path]
     - role: ../roles/tenant_onboarding # noqa: role-name[path]
     - role: ../roles/tenant_entry # noqa: role-name[path]
-    - role: ../roles/tenant_health_router # noqa: role-name[path]
     - role: ../roles/tenant_depart_entry # noqa: role-name[path]
     - role: ../roles/node_exporter # noqa: role-name[path]

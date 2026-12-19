@@ -1,6 +1,5 @@
 """Pins for the tenant_health_router role: off by default, the vendored bytes match the pin, the
-unit runs as the claim's uid, no task reads vars from a file, and appt1 applies the role after
-tenant_entry."""
+unit runs as the claim's uid, and no task reads vars from a file."""
 
 from __future__ import annotations
 
@@ -11,7 +10,6 @@ from pathlib import Path
 import yaml
 
 ROLE = Path(__file__).resolve().parents[2]
-APPT1 = ROLE.parents[1] / "playbooks" / "appt1.yml"
 PROGRAM = ROLE / "files" / "ghost-platform" / "demo-host" / "provision" / "health_router.py"
 
 
@@ -43,13 +41,6 @@ class TenantHealthRouterPins(unittest.TestCase):
         for name in ("main.yml", "_install.yml"):
             text = (ROLE / "tasks" / name).read_text(encoding="utf-8")
             self.assertNotIn("include_vars", text, name)
-
-    def test_appt1_applies_the_role_after_tenant_entry(self) -> None:
-        playbook = yaml.safe_load(APPT1.read_text(encoding="utf-8"))
-        roles = playbook[0]["roles"]
-        names = [entry["role"].rsplit("/", 1)[-1] for entry in roles]
-        self.assertIn("tenant_health_router", names)
-        self.assertGreater(names.index("tenant_health_router"), names.index("tenant_entry"))
 
 
 if __name__ == "__main__":
