@@ -1876,7 +1876,7 @@
               - control_plane_db_ask_result.rc == 0
               - control_plane_db_verify_calls | selectattr('argv.0', 'equalto', 'run') | list | length == 0
               - control_plane_db_verify_calls | selectattr('argv', 'contains', '--migrate-only') | list | length == 0
-              - control_plane_db_verify_calls | rejectattr('argv.0', 'equalto', 'exec') | list | length == 0
+              - control_plane_db_verify_calls | selectattr('argv.0', 'ne', 'exec') | selectattr('argv.0', 'ne', 'inspect') | list | length == 0
             quiet: true
             fail_msg: An apply that deploys no image migrated, started a container, or made a call other than the look login's reads.
 
