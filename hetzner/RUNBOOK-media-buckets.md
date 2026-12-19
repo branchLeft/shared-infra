@@ -25,8 +25,8 @@ Do not set the values before the keys exist.
    the three keys this stack names are needed here: the gateway, the reader and the erasure
    key. The tenant-state and estate-state keys are not part of this stack.
 2. Each key's Hetzner project id and access key id are known to the operator.
-3. Stack init follows `RUNBOOK-new-stack.md`. Pulumi's passphrase provider and the salt
-   come from there, not from this file.
+3. Stack init is done by the first CI plan (`hetzner-media-plan`), not by hand. The
+   passphrase provider is the stack's own; the salt is read from the stack's state.
 
 ## Config (set by CI from the owner's values, never committed)
 
@@ -63,21 +63,12 @@ bucket that holds objects is never removed by an apply.
 
 ## Read-back proof
 
-The apply is not proof. Read each bucket back from Hetzner, with the bucket-admin key, and
-check it against the stack:
+The `hetzner-media-apply` job reads the buckets back from Hetzner after the apply, with
+`pulumi preview --stack production --refresh --expect-no-changes`. A red there means the
+read-back differs from the program: do not re-apply over it.
 
-    aws --endpoint-url https://nbg1.your-objectstorage.com s3api get-bucket-versioning --bucket BUCKET
-    aws --endpoint-url https://nbg1.your-objectstorage.com s3api get-bucket-lifecycle-configuration --bucket BUCKET
-    aws --endpoint-url https://nbg1.your-objectstorage.com s3api get-bucket-policy --bucket BUCKET --output text
-
-Versioning reads `Enabled`; the lifecycle reads 30 noncurrent days and 7 days for an
-incomplete upload; the policy equals `renderMediaPolicy(BUCKET, keys)`. Hetzner can store
-something other than what was sent, so the comparison is against the read-back, not the
-request.
-
-Then, unauthenticated, an anonymous list of each bucket must be refused. The gateway key
-must write and must not delete. The reader key must list and read, and must not write.
-These probes are the `Done when` of workspace#1772 and are recorded on that issue.
+The anonymous-list refusal and the gateway and reader key probes are the done-when of
+the media buckets' issue. They are run by the owner and recorded there, not from this file.
 
 ## If the read-back differs
 

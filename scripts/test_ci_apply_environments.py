@@ -83,7 +83,7 @@ RR_SECRETS = (
     "RELEASE_RECORDS_WRITER_KEY",
     "RELEASE_RECORDS_READER_KEY",
 )
-# The media stack's pair (branchLeft/workspace#1772). Its apply is in the literal
+# The media stack's pair (the three shared media buckets). Its apply is in the literal
 # `production`, never routed; its plan is in the literal `media-plan` (main only, no
 # reviewer). Its values job decides first whether the owner's values are set. The
 # bucket-admin secret key and the Pulumi passphrase are secrets; the four access-key
@@ -3034,6 +3034,10 @@ def media_violations(text: str) -> list[str]:
         found.append(f"{MEDIA_VALUES}: declares an environment, so it would ask for approval to say what is set")
     if "needs.hetzner-media-values.outputs.configured == 'true'" not in job_if(plan):
         found.append(f"{MEDIA_PLAN}: does not wait for the owner's values to be set")
+    needs = needs_of(plan)
+    for upstream in ("hetzner-release-records-plan", "hetzner-release-records-apply"):
+        if upstream not in needs:
+            found.append(f"{MEDIA_PLAN}: does not wait for {upstream}")
     if "needs.hetzner-media-plan.outputs.has_changes != 'false'" not in job_if(apply):
         found.append(f"{MEDIA_APPLY}: does not skip a no-op plan")
     if "      group: pulumi-hetzner-media-deploy\n" not in apply:
@@ -3080,6 +3084,13 @@ class MediaStructureTests(unittest.TestCase):
         plan = job_block(self.text, MEDIA_PLAN)
         self.assertIn("      has_changes: ${{ steps.noop.outputs.has_changes }}\n", plan)
         self.assertNotIn("apply_environment", plan)
+
+    def test_the_media_plan_waits_for_the_release_records_pair(self):
+        # The media plan must sit behind the release-records plan and apply, so the
+        # two applies never wait in `production` beside each other.
+        needs = needs_of(job_block(self.text, MEDIA_PLAN))
+        self.assertIn("hetzner-release-records-plan", needs)
+        self.assertIn("hetzner-release-records-apply", needs)
 
     def test_the_media_jobs_run_in_the_stack_directory(self):
         self.assertIn("      run:\n        working-directory: hetzner/media\n", job_block(self.text, MEDIA_PLAN))
@@ -3171,6 +3182,9 @@ class MediaSabotageTests(unittest.TestCase):
             ),
             "an identifier is read as a secret, outside the variables": self.mutate(
                 t, MEDIA_PLAN, "${{ vars.MEDIA_GATEWAY_KEY }}", "${{ secrets.MEDIA_GATEWAY_KEY }}"
+            ),
+            "the plan no longer waits for the release-records apply": self.mutate(
+                t, MEDIA_PLAN, "        hetzner-release-records-apply,\n", ""
             ),
             "the media path filter drops the bucket resources": filter_less,
         }

@@ -3392,7 +3392,7 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # The media stack (`branchleft-hetzner-media`, hetzner/media/): the three shared
-  # media buckets (branchLeft/workspace#1772). A copy of the release-records pair,
+  # media buckets (the design's first storage set). A copy of the release-records pair,
   # with two differences. Its owner values may not be set yet, so a values job
   # decides first: while any is missing, the plan and apply are skipped with a
   # notice and main stays green. And its access-key identifiers are repository
