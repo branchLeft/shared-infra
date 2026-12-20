@@ -21,13 +21,13 @@ ID = "0123456789abcdef0123456789abcdef"
 
 
 class FakeRunner:
-    def __init__(self, respond: Callable[[list[str]], subprocess.CompletedProcess]) -> None:
+    def __init__(self, respond: Callable[[list[str]], subprocess.CompletedProcess[str]]) -> None:
         self.calls: list[list[str]] = []
         self.respond = respond
 
-    def __call__(self, argv, **kwargs):  # noqa: ANN001, ANN003
-        self.calls.append(list(argv))
-        return self.respond(list(argv))
+    def __call__(self, args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        self.calls.append(list(args))
+        return self.respond(list(args))
 
 
 def receipt(slug: str, status: str = "enrolled", dump: str | None = "drill:spares/x.dump") -> str:
@@ -100,7 +100,7 @@ class Tree(unittest.TestCase):
         script = os.path.join(release, "infra/provisioning/scripts/enrol_tenant_backup.py")
         with open(script, "w", encoding="utf-8") as handle:
             handle.write("# fake enrolment program\n")
-        os.chmod(script, 0o755)
+        os.chmod(script, 0o755)  # noqa: S103 - the program must be executable
         self.mkdir(self.p("opt/branchleft/backup-worker"))
         os.symlink(release, self.p("opt/branchleft/backup-worker/current"))
 
@@ -120,9 +120,10 @@ class Tree(unittest.TestCase):
             clock=lambda: 0.0,
         )
 
-    def result(self, slug: str) -> dict:
+    def result(self, slug: str) -> dict[str, object]:
         with open(os.path.join(self.paths.results, f"{slug}.json"), encoding="utf-8") as handle:
-            return json.load(handle)
+            data: dict[str, object] = json.load(handle)
+        return data
 
 
 def enrolling(
@@ -130,7 +131,7 @@ def enrolling(
 ) -> FakeRunner:
     """A runner that answers `enrolled` for whichever tenant it is asked about."""
 
-    def respond(argv: list[str]) -> subprocess.CompletedProcess:
+    def respond(argv: list[str]) -> subprocess.CompletedProcess[str]:
         slug = argv[argv.index("--tenant") + 1]
         if slugs_seen is not None:
             slugs_seen.append(slug)
@@ -195,7 +196,7 @@ class NothingIsLostOrStranded(Tree):
         self.request("alpha")
         calls: list[str] = []
 
-        def respond(argv: list[str]) -> subprocess.CompletedProcess:
+        def respond(argv: list[str]) -> subprocess.CompletedProcess[str]:
             calls.append("x")
             if len(calls) == 1:
                 self.request("alpha", request_id="d" * 32)  # the controller asked again
@@ -215,9 +216,9 @@ class NothingIsLostOrStranded(Tree):
 
 class AnEscrowedKeyNoOneBacksUpIsReported(Tree):
     """An identity on the host whose tenant is not in the tenants file gets no backup. It is the
-    state a death between the key and the listing leaves, and the nightly run does not look (it runs as
-    the backup account, which cannot open the key directory). Root's oneshot looks, and only reports:
-    it never stops an enrolment and never removes anything."""
+    state a death between the key and the listing leaves, and the nightly run does not look (it runs
+    as the backup account, which cannot open the key directory). Root's oneshot looks, and only
+    reports: it never stops an enrolment and never removes anything."""
 
     def key(self, slug: str, age_s: float) -> None:
         path = os.path.join(self.paths.identity_dir, f"{slug}.key")
@@ -256,8 +257,8 @@ class AnEscrowedKeyNoOneBacksUpIsReported(Tree):
 
 
 class AFifoDoesNotHoldTheRunUp(Tree):
-    """A named pipe in the requests directory would block `open` for ever: the cap and the owner check
-    come after it. The controller's account can make one."""
+    """A named pipe in the requests directory would block `open` for ever: the cap and the owner
+    check come after it. The controller's account can make one."""
 
     def test_a_fifo_named_like_a_request_is_skipped_and_the_rest_is_taken(self) -> None:
         import signal
@@ -267,7 +268,7 @@ class AFifoDoesNotHoldTheRunUp(Tree):
         runner = done(0, receipt("bravo"))
 
         def alarm(_signum: int, _frame: object) -> None:
-            raise AssertionError("the run is blocked on the pipe")
+            raise AssertionError("the run is blocked on the pipe")  # noqa: TRY003
 
         previous = signal.signal(signal.SIGALRM, alarm)
         signal.alarm(10)
@@ -345,7 +346,7 @@ class ProgramRuns(Tree):
     def test_a_timed_out_enrolment_is_incomplete(self) -> None:
         self.request("demo-tenant")
 
-        def timeout(argv):  # noqa: ANN001
+        def timeout(argv: list[str]) -> subprocess.CompletedProcess[str]:
             raise subprocess.TimeoutExpired(argv, 1)
 
         self.run_process(FakeRunner(timeout))
@@ -386,7 +387,7 @@ class HostileRequests(Tree):
         self.assert_nothing_ran(runner)
 
     def test_extra_keys_a_wrong_slug_and_a_bad_id_are_each_skipped(self) -> None:
-        cases = [
+        cases: list[tuple[str, str, dict[str, object]]] = [
             ("demo-tenant", ID, {"extra": 1}),
             ("demo-tenant", ID, {"slug": "other-tenant"}),
             ("demo-tenant", "NOT-AN-ID", {}),
@@ -475,7 +476,7 @@ class ScriptResolution(Tree):
         release = os.path.dirname(
             os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(self.paths.script))))
         )
-        os.chmod(os.path.join(release, "infra"), 0o777)
+        os.chmod(os.path.join(release, "infra"), 0o777)  # noqa: S103 - the directory under test is open
         self.request("demo-tenant")
         runner = done(0, receipt("demo-tenant"))
         with self.assertRaises(entry.FatalError):
@@ -501,7 +502,7 @@ class RecordAtRequestTime(Tree):
         self.request("new-tenant")
         seen: list[bytes] = []
 
-        def capture(argv):  # noqa: ANN001
+        def capture(argv: list[str]) -> subprocess.CompletedProcess[str]:
             with open(argv[argv.index("--controller-record") + 1], "rb") as handle:
                 seen.append(handle.read())
             return subprocess.CompletedProcess(argv, 0, receipt("new-tenant"), "")

@@ -420,6 +420,34 @@
       "name": "branchleft-control-plane-backup-failed.service",
       "reason": "a oneshot with no timer: started by OnFailure= of branchleft-control-plane-backup.service when a nightly run fails",
       "file": "ansible/roles/control_plane_backup/tasks/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-enrol-tenant-backup.service",
+      "reason": "a oneshot with no RemainAfterExit: its path unit branchleft-enrol-tenant-backup.path starts it on each change of the requests directory, so it is inactive between runs; off on ops1: tenant_backup_enrol_enabled defaults to false and owner_vars/ops1.yml does not set it",
+      "file": "ansible/roles/tenant_backup_enrol/templates/enrol-tenant-backup.service.j2"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-enrol-tenant-backup.timer",
+      "reason": "off on ops1: tenant_backup_enrol_enabled defaults to false and owner_vars/ops1.yml does not set it, so the timer is not enabled",
+      "file": "ansible/roles/tenant_backup_enrol/defaults/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "enrol-tenant-backup.service",
+      "reason": "the role installs this template as branchleft-enrol-tenant-backup.service (tenant_backup_enrol vars/main.yml), the name the list uses; this entry names the template's file",
+      "file": "ansible/roles/tenant_backup_enrol/templates/enrol-tenant-backup.service.j2"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "enrol-tenant-backup.timer",
+      "reason": "the role installs this template as branchleft-enrol-tenant-backup.timer (tenant_backup_enrol vars/main.yml), the name the list uses; this entry names the template's file",
+      "file": "ansible/roles/tenant_backup_enrol/templates/enrol-tenant-backup.timer.j2"
     }
   ]
 }

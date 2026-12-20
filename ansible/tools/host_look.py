@@ -117,6 +117,14 @@ UNITS: Final[tuple[str, ...]] = (
     "branchleft-control-plane-backup.service",
     "branchleft-control-plane-backup.timer",
     "branchleft-control-plane-backup-failed.service",
+    # ops1: the enrolment of a tenant backup (tenant_backup_enrol, off by default). Its watcher, its
+    # root oneshot and the timer that takes up what waits; the template names are the role's files.
+    "branchleft-enrol-tenant-backup.path",
+    "branchleft-enrol-tenant-backup.service",
+    "branchleft-enrol-tenant-backup.timer",
+    "enrol-tenant-backup.path",
+    "enrol-tenant-backup.service",
+    "enrol-tenant-backup.timer",
     "warmup-controller.service",
     "warmup-controller.timer",
     # appt1: the public demo tenant's compose stack (its slot unit). A host without it reads
