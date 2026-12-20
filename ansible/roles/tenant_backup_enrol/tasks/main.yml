@@ -166,6 +166,18 @@
       when: not ansible_check_mode or tenant_backup_enrol_piece_stats.results[0].stat.exists
       notify: Reload systemd for the backup enrolment units
 
+    # The file is made first, empty, with its final owner and mode. A template onto a file that is not there
+    # yet lands at the default mode (0644) and is closed afterwards, so the key in it would be readable by
+    # any account for a moment. Over an existing root-only file it never is.
+    - name: Make the program's environment file empty and closed to everyone but root, before any key is in it
+      ansible.builtin.copy:
+        content: ''
+        dest: '{{ tenant_backup_enrol_env_file }}'
+        owner: root
+        group: root
+        mode: '0600'
+        force: false
+
     - name: Make the program's environment file, closed to everyone but root
       ansible.builtin.template:
         src: enrol-tenant-backup.env.j2
@@ -183,7 +195,6 @@
         owner: root
         group: root
         mode: '0755'
-      diff: false
 
     # Checked with `systemd-analyze verify` in the role's test; the path unit starts the oneshot
     # when the controller changes the requests directory.

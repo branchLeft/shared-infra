@@ -1,8 +1,9 @@
 #!/usr/bin/python3
 """Enrol the tenants the provisioning controller has asked for in backups. Root only.
 
-Run by the root oneshot unit (branchleft-enrol-tenant-backup.service), which a path unit starts when
-the controller's request directory changes, and by a timer that starts it again so nothing waits for a change that already happened. It takes no argument. For each request file the
+Run by the root oneshot unit (branchleft-enrol-tenant-backup.service), which a path unit starts
+when the controller's request directory changes, and by a timer that starts it again so nothing
+waits for a change that already happened. It takes no argument. For each request file the
 controller wrote, it runs the enrolment program once, and writes one result file that the
 controller can read but not write.
 
@@ -14,9 +15,12 @@ slug is used. The controller's record is copied here at request time and validat
 enrolment program, which refuses a record it cannot match to exactly one entry for the slug.
 
 Result files (results/<slug>.json, root-owned, mode 0644):
-  {"code": <int>, "id": <request id>, "slug": <slug>, "status": ..., "dump"?: ..., "recipient"?: ...}
-  status: enrolled (first dump verified), already-enrolled, incomplete (try again), refused (owner looks).
-Nothing secret is written to a request, a result or a log line: the enrolment prints only public values.
+  {"code": <int>, "id": <request id>, "slug": <slug>, "status": ...,
+   "dump"?: ..., "recipient"?: ...}
+  status: enrolled (first dump verified), already-enrolled, incomplete (try again),
+    refused (owner looks).
+Nothing secret is written to a request, a result or a log line: the enrolment prints only public
+values.
 """
 
 import json
@@ -27,9 +31,9 @@ import stat
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Final
+from typing import Final, Protocol
 
 PROGRAM_NAME: Final = "branchleft-enrol-tenant-backup-entry"
 ACCOUNT: Final = "provisioning-controller"
@@ -42,7 +46,9 @@ CONTROLLER_STACK: Final = "/var/lib/branchleft/provisioning-controller/inputs/st
 CANDIDATE_DIR: Final = "/run/branchleft-enrol-tenant-backup"
 # The backup worker's release: `current` is a link to the pinned release. It is resolved once, and
 # the resolved path is what runs and what is checked.
-ENROL_SCRIPT: Final = "/opt/branchleft/backup-worker/current/infra/provisioning/scripts/enrol_tenant_backup.py"
+ENROL_SCRIPT: Final = (
+    "/opt/branchleft/backup-worker/current/infra/provisioning/scripts/enrol_tenant_backup.py"
+)
 PYTHON: Final = "/usr/bin/python3"
 CHILD_ENVIRONMENT: Final = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C.UTF-8"}
 
@@ -82,16 +88,32 @@ NO_STATUS_CODE: Final = 125
 TERMINAL: Final = ("enrolled", "refused")
 
 
-class Fatal(Exception):
+class FatalError(Exception):
     """The root side cannot run safely at all. Stops the whole run, with one fixed word."""
+
+    def __init__(self, word: str, reason: str | None = None) -> None:
+        super().__init__(word if reason is None else f"{word}: {reason}")
+
+
+class Runner(Protocol):
+    """Starts the enrolment program and returns its completed process. `subprocess.run` fits it;
+    so does a test's fake."""
+
+    def __call__(
+        self,
+        args: list[str],
+        *,
+        env: Mapping[str, str],
+        stdin: int,
+        stdout: int,
+        text: bool,
+        timeout: float,
+        check: bool,
+    ) -> subprocess.CompletedProcess[str]: ...
 
 
 def log(message: str) -> None:
     print(f"{PROGRAM_NAME}: {message}", file=sys.stderr)
-
-
-def fatal(word: str) -> Fatal:
-    return Fatal(word)
 
 
 @dataclass(frozen=True)
@@ -124,7 +146,11 @@ class Outcome:
 def check_chain(path: str, *, owner_uids: Sequence[int], word: str, anchor: str = "/") -> None:
     """Every component of `path` below `anchor` is a real directory (no link), owned by one of
     `owner_uids`, and not writable by group or others. Checked with lstat, so a link anywhere on the
-    way is refused."""
+    way is refused.
+
+    Raises:
+        FatalError: when a component is missing, is not a directory, or has the wrong owner or mode.
+    """
     rest = os.path.relpath(path, anchor)
     current = anchor
     for part in [p for p in rest.split("/") if p and p != "."]:
@@ -132,11 +158,11 @@ def check_chain(path: str, *, owner_uids: Sequence[int], word: str, anchor: str 
         try:
             info = os.lstat(current)
         except OSError:
-            raise fatal(f"{word}: path-missing") from None
+            raise FatalError(word, "path-missing") from None
         if not stat.S_ISDIR(info.st_mode):
-            raise fatal(f"{word}: path-not-a-directory")
+            raise FatalError(word, "path-not-a-directory")
         if info.st_uid not in owner_uids or info.st_mode & 0o022:
-            raise fatal(f"{word}: path-owner-or-mode")
+            raise FatalError(word, "path-owner-or-mode")
     # The first component is the anchor itself, which the caller has chosen; it is not walked.
 
 
@@ -144,12 +170,17 @@ def controller_uid() -> int:
     try:
         return pwd.getpwnam(ACCOUNT).pw_uid
     except KeyError:
-        raise fatal("controller-account-missing") from None
+        raise FatalError("controller-account-missing") from None
 
 
 def read_capped(path: str, *, limit: int, owner_uids: Sequence[int]) -> bytes | None:
     """A regular file, opened without following a link, of at most `limit` bytes, owned by one of
-    `owner_uids`. None when it is absent. Anything else is refused by the caller."""
+    `owner_uids`. None when it is absent. Anything else is refused by the caller.
+
+    Raises:
+        OSError: when the file cannot be opened, is not a regular file owned by one of
+            `owner_uids`, or is larger than `limit`.
+    """
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except FileNotFoundError:
@@ -188,7 +219,9 @@ def parse_request(raw: bytes, name_slug: str) -> str | None:
 def read_existing_result(paths: Paths, slug: str) -> dict[str, object] | None:
     try:
         raw = read_capped(
-            os.path.join(paths.results, f"{slug}.json"), limit=MAX_RESULT_BYTES, owner_uids=[paths.root_uid]
+            os.path.join(paths.results, f"{slug}.json"),
+            limit=MAX_RESULT_BYTES,
+            owner_uids=[paths.root_uid],
         )
     except OSError:
         return None
@@ -202,7 +235,8 @@ def read_existing_result(paths: Paths, slug: str) -> dict[str, object] | None:
 
 
 def parse_receipt(stdout: str, slug: str) -> Outcome | None:
-    """Reads the enrolment's one receipt line. Exact keys, the tenant named back, a public recipient."""
+    """Reads the enrolment's one receipt line. Exact keys, the tenant named back, a public
+    recipient."""
     lines = [line for line in stdout.split("\n") if line.startswith(RECEIPT_PREFIX)]
     if len(lines) != 1:
         return None
@@ -213,14 +247,21 @@ def parse_receipt(stdout: str, slug: str) -> Outcome | None:
     if not isinstance(value, dict) or value.get("tenant") != slug:
         return None
     keys = set(value)
-    if not keys <= {"tenant", "status", "recipient", "dump"} or not {"tenant", "status", "recipient"} <= keys:
+    if (
+        not keys <= {"tenant", "status", "recipient", "dump"}
+        or not {"tenant", "status", "recipient"} <= keys
+    ):
         return None
     recipient = value["recipient"]
     if not isinstance(recipient, str) or RECIPIENT_PATTERN.match(recipient) is None:
         return None
     if value["status"] == "already-enrolled" and "dump" not in keys:
         return Outcome("already-enrolled", 0, recipient=recipient)
-    if value["status"] == "enrolled" and isinstance(value.get("dump"), str) and DUMP_PATTERN.match(value["dump"]):
+    if (
+        value["status"] == "enrolled"
+        and isinstance(value.get("dump"), str)
+        and DUMP_PATTERN.match(value["dump"])
+    ):
         return Outcome("enrolled", 0, recipient=recipient, dump=value["dump"])
     return None
 
@@ -233,9 +274,11 @@ def map_exit(code: int | None, stdout: str, slug: str) -> Outcome:
         receipt = parse_receipt(stdout, slug)
         return receipt if receipt is not None else Outcome("incomplete", 0)
     if code in (5, 7):
-        # 5: the first dump failed or was deferred. 7: a store could not be reached, nothing changed.
+        # 5: the first dump failed or was deferred. 7: a store could not be reached, nothing
+        # changed.
         return Outcome("incomplete", code)
-    # 1 refusal, 2 usage, 3 half enrolled (the owner resolves it), 4 wrong key, 6 rollback incomplete.
+    # 1 refusal, 2 usage, 3 half enrolled (the owner resolves it), 4 wrong key, 6 rollback
+    # incomplete.
     return Outcome("refused", code)
 
 
@@ -243,8 +286,10 @@ def copy_record(paths: Paths, slug: str, request_id: str, candidate_owner: int) 
     """Reads the controller's record now, checks its path and its file, and writes root's candidate
     copy for this run. None when the record cannot be read; the enrolment validates the copy."""
     check_chain(
-        os.path.dirname(paths.stack), owner_uids=[ROOT_UID, paths.root_uid, candidate_owner],
-        word="record-path", anchor=paths.anchor,
+        os.path.dirname(paths.stack),
+        owner_uids=[ROOT_UID, paths.root_uid, candidate_owner],
+        word="record-path",
+        anchor=paths.anchor,
     )
     try:
         raw = read_capped(paths.stack, limit=MAX_STACK_BYTES, owner_uids=[candidate_owner])
@@ -253,7 +298,11 @@ def copy_record(paths: Paths, slug: str, request_id: str, candidate_owner: int) 
     if raw is None:
         return None
     candidate = os.path.join(paths.candidate_dir, f"{slug}-{request_id}.json")
-    fd = os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    fd = os.open(
+        candidate,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+        0o600,
+    )
     with os.fdopen(fd, "wb") as handle:
         handle.write(raw)
         handle.flush()
@@ -263,15 +312,25 @@ def copy_record(paths: Paths, slug: str, request_id: str, candidate_owner: int) 
 
 def resolve_script(paths: Paths) -> str:
     """Resolves `current` once. Every component of the resolved path is checked; the resolved path
-    is the one that runs."""
+    is the one that runs.
+
+    Raises:
+        FatalError: when the script is missing, or is not a root-owned regular file that only root
+            can write, or a component of its path fails the same checks.
+    """
     resolved = os.path.realpath(paths.script)
-    check_chain(os.path.dirname(resolved), owner_uids=[ROOT_UID, paths.root_uid], word="script-path", anchor=paths.anchor)
+    check_chain(
+        os.path.dirname(resolved),
+        owner_uids=[ROOT_UID, paths.root_uid],
+        word="script-path",
+        anchor=paths.anchor,
+    )
     try:
         info = os.lstat(resolved)
     except OSError:
-        raise fatal("script-missing") from None
+        raise FatalError("script-missing") from None
     if not stat.S_ISREG(info.st_mode) or info.st_uid != paths.root_uid or info.st_mode & 0o022:
-        raise fatal("script-owner-or-mode")
+        raise FatalError("script-owner-or-mode")
     return resolved
 
 
@@ -282,7 +341,7 @@ def run_enrolment(
     *,
     script: str,
     record: str,
-    runner: Callable[..., subprocess.CompletedProcess[str]],
+    runner: Runner,
 ) -> Outcome:
     try:
         completed = runner(
@@ -300,7 +359,12 @@ def run_enrolment(
 
 
 def write_result(paths: Paths, slug: str, request_id: str, outcome: Outcome) -> None:
-    value: dict[str, object] = {"code": outcome.code, "id": request_id, "slug": slug, "status": outcome.status}
+    value: dict[str, object] = {
+        "code": outcome.code,
+        "id": request_id,
+        "slug": slug,
+        "status": outcome.status,
+    }
     if outcome.recipient is not None:
         value["recipient"] = outcome.recipient
     if outcome.dump is not None:
@@ -324,28 +388,33 @@ def process(
     *,
     euid: int,
     uid_of_controller: Callable[[], int] = controller_uid,
-    runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+    runner: Runner = subprocess.run,
     clock: Callable[[], float] = time.monotonic,
 ) -> int:
     if euid != paths.root_uid:
-        raise fatal("must-run-as-root")
+        raise FatalError("must-run-as-root")
     account = uid_of_controller()
     trusted = [ROOT_UID, paths.root_uid]
     check_chain(paths.base, owner_uids=trusted, word="base", anchor=paths.anchor)
     if os.lstat(paths.base).st_uid != paths.root_uid:
-        raise fatal("base-owner")
+        raise FatalError("base-owner")
     try:
         req_info = os.lstat(paths.requests)
     except OSError:
         return EXIT_OK  # nothing has been requested yet
     if not stat.S_ISDIR(req_info.st_mode) or req_info.st_uid != account or req_info.st_mode & 0o022:
-        raise fatal("requests-owner-or-mode")
-    check_chain(paths.requests, owner_uids=[*trusted, account], word="requests-path", anchor=paths.anchor)
+        raise FatalError("requests-owner-or-mode")
+    check_chain(
+        paths.requests,
+        owner_uids=[*trusted, account],
+        word="requests-path",
+        anchor=paths.anchor,
+    )
     if not os.path.isdir(paths.results):
         os.mkdir(paths.results, 0o755)
     check_chain(paths.results, owner_uids=trusted, word="results", anchor=paths.anchor)
     if os.lstat(paths.results).st_uid != paths.root_uid:
-        raise fatal("results-owner")
+        raise FatalError("results-owner")
     if not os.path.isdir(paths.candidate_dir):
         os.mkdir(paths.candidate_dir, 0o700)
     check_chain(paths.candidate_dir, owner_uids=trusted, word="candidate-dir", anchor=paths.anchor)
@@ -360,7 +429,7 @@ def run_requests(
     account: int,
     *,
     script: str,
-    runner: Callable[..., subprocess.CompletedProcess[str]],
+    runner: Runner,
     clock: Callable[[], float],
 ) -> None:
     """Runs every pending request, and looks again when it is done, so a request that arrived while
@@ -379,15 +448,18 @@ def run_requests(
             attempted.add((slug, request_id))
             enrol_one(paths, slug, request_id, account=account, script=script, runner=runner)
         if len(pending) > MAX_REQUESTS:
-            log(f"{len(pending) - MAX_REQUESTS} pending request(s) beyond the cap wait for the next run")
+            log(
+                f"{len(pending) - MAX_REQUESTS} pending request(s) beyond the cap wait for the "
+                "next run"
+            )
             return
 
 
 def unlisted_escrow(paths: Paths) -> list[str]:
     """The tenants that have a private identity on this host and no line in the tenants file, the
-    identity older than an enrolment takes. Such a tenant is backed up by nobody. Only reported: this
-    reads, and never removes or changes anything. The nightly run cannot do it (it runs as the backup
-    account, which cannot open the key directory), so root's oneshot does."""
+    identity older than an enrolment takes. Such a tenant is backed up by nobody. Only reported:
+    this reads, and never removes or changes anything. The nightly run cannot do it (it runs as the
+    backup account, which cannot open the key directory), so root's oneshot does."""
     try:
         names = os.listdir(paths.identity_dir)
         with open(paths.tenants_file, encoding="utf-8") as handle:
@@ -407,26 +479,41 @@ def unlisted_escrow(paths: Paths) -> list[str]:
         if age > ENROL_IN_PROGRESS_S:
             found.append(match.group(1))
     for slug in found:
-        log(f"ALERT: {slug} has a private identity on this host and is not in the tenants file: nothing backs it up")
+        log(
+            f"ALERT: {slug} has a private identity on this host and is not in the tenants file: "
+            "nothing backs it up"
+        )
     return found
 
 
-def pending_requests(paths: Paths, account: int, attempted: set[tuple[str, str]]) -> list[tuple[str, str]]:
+def pending_requests(
+    paths: Paths, account: int, attempted: set[tuple[str, str]]
+) -> list[tuple[str, str]]:
     """The (slug, request id) of each request that is well formed, has no finished result for its
     own id, and was not tried in this run. A request that arrived while the run was going is seen
     here on the next look. Names are read in order, and only a bounded number of them."""
     names = sorted(os.listdir(paths.requests))
     if len(names) > MAX_NAMES_SCANNED:
-        log(f"{len(names) - MAX_NAMES_SCANNED} name(s) in the requests directory were not looked at")
+        log(
+            f"{len(names) - MAX_NAMES_SCANNED} name(s) in the requests directory were not looked at"
+        )
         names = names[:MAX_NAMES_SCANNED]
     found: list[tuple[str, str]] = []
     for name in names:
         match = REQUEST_NAME.match(name)
-        if match is None or len(match.group(1)) > MAX_SLUG_LENGTH or SLUG_PATTERN.match(match.group(1)) is None:
+        if (
+            match is None
+            or len(match.group(1)) > MAX_SLUG_LENGTH
+            or SLUG_PATTERN.match(match.group(1)) is None
+        ):
             continue
         slug = match.group(1)
         try:
-            raw = read_capped(os.path.join(paths.requests, name), limit=MAX_REQUEST_BYTES, owner_uids=[account])
+            raw = read_capped(
+                os.path.join(paths.requests, name),
+                limit=MAX_REQUEST_BYTES,
+                owner_uids=[account],
+            )
         except OSError:
             log(f"request for {slug} was skipped: not a plain file the controller wrote")
             continue
@@ -439,7 +526,11 @@ def pending_requests(paths: Paths, account: int, attempted: set[tuple[str, str]]
         if (slug, request_id) in attempted:
             continue
         existing = read_existing_result(paths, slug)
-        if existing is not None and existing.get("id") == request_id and existing.get("status") in TERMINAL:
+        if (
+            existing is not None
+            and existing.get("id") == request_id
+            and existing.get("status") in TERMINAL
+        ):
             continue
         found.append((slug, request_id))
     return found
@@ -452,7 +543,7 @@ def enrol_one(
     *,
     account: int,
     script: str,
-    runner: Callable[..., subprocess.CompletedProcess[str]],
+    runner: Runner,
 ) -> None:
     """Copies the record, runs the enrolment once, and writes the one result."""
     try:
@@ -463,7 +554,9 @@ def enrol_one(
         write_result(paths, slug, request_id, Outcome("incomplete", 1))
         return
     try:
-        outcome = run_enrolment(paths, slug, request_id, script=script, record=record, runner=runner)
+        outcome = run_enrolment(
+            paths, slug, request_id, script=script, record=record, runner=runner
+        )
     finally:
         try:
             os.unlink(record)
@@ -479,7 +572,7 @@ def main(argv: Sequence[str]) -> int:
         return EXIT_REFUSED
     try:
         return process(Paths(), euid=os.geteuid())
-    except Fatal as exc:
+    except FatalError as exc:
         log(f"refused: {exc}")
         return EXIT_REFUSED
 

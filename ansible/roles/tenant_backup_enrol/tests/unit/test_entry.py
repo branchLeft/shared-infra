@@ -71,7 +71,9 @@ class Tree(unittest.TestCase):
             candidate_dir=self.p("run/branchleft-enrol-tenant-backup"),
             identity_dir=self.p("etc/branchleft/restore-drill/identities"),
             tenants_file=self.p("etc/branchleft/backup-worker-tenants"),
-            script=self.p("opt/branchleft/backup-worker/current/infra/provisioning/scripts/enrol_tenant_backup.py"),
+            script=self.p(
+                "opt/branchleft/backup-worker/current/infra/provisioning/scripts/enrol_tenant_backup.py"
+            ),
             python="/usr/bin/python3",
             anchor=self.root,
             root_uid=self.uid,
@@ -123,7 +125,9 @@ class Tree(unittest.TestCase):
             return json.load(handle)
 
 
-def enrolling(slugs_seen: list[str] | None = None, on_call: Callable[[str], None] | None = None) -> FakeRunner:
+def enrolling(
+    slugs_seen: list[str] | None = None, on_call: Callable[[str], None] | None = None
+) -> FakeRunner:
     """A runner that answers `enrolled` for whichever tenant it is asked about."""
 
     def respond(argv: list[str]) -> subprocess.CompletedProcess:
@@ -156,7 +160,12 @@ class NothingIsLostOrStranded(Tree):
     def test_finished_requests_do_not_count_toward_the_cap(self) -> None:
         for i in range(entry.MAX_REQUESTS + 6):
             self.request(f"t{i:03d}")
-            entry.write_result(self.paths, f"t{i:03d}", ID, entry.Outcome("enrolled", 0, recipient=RECIPIENT, dump="d:k"))
+            entry.write_result(
+                self.paths,
+                f"t{i:03d}",
+                ID,
+                entry.Outcome("enrolled", 0, recipient=RECIPIENT, dump="d:k"),
+            )
         self.request("zlast", request_id="c" * 32)
         seen: list[str] = []
         self.run_process(enrolling(seen))
@@ -180,7 +189,9 @@ class NothingIsLostOrStranded(Tree):
         self.run_process(runner)
         self.assertEqual(len(runner.calls), 2)
 
-    def test_a_request_replaced_by_a_new_id_after_incomplete_is_tried_again_in_the_run(self) -> None:
+    def test_a_request_replaced_by_a_new_id_after_incomplete_is_tried_again_in_the_run(
+        self,
+    ) -> None:
         self.request("alpha")
         calls: list[str] = []
 
@@ -295,7 +306,10 @@ class ProgramRuns(Tree):
         self.request("demo-tenant")
         self.run_process(done(0, receipt("demo-tenant")))
         path = os.path.join(self.paths.results, "demo-tenant.json")
-        self.assertEqual(sorted(self.result("demo-tenant")), ["code", "dump", "id", "recipient", "slug", "status"])
+        self.assertEqual(
+            sorted(self.result("demo-tenant")),
+            ["code", "dump", "id", "recipient", "slug", "status"],
+        )
         self.assertEqual(stat.S_IMODE(os.stat(path).st_mode) & 0o022, 0)
 
     def test_the_record_copy_is_removed_after_the_run(self) -> None:
@@ -320,9 +334,13 @@ class ProgramRuns(Tree):
         self.request("alpha")
         self.request("bravo")
         self.run_process(done(5))
-        self.assertEqual((self.result("alpha")["status"], self.result("alpha")["code"]), ("incomplete", 5))
+        self.assertEqual(
+            (self.result("alpha")["status"], self.result("alpha")["code"]), ("incomplete", 5)
+        )
         self.run_process(done(3))
-        self.assertEqual((self.result("bravo")["status"], self.result("bravo")["code"]), ("refused", 3))
+        self.assertEqual(
+            (self.result("bravo")["status"], self.result("bravo")["code"]), ("refused", 3)
+        )
 
     def test_a_timed_out_enrolment_is_incomplete(self) -> None:
         self.request("demo-tenant")
@@ -350,7 +368,6 @@ class ProgramRuns(Tree):
 
 
 class HostileRequests(Tree):
-
     def test_a_request_that_is_a_link_is_skipped(self) -> None:
         target = self.p("elsewhere.json")
         with open(target, "w", encoding="utf-8") as handle:
@@ -379,7 +396,9 @@ class HostileRequests(Tree):
                 for name in os.listdir(self.paths.requests):
                     os.unlink(os.path.join(self.paths.requests, name))
                 body = {"id": request_id, "slug": slug, **extra}
-                with open(os.path.join(self.paths.requests, "demo-tenant.json"), "w", encoding="utf-8") as handle:
+                with open(
+                    os.path.join(self.paths.requests, "demo-tenant.json"), "w", encoding="utf-8"
+                ) as handle:
                     handle.write(json.dumps(body))
                 runner = done(0, receipt("demo-tenant"))
                 self.run_process(runner)
@@ -409,7 +428,7 @@ class HostileRequests(Tree):
         self.request("demo-tenant")
         runner = done(0, receipt("demo-tenant"))
         other = self.uid + 1
-        with self.assertRaises(entry.Fatal):
+        with self.assertRaises(entry.FatalError):
             entry.process(
                 self.paths,
                 euid=self.uid,
@@ -426,7 +445,7 @@ class HostileRequests(Tree):
         os.symlink(elsewhere, self.paths.results)
         self.request("demo-tenant")
         runner = done(0, receipt("demo-tenant"))
-        with self.assertRaises(entry.Fatal):
+        with self.assertRaises(entry.FatalError):
             self.run_process(runner)
         self.assert_nothing_ran(runner)
         self.assertEqual(os.listdir(elsewhere), [])
@@ -437,7 +456,7 @@ class HostileRequests(Tree):
         os.rename(self.paths.base, self.p("moved-base"))
         os.symlink(real, self.paths.base)
         runner = done(0)
-        with self.assertRaises(entry.Fatal):
+        with self.assertRaises(entry.FatalError):
             self.run_process(runner)
         self.assert_nothing_ran(runner)
 
@@ -453,11 +472,13 @@ class ScriptResolution(Tree):
         self.assertNotIn(os.path.join("backup-worker", "current"), runner.calls[0][2])
 
     def test_a_release_directory_writable_by_others_refuses_the_run(self) -> None:
-        release = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(self.paths.script)))))
+        release = os.path.dirname(
+            os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(self.paths.script))))
+        )
         os.chmod(os.path.join(release, "infra"), 0o777)
         self.request("demo-tenant")
         runner = done(0, receipt("demo-tenant"))
-        with self.assertRaises(entry.Fatal):
+        with self.assertRaises(entry.FatalError):
             self.run_process(runner)
         self.assert_nothing_ran(runner)
 
@@ -468,7 +489,7 @@ class ScriptResolution(Tree):
         os.symlink(real, os.path.dirname(self.paths.stack))
         self.request("demo-tenant")
         runner = done(0, receipt("demo-tenant"))
-        with self.assertRaises(entry.Fatal):
+        with self.assertRaises(entry.FatalError):
             self.run_process(runner)
         self.assert_nothing_ran(runner)
 
@@ -517,7 +538,13 @@ class EntryPoint(unittest.TestCase):
         self.assertEqual(entry.main(["demo-tenant"]), entry.EXIT_REFUSED)
 
     def test_a_receipt_must_carry_a_public_recipient_and_the_named_tenant(self) -> None:
-        bad = "enrol_tenant_backup: receipt " + json.dumps({"tenant": "demo-tenant", "status": "enrolled", "recipient": "x", "dump": "d:k"}) + "\n"
+        bad = (
+            "enrol_tenant_backup: receipt "
+            + json.dumps(
+                {"tenant": "demo-tenant", "status": "enrolled", "recipient": "x", "dump": "d:k"}
+            )
+            + "\n"
+        )
         self.assertIsNone(entry.parse_receipt(bad, "demo-tenant"))
 
     def test_the_exit_code_map_is_the_one_the_controller_expects(self) -> None:
@@ -526,7 +553,9 @@ class EntryPoint(unittest.TestCase):
         self.assertEqual(entry.map_exit(6, "", "x").status, "refused")
         self.assertEqual(entry.map_exit(None, "", "x").status, "incomplete")
         self.assertEqual(entry.map_exit(5, "", "x").status, "incomplete")
-        self.assertEqual(entry.map_exit(7, "", "x").status, "incomplete")  # a store not reachable: try again
+        self.assertEqual(
+            entry.map_exit(7, "", "x").status, "incomplete"
+        )  # a store not reachable: try again
         self.assertIsNone(entry.map_exit(0, "", "x").recipient)
 
 

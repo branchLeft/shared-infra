@@ -11,8 +11,10 @@ import re
 import unittest
 
 import jinja2
-from ansible.plugins.filter.core import FilterModule as CoreFilters
-from ansible.plugins.test.core import TestModule as CoreTests
+
+# ansible-core ships no type information, so mypy cannot read these two modules.
+from ansible.plugins.filter.core import FilterModule as CoreFilters  # type: ignore[import-untyped]
+from ansible.plugins.test.core import TestModule as CoreTests  # type: ignore[import-untyped]
 
 ROLE = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 # The enrolment's _ENV_LINE, copied verbatim; the ghost-platform side pins the same text.
@@ -28,10 +30,15 @@ VARS = {
 
 
 def render() -> str:
-    env = jinja2.Environment(undefined=jinja2.StrictUndefined, keep_trailing_newline=True)
+    # A text template, not HTML: there is no markup for autoescape to protect.
+    env = jinja2.Environment(  # noqa: S701
+        undefined=jinja2.StrictUndefined, keep_trailing_newline=True
+    )
     env.filters.update(CoreFilters().filters())
     env.tests.update(CoreTests().tests())
-    with open(os.path.join(ROLE, "templates", "enrol-tenant-backup.env.j2"), encoding="utf-8") as handle:
+    with open(
+        os.path.join(ROLE, "templates", "enrol-tenant-backup.env.j2"), encoding="utf-8"
+    ) as handle:
         return env.from_string(handle.read()).render(**VARS)
 
 
@@ -72,7 +79,10 @@ class EnvironmentFile(unittest.TestCase):
             self.assertTrue(values[name], name)
 
     def test_the_folded_form_the_earlier_task_used_would_fail_this_test(self) -> None:
-        folded = "ENROL_BACKUP_SPARE_ACCESS_KEY_ID=AKIDEXAMPLE0001 ENROL_BACKUP_SPARE_SECRET_ACCESS_KEY=SECRET"
+        folded = (
+            "ENROL_BACKUP_SPARE_ACCESS_KEY_ID=AKIDEXAMPLE0001 "
+            "ENROL_BACKUP_SPARE_SECRET_ACCESS_KEY=SECRET"
+        )
         self.assertNotIn("ENROL_BACKUP_SPARE_SECRET_ACCESS_KEY", read_like_the_enrolment(folded))
 
 

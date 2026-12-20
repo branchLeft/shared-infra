@@ -3,7 +3,7 @@ import {
   BACKUP_SPARE_BUCKET,
   BACKUP_SPARE_INCOMPLETE_UPLOAD_DAYS,
   backupSpareLifecycleRules,
-} from './backupSpareBucket';
+} from './releaseRecordsBucketResources';
 
 /**
  * The spare store must never expire what it holds: a noncurrent version or an object is a tenant's

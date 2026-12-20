@@ -31,14 +31,30 @@
         update_cache: true
         state: present
 
-    - name: Copy the test-only release files into the container
-      ansible.builtin.copy:
-        src: source/
-        dest: '{{ backup_worker_test_source_dir }}/'
+    # The real programs, not copies of them: fetched from the commit the release pins, the way the role
+    # fetches them in production, and held to the same sha256 pins (inputs/release.json). A copy kept in
+    # this repository would go stale and then prove nothing. When the pins move, tenant_backup_enrol_scenario_source_sha
+    # and inputs/release.json move with them.
+    - name: Make the folders of the release files
+      ansible.builtin.file:
+        path: '{{ backup_worker_test_source_dir }}/{{ item }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      loop: '{{ backup_worker_release_files | map(attribute="path") | map("dirname") | unique | list }}'
+
+    - name: Fetch each release file at the pinned commit, and refuse one whose checksum is not its pin
+      ansible.builtin.get_url:
+        url: '{{ tenant_backup_enrol_scenario_source_base_url }}/{{ tenant_backup_enrol_scenario_source_sha }}/{{ item.path }}'
+        dest: '{{ backup_worker_test_source_dir }}/{{ item.path }}'
+        checksum: 'sha256:{{ item.sha256 }}'
         owner: root
         group: root
         mode: '0644'
-        directory_mode: '0755'
+      loop: '{{ backup_worker_release_files }}'
+      loop_control:
+        label: '{{ item.path }}'
 
     - name: Install stand-ins for mysqldump and mysql
       ansible.builtin.copy:

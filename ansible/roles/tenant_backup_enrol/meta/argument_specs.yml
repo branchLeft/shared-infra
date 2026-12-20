@@ -19,7 +19,7 @@ argument_specs:
       tenant_backup_enrol_spare_bucket:
         type: str
         required: false
-        description: The spare store's bucket (ours, declared in hetzner/backupSpareBucket.ts).
+        description: The spare store's bucket (ours, declared in hetzner/releaseRecordsBucketResources.ts).
       tenant_backup_enrol_spare_endpoint:
         type: str
         required: false
