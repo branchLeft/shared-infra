@@ -18,9 +18,11 @@ import json
 import os
 import re
 import tempfile
+import threading
 import unittest
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
@@ -6432,3 +6434,131 @@ class FileStatTests(unittest.TestCase):
         ):
             with self.subTest(path=path), self.assertRaises(look.NotReadOnly):
                 look.assert_read_only(look.Stat(path))
+
+
+class TenantRouterLookTests(unittest.TestCase):
+    """The look's tenant-router counts: whether the router unit is installed, and for each claimed
+    tenant whether its unit is active and its /healthz answers 200. Counts and fixed words only: a
+    tenant's name, uid, port and the bind address are never printed."""
+
+    CLAIM_NAME = "tenant-alpha-customer"
+    BIND = "10.20.30.40"
+    STATES_UP = (
+        "branchleft-tenant-health@30001.service loaded active running -\n"
+        "branchleft-tenant-health@30002.service loaded active running -\n"
+    )
+
+    class Probe(look.Files):
+        def __init__(self, lines: tuple[str, ...]) -> None:
+            self.lines = lines
+
+        def tenant_routers(self) -> look.Raw:
+            return look.Raw(0, self.lines)
+
+    def _fields_for(self, lines: tuple[str, ...], states: str) -> dict[str, str]:
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if look.SYSTEMCTL in argv and "list-units" in argv and "--all" in argv:
+                return 0, states
+            return hostile_runner(argv, timeout)
+
+        return _fields("unit-status", files=self.Probe(lines), runner=runner)
+
+    def test_a_host_not_running_the_routers_says_not_wired_and_is_not_red(self) -> None:
+        got = self._fields_for(("not-wired",), "")
+        self.assertEqual(got["tenant_routers_wired"], "no")
+        self.assertEqual(got["tenant_routers_state"], "not-wired")
+        self.assertEqual(got["tenant_routers_claims"], "0")
+        self.assertEqual(got["tenant_routers_red"], "0")
+
+    def test_claims_with_an_active_unit_and_a_200_are_green(self) -> None:
+        got = self._fields_for(("ok", "30001 40000 200", "30002 40004 200"), self.STATES_UP)
+        self.assertEqual(got["tenant_routers_wired"], "yes")
+        self.assertEqual(got["tenant_routers_state"], "ok")
+        self.assertEqual(got["tenant_routers_claims"], "2")
+        self.assertEqual(got["tenant_routers_active"], "2")
+        self.assertEqual(got["tenant_routers_absent"], "0")
+        self.assertEqual(got["tenant_routers_healthy"], "2")
+        self.assertEqual(got["tenant_routers_red"], "0")
+
+    def test_a_claimed_tenant_with_no_router_unit_is_red_and_counted_absent(self) -> None:
+        one_up = "branchleft-tenant-health@30001.service loaded active running -\n"
+        got = self._fields_for(("ok", "30001 40000 200", "30002 40004 refused"), one_up)
+        self.assertEqual(got["tenant_routers_absent"], "1")
+        self.assertEqual(got["tenant_routers_healthy"], "1")
+        self.assertEqual(got["tenant_routers_red"], "1")
+
+    def test_an_active_router_whose_healthz_is_not_200_is_red(self) -> None:
+        got = self._fields_for(("ok", "30001 40000 200", "30002 40004 503"), self.STATES_UP)
+        self.assertEqual(got["tenant_routers_active"], "2")
+        self.assertEqual(got["tenant_routers_healthy"], "1")
+        self.assertEqual(got["tenant_routers_red"], "1")
+
+    def test_a_claim_whose_bind_address_is_refused_is_red_not_hidden(self) -> None:
+        got = self._fields_for(("bind-refused", "30001 40000 not-probed"), "")
+        self.assertEqual(got["tenant_routers_state"], "bind-refused")
+        self.assertEqual(got["tenant_routers_claims"], "1")
+        self.assertEqual(got["tenant_routers_red"], "1")
+
+    def test_the_look_prints_no_name_uid_port_or_address(self) -> None:
+        text = _look("unit-status", files=self.Probe(("ok", "30001 40000 200")), runner=None)
+        for planted in (self.CLAIM_NAME, self.BIND, "30001", "40000"):
+            self.assertNotIn(planted, text)
+
+    def test_the_real_reader_finds_a_live_router_on_the_bind_address_and_prints_nothing_of_it(
+        self,
+    ) -> None:
+        class Answer(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802 - http.server's naming
+                self.send_response(200 if self.path == "/healthz" else 404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                return
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Answer)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            health_port = server.server_address[1]
+            claim_port = health_port - look.TENANT_HEALTH_OFFSET
+            with tempfile.TemporaryDirectory() as tmp:
+                register = Path(tmp) / "register"
+                register.mkdir()
+                (register / f"{self.CLAIM_NAME}.json").write_text(
+                    f'{{"uid": 30001, "port": {claim_port}}}', encoding="utf-8"
+                )
+                bind = Path(tmp) / "bind-address"
+                bind.write_text("127.0.0.1\n", encoding="utf-8")
+                unit = Path(tmp) / "unit"
+                unit.write_text("[Unit]\n", encoding="utf-8")
+                with (
+                    mock.patch.object(look, "TENANT_REGISTER_DIR", str(register)),
+                    mock.patch.object(look, "TENANT_BIND_FILE", str(bind)),
+                    mock.patch.object(look, "TENANT_ROUTER_UNIT_FILE", str(unit)),
+                ):
+                    raw = look.Files().tenant_routers()
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(raw.lines, ("ok", "30001 " + str(claim_port) + " 200"))
+        self.assertNotIn(self.CLAIM_NAME, "\n".join(raw.lines))
+
+    def test_the_real_reader_refuses_a_public_bind_address_and_probes_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            register = Path(tmp) / "register"
+            register.mkdir()
+            (register / f"{self.CLAIM_NAME}.json").write_text(
+                '{"uid": 30001, "port": 40000}', encoding="utf-8"
+            )
+            bind = Path(tmp) / "bind-address"
+            bind.write_text("8.8.8.8\n", encoding="utf-8")
+            unit = Path(tmp) / "unit"
+            unit.write_text("[Unit]\n", encoding="utf-8")
+            with (
+                mock.patch.object(look, "TENANT_REGISTER_DIR", str(register)),
+                mock.patch.object(look, "TENANT_BIND_FILE", str(bind)),
+                mock.patch.object(look, "TENANT_ROUTER_UNIT_FILE", str(unit)),
+            ):
+                raw = look.Files().tenant_routers()
+        self.assertEqual(raw.lines, ("bind-refused", "30001 40000 not-probed"))
