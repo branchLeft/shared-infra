@@ -74,6 +74,9 @@
   when:
     - control_plane_db_plain_apply | ansible.builtin.bool
     - not (control_plane_db_look_enabled | ansible.builtin.bool)
+    # Without the configuration directory the stack is not on this host: the delivery refuses by name, and
+    # no container is touched before that refusal.
+    - control_plane_db_config_dir_stat.stat.exists
 
 - name: Deliver the migrations of the image this apply deploys
   ansible.builtin.import_tasks: _deliver.yml
