@@ -1660,7 +1660,15 @@ _MEDIA_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
 # The newest export's manifest against the served tree of its tenant's content volume.
 _EXPORT_MANIFEST_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "export_manifest_status": _enum(
-        "ok", "absent", "unreadable", "not-regular", "too-large", "malformed", "no-media", "other"
+        "ok",
+        "absent",
+        "unreadable",
+        "not-regular",
+        "too-large",
+        "malformed",
+        "no-media",
+        "no-breakdown",
+        "other",
     ),
     "export_manifest_tenant": re.compile(r"[0-9a-f]{12}"),
     "export_manifest_tree_files": _INT,
@@ -1668,6 +1676,8 @@ _EXPORT_MANIFEST_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "export_manifest_served_status": _enum("ok", "absent"),
     "export_manifest_served_files": _INT,
     "export_manifest_served_capped": _BOOL,
+    "export_manifest_left_out": _INT,
+    "export_manifest_carried_agree": _enum("yes", "no"),
     "export_manifest_agree": _enum("yes", "no"),
 }
 # Each slot's colour units and its router: load, active and sub state; a colour's health answer.
@@ -2625,7 +2635,13 @@ class Files:
             return Raw(0, ("no-media",))
         tree = media.get("treeFileCount")
         carried = media.get("carried")
-        counts = (tree, carried)
+        # The files the bundler deliberately leaves out: oversized, not sent, unreferenced and
+        # unrepresentable. Every other tree file is carried, so carried must equal the rest.
+        left_out_keys = ("oversized", "notSent", "unreferenced", "unrepresentable")
+        if any(key not in media for key in left_out_keys):
+            return Raw(0, ("no-breakdown",))
+        left_out = [media.get(key) for key in left_out_keys]
+        counts = (tree, carried, *left_out)
         if not all(isinstance(n, int) and not isinstance(n, bool) and n >= 0 for n in counts):
             return Raw(0, ("malformed",))
         tenant_hash = hashlib.sha256(tenant.encode("ascii")).hexdigest()[:12]
@@ -2645,6 +2661,7 @@ class Files:
                 "ok" if served_ok else "absent",
                 str(served),
                 "1" if capped else "0",
+                str(sum(n for n in left_out if isinstance(n, int))),
             ),
         )
 
@@ -4257,16 +4274,19 @@ def fmt_demo_export_manifest(out: Out, results: Sequence[Raw]) -> None:
         return
     status = raw.lines[0] if raw.lines else "other"
     out.put("export_manifest_status", status)
-    if status != "ok" or len(raw.lines) != 7:
+    if status != "ok" or len(raw.lines) != 8:
         return
-    _, tenant_hash, tree, carried, served_status, served, capped = raw.lines
+    _, tenant_hash, tree, carried, served_status, served, capped, left_out = raw.lines
     out.put("export_manifest_tenant", tenant_hash)
     out.put("export_manifest_tree_files", tree)
     out.put("export_manifest_carried", carried)
     out.put("export_manifest_served_status", served_status)
     out.put("export_manifest_served_files", served)
     out.put("export_manifest_served_capped", capped == "1")
-    agree = served_status == "ok" and capped == "0" and int(tree) == int(served)
+    out.put("export_manifest_left_out", left_out)
+    carried_agree = int(carried) == int(tree) - int(left_out)
+    out.put("export_manifest_carried_agree", "yes" if carried_agree else "no")
+    agree = served_status == "ok" and capped == "0" and int(tree) == int(served) and carried_agree
     out.put("export_manifest_agree", "yes" if agree else "no")
 
 

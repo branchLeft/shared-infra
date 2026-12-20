@@ -834,6 +834,21 @@ class HostileFiles(look.Files):
         return look.Raw(1)
 
 
+def _manifest_body(tenant: str, *, tree: int, carried: int, unreferenced: int = 0) -> str:
+    """A sidecar manifest's media section with the counts the bundler writes."""
+    media = {
+        "treeFileCount": tree,
+        "carried": carried,
+        "carriedBytes": 0,
+        "oversized": 0,
+        "notSent": 0,
+        "unreferenced": unreferenced,
+        "unrepresentable": 0,
+        "danglingReferences": 0,
+    }
+    return json.dumps({"tenantId": tenant, "mediaFiles": media})
+
+
 def allowed_lines(check: str, text: str) -> list[tuple[str, str]]:
     schema = look.SCHEMAS[check]
     pairs = []
@@ -3434,7 +3449,7 @@ class BatchTwoTests(unittest.TestCase):
             self._manifest(
                 out,
                 "b.manifest.json",
-                '{"tenantId": "demo-2", "mediaFiles": {"treeFileCount": 2, "carried": 2}}',
+                _manifest_body("demo-2", tree=2, carried=2),
                 2.0,
             )
             data = volumes / "ghost-demo-2-content" / "_data"
@@ -3453,6 +3468,58 @@ class BatchTwoTests(unittest.TestCase):
         self.assertEqual(values["export_manifest_served_files"], "2")
         self.assertEqual(values["export_manifest_agree"], "yes")
         self.assertNotIn("demo-2", dict(fields).values())
+
+    def _served_export(self, root: Path, body: str, files: tuple[str, ...]) -> dict[str, str]:
+        out, volumes = self._export_root(root)
+        self._manifest(out, "d.manifest.json", body, 1.0)
+        data = volumes / "ghost-demo-2-content" / "_data"
+        for rel in files:
+            (data / rel).parent.mkdir(parents=True, exist_ok=True)
+            (data / rel).write_bytes(b"x")
+        with (
+            mock.patch.object(look, "EXPORT_OUT_DIR", out),
+            mock.patch.object(look, "DOCKER_VOLUME_ROOT", volumes),
+        ):
+            return dict(_fields("demo-export-manifest", files=look.Files()))
+
+    def test_a_carried_count_one_short_of_the_tree_fails_the_check(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as root:
+            values = self._served_export(
+                Path(root),
+                _manifest_body("demo-2", tree=2, carried=1),
+                ("images/a.jpg", "images/b.jpg"),
+            )
+        self.assertEqual(values["export_manifest_status"], "ok")
+        self.assertEqual(values["export_manifest_served_files"], "2")
+        self.assertEqual(values["export_manifest_carried_agree"], "no")
+        self.assertEqual(values["export_manifest_agree"], "no")
+
+    def test_a_file_deliberately_left_out_is_not_a_shortfall(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as root:
+            values = self._served_export(
+                Path(root),
+                _manifest_body("demo-2", tree=3, carried=2, unreferenced=1),
+                ("images/a.jpg", "images/b.jpg", "media/m.mp4"),
+            )
+        self.assertEqual(values["export_manifest_left_out"], "1")
+        self.assertEqual(values["export_manifest_carried_agree"], "yes")
+        self.assertEqual(values["export_manifest_agree"], "yes")
+
+    def test_a_manifest_without_the_left_out_counts_says_so(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as root:
+            values = self._served_export(
+                Path(root),
+                '{"tenantId": "demo-2", "mediaFiles": {"treeFileCount": 2, "carried": 2}}',
+                ("images/a.jpg", "images/b.jpg"),
+            )
+        self.assertEqual(values["export_manifest_status"], "no-breakdown")
+        self.assertNotIn("export_manifest_agree", values)
 
     def test_a_manifest_link_or_an_oversized_one_is_refused_and_nothing_is_read(self) -> None:
         import tempfile
