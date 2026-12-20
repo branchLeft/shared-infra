@@ -563,6 +563,7 @@ class HostRoleLists(unittest.TestCase):
                 "deploy_verifier",
                 "deploy_tooling",
                 "edge_stack",
+                "edge_entry",
                 "tenant_scrape_tunnel",
                 "node_exporter",
             ],
@@ -570,7 +571,8 @@ class HostRoleLists(unittest.TestCase):
         self.assertLess(names.index("host_baseline"), names.index("edge_stack"))
         self.assertLess(names.index("deploy_verifier"), names.index("deploy_tooling"))
         self.assertLess(names.index("deploy_tooling"), names.index("edge_stack"))
-        self.assertLess(names.index("edge_stack"), names.index("tenant_scrape_tunnel"))
+        self.assertLess(names.index("edge_stack"), names.index("edge_entry"))
+        self.assertLess(names.index("edge_entry"), names.index("tenant_scrape_tunnel"))
         self.assertEqual(names[-1], "node_exporter")
         self.assertEqual(check(ROOT), [])
 
