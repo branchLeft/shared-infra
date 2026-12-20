@@ -1,5 +1,6 @@
 ---
 - host_inputs
+- host_age_identity
 - host_baseline
 - host_look
 - owner_login_keys
