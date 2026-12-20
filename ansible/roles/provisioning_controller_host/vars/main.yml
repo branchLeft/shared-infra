@@ -126,6 +126,15 @@ provisioning_controller_host_db_t1_address: 10.20.1.200
 provisioning_controller_host_app_entry_user: tenant-entry
 provisioning_controller_host_db_entry_user: tenantdb
 
+# The controller's `edgeEntry` section (config.json.j2): the tenant edge's forced-command account on
+# edge-t (the edge_entry role's, shared-infra#1648), reached through edge1 only, and the platform zone
+# a tenant's name sits under. Code, not an owner input, like the owners key: false until that account
+# exists on edge-t, because a publish sent to an account that is not there is refused at every
+# approval. The zone is the one edge-t's zone file holds (roles/edge_stack, edge_stack_entry_zones).
+provisioning_controller_host_edge_entry_enabled: false
+provisioning_controller_host_edge_entry_user: edge-entry
+provisioning_controller_host_platform_zone: sites.publicpress.co.uk
+
 provisioning_controller_host_unit_dir: /etc/systemd/system
 # The PATH of the service unit, fixed in files/provisioning-controller.service and held equal to it
 # by a test. It names no directory an agent program could be put in by this role.
