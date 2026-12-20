@@ -11,7 +11,6 @@ from pathlib import Path
 import yaml  # type: ignore[import-untyped]
 
 ROOT = Path(__file__).resolve().parents[2]
-# control_plane_db is left out: its directory tasks follow in their own change.
 ROLES = (
     "provisioning_controller_host",
     "mail_collector",
@@ -19,6 +18,7 @@ ROLES = (
     "node_exporter",
     "safety_service",
     "control_plane",
+    "control_plane_db",
 )
 FILE_MODULES = ("ansible.builtin.file", "file")
 

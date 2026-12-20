@@ -76,6 +76,7 @@
             owner: '{{ control_plane_db_image_user.split(":")[0] }}'
             group: '{{ control_plane_db_image_user.split(":")[1] }}'
             mode: '0700'
+            follow: false
 
         - name: Note that this run made the working directory
           ansible.builtin.set_fact:
