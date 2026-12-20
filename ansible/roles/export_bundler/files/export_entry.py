@@ -1,6 +1,10 @@
 #!/usr/bin/python3
 """The forced command of the demo host's export route: run one promotion export, and nothing else.
 
+Two verbs, both reached only through the controller's pinned key and this forced command: the
+existing `export-demo` (unchanged) and `export-approved`, which takes an approval document on stdin
+and is switched off until the bundler image carrying the approval gate is released.
+
 sshd runs this as root through `sudo -n` for the ops1 controller's key and leaves the client's
 request in SSH_ORIGINAL_COMMAND, which is untrusted. It is accepted in one shape only,
 `export-demo SLOT RECIPIENT ERASURE_DATE PORT REFERENCE`; anything else is refused before a file is
@@ -15,6 +19,7 @@ from __future__ import annotations
 
 import datetime
 import fcntl
+import json
 import os
 import re
 import signal
@@ -79,6 +84,40 @@ CHILD_ENVIRONMENT: Final[Mapping[str, str]] = {
     "LANG": "C.UTF-8",
 }
 
+# The approved-export verb stays off until the bundler that carries the approval gate is released and
+# pinned. Off, it refuses before it reads the document.
+APPROVED_ENABLED: Final = False
+APPROVED_COMMAND_WORD: Final = "export-approved"
+MAX_DOCUMENT_BYTES: Final = 4096
+# An approval is good for this long after the owner gave it, at most.
+MAX_APPROVAL_WINDOW: Final = datetime.timedelta(hours=24)
+DOCUMENT_KEYS: Final = frozenset(
+    {
+        "slug",
+        "promotion_id",
+        "consent_record_id",
+        "consent_recorded_at",
+        "approval_id",
+        "approved_at",
+        "recipient",
+        "expires_at",
+    }
+)
+PROMOTION_PATTERN: Final = r"[A-Za-z0-9][A-Za-z0-9-]{7,63}"
+ID_PATTERN: Final = r"[A-Za-z0-9][A-Za-z0-9._#/:-]{0,127}"
+INSTANT_PATTERN: Final = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"
+APPROVED_REQUEST_PATTERN: Final = re.compile(
+    rf"\Aexport-approved (?P<slot>{SLOT_PATTERN})"
+    rf" (?P<erasure_date>{DATE_PATTERN})"
+    rf" (?P<port>{PORT_PATTERN})\Z"
+)
+# Where the approved export's record is kept: root-only, one file per promotion, the file's existence
+# being the record that the promotion was used.
+APPROVALS_DIR: Final = "approvals"
+
+# datetime.UTC is 3.11 and later; the host's Python is 3.9, so the zone is named here once.
+UTC: Final = datetime.timezone.utc  # noqa: UP017 - 3.9 host, datetime.UTC is 3.11
+
 LOCK_PATH: Final = "/run/lock/branchleft-export-entry.lock"
 SYSLOG_IDENT: Final = "branchleft-export-entry"
 
@@ -110,6 +149,8 @@ class Paths:
     lock: str = LOCK_PATH
     # Only root may own what the program runs or reads. A test owns its scratch tree itself.
     owner_uid: int = 0
+    # The approved-export verb is off unless a test (or a later release) turns it on.
+    approved_enabled: bool = APPROVED_ENABLED
 
 
 @dataclass(frozen=True)
@@ -324,11 +365,230 @@ def serve(
 def main() -> int:
     """The program's entry point: serve the request in this process's environment."""
     try:
+        original = os.environ.get("SSH_ORIGINAL_COMMAND") or ""
+        if original.startswith(f"{APPROVED_COMMAND_WORD} "):
+            return serve_approved(
+                os.environ,
+                read_stdin,
+                Paths(),
+                run_child,
+                syslog_line,
+                lambda: datetime.datetime.now(UTC),
+            )
         return serve(os.environ, Paths(), run_child, syslog_line)
     except RefusalError as refusal:
         syslog_line(f"refused reason={refusal.reason}")
         print(f"{SYSLOG_IDENT}: refused reason={refusal.reason}", file=sys.stderr)
         return refusal.status
+
+
+# ----- The approved export: the approval document -----
+
+
+@dataclass(frozen=True)
+class ApprovalDocument:
+    """An approval that passed every check: what the controller says the owner approved."""
+
+    slug: str
+    promotion_id: str
+    consent_record_id: str
+    consent_recorded_at: datetime.datetime
+    approval_id: str
+    approved_at: datetime.datetime
+    recipient: str
+    expires_at: datetime.datetime
+    raw: bytes
+
+
+@dataclass(frozen=True)
+class ApprovedRequest:
+    """The approved verb's command line, after the parse."""
+
+    slot: str
+    erasure_date: str
+    port: int
+
+
+def parse_approved_request(original: str | None) -> ApprovedRequest:
+    """The approved verb's command line, or a refusal.
+
+    Raises:
+        RefusalError: the command is not the approved verb in its one shape, or the date or port is
+            not valid.
+    """
+    if original is None or original == "":
+        raise RefusalError("no-command", EXIT_REFUSED)
+    if len(original) > MAX_REQUEST_LENGTH:
+        raise RefusalError("request-too-long", EXIT_REFUSED)
+    match = APPROVED_REQUEST_PATTERN.match(original)
+    if match is None:
+        raise RefusalError("bad-command", EXIT_REFUSED)
+    erasure_date = match.group("erasure_date")
+    try:
+        datetime.date.fromisoformat(erasure_date)
+    except ValueError:
+        raise RefusalError("bad-date", EXIT_REFUSED) from None
+    port = int(match.group("port"))
+    if not MIN_PORT <= port <= MAX_PORT:
+        raise RefusalError("bad-port", EXIT_REFUSED)
+    return ApprovedRequest(slot=match.group("slot"), erasure_date=erasure_date, port=port)
+
+
+def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """The object as a dict.
+
+    Raises:
+        RefusalError: a key is given twice.
+    """
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise RefusalError("bad-document", EXIT_REFUSED)
+        result[key] = value
+    return result
+
+
+def _instant(value: object) -> datetime.datetime:
+    """An instant written as `YYYY-MM-DDTHH:MM:SSZ`, in UTC.
+
+    Raises:
+        RefusalError: the value is not that shape or not a real instant.
+    """
+    if not isinstance(value, str) or re.fullmatch(INSTANT_PATTERN, value) is None:
+        raise RefusalError("bad-document", EXIT_REFUSED)
+    try:
+        return datetime.datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+    except ValueError:
+        raise RefusalError("bad-document", EXIT_REFUSED) from None
+
+
+def parse_document(raw: bytes, slot: str, now: datetime.datetime) -> ApprovalDocument:
+    """The approval document, checked whole before anything runs.
+
+    Raises:
+        RefusalError: the document is too long, not one JSON object with exactly the eight fields,
+            names another demo (`wrong-demo`), was approved after `now`, has expired, or holds a
+            recipient that is not one well-formed age recipient (`bad-key`).
+    """
+    if len(raw) > MAX_DOCUMENT_BYTES:
+        raise RefusalError("document-too-long", EXIT_REFUSED)
+    try:
+        decoded = json.loads(raw.decode("utf-8"), object_pairs_hook=_reject_duplicate_keys)
+    except (UnicodeDecodeError, ValueError):
+        raise RefusalError("bad-document", EXIT_REFUSED) from None
+    if not isinstance(decoded, dict) or set(decoded) != DOCUMENT_KEYS:
+        raise RefusalError("bad-document", EXIT_REFUSED)
+    if decoded["slug"] != slot:
+        raise RefusalError("wrong-demo", EXIT_REFUSED)
+    recipient = decoded["recipient"]
+    if not isinstance(recipient, str) or re.fullmatch(RECIPIENT_PATTERN, recipient) is None:
+        raise RefusalError("bad-key", EXIT_REFUSED)
+    for name in ("promotion_id", "consent_record_id", "approval_id"):
+        value = decoded[name]
+        pattern = PROMOTION_PATTERN if name == "promotion_id" else ID_PATTERN
+        if not isinstance(value, str) or re.fullmatch(pattern, value) is None:
+            raise RefusalError("bad-document", EXIT_REFUSED)
+    consent_at = _instant(decoded["consent_recorded_at"])
+    approved_at = _instant(decoded["approved_at"])
+    expires_at = _instant(decoded["expires_at"])
+    if approved_at > now:
+        raise RefusalError("not-yet-approved", EXIT_REFUSED)
+    if consent_at > approved_at:
+        raise RefusalError("bad-document", EXIT_REFUSED)
+    if expires_at <= now or expires_at - approved_at > MAX_APPROVAL_WINDOW:
+        raise RefusalError("expired", EXIT_REFUSED)
+    return ApprovalDocument(
+        slug=decoded["slug"],
+        promotion_id=decoded["promotion_id"],
+        consent_record_id=decoded["consent_record_id"],
+        consent_recorded_at=consent_at,
+        approval_id=decoded["approval_id"],
+        approved_at=approved_at,
+        recipient=recipient,
+        expires_at=expires_at,
+        raw=raw,
+    )
+
+
+def record_promotion(paths: Paths, document: ApprovalDocument) -> None:
+    """Record the document root-only under the promotion's name. A promotion is used once: when its
+    record is already there, the export is refused as a replay and nothing runs.
+
+    Raises:
+        RefusalError: the promotion was used before, or the record cannot be made.
+    """
+    directory = f"{paths.state_dir}/{APPROVALS_DIR}"
+    try:
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        descriptor = os.open(
+            f"{directory}/{document.promotion_id}.json",
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+            0o600,
+        )
+    except FileExistsError:
+        raise RefusalError("replayed", EXIT_REFUSED) from None
+    except OSError:
+        raise RefusalError("no-record", EXIT_NOT_READY) from None
+    with os.fdopen(descriptor, "wb") as record:
+        record.write(document.raw)
+
+
+def build_approved_argv(paths: Paths, request: Request, document: ApprovalDocument) -> list[str]:
+    """The bundler's argument list for an approved export: the existing list, plus the three values
+    the approval gate checks (demo, promotion, recipient). Nothing else is added."""
+    return [
+        *build_argv(paths, request),
+        "--approval-slug",
+        document.slug,
+        "--approval-promotion",
+        document.promotion_id,
+        "--approval-recipient",
+        document.recipient,
+    ]
+
+
+def serve_approved(
+    environment: Mapping[str, str],
+    stdin: Callable[[int], bytes],
+    paths: Paths,
+    runner: Runner,
+    log: Log,
+    now: Callable[[], datetime.datetime],
+) -> int:
+    """Serve one approved export and return the exit status.
+
+    Raises:
+        RefusalError: the verb is off, the command or document is refused, the host is not ready,
+            the promotion was used, or an export is running.
+    """
+    if not paths.approved_enabled:
+        raise RefusalError("not-enabled", EXIT_NOT_READY)
+    approved = parse_approved_request(environment.get("SSH_ORIGINAL_COMMAND"))
+    raw = stdin(MAX_DOCUMENT_BYTES + 1)
+    document = parse_document(raw, approved.slot, now())
+    request = Request(
+        slot=approved.slot,
+        recipient=document.recipient,
+        erasure_date=approved.erasure_date,
+        port=approved.port,
+        reference=document.consent_record_id,
+    )
+    check_ready(paths, request)
+    descriptor = take_lock(paths.lock)
+    try:
+        record_promotion(paths, document)
+        log(f"started approved slot={request.slot}")
+        argv = build_approved_argv(paths, request, document)
+        status = exit_status_of(runner(argv, CHILD_ENVIRONMENT))
+        log(f"finished approved slot={request.slot} status={status}")
+        return status
+    finally:
+        os.close(descriptor)
+
+
+def read_stdin(limit: int) -> bytes:
+    """Up to `limit` bytes from standard input; the caller refuses a longer document."""
+    return sys.stdin.buffer.read(limit)
 
 
 if __name__ == "__main__":
