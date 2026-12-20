@@ -10,6 +10,7 @@ import base64
 import dataclasses
 import errno
 import fcntl
+import hashlib
 import inspect
 import io
 import json
@@ -218,10 +219,16 @@ class FakeHost:
             systemctl="/fake/systemctl",
             docker="/fake/docker",
             node="/fake/node",
+            import_dir=str(root / "import"),
+            age="/fake/age",
+            age_keygen="/fake/age-keygen",
             root_uid=os.geteuid(),
         )
         self.entry.mkdir(parents=True)
         os.chmod(self.entry, 0o700)
+        self.import_dir = root / "import"
+        self.import_dir.mkdir()
+        os.chmod(self.import_dir, 0o700)
         self.opt.mkdir()
         (self.etc / "deploy-slots").mkdir()
         address = self.entry / entry.BIND_ADDRESS_FILE
@@ -245,6 +252,17 @@ class FakeHost:
         self.containers = CONTAINER_ID
         self.owner_returncode = 0
         self.log: list[str] = []
+        # The promotion import's downstream programs: age, age-keygen and the container's runner.
+        self.age_version_rc = 0
+        self.keygen_rc = 0
+        self.keygen_output: str | None = None
+        self.keys_made = 0
+        self.runner_present_rc = 0
+        self.import_rc = 0
+        self.import_stdout = REPORT
+        self.import_stderr = ""
+        self.import_argv: list[list[str]] = []
+        self.import_stdin: bytes | None = None
 
     def runner(self, argv: Sequence[str], stdin: bytes | None) -> entry.Outcome:
         """Answer as each downstream program would, and record the call."""
@@ -259,11 +277,48 @@ class FakeHost:
             return self.systemctl(args)
         if program == "/fake/slot":
             return self.slot(args, stdin)
+        if program == "/fake/docker" and args[:1] == ["exec"]:
+            return self.docker_exec(args, stdin)
         if program == "/fake/docker":
             return entry.Outcome(0, self.containers + "\n" if self.containers else "", "")
+        if program == "/fake/age":
+            return self.age(args, stdin)
+        if program == "/fake/age-keygen":
+            return self.keygen(args)
         if program == "/fake/node":
             return entry.Outcome(self.owner_returncode, '{"created":true}\n', "")
         self.case.fail(f"an unexpected program ran: {program}")
+
+    def age(self, args: list[str], stdin: bytes | None) -> entry.Outcome:
+        """A stand-in for age: a key's public half is named in its file, and a bundle is 'AGE:<public>:' + plaintext."""
+        if args == ["--version"]:
+            return entry.Outcome(self.age_version_rc, "v1.2.3\n", "")
+        self.case.assertEqual(args[:2], ["-d", "-i"])
+        identity = Path(args[2])
+        if not identity.exists():
+            return entry.Outcome(1, "", "EXAMPLE no identity")
+        public = identity.read_text(encoding="ascii").split()[-1].encode()
+        if stdin is None or not stdin.startswith(b"AGE:" + public + b":"):
+            return entry.Outcome(1, "", "EXAMPLE no matching identity")
+        return entry.Outcome(0, "", "", stdin[len(b"AGE:" + public + b":") :])
+
+    def keygen(self, args: list[str]) -> entry.Outcome:
+        self.case.assertEqual(args[0], "-o")
+        if self.keygen_rc:
+            return entry.Outcome(self.keygen_rc, "", "EXAMPLE keygen refusal")
+        public = "age1" + CHARSET[self.keys_made % len(CHARSET)] * 58
+        self.keys_made += 1
+        Path(args[1]).write_text(f"# created\nAGE-SECRET-KEY-FAKE {public}\n", encoding="ascii")
+        os.chmod(args[1], 0o600)
+        text = self.keygen_output if self.keygen_output is not None else f"Public key: {public}\n"
+        return entry.Outcome(0, "", text)
+
+    def docker_exec(self, args: list[str], stdin: bytes | None) -> entry.Outcome:
+        if "test" in args:
+            return entry.Outcome(self.runner_present_rc, "", "")
+        self.import_argv.append(["/fake/docker", *args])
+        self.import_stdin = stdin
+        return entry.Outcome(self.import_rc, self.import_stdout, self.import_stderr)
 
     def volume(self, args: list[str]) -> entry.Outcome:
         if args == ["--list-claims"]:
@@ -387,6 +442,17 @@ class FakeHost:
         os.chmod(self.etc / f"{slug}.env", 0o600)
         (self.opt / slug).mkdir()
         (self.etc / "deploy-slots" / f"{slug}.pub").write_text("x", encoding="utf-8")
+
+
+CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+PROMOTION = "promo-1"
+DEMO = "https://demo.example.invalid"
+BUNDLE = b"TAR-PLAINTEXT-EXAMPLE-7f3a"
+MEDIA = "storage__media__staticFileURLPrefix"
+RENDERED = {"url": "https://tenant.example.invalid", MEDIA: "https://media.example.invalid/tenant"}
+REPORT = json.dumps(
+    {"counts": {"posts": 2, "pages": 2, "members": 2}, "uploads": {"images/a.png": "https://m/a"}}
+)
 
 
 class EntryTestCase(unittest.TestCase):
@@ -2245,6 +2311,9 @@ class RoleContractTests(unittest.TestCase):
     def test_the_default_paths_are_the_ones_other_roles_install_at(self) -> None:
         paths = entry.Paths()
         own = self.variables("tenant_entry")
+        self.assertEqual(paths.import_dir, own["tenant_entry_import_dir"])
+        self.assertEqual(paths.age, own["tenant_entry_age"])
+        self.assertEqual(paths.age_keygen, own["tenant_entry_age_keygen"])
         self.assertEqual(paths.secrets_program, own["tenant_entry_secrets_program"])
         self.assertEqual(paths.entry_dir, own["tenant_entry_register_dir"])
         onboarding = self.variables("tenant_onboarding")
@@ -2418,6 +2487,296 @@ class RoleContractTests(unittest.TestCase):
         source = (ROLE / "files" / "branchleft_tenant_entry.py").read_text(encoding="utf-8")
         for needle in ("shell=True", "os.system", "--now", '"start"', "eval(", "exec("):
             self.assertNotIn(needle, source)
+
+
+class ImportKeyTests(EntryTestCase):
+    """`import-key` makes one private key for one slug and promotion, here, and prints only its public half."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.host.get_to("enable")
+
+    def make(self, promotion: object = PROMOTION) -> tuple[int, str, str]:
+        return self.host.request(f"import-key {SLUG}", {"promotion": promotion})
+
+    def test_one_key_is_made_and_only_its_public_half_is_printed(self) -> None:
+        code, out, err = self.make()
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        self.assertRegex(out, r"\Aage1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}\n\Z")
+        public = out.strip()
+        self.assertNotIn("SECRET", out + err)
+        key = self.host.import_dir / f"{SLUG}.key"
+        self.assertEqual(stat.S_IMODE(os.stat(key).st_mode), 0o600)
+        record = json.loads((self.host.import_dir / f"{SLUG}.json").read_text())
+        self.assertEqual(
+            sorted(record), ["expires", "promotion", "public", "slug"]
+        )
+        self.assertEqual((record["promotion"], record["public"]), (PROMOTION, public))
+        self.assertGreater(record["expires"], 0)
+
+    def test_a_later_key_replaces_an_earlier_one(self) -> None:
+        first = self.make()[1].strip()
+        second = self.make("promo-2")[1].strip()
+        self.assertNotEqual(first, second)
+        keys = sorted(p.name for p in self.host.import_dir.iterdir())
+        self.assertEqual(keys, [f"{SLUG}.json", f"{SLUG}.key"])
+        record = json.loads((self.host.import_dir / f"{SLUG}.json").read_text())
+        self.assertEqual((record["public"], record["promotion"]), (second, "promo-2"))
+
+    def test_a_promotion_name_that_is_not_plain_is_refused(self) -> None:
+        for promotion in ["", "Promo", "-x", "a" * 64, "promo_1", "promo 1", 1, None]:
+            with self.subTest(promotion=promotion):
+                self.assert_refused(self.make(promotion), "field-promotion")
+        self.assert_refused(self.host.request(f"import-key {SLUG}", {}), "payload-keys")
+        self.assert_refused(
+            self.host.request(f"import-key {SLUG}", {"promotion": PROMOTION, "key": "x"}),
+            "payload-keys",
+        )
+        self.assertFalse(any(c.argv[0] == "/fake/age-keygen" for c in self.host.calls))
+
+    def test_the_slug_must_be_enabled_first(self) -> None:
+        self.host.enabled.discard(entry.unit_name(SLUG))
+        self.assert_refused(self.make(), "enable-first")
+
+    def test_age_missing_refuses_before_any_key_is_made(self) -> None:
+        self.host.age_version_rc = 127
+        self.assert_refused(self.make(), "age-missing")
+        self.assertFalse(any(c.argv[0] == "/fake/age-keygen" for c in self.host.calls))
+        self.assertEqual(sorted(p.name for p in self.host.import_dir.iterdir()), [])
+
+    def test_a_failed_or_malformed_key_is_removed_and_nothing_is_printed(self) -> None:
+        cases = {
+            "program failed": {"keygen_rc": 1},
+            "no public line": {"keygen_output": "AGE-SECRET-KEY-FAKE something\n"},
+            "short public key": {"keygen_output": "Public key: age1short\n"},
+        }
+        for name, change in cases.items():
+            with self.subTest(name=name):
+                for attribute, value in change.items():
+                    setattr(self.host, attribute, value)
+                code, out, err = self.make()
+                self.assertEqual((code, out), (entry.EXIT_FAILED, ""))
+                self.assertEqual(err, "failed: keygen\n")
+                self.assertEqual(sorted(p.name for p in self.host.import_dir.iterdir()), [])
+                self.host.keygen_rc = 0
+                self.host.keygen_output = None
+
+    def test_a_directory_that_is_not_private_refuses(self) -> None:
+        os.chmod(self.host.import_dir, 0o755)
+        self.assert_refused(self.make(), "import-dir-unsafe")
+        os.chmod(self.host.import_dir, 0o700)
+        self.host.import_dir.rmdir()
+        self.assert_refused(self.make(), "import-dir-unsafe")
+
+    def test_expired_keys_of_any_slug_are_removed_when_a_key_is_made(self) -> None:
+        stale = self.host.import_dir / f"{OTHER}.key"
+        stale.write_text("AGE-SECRET-KEY-FAKE old\n")
+        os.chmod(stale, 0o600)
+        (self.host.import_dir / f"{OTHER}.json").write_text(
+            json.dumps({"slug": OTHER, "promotion": "old", "public": "age1" + "q" * 58, "expires": 1})
+        )
+        self.assertEqual(self.make()[0], entry.EXIT_DONE)
+        self.assertFalse(stale.exists())
+        self.assertFalse((self.host.import_dir / f"{OTHER}.json").exists())
+
+
+class ImportTests(EntryTestCase):
+    """`import` decrypts one bundle with the slug's key, in memory, into the running colour, once."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.host.get_to("secrets")
+        code, _o, err = self.host.stack(**stack_parameters(environment=RENDERED))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.host.request(f"enable {SLUG}")[0], 0)
+        self.public = self.make_key()
+
+    def make_key(self, promotion: str = PROMOTION) -> str:
+        code, out, err = self.host.request(f"import-key {SLUG}", {"promotion": promotion})
+        self.assertEqual(code, 0, err)
+        return out.strip()
+
+    def stream(
+        self,
+        plain: bytes = BUNDLE,
+        *,
+        public: str | None = None,
+        promotion: str = PROMOTION,
+        colour: str = "a",
+        demo: str = DEMO,
+    ) -> bytes:
+        """The header line and the encrypted bundle, as the controller sends them."""
+        cipher = b"AGE:" + (public or self.public).encode() + b":" + plain
+        header = {
+            "promotion": promotion,
+            "colour": colour,
+            "demo_origin": demo,
+            "sha256": hashlib.sha256(cipher).hexdigest(),
+            "length": len(cipher),
+        }
+        return json.dumps(header).encode() + b"\n" + cipher
+
+    def send(self, raw: bytes) -> tuple[int, str, str]:
+        return self.host.request(f"import {SLUG}", raw=raw)
+
+    def nothing_imported(self) -> None:
+        self.assertEqual(self.host.import_argv, [])
+        self.assertFalse(any(c.argv[:2] == ["/fake/age", "-d"] for c in self.host.calls))
+        self.assertTrue((self.host.import_dir / f"{SLUG}.key").exists())
+
+    def test_a_bundle_is_imported_once_and_the_key_is_destroyed(self) -> None:
+        code, out, err = self.send(self.stream())
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        self.assertEqual(out, "counts posts=2 pages=2 members=2\nuploads 1\n")
+        self.assertNotIn("TAR-PLAINTEXT", out)
+        self.assertNotIn("AGE-SECRET", out + err)
+        self.assertEqual(sorted(p.name for p in self.host.import_dir.iterdir()), [])
+        self.assertEqual(self.host.import_stdin, BUNDLE)
+        argv = self.host.import_argv[0]
+        self.assertEqual(
+            argv,
+            [
+                "/fake/docker", "exec", "-i", "-u", "node", CONTAINER_ID, "node",
+                entry.IMPORT_RUNNER, "--site-url", RENDERED["url"], "--media-base", RENDERED[MEDIA],
+                "--demo-address", DEMO, "--bundle", "/dev/stdin", "--marker", entry.IMPORT_MARKER,
+            ],
+        )  # fmt: skip
+        for path in self.host.root.rglob("*"):
+            if path.is_file():
+                self.assertNotIn(BUNDLE, path.read_bytes(), path.name)
+        self.assert_refused(self.send(self.stream()), "key-missing")
+
+    def test_each_header_field_that_is_not_plain_is_refused_before_anything_runs(self) -> None:
+        good = json.loads(self.stream().split(b"\n", 1)[0])
+        cases: dict[str, object] = {
+            "colour c": {**good, "colour": "c"},
+            "promotion capitals": {**good, "promotion": "Promo"},
+            "demo over plain http": {**good, "demo_origin": "http://demo.example.invalid"},
+            "digest in capitals": {**good, "sha256": "A" * 64},
+            "length zero": {**good, "length": 0},
+            "length a boolean": {**good, "length": True},
+            "length a string": {**good, "length": "10"},
+            "length past the ceiling": {**good, "length": entry.MAX_BUNDLE_BYTES + 1},
+            "a missing field": {k: v for k, v in good.items() if k != "sha256"},
+            "an added field": {**good, "extra": 1},
+        }
+        for name, header in cases.items():
+            with self.subTest(name=name):
+                code, out, err = self.send(json.dumps(header).encode() + b"\n")
+                self.assertEqual((code, out), (entry.EXIT_REFUSED, ""))
+                self.assertRegex(err, r"\Arefused: (field-\w+|header-keys)\n\Z")
+                self.assertNotIn("example", err)
+        self.nothing_imported()
+
+    def test_a_header_that_is_not_one_clean_line_of_json_is_refused(self) -> None:
+        good = self.stream()
+        header_only = good.split(b"\n", 1)[0]
+        cases = {
+            "not json": b"not json\n",
+            "a repeated key": b'{"promotion":"promo-1","promotion":"promo-1"}\n',
+            "a list, not an object": b"[1,2]\n",
+            "no line end": header_only,
+            "longer than the header limit": b"{" + b"x" * entry.IMPORT_HEADER_LIMIT + b"\n",
+        }
+        expected = {
+            "not json": "header-json",
+            "a repeated key": "payload-not-json",
+            "a list, not an object": "header-keys",
+            "no line end": "header-short",
+            "longer than the header limit": "header-too-large",
+        }
+        for name, raw in cases.items():
+            with self.subTest(name=name):
+                self.assert_refused(self.send(raw), expected[name])
+        self.nothing_imported()
+
+    def test_a_bundle_for_another_promotion_is_refused(self) -> None:
+        self.assert_refused(self.send(self.stream(promotion="promo-2")), "promotion-mismatch")
+        self.nothing_imported()
+
+    def test_a_stream_that_is_short_long_or_altered_is_refused(self) -> None:
+        good = self.stream()
+        header, cipher = good.split(b"\n", 1)[0], good.split(b"\n", 1)[1]
+        short_header = json.loads(header) | {"length": len(cipher) + 5}
+        altered = bytearray(cipher)
+        altered[-1] ^= 0x01
+        self.assert_refused(
+            self.send(json.dumps(short_header).encode() + b"\n" + cipher), "stream-short"
+        )
+        self.assert_refused(self.send(good + b"x"), "stream-long")
+        self.assert_refused(
+            self.send(header + b"\n" + bytes(altered)), "stream-sha256"
+        )
+        self.nothing_imported()
+
+    def test_a_bundle_made_to_another_key_cannot_be_decrypted_here(self) -> None:
+        other = "age1" + "l" * 58  # never the first key the fake makes (that is all q)
+        self.assert_refused(self.send(self.stream(public=other)), "decrypt-failed")
+        self.assertEqual(self.host.import_argv, [])
+        self.assertTrue((self.host.import_dir / f"{SLUG}.key").exists())
+
+    def test_a_record_that_is_not_sound_is_swept_away_and_the_bundle_is_refused(self) -> None:
+        # A record the host cannot trust is removed with its key before any use; the import is refused.
+        record = self.host.import_dir / f"{SLUG}.json"
+        good = json.loads(record.read_text())
+        for name, changed in {
+            "public not a key": {**good, "public": "age1short"},
+            "another slug": {**good, "slug": OTHER},
+            "extra field": {**good, "note": "x"},
+        }.items():
+            with self.subTest(name=name):
+                record.write_text(json.dumps(changed))
+                self.assert_refused(self.send(self.stream()), "key-missing")
+                self.assertEqual(sorted(p.name for p in self.host.import_dir.iterdir()), [])
+                self.public = self.make_key()
+        self.assertEqual(self.host.import_argv, [])
+
+    def test_an_expired_key_is_removed_and_the_bundle_is_refused(self) -> None:
+        record = self.host.import_dir / f"{SLUG}.json"
+        expired = json.loads(record.read_text()) | {"expires": 1}
+        record.write_text(json.dumps(expired))
+        self.assert_refused(self.send(self.stream()), "key-missing")
+        self.assertEqual(sorted(p.name for p in self.host.import_dir.iterdir()), [])
+
+    def test_a_runner_missing_from_the_container_is_refused(self) -> None:
+        self.host.runner_present_rc = 1
+        self.assert_refused(self.send(self.stream()), "runner-missing")
+        self.nothing_imported()
+
+    def test_the_media_base_and_address_come_from_the_rendered_stack(self) -> None:
+        compose = self.host.opt / SLUG / "compose.yml"
+        document = json.loads(compose.read_text())
+        env = document["services"]["ghost-a"]["environment"]
+        del env[MEDIA]
+        compose.write_text(json.dumps(document, indent=2) + "\n")
+        self.assert_refused(self.send(self.stream()), "media-base")
+        env[MEDIA] = "https://media.example.invalid/tenant"
+        env["url"] = "http://tenant.example.invalid"
+        compose.write_text(json.dumps(document, indent=2) + "\n")
+        self.assert_refused(self.send(self.stream()), "site-address")
+        self.nothing_imported()
+
+    def test_no_running_container_is_refused(self) -> None:
+        self.host.containers = ""
+        self.assert_refused(self.send(self.stream()), "container-not-running")
+        self.nothing_imported()
+
+    def test_a_refused_import_names_its_step_and_keeps_the_key(self) -> None:
+        self.host.import_rc = 1
+        self.host.import_stderr = "site import refused at counts: posts: expected 2, found 0\n"
+        code, out, err = self.send(self.stream())
+        self.assertEqual((code, out), (entry.EXIT_FAILED, ""))
+        self.assertEqual(err, "failed: import\nstep=counts\n")
+        self.assertTrue((self.host.import_dir / f"{SLUG}.key").exists())
+
+    def test_a_report_that_is_not_counts_and_uploads_is_a_failed_import(self) -> None:
+        for report in ["not json", '{"counts":{"posts":"2","pages":2,"members":2},"uploads":{}}']:
+            with self.subTest(report=report):
+                self.host.import_stdout = report
+                code, _out, err = self.send(self.stream())
+                self.assertEqual(code, entry.EXIT_FAILED)
+                self.assertRegex(err, r"\Afailed: import\n(step=|report\n)?\Z")
+                self.assertTrue((self.host.import_dir / f"{SLUG}.key").exists())
 
 
 if __name__ == "__main__":

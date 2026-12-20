@@ -59,6 +59,8 @@ hyphens, 26 characters at most); the volume program stays the authority on reser
 | `enable`  | none                                       | Enables the tenant's compose unit, never starts it: the unit has no image pin until its first deploy, and without one it stays inactive.                                                                                                                                         | `secrets` file in place |
 | `key`     | `public_key`                               | Grants the slug's deploy slot to one ed25519 public key through the slot program, once. A slot that exists is never replaced.                                                                                                                                                    | `enable`                |
 | `owner`   | `colour`, `name`, `site_url`, `site_title` | Finds the running colour's container and runs the platform's own owner script, so the Ghost owner exists before the hostname is served.                                                                                                                                          | `enable`                |
+| `import-key` | `promotion` | Makes one private age key for this slug and this promotion, on the host, and prints only its public half. The private half stays here, root-only (0600) in `import_dir`; a later `import-key` replaces it. Every key past its life is removed first. Refuses `age-missing` when age is not installed. |
+| `import`  | a header line, then the encrypted bundle | Imports one promotion's bundle into the running colour, once: checks the header, the promotion, the length and the SHA-256 of the bytes, decrypts in memory with the slug's key, and pipes the plaintext into the container's runner on stdin. Removes the key only after a successful import. Prints `counts posts= pages= members=` and `uploads N`, nothing else. |
 
 The order is enforced by the program, not by the caller: a later verb on a slug that has not passed
 the earlier step is refused by name (`secrets-first`, `enable-first`). The secrets file is in place
@@ -127,6 +129,26 @@ deactivating or reloading), so it does not by itself mean the unit is still star
 fails after a deferred reply is not in that reply: a later `status` prints `unit=` with the unit's
 own state (`unit=failed`), which is the read that shows it. Restart in place is the MVP's; the colour-swap apply replaces it when it lands. The
 verb takes no uid, port, compose text or pin.
+
+### The promotion import: one key, one bundle
+
+`import-key` and `import` carry a promotion from a demo into the tenant's own site (workspace#5355).
+Nothing secret leaves the host: the public half of a key is the only output of `import-key`, and the
+demo encrypts its bundle to that public half. The controller must take the public half over its
+pinned SSH connection to this host, and the demo must accept it only with the approved promotion's
+record. The export side checks both before it encrypts (see the plan in workspace#5355).
+
+The `import` stream is one header line, then exactly `length` bytes: `{"promotion", "colour",
+"demo_origin", "sha256", "length"}`, all five and no other. A bundle that is short, long, altered or
+made to another key is refused before anything is written. The media base and the site address come
+from the stack this host rendered (`storage__media__staticFileURLPrefix`, `url`), never from the
+request. The plaintext is held in memory and passed to the site's runner on its stdin
+(`--bundle /dev/stdin`); no plaintext is written to any disk, here or in the container. The verb
+removes the key after success; after a failed import it keeps the key until it expires, and whether
+a retry may run is the runner's decision (its start marker and fresh-site guard).
+
+A key lives 7 days. Expired keys are removed by any `import-key` or `import` on the host, and the
+`/etc/tmpfiles.d/branchleft-tenant-entry-import.conf` rule removes whatever is left after 8 days.
 
 ### The first pin, and a unit with no pin
 
