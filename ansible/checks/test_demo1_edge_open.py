@@ -24,9 +24,9 @@ class DemoOpenExportTests(unittest.TestCase):
             for task in tasks or []
             if isinstance(task, dict) and "ansible.builtin.set_fact" in task
         ]
-        exported = [fact for fact in facts if "demo1_release_provision_dir" in fact]
+        exported = [fact for fact in facts if "demo1_build_release_provision_dir" in fact]
         self.assertEqual(len(exported), 1)
-        self.assertIn("demo1_build_provision_dir", exported[0]["demo1_release_provision_dir"])
+        self.assertIn("demo1_build_provision_dir", exported[0]["demo1_build_release_provision_dir"])
 
     def test_the_switch_is_off_by_default(self) -> None:
         defaults, problem = load_yaml(EDGE_DEFAULTS)

@@ -102,8 +102,8 @@
 - name: Refuse the open switch without the release's provision directory
   ansible.builtin.assert:
     that:
-      - demo1_release_provision_dir is defined
-      - demo1_release_provision_dir | length > 0
+      - demo1_build_release_provision_dir is defined
+      - demo1_build_release_provision_dir | length > 0
     quiet: true
     fail_msg: >-
       demo1_edge_open is true, but demo1_build did not export its provision directory. Nothing was written.
@@ -207,7 +207,7 @@
       - -E
       - -s
       - -B
-      - '{{ demo1_release_provision_dir }}/demo_go_live.py'
+      - '{{ demo1_build_release_provision_dir }}/demo_go_live.py'
       - --broker-url
       - '{{ demo1_edge_broker_url }}'
       - --caddyfile
