@@ -566,20 +566,21 @@
   when: provisioning_controller_host_account_present
 
 # --- The two files the controller reads before it sends the secrets and stack verbs, and stops the
-# run without (sshEntry.inputs in config.json). Both are the account's, which the controller's
-# trusted-file rule requires, and closed to everyone else. The stack file is public: the slot's
+# run without (sshEntry.inputs in config.json). Both are root's, in the configuration folder, and the
+# account reads them through its group: root writes no file where the account may change one. The
+# stack file is public: the slot's
 # size, mail flag and Ghost environment, with each secret as a reference to a key of the secrets
 # template. The secrets file holds the template (key names, no value) and one literal, the owner's
 # address, which is a host input and is in no file of this repository: so its task is hidden with
 # its diff off (ANS-16) and runs only when the address is set. With it unset the role says so, a
 # stated skip, and the controller stops at the secrets step as it does without the file.
-- name: Write the stack parameters the controller sends the app host, owned by the account
+- name: Write the stack parameters the controller sends the app host, root's and readable by the account
   ansible.builtin.copy:
     src: stack.json
     dest: '{{ provisioning_controller_host_stack_file }}'
-    owner: '{{ provisioning_controller_host_account }}'
+    owner: root
     group: '{{ provisioning_controller_host_account }}'
-    mode: '0600'
+    mode: '0640'
   # The file holds no value: its lines that read as a credential are the controller's own reference
   # key naming a secrets-file key, which cannot be reworded (ANS-16, owner ruling: choice A).
   diff: false
@@ -593,18 +594,49 @@
       seeds it. This is a stated skip, not a pass.
   when: (provisioning_controller_host_demo_tenant_owner_email | default('')) | length == 0
 
-- name: Write the controller's secrets file, closed to everyone but the account
+- name: Write the controller's secrets file, root's and readable by the account only
   ansible.builtin.template:
     src: secrets.json.j2
     dest: '{{ provisioning_controller_host_secrets_file }}'
-    owner: '{{ provisioning_controller_host_account }}'
+    owner: root
     group: '{{ provisioning_controller_host_account }}'
-    mode: '0600'
+    mode: '0640'
   no_log: true
   diff: false
   when:
     - (provisioning_controller_host_demo_tenant_owner_email | default('')) | length > 0
     - provisioning_controller_host_account_present
+
+# The old copies are removed only while no pass runs: a pass that started before the configuration named
+# the new paths reads the old copies. The wait is the lock; no trigger is stopped or started, so an apply
+# that changes nothing changes nothing. A pass that starts after the wait reads the new paths.
+- name: Wait for a running pass to end before the old copies are removed
+  ansible.builtin.systemd_service:
+    name: '{{ provisioning_controller_host_service_unit }}'
+  register: provisioning_controller_host_pass_wait
+  until: >-
+    {{ (provisioning_controller_host_pass_wait.status | default({'ActiveState': 'inactive'})).ActiveState
+    not in ['active', 'activating', 'deactivating', 'reloading'] }}
+  retries: 360
+  delay: 5
+  failed_when: false
+  check_mode: false
+  when:
+    - provisioning_controller_host_account_present
+    - not ansible_check_mode
+
+# The copies the controller read before the move, in the account's inputs folder. Removed only when
+# config.json names the new paths, and the secrets copy only once the new secrets file is written.
+- name: Remove the copies of the two files the controller read from its inputs before the move
+  ansible.builtin.file:
+    path: '{{ item }}'
+    state: absent
+    follow: false
+  loop: '{{ provisioning_controller_host_inputs_old_files }}'
+  when:
+    - provisioning_controller_host_configured
+    - provisioning_controller_host_account_present
+    - item.endswith('stack.json') or (provisioning_controller_host_demo_tenant_owner_email | default('')) | length > 0
 
 - name: Write the ssh client file
   ansible.builtin.template:

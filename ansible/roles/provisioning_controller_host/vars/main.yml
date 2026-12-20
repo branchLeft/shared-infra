@@ -36,8 +36,15 @@ provisioning_controller_host_run_state_file: /var/lib/branchleft/provisioning-co
 # deploy keys are not here: the controller makes them itself, in a directory of its own beside its
 # run state (slot-keys), and the role makes nothing for them.
 provisioning_controller_host_inputs_dir: /var/lib/branchleft/provisioning-controller/inputs
-provisioning_controller_host_secrets_file: /var/lib/branchleft/provisioning-controller/inputs/secrets.json
-provisioning_controller_host_stack_file: /var/lib/branchleft/provisioning-controller/inputs/stack.json
+# Both files are root's, in the root-owned configuration folder: the account reads them through its
+# group and cannot change them. The controller reads them by these paths, from config.json.
+provisioning_controller_host_secrets_file: /etc/branchleft/provisioning-controller/secrets.json
+provisioning_controller_host_stack_file: /etc/branchleft/provisioning-controller/stack.json
+# The copies these two files replaced in the account's inputs folder. The role removes them once the
+# controller runs on the new paths.
+provisioning_controller_host_inputs_old_files:
+  - '{{ provisioning_controller_host_inputs_dir }}/secrets.json'
+  - '{{ provisioning_controller_host_inputs_dir }}/stack.json'
 # The controller's copy of the provisioning API's owners file: each approved Essentials tenant's owner
 # address, in the shape the controller reads (sshEntry.inputs.ownersFile). The relay program writes it,
 # as the controller's account, mode 0600 (files/provisioning_controller_relay.py --owners); this role

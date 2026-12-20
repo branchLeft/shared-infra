@@ -14,7 +14,7 @@ import { assertProject, PROJECT_ENV } from './projectGuard';
  * The role OVHcloud documents for a user that works with Object Storage. The
  * user's actual reach is the S3 policy attached to it, not this role.
  */
-const OBJECT_STORE_ROLE = 'objectstore_operator';
+export const OBJECT_STORE_ROLE = 'objectstoreOperator';
 
 const SUFFIX = /^[a-z0-9][a-z0-9-]{0,19}$/;
 
