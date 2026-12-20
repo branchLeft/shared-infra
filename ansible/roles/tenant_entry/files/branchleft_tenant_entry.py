@@ -26,6 +26,7 @@ import tempfile
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from types import FrameType
 from typing import IO, Final, NoReturn, Protocol, cast
 
@@ -284,6 +285,8 @@ SIDECAR_KEYS: Final = frozenset({"slug", "promotion", "attempt", "public", "expi
 AWAITING_DIR_MODE: Final = 0o700
 AWAITING_LIMIT: Final = 8192
 AWAITING_KEYS: Final = frozenset({"slug", "promotion", "state", "report"})
+# Set by later steps: whether the site was published, the import approval time, and its colour.
+AWAITING_OPTIONAL_KEYS: Final = frozenset({"published", "approved_at", "colour"})
 AWAITING_STATES: Final = frozenset({"awaiting", "passed"})
 PROMOTION_PATTERN: Final = re.compile(r"\A[a-z0-9][a-z0-9-]{0,62}\Z")
 # An attempt is one try at one promotion's import under the same approval: a retry is a new one.
@@ -1708,7 +1711,10 @@ def read_awaiting(host: Host, slug: str) -> dict[str, object] | None:
     if (
         len(raw) > AWAITING_LIMIT
         or not isinstance(parsed, dict)
-        or set(parsed) != AWAITING_KEYS
+        or not AWAITING_KEYS <= set(parsed) <= AWAITING_KEYS | AWAITING_OPTIONAL_KEYS
+        or ("published" in parsed and not isinstance(parsed["published"], bool))
+        or ("approved_at" in parsed and not isinstance(parsed["approved_at"], str))
+        or ("colour" in parsed and not isinstance(parsed["colour"], str))
         or parsed["slug"] != slug
         or not isinstance(parsed["promotion"], str)
         or PROMOTION_PATTERN.match(parsed["promotion"]) is None
@@ -1749,7 +1755,13 @@ def step_await_import(host: Host, slug: str) -> list[str]:
     write_record(
         host,
         slug,
-        {"slug": slug, "promotion": promotion, "state": "awaiting", "report": []},
+        {
+            "slug": slug,
+            "promotion": promotion,
+            "state": "awaiting",
+            "report": [],
+            "published": False,
+        },
     )
     return [f"state=awaiting promotion={promotion}"]
 
@@ -1765,10 +1777,16 @@ def step_import_status(host: Host, slug: str) -> list[str]:
 def step_import_key(host: Host, slug: str) -> list[str]:
     """Make this slug's one-time key for one promotion and attempt. Only the public half prints."""
     require_enabled(host, slug)
-    payload = read_payload(host, frozenset({"promotion", "attempt"}))
+    payload = read_object(host)
+    if not {"promotion", "attempt"} <= set(payload) <= {"promotion", "attempt", "approved_at"}:
+        refuse("payload-keys")
     promotion = text_field(payload, "promotion", PROMOTION_PATTERN)
     attempt = text_field(payload, "attempt", ATTEMPT_PATTERN)
-    if require_awaiting(host, slug, promotion)["state"] != "awaiting":
+    approved = payload.get("approved_at")
+    if approved is not None:
+        approval_time(approved)
+    awaiting = require_awaiting(host, slug, promotion)
+    if awaiting["state"] != "awaiting":
         refuse("record-passed")
     check_import_dir(host)
     sweep_expired_keys(host)
@@ -1783,6 +1801,8 @@ def step_import_key(host: Host, slug: str) -> list[str]:
     # import uses it or it expires, whatever promotion or attempt it is for.
     if slug_records(host, slug):
         refuse("key-in-use")
+    if approved is not None:
+        write_record(host, slug, {**awaiting, "approved_at": approved})
     remove_key(host, slug, promotion, attempt)
     try:
         outcome = host.runner(
@@ -2164,7 +2184,100 @@ def step_import(host: Host, slug: str) -> list[str]:
         return record_pass(host, slug, promotion, attempt, awaiting, passed)
     plaintext = decrypt_bundle(host, slug, promotion, attempt, read_spooled(bundle.path))
     lines = run_import(host, container, user, header, site_url, media_base, plaintext)
-    return record_pass(host, slug, promotion, attempt, awaiting, lines)
+    return record_pass(host, slug, promotion, attempt, {**awaiting, "colour": colour}, lines)
+
+
+def approval_time(value: object) -> datetime:
+    """A timezone-aware ISO time of an approval. Anything else is a bad payload."""
+    if not isinstance(value, str) or len(value) > 64:
+        refuse("bad-payload")
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        refuse("bad-payload")
+    if parsed.tzinfo is None:
+        refuse("bad-payload")
+    return parsed
+
+
+RESET_MAX_AGE_SECONDS: Final = 24 * 60 * 60
+RESET_MAX_PAYLOAD: Final = 1024
+
+
+def read_reset_payload(host: Host) -> dict[str, object]:
+    """The reset's document: one JSON object of at most 1024 bytes; anything else is bad."""
+    raw = host.stdin.read(RESET_MAX_PAYLOAD + 1)
+    if len(raw) > RESET_MAX_PAYLOAD:
+        refuse("bad-payload")
+    try:
+        parsed: object = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicate_keys)
+    except (ValueError, RecursionError):
+        refuse("bad-payload")
+    if not isinstance(parsed, dict):
+        refuse("bad-payload")
+    return parsed
+
+
+def step_import_reset(host: Host, slug: str) -> list[str]:
+    """Empty this site's earlier import, when the host's own records say it is safe.
+
+    The controller asks at the start of every attempt. With nothing imported for this request the
+    answer is `state=none`. Otherwise the host decides from its own record of the passed import: the
+    site was never published, the import was for this request, and the new approval is later than
+    the one that filled the site and not older than a day. The caller says nothing else. Refusals
+    change nothing.
+    """
+    payload = read_reset_payload(host)
+    if set(payload) != {"promotion", "approval_id", "approved_at"}:
+        refuse("bad-payload")
+    promotion = payload["promotion"]
+    if not isinstance(promotion, str) or PROMOTION_PATTERN.match(promotion) is None:
+        refuse("bad-payload")
+    approval_id = payload["approval_id"]
+    if not isinstance(approval_id, str) or not 0 < len(approval_id) <= 128:
+        refuse("bad-payload")
+    new_at = approval_time(payload["approved_at"])
+    require_claimed(host, slug)
+    record = read_awaiting(host, slug)
+    if record is None:
+        return [f"import-reset promotion={promotion} state=none"]
+    if record["promotion"] != promotion:
+        refuse("other-request")
+    if record["state"] != "passed":
+        # Nothing was imported for this request, so there is nothing to empty.
+        return [f"import-reset promotion={promotion} state=none"]
+    if record.get("published") is not False:
+        refuse("site-published")
+    recorded = record.get("approved_at")
+    if not isinstance(recorded, str) or approval_time(recorded) >= new_at:
+        refuse("approval-not-later")
+    if time.time() - new_at.timestamp() > RESET_MAX_AGE_SECONDS:
+        refuse("approval-expired")
+    colour = record.get("colour")
+    if not isinstance(colour, str):
+        fail("reset", "colour")
+    claim = require_enabled(host, slug)
+    user = f"{claim['uid']}:{claim['uid']}"
+    container = running_colour(host, slug, colour)
+    require_runner(host, container, user)
+    try:
+        outcome = inside(host, container, user, IMPORT_RUNNER, "--reset", "--promotion", promotion)
+    except FailedError:
+        fail("reset")
+    if outcome.returncode != 0:
+        fail("reset")
+    write_record(
+        host,
+        slug,
+        {
+            "slug": slug,
+            "promotion": promotion,
+            "state": "awaiting",
+            "report": [],
+            "published": False,
+        },
+    )
+    return [f"import-reset promotion={promotion} state=awaiting"]
 
 
 Step = Callable[[Host, str], list[str]]
@@ -2181,6 +2294,7 @@ STEPS: Final[dict[str, Step]] = {
     "import": step_import,
     "await-import": step_await_import,
     "import-status": step_import_status,
+    "import-reset": step_import_reset,
 }
 VERBS: Final = frozenset(STEPS)
 

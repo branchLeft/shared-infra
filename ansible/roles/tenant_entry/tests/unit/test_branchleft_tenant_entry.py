@@ -26,6 +26,7 @@ import threading
 import time
 import unittest
 from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import IO, cast
 from unittest import mock
@@ -276,6 +277,8 @@ class FakeHost:
         self.import_raises: BaseException | None = None
         self.stop_rc = 0
         self.stops: list[list[str]] = []
+        self.reset_argv: list[list[str]] = []
+        self.reset_rc = 0
         # The import directory as the program was started: what was on disk during the run.
         self.seen_in_import: dict[str, bytes] = {}
         # Set by the container test: the real docker binary, run as it is.
@@ -349,6 +352,11 @@ class FakeHost:
             return entry.Outcome(0 if self.marker_text is not None else 1, "", "")
         if args[-3:] == ["test", "-f", entry.IMPORT_RUNNER]:
             return entry.Outcome(self.runner_present_rc, "", "")
+        if "--reset" in args:
+            self.reset_argv.append(["/fake/docker", *args])
+            if self.reset_rc == 0:
+                self.marker_text = None
+            return entry.Outcome(self.reset_rc, "", "")
         self.import_argv.append(["/fake/docker", *args])
         self.import_stdin = stdin
         self.seen_in_import = {
@@ -3308,6 +3316,163 @@ class ImportMarkerTests(EntryTestCase):
 
     def record_file(self) -> Path:
         return self.host.awaiting_dir / f"{SLUG}.json"
+
+
+class ImportResetTests(EntryTestCase):
+    """`import-reset`: the host empties a passed import itself, deciding from its own records."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.host.get_to("secrets")
+        self.now = int(time.time())
+        self.earlier = self.iso(self.now - 30 * 3600)
+        code, _o, err = self.host.request(f"await-import {SLUG}", {"promotion": PROMOTION})
+        self.assertEqual(code, 0, err)
+        code, _o, err = self.host.stack(**stack_parameters(environment=RENDERED))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.host.request(f"enable {SLUG}")[0], 0)
+        code, out, err = self.host.request(
+            f"import-key {SLUG}",
+            {"promotion": PROMOTION, "attempt": ATTEMPT, "approved_at": self.earlier},
+        )
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        self.public = out.strip()
+        code, _o, err = self.import_send(import_stream(self))
+        self.assertEqual(code, entry.EXIT_DONE, err)
+        self.record_file = self.host.awaiting_dir / f"{SLUG}.json"
+
+    @staticmethod
+    def iso(epoch: int) -> str:
+        return datetime.fromtimestamp(epoch, UTC).isoformat()
+
+    def import_send(self, raw: bytes) -> tuple[int, str, str]:
+        return self.host.request(f"import {SLUG}", raw=raw)
+
+    def reset(self, payload: object = None, raw: bytes | None = None) -> tuple[int, str, str]:
+        if raw is None:
+            document: dict[str, object] = {
+                "promotion": PROMOTION,
+                "approval_id": "approval-2",
+                "approved_at": self.iso(self.now - 3600),
+            }
+            document.update(cast(dict[str, object], payload or {}))
+            payload = document
+        return self.host.request(f"import-reset {SLUG}", payload if raw is None else None, raw=raw)
+
+    def assert_nothing_changed(self, result: tuple[int, str, str], reason: str) -> None:
+        self.assertEqual(result[0], entry.EXIT_REFUSED)
+        self.assertEqual(result[2], f"refused: {reason}\n")
+        self.assertEqual(result[1], "")
+        self.assertEqual(self.host.reset_argv, [])
+        self.assertIsNotNone(self.host.marker_text)
+
+    def test_a_passed_import_is_emptied_and_the_host_waits_again(self) -> None:
+        code, out, err = self.reset()
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        self.assertEqual(out, f"import-reset promotion={PROMOTION} state=awaiting\n")
+        self.assertEqual(len(self.host.reset_argv), 1)
+        self.assertIsNone(self.host.marker_text)
+        record = json.loads(self.record_file.read_text())
+        self.assertEqual((record["state"], record["report"]), ("awaiting", []))
+        self.assertNotIn("approved_at", record)
+
+    def test_a_repeated_reset_after_it_worked_says_there_is_nothing_to_reset(self) -> None:
+        self.assertEqual(self.reset()[0], entry.EXIT_DONE)
+        code, out, err = self.reset()
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        self.assertEqual(out, f"import-reset promotion={PROMOTION} state=none\n")
+
+    def test_a_site_never_imported_says_there_is_nothing_to_reset(self) -> None:
+        self.record_file.unlink()
+        code, out, err = self.reset()
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        self.assertEqual(out, f"import-reset promotion={PROMOTION} state=none\n")
+        self.assertEqual(self.host.reset_argv, [])
+
+    def test_a_payload_with_any_other_field_or_a_missing_one_is_bad(self) -> None:
+        cases = [
+            {"promotion": PROMOTION, "approval_id": "a"},
+            {
+                "promotion": PROMOTION,
+                "approval_id": "a",
+                "approved_at": self.iso(self.now),
+                "published": False,
+            },
+            {"promotion": PROMOTION, "approval_id": 1, "approved_at": self.iso(self.now)},
+            {"promotion": PROMOTION, "approval_id": "a", "approved_at": "yesterday"},
+            {
+                "promotion": PROMOTION,
+                "approval_id": "a",
+                "approved_at": self.iso(self.now).replace("+00:00", ""),
+            },
+            {"promotion": "Not Plain", "approval_id": "a", "approved_at": self.iso(self.now)},
+        ]
+        for payload in cases:
+            with self.subTest(payload=payload):
+                self.assert_nothing_changed(
+                    self.host.request(f"import-reset {SLUG}", payload), "bad-payload"
+                )
+        raw = b'{"promotion": "' + b"x" * 1100 + b'"}'
+        self.assert_nothing_changed(self.reset(raw=raw), "bad-payload")
+        self.assert_nothing_changed(self.reset(raw=b"not json"), "bad-payload")
+
+    def test_an_awaiting_record_for_this_request_says_there_is_nothing_to_reset(self) -> None:
+        record = json.loads(self.record_file.read_text())
+        record["state"] = "awaiting"
+        self.record_file.write_text(json.dumps(record))
+        code, out, err = self.reset()
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        self.assertEqual(out, f"import-reset promotion={PROMOTION} state=none\n")
+        self.assertEqual(self.host.reset_argv, [])
+
+    def test_an_unreadable_record_is_refused_by_name(self) -> None:
+        self.record_file.write_text("{ not json")
+        self.assert_nothing_changed(self.reset(), "record-unreadable")
+
+    def test_an_import_for_another_request_is_refused(self) -> None:
+        self.assert_nothing_changed(self.reset({"promotion": "promo-9"}), "other-request")
+
+    def test_a_site_that_was_published_is_never_emptied(self) -> None:
+        record = json.loads(self.record_file.read_text())
+        record["published"] = True
+        self.record_file.write_text(json.dumps(record))
+        self.assert_nothing_changed(self.reset(), "site-published")
+
+    def test_a_record_that_does_not_say_unpublished_is_refused(self) -> None:
+        record = json.loads(self.record_file.read_text())
+        del record["published"]
+        self.record_file.write_text(json.dumps(record))
+        self.assert_nothing_changed(self.reset(), "site-published")
+
+    def test_a_new_approval_no_later_than_the_earlier_one_is_refused(self) -> None:
+        same = self.reset({"approved_at": self.earlier})
+        self.assert_nothing_changed(same, "approval-not-later")
+
+    def test_an_earlier_import_with_no_recorded_approval_time_is_refused(self) -> None:
+        record = json.loads(self.record_file.read_text())
+        del record["approved_at"]
+        self.record_file.write_text(json.dumps(record))
+        self.assert_nothing_changed(self.reset(), "approval-not-later")
+
+    def test_a_new_approval_older_than_a_day_is_refused(self) -> None:
+        self.assert_nothing_changed(
+            self.reset({"approved_at": self.iso(self.now - 25 * 3600)}), "approval-expired"
+        )
+
+    def test_a_failed_container_reset_keeps_the_passed_record(self) -> None:
+        self.host.reset_rc = 7
+        code, _out, err = self.reset()
+        self.assertEqual(code, entry.EXIT_FAILED, err)
+        record = json.loads(self.record_file.read_text())
+        self.assertEqual(record["state"], "passed")
+        self.assertIsNotNone(self.host.marker_text)
+
+    def test_import_key_refuses_an_approval_time_that_is_not_a_time(self) -> None:
+        code, _out, err = self.host.request(
+            f"import-key {SLUG}",
+            {"promotion": PROMOTION, "attempt": "attempt-2", "approved_at": "soon"},
+        )
+        self.assertEqual((code, err), (entry.EXIT_REFUSED, "refused: bad-payload\n"))
 
 
 class ContainerImportTests(EntryTestCase):
