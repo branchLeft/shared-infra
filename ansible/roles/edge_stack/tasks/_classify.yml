@@ -29,7 +29,7 @@
     edge_stack_acquis_files: >-
       {{ edge_stack_entries | select('match', '^' ~ (edge_stack_acquis_dir | regex_escape) ~ '/[^/]+$') | list }}
     edge_stack_known: >-
-      {{ [edge_stack_caddy_file, edge_stack_compose_file, edge_stack_odask_file] + edge_stack_crowdsec_files
+      {{ [edge_stack_caddy_file, edge_stack_compose_file, edge_stack_odask_template] + edge_stack_crowdsec_files
       + (edge_stack_entries | select('match', '^' ~ (edge_stack_acquis_dir | regex_escape) ~ '/[^/]+$') | list) }}
 
 - name: Work out what is in no class

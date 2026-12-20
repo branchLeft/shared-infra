@@ -60,7 +60,11 @@ edge_stack_compose_file: compose.yml
 # The certificate check (odask): a partial override of the Compose project, placed beside compose.yml
 # only while the switch is on. Off, the plan is main's: nothing is copied, nothing restarts and no
 # container is added. Code, not an owner input: it is turned on by the pull request that sets it.
+edge_stack_odask_template: compose.override.yml.j2
 edge_stack_odask_file: compose.override.yml
+# The certificate check's fixed address on its own internal network, and that network's subnet.
+edge_stack_odask_address: 172.30.53.2
+edge_stack_odask_subnet: 172.30.53.0/29
 edge_stack_odask_enabled: false
 edge_stack_crowdsec_files:
   - crowdsec/config.yaml.local

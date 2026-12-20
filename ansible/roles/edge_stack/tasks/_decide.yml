@@ -72,7 +72,7 @@
 # leaves the fingerprint as main computes it.
 - name: Read the certificate check's override from the repository
   ansible.builtin.stat:
-    path: '{{ edge_stack_source_dir }}/{{ edge_stack_odask_file }}'
+    path: '{{ edge_stack_source_dir }}/{{ edge_stack_odask_template }}'
     get_checksum: true
     checksum_algorithm: sha256
   delegate_to: localhost
