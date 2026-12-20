@@ -11,7 +11,7 @@ Type=simple
 Restart=on-failure
 RestartSec=10
 ExecStartPre=-{{ demo1_edge_docker }} rm -f {{ demo1_edge_container_name }}
-ExecStart={{ demo1_edge_docker }} run --rm --name {{ demo1_edge_container_name }} --pull never --network host --user {{ demo1_edge_uid }}:{{ demo1_edge_gid }} --cap-drop ALL --cap-add NET_BIND_SERVICE --mount type=bind,src={{ demo1_edge_live_caddyfile }},dst=/etc/caddy/Caddyfile,readonly --mount type=bind,src={{ demo1_edge_token_file }},dst={{ demo1_edge_token_file }},readonly --mount type=bind,src={{ demo1_edge_data_dir }},dst=/data --mount type=bind,src={{ demo1_edge_config_mount_dir }},dst=/config {{ demo1_edge_image }} caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+ExecStart={{ demo1_edge_docker }} run --pull never --rm --name {{ demo1_edge_container_name }} --network host --user {{ demo1_edge_uid }}:{{ demo1_edge_gid }} --cap-drop ALL --cap-add NET_BIND_SERVICE --mount type=bind,src={{ demo1_edge_live_caddyfile }},dst=/etc/caddy/Caddyfile,readonly --mount type=bind,src={{ demo1_edge_token_file }},dst={{ demo1_edge_token_file }},readonly --mount type=bind,src={{ demo1_edge_data_dir }},dst=/data --mount type=bind,src={{ demo1_edge_config_mount_dir }},dst=/config {{ demo1_edge_image }} caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
 ExecStop={{ demo1_edge_docker }} stop {{ demo1_edge_container_name }}
 
 [Install]
