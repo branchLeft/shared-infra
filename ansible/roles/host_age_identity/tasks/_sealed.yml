@@ -84,7 +84,7 @@
         fail_msg: >-
           These sealed values are not encrypted to this host's key, or are damaged, so nothing was installed
           for them: {{ host_age_identity_plain.results | selectattr('rc', 'ne', 0) | map(attribute='item.name') | list }}.
-          Seal them with ansible/tools/seal_host_value.py and commit the new files.
+          Seal them again with the role's seal_host_value.py tool (see its README) and commit the new files.
 
     # sed prints nothing and answers by status alone: 0 when the first line is exactly the word, so no
     # byte of the value reaches a variable, even for a file that has no such line.
