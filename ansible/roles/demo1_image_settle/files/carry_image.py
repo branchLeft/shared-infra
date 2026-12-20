@@ -30,7 +30,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Protocol
 
-LIST_PATH: Final = Path(__file__).resolve().parents[1] / "images" / "carried_images.json"
+# The list sits beside the tool's directory on the host (settle/ and images/ under one directory), and under
+# ansible/images in the repository (this file is in ansible/roles/demo1_image_settle/files/).
+_LIST_CANDIDATES: Final = (
+    Path(__file__).resolve().parents[1] / "images" / "carried_images.json",
+    Path(__file__).resolve().parents[3] / "images" / "carried_images.json",
+)
+LIST_PATH: Final = next((p for p in _LIST_CANDIDATES if p.exists()), _LIST_CANDIDATES[-1])
 NAME_PATTERN: Final = re.compile(r"[a-z0-9][a-z0-9._-]*")
 DIGEST_PATTERN: Final = re.compile(r"sha256:[0-9a-f]{64}")
 REPOSITORY_PATTERN: Final = re.compile(r"ghcr\.io/branchleft/[a-z0-9][a-z0-9._-]*")
