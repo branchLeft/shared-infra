@@ -94,9 +94,22 @@ def public_key(seed: bytes) -> bytes:
 def make(private: os.PathLike[str] | str, public: os.PathLike[str] | str) -> None:
     """Create the private seed (exclusively, 0600) and write its public half as hex.
 
+    A seed that exists without its public half (a run that stopped after the seed was written) is
+    never replaced: its public half is derived from it again, so the key the host holds is the one
+    the public half names.
+
     Raises:
-        KeyRefusedError: the private file already exists.
+        KeyRefusedError: both files already exist, or the seed is not 32 bytes.
     """
+    if os.path.exists(private):
+        if os.path.exists(public):
+            raise KeyRefusedError("private_key_exists")
+        with open(private, "rb") as source:
+            seed = source.read()
+        if len(seed) != 32:
+            raise KeyRefusedError("seed_length")
+        _write_public(public, seed)
+        return
     seed = secrets.token_bytes(32)
     try:
         fd = os.open(private, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -104,6 +117,10 @@ def make(private: os.PathLike[str] | str, public: os.PathLike[str] | str) -> Non
         raise KeyRefusedError("private_key_exists") from error
     with os.fdopen(fd, "wb") as sink:
         sink.write(seed)
+    _write_public(public, seed)
+
+
+def _write_public(public: os.PathLike[str] | str, seed: bytes) -> None:
     public_fd = os.open(public, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
     with os.fdopen(public_fd, "w") as sink:
         sink.write(public_key(seed).hex() + "\n")

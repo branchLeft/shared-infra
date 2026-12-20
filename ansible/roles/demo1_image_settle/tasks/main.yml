@@ -1,0 +1,51 @@
+# Runs `carry_image.py settle-all` on demo1 by a timer, so a loaded image is named without a hand
+# step. A load that has not happened yet is a wait, so the timer is quiet until it has.
+
+- name: Off until switched on
+  block:
+    - name: Make the tool and list directories
+      ansible.builtin.file:
+        path: '{{ item }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      loop:
+        - '{{ demo1_image_settle_dir }}/tools'
+        - '{{ demo1_image_settle_dir }}/images'
+
+    - name: Copy the settle tool
+      ansible.builtin.copy:
+        src: '{{ role_path }}/../../tools/carry_image.py'
+        dest: '{{ demo1_image_settle_dir }}/tools/carry_image.py'
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Copy the image list the tool reads
+      ansible.builtin.copy:
+        src: '{{ role_path }}/../../images/carried_images.json'
+        dest: '{{ demo1_image_settle_dir }}/images/carried_images.json'
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Install the service and the timer
+      ansible.builtin.template:
+        src: '{{ item }}.j2'
+        dest: '/etc/systemd/system/{{ item }}'
+        owner: root
+        group: root
+        mode: '0644'
+      loop:
+        - branchleft-image-settle.service
+        - branchleft-image-settle.timer
+      notify: Reload systemd
+
+    - name: Enable the timer only once the owner has switched it on
+      ansible.builtin.systemd:
+        name: branchleft-image-settle.timer
+        enabled: '{{ demo1_image_settle_enabled | bool }}'
+        state: "{{ 'started' if demo1_image_settle_enabled | bool else 'stopped' }}"
+        daemon_reload: true
+  when: demo1_image_settle_enabled | bool

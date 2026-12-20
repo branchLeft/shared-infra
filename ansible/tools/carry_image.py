@@ -172,6 +172,29 @@ def settle(image: Image, runner: Runner) -> str:
     return "named"
 
 
+WAITING: Final = frozenset(("not_loaded",))
+PASSED: Final = frozenset(("named", "present"))
+
+
+def settle_all(images: Sequence[Image], runner: Runner) -> list[tuple[str, str]]:
+    """Settle every listed image. Returns (name, outcome) with the outcome a result or a refusal reason.
+
+    A load that has not happened yet is reported as "not_loaded": the timer runs this again.
+    """
+    results: list[tuple[str, str]] = []
+    for image in images:
+        try:
+            results.append((image.name, settle(image, runner)))
+        except RefusedError as error:
+            results.append((image.name, error.reason))
+    return results
+
+
+def exit_code(results: Sequence[tuple[str, str]]) -> int:
+    """Zero unless a check refused: a missing load is a wait, not a failure."""
+    return 0 if all(outcome in PASSED | WAITING for _, outcome in results) else 1
+
+
 def listed_named(name: str) -> Image:
     """The one listed image with this name.
 
@@ -191,8 +214,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="mode", required=True)
     settle_parser = sub.add_parser("settle")
     settle_parser.add_argument("name")
+    sub.add_parser("settle-all")
     args = parser.parse_args(argv)
     try:
+        if args.mode == "settle-all":
+            results = settle_all(listed(load_images(LIST_PATH)), run)
+            for name, outcome in results:
+                print(f"{name}: {outcome}")
+            return exit_code(results)
         print(f"{args.name}: {settle(listed_named(args.name), run)}")
     except RefusedError as error:
         print(f"refused: {error.reason}", file=sys.stderr)
