@@ -2319,6 +2319,13 @@ RECORDED_COUNTS: Final = re.compile(r"counts posts=(\d+) pages=(\d+) members=(\d
 COUNT_NAMES: Final = ("posts", "pages", "members")
 
 
+def retire_slug_keys(host: Host, slug: str) -> None:
+    """Delete every key and key record of one slug. Only a reset past every check calls it."""
+    for name in os.listdir(host.paths.import_dir):
+        if name.startswith(f"{slug}.") and name.endswith((".key", ".json")):
+            os.unlink(os.path.join(host.paths.import_dir, name))
+
+
 def step_import_reset(host: Host, slug: str) -> list[str]:
     """Empty this site's earlier import, when the host's own records say it is safe.
 
@@ -2380,6 +2387,9 @@ def step_import_reset(host: Host, slug: str) -> list[str]:
     counts, newest = site_state(host, container, user)
     if counts != recorded_count or (newest is not None and newest > passed_at):
         refuse("site-used")
+    # Every key of this slug is retired: the failed attempt's bundle is sealed to a key that is
+    # gone, so it can never be imported, and the next attempt gets its key at once.
+    retire_slug_keys(host, slug)
     try:
         outcome = inside(host, container, user, IMPORT_RUNNER, "--reset", "--promotion", promotion)
     except FailedError:

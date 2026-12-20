@@ -28,7 +28,7 @@ import unittest
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import IO, cast
+from typing import IO, Final, cast
 from unittest import mock
 
 import branchleft_tenant_entry as entry
@@ -3599,12 +3599,327 @@ class ImportResetTests(EntryTestCase):
         self.write_record(record)
         self.assert_nothing_changed(self.reset(), "record-unreadable")
 
+    def test_a_reset_retires_the_failed_attempts_key_so_the_next_attempt_has_one_at_once(
+        self,
+    ) -> None:
+        # A key left behind when the host died between the pass and removing it.
+        key_file(self.host).write_text("AGE-SECRET-KEY-FAKE left behind\n", encoding="ascii")
+        sidecar_file(self.host).write_text(
+            json.dumps(
+                {
+                    "slug": SLUG,
+                    "promotion": PROMOTION,
+                    "attempt": ATTEMPT,
+                    "public": self.public,
+                    "expires": self.now + 7 * 24 * 3600,
+                },
+                sort_keys=True,
+            )
+        )
+        self.assertEqual(self.reset()[0], entry.EXIT_DONE)
+        self.assertFalse(key_file(self.host).exists())
+        self.assertFalse(sidecar_file(self.host).exists())
+        code, _out, err = self.host.request(
+            f"import-key {SLUG}",
+            {
+                "promotion": PROMOTION,
+                "attempt": "attempt-2",
+                "approved_at": self.iso(self.now - 3600),
+            },
+        )
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        # The old bundle is sealed to the key just deleted: it can never be imported.
+        self.assertEqual(self.import_send(import_stream(self))[2], "refused: key-missing\n")
+
     def test_import_key_refuses_an_approval_time_that_is_not_a_time(self) -> None:
         code, _out, err = self.host.request(
             f"import-key {SLUG}",
             {"promotion": PROMOTION, "attempt": "attempt-2", "approved_at": "soon"},
         )
         self.assertEqual((code, err), (entry.EXIT_REFUSED, "refused: bad-payload\n"))
+
+
+# The transcript is the program's own behaviour, recorded: every import verb in order, with its
+# exact arguments, standard input, standard output and exit code. The clock is fixed so the file is
+# the same on every run. Set BRANCHLEFT_REGENERATE_TRANSCRIPT=1 to write it. Otherwise
+# the test fails when the program's answers differ from the file.
+TRANSCRIPT_PATH: Final = Path(__file__).with_name("transcripts") / "import_verbs.json"
+TRANSCRIPT_CLOCK: Final = 1798000000
+
+
+def transcript_iso(seconds_before: int) -> str:
+    return datetime.fromtimestamp(TRANSCRIPT_CLOCK - seconds_before, UTC).isoformat()
+
+
+class TranscriptTests(unittest.TestCase):
+    """The import verbs, run in order by the real program, against the file that records them."""
+
+    def new_host(self) -> FakeHost:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        return FakeHost(self, Path(tmp.name))
+
+    @staticmethod
+    def call(
+        host: FakeHost,
+        steps: list[dict[str, object]],
+        name: str,
+        line: str,
+        payload: object = None,
+        raw: bytes | None = None,
+    ) -> None:
+        code, out, err = host.request(line, payload, raw=raw)
+        if raw is not None:
+            stdin = raw.decode("utf-8")
+        elif payload is not None:
+            stdin = json.dumps(payload, sort_keys=True)
+        else:
+            stdin = None
+        steps.append(
+            {"step": name, "argv": line, "stdin": stdin, "stdout": out, "stderr": err, "exit": code}
+        )
+
+    @staticmethod
+    def setting(steps: list[dict[str, object]], note: str) -> None:
+        steps.append({"setup": note})
+
+    def awaited_site(self, host: FakeHost, steps: list[dict[str, object]]) -> None:
+        host.get_to("secrets")
+        self.call(host, steps, "await", f"await-import {SLUG}", {"promotion": PROMOTION})
+        code, _o, err = host.stack(**stack_parameters(environment=RENDERED))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(host.request(f"enable {SLUG}")[0], 0)
+
+    def nothing_scenario(self) -> list[dict[str, object]]:
+        host = self.new_host()
+        host.get_to("secrets")
+        steps: list[dict[str, object]] = []
+        self.call(host, steps, "status with no record", f"import-status {SLUG}")
+        self.call(
+            host,
+            steps,
+            "publish with no record",
+            f"import-publishing {SLUG}",
+            {"promotion": PROMOTION, "approval_id": "approval-1"},
+        )
+        self.call(host, steps, "reset with no record", f"import-reset {SLUG}", _reset_payload())
+        self.call(host, steps, "await", f"await-import {SLUG}", {"promotion": PROMOTION})
+        self.call(host, steps, "status awaiting", f"import-status {SLUG}")
+        self.call(host, steps, "reset awaiting", f"import-reset {SLUG}", _reset_payload())
+        self.call(
+            host,
+            steps,
+            "publish before any pass",
+            f"import-publishing {SLUG}",
+            {"promotion": PROMOTION, "approval_id": "approval-1"},
+        )
+        self.call(
+            host,
+            steps,
+            "publish bad payload",
+            f"import-publishing {SLUG}",
+            {"promotion": PROMOTION},
+        )
+        return steps
+
+    def publish_scenario(self) -> list[dict[str, object]]:
+        host = self.new_host()
+        steps: list[dict[str, object]] = []
+        self.awaited_site(host, steps)
+        self.call(
+            host,
+            steps,
+            "key",
+            f"import-key {SLUG}",
+            {"promotion": PROMOTION, "attempt": ATTEMPT, "approved_at": transcript_iso(3600)},
+        )
+        self.call(
+            host,
+            steps,
+            "key repeat",
+            f"import-key {SLUG}",
+            {"promotion": PROMOTION, "attempt": ATTEMPT, "approved_at": transcript_iso(3600)},
+        )
+        self.call(
+            host,
+            steps,
+            "key bad field",
+            f"import-key {SLUG}",
+            {"promotion": PROMOTION, "attempt": ATTEMPT, "published": False},
+        )
+        self.call(
+            host,
+            steps,
+            "key bad time",
+            f"import-key {SLUG}",
+            {"promotion": PROMOTION, "attempt": "attempt-2", "approved_at": "soon"},
+        )
+        self.call(host, steps, "import", f"import {SLUG}", raw=import_stream_for(public_of(steps)))
+        self.call(host, steps, "status passed", f"import-status {SLUG}")
+        self.call(
+            host, steps, "import repeat", f"import {SLUG}", raw=import_stream_for(public_of(steps))
+        )
+        self.call(
+            host,
+            steps,
+            "publish other request",
+            f"import-publishing {SLUG}",
+            {"promotion": "promo-9", "approval_id": "approval-2"},
+        )
+        self.call(
+            host,
+            steps,
+            "publish",
+            f"import-publishing {SLUG}",
+            {"promotion": PROMOTION, "approval_id": "approval-2"},
+        )
+        self.call(
+            host,
+            steps,
+            "publish repeat",
+            f"import-publishing {SLUG}",
+            {"promotion": PROMOTION, "approval_id": "approval-2"},
+        )
+        self.call(host, steps, "status publishing", f"import-status {SLUG}")
+        self.call(
+            host,
+            steps,
+            "import while publishing",
+            f"import {SLUG}",
+            raw=import_stream_for(public_of(steps)),
+        )
+        self.call(host, steps, "reset while publishing", f"import-reset {SLUG}", _reset_payload())
+        self.call(
+            host,
+            steps,
+            "key while publishing",
+            f"import-key {SLUG}",
+            {"promotion": PROMOTION, "attempt": "attempt-2"},
+        )
+        return steps
+
+    def reset_scenario(self) -> list[dict[str, object]]:
+        host = self.new_host()
+        steps: list[dict[str, object]] = []
+        self.awaited_site(host, steps)
+        self.call(
+            host,
+            steps,
+            "key",
+            f"import-key {SLUG}",
+            {"promotion": PROMOTION, "attempt": ATTEMPT, "approved_at": transcript_iso(30 * 3600)},
+        )
+        self.call(host, steps, "import", f"import {SLUG}", raw=import_stream_for(public_of(steps)))
+        self.setting(steps, "the site answers public")
+        host.site_out = "public\n"
+        self.call(host, steps, "reset public site", f"import-reset {SLUG}", _reset_payload())
+        host.site_out = "private\n"
+        self.setting(steps, "the site cannot say whether it is private")
+        host.site_rc = 1
+        self.call(host, steps, "reset unreadable site", f"import-reset {SLUG}", _reset_payload())
+        host.site_rc = 0
+        self.setting(steps, "the site reports counts that differ from the import")
+        host.state_out = (
+            json.dumps({"counts": {"posts": 3, "pages": 2, "members": 2}, "newest": None}) + "\n"
+        )
+        self.call(host, steps, "reset used site", f"import-reset {SLUG}", _reset_payload())
+        host.state_out = (
+            json.dumps({"counts": {"posts": 2, "pages": 2, "members": 2}, "newest": None}) + "\n"
+        )
+        self.call(
+            host,
+            steps,
+            "reset approval not later",
+            f"import-reset {SLUG}",
+            _reset_payload(approved_at=transcript_iso(30 * 3600)),
+        )
+        self.call(
+            host,
+            steps,
+            "reset approval expired",
+            f"import-reset {SLUG}",
+            _reset_payload(approved_at=transcript_iso(25 * 3600)),
+        )
+        self.call(
+            host, steps, "reset bad field", f"import-reset {SLUG}", _reset_payload(published=False)
+        )
+        self.call(
+            host,
+            steps,
+            "reset other request",
+            f"import-reset {SLUG}",
+            _reset_payload(promotion="promo-9"),
+        )
+        self.call(host, steps, "reset", f"import-reset {SLUG}", _reset_payload())
+        self.call(host, steps, "reset again", f"import-reset {SLUG}", _reset_payload())
+        self.call(
+            host,
+            steps,
+            "key for the next attempt",
+            f"import-key {SLUG}",
+            {"promotion": PROMOTION, "attempt": "attempt-2", "approved_at": transcript_iso(3600)},
+        )
+        self.call(
+            host,
+            steps,
+            "import of the old attempt",
+            f"import {SLUG}",
+            raw=import_stream_for(public_of(steps)),
+        )
+        self.call(host, steps, "status after reset", f"import-status {SLUG}")
+        return steps
+
+    def scenarios(self) -> dict[str, list[dict[str, object]]]:
+        return {
+            "nothing_to_reset": self.nothing_scenario(),
+            "publish": self.publish_scenario(),
+            "reset": self.reset_scenario(),
+        }
+
+    def test_the_program_answers_as_its_recorded_transcript(self) -> None:
+        with mock.patch("time.time", return_value=float(TRANSCRIPT_CLOCK)):
+            generated = self.scenarios()
+        document = {
+            "about": "Recorded by the real program with fake age, docker and runner programs; "
+            "regenerate with BRANCHLEFT_REGENERATE_TRANSCRIPT=1.",
+            "scenarios": generated,
+        }
+        text = json.dumps(document, indent=2, sort_keys=True) + "\n"
+        if os.environ.get("BRANCHLEFT_REGENERATE_TRANSCRIPT") == "1":
+            TRANSCRIPT_PATH.parent.mkdir(parents=True, exist_ok=True)
+            TRANSCRIPT_PATH.write_text(text, encoding="utf-8")
+        self.assertTrue(TRANSCRIPT_PATH.is_file(), "the transcript file is missing")
+        self.assertEqual(json.loads(TRANSCRIPT_PATH.read_text(encoding="utf-8")), document)
+
+
+def _reset_payload(**changes: object) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "promotion": PROMOTION,
+        "approval_id": "approval-2",
+        "approved_at": transcript_iso(3600),
+    }
+    payload.update(changes)
+    return payload
+
+
+def public_of(steps: list[dict[str, object]]) -> str:
+    """The public key the host printed for the first import-key of a scenario."""
+    key = next(step for step in steps if step.get("step") == "key")
+    return str(key["stdout"]).strip()
+
+
+def import_stream_for(public: str) -> bytes:
+    """The header and the encrypted bundle, sealed to the public key the host made."""
+    cipher = b"AGE:" + public.encode() + b":" + BUNDLE
+    header = {
+        "promotion": PROMOTION,
+        "attempt": ATTEMPT,
+        "colour": "a",
+        "demo_origin": DEMO,
+        "sha256": hashlib.sha256(cipher).hexdigest(),
+        "length": len(cipher),
+    }
+    return json.dumps(header).encode() + b"\n" + cipher
 
 
 class ContainerImportTests(EntryTestCase):
