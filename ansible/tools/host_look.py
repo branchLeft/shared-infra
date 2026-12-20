@@ -656,7 +656,8 @@ class ExportManifest:
 @dataclass(frozen=True)
 class TenantRouters:
     """The tenant health routers: whether the router unit is installed, then one line per claimed
-    tenant (its uid, app port and the status word of its `/healthz`). Read to count; never printed."""
+    tenant (its uid, app port and the status word of its `/healthz`). Read to count; never
+    printed."""
 
 
 @dataclass(frozen=True)
@@ -991,7 +992,8 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
         Run(_show_sandbox(BROKER_UNIT)),
         *(Run(_show(unit)) for unit in SLOT_UNITS),
         *(Answer(slot, colour) for slot in SLOT_NAMES for colour in COLOURS),
-        # The unit list (the claimed tenants' router units are not named in advance), then the routers.
+        # The unit list (the claimed tenants' router units are not named in advance), then the
+        # routers.
         Run(LIST_UNITS_ARGV),
         TenantRouters(),
     ),
@@ -2694,7 +2696,8 @@ class Files:
         """The router state, then one line per claimed tenant: its uid, its app port and the status
         word of its `/healthz` on the router's bind address (`not-probed` when the bind address is
         not one the router takes). A host the routers are not installed on reads `not-wired` and no
-        claim. Only the GETs are sent; a uid, port or bind address is read to match and never printed."""
+        claim. Only the GETs are sent; a uid, port or bind address is read to match and never
+        printed."""
         if not os.path.lexists(TENANT_ROUTER_UNIT_FILE):
             return Raw(0, ("not-wired",))
         try:
@@ -3345,7 +3348,8 @@ def _unit_states(raw: Raw) -> dict[str, str]:
 def _tenant_routers(out: Out, units: Raw, probe: Raw) -> None:
     """Whether the tenant routers are on this host, and for each claimed tenant whether its unit is
     active and its `/healthz` answers 200. A claimed tenant with no router, or a router that is not
-    healthy, is red. A host the routers are not installed on says `no` and is not red. Counts only."""
+    healthy, is red. A host the routers are not installed on says `no` and is not red. Counts
+    only."""
     state = probe.lines[0] if probe.code == 0 and probe.lines else "error"
     wired = state != "not-wired"
     out.put("tenant_routers_wired", "yes" if wired else "no")
