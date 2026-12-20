@@ -1,6 +1,6 @@
 """demo1_open rides on one exported value: demo1_build publishes its provision directory as a host fact.
 
-Refs branchLeft/workspace#1254. The edge role reads that fact when demo1_edge_open is true.
+The edge role reads that fact when demo1_edge_open is true.
 """
 
 from __future__ import annotations
