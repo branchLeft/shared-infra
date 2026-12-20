@@ -130,7 +130,9 @@ pull_sites:
   - path: ansible/roles/storage_gateway/files/storage-gateway.service
     ends_when: the image arrives by push and the unit passes --pull never, so a missing image fails the start and is never fetched
   - path: ansible/roles/tenant_entry/files/branchleft_tenant_entry.py
-    ends_when: never, under the approved fetch-ahead design of workspace#4494; the host fetches a release image by its digest before a tenant is created, so this entry ends only if that design moves to a control-plane push, which is the owner's decision
+    ends_when: never, under the approved fetch-ahead design of workspace#4494; the host fetches a
+      release image by its digest before a tenant is created, so this entry ends only if that design
+      moves to a control-plane push, which is the owner's decision
   - path: hetzner/monitoring/systemd/monitoring.override.conf
     ends_when: the image arrives by push and the unit passes --pull never, so a missing image fails the start and is never fetched
   - path: hetzner/nextcloud1/systemd/nextcloud1.override.conf
