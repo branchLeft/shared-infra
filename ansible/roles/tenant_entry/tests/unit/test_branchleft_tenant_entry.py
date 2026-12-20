@@ -279,6 +279,8 @@ class FakeHost:
         self.stops: list[list[str]] = []
         self.reset_argv: list[list[str]] = []
         self.reset_rc = 0
+        self.site_out = "private\n"
+        self.site_rc = 0
         # The import directory as the program was started: what was on disk during the run.
         self.seen_in_import: dict[str, bytes] = {}
         # Set by the container test: the real docker binary, run as it is.
@@ -352,6 +354,8 @@ class FakeHost:
             return entry.Outcome(0 if self.marker_text is not None else 1, "", "")
         if args[-3:] == ["test", "-f", entry.IMPORT_RUNNER]:
             return entry.Outcome(self.runner_present_rc, "", "")
+        if "--site-private" in args:
+            return entry.Outcome(self.site_rc, self.site_out, "")
         if "--reset" in args:
             self.reset_argv.append(["/fake/docker", *args])
             if self.reset_rc == 0:
@@ -3382,12 +3386,33 @@ class ImportResetTests(EntryTestCase):
         self.assertEqual((code, err), (entry.EXIT_DONE, ""))
         self.assertEqual(out, f"import-reset promotion={PROMOTION} state=none\n")
 
-    def test_a_site_never_imported_says_there_is_nothing_to_reset(self) -> None:
+    def test_a_published_site_with_its_record_deleted_is_refused(self) -> None:
         self.record_file.unlink()
-        code, out, err = self.reset()
-        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
-        self.assertEqual(out, f"import-reset promotion={PROMOTION} state=none\n")
-        self.assertEqual(self.host.reset_argv, [])
+        self.assert_nothing_changed(self.reset(), "record-missing")
+
+    def test_a_record_that_says_unpublished_but_a_public_site_is_refused(self) -> None:
+        self.host.site_out = "public\n"
+        self.assert_nothing_changed(self.reset(), "site-public")
+
+    def test_a_site_that_cannot_say_whether_it_is_private_is_refused(self) -> None:
+        self.host.site_rc = 1
+        self.assert_nothing_changed(self.reset(), "site-unreadable")
+        self.host.site_rc = 0
+        self.host.site_out = "maybe\n"
+        self.assert_nothing_changed(self.reset(), "site-unreadable")
+
+    def test_a_publish_that_was_begun_and_not_finished_is_refused(self) -> None:
+        record = json.loads(self.record_file.read_text())
+        record["publishing"] = True
+        self.record_file.write_text(json.dumps(record))
+        self.assert_nothing_changed(self.reset(), "site-published")
+
+    def test_a_record_that_says_published_is_refused(self) -> None:
+        record = json.loads(self.record_file.read_text())
+        record["published"] = True
+        record["publishing"] = False
+        self.record_file.write_text(json.dumps(record))
+        self.assert_nothing_changed(self.reset(), "site-published")
 
     def test_a_payload_with_any_other_field_or_a_missing_one_is_bad(self) -> None:
         cases = [

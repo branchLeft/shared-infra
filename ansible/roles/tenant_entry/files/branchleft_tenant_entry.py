@@ -286,7 +286,7 @@ AWAITING_DIR_MODE: Final = 0o700
 AWAITING_LIMIT: Final = 8192
 AWAITING_KEYS: Final = frozenset({"slug", "promotion", "state", "report"})
 # Set by later steps: whether the site was published, the import approval time, and its colour.
-AWAITING_OPTIONAL_KEYS: Final = frozenset({"published", "approved_at", "colour"})
+AWAITING_OPTIONAL_KEYS: Final = frozenset({"published", "publishing", "approved_at", "colour"})
 AWAITING_STATES: Final = frozenset({"awaiting", "passed"})
 PROMOTION_PATTERN: Final = re.compile(r"\A[a-z0-9][a-z0-9-]{0,62}\Z")
 # An attempt is one try at one promotion's import under the same approval: a retry is a new one.
@@ -1713,6 +1713,7 @@ def read_awaiting(host: Host, slug: str) -> dict[str, object] | None:
         or not isinstance(parsed, dict)
         or not AWAITING_KEYS <= set(parsed) <= AWAITING_KEYS | AWAITING_OPTIONAL_KEYS
         or ("published" in parsed and not isinstance(parsed["published"], bool))
+        or ("publishing" in parsed and not isinstance(parsed["publishing"], bool))
         or ("approved_at" in parsed and not isinstance(parsed["approved_at"], str))
         or ("colour" in parsed and not isinstance(parsed["colour"], str))
         or parsed["slug"] != slug
@@ -2240,13 +2241,15 @@ def step_import_reset(host: Host, slug: str) -> list[str]:
     require_claimed(host, slug)
     record = read_awaiting(host, slug)
     if record is None:
-        return [f"import-reset promotion={promotion} state=none"]
+        # No record: the host cannot tell a published site from one never imported, so it refuses.
+        refuse("record-missing")
     if record["promotion"] != promotion:
         refuse("other-request")
     if record["state"] != "passed":
         # Nothing was imported for this request, so there is nothing to empty.
         return [f"import-reset promotion={promotion} state=none"]
-    if record.get("published") is not False:
+    # Either word refuses: `publishing` is written before the site goes public, `published` after.
+    if record.get("published") is not False or record.get("publishing", False) is not False:
         refuse("site-published")
     recorded = record.get("approved_at")
     if not isinstance(recorded, str) or approval_time(recorded) >= new_at:
@@ -2260,6 +2263,15 @@ def step_import_reset(host: Host, slug: str) -> list[str]:
     user = f"{claim['uid']}:{claim['uid']}"
     container = running_colour(host, slug, colour)
     require_runner(host, container, user)
+    # The site's own answer: only `private` lets an import be emptied. Anything else refuses.
+    try:
+        seen = inside(host, container, user, IMPORT_RUNNER, "--site-private")
+    except FailedError:
+        refuse("site-unreadable")
+    if seen.returncode != 0 or seen.stdout not in ("private\n", "public\n"):
+        refuse("site-unreadable")
+    if seen.stdout == "public\n":
+        refuse("site-public")
     try:
         outcome = inside(host, container, user, IMPORT_RUNNER, "--reset", "--promotion", promotion)
     except FailedError:
