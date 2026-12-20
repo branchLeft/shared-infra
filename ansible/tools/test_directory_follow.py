@@ -23,12 +23,27 @@ ROLES = (
 FILE_MODULES = ("ansible.builtin.file", "file")
 
 
-def _directory_tasks_without_follow(tasks_file: Path) -> list[str]:
-    tasks = yaml.safe_load(tasks_file.read_text()) or []
-    found: list[str] = []
+NESTED_SECTIONS = ("block", "rescue", "always")
+
+
+def _walk_tasks(tasks: list[object]) -> list[dict[str, object]]:
+    # Tasks inside block/rescue/always are tasks too: walk them all, at any depth.
+    found: list[dict[str, object]] = []
     for task in tasks:
         if not isinstance(task, dict):
             continue
+        found.append(task)
+        for section in NESTED_SECTIONS:
+            inner = task.get(section)
+            if isinstance(inner, list):
+                found.extend(_walk_tasks(inner))
+    return found
+
+
+def _directory_tasks_without_follow(tasks_file: Path) -> list[str]:
+    tasks = yaml.safe_load(tasks_file.read_text()) or []
+    found: list[str] = []
+    for task in _walk_tasks(tasks):
         for key in FILE_MODULES:
             module = task.get(key)
             if not isinstance(module, dict) or module.get("state") != "directory":
