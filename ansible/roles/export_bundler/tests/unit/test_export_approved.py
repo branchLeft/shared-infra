@@ -59,7 +59,7 @@ class Approved(Scratch):
 
     def setUp(self) -> None:
         super().setUp()
-        self.paths = replace(self.paths, approved_enabled=True)
+        self.paths = replace(self.paths, approved_enabled=True, drained_check=lambda slot: True)
         self.runner = Recorder(status=0)
         self.reads: list[int] = []
         self.write_record({SLOT: {"demo_id": DEMO_ID, "port": PORT}})
@@ -361,3 +361,20 @@ class LegacyVerb(Approved):
             entry.serve({"SSH_ORIGINAL_COMMAND": command}, self.paths, self.runner, self.log.append)
         self.assertEqual(caught.exception.reason, "superseded-by-approval")
         self.assertEqual(self.runner.calls, [])
+
+
+class Drained(Approved):
+    def test_a_demo_that_is_not_drained_is_refused_and_nothing_runs(self) -> None:
+        self.paths = replace(self.paths, drained_check=lambda slot: False)
+        self.refused("not-drained", document(), attempt=ATTEMPT)
+
+    def test_an_unreadable_drain_state_counts_as_not_drained(self) -> None:
+        def broken(slot: str) -> bool:
+            raise OSError("no sidecar answer")
+
+        self.paths = replace(self.paths, drained_check=broken)
+        self.refused("not-drained", document(), attempt=ATTEMPT)
+
+    def test_the_default_reader_refuses_until_a_real_reader_is_wired(self) -> None:
+        self.paths = replace(self.paths, drained_check=entry.unread_is_not_drained)
+        self.refused("not-drained", document(), attempt=ATTEMPT)

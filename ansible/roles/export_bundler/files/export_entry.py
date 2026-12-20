@@ -136,6 +136,16 @@ EXIT_BUSY: Final = 4
 EXIT_CLEANUP_FAILED: Final = 70
 
 
+def unread_is_not_drained(slot: str) -> bool:
+    """The default reader: no reader is wired yet, so nothing is drained and no export runs.
+
+    The drain state is the drain sidecar's `drain_sidecar_drained` (portal/data reading.ts) on the
+    slot's colour. Until that reader is wired here, every slot counts as not drained.
+    """
+    del slot
+    return False
+
+
 class RefusalError(Exception):
     """A request the program will not serve: a fixed reason code and the exit status it carries."""
 
@@ -157,6 +167,8 @@ class Paths:
     owner_uid: int = 0
     # The approved-export verb is off unless a test (or a later release) turns it on.
     approved_enabled: bool = APPROVED_ENABLED
+    # Whether a slot's demo is drained, read from the demo host. A failure to read is "not drained".
+    drained_check: Callable[[str], bool] = unread_is_not_drained
 
 
 @dataclass(frozen=True)
@@ -655,6 +667,8 @@ def serve_approved(
         reference=document.consent_record_id,
     )
     check_ready(paths, request)
+    if not _drained(paths, approved.slot):
+        raise RefusalError("not-drained", EXIT_REFUSED)
     descriptor = take_lock(paths.lock)
     try:
         argv = build_approved_argv(paths, request, document)
@@ -664,6 +678,14 @@ def serve_approved(
         return status
     finally:
         os.close(descriptor)
+
+
+def _drained(paths: Paths, slot: str) -> bool:
+    """Whether the slot is drained. A reader that fails, or says nothing clear, is "not drained"."""
+    try:
+        return paths.drained_check(slot) is True
+    except (OSError, ValueError, RuntimeError):
+        return False
 
 
 def read_document(fd: int, limit: int, timeout_seconds: float = DOCUMENT_WAIT_SECONDS) -> bytes:
