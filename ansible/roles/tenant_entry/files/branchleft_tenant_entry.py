@@ -296,6 +296,7 @@ AWAITING_OPTIONAL_KEYS: Final = frozenset(
         "site_newest",
         "resetting",
         "reset_counts",
+        "reset_newest",
     }
 )
 AWAITING_STATES: Final = frozenset({"awaiting", "passed", "publishing"})
@@ -1731,6 +1732,11 @@ def read_awaiting(host: Host, slug: str) -> dict[str, object] | None:
         or ("resetting" in parsed and not isinstance(parsed["resetting"], str))
         or ("reset_counts" in parsed and not isinstance(parsed["reset_counts"], dict))
         or (
+            "reset_newest" in parsed
+            and parsed["reset_newest"] is not None
+            and not isinstance(parsed["reset_newest"], str)
+        )
+        or (
             "site_newest" in parsed
             and parsed["site_newest"] is not None
             and not isinstance(parsed["site_newest"], str)
@@ -2536,16 +2542,35 @@ def step_import_reset(host: Host, slug: str) -> list[str]:
             refuse("site-used")
         # Written before anything is emptied, with the counts it was judged against.
         try:
-            write_record(host, slug, {**record, "resetting": approval_id, "reset_counts": counts})
+            write_record(
+                host,
+                slug,
+                {
+                    **record,
+                    "resetting": approval_id,
+                    "reset_counts": counts,
+                    "reset_newest": newest.isoformat() if newest is not None else None,
+                },
+            )
         except OSError:
             fail("reset", "record")
     else:
-        # A repeat finishes the reset. The site may be partly empty now, so it is judged against the
-        # counts the first run recorded before it began to empty: it may only have shrunk since.
+        # A repeat finishes the reset. The site may be partly empty now, so it is judged against
+        # what the first run recorded before it began to empty. Emptying only removes rows, so it
+        # cannot raise a count or move the newest change time forward. Either one moving means the
+        # site was changed in between: a refusal the owner must decide, so it is named apart.
         snapshot = count_map(record.get("reset_counts"), "record-unreadable")
-        counts, _newest = site_state(host, container, user)
+        if "reset_newest" not in record:
+            refuse("record-unreadable")
+        recorded_newest_text = record["reset_newest"]
+        counts, newest = site_state(host, container, user)
         if any(counts[name] > snapshot[name] for name in COUNT_NAMES):
-            refuse("site-used")
+            refuse("reset-site-changed")
+        if newest is not None and (
+            recorded_newest_text is None
+            or newest > datetime.fromisoformat(str(recorded_newest_text))
+        ):
+            refuse("reset-site-changed")
     # Every key of this slug is retired: the failed attempt's bundle is sealed to a key that is
     # gone, so it can never be imported, and the next attempt gets its key at once.
     retire_slug_keys(host, slug)

@@ -3585,7 +3585,7 @@ class ImportResetTests(EntryTestCase):
         )
         self.host.reset_rc = 0
         self.host.reset_argv.clear()
-        self.assert_nothing_changed(self.reset(), "site-used")
+        self.assert_nothing_changed(self.reset(), "reset-site-changed")
         self.assertEqual(self.host.reset_argv, [])
 
     def test_import_publishing_is_refused_while_a_reset_is_under_way(self) -> None:
@@ -3608,6 +3608,58 @@ class ImportResetTests(EntryTestCase):
         self.host.import_argv.clear()
         self.assert_refused(self.import_send(import_stream(self)), "reset-in-progress")
         self.assertEqual(self.host.import_argv, [])
+
+    def interrupted_reset_then(self, counts: dict[str, int], newest: str) -> None:
+        """A reset whose first run stopped after the pass was recorded, then the site as it is."""
+        before = "2026-12-20T04:00:00+00:00"
+        record = json.loads(self.record_file.read_text())
+        record["site_newest"] = before
+        self.record_file.write_text(json.dumps(record))
+        self.host.state_out = json.dumps(
+            {"counts": {"posts": 2, "pages": 2, "members": 2}, "newest": before}
+        )
+        self.host.reset_rc = 7
+        self.assertEqual(self.reset()[0], entry.EXIT_FAILED)
+        self.host.state_out = json.dumps({"counts": counts, "newest": newest})
+        self.host.reset_rc = 0
+        self.host.reset_argv.clear()
+
+    def test_a_repeat_refuses_a_post_edited_after_the_first_run_with_equal_counts(self) -> None:
+        self.interrupted_reset_then(
+            {"posts": 2, "pages": 2, "members": 2}, "2026-12-20T04:30:00+00:00"
+        )
+        self.assert_nothing_changed(self.reset(), "reset-site-changed")
+        self.assertEqual(self.host.reset_argv, [])
+
+    def test_a_repeat_refuses_a_post_added_after_the_first_run(self) -> None:
+        self.interrupted_reset_then(
+            {"posts": 3, "pages": 2, "members": 2}, "2026-12-20T04:30:00+00:00"
+        )
+        self.assert_nothing_changed(self.reset(), "reset-site-changed")
+        self.assertEqual(self.host.reset_argv, [])
+
+    def test_a_repeat_refuses_a_member_added_after_the_first_run(self) -> None:
+        self.interrupted_reset_then(
+            {"posts": 2, "pages": 2, "members": 3}, "2026-12-20T04:30:00+00:00"
+        )
+        self.assert_nothing_changed(self.reset(), "reset-site-changed")
+        self.assertEqual(self.host.reset_argv, [])
+
+    def test_a_repeat_refuses_a_setting_changed_after_the_first_run(self) -> None:
+        self.interrupted_reset_then(
+            {"posts": 2, "pages": 2, "members": 2}, "2026-12-20T04:30:00+00:00"
+        )
+        self.assert_nothing_changed(self.reset(), "reset-site-changed")
+        self.assertEqual(self.host.reset_argv, [])
+
+    def test_a_repeat_that_only_finds_the_site_smaller_finishes_the_reset(self) -> None:
+        # Emptying removes rows and never moves the newest change time forward.
+        self.interrupted_reset_then(
+            {"posts": 0, "pages": 1, "members": 0}, "2026-12-20T04:00:00+00:00"
+        )
+        code, out, err = self.reset()
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        self.assertEqual(out, f"import-reset promotion={PROMOTION} state=awaiting\n")
 
     def test_an_unreadable_record_is_refused_by_name(self) -> None:
         self.record_file.write_text("{ not json")
