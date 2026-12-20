@@ -275,7 +275,8 @@ def run_program(
             print("reconcile failed: the service answered 404", file=sys.stderr)
             return 1
         work = mounts.get("/work")
-        if work is None or not (Path(work) / "config.json").is_file():
+        config = mounts.get("/config/config.json")
+        if work is None or config is None or not Path(config).is_file():
             print("reconcile failed: no configuration", file=sys.stderr)
             return 1
         (Path(work) / "outputs.json").write_text('{"ids":"EXAMPLE_ID"}\n', encoding="utf-8")

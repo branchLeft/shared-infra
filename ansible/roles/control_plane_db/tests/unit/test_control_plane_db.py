@@ -342,6 +342,7 @@ class PrivilegeTests(unittest.TestCase):
                 "owner": "{{ control_plane_db_input_owner }}",
                 "group": "{{ control_plane_db_input_gid }}",
                 "mode": "{{ control_plane_db_input_dir_mode }}",
+                "follow": False,
             },
         )
 
