@@ -111,8 +111,7 @@ INSTANT_PATTERN: Final = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}
 ATTEMPT_PATTERN: Final = r"[A-Za-z0-9][A-Za-z0-9-]{7,63}"
 APPROVED_REQUEST_PATTERN: Final = re.compile(
     rf"\Aexport-approved (?P<slot>{SLOT_PATTERN})"
-    rf" (?P<attempt>{ATTEMPT_PATTERN})"
-    rf" (?P<erasure_date>{DATE_PATTERN})\Z"
+    rf" (?P<attempt>{ATTEMPT_PATTERN})\Z"
 )
 # One file per attempt under the state directory: the file's existence is the record it was used.
 ATTEMPTS_DIR: Final = "attempts"
@@ -407,11 +406,10 @@ class ApprovalDocument:
 
 @dataclass(frozen=True)
 class ApprovedRequest:
-    """The approved verb's command line after the parse: slot, attempt and erasure date."""
+    """The approved verb's command line after the parse: the slot and the attempt."""
 
     slot: str
     attempt: str
-    erasure_date: str
 
 
 @dataclass(frozen=True)
@@ -436,16 +434,16 @@ def parse_approved_request(original: str | None) -> ApprovedRequest:
     match = APPROVED_REQUEST_PATTERN.match(original)
     if match is None:
         raise RefusalError("bad-command", EXIT_REFUSED)
-    erasure_date = match.group("erasure_date")
-    try:
-        datetime.date.fromisoformat(erasure_date)
-    except ValueError:
-        raise RefusalError("bad-date", EXIT_REFUSED) from None
-    return ApprovedRequest(
-        slot=match.group("slot"),
-        attempt=match.group("attempt"),
-        erasure_date=erasure_date,
-    )
+    return ApprovedRequest(slot=match.group("slot"), attempt=match.group("attempt"))
+
+
+# The erasure date is worked out here, never passed in: seven days from the attempt, in UTC.
+ERASURE_DAYS: Final = 7
+
+
+def erasure_date_for(now: datetime.datetime) -> str:
+    """The date the demo's public addresses stop working: ERASURE_DAYS after `now`, as YYYY-MM-DD."""
+    return (now + datetime.timedelta(days=ERASURE_DAYS)).strftime("%Y-%m-%d")
 
 
 def read_slot_record(paths: Paths, slot: str) -> SlotRecord:
@@ -639,7 +637,7 @@ def serve_approved(
     request = Request(
         slot=approved.slot,
         recipient=document.recipient,
-        erasure_date=approved.erasure_date,
+        erasure_date=erasure_date_for(current),
         port=record.port,
         reference=document.consent_record_id,
     )
