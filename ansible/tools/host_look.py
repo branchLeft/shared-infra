@@ -541,8 +541,8 @@ FACT_FILES: Final[Mapping[str, tuple[str, ...]]] = {
     # Every host: the age public key the `host_age_identity` role publishes. Only the key is
     # printed, and only when the file holds exactly one well-formed age public key.
     "host-age-public": (HOST_AGE_PUBLIC_FILE,),
-    # ops1: the approval-signing public key the control_plane role publishes. Only the key is printed,
-    # and only when the file holds exactly one well-formed ed25519 public key line.
+    # ops1: the approval-signing public key the control_plane role publishes. Only the key is
+    # printed, and only when the file holds exactly one well-formed ed25519 public key line.
     "approval-signing-public": (APPROVAL_SIGNING_PUBLIC_FILE,),
     # edge-t: the live colour, routed port and live colour's port of each tenant name, one line
     # each. Read for the agreement of the two ports; only hashes, colours and ports are printed.

@@ -6091,8 +6091,8 @@ class HostAgeKeyTests(unittest.TestCase):
 
 
 class ApprovalSigningKeyTests(unittest.TestCase):
-    """The approval-signing-key check prints the ed25519 public key only, and only when the file holds
-    exactly one well-formed public key line. Nothing else of the file is printed."""
+    """The approval-signing-key check prints the ed25519 public key only, and only when the file
+    holds exactly one well-formed public key line. Nothing else of the file is printed."""
 
     class OneFile(look.Files):
         """A Files whose one named read is the given state and text, and nothing else."""
@@ -6110,7 +6110,10 @@ class ApprovalSigningKeyTests(unittest.TestCase):
 
     def test_a_well_formed_public_key_line_is_printed(self) -> None:
         got = self.run_with("ok", SSH_PUBLIC_KEY + "\n")
-        expected = {"approval_signing_public_status": "ok", "approval_signing_public_key": SSH_PUBLIC_KEY}
+        expected = {
+            "approval_signing_public_status": "ok",
+            "approval_signing_public_key": SSH_PUBLIC_KEY,
+        }
         self.assertEqual(expected, got)
 
     def test_a_missing_file_prints_a_word_and_no_key(self) -> None:
@@ -6119,7 +6122,9 @@ class ApprovalSigningKeyTests(unittest.TestCase):
     def test_a_private_key_or_any_other_text_prints_malformed_and_never_its_text(self) -> None:
         # A planted stand-in shaped like a private key, never a real one.
         planted = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAAPLANTED\n"
-        text_out = look.run_check("approval-signing-key", hostile_runner, self.OneFile("ok", planted))
+        text_out = look.run_check(
+            "approval-signing-key", hostile_runner, self.OneFile("ok", planted)
+        )
         self.assertNotIn("PRIVATE", text_out)
         self.assertNotIn("PLANTED", text_out)
         got = dict(allowed_lines("approval-signing-key", text_out))
@@ -6131,7 +6136,9 @@ class ApprovalSigningKeyTests(unittest.TestCase):
 
     def test_the_published_path_is_the_control_plane_default(self) -> None:
         text = CONTROL_PLANE_DEFAULTS.read_text(encoding="utf-8")
-        self.assertIn(f"control_plane_approval_signing_public_file: {look.APPROVAL_SIGNING_PUBLIC_FILE}", text)
+        self.assertIn(
+            f"control_plane_approval_signing_public_file: {look.APPROVAL_SIGNING_PUBLIC_FILE}", text
+        )
 
 
 class EdgeLiveColourTests(unittest.TestCase):
