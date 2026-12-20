@@ -22,8 +22,8 @@ standard sets for a role README (ANS-14).
 
 It does not copy, fetch or print the identity, does not reach any other host, and does not turn itself on
 for any host. Its one read of the identity is `age -d -i` on the values sealed to it (section "Sealed
-values"), whose output is written root-only and never printed. Each host's playbook must set the switch, which
-the owner does per host.
+values"), whose output is written root-only, in memory, removed before the role ends, and never printed.
+Each host's playbook must set the switch, which the owner does per host.
 
 ## Files, per host
 
@@ -64,22 +64,38 @@ and only one of these pairs is allowed, read by one group at most:
 
 The first task refuses any entry outside this list before anything is copied.
 
-**Sealing (the owner's one command).** `ansible/tools/seal_host_value.py` reads the recipient itself:
-it takes the newest successful `host-age-key` look of ops1 on main, prints that run's link and the key's
-fingerprint, and stops unless the run holds exactly one well-formed key. The value is typed at the
-terminal and ends at Ctrl-D: every byte is kept, newlines included, and nothing is echoed. It refuses an
-empty value and an existing `.age` file (an old value is never overwritten), and prints the byte count,
-never the value. The card is one line:
+**Sealing (the owner's one command).** `ansible/tools/seal_host_value.py` is given the name and the
+access and nothing else; it never takes a typed or pasted key. It takes the recipient from the newest
+successful `host-look.yml` dispatch on `main` whose log has the line for host `ops1` and check
+`host-age-key`. If that one run holds no single well-formed key it refuses, and never tries an older run.
+It shows the host, the run's link and time, and the key with its sha256, and reads the value only after
+the owner types `yes`. The value is read with echo off up to Ctrl-D, every byte kept, and goes to `age` on
+a pipe: no file on the owner's machine holds it, and it is in no argument, log or message. It refuses an
+empty value and an existing `.age` file. To replace a value on purpose the owner adds `--replace`, which
+says which file and which previous ciphertext it replaced (rotate the credential at its source first;
+the old file stays in git history). The card is one line:
 
     python3 ansible/tools/seal_host_value.py NAME ACCESS
 
 where ACCESS is `root` or `provisioning-controller`. Then the owner commits the new `.age` file under
 `files/sealed/ops1/` and adds its entry to `host_age_identity_sealed`.
 
-**Decrypting (on the host).** The apply copies each file, decrypts it with the identity into a root-only
-working file, checks the entry's attributes, installs the value at `dest`, and removes the working file.
-A file this identity does not open is refused by name, and nothing is installed for it. No task prints
-or logs a value (`no_log`, `diff: false`).
+**The access word.** What is sealed is one line, `branchleft-sealed-v1 access=<word>`, then the value. The
+word is the entry's group, so a file sealed as `root` and listed with the controller's group (or the other
+way round) is refused by name before anything is installed.
+
+**Decrypting (on the host).** The role makes `/etc/branchleft/sealed/` (root, mode 0711: traverse only; each
+value carries its own owner, group and mode). It copies each file, decrypts it with the identity into a
+root-only folder under `/run` (memory), checks the access word, drops that line, refuses an empty value,
+installs the value at `dest`, and removes the folder in an `always` section, so a refusal or a failure for
+one entry leaves no plaintext. A file this identity does not open is refused by name, and nothing is
+installed for it. Nothing here runs in check mode. No task prints or logs a value (`no_log`, `diff:
+false`). Values are bytes: a trailing newline or a non-text byte is kept.
+
+**Tested end to end.** The Molecule scenario seals a made-up value with the real sealing program (against
+a fixture cut from a real look log, key made up) to the key the role just made, has the role decrypt it,
+and checks the bytes, the owners and modes, the folder mode, a mismatched access word, that no working file
+is left and that the value is not in the log.
 
 **What is public for good.** A sealed file is public once committed: it is ciphertext for this host's
 key, and anyone with the repository can read it. If ops1's private identity ever leaked, every value ever

@@ -10,6 +10,9 @@ host_age_identity_file: /etc/branchleft/host-age/identity.txt
 # check host-age-key). It is a public key, not a secret.
 host_age_identity_public_file: /etc/branchleft/host-age.pub
 host_age_identity_package: age
+# Where sealed values are decrypted while the role runs: root-only, in memory (/run), and removed
+# before the role ends, whether it passed or failed.
+host_age_identity_work_dir: /run/branchleft-sealed-work
 # The owner and group are constants of the role; a test that runs it as an ordinary account
 # overrides them with its own, and nothing else.
 host_age_identity_owner: root

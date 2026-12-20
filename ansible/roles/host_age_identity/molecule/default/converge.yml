@@ -157,3 +157,120 @@
             path: /root/host-age-orphan-case.done
             state: touch
             mode: '0600'
+
+    # The end-to-end case: the real sealing program seals a made-up value to the key this role just made,
+    # and the real role decrypts and installs it. The program runs in the container, where age is, and
+    # only the ciphertext is fetched to the controller, so no plaintext file is ever made there. The case
+    # is skipped in check mode (nothing exists to seal to) and every task of it is idempotent, so the
+    # idempotence re-run changes nothing.
+    - name: Seal made-up values with the sealing program and have the role decrypt them
+      when: not ansible_check_mode
+      vars:
+        host_age_identity_e2e_entries:
+          - name: e2e-root
+            access: root
+            group: root
+            mode: '0600'
+          - name: e2e-ctl
+            access: provisioning-controller
+            group: provisioning-controller
+            mode: '0640'
+      block:
+        - name: Make the folder for the sealing program, its fixture and its output
+          ansible.builtin.file:
+            path: /root/seal-e2e/out
+            state: directory
+            mode: '0700'
+
+        - name: Copy the sealing program, its test driver and the real-log fixture into the container
+          ansible.builtin.copy:
+            src: '{{ playbook_dir }}/../../../../tools/{{ item.src }}'
+            dest: '/root/seal-e2e/{{ item.dest }}'
+            mode: '0600'
+          loop:
+            - src: seal_host_value.py
+              dest: seal_host_value.py
+            - src: seal_host_value_e2e.py
+              dest: seal_host_value_e2e.py
+            - src: fixtures/seal_look/ops1-host-age-key.runview.log
+              dest: look.log
+          loop_control:
+            label: '{{ item.dest }}'
+
+        - name: Make the group the controller's entry names
+          ansible.builtin.group:
+            name: provisioning-controller
+
+        - name: Seal the made-up value once for each access
+          ansible.builtin.command:
+            argv:
+              - python3
+              - /root/seal-e2e/seal_host_value_e2e.py
+              - '{{ item.name }}'
+              - '{{ item.access }}'
+              - /root/seal-e2e/look.log
+              - /etc/branchleft/host-age.pub
+              - /root/seal-e2e/out
+            stdin: '{{ host_age_identity_e2e_value }}'
+            stdin_add_newline: false
+            creates: '/root/seal-e2e/out/{{ item.name }}.age'
+          loop: '{{ host_age_identity_e2e_entries }}'
+          loop_control:
+            label: '{{ item.name }}'
+          no_log: true
+          diff: false
+
+        - name: Fetch only the ciphertext to the controller
+          ansible.builtin.fetch:
+            src: '/root/seal-e2e/out/{{ item.name }}.age'
+            dest: '{{ host_age_identity_e2e_dir }}/{{ item.name }}.age'
+            flat: true
+          loop: '{{ host_age_identity_e2e_entries }}'
+          loop_control:
+            label: '{{ item.name }}'
+
+        - name: Apply the role with the sealed values listed
+          ansible.builtin.include_role:
+            name: branchleft.host_age_identity
+          vars:
+            host_age_identity_enabled: true
+            host_age_identity_sealed:
+              - name: e2e-root
+                src: '{{ host_age_identity_e2e_dir }}/e2e-root.age'
+                dest: /etc/branchleft/sealed/e2e-root
+                owner: root
+                group: root
+                mode: '0600'
+              - name: e2e-ctl
+                src: '{{ host_age_identity_e2e_dir }}/e2e-ctl.age'
+                dest: /etc/branchleft/sealed/e2e-ctl
+                owner: root
+                group: provisioning-controller
+                mode: '0640'
+
+        # A file sealed for root, listed with the controller's group: the role must refuse it and install nothing.
+        - name: Apply the role with a file whose access word differs from its entry
+          block:
+            - name: List the root file under the controller's group
+              ansible.builtin.include_role:
+                name: branchleft.host_age_identity
+              vars:
+                host_age_identity_enabled: true
+                host_age_identity_sealed:
+                  - name: e2e-mismatch
+                    src: '{{ host_age_identity_e2e_dir }}/e2e-root.age'
+                    dest: /etc/branchleft/sealed/e2e-mismatch
+                    owner: root
+                    group: provisioning-controller
+                    mode: '0640'
+          rescue:
+            - name: Record that the role refused
+              ansible.builtin.set_fact:
+                host_age_identity_mismatch_refused: true
+
+        - name: Refuse a mismatched access word that was not refused
+          ansible.builtin.assert:
+            that:
+              - host_age_identity_mismatch_refused | default(false) | bool
+            quiet: true
+            fail_msg: The role installed a file whose access word differs from its entry.

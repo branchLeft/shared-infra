@@ -1,9 +1,14 @@
 # Values the owner sealed to this host's public key (ansible/tools/seal_host_value.py). Each entry is
 # age ciphertext committed under files/, so copying it is safe. The entry states its own owner, group and
-# mode, from a closed list that the first task checks: never wider than one group's read. This host
-# decrypts with the identity it made, straight to a root-only working file, and installs the value with
-# those attributes. A file this identity does not open is refused by name and nothing is installed for
-# it. The value never goes through a variable or a log (no_log, diff: false), so newlines survive.
+# mode, from a closed list that the first task checks: never wider than one group's read.
+#
+# The sealed bytes are one line, `branchleft-sealed-v1 access=<word>`, then the value. The word is the
+# entry's group (root, or provisioning-controller), so a file sealed for one access is refused when an
+# entry lists it with another. This host decrypts with the identity it made, into a root-only folder
+# under /run (memory), checks the word, drops the line, refuses an empty value, and installs the value
+# with the entry's attributes. The `always` section removes the folder whether the block passed or
+# failed, so no plaintext is left behind. Nothing here runs in check mode, so check mode writes none.
+# The value never goes through a variable or a log (no_log, diff: false), so newlines survive.
 - name: Refuse a sealed entry whose access, destination or name is outside the closed list
   ansible.builtin.assert:
     that:
@@ -18,72 +23,150 @@
   loop_control:
     label: '{{ item.name | default("?") }}'
 
-- name: Copy each sealed file into the identity's directory
-  ansible.builtin.copy:
-    src: '{{ item.src }}'
-    dest: '{{ host_age_identity_dir }}/{{ item.name }}.age'
+# Traverse only: the values inside carry their own owner, group and mode.
+- name: Make the folder the sealed values are installed into
+  ansible.builtin.file:
+    path: /etc/branchleft/sealed
+    state: directory
     owner: root
     group: root
-    mode: '0600'
-  loop: '{{ host_age_identity_sealed }}'
-  loop_control:
-    label: '{{ item.name }}'
-  when: not ansible_check_mode
+    mode: '0711'
 
-- name: Decrypt each sealed value to a root-only working file with this host's identity
-  ansible.builtin.command:
-    argv:
-      - age
-      - -d
-      - -i
-      - '{{ host_age_identity_file }}'
-      - -o
-      - '{{ host_age_identity_dir }}/{{ item.name }}.plain'
-      - '{{ host_age_identity_dir }}/{{ item.name }}.age'
-  loop: '{{ host_age_identity_sealed }}'
-  loop_control:
-    label: '{{ item.name }}'
-  register: host_age_identity_plain
-  changed_when: false
-  failed_when: false
-  no_log: true
-  diff: false
-  check_mode: false
-
-# Named, not valued: the refusal lists the names of the sealed files this identity did not open.
-- name: Refuse a sealed value this host's identity does not open
-  ansible.builtin.assert:
-    that:
-      - host_age_identity_plain.results | selectattr('rc', 'ne', 0) | list | length == 0
-    quiet: true
-    fail_msg: >-
-      These sealed values are not encrypted to this host's key, or are damaged, so nothing was installed
-      for them: {{ host_age_identity_plain.results | selectattr('rc', 'ne', 0) | map(attribute='item.name') | list }}.
-      Seal them with ansible/tools/seal_host_value.py and commit the new files.
+- name: Decrypt, check and install the sealed values, then remove every working file
   when: not ansible_check_mode
+  block:
+    - name: Make the working folder, root-only, in memory
+      ansible.builtin.file:
+        path: '{{ host_age_identity_work_dir }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+      # Made and removed on every run, so it is never a change to report.
+      changed_when: false
 
-- name: Install each decrypted value with its own owner, group and mode
-  ansible.builtin.copy:
-    src: '{{ host_age_identity_dir }}/{{ item.item.name }}.plain'
-    remote_src: true
-    dest: '{{ item.item.dest }}'
-    owner: '{{ item.item.owner }}'
-    group: '{{ item.item.group }}'
-    mode: '{{ item.item.mode }}'
-  loop: '{{ host_age_identity_plain.results }}'
-  loop_control:
-    label: '{{ item.item.name }}'
-  no_log: true
-  diff: false
-  when: not ansible_check_mode
+    - name: Copy each sealed file into the identity's directory
+      ansible.builtin.copy:
+        src: '{{ item.src }}'
+        dest: '{{ host_age_identity_dir }}/{{ item.name }}.age'
+        owner: root
+        group: root
+        mode: '0600'
+      loop: '{{ host_age_identity_sealed }}'
+      loop_control:
+        label: '{{ item.name }}'
 
-- name: Remove each working file, whether or not it was installed
-  ansible.builtin.file:
-    path: '{{ host_age_identity_dir }}/{{ item.item.name }}.plain'
-    state: absent
-  loop: '{{ host_age_identity_plain.results }}'
-  loop_control:
-    label: '{{ item.item.name }}'
-  no_log: true
-  diff: false
-  when: not ansible_check_mode
+    - name: Decrypt each sealed value to a root-only working file with this host's identity
+      ansible.builtin.command:
+        argv:
+          - age
+          - -d
+          - -i
+          - '{{ host_age_identity_file }}'
+          - -o
+          - '{{ host_age_identity_work_dir }}/{{ item.name }}.env'
+          - '{{ host_age_identity_dir }}/{{ item.name }}.age'
+      loop: '{{ host_age_identity_sealed }}'
+      loop_control:
+        label: '{{ item.name }}'
+      register: host_age_identity_plain
+      changed_when: false
+      failed_when: false
+      no_log: true
+      diff: false
+
+    # Named, not valued: the refusal lists the names of the sealed files this identity did not open.
+    - name: Refuse a sealed value this host's identity does not open
+      ansible.builtin.assert:
+        that:
+          - host_age_identity_plain.results | selectattr('rc', 'ne', 0) | list | length == 0
+        quiet: true
+        fail_msg: >-
+          These sealed values are not encrypted to this host's key, or are damaged, so nothing was installed
+          for them: {{ host_age_identity_plain.results | selectattr('rc', 'ne', 0) | map(attribute='item.name') | list }}.
+          Seal them with ansible/tools/seal_host_value.py and commit the new files.
+
+    # sed prints nothing and answers by status alone: 0 when the first line is exactly the word, so no
+    # byte of the value reaches a variable, even for a file that has no such line.
+    - name: Check the access word each decrypted file states
+      ansible.builtin.command:
+        argv:
+          - sed
+          - -n
+          - '1{/^branchleft-sealed-v1 access={{ item.item.group }}$/!q1};q'
+          - '{{ host_age_identity_work_dir }}/{{ item.item.name }}.env'
+      loop: '{{ host_age_identity_plain.results }}'
+      loop_control:
+        label: '{{ item.item.name }}'
+      register: host_age_identity_word
+      changed_when: false
+      failed_when: false
+      no_log: true
+      diff: false
+
+    - name: Refuse a sealed file whose access word differs from its entry
+      ansible.builtin.assert:
+        that:
+          - host_age_identity_word.results | selectattr('rc', 'ne', 0) | list | length == 0
+        quiet: true
+        fail_msg: >-
+          These sealed files state an access word that differs from their entry's group, so nothing was
+          installed: {{ host_age_identity_word.results | selectattr('rc', 'ne', 0) | map(attribute='item.item.name') | list }}.
+          Seal them again with the access the entry lists.
+
+    # The line is `branchleft-sealed-v1 access=<group>` and one newline (the + 1); the value is everything
+    # after it.
+    - name: Drop the first line, keeping the value byte for byte
+      ansible.builtin.command:
+        argv:
+          - dd
+          - 'if={{ host_age_identity_work_dir }}/{{ item.item.name }}.env'
+          - 'of={{ host_age_identity_work_dir }}/{{ item.item.name }}.plain'
+          - iflag=skip_bytes
+          - 'skip={{ ("branchleft-sealed-v1 access=" ~ item.item.group) | length + 1 }}'
+          - status=none
+      loop: '{{ host_age_identity_plain.results }}'
+      loop_control:
+        label: '{{ item.item.name }}'
+      changed_when: false
+      no_log: true
+      diff: false
+
+    - name: Look at the size of each value, never its bytes
+      ansible.builtin.stat:
+        path: '{{ host_age_identity_work_dir }}/{{ item.item.name }}.plain'
+      loop: '{{ host_age_identity_plain.results }}'
+      loop_control:
+        label: '{{ item.item.name }}'
+      register: host_age_identity_size
+      no_log: true
+
+    - name: Refuse an empty sealed value, so an old value is never overwritten with nothing
+      ansible.builtin.assert:
+        that:
+          - host_age_identity_size.results | rejectattr('stat.size', 'gt', 0) | list | length == 0
+        quiet: true
+        fail_msg: >-
+          These sealed values are empty, so nothing was installed:
+          {{ host_age_identity_size.results | rejectattr('stat.size', 'gt', 0) | map(attribute='item.item.name') | list }}.
+
+    - name: Install each decrypted value with its own owner, group and mode
+      ansible.builtin.copy:
+        src: '{{ host_age_identity_work_dir }}/{{ item.item.name }}.plain'
+        remote_src: true
+        dest: '{{ item.item.dest }}'
+        owner: '{{ item.item.owner }}'
+        group: '{{ item.item.group }}'
+        mode: '{{ item.item.mode }}'
+      loop: '{{ host_age_identity_plain.results }}'
+      loop_control:
+        label: '{{ item.item.name }}'
+      no_log: true
+      diff: false
+  always:
+    - name: Remove the working folder and every file in it, whether or not anything was installed
+      ansible.builtin.file:
+        path: '{{ host_age_identity_work_dir }}'
+        state: absent
+      changed_when: false
+      check_mode: false

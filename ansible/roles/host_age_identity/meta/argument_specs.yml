@@ -35,6 +35,11 @@ argument_specs:
         required: false
         default: age
         description: The Debian package that provides age-keygen.
+      host_age_identity_work_dir:
+        type: str
+        required: false
+        default: /run/branchleft-sealed-work
+        description: Root-only folder in memory where sealed values are decrypted; removed before the role ends.
       host_age_identity_owner:
         type: str
         required: false
@@ -51,4 +56,5 @@ argument_specs:
         default: []
         description: >-
           Values sealed to this host, one entry each with name, src (age ciphertext under the role's
-          files/), dest (/etc/branchleft/sealed/<name>), owner, group and mode from the closed list.
+          files/), dest (/etc/branchleft/sealed/<name>), owner, group and mode from the closed list. The
+          file's own first line states an access word that must equal the entry's group.
