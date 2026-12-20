@@ -33,6 +33,16 @@
     group: root
     mode: '0755'
 
+# The trusted root is a pinned third-party data file (34 KB). Its bytes are asserted against the
+# sha256 pin above, and the plan shows it by that pin, its size and its source instead of its diff.
+- name: Look at the trusted root on the controller, without changing it
+  ansible.builtin.stat:
+    path: '{{ deploy_verifier_trusted_root_src }}'
+  delegate_to: localhost
+  become: false
+  check_mode: false
+  register: deploy_verifier_trusted_root_local
+
 - name: Install the trusted root, owned by root and not writable by any other account
   ansible.builtin.copy:
     src: '{{ deploy_verifier_trusted_root_src }}'
@@ -40,6 +50,13 @@
     owner: root
     group: root
     mode: '0644'
+  diff: false
+
+- name: Report the trusted root by its path, size, sha256 and source
+  ansible.builtin.debug:
+    msg: >-
+      trusted root {{ deploy_verifier_trusted_root_path }} size {{ deploy_verifier_trusted_root_local.stat.size }}
+      sha256 {{ deploy_verifier_trusted_root_sha256 }} from {{ deploy_verifier_trusted_root_src }}
 
 - name: Create the empty directory the delivery stages bundles and manifests into
   ansible.builtin.file:
