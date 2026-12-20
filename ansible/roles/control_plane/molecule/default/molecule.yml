@@ -61,5 +61,13 @@ provisioner:
           givenName: Journey
           familyName: Test
           email: journey-test@example.invalid
+        # The demo lifecycle worker's three public inputs, so that its files are written. Throwaway
+        # values: a private address of the host, a reserved domain, a one-key estate.
+        demo_lifecycle_broker_url: http://10.20.1.50:18091
+        demo_lifecycle_owner_email: owner@example.invalid
+        demo_lifecycle_estate:
+          zones:
+            a: b
+          uidBase: 31000
 verifier:
   name: ansible
