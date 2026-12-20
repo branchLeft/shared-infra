@@ -1,0 +1,64 @@
+---
+# Test scaffolding, not role tasks. There is no docker and no registry in the container, so a stand-in
+# docker answers the role's calls: `image inspect` succeeds while /var/lib/fake-docker/image-loaded exists;
+# `run ... caddy validate` exits with the code in /var/lib/fake-docker/validate-rc; everything else succeeds.
+# Every call is appended to /var/lib/fake-docker/calls, so verify can read which calls the role made.
+- name: Prepare
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Make /etc/branchleft as host_inputs does
+      ansible.builtin.file:
+        path: /etc/branchleft
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Make the candidate's parent directories, as demo1_build has them
+      ansible.builtin.file:
+        path: '{{ item }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      loop:
+        - /var/lib/branchleft
+        - /var/lib/branchleft/demo-candidates
+
+    - name: Make the stand-in docker's state directory
+      ansible.builtin.file:
+        path: /var/lib/fake-docker
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Put a stand-in docker where the role looks for one
+      ansible.builtin.copy:
+        content: |
+          #!/bin/sh
+          d=/var/lib/fake-docker
+          echo "$*" >> $d/calls
+          case "$1 $2" in
+            "image inspect")
+              [ -f $d/image-loaded ] || exit 1
+              echo '["demo-edge@sha256:3333333333333333333333333333333333333333333333333333333333333333"]'
+              exit 0 ;;
+            "run "*)
+              case "$*" in
+                *" caddy validate "*) exit "$(cat $d/validate-rc 2>/dev/null || echo 0)" ;;
+              esac
+              exit 0 ;;
+            *) exit 0 ;;
+          esac
+        dest: /usr/bin/docker
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Make the image group the token is readable by
+      ansible.builtin.group:
+        name: edgeimg
+        gid: 65532
+        state: present

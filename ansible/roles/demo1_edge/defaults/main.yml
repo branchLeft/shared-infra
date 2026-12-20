@@ -1,0 +1,5 @@
+---
+# Nothing here is private. The switch is off, so the role writes nothing to demo1 until the owner sets it.
+demo1_edge_enabled: false
+# The demo edge image, pinned by digest. Empty is refused while the switch is on.
+demo1_edge_image: ''
