@@ -946,7 +946,8 @@ _PORTAL_DB_LINE: Final = re.compile(
 
 
 SHOW_PROPERTY_FLAG: Final = (
-    "--property=LoadState,ActiveState,SubState,UnitFileState,Result,NRestarts,ActiveEnterTimestamp"
+    "--property=LoadState,ActiveState,SubState,UnitFileState,Result,NRestarts,ActiveEnterTimestamp,"
+    "ExecMainExitTimestamp"
 )
 # What the broker unit's sandbox is: the paths it may write and read, as the loaded unit says. Read
 # for counts and two yes-or-no facts, never printed as paths.
@@ -2106,6 +2107,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     "units": _schema(
         {key: _enum(*UNIT_ACTIVE, "unknown") for key in _unit_keys("active")},
         {"failed_unit_#": _enum(*UNITS, OTHER)},
+        {f"unit_{_slug(unit)}_next": _TS for unit in UNITS if unit.endswith(".timer")},
         {
             "failed_units": _INT,
             "failed_units_exit": _INT,
@@ -2130,6 +2132,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
         {key: _enum(*UNIT_RESULT, OTHER) for key in _unit_keys("result")},
         {key: _INT_OR_NONE for key in _unit_keys("restarts")},
         {key: _TS for key in _unit_keys("since")},
+        {key: _TS for key in _unit_keys("finished")},
         {key: _INT for key in _unit_keys("exit")},
         _SANDBOX_SCHEMA,
         _SLOT_SCHEMA,
@@ -3221,6 +3224,19 @@ def fmt_units(out: Out, results: Sequence[Raw]) -> None:
             "timers_listed",
             sum(1 for line in timers.lines if any(w.endswith(".timer") for w in line.split())),
         )
+        for unit in UNITS:
+            if unit.endswith(".timer"):
+                out.put(f"unit_{_slug(unit)}_next", _timer_next(timers.lines, unit))
+
+
+def _timer_next(lines: Sequence[str], timer: str) -> str:
+    """The next run of a timer, as the list prints it in its first four words (UTC), or `none`."""
+    for line in lines:
+        words = line.split()
+        if timer in words:
+            found = _SYSTEMD_STAMP.fullmatch(" ".join(words[:4]))
+            return _stamp(found[1], found[2]) if found else "none"
+    return "none"
 
 
 def _properties(raw: Raw) -> dict[str, str]:
@@ -3250,6 +3266,8 @@ def fmt_unit_status(out: Out, results: Sequence[Raw]) -> None:
         out.put(f"unit_{slug}_result", _pick(result, UNIT_RESULT, OTHER))
         out.put(f"unit_{slug}_restarts", restarts if restarts.isdigit() else "none")
         out.put(f"unit_{slug}_since", _stamp(stamp[1], stamp[2]) if stamp else "none")
+        finish = _SYSTEMD_STAMP.fullmatch(props.get("ExecMainExitTimestamp", ""))
+        out.put(f"unit_{slug}_finished", _stamp(finish[1], finish[2]) if finish else "none")
 
 
 def _slot_units(out: Out, results: Sequence[Raw]) -> None:
