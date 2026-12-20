@@ -112,6 +112,7 @@
         ansible_runtime_requirements_src: '{{ playbook_dir }}/../requirements.txt'
     - role: ../roles/pull_trigger # noqa: role-name[path]
     - role: ../roles/host_inputs # noqa: role-name[path]
+    - role: ../roles/host_age_identity # noqa: role-name[path]
     - role: ../roles/host_baseline # noqa: role-name[path]
     - role: ../roles/ci_step_login # noqa: role-name[path]
     - role: ../roles/egress_nat # noqa: role-name[path]

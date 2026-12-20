@@ -1,0 +1,12 @@
+---
+# The switch is off here. The routers were started by prepare.yml, and claims are still in the
+# register, so a router left running would still answer.
+- name: Converge
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Apply the role with the switch off
+      ansible.builtin.include_role:
+        name: branchleft.tenant_health_router
+      vars:
+        tenant_health_router_enabled: false

@@ -159,6 +159,7 @@
     owner: '{{ safety_service_account }}'
     group: '{{ safety_service_account }}'
     mode: '0700'
+    follow: false
   when: safety_service_account_present
 
 # The hash-source credential's directory. The owner places the two files in it; the role never
@@ -170,6 +171,7 @@
     owner: '{{ safety_service_account }}'
     group: '{{ safety_service_account }}'
     mode: '0700'
+    follow: false
   when: safety_service_account_present
 
 # --- The configuration and the environment. Public values only, written whole.

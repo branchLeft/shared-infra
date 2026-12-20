@@ -88,6 +88,24 @@
       no_log: true
       when: not ansible_check_mode
 
+    # The certificate check's override is placed before the locked call, so the Compose project
+    # reads it when the unit is restarted: copied while its switch is on, and removed while it is
+    # off (a file that is not there is no change). Nothing is copied in check mode.
+    - name: Render the certificate check's override while its switch is on
+      ansible.builtin.template:
+        src: '{{ edge_stack_tenant_source_dir }}/{{ edge_stack_odask_template }}'
+        dest: '{{ edge_stack_project_dir }}/{{ edge_stack_odask_file }}'
+        owner: root
+        group: root
+        mode: '0644'
+      when: edge_stack_odask_enabled | bool and not ansible_check_mode
+
+    - name: Remove the certificate check's override while its switch is off
+      ansible.builtin.file:
+        path: '{{ edge_stack_project_dir }}/{{ edge_stack_odask_file }}'
+        state: absent
+      when: not (edge_stack_odask_enabled | bool) and not ansible_check_mode
+
     # Validate, place and apply in one call, so one hold of the deploy lock covers the pin
     # read through the last action, with the placement between them (README, "The locked
     # module"). The module takes the lock only when a candidate or an action is due. The

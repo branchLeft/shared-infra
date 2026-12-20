@@ -87,40 +87,40 @@ addresses are constants in `vars/main.yml`, not inputs.
 
 ## What it changes on a host
 
-| Path                                                               | Owner                     | Mode   | What                                                  |
-| ------------------------------------------------------------------ | ------------------------- | ------ | ----------------------------------------------------- |
-| `provisioning-controller` (account and group)                      | system                    |        | No login, no home                                     |
-| `/etc/branchleft/provisioning-controller`                          | root                      | `0755` | Config directory                                      |
-| `.../ssh`                                                          | root                      | `0700` | Holds the key and nothing else                        |
-| `.../ssh/id_ed25519`                                               | root                      | `0400` | The private key (Ed25519, OpenSSH)                    |
-| `.../ssh.pub`                                                      | root                      | `0444` | The public half, one `authorized_keys` line           |
-| `.../config.json`                                                  | `provisioning-controller` | `0600` | The run configuration                                 |
-| `.../register.json`                                                | `provisioning-controller` | `0644` | The demo tenant's register entry                      |
-| `.../ssh_config`, `.../known_hosts`                                | root                      | `0644` | Only with the route inputs set                        |
-| `/var/lib/branchleft/provisioning-controller/inputs/stack.json`    | `provisioning-controller` | `0600` | Public: the slot's size, mail flag, environment       |
-| `.../inputs/secrets.json`                                          | `provisioning-controller` | `0600` | Template and owner address; only with the address set |
-| `/var/lib/branchleft/provisioning-controller`, `inputs`, `escrow`  | `provisioning-controller` | `0700` | State, the controller's inputs, escrow                |
-| `/opt/branchleft/provisioning-controller`, `releases`              | root                      | `0755` | Base and releases directories                         |
-| `.../provisioning-controller-pass`, `-steps`                       | root                      | `0755` | The two programs this role ships                      |
-| `.../releases/<sha256>`, `.../current`                             | root                      | link   | Only when a digest is set                             |
-| `/etc/systemd/system/provisioning-controller.{service,path,timer}` | root                      | `0644` | The three units                                       |
+| Path                                                               | Owner                                 | Mode   | What                                                  |
+| ------------------------------------------------------------------ | ------------------------------------- | ------ | ----------------------------------------------------- |
+| `provisioning-controller` (account and group)                      | system                                |        | No login, no home                                     |
+| `/etc/branchleft/provisioning-controller`                          | root                                  | `0755` | Config directory                                      |
+| `.../ssh`                                                          | root                                  | `0700` | Holds the key and nothing else                        |
+| `.../ssh/id_ed25519`                                               | root                                  | `0400` | The private key (Ed25519, OpenSSH)                    |
+| `.../ssh.pub`                                                      | root                                  | `0444` | The public half, one `authorized_keys` line           |
+| `.../config.json`                                                  | `provisioning-controller`             | `0600` | The run configuration                                 |
+| `.../register.json`                                                | `provisioning-controller`             | `0644` | The demo tenant's register entry                      |
+| `.../ssh_config`, `.../known_hosts`                                | root                                  | `0644` | Only with the route inputs set                        |
+| `/etc/branchleft/provisioning-controller/stack.json`               | root, group `provisioning-controller` | `0640` | Public: the slot's size, mail flag, environment       |
+| `/etc/branchleft/provisioning-controller/secrets.json`             | root, group `provisioning-controller` | `0640` | Template and owner address; only with the address set |
+| `/var/lib/branchleft/provisioning-controller`, `inputs`, `escrow`  | `provisioning-controller`             | `0700` | State, the controller's inputs, escrow                |
+| `/opt/branchleft/provisioning-controller`, `releases`              | root                                  | `0755` | Base and releases directories                         |
+| `.../provisioning-controller-pass`, `-steps`                       | root                                  | `0755` | The two programs this role ships                      |
+| `.../releases/<sha256>`, `.../current`                             | root                                  | link   | Only when a digest is set                             |
+| `/etc/systemd/system/provisioning-controller.{service,path,timer}` | root                                  | `0644` | The three units                                       |
 
 Nothing else. A canary test holds that no path outside these changes.
 
 ## The controller's input files
 
-The controller reads two files from its `inputs` directory before it sends the app host's `secrets`
+The controller reads two files from the configuration folder before it sends the app host's `secrets`
 and `stack` verbs (`sshEntry.inputs` in `config.json`), and stops the run, as `step-failed` at
 `render-host-secrets`, when either is missing or refused. It writes neither. This role delivers them
 for the one slot the register names, so no person touches a tenant to give the controller its inputs.
 
-- `inputs/stack.json` is `files/stack.json`, public: `{ SLOT: { size, mail, environment, owner } }`.
+- `stack.json` is `files/stack.json`, public: `{ SLOT: { size, mail, environment, owner } }`.
   `environment` is the Ghost environment the render core renders for the slot, with each reference
   to a secret written as `{ "secret": NAME }`, which the host turns back into a reference to a key
   of the tenant's secrets file. `owner` is a display name and a site title, no address. The values
   are read from `render-core/test/golden/demo-tenant.compose.yml` in branchLeft/ghost-platform
   (commit 8c7f410a); a change there is a deliberate edit of this file.
-- `inputs/secrets.json` is `{ "template": TEXT, "literals": { SLOT: { "GHOST_OWNER_EMAIL": ADDRESS } } }`.
+- `secrets.json` is `{ "template": TEXT, "literals": { SLOT: { "GHOST_OWNER_EMAIL": ADDRESS } } }`.
   The template is the render core's secrets template for the slot (key names, no value, held to its
   sha256 by a test). The controller makes every value itself (the database password from db-t1,
   placeholders for the object-store keys, random text for the rest) except the owner's address, which

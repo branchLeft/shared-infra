@@ -19,7 +19,7 @@ name: Ansible drift check
 # plan job's secrets of release.yml.
 # The job grants actions: read to the drift job, and contents: read, which the reusable
 # workflow's own top-level permission also carries. No issues grant: the reusable workflow at
-# v1.9.0 opens no issue, and test_drift_caller.py refuses one.
+# v2.3.1 (pinned by commit) opens no issue, and test_drift_caller.py refuses one.
 
 on:
   schedule:
@@ -32,7 +32,7 @@ permissions:
 
 jobs:
   drift-check:
-    uses: branchLeft/github-workflows/.github/workflows/ansible-drift-check.yml@v1.9.0
+    uses: branchLeft/github-workflows/.github/workflows/ansible-drift-check.yml@0454f27d2b6b1a30f11890487d3e518afdcb95bc # v2.3.1
     with:
       environment: ansible-plan
       host-label: ansible-estate

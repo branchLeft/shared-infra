@@ -91,10 +91,11 @@
         that:
           - item.stat.exists
           - item.stat.isreg
-          - item.stat.pw_name == scenario_account
-          - item.stat.mode == '0600'
+          - item.stat.pw_name == 'root'
+          - item.stat.gr_name == scenario_account
+          - item.stat.mode == '0640'
         quiet: true
-        fail_msg: An input file of the controller is missing, or is not the account's and closed.
+        fail_msg: An input file of the controller is missing, or is not root's and readable by the account only.
       loop: '{{ provisioning_controller_host_v_inputs.results }}'
       loop_control:
         label: '{{ item.item }}'

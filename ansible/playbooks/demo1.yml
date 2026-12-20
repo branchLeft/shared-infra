@@ -75,6 +75,7 @@
     - role: ../roles/broker_deploy # noqa: role-name[path]
     - role: ../roles/demo1_build # noqa: role-name[path]
     - role: ../roles/demo1_egress_spool # noqa: role-name[path]
+    - role: ../roles/demo1_gate # noqa: role-name[path]
     - role: ../roles/spool_path_account # noqa: role-name[path]
     - role: ../roles/host_look # noqa: role-name[path]
     - role: ../roles/owner_login_keys # noqa: role-name[path]

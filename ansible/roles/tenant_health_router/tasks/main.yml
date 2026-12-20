@@ -12,3 +12,8 @@
 - name: Install and run the tenant health routers
   ansible.builtin.include_tasks: _install.yml
   when: tenant_health_router_enabled | bool
+
+# Runs on every apply: a router of a tenant that has left is stopped, and with the switch off
+# every router is stopped and its files removed.
+- name: Stop the routers that are no longer wanted
+  ansible.builtin.include_tasks: _retire.yml
