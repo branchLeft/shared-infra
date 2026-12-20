@@ -579,8 +579,13 @@ class TaskTests(unittest.TestCase):
         remove = named("Remove the ledger writer key file when the owner has not set")
         self.assertEqual(module_of(remove), "file")
         self.assertEqual(args_of(remove)["state"], "absent")
+        self.assertEqual(args_of(remove)["path"], "{{ item }}")
         self.assertEqual(
-            args_of(remove)["path"], "{{ ring_controller_host_ledger_writer_key_file }}"
+            remove["loop"],
+            [
+                "{{ ring_controller_host_ledger_writer_key_file }}",
+                "{{ ring_controller_host_ledger_writer_key_old_file }}",
+            ],
         )
         self.assertIn("length == 0", str(remove["when"]))
         self.assertIs(remove.get("no_log"), True)
