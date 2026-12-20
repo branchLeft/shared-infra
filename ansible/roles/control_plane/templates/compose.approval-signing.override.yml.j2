@@ -1,0 +1,10 @@
+# Written by the control_plane role only while approval signing is on. Compose reads it beside
+# compose.yml with no -f, so the stack renders exactly as compose.yml says when it is absent. It
+# gives the provisioning service the switch, the key file's path and one read-only mount of the key.
+services:
+  provisioning:
+    environment:
+      APPROVAL_SIGNING_ENABLED: 'on'
+      APPROVAL_SIGNING_KEY_FILE: /run/approval-signing/key
+    volumes:
+      - {{ control_plane_approval_signing_key_file }}:/run/approval-signing/key:ro
