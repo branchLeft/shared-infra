@@ -8,7 +8,9 @@ which step may run, for which slug, and in what order. The README ("What the pro
 holds the verbs, the order and the exit codes.
 """
 
+import base64
 import contextlib
+import datetime
 import fcntl
 import hashlib
 import hmac
@@ -405,6 +407,11 @@ class Paths:
     awaiting_dir: str = "/var/lib/branchleft/tenant-entry/awaiting"
     age: str = "/usr/bin/age"
     age_keygen: str = "/usr/bin/age-keygen"
+    # The tenant host's own signing key (workspace#5359): root-only, made by the role, never read
+    # back. Its public half is published beside it, as the host's age identity is.
+    ssh_keygen: str = "/usr/bin/ssh-keygen"
+    signing_key: str = "/etc/branchleft/tenant-signing/key"
+    signing_principal: str = "tenant-host"
     root_uid: int = 0
 
 
@@ -1754,6 +1761,82 @@ def step_await_import(host: Host, slug: str) -> list[str]:
     return [f"state=awaiting promotion={promotion}"]
 
 
+# The tenant host's signature on its import-key answer, for the demo host to check (workspace#5359,
+# "Who signs what"). The signed bytes are the canonical JSON of these fields, as the demo host
+# builds them. The answer is one line of base64 over the SSHSIG text, so it travels in one field.
+TENANT_NAMESPACE: Final = "branchleft-tenant-import"
+APPROVAL_PATTERN: Final = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
+INSTANT_PATTERN: Final = re.compile(
+    r"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\Z"
+)
+
+
+def step_import_sign(host: Host, slug: str) -> list[str]:
+    """Sign this promotion's one import-key answer for the demo host, and print the signer and the
+    signature. Only what the portal named is signed: the approval, the attempt, the expiry, the
+    promotion, the recipient key already answered and the slug. Refuses unless the key exists."""
+    require_enabled(host, slug)
+    payload = read_payload(host, frozenset({"promotion", "attempt", "approval", "expires"}))
+    promotion = text_field(payload, "promotion", PROMOTION_PATTERN)
+    attempt = text_field(payload, "attempt", ATTEMPT_PATTERN)
+    approval = text_field(payload, "approval", APPROVAL_PATTERN)
+    expires = text_field(payload, "expires", INSTANT_PATTERN)
+    if require_awaiting(host, slug, promotion)["state"] != "awaiting":
+        refuse("record-passed")
+    try:
+        deadline = datetime.datetime.strptime(expires, "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=datetime.timezone.utc
+        )
+    except ValueError:
+        refuse("bad-expiry")
+    if deadline.timestamp() <= time.time():
+        refuse("expired")
+    existing = read_sidecar(host, slug, promotion, attempt)
+    if existing is None or not os.path.lexists(key_path(host, slug, promotion, attempt)):
+        refuse("no-key")
+    if not os.path.isfile(host.paths.signing_key):
+        fail("sign-key-missing")
+    message = json.dumps(
+        {
+            "approval_id": approval,
+            "attempt_id": attempt,
+            "expires_at": expires,
+            "promotion_id": promotion,
+            "recipient": cast(str, existing["public"]),
+            "slug": slug,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+    ).encode("ascii")
+    with tempfile.TemporaryDirectory(prefix="tenant-sign-", dir=host.paths.entry_dir) as directory:
+        message_path = os.path.join(directory, "answer.json")
+        with open(message_path, "wb") as handle:
+            handle.write(message)
+        try:
+            outcome = host.runner(
+                [
+                    host.paths.ssh_keygen,
+                    "-Y",
+                    "sign",
+                    "-f",
+                    host.paths.signing_key,
+                    "-n",
+                    TENANT_NAMESPACE,
+                    message_path,
+                ],
+                None,
+            )
+        except FailedError:
+            fail("sign")
+        if outcome.returncode != 0 or not os.path.isfile(message_path + ".sig"):
+            fail("sign")
+        with open(message_path + ".sig", "rb") as handle:
+            armor = handle.read()
+    encoded = base64.b64encode(armor).decode("ascii")
+    return [f"signer={host.paths.signing_principal}", f"signature={encoded}"]
+
+
 def step_import_status(host: Host, slug: str) -> list[str]:
     """Read-only: the slug's record state, for the controller to decide a publish. Never changes."""
     record = read_awaiting(host, slug)
@@ -2178,6 +2261,7 @@ STEPS: Final[dict[str, Step]] = {
     "owner": step_owner,
     "restack": step_restack,
     "import-key": step_import_key,
+    "import-sign": step_import_sign,
     "import": step_import,
     "await-import": step_await_import,
     "import-status": step_import_status,

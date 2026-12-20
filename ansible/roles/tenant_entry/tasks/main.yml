@@ -21,3 +21,6 @@
 
 - name: Keep the one key line of the entry account
   ansible.builtin.import_tasks: _keys.yml
+
+- name: Make the tenant signing key once and publish its public half
+  ansible.builtin.import_tasks: _signing_key.yml
