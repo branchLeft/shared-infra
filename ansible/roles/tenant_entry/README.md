@@ -112,7 +112,11 @@ means the compose file is in place; it says nothing about a pin.
 same three parameters as `stack`, builds the file from the same template and the claim, and runs the
 same judge before anything is written, so a judge refusal (`judge-refused`) leaves the file on disk
 byte for byte as it was. It refuses `stack-first` when no compose file is in place, and
-`enable-first` when the unit is not enabled. It queues a restart of the running unit with
+`enable-first` when the unit is not enabled. It refuses `frozen-setting`, naming the settings only,
+when one of the settings in `FROZEN_SETTINGS` (the break-glass key, its identity and tenant; the
+database connection and client; the mail transport, server and credentials; the bulk-email Mailgun
+settings) differs from the installed file or is added or dropped. Equal values pass. A change to one of
+them is a gated apply, never a restack. It queues a restart of the running unit with
 `systemctl try-restart --no-block`, so the colour reads the new environment. `try-restart` acts only
 on a running unit, so a unit that is down is never started, and the reply says
 `not restarted: not running`. The `--no-block` queue returns at once: a unit still starting or

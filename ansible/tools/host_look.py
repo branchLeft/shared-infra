@@ -1371,13 +1371,13 @@ ENTRY_REASON_WORDS: Final = (
     "bind-address", "claim-mismatch", "claim-missing", "claims", "claims-unreadable",
     "compose-not-accepted", "container-not-running", "enable", "enable-first", "field-colour",
     "field-environment", "field-length", "field-mail", "field-size", "field-template",
-    "field-values", "judge-missing", "judge-refused", "judge-unsafe", "judge-yaml-missing",
-    "marker", "no-free-port", "no-free-uid", "not-claimed-here", "owner", "path-outside-slot",
-    "payload-keys", "payload-not-json", "payload-not-object", "payload-too-large",
-    "pin-not-accepted", "program-missing", "register-unsafe", "request-shape", "restart",
-    "secrets", "secrets-file", "secrets-first", "slot", "slot-exists", "slot-register",
-    "slug-in-use", "slug-shape", "stack-exists", "stack-first", "timeout", "unknown-verb",
-    "volumes", "write",
+    "field-values", "frozen-setting", "judge-missing", "judge-refused", "judge-unsafe",
+    "judge-yaml-missing", "marker", "no-free-port", "no-free-uid", "not-claimed-here", "owner",
+    "path-outside-slot", "payload-keys", "payload-not-json", "payload-not-object",
+    "payload-too-large", "pin-not-accepted", "program-missing", "register-unsafe", "request-shape",
+    "restart", "secrets", "secrets-file", "secrets-first", "slot", "slot-exists", "slot-register",
+    "stack-read", "slug-in-use", "slug-shape", "stack-exists", "stack-first", "timeout",
+    "unknown-verb", "volumes", "write",
 )  # fmt: skip
 STOP_REASON: Final = ("step-failed", "input-changed", "none")
 # The events of the controller's run history (`STEP_EVENTS` and `RUN_EVENTS` in its
