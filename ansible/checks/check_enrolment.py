@@ -92,6 +92,8 @@ CONTROL_PLANE_PROVISIONING_KEY = "control_plane_provisioning_enabled"
 # The owner's switch for the control-plane backup's nightly timer on ops1. A bool the
 # control_plane_backup role reads; absent keeps the timer off (the role's default). Optional.
 CONTROL_PLANE_BACKUP_TIMER_KEY = "control_plane_backup_timer_enabled"
+# The owner's switch for the host's age identity (host_age_identity role): ops1 only.
+HOST_AGE_IDENTITY_KEY = "host_age_identity_enabled"
 # The two inputs of the ring_controller_host role. Each is public text that is empty until the
 # owner sets it, and an empty digest keeps the controller's timer off. The role holds the shapes
 # (its vars/main.yml patterns), so only the type is read here, as for APPS_IMAGE_KEY.
@@ -155,6 +157,7 @@ OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
     "ops1": frozenset(
         (
             CONTROL_PLANE_BACKUP_TIMER_KEY,
+            HOST_AGE_IDENTITY_KEY,
             CONTROL_PLANE_IMAGE_KEY,
             CONTROL_PLANE_PROVISIONING_KEY,
             HEALTH_COLLECTOR_HOSTS_KEY,
@@ -206,6 +209,7 @@ _BASE_OWNER_KEYS = {
             CONTROL_PLANE_IMAGE_KEY,
             CONTROL_PLANE_PROVISIONING_KEY,
             CONTROL_PLANE_BACKUP_TIMER_KEY,
+            HOST_AGE_IDENTITY_KEY,
         )
     )
     | STEP_LOGIN_VARS

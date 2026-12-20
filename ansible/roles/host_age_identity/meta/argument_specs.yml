@@ -5,8 +5,9 @@ argument_specs:
     description: >-
       When the owner has turned it on for the host, makes the host's age identity once, root-only,
       with age-keygen, and never over an existing one. The identity is never printed, read back or
-      copied. Only the public half is published, at the fixed path host-look reads. With the switch
-      false the role includes no task. Runs under --check: the key tasks are skipped there.
+      copied. It is read only by age, to open values sealed to it, which are written root-only. Only the
+      public half is published, at the fixed path host-look reads. With the switch false the role
+      includes no task. Runs under --check: the key tasks are skipped there.
     author: branchLeft
     options:
       host_age_identity_enabled:
@@ -44,3 +45,10 @@ argument_specs:
         required: false
         default: root
         description: Group of the identity and its published public half.
+      host_age_identity_sealed:
+        type: list
+        required: false
+        default: []
+        description: >-
+          Values sealed to this host, one entry each with name, src (age ciphertext under the role's
+          files/) and dest (the root-only file the decrypted value is written to).

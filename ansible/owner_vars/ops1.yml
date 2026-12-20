@@ -66,6 +66,11 @@ demo_lifecycle_broker_url: 'http://172.17.0.1:18090'
 # backup copy 1. A production apply: the owner's merge of this line starts the nightly copy.
 control_plane_backup_timer_enabled: true
 #
+# This host's age identity (host_age_identity role): made once on ops1, root-only, its public half published
+# for host-look's host-age-key check. A production apply: the owner's merge of this line makes the key pair.
+# Values sealed to it are listed in host_age_identity_sealed when the owner commits them (none yet).
+host_age_identity_enabled: true
+#
 # The step account's route (the ci_step_login role). ci_step_login_key is the public half of the
 # step key the owner's deployment environment holds the private half of; the host keeps it as the
 # one key of the step account, restricted to the trigger program in step mode. ci_step_login_from

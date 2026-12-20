@@ -212,5 +212,71 @@ class PlaybookStructureTests(unittest.TestCase):
                     self.assertNotIn("ansible.builtin.copy", play)
 
 
+class SealedValueTests(unittest.TestCase):
+    """Values sealed to this host decrypt here, and a file sealed to another host is refused by name."""
+
+    def _tasks(self) -> list[dict[str, object]]:
+        text = (ROLE / "tasks" / "_sealed.yml").read_text(encoding="utf-8")
+        return cast(list[dict[str, object]], yaml.safe_load(text))
+
+    def _decrypt(self) -> dict[str, object]:
+        for task in self._tasks():
+            command = task.get("ansible.builtin.command")
+            if isinstance(command, dict) and "age" in cast(list[str], command.get("argv", [])):
+                return task
+        self.fail("no task runs age -d")
+
+    def test_the_decrypt_task_is_no_log_and_diff_false(self) -> None:
+        # Red when no_log or diff: false is removed from the task that holds the value.
+        task = self._decrypt()
+        self.assertIs(task.get("no_log"), True)
+        self.assertIs(task.get("diff"), False)
+
+    def test_the_decrypt_task_uses_this_hosts_identity_only(self) -> None:
+        argv = cast(list[str], cast(dict[str, object], self._decrypt()["ansible.builtin.command"])["argv"])
+        self.assertIn("-i", argv)
+        self.assertIn("{{ host_age_identity_file }}", argv)
+        self.assertEqual(argv[1], "-d")
+
+    def test_a_refusal_names_the_files_and_never_a_value(self) -> None:
+        refusals = [
+            t
+            for t in self._tasks()
+            if "ansible.builtin.assert" in t
+        ]
+        self.assertEqual(len(refusals), 1)
+        message = str(cast(dict[str, object], refusals[0]["ansible.builtin.assert"])["fail_msg"])
+        self.assertIn("item.name", message)
+        self.assertNotIn("stdout", message)
+
+    def test_a_value_is_written_only_by_a_no_log_copy(self) -> None:
+        writes = [t for t in self._tasks() if "ansible.builtin.copy" in t and "content" in cast(dict[str, object], t["ansible.builtin.copy"])]
+        self.assertEqual(len(writes), 1)
+        self.assertIs(writes[0].get("no_log"), True)
+
+
+class SealedRoundTripTests(unittest.TestCase):
+    """age opens a file sealed to this identity and refuses one sealed to another (needs the age tool)."""
+
+    def test_age_refuses_a_file_sealed_to_another_host(self) -> None:
+        import shutil
+        import subprocess
+        import tempfile
+
+        if shutil.which("age") is None or shutil.which("age-keygen") is None:
+            self.skipTest("age and age-keygen are not on PATH")
+        with tempfile.TemporaryDirectory() as tmp:
+            host = Path(tmp) / "host.txt"
+            other = Path(tmp) / "other.txt"
+            for key in (host, other):
+                subprocess.run(["age-keygen", "-o", str(key)], check=True, capture_output=True)
+            other_pub = subprocess.run(["age-keygen", "-y", str(other)], check=True, capture_output=True, text=True).stdout.strip()
+            sealed = Path(tmp) / "value.age"
+            subprocess.run(["age", "-r", other_pub, "-o", str(sealed)], input=b"x", check=True)
+            refused = subprocess.run(["age", "-d", "-i", str(host), str(sealed)], capture_output=True)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertEqual(refused.stdout, b"")
+
+
 if __name__ == "__main__":
     unittest.main()

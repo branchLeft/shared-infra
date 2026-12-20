@@ -1,0 +1,59 @@
+# Values the owner sealed to this host's public key. Each file is age ciphertext, committed under the
+# role's files/ directory, so copying it is safe. This host decrypts it with the identity it made, and
+# writes the value root-only. A file this host's identity does not open (sealed to another host, or
+# damaged) is refused by name, and nothing is written for it. No task here prints a value (ANS-16).
+- name: Copy each sealed file into the identity's directory
+  ansible.builtin.copy:
+    src: '{{ item.src }}'
+    dest: '{{ host_age_identity_dir }}/{{ item.name }}.age'
+    owner: root
+    group: root
+    mode: '0600'
+  loop: '{{ host_age_identity_sealed }}'
+  loop_control:
+    label: '{{ item.name }}'
+  when: not ansible_check_mode
+
+- name: Decrypt each sealed value with this host's identity
+  ansible.builtin.command:
+    argv:
+      - age
+      - -d
+      - -i
+      - '{{ host_age_identity_file }}'
+      - '{{ host_age_identity_dir }}/{{ item.name }}.age'
+  loop: '{{ host_age_identity_sealed }}'
+  loop_control:
+    label: '{{ item.name }}'
+  register: host_age_identity_plain
+  changed_when: false
+  failed_when: false
+  no_log: true
+  diff: false
+  check_mode: false
+
+# Named, not valued: the refusal lists the names of the sealed files this identity did not open.
+- name: Refuse a sealed value this host's identity does not open
+  ansible.builtin.assert:
+    that:
+      - host_age_identity_plain.results | selectattr('rc', 'ne', 0) | list | length == 0
+    quiet: true
+    fail_msg: >-
+      These sealed values are not encrypted to this host's key, or are damaged, so nothing was written
+      for them: {{ host_age_identity_plain.results | selectattr('rc', 'ne', 0) | map(attribute='item.name') | list }}.
+      Seal them to this host's public key (host-look host-age-key) and commit the new files.
+  when: not ansible_check_mode
+
+- name: Write each decrypted value root-only
+  ansible.builtin.copy:
+    content: '{{ item.stdout }}'
+    dest: '{{ item.item.dest }}'
+    owner: root
+    group: root
+    mode: '0600'
+  loop: '{{ host_age_identity_plain.results }}'
+  loop_control:
+    label: '{{ item.item.name }}'
+  no_log: true
+  diff: false
+  when: not ansible_check_mode
