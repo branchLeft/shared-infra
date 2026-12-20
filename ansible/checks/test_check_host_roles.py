@@ -105,6 +105,7 @@ TRIGGER_ENTRY = "    - role: ../roles/pull_trigger # noqa: role-name[path]\n"
 APPLIED_ON_MAIN = {
     "edge1": [
         "host_inputs",
+        "host_age_identity",
         "host_baseline",
         "host_look",
         "owner_login_keys",
@@ -126,6 +127,7 @@ APPLIED_ON_MAIN = {
     ],
     "ops1": [
         "host_inputs",
+        "host_age_identity",
         "host_baseline",
         "ci_step_login",
         "egress_nat",
@@ -155,6 +157,7 @@ APPLIED_ON_MAIN = {
     ],
     "app1": [
         "host_inputs",
+        "host_age_identity",
         "host_baseline",
         "host_look",
         "owner_login_keys",
@@ -172,6 +175,7 @@ APPLIED_ON_MAIN = {
     ],
     "db1": [
         "host_inputs",
+        "host_age_identity",
         "host_baseline",
         "egress_nat",
         "host_look",
@@ -463,6 +467,7 @@ class HostRoleLists(unittest.TestCase):
                 "ansible_runtime",
                 "pull_trigger",
                 "host_inputs",
+                "host_age_identity",
                 "host_baseline",
                 "egress_nat",
                 "host_look",
@@ -498,6 +503,7 @@ class HostRoleLists(unittest.TestCase):
                 "ansible_runtime",
                 "pull_trigger",
                 "host_inputs",
+                "host_age_identity",
                 "host_baseline",
                 "host_look",
                 "owner_login_keys",
@@ -592,6 +598,7 @@ class HostRoleLists(unittest.TestCase):
                 "ansible_runtime",
                 "pull_trigger",
                 "host_inputs",
+                "host_age_identity",
                 "host_baseline",
                 "ci_step_login",
                 "egress_nat",
@@ -721,6 +728,7 @@ class HostRoleLists(unittest.TestCase):
                 "ansible_runtime",
                 "pull_trigger",
                 "host_inputs",
+                "host_age_identity",
                 "host_baseline",
                 "host_look",
                 "owner_login_keys",
