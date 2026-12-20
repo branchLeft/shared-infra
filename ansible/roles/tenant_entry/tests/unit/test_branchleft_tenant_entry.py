@@ -10,6 +10,7 @@ import base64
 import dataclasses
 import errno
 import fcntl
+import hashlib
 import inspect
 import io
 import json
@@ -17,6 +18,7 @@ import os
 import re
 import shutil
 import signal
+import socket
 import stat
 import sys
 import tempfile
@@ -2422,3 +2424,148 @@ class RoleContractTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ----- prefetch with the offline switch on: the proof is staged, verified offline, recorded -----
+
+REPO_ROOT = Path(__file__).resolve().parents[5]
+DEPLOY_WRAPPER = REPO_ROOT / "hetzner" / "provision" / "branchleft_deploy.py"
+SIGNER = "branchLeft/ghost-platform/.github/workflows/registry-push.yml"
+REPO = "branchLeft/ghost-platform"
+
+# A stand-in for `gh attestation verify`: it checks the subject, the repository and the signer the
+# bundle's first line names against the manifest file and the flags it is given, and nothing else.
+FAKE_GH = f"""#!{sys.executable} -I
+import hashlib, json, sys
+args = sys.argv[1:]
+def opt(name):
+    return args[args.index(name) + 1]
+manifest = open(args[2], "rb").read()
+header = json.loads(open(opt("--bundle"), "rb").readline())
+if header["subject"] != hashlib.sha256(manifest).hexdigest():
+    print("subject does not match the manifest", file=sys.stderr)
+    sys.exit(1)
+if header["repo"] != opt("--repo") or header["signer"] != opt("--signer-workflow"):
+    print("not attested by " + opt("--signer-workflow"), file=sys.stderr)
+    sys.exit(1)
+sys.exit(0)
+"""
+
+
+def make_bundle(subject: str, repo: str = REPO, signer: str = SIGNER) -> bytes:
+    header = {"repo": repo, "signer": signer, "subject": subject}
+    return (json.dumps(header, sort_keys=True) + "\n" + "signed bundle body\n").encode()
+
+
+class ProofPrefetchTests(EntryTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        root = self.host.root
+        self.staging = root / "staging"
+        self.trusted = root / "attestation" / "trusted_root.jsonl"
+        self.trusted.parent.mkdir()
+        os.chmod(self.trusted.parent, 0o755)  # noqa: S103
+        self.trusted.write_text("{}\n", encoding="ascii")
+        os.chmod(self.trusted, 0o644)
+        self.gh = root / "gh"
+        self.gh.write_text(FAKE_GH, encoding="ascii")
+        os.chmod(self.gh, 0o755)  # noqa: S103
+        self.manifest = b'{"schemaVersion":2,"fake":"ghost-tenant manifest"}\n'
+        self.digest = hashlib.sha256(self.manifest).hexdigest()
+        self.image = f"ghcr.io/branchleft/ghost-tenant@sha256:{self.digest}"
+        self.host.paths = dataclasses.replace(
+            self.host.paths,
+            staging_dir=str(self.staging),
+            trusted_root=str(self.trusted),
+            gh_bin=str(self.gh),
+            deploy_wrapper=str(DEPLOY_WRAPPER),
+        )
+        switch_dir = self.host.etc / "tenant-attestation"
+        switch_dir.mkdir()
+        (switch_dir / "enabled").write_text("on\n", encoding="ascii")
+
+    def request(self, payload: object) -> tuple[int, str, str]:
+        return self.host.request(f"prefetch {SLUG}", raw=json.dumps(payload).encode())
+
+    def proof(self, **changes: object) -> dict[str, object]:
+        fields: dict[str, object] = {
+            "image": self.image,
+            "manifest": base64.b64encode(self.manifest).decode("ascii"),
+            "bundle": base64.b64encode(make_bundle(self.digest)).decode("ascii"),
+        }
+        fields.update(changes)
+        return fields
+
+    def record(self) -> dict[str, object]:
+        path = self.host.etc / "tenant-attestation" / f"{self.digest}.json"
+        loaded: dict[str, object] = json.loads(path.read_text(encoding="ascii"))
+        return loaded
+
+    def staged_names(self) -> list[str]:
+        return sorted(p.name for p in self.staging.iterdir()) if self.staging.exists() else []
+
+    def test_a_good_proof_passes_is_staged_whole_and_recorded(self) -> None:
+        code, out, err = self.request(self.proof())
+        self.assertEqual((code, out, err), (entry.EXIT_DONE, "prefetch=done\n", ""))
+        self.assertEqual(self.staged_names(), [self.digest])
+        staged = sorted(p.name for p in (self.staging / self.digest).iterdir())
+        self.assertEqual(staged, ["bundle.jsonl", "manifest.json"])
+        self.assertEqual(self.record()["verdict"], "pass")
+
+    def test_a_missing_proof_is_refused(self) -> None:
+        fields = self.proof()
+        del fields["bundle"]
+        self.assert_refused(self.request(fields), "proof-missing")
+        self.assertEqual(self.staged_names(), [])
+
+    def test_an_altered_bundle_is_refused_and_leaves_nothing_staged(self) -> None:
+        tampered = make_bundle("0" * 64)
+        self.assert_refused(
+            self.request(self.proof(bundle=base64.b64encode(tampered).decode("ascii"))),
+            "proof-verify",
+        )
+        self.assertEqual(self.staged_names(), [])
+        self.assertEqual(self.record()["verdict"], "fail")
+
+    def test_an_altered_manifest_is_refused_for_its_digest(self) -> None:
+        altered = self.manifest + b" "
+        self.assert_refused(
+            self.request(self.proof(manifest=base64.b64encode(altered).decode("ascii"))),
+            "proof-digest",
+        )
+        self.assertEqual(self.staged_names(), [])
+
+    def test_a_proof_for_another_repository_is_refused(self) -> None:
+        other = make_bundle(self.digest, repo="branchLeft/someone-else")
+        self.assert_refused(
+            self.request(self.proof(bundle=base64.b64encode(other).decode("ascii"))),
+            "proof-verify",
+        )
+        self.assertEqual(self.staged_names(), [])
+
+    def test_a_proof_for_a_different_digest_is_refused(self) -> None:
+        other = "f" * 64
+        self.assert_refused(
+            self.request(self.proof(image=f"ghcr.io/branchleft/ghost-tenant@sha256:{other}")),
+            "proof-digest",
+        )
+        self.assertEqual(self.staged_names(), [])
+
+    def test_a_proof_that_is_not_base64_is_refused(self) -> None:
+        self.assert_refused(self.request(self.proof(bundle="not base64 !!")), "proof-encoding")
+
+    def test_an_oversized_request_is_refused_before_anything_is_written(self) -> None:
+        big = base64.b64encode(b"x" * (entry.MAX_PAYLOAD + 1)).decode("ascii")
+        self.assert_refused(self.request(self.proof(manifest=big)), "payload-too-large")
+        self.assertEqual(self.staged_names(), [])
+
+    def test_checking_a_proof_asks_nothing_of_the_network(self) -> None:
+        def refuse_network(*args: object, **kwargs: object) -> None:
+            self.fail("the offline check made a network call")
+
+        with (
+            mock.patch.object(socket.socket, "connect", refuse_network),
+            mock.patch.object(socket, "getaddrinfo", refuse_network),
+        ):
+            code, out, _err = self.request(self.proof())
+        self.assertEqual((code, out), (entry.EXIT_DONE, "prefetch=done\n"))
