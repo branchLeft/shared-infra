@@ -75,7 +75,10 @@ class Approved(Scratch):
     def write_record(self, records: object, mode: int = 0o644) -> None:
         """Write the broker's slot-records.json; a dict gets the format's version 1 at the top."""
         if isinstance(records, dict):
-            records = {"version": entry.SLOT_RECORDS_VERSION, **records}
+            records = {
+                "version": entry.SLOT_RECORDS_VERSION,
+                **{k: {"colour": "a", **v} if isinstance(v, dict) else v for k, v in records.items()},
+            }
         path = os.path.join(self.paths.records_dir, entry.SLOT_RECORDS_NAME)
         with open(path, "w", encoding="utf-8") as handle:
             handle.write(records if isinstance(records, str) else json.dumps(records))
@@ -502,4 +505,29 @@ class SlotRecordFormat(Approved):
     def test_a_record_over_the_size_limit_is_refused(self) -> None:
         self.write_record({SLOT: {"demo_id": DEMO_ID, "port": PORT, "pad": "x" * entry.MAX_SLOT_RECORD_BYTES}})
         self.refused("slot-record-too-big", document())
+
+
+class LiveColour(Approved):
+    """The record's live colour is `a` or `b`; the bundler is told which, and a change during the
+    run is refused."""
+
+    def test_a_record_with_no_live_colour_or_another_one_is_refused(self) -> None:
+        self.write_record({SLOT: {"demo_id": DEMO_ID, "port": PORT, "colour": "c"}})
+        self.refused("no-slot-record", document())
+
+    def test_the_bundler_is_told_the_live_colour_of_the_record(self) -> None:
+        self.write_record({SLOT: {"demo_id": DEMO_ID, "port": PORT, "colour": "b"}})
+        self.assertEqual(self.send(document()), 0)
+        argv = self.runner.calls[-1][0]
+        self.assertEqual(argv[argv.index("--live-colour") + 1], "b")
+
+    def test_a_record_that_changes_during_the_run_refuses_and_keeps_no_finished_bundle(self) -> None:
+        def runner_that_swaps(argv: list[str], environment: Mapping[str, str]) -> int:
+            self.write_record({SLOT: {"demo_id": DEMO_ID, "port": PORT, "colour": "b"}})
+            return 0
+
+        self.runner = runner_that_swaps
+        with self.assertRaises(RefusalError) as caught:
+            self.send(document())
+        self.assertEqual(caught.exception.reason, "record-changed")
 

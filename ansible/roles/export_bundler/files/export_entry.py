@@ -128,6 +128,7 @@ ATTEMPTS_DIR: Final = "attempts"
 # The host's own slot records, root-only: each slot's demo id and loopback port.
 SLOT_RECORDS_NAME: Final = "slot-records.json"
 SLOT_RECORDS_VERSION: Final = 1
+LIVE_COLOURS: Final = ("a", "b")
 MAX_SLOT_RECORD_BYTES: Final = 64 * 1024
 # The broker runs as this account, and writes its records directory (services/broker slotRecords.ts,
 # mode 0644, swapped in by rename). The export reads the file as root and accepts only this account.
@@ -197,6 +198,7 @@ class Request:
     erasure_date: str
     port: int
     reference: str
+    colour: str = ""
 
 
 # Runs one fixed argument list with a fixed environment, with the program's own standard streams,
@@ -468,10 +470,11 @@ class ApprovedRequest:
 
 @dataclass(frozen=True)
 class SlotRecord:
-    """The host's own record of a slot: the demo it holds and the loopback port it uses."""
+    """The host's own record of a slot: the demo it holds, the live colour's port and the live colour."""
 
     demo_id: str
     port: int
+    colour: str
 
 
 def parse_approved_request(original: str | None) -> ApprovedRequest:
@@ -594,7 +597,20 @@ def read_slot_record(paths: Paths, slot: str) -> SlotRecord:
         raise RefusalError("no-demo-id", EXIT_NOT_READY)
     if not isinstance(demo_id, str) or re.fullmatch(ID_PATTERN, demo_id) is None:
         raise RefusalError("no-slot-record", EXIT_NOT_READY)
-    return SlotRecord(demo_id=demo_id, port=port)
+    colour = entry.get("colour")
+    if colour not in LIVE_COLOURS:
+        raise RefusalError("no-slot-record", EXIT_NOT_READY)
+    return SlotRecord(demo_id=demo_id, port=port, colour=colour)
+
+
+def _same_slot(paths: Paths, slot: str, record: SlotRecord) -> bool:
+    """Whether the slot's record still says what it said: same demo id, port and live colour. A
+    record that cannot be read now is not the same."""
+    try:
+        now = read_slot_record(paths, slot)
+    except RefusalError:
+        return False
+    return (now.demo_id, now.port, now.colour) == (record.demo_id, record.port, record.colour)
 
 
 def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -737,6 +753,8 @@ def build_approved_argv(paths: Paths, request: Request, document: ApprovalDocume
         document.promotion_id,
         "--approval-recipient",
         document.recipient,
+        "--live-colour",
+        request.colour,
     ]
 
 
@@ -774,16 +792,23 @@ def serve_approved(
         erasure_date=erasure_date_for(current),
         port=record.port,
         reference=document.consent_record_id,
+        colour=record.colour,
     )
     check_ready(paths, request)
     if not _drained(paths, approved.slot):
         raise RefusalError("not-drained", EXIT_REFUSED)
     descriptor = take_lock(paths.lock)
     try:
+        # The record is read again right before the bundler reads the container, and after it.
+        if not _same_slot(paths, request.slot, record):
+            raise RefusalError("record-changed", EXIT_REFUSED)
         argv = build_approved_argv(paths, request, document)
         before = _archives(paths)
         log(f"started approved slot={request.slot} attempt={approved.attempt}")
         status = exit_status_of(runner(argv, CHILD_ENVIRONMENT))
+        if status == EXIT_EXPORTED and not _same_slot(paths, request.slot, record):
+            _discard_new_archives(paths, before)
+            raise RefusalError("record-changed", EXIT_REFUSED)
         if status == EXIT_EXPORTED:
             figures = record_finished(
                 paths, request.slot, approved.attempt, document, current, before, log

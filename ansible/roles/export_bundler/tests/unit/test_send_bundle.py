@@ -46,6 +46,7 @@ class SendFixture(Scratch):
     def write_slot_record(self, entries: dict[str, object]) -> None:
         """The broker's record, as the broker writes it: version 1 at the top, mode 0644."""
         slots = f"{self.paths.records_dir}/{entry.SLOT_RECORDS_NAME}"
+        entries = {k: {"colour": "a", **v} for k, v in entries.items()}
         with open(slots, "w", encoding="utf-8") as handle:
             json.dump({"version": entry.SLOT_RECORDS_VERSION, **entries}, handle)
         os.chmod(slots, 0o644)
