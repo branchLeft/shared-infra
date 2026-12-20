@@ -217,7 +217,7 @@ control_plane_legacy_hba_file: '{{ control_plane_project_dir }}/pg_hba.conf'
 # home, read here with default(false) because the role that holds it runs earlier on ops1 and a role
 # imports no role (ANS-12). Off, none of what follows is delivered or made: the access rules are the
 # stack's own file, no override file is delivered, and no directory is made.
-control_plane_controller_socket_enabled: "{{ control_plane_db_controller_enabled | default(false) | ansible.builtin.bool }}"
+control_plane_controller_socket_enabled: '{{ control_plane_db_controller_enabled | default(false) | ansible.builtin.bool }}'
 # The host's end of the socket. A directory of its own, so that closing it closes nothing else. The
 # database image's user (postgres:17-alpine, uid 70) owns it, because the server makes the socket in it, and
 # the controller's group may open it and nobody else: mode 0710 (search, no listing, for the group).
@@ -231,7 +231,7 @@ control_plane_controller_socket_dir_mode: '0710'
 # The service is a container, so its directory is one of its own, owned by the database's user and closed
 # but to the image's group (1000), which the service runs as and which also reads its password file. Off, no
 # directory is made and nothing below is delivered.
-control_plane_api_socket_enabled: "{{ control_plane_db_api_enabled | default(false) | ansible.builtin.bool }}"
+control_plane_api_socket_enabled: '{{ control_plane_db_api_enabled | default(false) | ansible.builtin.bool }}'
 control_plane_api_socket_dir: /var/lib/branchleft/control-plane-db-api-socket
 control_plane_api_socket_owner: '70'
 control_plane_api_socket_group: '1000'
