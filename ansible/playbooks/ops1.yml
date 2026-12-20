@@ -136,5 +136,9 @@
     - role: ../roles/node_runtime # noqa: role-name[path]
     - role: ../roles/ring_controller_host # noqa: role-name[path]
     - role: ../roles/provisioning_controller_host # noqa: role-name[path]
+    # Off until ops1_image_push_command is set: with the empty default the role does not run at all,
+    # so ops1 gets no key, directory, copy, unit or timer change.
+    - role: ../roles/ops1_image_push # noqa: role-name[path]
+      when: ops1_image_push_command | default([]) | length > 0
     - role: ../roles/health_collector_host # noqa: role-name[path]
     - role: ../roles/broker_tunnel_client # noqa: role-name[path]
