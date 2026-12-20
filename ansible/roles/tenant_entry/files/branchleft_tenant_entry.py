@@ -277,6 +277,12 @@ SIDECAR_LIMIT: Final = 4096
 STACK_FILE_LIMIT: Final = 256 * 1024
 IMPORT_HEADER_KEYS: Final = frozenset({"promotion", "colour", "demo_origin", "sha256", "length"})
 SIDECAR_KEYS: Final = frozenset({"slug", "promotion", "public", "expires"})
+# The awaiting-import record (one per slug): "awaiting" until the import passes, then "passed". It
+# is never removed. `report` holds the lines the import printed, so a repeated import returns them.
+AWAITING_DIR_MODE: Final = 0o700
+AWAITING_LIMIT: Final = 8192
+AWAITING_KEYS: Final = frozenset({"slug", "promotion", "state", "report"})
+AWAITING_STATES: Final = frozenset({"awaiting", "passed"})
 PROMOTION_PATTERN: Final = re.compile(r"\A[a-z0-9][a-z0-9-]{0,62}\Z")
 SHA256_HEX_PATTERN: Final = re.compile(r"\A[0-9a-f]{64}\Z")
 AGE_PUBLIC_PATTERN: Final = re.compile(r"\Aage1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}\Z")
@@ -367,6 +373,7 @@ class Paths:
     registry_config: str = "/etc/branchleft/registry/docker"
     node: str = "/usr/local/lib/branchleft-tenant-entry/node/bin/node"
     import_dir: str = "/var/lib/branchleft/tenant-entry/import"
+    awaiting_dir: str = "/var/lib/branchleft/tenant-entry/awaiting"
     age: str = "/usr/bin/age"
     age_keygen: str = "/usr/bin/age-keygen"
     root_uid: int = 0
@@ -1632,15 +1639,132 @@ def require_age(host: Host) -> None:
         refuse("age-missing")
 
 
+def awaiting_path(host: Host, slug: str) -> str:
+    return os.path.join(host.paths.awaiting_dir, f"{slug}.json")
+
+
+def check_awaiting_dir(host: Host) -> None:
+    """The awaiting directory is root's and private; created on first use, mode 0700."""
+    path = host.paths.awaiting_dir
+    if not os.path.lexists(path):
+        os.mkdir(path, AWAITING_DIR_MODE)
+        os.chmod(path, AWAITING_DIR_MODE)
+    info = os.lstat(path)
+    if (
+        not stat.S_ISDIR(info.st_mode)
+        or info.st_uid != host.paths.root_uid
+        or stat.S_IMODE(info.st_mode) != AWAITING_DIR_MODE
+    ):
+        refuse("record-unreadable")
+
+
+def write_record(host: Host, slug: str, record: Mapping[str, object]) -> None:
+    """Write the record whole, sync it, rename it into place, and sync the directory."""
+    check_awaiting_dir(host)
+    data = (json.dumps(dict(record), sort_keys=True) + "\n").encode("utf-8")
+    fd, temp = tempfile.mkstemp(dir=host.paths.awaiting_dir, prefix=".record-")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, awaiting_path(host, slug))
+        dir_fd = os.open(host.paths.awaiting_dir, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temp)
+        raise
+
+
+def read_awaiting(host: Host, slug: str) -> dict[str, object] | None:
+    """The slug's record: None when there is none; a refusal when it cannot be trusted."""
+    path = awaiting_path(host, slug)
+    if not os.path.lexists(path):
+        return None
+    if not file_is_closed(host, path):
+        refuse("record-unreadable")
+    try:
+        with open(path, "rb") as handle:
+            raw = handle.read(AWAITING_LIMIT + 1)
+        parsed: object = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicate_keys)
+    except (OSError, ValueError, RecursionError):
+        refuse("record-unreadable")
+    if (
+        len(raw) > AWAITING_LIMIT
+        or not isinstance(parsed, dict)
+        or set(parsed) != AWAITING_KEYS
+        or parsed["slug"] != slug
+        or not isinstance(parsed["promotion"], str)
+        or PROMOTION_PATTERN.match(parsed["promotion"]) is None
+        or parsed["state"] not in AWAITING_STATES
+        or not isinstance(parsed["report"], list)
+        or not all(isinstance(line, str) for line in parsed["report"])
+    ):
+        refuse("record-unreadable")
+    return parsed
+
+
+def require_awaiting(host: Host, slug: str, promotion: str) -> dict[str, object]:
+    """The record a site may be imported into: this slug's, for this promotion, never removed."""
+    record = read_awaiting(host, slug)
+    if record is None:
+        refuse("no-awaiting-record")
+    if record["promotion"] != promotion:
+        refuse("promotion-mismatch")
+    return record
+
+
+def step_await_import(host: Host, slug: str) -> list[str]:
+    """Record that this site is made for a promotion, before its first deploy.
+
+    Only for a claimed slug with no compose file yet: a site already deployed cannot take a record.
+    The record moves from awaiting to passed later and is never removed.
+    """
+    payload = read_payload(host, frozenset({"promotion"}))
+    promotion = text_field(payload, "promotion", PROMOTION_PATTERN)
+    require_claimed(host, slug)
+    if os.path.lexists(compose_path(host, slug)):
+        refuse("already-deployed")
+    record = read_awaiting(host, slug)
+    if record is not None:
+        if record["promotion"] == promotion:
+            return [f"state={record['state']} promotion={promotion}"]
+        refuse("awaiting-exists")
+    write_record(
+        host,
+        slug,
+        {"slug": slug, "promotion": promotion, "state": "awaiting", "report": []},
+    )
+    return [f"state=awaiting promotion={promotion}"]
+
+
+def step_import_status(host: Host, slug: str) -> list[str]:
+    """Read-only: the slug's record state, for the controller to decide a publish. Never changes."""
+    record = read_awaiting(host, slug)
+    if record is None:
+        return ["state=none"]
+    return [f"state={record['state']} promotion={record['promotion']}"]
+
+
 def step_import_key(host: Host, slug: str) -> list[str]:
     """Make this slug's one-time key for one promotion. Only the public half is printed."""
     require_enabled(host, slug)
     payload = read_payload(host, frozenset({"promotion"}))
     promotion = text_field(payload, "promotion", PROMOTION_PATTERN)
+    if require_awaiting(host, slug, promotion)["state"] != "awaiting":
+        refuse("record-passed")
     check_import_dir(host)
     sweep_expired_keys(host)
     require_age(host)
-    remove_key(host, slug)  # a later key replaces an earlier one
+    # A live key is never replaced: another request's key would be destroyed. It stays until its
+    # import uses it or it expires.
+    if read_sidecar(host, slug) is not None:
+        refuse("key-in-use")
+    remove_key(host, slug)
     try:
         outcome = host.runner([host.paths.age_keygen, "-o", key_path(host, slug)], None)
     except FailedError:
@@ -1771,6 +1895,11 @@ def step_import(host: Host, slug: str) -> list[str]:
     check_import_dir(host)
     sweep_expired_keys(host)
     header = read_import_header(host)
+    awaiting = require_awaiting(host, slug, cast(str, header["promotion"]))
+    if awaiting["state"] == "passed":
+        # A repeated import after a pass changes nothing and returns what the pass recorded.
+        remove_key(host, slug)
+        return list(cast(list[str], awaiting["report"]))
     record = read_sidecar(host, slug)
     if record is None or not file_is_closed(host, key_path(host, slug)):
         refuse("key-missing")
@@ -1816,6 +1945,12 @@ def step_import(host: Host, slug: str) -> list[str]:
         refusal = RUNNER_REFUSAL.search(outcome.stderr)
         fail("import", f"step={refusal.group(1)}" if refusal else "")
     lines = report_lines(outcome.stdout)
+    # The pass is written and synced before the reply, and before the key goes: a host that dies
+    # between the two keeps the record awaiting and the key, and the controller asks again.
+    try:
+        write_record(host, slug, {**awaiting, "state": "passed", "report": lines})
+    except OSError:
+        fail("record")
     remove_key(host, slug)
     return lines
 
@@ -1833,6 +1968,8 @@ STEPS: Final[dict[str, Step]] = {
     "restack": step_restack,
     "import-key": step_import_key,
     "import": step_import,
+    "await-import": step_await_import,
+    "import-status": step_import_status,
 }
 VERBS: Final = frozenset(STEPS)
 
