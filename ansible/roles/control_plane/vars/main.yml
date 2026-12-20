@@ -227,9 +227,10 @@ control_plane_controller_socket_group: provisioning-controller
 control_plane_controller_socket_dir_mode: '0710'
 # The access rules the database reads, and the file the database's compose project merges. The
 # rules differ from the stack's own by the one rule for the controller's login; a test holds that.
-control_plane_hba_source: >-
-  {{ 'stack/controller/postgres/pg_hba.conf' if (control_plane_controller_socket_enabled | ansible.builtin.bool)
-     else 'stack/postgres/pg_hba.conf' }}
+# The stack's own rules unless the switch is on, when the task below the group check sets the
+# variable to the second path (a plain value here, so the plan-diff scan's test can read the file).
+control_plane_hba_source: stack/postgres/pg_hba.conf
+control_plane_hba_source_controller: stack/controller/postgres/pg_hba.conf
 control_plane_controller_override_source: stack/controller/compose.override.yml
 control_plane_controller_override_file: '{{ control_plane_project_dir }}/compose.override.yml'
 

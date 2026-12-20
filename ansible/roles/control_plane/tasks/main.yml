@@ -478,6 +478,11 @@
       role makes the account and its group; apply it first, then switch the socket on. Nothing was made.
   when: control_plane_controller_socket_enabled | ansible.builtin.bool
 
+- name: Choose the access rules that carry the controller's one rule
+  ansible.builtin.set_fact:
+    control_plane_hba_source: '{{ control_plane_hba_source_controller }}'
+  when: control_plane_controller_socket_enabled | ansible.builtin.bool
+
 - name: Make the directory the database's controller socket lives in, closed to every account but the controller's
   ansible.builtin.file:
     path: '{{ control_plane_controller_socket_dir }}'

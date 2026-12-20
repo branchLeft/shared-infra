@@ -1629,3 +1629,18 @@ class LookLoginGateTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ControllerSwitchTests(unittest.TestCase):
+    """The controller's login is kept only while its one switch is on, and the switch is off."""
+
+    def test_the_switch_is_a_constant_and_off(self) -> None:
+        self.assertIs(False, _vars()["control_plane_db_controller_enabled"])
+        defaults = (ROLE / "defaults" / "main.yml").read_text(encoding="utf-8")
+        self.assertNotIn("control_plane_db_controller_enabled", defaults)
+
+    def test_the_logins_kept_are_the_three_unless_the_switch_is_on(self) -> None:
+        text = str(_vars()["control_plane_db_principal_logins"])
+        self.assertIn("control_plane_db_controller_logins if", text)
+        self.assertIn("control_plane_db_controller_enabled | ansible.builtin.bool) else []", text)
+        self.assertEqual(3, len(cast(list[object], _vars()["control_plane_db_new_logins"])))

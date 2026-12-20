@@ -172,10 +172,22 @@ class HbaTests(unittest.TestCase):
         )
 
     def test_the_rule_is_delivered_only_while_the_switch_is_on(self) -> None:
-        source = str(_vars("control_plane")["control_plane_hba_source"])
-        self.assertIn("stack/controller/postgres/pg_hba.conf", source)
-        self.assertIn("if (control_plane_controller_socket_enabled | ansible.builtin.bool)", source)
-        self.assertIn("else 'stack/postgres/pg_hba.conf'", source)
+        variables = _vars("control_plane")
+        self.assertEqual("stack/postgres/pg_hba.conf", variables["control_plane_hba_source"])
+        self.assertEqual(
+            "stack/controller/postgres/pg_hba.conf",
+            variables["control_plane_hba_source_controller"],
+        )
+        chosen = _tasks("control_plane")[
+            "Choose the access rules that carry the controller's one rule"
+        ]
+        self.assertEqual(
+            {"control_plane_hba_source": "{{ control_plane_hba_source_controller }}"},
+            chosen["ansible.builtin.set_fact"],
+        )
+        self.assertEqual(
+            "control_plane_controller_socket_enabled | ansible.builtin.bool", chosen["when"]
+        )
         # The delivery task's destination is the stack's own file whichever source is used.
         text = (ROLE / "tasks" / "main.yml").read_text(encoding="utf-8")
         self.assertIn("src: '{{ control_plane_hba_source }}'", text)
