@@ -1,7 +1,8 @@
 # hetzner-host changesets
 
-Every pull request that changes what ships from `hetzner-host/` adds one changeset file here.
-Test files and markdown do not ship and need none.
+Every pull request that changes anything under `hetzner-host/` adds one changeset file here.
+The `hetzner-host changeset gate` CI check (`scripts/hetzner_host_changeset_gate.py`) refuses
+it otherwise. An empty changeset is the no-release marker.
 
 ## Writing a changeset
 
