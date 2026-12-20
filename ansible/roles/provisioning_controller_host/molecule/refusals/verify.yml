@@ -101,17 +101,7 @@
         restore:
           - [rm, -f, /var/lib/branchleft/provisioning-controller/inputs]
           - [rmdir, /root/linked-inputs]
-          - [
-              install,
-              -d,
-              -o,
-              provisioning-controller,
-              -g,
-              provisioning-controller,
-              -m,
-              '0700',
-              /var/lib/branchleft/provisioning-controller/inputs,
-            ]
+          - [install, -d, -o, provisioning-controller, -g, provisioning-controller, -m, '0700', /var/lib/branchleft/provisioning-controller/inputs]
         expect: '/var/lib/branchleft/provisioning-controller/inputs already exists as a link'
         modes:
           - path: /root/linked-inputs
@@ -126,17 +116,7 @@
         restore:
           - [rm, -f, /var/lib/branchleft/provisioning-controller/escrow]
           - [rmdir, /root/linked-escrow]
-          - [
-              install,
-              -d,
-              -o,
-              provisioning-controller,
-              -g,
-              provisioning-controller,
-              -m,
-              '0700',
-              /var/lib/branchleft/provisioning-controller/escrow,
-            ]
+          - [install, -d, -o, provisioning-controller, -g, provisioning-controller, -m, '0700', /var/lib/branchleft/provisioning-controller/escrow]
         expect: '/var/lib/branchleft/provisioning-controller/escrow already exists as a link'
         modes:
           - path: /root/linked-escrow
@@ -151,17 +131,7 @@
         restore:
           - [rm, -f, /var/lib/branchleft/provisioning-controller/handover]
           - [rmdir, /root/linked-handover]
-          - [
-              install,
-              -d,
-              -o,
-              provisioning-controller,
-              -g,
-              provisioning-controller,
-              -m,
-              '0750',
-              /var/lib/branchleft/provisioning-controller/handover,
-            ]
+          - [install, -d, -o, provisioning-controller, -g, provisioning-controller, -m, '0750', /var/lib/branchleft/provisioning-controller/handover]
         expect: '/var/lib/branchleft/provisioning-controller/handover already exists as a link'
         modes:
           - path: /root/linked-handover
