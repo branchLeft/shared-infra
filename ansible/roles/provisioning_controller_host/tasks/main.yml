@@ -294,6 +294,8 @@
     owner: '{{ provisioning_controller_host_account }}'
     group: '{{ provisioning_controller_host_account }}'
     mode: '0700'
+    # A link at any of these paths is refused rather than followed.
+    follow: false
   loop:
     - '{{ provisioning_controller_host_state_dir }}'
     - '{{ provisioning_controller_host_inputs_dir }}'
@@ -309,6 +311,8 @@
     owner: '{{ provisioning_controller_host_account }}'
     group: '{{ provisioning_controller_host_account }}'
     mode: '0750'
+    # A link at this path is refused rather than followed.
+    follow: false
   when: provisioning_controller_host_account_present
 
 # --- The ssh key. One module makes it inside one process and never returns a private byte, so

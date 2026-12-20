@@ -92,6 +92,48 @@
           - [chmod, '0755', /etc/branchleft]
         expect: "A parent directory of the role is missing, is a link, is not root's or can be changed by others. The role does not make or change it."
 
+      # A link where the entry inputs directory belongs: the role refuses it.
+      - name: a link where the entry inputs directory belongs
+        commands:
+          - [mkdir, -m, '0755', /root/linked-inputs]
+          - [rm, -rf, /var/lib/branchleft/provisioning-controller/inputs]
+          - [ln, -s, /root/linked-inputs, /var/lib/branchleft/provisioning-controller/inputs]
+        restore:
+          - [rm, -f, /var/lib/branchleft/provisioning-controller/inputs]
+          - [rmdir, /root/linked-inputs]
+        expect: '/var/lib/branchleft/provisioning-controller/inputs already exists as a link'
+        modes:
+          - path: /root/linked-inputs
+            mode: '0755'
+
+      # A link where the escrow directory belongs: the role refuses it.
+      - name: a link where the escrow directory belongs
+        commands:
+          - [mkdir, -m, '0755', /root/linked-escrow]
+          - [rm, -rf, /var/lib/branchleft/provisioning-controller/escrow]
+          - [ln, -s, /root/linked-escrow, /var/lib/branchleft/provisioning-controller/escrow]
+        restore:
+          - [rm, -f, /var/lib/branchleft/provisioning-controller/escrow]
+          - [rmdir, /root/linked-escrow]
+        expect: '/var/lib/branchleft/provisioning-controller/escrow already exists as a link'
+        modes:
+          - path: /root/linked-escrow
+            mode: '0755'
+
+      # A link where the database hand-over directory belongs: the role refuses it.
+      - name: a link where the database hand-over directory belongs
+        commands:
+          - [mkdir, -m, '0755', /root/linked-handover]
+          - [rm, -rf, /var/lib/branchleft/provisioning-controller/handover]
+          - [ln, -s, /root/linked-handover, /var/lib/branchleft/provisioning-controller/handover]
+        restore:
+          - [rm, -f, /var/lib/branchleft/provisioning-controller/handover]
+          - [rmdir, /root/linked-handover]
+        expect: '/var/lib/branchleft/provisioning-controller/handover already exists as a link'
+        modes:
+          - path: /root/linked-handover
+            mode: '0755'
+
       # --- The inputs, each refused before anything is changed, with no value in the message.
       - name: a digest in capitals
         vars:
