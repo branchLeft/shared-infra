@@ -678,6 +678,46 @@ function sessionVerification(site: EdgeSite, upstream: string): string[] | undef
 // must stay commensurable with tmpfs ceiling. See render.md §"BINARY_SIZE regex".
 const BINARY_SIZE = /^[1-9][0-9]*(KiB|MiB|GiB)$/;
 
+// Ghost's JSON routes take a smaller body than the site-wide ceiling. The members API
+// (sign-up, magic links, comments, the payment webhook) carries short requests. The Admin
+// API's JSON routes carry posts and settings. Uploads and the content import keep the site
+// ceiling: each is listed in GHOST_ADMIN_UPLOAD_PATHS and never reaches the smaller cap.
+const GHOST_MEMBERS_BODY_MAX = '1MiB';
+const GHOST_ADMIN_JSON_BODY_MAX = '8MiB';
+const GHOST_ADMIN_UPLOAD_PATHS = [
+  '/ghost/api/admin/images/upload*',
+  '/ghost/api/admin/media/upload*',
+  '/ghost/api/admin/files/upload*',
+  '/ghost/api/admin/themes/upload*',
+  '/ghost/api/admin/members/upload*',
+  '/ghost/api/admin/db*',
+];
+
+/** Named matchers for the two smaller Ghost body caps, defined at site-block scope. */
+export function ghostBodyCapMatchers(): string[] {
+  return [
+    '@members_body {',
+    '\tpath /members/*',
+    '}',
+    '@admin_json_body {',
+    '\tpath /ghost/api/*',
+    `\tnot path ${GHOST_ADMIN_UPLOAD_PATHS.join(' ')}`,
+    '}',
+  ];
+}
+
+/** The two `request_body` directives that use those matchers; each is smaller than the site cap. */
+export function ghostBodyCapDirectives(): string[] {
+  return [
+    'request_body @members_body {',
+    `\tmax_size ${GHOST_MEMBERS_BODY_MAX}`,
+    '}',
+    'request_body @admin_json_body {',
+    `\tmax_size ${GHOST_ADMIN_JSON_BODY_MAX}`,
+    '}',
+  ];
+}
+
 function requestBodyDirective(site: EdgeSite): string[] {
   const size = site.requestBodyMaxSize;
 
@@ -1065,6 +1105,7 @@ function siteBlock(site: EdgeSite, hostnames: string[], posture: EdgePosture): B
   body.push(...ghostSetupMatcher());
   body.push(...breakGlassStripMatcher());
   const isGhost = site.backend === 'ghost';
+  if (isGhost) body.push(...ghostBodyCapMatchers());
   body.push(
     'route {',
     // Ahead of everything else, including request_body -- see hstsDirective's
@@ -1076,6 +1117,7 @@ function siteBlock(site: EdgeSite, hostnames: string[], posture: EdgePosture): B
     // Why: does not terminate handler chain; ordering buys tidiness only. AppSec
     // caps at appsec_max_body_bytes anyway. See render.md §"siteBlock: request_body ordering".
     ...requestBodyDirective(site).map((line) => `\t${line}`),
+    ...(isGhost ? ghostBodyCapDirectives() : []).map((line) => `\t${line}`),
     ...(pathRoute?.bodyCap ?? []).map((line) => `\t${line}`),
     ...protectionChain(posture, `${site.name}_per_ip`, {
       appsec: pathExemption ? 'except-authoring' : 'all',
