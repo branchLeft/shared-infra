@@ -22,6 +22,7 @@ import fcntl
 import json
 import os
 import re
+import select
 import signal
 import subprocess
 import sys
@@ -84,7 +85,7 @@ CHILD_ENVIRONMENT: Final[Mapping[str, str]] = {
     "LANG": "C.UTF-8",
 }
 
-# The approved-export verb stays off until the bundler that carries the approval gate is released and
+# The approved-export verb stays off until the bundler that carries the approval gate is released an
 # pinned. Off, it refuses before it reads the document.
 APPROVED_ENABLED: Final = False
 APPROVED_COMMAND_WORD: Final = "export-approved"
@@ -113,6 +114,8 @@ APPROVED_REQUEST_PATTERN: Final = re.compile(
     rf"\Aexport-approved (?P<slot>{SLOT_PATTERN})"
     rf" (?P<attempt>{ATTEMPT_PATTERN})\Z"
 )
+# How long the approved verb waits for the document after the attempt is recorded.
+DOCUMENT_WAIT_SECONDS: Final = 30.0
 # One file per attempt under the state directory: the file's existence is the record it was used.
 ATTEMPTS_DIR: Final = "attempts"
 # The host's own slot records, root-only: each slot's demo id and loopback port.
@@ -353,6 +356,9 @@ def serve(
     Raises:
         RefusalError: the request is refused, or the host is not ready, or an export is running.
     """
+    if paths.approved_enabled:
+        # With the approved verb on, the old verb is refused: nothing exports without an approval.
+        raise RefusalError("superseded-by-approval", EXIT_REFUSED)
     request = parse_request(environment.get("SSH_ORIGINAL_COMMAND"))
     check_ready(paths, request)
     descriptor = take_lock(paths.lock)
@@ -556,7 +562,7 @@ def parse_document(
     )
 
 
-def record_attempt(paths: Paths, attempt: str, slot: str, now: datetime.datetime) -> None:
+def record_attempt(paths: Paths, attempt: str, slot: str) -> None:
     """Record the attempt durably (written and synced) before anything is read. An attempt is used
     once: a second use is refused as a replay, and nothing else runs.
 
@@ -566,6 +572,8 @@ def record_attempt(paths: Paths, attempt: str, slot: str, now: datetime.datetime
     directory = f"{paths.state_dir}/{ATTEMPTS_DIR}"
     try:
         os.makedirs(directory, mode=0o700, exist_ok=True)
+        # The directory's name lives in its parent: sync that too, so the first record is durable.
+        _sync_directory(paths.state_dir)
         descriptor = os.open(
             f"{directory}/{attempt}",
             os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
@@ -575,11 +583,15 @@ def record_attempt(paths: Paths, attempt: str, slot: str, now: datetime.datetime
         raise RefusalError("replayed", EXIT_REFUSED) from None
     except OSError:
         raise RefusalError("no-record", EXIT_NOT_READY) from None
-    with os.fdopen(descriptor, "w", encoding="utf-8") as record:
-        record.write(f"slot={slot} recorded_at={now.strftime('%Y-%m-%dT%H:%M:%SZ')}\n")
-        record.flush()
-        os.fsync(record.fileno())
-    _sync_directory(directory)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as record:
+            record.write(f"slot={slot}\n")
+            record.flush()
+            os.fsync(record.fileno())
+        _sync_directory(directory)
+    except OSError:
+        # The name exists, so the attempt counts as used; nothing runs.
+        raise RefusalError("no-record", EXIT_NOT_READY) from None
 
 
 def _sync_directory(path: str) -> None:
@@ -630,9 +642,10 @@ def serve_approved(
         raise RefusalError("not-enabled", EXIT_NOT_READY)
     approved = parse_approved_request(environment.get("SSH_ORIGINAL_COMMAND"))
     record = read_slot_record(paths, approved.slot)
-    current = now()
-    record_attempt(paths, approved.attempt, approved.slot, current)
+    record_attempt(paths, approved.attempt, approved.slot)
     raw = stdin(MAX_DOCUMENT_BYTES + 1)
+    # The clock is read once the document has arrived: a document that expired in the wait fails.
+    current = now()
     document = parse_document(raw, approved, record, current)
     request = Request(
         slot=approved.slot,
@@ -653,9 +666,34 @@ def serve_approved(
         os.close(descriptor)
 
 
+def read_document(fd: int, limit: int, timeout_seconds: float = DOCUMENT_WAIT_SECONDS) -> bytes:
+    """Up to `limit` bytes from `fd`, waiting at most `timeout_seconds` in all; the caller refuses a
+    longer document. A document that never arrives is refused `document-timeout`.
+
+    Raises:
+        RefusalError: nothing arrives in time.
+    """
+    chunks: list[bytes] = []
+    received = 0
+    deadline = datetime.datetime.now(UTC).timestamp() + timeout_seconds
+    while received <= limit:
+        remaining = deadline - datetime.datetime.now(UTC).timestamp()
+        if remaining <= 0:
+            raise RefusalError("document-timeout", EXIT_REFUSED)
+        ready, _, _ = select.select([fd], [], [], remaining)
+        if not ready:
+            raise RefusalError("document-timeout", EXIT_REFUSED)
+        chunk = os.read(fd, limit + 1 - received)
+        if chunk == b"":
+            break
+        chunks.append(chunk)
+        received += len(chunk)
+    return b"".join(chunks)
+
+
 def read_stdin(limit: int) -> bytes:
-    """Up to `limit` bytes from standard input; the caller refuses a longer document."""
-    return sys.stdin.buffer.read(limit)
+    """The approval document from standard input, bounded in time and size."""
+    return read_document(sys.stdin.fileno(), limit)
 
 
 if __name__ == "__main__":
