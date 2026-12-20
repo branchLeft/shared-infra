@@ -195,6 +195,7 @@ class Call:
     argv: list[str]
     stdin: bytes | None
     template_text: str | None = None
+    timeout: float = 0.0
 
 
 class FakeHost:
@@ -207,6 +208,7 @@ class FakeHost:
         self.opt = root / "opt"
         self.entry = self.etc / "tenant-entry"
         self.paths = entry.Paths(
+            env="/fake/env",
             etc_dir=str(self.etc),
             opt_dir=str(self.opt),
             entry_dir=str(self.entry),
@@ -244,11 +246,17 @@ class FakeHost:
         self.slot_returncode = 0
         self.containers = CONTAINER_ID
         self.owner_returncode = 0
+        # Image references the host's local store holds, and whether a pull succeeds.
+        self.images: set[str] = set()
+        self.pull_returncode = 0
+        self.pull_stopped = False
         self.log: list[str] = []
 
-    def runner(self, argv: Sequence[str], stdin: bytes | None) -> entry.Outcome:
-        """Answer as each downstream program would, and record the call."""
-        call = Call(list(argv), stdin)
+    def runner(
+        self, argv: Sequence[str], stdin: bytes | None, timeout: float = entry.STEP_TIMEOUT_SECONDS
+    ) -> entry.Outcome:
+        """Answer as each downstream program would, and record the call and its limit."""
+        call = Call(list(argv), stdin, timeout=timeout)
         self.calls.append(call)
         program, args = argv[0], list(argv[1:])
         if program == "/fake/volume":
@@ -259,11 +267,29 @@ class FakeHost:
             return self.systemctl(args)
         if program == "/fake/slot":
             return self.slot(args, stdin)
+        if program == "/fake/env":
+            # `env DOCKER_CONFIG=DIR docker ...`: the config must be the registry key's directory.
+            self.case.assertEqual(args[0], "DOCKER_CONFIG=/etc/branchleft/registry/docker")
+            self.case.assertEqual(args[1], "/fake/docker")
+            return self.docker(args[2:])
         if program == "/fake/docker":
-            return entry.Outcome(0, self.containers + "\n" if self.containers else "", "")
+            return self.docker(args)
         if program == "/fake/node":
             return entry.Outcome(self.owner_returncode, '{"created":true}\n', "")
         self.case.fail(f"an unexpected program ran: {program}")
+
+    def docker(self, args: list[str]) -> entry.Outcome:
+        if args[:2] == ["image", "inspect"]:
+            return entry.Outcome(0 if args[-1] in self.images else 1, "", "")
+        if args[0] == "pull":
+            self.case.assertEqual(args[1:-1], ["--quiet"])
+            if self.pull_stopped:
+                # What the runner does when its limit ends the pull: the step fails, nothing kept.
+                raise entry.FailedError("timeout")
+            if self.pull_returncode == 0:
+                self.images.add(args[-1])
+            return entry.Outcome(self.pull_returncode, "", "EXAMPLE pull refusal")
+        return entry.Outcome(0, self.containers + "\n" if self.containers else "", "")
 
     def volume(self, args: list[str]) -> entry.Outcome:
         if args == ["--list-claims"]:
@@ -2043,6 +2069,144 @@ class StatusTests(EntryTestCase):
         )
 
 
+IMAGE_REF = f"ghcr.io/branchleft/ghost-tenant@{IMAGE_DIGEST}"
+
+
+class ImageTests(EntryTestCase):
+    """`prefetch` pulls one digest and nothing else; `status` adds one presence line on request."""
+
+    def prefetch(self, text: bytes) -> tuple[int, str, str]:
+        return self.host.request(f"prefetch {SLUG}", raw=text)
+
+    def test_prefetch_pulls_the_digest_with_the_registry_key_and_prints_one_code(self) -> None:
+        code, out, err = self.prefetch((IMAGE_REF + "\n").encode())
+        self.assertEqual((code, out, err), (entry.EXIT_DONE, "prefetch=done\n", ""))
+        self.assertEqual(len(self.host.calls), 1)
+        self.assertEqual(
+            self.host.calls[0].argv,
+            [
+                "/fake/env",
+                "DOCKER_CONFIG=/etc/branchleft/registry/docker",
+                "/fake/docker",
+                "pull",
+                "--quiet",
+                IMAGE_REF,
+            ],
+        )
+        self.assertIsNone(self.host.calls[0].stdin)
+
+    def test_prefetch_accepts_the_line_without_its_newline(self) -> None:
+        self.assertEqual(self.prefetch(IMAGE_REF.encode())[0], entry.EXIT_DONE)
+
+    def test_prefetch_refuses_anything_but_one_digest_before_any_program_runs(self) -> None:
+        # Guard: the shape check. Each case is a near miss: a tag, another repository, a digest
+        # of the wrong length or case, extra text, a second line, a carriage return, or no line.
+        digest = IMAGE_DIGEST
+        cases = {
+            "tag": b"ghcr.io/branchleft/ghost-tenant:latest\n",
+            "tag-and-digest": (IMAGE_REF + "x").encode(),
+            "other-repository": f"ghcr.io/branchleft/other@{digest}\n".encode(),
+            "other-registry": f"docker.io/branchleft/ghost-tenant@{digest}\n".encode(),
+            "short-digest": f"ghcr.io/branchleft/ghost-tenant@sha256:{'b' * 63}\n".encode(),
+            "long-digest": f"ghcr.io/branchleft/ghost-tenant@sha256:{'b' * 65}\n".encode(),
+            "upper-case-digest": f"ghcr.io/branchleft/ghost-tenant@sha256:{'B' * 64}\n".encode(),
+            "second-line": (IMAGE_REF + "\n" + IMAGE_REF + "\n").encode(),
+            "carriage-return": (IMAGE_REF + "\r\n").encode(),
+            "blank-line": (IMAGE_REF + "\n\n").encode(),
+            "empty": b"\n",
+            "not-utf8": b"\xff\xfe",
+            "too-long": b"a" * (entry.IMAGE_LINE_LIMIT + 1),
+        }
+        for name, text in cases.items():
+            with self.subTest(case=name):
+                self.assert_refused(self.prefetch(text), "image-reference")
+                self.assertEqual(self.host.calls, [])
+
+    def test_prefetch_with_no_reference_on_stdin_is_refused(self) -> None:
+        self.assert_refused(self.prefetch(b""), "image-reference")
+        self.assertEqual(self.host.calls, [])
+
+    def test_a_refused_reference_is_never_echoed(self) -> None:
+        code, out, err = self.prefetch(b"ghcr.io/branchleft/ghost-tenant:EXAMPLE_TAG\n")
+        self.assertEqual((code, out, err), (entry.EXIT_REFUSED, "", "refused: image-reference\n"))
+
+    def test_a_failed_pull_is_a_failed_step_with_its_own_message(self) -> None:
+        self.host.pull_returncode = 1
+        code, out, err = self.prefetch((IMAGE_REF + "\n").encode())
+        self.assertEqual(code, entry.EXIT_FAILED)
+        self.assertEqual(out, "")
+        self.assertEqual(err, "failed: pull\nEXAMPLE pull refusal\n")
+
+    def test_prefetch_has_its_own_longer_limit_and_every_other_call_keeps_the_step_limit(
+        self,
+    ) -> None:
+        # Guard: a 341 MiB first pull at 20 Mbit/s is about 143 s; the limit for it must be longer
+        # than that and no longer than the controller's transport cap (600 s). Other verbs keep 120.
+        self.assertEqual(entry.STEP_TIMEOUT_SECONDS, 120)
+        self.assertGreater(entry.PREFETCH_TIMEOUT_SECONDS, 3 * 143)
+        self.assertLessEqual(entry.PREFETCH_TIMEOUT_SECONDS, 600)
+        self.assertEqual(self.prefetch((IMAGE_REF + "\n").encode())[0], entry.EXIT_DONE)
+        self.assertEqual(self.host.calls[0].timeout, entry.PREFETCH_TIMEOUT_SECONDS)
+        self.host.images.add(IMAGE_REF)
+        self.host.request(f"status {SLUG}", raw=(IMAGE_REF + "\n").encode())
+        self.assertTrue(
+            all(call.timeout == entry.STEP_TIMEOUT_SECONDS for call in self.host.calls[1:])
+        )
+
+    def test_a_pull_stopped_by_its_limit_is_run_again_and_then_completes(self) -> None:
+        # Guard: a stopped pull is a failed step that leaves no marker or file behind, and the
+        # same request run again succeeds (docker keeps the layers it already finished).
+        before = self.host.files()
+        self.host.pull_stopped = True
+        code, out, err = self.prefetch((IMAGE_REF + "\n").encode())
+        self.assertEqual((code, out, err), (entry.EXIT_FAILED, "", "failed: timeout\n"))
+        self.assertEqual(self.host.files(), before)
+        self.host.pull_stopped = False
+        self.assertEqual(
+            self.prefetch((IMAGE_REF + "\n").encode()), (entry.EXIT_DONE, "prefetch=done\n", "")
+        )
+        self.assertIn(IMAGE_REF, self.host.images)
+
+    def test_prefetch_changes_no_slug_state_and_writes_no_file(self) -> None:
+        # Guard: prefetch is host-wide and touches nothing a site runs from.
+        before = self.host.files()
+        self.assertEqual(self.prefetch((IMAGE_REF + "\n").encode())[0], entry.EXIT_DONE)
+        self.assertEqual(self.host.files(), before)
+        self.assertEqual({call.argv[0] for call in self.host.calls}, {"/fake/env"})
+
+    def test_status_without_stdin_is_byte_for_byte_the_old_status(self) -> None:
+        self.host.claim()
+        before = len(self.host.calls)
+        code, out, _err = self.host.request(f"status {SLUG}")
+        self.assertEqual(code, entry.EXIT_DONE)
+        self.assertNotIn("image=", out)
+        self.assertFalse(any("image" in call.argv for call in self.host.calls[before:]))
+
+    def test_status_with_a_reference_adds_one_presence_line_from_the_local_store(self) -> None:
+        self.host.claim()
+        plain = self.host.request(f"status {SLUG}")[1]
+        self.host.images.add(IMAGE_REF)
+        code, out, _err = self.host.request(f"status {SLUG}", raw=(IMAGE_REF + "\n").encode())
+        self.assertEqual((code, out), (entry.EXIT_DONE, plain + "image=yes\n"))
+        self.assertEqual(
+            self.host.calls[-1].argv,
+            ["/fake/docker", "image", "inspect", "--format={{.Id}}", IMAGE_REF],
+        )
+        self.assertIsNone(self.host.calls[-1].stdin)
+        self.assertFalse(any("pull" in call.argv for call in self.host.calls))
+
+    def test_status_reports_an_absent_image_as_no(self) -> None:
+        code, out, _err = self.host.request(f"status {OTHER}", raw=(IMAGE_REF + "\n").encode())
+        self.assertEqual((code, out), (entry.EXIT_DONE, "claimed-here=no\nimage=no\n"))
+
+    def test_status_refuses_a_bad_reference_on_stdin_by_name(self) -> None:
+        self.assert_refused(
+            self.host.request(f"status {SLUG}", raw=b"ghcr.io/branchleft/ghost-tenant:latest\n"),
+            "image-reference",
+        )
+        self.assertEqual(self.host.calls, [])
+
+
 class RegisterTests(EntryTestCase):
     def test_a_register_directory_that_is_not_closed_stops_every_verb(self) -> None:
         for mode in (0o755, 0o770, 0o500):
@@ -2115,6 +2279,14 @@ class LogTests(EntryTestCase):
 
 class RealRunnerTests(unittest.TestCase):
     """The real runner, against small programs on disk: a clean environment, stdin, no shell."""
+
+    def test_a_limit_passed_to_the_runner_ends_a_slow_child_as_a_timeout(self) -> None:
+        # Guard: the per-call limit is the one the runner enforces, so `prefetch` gets its own.
+        with self.assertRaises(entry.FailedError) as caught:
+            entry.run_command(
+                [sys.executable, "-c", "import time; time.sleep(5)"], None, timeout=0.2
+            )
+        self.assertEqual(caught.exception.step, "timeout")
 
     def test_the_child_gets_the_given_stdin_and_a_clean_environment(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
