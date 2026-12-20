@@ -146,6 +146,7 @@ def run(args: list[str]) -> int:
     STATE.mkdir(parents=True, exist_ok=True)
     token_host = host_path(mounts, "/state/reconciler.pat")
     work = host_path(mounts, "/work")
+    config_host = host_path(mounts, "/config/config.json")
     entry: dict[str, object] = {
         "argv": ["docker", "run", *args],
         "env_names": sorted(env),
@@ -154,14 +155,14 @@ def run(args: list[str]) -> int:
         "token_read_only": mounts.get("/state/reconciler.pat", ("", False))[1],
         "work_mount": snapshot(str(work)) if work else {"exists": False},
     }
-    if command[:1] != ["node"] or work is None or token_host is None:
+    if command[:1] != ["node"] or work is None or token_host is None or config_host is None:
         entry["refused"] = "not the reconciler's call"
         log(entry)
         print("unexpected docker call", file=sys.stderr)
         return 125
     # The real program reads the token from the file the variable names, and nowhere else.
     token = token_host.read_text(encoding="utf-8").strip() if token_host.is_file() else ""
-    config_text = (work / "config.json").read_text(encoding="utf-8")
+    config_text = config_host.read_text(encoding="utf-8")
     entry["config"] = config_text
     config = json.loads(config_text)
     current = mode()
