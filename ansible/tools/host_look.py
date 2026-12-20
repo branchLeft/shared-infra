@@ -107,6 +107,9 @@ UNITS: Final[tuple[str, ...]] = (
     # back (a transient unit: `inactive` means no apply is waiting to be confirmed).
     "branchleft-demo-egress.service",
     "branchleft-demo-egress-revert.timer",
+    # demo1: the demo edge's unit (written by demo1_edge; it starts only once the owner's go-live
+    # has placed the live Caddyfile, so it reads inactive until then).
+    "branchleft-demo-edge.service",
     # Private-only hosts: the host-egress reconciler (default route and resolver) and its timer.
     "branchleft-host-egress.service",
     "branchleft-host-egress.timer",
