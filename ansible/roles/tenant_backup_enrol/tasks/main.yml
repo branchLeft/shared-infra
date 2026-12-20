@@ -15,18 +15,16 @@
 - name: Put the backup enrolment entry point in place
   when: tenant_backup_enrol_enabled | bool
   block:
-    - name: Refuse until the owner has given the wrapping key's public line and the spare store's credentials are sealed to this host
+    - name: Refuse until the owner has given the wrapping key's public line
       ansible.builtin.assert:
         that:
           - tenant_backup_enrol_wrapping_recipient is match('^age1[a-z0-9]{58}$')
-          - lookup('ansible.builtin.fileglob', role_path ~ '/files/spare-store.env.age') | length == 1
         quiet: true
         fail_msg: >-
-          The backup enrolment is switched on but two owner steps are not done: the wrapping key's
-          public line is not committed in defaults/main.yml, or files/spare-store.env.age (the spare
-          store's key and secret, encrypted to ops1's public key) is not committed. No value is shown.
+          The backup enrolment is switched on but the wrapping key's public line is not committed in
+          defaults/main.yml. No value is shown.
 
-    - name: Look for the host's identity that opens the sealed credentials
+    - name: Look for the host's identity
       ansible.builtin.stat:
         path: '{{ tenant_backup_enrol_host_identity }}'
       register: tenant_backup_enrol_identity_stat
@@ -73,43 +71,51 @@
         mode: '0640'
       diff: false
 
-    - name: Place the sealed spare-store credentials on the host, root's and closed to others
-      ansible.builtin.copy:
-        src: spare-store.env.age
-        dest: '{{ tenant_backup_enrol_sealed_file }}'
-        owner: root
-        group: root
-        mode: '0600'
-      diff: false
+    # The storage key is an owner-sealed value, decrypted and written root-only by host_age_identity
+    # (its host_age_identity_sealed list, one entry per value). This role only reads the two written
+    # files; it never holds the ciphertext, and it refuses by name while either is absent.
+    - name: Look for the two sealed storage-key values host_age_identity writes
+      ansible.builtin.stat:
+        path: '{{ item }}'
+      loop:
+        - '{{ tenant_backup_enrol_spare_key_id_file }}'
+        - '{{ tenant_backup_enrol_spare_secret_file }}'
+      register: tenant_backup_enrol_key_stats
 
-    # Opened only on this host, by its own identity. The output is a registered value and is never
-    # printed: no_log on the decrypt, on the fact that carries it, and on the template that writes it.
-    - name: Open the sealed spare-store credentials with this host's identity
-      ansible.builtin.command:
-        argv:
-          - age
-          - --decrypt
-          - --identity
-          - '{{ tenant_backup_enrol_host_identity }}'
-          - '{{ tenant_backup_enrol_sealed_file }}'
-      register: tenant_backup_enrol_opened
-      no_log: true
-      changed_when: false
-      diff: false
-
-    - name: Refuse unless the opened text is exactly the two credential lines
+    - name: Refuse until the storage key is sealed to this host and host_age_identity has written it
       ansible.builtin.assert:
         that:
-          - tenant_backup_enrol_opened.stdout_lines | length == 2
-          - tenant_backup_enrol_opened.stdout_lines[0] is match('^ENROL_BACKUP_SPARE_ACCESS_KEY_ID=[A-Za-z0-9/+=_.-]+$')
-          - tenant_backup_enrol_opened.stdout_lines[1] is match('^ENROL_BACKUP_SPARE_SECRET_ACCESS_KEY=[A-Za-z0-9/+=_.-]+$')
+          - tenant_backup_enrol_key_stats.results | map(attribute='stat') | selectattr('exists') | list | length == 2
+          - tenant_backup_enrol_key_stats.results | map(attribute='stat') | selectattr('isreg') | list | length == 2
         quiet: true
-        fail_msg: 'The sealed spare-store credentials do not hold exactly the two credential lines. No value is shown.'
+        fail_msg: >-
+          The spare store's storage key is not on this host yet: seal the access key ID and the secret to
+          this host's public key as host_age_identity_sealed entries, and commit them. Nothing is shown.
+
+    - name: Read the two storage-key values, root-only on this host
+      ansible.builtin.slurp:
+        src: '{{ item }}'
+      loop:
+        - '{{ tenant_backup_enrol_spare_key_id_file }}'
+        - '{{ tenant_backup_enrol_spare_secret_file }}'
+      register: tenant_backup_enrol_key_values
+      no_log: true
+      diff: false
+
+    - name: Refuse unless each value is one line of the expected shape
+      ansible.builtin.assert:
+        that:
+          - (tenant_backup_enrol_key_values.results[0].content | b64decode | trim) is match('^[A-Za-z0-9/+=_.-]+$')
+          - (tenant_backup_enrol_key_values.results[1].content | b64decode | trim) is match('^[A-Za-z0-9/+=_.-]+$')
+        quiet: true
+        fail_msg: 'A sealed storage-key value does not have the expected shape. No value is shown.'
       no_log: true
 
     - name: Set the credential lines for the environment file
       ansible.builtin.set_fact:
-        tenant_backup_enrol_spare_credentials: '{{ tenant_backup_enrol_opened.stdout }}'
+        tenant_backup_enrol_spare_credentials: >-
+          ENROL_BACKUP_SPARE_ACCESS_KEY_ID={{ tenant_backup_enrol_key_values.results[0].content | b64decode | trim }}
+          ENROL_BACKUP_SPARE_SECRET_ACCESS_KEY={{ tenant_backup_enrol_key_values.results[1].content | b64decode | trim }}
       no_log: true
 
     - name: Make the program's environment file, closed to everyone but root
@@ -157,12 +163,6 @@
     - name: Remove the environment file
       ansible.builtin.file:
         path: '{{ tenant_backup_enrol_env_file }}'
-        state: absent
-      no_log: true
-
-    - name: Remove the sealed copy
-      ansible.builtin.file:
-        path: '{{ tenant_backup_enrol_sealed_file }}'
         state: absent
       no_log: true
 

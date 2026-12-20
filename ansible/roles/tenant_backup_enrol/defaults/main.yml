@@ -14,6 +14,5 @@ tenant_backup_enrol_spare_region: hel1
 # from this line by the role, never typed.
 tenant_backup_enrol_wrapping_recipient: ''
 
-# The spare store's access key and secret are not here. They are encrypted to ops1's own public key
-# (files/spare-store.env.age, made by the owner from that public key) and decrypted only on ops1,
-# by the host's identity from host_age_identity. See README.md.
+# The storage key (access key ID and secret) is not here: the owner seals each to the host's public
+# key as a host_age_identity_sealed entry, and host_age_identity writes it root-only on the host. See README.md.
