@@ -1,0 +1,6 @@
+# The one library the restore drill needs: pyrage, the age format in Rust, at an exact version with the
+# sha256 of each wheel (macOS and Linux). CI installs this file with --require-hashes and
+# --only-binary=:all: into a fresh virtual environment. Dependabot's pip entry watches it.
+pyrage==1.4.0 \
+    --hash=sha256:bcf4177aea91a9f48951db8001c1385baafbae62cc15d691ef43efebaab6b8db \
+    --hash=sha256:7f4eb0cbc2b4aee5deac9862c47b3895866df5554153951af822e9c581e68558

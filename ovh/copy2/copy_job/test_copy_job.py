@@ -132,55 +132,73 @@ class FreshnessTests(unittest.TestCase):
 
 
 class DrillTests(unittest.TestCase):
-    def test_the_drill_passes_on_made_up_data_copied_from_source(self) -> None:
-        source, dest = stores()
-        source.objects[(SOURCE, "2026-12-19.age")] = (MADE_UP, {}, NOW)
-        copy_job.copy_new(source, SOURCE, dest, DEST)
+    """The restore drill is a real round trip: encrypt canary data to the drill key, put it in copy two,
+    fetch it, decrypt it with the drill identity, load it and compare it with the original content."""
 
-        result = copy_job.drill(dest, DEST)
+    def setUp(self) -> None:
+        self.identity = copy_job.new_drill_identity()
+        self.recipient = self.identity.to_public()
 
+    def test_the_round_trip_restores_the_original_content(self) -> None:
+        writer = reader = MemoryStore()
+        result = copy_job.run_drill(writer, reader, DEST, self.recipient, self.identity, NOW)
         self.assertTrue(result.ok, result.detail)
-        self.assertEqual(result.key, "2026-12-19.age")
+        self.assertTrue(result.key.startswith("drill/"))
 
-    def test_the_drill_fails_when_the_stored_bytes_no_longer_match_the_record(self) -> None:
-        # Sabotage: a copy whose bytes were changed after the write.
-        _, dest = stores()
-        dest.objects[(DEST, "2026-12-19.age")] = (
-            MADE_UP + b"tampered",
-            {copy_job.SHA_META: copy_job.sha256_hex(MADE_UP)},
-            NOW,
-        )
-        result = copy_job.drill(dest, DEST)
+    def test_a_stored_file_changed_by_one_byte_is_red(self) -> None:
+        # Sabotage: a bit changed in copy two after the write.
+        writer = reader = MemoryStore()
+        original = copy_job.canary_bytes(NOW)
+        key = copy_job.drill_put(writer, DEST, original, self.recipient, NOW)
+        body, metadata = reader.objects[(DEST, key)][0], reader.objects[(DEST, key)][1]
+        flipped = bytearray(body)
+        flipped[-5] ^= 0x01
+        reader.objects[(DEST, key)] = (bytes(flipped), metadata, NOW)
+        result = copy_job.drill_fetch(reader, DEST, key, self.identity, original)
         self.assertFalse(result.ok)
-        self.assertIn("sha256", result.detail)
 
-    def test_the_drill_fails_on_an_empty_copy_two(self) -> None:
-        _, dest = stores()
-        self.assertFalse(copy_job.drill(dest, DEST).ok)
-
-    def test_the_drill_runs_a_decrypt_step_when_one_is_given(self) -> None:
-        source, dest = stores()
-        source.objects[(SOURCE, "2026-12-19.age")] = (MADE_UP, {}, NOW)
-        copy_job.copy_new(source, SOURCE, dest, DEST)
-
-        seen: list[bytes] = []
-
-        def decrypt(body: bytes) -> bytes:
-            seen.append(body)
-            return b"CREATE TABLE posts;"
-
-        result = copy_job.drill(dest, DEST, decrypt=decrypt)
-
-        self.assertTrue(result.ok, result.detail)
-        self.assertEqual(seen, [MADE_UP])
-
-    def test_a_decrypt_step_that_returns_nothing_fails_the_drill(self) -> None:
-        source, dest = stores()
-        source.objects[(SOURCE, "2026-12-19.age")] = (MADE_UP, {}, NOW)
-        copy_job.copy_new(source, SOURCE, dest, DEST)
-
-        result = copy_job.drill(dest, DEST, decrypt=lambda _body: b"")
+    def test_a_stored_file_cut_short_is_red(self) -> None:
+        # Sabotage: the stored copy is truncated.
+        writer = reader = MemoryStore()
+        original = copy_job.canary_bytes(NOW)
+        key = copy_job.drill_put(writer, DEST, original, self.recipient, NOW)
+        body, metadata, modified = reader.objects[(DEST, key)]
+        reader.objects[(DEST, key)] = (body[: len(body) // 2], metadata, modified)
+        result = copy_job.drill_fetch(reader, DEST, key, self.identity, original)
         self.assertFalse(result.ok)
+
+    def test_a_file_encrypted_to_another_key_is_red(self) -> None:
+        # Sabotage: the writer encrypted to a key the drill does not hold.
+        writer = reader = MemoryStore()
+        other = copy_job.new_drill_identity().to_public()
+        original = copy_job.canary_bytes(NOW)
+        key = copy_job.drill_put(writer, DEST, original, other, NOW)
+        result = copy_job.drill_fetch(reader, DEST, key, self.identity, original)
+        self.assertFalse(result.ok)
+        self.assertIn("decrypt", result.detail)
+
+    def test_the_right_key_over_different_content_is_red(self) -> None:
+        # The record of content is compared, not a hash the writer chose.
+        writer = reader = MemoryStore()
+        original = copy_job.canary_bytes(NOW)
+        key = copy_job.drill_put(writer, DEST, b"something else entirely", self.recipient, NOW)
+        result = copy_job.drill_fetch(reader, DEST, key, self.identity, original)
+        self.assertFalse(result.ok)
+        self.assertIn("content", result.detail)
+
+    def test_a_copy_two_with_no_drill_file_is_red(self) -> None:
+        _, reader = stores()
+        result = copy_job.drill_fetch(reader, DEST, "drill/missing.age", self.identity, b"x")
+        self.assertFalse(result.ok)
+
+
+class FreshnessIgnoresDrillTests(unittest.TestCase):
+    def test_drill_files_do_not_count_as_a_fresh_backup(self) -> None:
+        identity = copy_job.new_drill_identity()
+        writer = reader = MemoryStore()
+        copy_job.drill_put(writer, DEST, b"canary", identity.to_public(), NOW)
+        fresh, _ = copy_job.freshness(reader, DEST, NOW)
+        self.assertFalse(fresh)
 
 
 class SelfTestTests(unittest.TestCase):

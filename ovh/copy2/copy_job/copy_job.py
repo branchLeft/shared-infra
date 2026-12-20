@@ -12,17 +12,21 @@ from __future__ import annotations
 
 import datetime
 import hashlib
+import json
 import os
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 
+import pyrage
+import pyrage.x25519 as x25519
 from store import BotoStore, MemoryStore, Store, StoreError
 
 ENCRYPTED_SUFFIX = ".age"
 AGE_HEADER = b"age-encryption.org/v1\n"
 SHA_META = "sha256"
 FRESH_LIMIT = datetime.timedelta(hours=36)
+DRILL_PREFIX = "drill/"
 
 
 def sha256_hex(body: bytes) -> str:
@@ -72,7 +76,11 @@ def copy_new(source: Store, source_bucket: str, dest: Store, dest_bucket: str) -
 
 
 def _newest(dest: Store, bucket: str) -> tuple[str, datetime.datetime] | None:
-    backups = [i for i in dest.list_objects(bucket) if i.key.endswith(ENCRYPTED_SUFFIX)]
+    backups = [
+        i
+        for i in dest.list_objects(bucket)
+        if i.key.endswith(ENCRYPTED_SUFFIX) and not i.key.startswith(DRILL_PREFIX)
+    ]
     if not backups:
         return None
     newest = max(backups, key=lambda i: i.last_modified)
@@ -99,29 +107,73 @@ class DrillResult:
     detail: str
 
 
-def drill(
-    dest: Store,
+def new_drill_identity() -> x25519.Identity:
+    """The drill's age identity. Its secret half lives on the restore host only; CI holds the public half."""
+    return x25519.Identity.generate()
+
+
+def canary_bytes(now: datetime.datetime) -> bytes:
+    """Made-up records, one JSON object per line: the data the drill makes, encrypts and must get back."""
+    records = [
+        {"id": index, "title": f"made-up post {index}", "at": now.isoformat()}
+        for index in range(1, 4)
+    ]
+    return "".join(json.dumps(record, sort_keys=True) + "\n" for record in records).encode("utf-8")
+
+
+def drill_put(
+    writer: Store,
     bucket: str,
-    decrypt: Callable[[bytes], bytes] | None = None,
+    plaintext: bytes,
+    recipient: x25519.Recipient,
+    now: datetime.datetime,
+) -> str:
+    """Encrypt the canary to the drill key and copy it out to copy two. Returns the key written."""
+    ciphertext = pyrage.encrypt(plaintext, [recipient])
+    key = f"{DRILL_PREFIX}{now:%Y%m%dT%H%M%SZ}{ENCRYPTED_SUFFIX}"
+    writer.put_object(bucket, key, ciphertext, {})
+    return key
+
+
+def drill_fetch(
+    reader: Store,
+    bucket: str,
+    key: str,
+    identity: x25519.Identity,
+    original: bytes,
 ) -> DrillResult:
-    """Read the newest copy back from copy two and prove it. `decrypt` is the age step on the restore host."""
-    newest = _newest(dest, bucket)
-    if newest is None:
-        return DrillResult(False, None, "copy two holds no encrypted backup")
-    key, _ = newest
-    body, metadata = dest.get_object(bucket, key)
-    if not body.startswith(AGE_HEADER):
-        return DrillResult(False, key, "stored bytes do not begin with the age header")
-    recorded = metadata.get(SHA_META)
-    if recorded is None:
-        return DrillResult(False, key, "no sha256 recorded with the copy")
-    if sha256_hex(body) != recorded:
-        return DrillResult(False, key, "sha256 of the stored bytes does not match the record")
-    if decrypt is not None:
-        if not decrypt(body):
-            return DrillResult(False, key, "decrypt step returned nothing")
-        return DrillResult(True, key, "sha256 matches; decrypted to a non-empty restore")
-    return DrillResult(True, key, "sha256 matches the record (no decrypt step given)")
+    """Fetch the drill file from copy two, decrypt it, load it and compare it with the original content."""
+    try:
+        ciphertext, _ = reader.get_object(bucket, key)
+    except StoreError as exc:
+        return DrillResult(False, key, f"could not fetch the copy: {exc}")
+    try:
+        plaintext = pyrage.decrypt(ciphertext, [identity])
+    except pyrage.DecryptError as exc:
+        return DrillResult(False, key, f"decrypt failed: {exc}")
+    if plaintext != original:
+        return DrillResult(False, key, "restored content differs from the original")
+    try:
+        loaded = [json.loads(line) for line in plaintext.decode("utf-8").splitlines()]
+    except ValueError:
+        return DrillResult(False, key, "restored content does not load as records")
+    expected = [json.loads(line) for line in original.decode("utf-8").splitlines()]
+    if loaded != expected:
+        return DrillResult(False, key, "loaded records differ from the original")
+    return DrillResult(True, key, f"restored {len(loaded)} records and matched the original")
+
+
+def run_drill(
+    writer: Store,
+    reader: Store,
+    bucket: str,
+    recipient: x25519.Recipient,
+    identity: x25519.Identity,
+    now: datetime.datetime,
+) -> DrillResult:
+    original = canary_bytes(now)
+    key = drill_put(writer, bucket, original, recipient, now)
+    return drill_fetch(reader, bucket, key, identity, original)
 
 
 def run_copy(source: Store, source_bucket: str, dest: Store, dest_bucket: str) -> int:
@@ -144,7 +196,7 @@ def run_copy(source: Store, source_bucket: str, dest: Store, dest_bucket: str) -
 
 
 def selftest(now: datetime.datetime) -> int:
-    """The whole job on made-up data, in memory: copy, check, drill."""
+    """The whole job on made-up data, in memory: copy, check, and the round-trip drill."""
     source = MemoryStore()
     dest = MemoryStore(clock=lambda: now)
     made_up = AGE_HEADER + b"made-up backup, not a tenant's data\n"
@@ -152,7 +204,8 @@ def selftest(now: datetime.datetime) -> int:
     code = run_copy(source, "source", dest, "copy-two")
     fresh, detail = freshness(dest, "copy-two", now)
     print(f"check: {'PASS' if fresh else 'FAIL'}: {detail}")
-    result = drill(dest, "copy-two")
+    identity = new_drill_identity()
+    result = run_drill(dest, dest, "copy-two", identity.to_public(), identity, now)
     print(f"drill: {'PASS' if result.ok else 'FAIL'}: {result.detail}")
     return 0 if code == 0 and fresh and result.ok else 1
 
@@ -178,13 +231,19 @@ def main(argv: list[str], env: Mapping[str, str] | None = None) -> int:
         source, source_bucket = _env_store(environ, "COPY2_SOURCE")
         dest, dest_bucket = _env_store(environ, "COPY2_DEST")
         return run_copy(source, source_bucket, dest, dest_bucket)
-    if command in ("check", "drill"):
+    if command == "check":
         dest, dest_bucket = _env_store(environ, "COPY2_DRILL")
-        if command == "check":
-            fresh, detail = freshness(dest, dest_bucket, now)
-            print(f"check: {'PASS' if fresh else 'FAIL'}: {detail}")
-            return 0 if fresh else 2
-        result = drill(dest, dest_bucket)
+        fresh, detail = freshness(dest, dest_bucket, now)
+        print(f"check: {'PASS' if fresh else 'FAIL'}: {detail}")
+        return 0 if fresh else 2
+    if command == "drill":
+        writer, bucket = _env_store(environ, "COPY2_DEST")
+        reader, _ = _env_store(environ, "COPY2_DRILL")
+        identity = x25519.Identity.from_str(
+            open(environ["COPY2_DRILL_IDENTITY_FILE"], encoding="utf-8").read().strip()
+        )
+        recipient = x25519.Recipient.from_str(environ["COPY2_DRILL_RECIPIENT"])
+        result = run_drill(writer, reader, bucket, recipient, identity, now)
         print(f"drill: {'PASS' if result.ok else 'FAIL'}: {result.detail}")
         return 0 if result.ok else 1
     print("usage: copy_job.py copy|check|drill|selftest", file=sys.stderr)

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   assertBuckets,
   COPY2_BUCKET,
+  COPY2_PROBE_PASSED,
   COPY2_RETENTION_DAYS,
   PROBE_MAX_RETENTION_DAYS,
   PROBE_PREFIX,
@@ -151,7 +152,13 @@ describe('assertBuckets, the copy-two bucket', () => {
 
   it('is the 14-day Compliance bucket the owner ruled on', () => {
     expect(COPY2_RETENTION_DAYS).toBe(14);
-    expect(() => assertBuckets([copy2()])).not.toThrow();
+    expect(() => assertBuckets([copy2()], true)).not.toThrow();
+  });
+
+  it('cannot be Compliance-locked while no passing lock probe is on record', () => {
+    expect(COPY2_PROBE_PASSED).toBe(false);
+    expect(() => assertBuckets([copy2()])).toThrow(/no passing lock probe is on record/);
+    expect(() => assertBuckets([copy2()], false)).toThrow(/no passing lock probe/);
   });
 
   it('refuses the copy-two bucket in any other mode or length', () => {

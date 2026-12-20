@@ -35,8 +35,9 @@ describe('Pulumi.copy2.yaml', () => {
     expect(bucket!.ownerUser).toBe('backup-copy2-owner');
   });
 
-  it('passes the config guard', () => {
-    expect(() => assertBuckets(buckets)).not.toThrow();
+  it('is refused by the config guard until a passing lock probe is on record', () => {
+    expect(() => assertBuckets(buckets)).toThrow(/no passing lock probe is on record/);
+    expect(() => assertBuckets(buckets, true)).not.toThrow();
   });
 
   it('gives the writer put and list only, never delete', () => {
