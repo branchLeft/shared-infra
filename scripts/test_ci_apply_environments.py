@@ -107,6 +107,7 @@ MEDIA_VARS = (
 # two keys (the writer and the operator) and no reader.
 PL_APPLY = "hetzner-promotion-ledger-apply"
 PL_PLAN = "hetzner-promotion-ledger-plan"
+PL_VALUES = "hetzner-promotion-ledger-values"
 PL_SECRETS = (
     "PULUMI_PASSPHRASE_HETZNER_PROMOTION_LEDGER",
     "PROMOTION_LEDGER_BUCKET_ADMIN_ACCESS_KEY_ID",
@@ -3291,6 +3292,22 @@ def promotion_ledger_violations(text: str) -> list[str]:
         if "HCLOUD_TOKEN" in block:
             found.append(f"{name}: names a Hetzner Cloud token; this stack holds no server")
 
+    # Owner values: a values job says what is set (no environment, names only), and the
+    # plan waits for it, so an unset value skips the plan and the apply with a notice.
+    values = job_block(text, PL_VALUES)
+    if environment_of(values) is not None:
+        found.append(f"{PL_VALUES}: declares an environment, so it would ask for approval to say what is set")
+    if f"needs.{PL_VALUES}.outputs.configured == 'true'" not in job_if(plan):
+        found.append(f"{PL_PLAN}: does not wait for the owner's values to be set")
+    if PL_VALUES not in needs_of(plan):
+        found.append(f"{PL_PLAN}: does not need {PL_VALUES}")
+    for secret in re.findall(r"secrets\.([A-Z0-9_]+)", values):
+        if secret not in PL_ALLOWED_SECRETS:
+            found.append(f"{PL_VALUES}: reads {secret}, outside the promotion-ledger credential scope")
+    for secret in sorted(set(PL_SECRETS) | {"HETZNER_S3_ACCESS_KEY_ID", "HETZNER_S3_SECRET_ACCESS_KEY"}):
+        if f"missing+=({secret})" not in values:
+            found.append(f"{PL_VALUES}: does not check {secret} is set")
+
     # Order and conditions.
     if needs_of(apply) != [PL_PLAN]:
         found.append(f"{PL_APPLY}: must need {PL_PLAN} alone, needs {needs_of(apply)}")
@@ -3436,7 +3453,7 @@ def promotion_ledger_violations(text: str) -> list[str]:
         if "::add-mask::" not in body:
             found.append(f"{PL_APPLY}: the salt step does not mask the salt")
     for job in all_jobs(text):
-        if job in (PL_PLAN, PL_APPLY):
+        if job in (PL_PLAN, PL_APPLY, PL_VALUES):
             continue
         for secret in PL_SECRETS:
             if secret in job_block(text, job):
@@ -3604,6 +3621,15 @@ class PromotionLedgerSabotageTests(unittest.TestCase):
             + text[start:].replace("              - 'hetzner/mediaBucketResources.ts'\n", "", 1)
         )
         return {
+            "(0) the plan no longer waits for the owner's values": self.mutate(
+                text, PL_PLAN, f"      needs.{PL_VALUES}.outputs.configured == 'true' &&\n", ""
+            ),
+            "(0b) the values job no longer checks the passphrase": self.mutate(
+                text,
+                PL_VALUES,
+                '          [ -n "$LEDGER_PASSPHRASE" ] || missing+=(PULUMI_PASSPHRASE_HETZNER_PROMOTION_LEDGER)\n',
+                "",
+            ),
             "(1) the apply is routed to the free environment": self.mutate(
                 text, PL_APPLY, "    environment: production\n", f"    environment: {routed(PL_PLAN)}\n"
             ),

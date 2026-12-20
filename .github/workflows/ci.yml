@@ -3926,6 +3926,56 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+  hetzner-promotion-ledger-values:
+    # Says whether the owner's values for the promotion-ledger stack are set. It reads
+    # each one for presence only and never prints a value; the names it cannot find go
+    # into the job summary and the notice. While any is missing, the plan and apply are
+    # skipped and main stays green.
+    name: Check the promotion-ledger stack's owner values are set
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [changes]
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      needs.changes.outputs.hetzner_promotion_ledger == 'true'
+    outputs:
+      configured: ${{ steps.check.outputs.configured }}
+    permissions:
+      contents: read
+    steps:
+      - name: Check each owner value is set
+        id: check
+        env:
+          LEDGER_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_PROMOTION_LEDGER }}
+          HETZNER_S3_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          HETZNER_S3_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
+          LEDGER_BUCKET_ADMIN_ACCESS_KEY_ID: ${{ secrets.PROMOTION_LEDGER_BUCKET_ADMIN_ACCESS_KEY_ID }}
+          LEDGER_BUCKET_ADMIN_SECRET_ACCESS_KEY: ${{ secrets.PROMOTION_LEDGER_BUCKET_ADMIN_SECRET_ACCESS_KEY }}
+          LEDGER_ADMIN_KEY: ${{ secrets.PROMOTION_LEDGER_ADMIN_KEY }}
+          LEDGER_WRITER_KEY: ${{ secrets.PROMOTION_LEDGER_WRITER_KEY }}
+        run: |
+          missing=()
+          [ -n "$LEDGER_PASSPHRASE" ] || missing+=(PULUMI_PASSPHRASE_HETZNER_PROMOTION_LEDGER)
+          [ -n "$HETZNER_S3_ACCESS_KEY_ID" ] || missing+=(HETZNER_S3_ACCESS_KEY_ID)
+          [ -n "$HETZNER_S3_SECRET_ACCESS_KEY" ] || missing+=(HETZNER_S3_SECRET_ACCESS_KEY)
+          [ -n "$LEDGER_BUCKET_ADMIN_ACCESS_KEY_ID" ] || missing+=(PROMOTION_LEDGER_BUCKET_ADMIN_ACCESS_KEY_ID)
+          [ -n "$LEDGER_BUCKET_ADMIN_SECRET_ACCESS_KEY" ] || missing+=(PROMOTION_LEDGER_BUCKET_ADMIN_SECRET_ACCESS_KEY)
+          [ -n "$LEDGER_ADMIN_KEY" ] || missing+=(PROMOTION_LEDGER_ADMIN_KEY)
+          [ -n "$LEDGER_WRITER_KEY" ] || missing+=(PROMOTION_LEDGER_WRITER_KEY)
+          if [ "${#missing[@]}" -eq 0 ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+            echo "## Hetzner promotion-ledger stack: owner values set, plan and apply run" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::the promotion-ledger stack's plan and apply are skipped; owner values not set: ${missing[*]}"
+            {
+              echo "## Hetzner promotion-ledger stack: skipped"
+              echo
+              echo "The plan and apply are skipped until these are set (names only):"
+              for name in "${missing[@]}"; do echo "- \`${name}\`"; done
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   hetzner-promotion-ledger-plan:
     # The promotion-ledger stack (`branchleft-hetzner-promotion-ledger`,
     # hetzner/promotion-ledger/): the one public-read, non-listable, versioned bucket
@@ -3963,6 +4013,7 @@ jobs:
         hetzner-media-values,
         hetzner-media-plan,
         hetzner-media-apply,
+        hetzner-promotion-ledger-values,
       ]
     # See hetzner-estate-plan: `!failure() && !cancelled()` because a
     # promotion-ledger-only change leaves the jobs above skipped, which the default
@@ -3970,6 +4021,7 @@ jobs:
     if: >-
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       needs.changes.outputs.hetzner_promotion_ledger == 'true' &&
+      needs.hetzner-promotion-ledger-values.outputs.configured == 'true' &&
       !failure() && !cancelled()
 
     # The plan reads the stack's credentials, so it has an environment of its own,
@@ -4003,14 +4055,7 @@ jobs:
     # at creation in the Console, and the writer's is held by the ring controller on
     # ops1 alone.
     env:
-      PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_PROMOTION_LEDGER }}
-      AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
       AWS_REGION: hel1
-      PROMOTION_LEDGER_BUCKET_ADMIN_ACCESS_KEY_ID: ${{ secrets.PROMOTION_LEDGER_BUCKET_ADMIN_ACCESS_KEY_ID }}
-      PROMOTION_LEDGER_BUCKET_ADMIN_SECRET_ACCESS_KEY: ${{ secrets.PROMOTION_LEDGER_BUCKET_ADMIN_SECRET_ACCESS_KEY }}
-      PROMOTION_LEDGER_ADMIN_KEY: ${{ secrets.PROMOTION_LEDGER_ADMIN_KEY }}
-      PROMOTION_LEDGER_WRITER_KEY: ${{ secrets.PROMOTION_LEDGER_WRITER_KEY }}
 
     steps:
       - name: Checkout
@@ -4081,6 +4126,14 @@ jobs:
           pulumi-version: '3.278.0'
 
       - name: Verify the deploy secrets are present
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_PROMOTION_LEDGER }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
+          PROMOTION_LEDGER_BUCKET_ADMIN_ACCESS_KEY_ID: ${{ secrets.PROMOTION_LEDGER_BUCKET_ADMIN_ACCESS_KEY_ID }}
+          PROMOTION_LEDGER_BUCKET_ADMIN_SECRET_ACCESS_KEY: ${{ secrets.PROMOTION_LEDGER_BUCKET_ADMIN_SECRET_ACCESS_KEY }}
+          PROMOTION_LEDGER_ADMIN_KEY: ${{ secrets.PROMOTION_LEDGER_ADMIN_KEY }}
+          PROMOTION_LEDGER_WRITER_KEY: ${{ secrets.PROMOTION_LEDGER_WRITER_KEY }}
         run: |
           fail=0
           [ -n "$PULUMI_CONFIG_PASSPHRASE" ] || { echo "::error::PULUMI_PASSPHRASE_HETZNER_PROMOTION_LEDGER is empty or unset" ; fail=1; }
@@ -4101,6 +4154,10 @@ jobs:
       # and prints no secret), so a rewrite of the secrets provider needs no secret
       # change.
       - name: Open the stack, creating it only when the state holds none
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_PROMOTION_LEDGER }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: |
           set -euo pipefail
           stacks=$(pulumi stack ls --json)
@@ -4125,6 +4182,14 @@ jobs:
       # secret, and stay out of the repository because they name every principal the
       # policy admits. The file this writes is on the runner only.
       - name: Set the stack's configuration
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_PROMOTION_LEDGER }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
+          PROMOTION_LEDGER_BUCKET_ADMIN_ACCESS_KEY_ID: ${{ secrets.PROMOTION_LEDGER_BUCKET_ADMIN_ACCESS_KEY_ID }}
+          PROMOTION_LEDGER_BUCKET_ADMIN_SECRET_ACCESS_KEY: ${{ secrets.PROMOTION_LEDGER_BUCKET_ADMIN_SECRET_ACCESS_KEY }}
+          PROMOTION_LEDGER_ADMIN_KEY: ${{ secrets.PROMOTION_LEDGER_ADMIN_KEY }}
+          PROMOTION_LEDGER_WRITER_KEY: ${{ secrets.PROMOTION_LEDGER_WRITER_KEY }}
         run: |
           set -euo pipefail
           printf '%s' "$PROMOTION_LEDGER_BUCKET_ADMIN_ACCESS_KEY_ID" | pulumi config set --stack production --secret promotionLedger:accessKey
@@ -4134,11 +4199,19 @@ jobs:
 
       - name: Preview the plan
         id: preview
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_PROMOTION_LEDGER }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: pulumi preview --stack production --json > preview.json
 
       # See mail-plan: a second preview saves the update plan, best effort.
       - name: Save the update plan for the no-change check
         continue-on-error: true
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_PROMOTION_LEDGER }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: pulumi preview --stack production --save-plan preview-plan.json > /dev/null
 
       - name: Refuse a plan that destroys the promotion-ledger bucket
@@ -4215,14 +4288,7 @@ jobs:
         working-directory: hetzner/promotion-ledger
 
     env:
-      PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_PROMOTION_LEDGER }}
-      AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
       AWS_REGION: hel1
-      PROMOTION_LEDGER_BUCKET_ADMIN_ACCESS_KEY_ID: ${{ secrets.PROMOTION_LEDGER_BUCKET_ADMIN_ACCESS_KEY_ID }}
-      PROMOTION_LEDGER_BUCKET_ADMIN_SECRET_ACCESS_KEY: ${{ secrets.PROMOTION_LEDGER_BUCKET_ADMIN_SECRET_ACCESS_KEY }}
-      PROMOTION_LEDGER_ADMIN_KEY: ${{ secrets.PROMOTION_LEDGER_ADMIN_KEY }}
-      PROMOTION_LEDGER_WRITER_KEY: ${{ secrets.PROMOTION_LEDGER_WRITER_KEY }}
 
     steps:
       # The environment must pause this job: a required-reviewer rule, or an
@@ -4279,6 +4345,14 @@ jobs:
           pulumi-version: '3.278.0'
 
       - name: Verify the deploy secrets are present
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_PROMOTION_LEDGER }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
+          PROMOTION_LEDGER_BUCKET_ADMIN_ACCESS_KEY_ID: ${{ secrets.PROMOTION_LEDGER_BUCKET_ADMIN_ACCESS_KEY_ID }}
+          PROMOTION_LEDGER_BUCKET_ADMIN_SECRET_ACCESS_KEY: ${{ secrets.PROMOTION_LEDGER_BUCKET_ADMIN_SECRET_ACCESS_KEY }}
+          PROMOTION_LEDGER_ADMIN_KEY: ${{ secrets.PROMOTION_LEDGER_ADMIN_KEY }}
+          PROMOTION_LEDGER_WRITER_KEY: ${{ secrets.PROMOTION_LEDGER_WRITER_KEY }}
         run: |
           fail=0
           [ -n "$PULUMI_CONFIG_PASSPHRASE" ] || { echo "::error::PULUMI_PASSPHRASE_HETZNER_PROMOTION_LEDGER is empty or unset" ; fail=1; }
@@ -4293,6 +4367,10 @@ jobs:
       # See hetzner-promotion-ledger-plan: the salt comes from the stack's state. The
       # plan made the stack, so it exists here, and this job never creates one.
       - name: Restore the stack's encryption salt
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_PROMOTION_LEDGER }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: |
           set -euo pipefail
           salt=$(pulumi stack export --stack production | jq -r '.deployment.secrets_providers.state.salt // empty')
@@ -4305,6 +4383,14 @@ jobs:
 
       # See hetzner-promotion-ledger-plan.
       - name: Set the stack's configuration
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_PROMOTION_LEDGER }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
+          PROMOTION_LEDGER_BUCKET_ADMIN_ACCESS_KEY_ID: ${{ secrets.PROMOTION_LEDGER_BUCKET_ADMIN_ACCESS_KEY_ID }}
+          PROMOTION_LEDGER_BUCKET_ADMIN_SECRET_ACCESS_KEY: ${{ secrets.PROMOTION_LEDGER_BUCKET_ADMIN_SECRET_ACCESS_KEY }}
+          PROMOTION_LEDGER_ADMIN_KEY: ${{ secrets.PROMOTION_LEDGER_ADMIN_KEY }}
+          PROMOTION_LEDGER_WRITER_KEY: ${{ secrets.PROMOTION_LEDGER_WRITER_KEY }}
         run: |
           set -euo pipefail
           printf '%s' "$PROMOTION_LEDGER_BUCKET_ADMIN_ACCESS_KEY_ID" | pulumi config set --stack production --secret promotionLedger:accessKey
@@ -4313,6 +4399,10 @@ jobs:
           printf '%s' "$PROMOTION_LEDGER_WRITER_KEY" | pulumi config set --stack production promotionLedger:writerKey
 
       - name: Preview the plan
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_PROMOTION_LEDGER }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: pulumi preview --stack production --json > preview.json
 
       - name: Refuse to apply a plan that destroys the promotion-ledger bucket
@@ -4327,6 +4417,10 @@ jobs:
           fi
 
       - name: Apply
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_PROMOTION_LEDGER }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: pulumi up --stack production --yes
 
       # The apply is not proof: Hetzner can store something other than what was sent
@@ -4336,6 +4430,10 @@ jobs:
       # of them differs from the program. A red here means do not apply again over it:
       # fix the program through a pull request.
       - name: Read the bucket back from Hetzner and compare it with the program
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_PROMOTION_LEDGER }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: pulumi preview --stack production --refresh --expect-no-changes
 
       # The public folder, probed with no credential at all (hetzner/RUNBOOK-promotion-ledger-bucket.md, Part 4):
