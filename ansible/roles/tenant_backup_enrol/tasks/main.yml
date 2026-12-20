@@ -1,18 +1,19 @@
 ---
 # Two states, chosen by one switch that is off unless the host's inputs turn it on.
 #
-# On: the owner's values are checked first and nothing changes on a refusal. Then the controller's
-# record is copied to root's directory, the spare store's credentials are decrypted on this host
-# with the host's own identity (host_age_identity), the environment file is written (root's,
-# 0600), the program is installed, and the sudoers rule last: the rule is what lets the controller's
-# account reach the program, so it is the last thing to appear.
+# On: the owner's values and the host's identity are checked first, and a refusal changes nothing.
+# Then the request and result directories are made (the controller writes requests and reads
+# results; root writes results), the storage key is read from the two values host_age_identity has
+# written, the environment file is written (root's, 0600), the program is installed, and the path
+# unit and its oneshot are installed and started. The controller's record is NOT copied here: the
+# program reads it at request time, so a tenant added after the last apply is enrolled too.
 #
-# Off: the way in is taken away in the reverse order, the rule first, then the program, the
-# environment file, the encrypted copy and the record copy. The host's identity stays.
+# Off: the path unit and the oneshot are stopped and removed, then the program and the environment
+# file. The request and result directories and the host's identity stay.
 #
 # No task prints a value: every task that handles a credential says no_log.
 
-- name: Put the backup enrolment entry point in place
+- name: Put the backup enrolment in place
   when: tenant_backup_enrol_enabled | bool
   block:
     - name: Refuse until the owner has given the wrapping key's public line
@@ -38,39 +39,6 @@
           This host has no age identity yet: host_age_identity must run on this host first (its
           switch is set in owner_vars for this host). No value is shown.
 
-    - name: Look for the controller's record
-      ansible.builtin.stat:
-        path: '{{ tenant_backup_enrol_record_source }}'
-      register: tenant_backup_enrol_record_stat
-
-    - name: Refuse until the controller has written its record on this host
-      ansible.builtin.assert:
-        that:
-          - tenant_backup_enrol_record_stat.stat.exists
-          - tenant_backup_enrol_record_stat.stat.isreg
-        quiet: true
-        fail_msg: 'The controller record is not on this host yet; the enrolment is not switched on.'
-
-    - name: Make the record's directory, root's and not writable by anyone else
-      ansible.builtin.file:
-        path: '{{ tenant_backup_enrol_record_dir }}'
-        state: directory
-        owner: root
-        group: root
-        mode: '0755'
-
-    # The root copy is taken at apply time from the controller's record. Tenants the controller adds
-    # later reach this copy at the next apply, as the controller's stack file already does.
-    - name: Keep root's copy of the controller's record
-      ansible.builtin.copy:
-        src: '{{ tenant_backup_enrol_record_source }}'
-        dest: '{{ tenant_backup_enrol_record_file }}'
-        remote_src: true
-        owner: root
-        group: root
-        mode: '0640'
-      diff: false
-
     # The storage key is an owner-sealed value, decrypted and written root-only by host_age_identity
     # (its host_age_identity_sealed list, one entry per value). This role only reads the two written
     # files; it never holds the ciphertext, and it refuses by name while either is absent.
@@ -92,7 +60,7 @@
           The spare store's storage key is not on this host yet: seal the access key ID and the secret to
           this host's public key as host_age_identity_sealed entries, and commit them. Nothing is shown.
 
-    - name: Read the two storage-key values, root-only on this host
+    - name: Read the storage-key values, root-only on this host
       ansible.builtin.slurp:
         src: '{{ item }}'
       loop:
@@ -102,7 +70,9 @@
       no_log: true
       diff: false
 
-    - name: Refuse unless each value is one line of the expected shape
+    # Each value is one line of the shape the enrolment's own reader accepts; the check is on the
+    # value, and nothing about it is printed.
+    - name: Refuse unless each storage-key value is one line of the expected shape
       ansible.builtin.assert:
         that:
           - (tenant_backup_enrol_key_values.results[0].content | b64decode | trim) is match('^[A-Za-z0-9/+=_.-]+$')
@@ -111,12 +81,30 @@
         fail_msg: 'A sealed storage-key value does not have the expected shape. No value is shown.'
       no_log: true
 
-    - name: Set the credential lines for the environment file
+    - name: Hold the storage-key values for the environment file
       ansible.builtin.set_fact:
-        tenant_backup_enrol_spare_credentials: >-
-          ENROL_BACKUP_SPARE_ACCESS_KEY_ID={{ tenant_backup_enrol_key_values.results[0].content | b64decode | trim }}
-          ENROL_BACKUP_SPARE_SECRET_ACCESS_KEY={{ tenant_backup_enrol_key_values.results[1].content | b64decode | trim }}
+        tenant_backup_enrol_access_key_id: '{{ tenant_backup_enrol_key_values.results[0].content | b64decode | trim }}'
+        tenant_backup_enrol_secret_access_key: '{{ tenant_backup_enrol_key_values.results[1].content | b64decode | trim }}'
       no_log: true
+
+    - name: Make the requests directory, owned by the controller's account (it writes requests here)
+      ansible.builtin.file:
+        path: '{{ tenant_backup_enrol_requests_dir }}'
+        state: directory
+        owner: '{{ tenant_backup_enrol_controller_account }}'
+        group: '{{ tenant_backup_enrol_controller_account }}'
+        mode: '0700'
+
+    - name: Make the base and results directories, root's (the controller can read results, not write them)
+      ansible.builtin.file:
+        path: '{{ item }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      loop:
+        - '{{ tenant_backup_enrol_base_dir }}'
+        - '{{ tenant_backup_enrol_results_dir }}'
 
     - name: Make the program's environment file, closed to everyone but root
       ansible.builtin.template:
@@ -137,23 +125,45 @@
         mode: '0755'
       diff: false
 
-    # Checked with `visudo -csf`, never put in place if refused.
-    - name: Let the controller's account run the program as root, and nothing else
+    # Checked with `systemd-analyze verify` in the role's test; the path unit starts the oneshot
+    # when the controller changes the requests directory.
+    - name: Install the request watcher and its root oneshot
       ansible.builtin.template:
-        src: sudoers.j2
-        dest: '{{ tenant_backup_enrol_sudoers_path }}'
+        src: '{{ item.src }}'
+        dest: '{{ item.dest }}'
         owner: root
         group: root
-        mode: '0440'
-        validate: /usr/sbin/visudo -csf %s
+        mode: '0644'
+      loop:
+        - { src: enrol-tenant-backup.path.j2, dest: '{{ tenant_backup_enrol_path_unit }}' }
+        - { src: enrol-tenant-backup.service.j2, dest: '{{ tenant_backup_enrol_service_unit }}' }
+      notify: Reload systemd for the backup enrolment units
 
-- name: Take the backup enrolment entry point away
+    - name: Watch the requests directory
+      ansible.builtin.systemd:
+        name: '{{ tenant_backup_enrol_path_name }}'
+        state: started
+        enabled: true
+        daemon_reload: true
+
+- name: Take the backup enrolment away
   when: not (tenant_backup_enrol_enabled | bool)
   block:
-    - name: Remove the sudoers rule
+    - name: Stop and disable the request watcher
+      ansible.builtin.systemd:
+        name: '{{ tenant_backup_enrol_path_name }}'
+        state: stopped
+        enabled: false
+      failed_when: false
+
+    - name: Remove the request watcher and its oneshot
       ansible.builtin.file:
-        path: '{{ tenant_backup_enrol_sudoers_path }}'
+        path: '{{ item }}'
         state: absent
+      loop:
+        - '{{ tenant_backup_enrol_path_unit }}'
+        - '{{ tenant_backup_enrol_service_unit }}'
+      notify: Reload systemd for the backup enrolment units
 
     - name: Remove the program
       ansible.builtin.file:
@@ -165,8 +175,3 @@
         path: '{{ tenant_backup_enrol_env_file }}'
         state: absent
       no_log: true
-
-    - name: Remove root's copy of the record
-      ansible.builtin.file:
-        path: '{{ tenant_backup_enrol_record_file }}'
-        state: absent

@@ -1,113 +1,395 @@
 #!/usr/bin/python3
-"""Enrol one tenant in backups, for the provisioning controller's account. Root only.
+"""Enrol the tenants the provisioning controller has asked for in backups. Root only.
 
-Run through sudo, as the one program the controller's account may run as root (the sudoers rule
-in this role). It takes exactly one argument, the tenant's slug, and nothing else: no option, no
-path, no environment from the caller. It refuses unless the slug has the shared tenant-name shape
-and the controller's own record of the tenant (the root-owned copy this role keeps) is a plain
-file that only root can write, reached through directories only root can write. Then it hands
-the slug and that record to the enrolment program, which checks the record again and refuses a
-tenant it does not name. This program never reads the record's contents and never sees a key:
-the enrolment prints one receipt line of public values, and that line is what it passes on.
+Run by the root oneshot unit (branchleft-enrol-tenant-backup.service), which a path unit starts when
+the controller's request directory changes. It takes no argument. For each request file the
+controller wrote, it runs the enrolment program once, and writes one result file that the
+controller can read but not write.
 
-Refusals are one fixed word and never echo the request. Exit 0 means the enrolment finished
-(the receipt is on standard output); anything else is the enrolment's own code or 1 for a refusal.
+The controller's account holds no privilege here: it writes a request file (the slug and a request
+id, nothing else) and reads a result file. Everything in the request directory is hostile input
+until checked: every path component is checked without following links, a file is opened without
+following a link, its size and the number of files are capped, and its shape is checked before any
+slug is used. The controller's record is copied here at request time and validated by the
+enrolment program, which refuses a record it cannot match to exactly one entry for the slug.
+
+Result files (results/<slug>.json, root-owned, mode 0644):
+  {"code": <int>, "id": <request id>, "slug": <slug>, "status": ..., "dump"?: ..., "recipient"?: ...}
+  status: enrolled (first dump verified), already-enrolled, incomplete (try again), refused (owner looks).
+Nothing secret is written to a request, a result or a log line: the enrolment prints only public values.
 """
 
+import json
 import os
+import pwd
 import re
 import stat
+import subprocess
 import sys
-from collections.abc import Callable, Collection, Sequence
-from typing import Final, NoReturn
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from typing import Final
 
 PROGRAM_NAME: Final = "branchleft-enrol-tenant-backup-entry"
-# The backup worker's release, whose `current` link the role points at a pinned commit. The
-# enrolment program is one home of the code: this path is the release's, not a copy.
+ACCOUNT: Final = "provisioning-controller"
+BASE: Final = "/var/lib/branchleft/provisioning-controller/backup-enrol"
+REQUESTS: Final = BASE + "/requests"
+RESULTS: Final = BASE + "/results"
+CONTROLLER_STACK: Final = "/var/lib/branchleft/provisioning-controller/inputs/stack.json"
+CANDIDATE_DIR: Final = "/run/branchleft-enrol-tenant-backup"
+# The backup worker's release: `current` is a link to the pinned release. It is resolved once, and
+# the resolved path is what runs and what is checked.
 ENROL_SCRIPT: Final = "/opt/branchleft/backup-worker/current/infra/provisioning/scripts/enrol_tenant_backup.py"
-RECORD_FILE: Final = "/etc/branchleft/tenant-backup-enrol/controller-stack.json"
 PYTHON: Final = "/usr/bin/python3"
-# The shared tenant-name rule (backup_worker.validate_tenant_name): lower case, a letter first,
-# a letter or digit last, at most 26 characters so the database name fits.
-SLUG_PATTERN: Final = re.compile(r"\A[a-z]([a-z0-9-]*[a-z0-9])?\Z")
-MAX_SLUG_LENGTH: Final = 26
 CHILD_ENVIRONMENT: Final = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C.UTF-8"}
+
+SLUG_PATTERN: Final = re.compile(r"\A[a-z]([a-z0-9-]*[a-z0-9])?\Z")
+REQUEST_NAME: Final = re.compile(r"\A([a-z][a-z0-9-]{0,25})\.json\Z")
+ID_PATTERN: Final = re.compile(r"\A[0-9a-f]{32}\Z")
+RECIPIENT_PATTERN: Final = re.compile(r"\Aage1[a-z0-9]{58}\Z")
+DUMP_PATTERN: Final = re.compile(r"\A[a-z]+:[A-Za-z0-9/._-]{1,512}\Z")
+RECEIPT_PREFIX: Final = "enrol_tenant_backup: receipt "
+MAX_SLUG_LENGTH: Final = 26
+MAX_REQUESTS: Final = 64
+MAX_REQUEST_BYTES: Final = 512
+MAX_RESULT_BYTES: Final = 1024
+MAX_STACK_BYTES: Final = 8 * 1024 * 1024
+# The first dump waits up to two hours and ten minutes; a request gets that plus a margin.
+ENROL_TIMEOUT_S: Final = 2 * 3600 + 1200
+# The oneshot's own limit is three hours. A new request starts only if it can finish inside that.
+SERVICE_BUDGET_S: Final = 3 * 3600 - 300
+EXIT_OK: Final = 0
 EXIT_REFUSED: Final = 1
 ROOT_UID: Final = 0
+TIMEOUT_CODE: Final = 124
+NO_STATUS_CODE: Final = 125
+TERMINAL: Final = ("enrolled", "refused")
 
 
-def refuse(word: str) -> NoReturn:
-    """Stop with one fixed word. Never the request, never a path's contents."""
-    print(f"{PROGRAM_NAME}: refused: {word}", file=sys.stderr)
-    sys.exit(EXIT_REFUSED)
+class Fatal(Exception):
+    """The root side cannot run safely at all. Stops the whole run, with one fixed word."""
 
 
-def parse_slug(argv: Sequence[str]) -> str:
-    """Exactly one argument, and it is a slug. Options, paths and empty arguments all fail the shape."""
-    if len(argv) != 1:
-        refuse("request-shape")
-    slug = argv[0]
-    if len(slug) > MAX_SLUG_LENGTH or SLUG_PATTERN.match(slug) is None:
-        refuse("slug-shape")
-    return slug
+def log(message: str) -> None:
+    print(f"{PROGRAM_NAME}: {message}", file=sys.stderr)
 
 
-def check_root_file(path: str, *, owner_uids: Collection[int], follow_links: bool) -> None:
-    """A regular file that root owns and nobody else can write."""
-    try:
-        info = os.stat(path) if follow_links else os.lstat(path)
-    except OSError:
-        refuse("record-missing")
-    if not stat.S_ISREG(info.st_mode):
-        refuse("record-not-a-file")
-    if info.st_uid not in owner_uids or info.st_mode & 0o022:
-        refuse("record-owner-or-mode")
+def fatal(word: str) -> Fatal:
+    return Fatal(word)
 
 
-def check_root_directories(path: str, *, owner_uids: Collection[int]) -> None:
-    """Every directory from the root down to `path` is a real directory that root owns and
-    nobody else can write. A link anywhere on the way is refused, so the controller's account
-    cannot point the record or the program at a place of its own choosing."""
-    parts = [p for p in path.split("/") if p]
-    current = "/"
-    for part in parts[:-1]:
+@dataclass(frozen=True)
+class Paths:
+    """Where everything is. `anchor` is the directory the checks start from ("/" in production);
+    `root_uid` is the uid that owns the root-side files (0 in production). Tests point both at a
+    temporary tree, so the same checks run on real links and real modes without faking root."""
+
+    base: str = BASE
+    requests: str = REQUESTS
+    results: str = RESULTS
+    stack: str = CONTROLLER_STACK
+    candidate_dir: str = CANDIDATE_DIR
+    script: str = ENROL_SCRIPT
+    python: str = PYTHON
+    anchor: str = "/"
+    root_uid: int = ROOT_UID
+
+
+@dataclass(frozen=True)
+class Outcome:
+    status: str
+    code: int
+    recipient: str | None = None
+    dump: str | None = None
+
+
+def check_chain(path: str, *, owner_uids: Sequence[int], word: str, anchor: str = "/") -> None:
+    """Every component of `path` below `anchor` is a real directory (no link), owned by one of
+    `owner_uids`, and not writable by group or others. Checked with lstat, so a link anywhere on the
+    way is refused."""
+    rest = os.path.relpath(path, anchor)
+    current = anchor
+    for part in [p for p in rest.split("/") if p and p != "."]:
         current = os.path.join(current, part)
         try:
             info = os.lstat(current)
         except OSError:
-            refuse("path-missing")
+            raise fatal(f"{word}: path-missing") from None
         if not stat.S_ISDIR(info.st_mode):
-            refuse("path-not-a-directory")
+            raise fatal(f"{word}: path-not-a-directory")
         if info.st_uid not in owner_uids or info.st_mode & 0o022:
-            refuse("path-owner-or-mode")
+            raise fatal(f"{word}: path-owner-or-mode")
+    # The first component is the anchor itself, which the caller has chosen; it is not walked.
 
 
-def run(
-    argv: Sequence[str],
+def controller_uid() -> int:
+    try:
+        return pwd.getpwnam(ACCOUNT).pw_uid
+    except KeyError:
+        raise fatal("controller-account-missing") from None
+
+
+def read_capped(path: str, *, limit: int, owner_uids: Sequence[int]) -> bytes | None:
+    """A regular file, opened without following a link, of at most `limit` bytes, owned by one of
+    `owner_uids`. None when it is absent. Anything else is refused by the caller."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise OSError("cannot-open") from None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid not in owner_uids:
+            raise OSError("not-a-regular-owned-file")
+        if info.st_size > limit:
+            raise OSError("too-large")
+        data = os.read(fd, limit + 1)
+        if len(data) > limit:
+            raise OSError("too-large")
+        return data
+    finally:
+        os.close(fd)
+
+
+def parse_request(raw: bytes, name_slug: str) -> str | None:
+    """The request id when the file is exactly {"id", "slug"} for this name's slug; else None."""
+    try:
+        value = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(value, dict) or sorted(value) != ["id", "slug"]:
+        return None
+    if value["slug"] != name_slug or not isinstance(value["id"], str):
+        return None
+    if ID_PATTERN.match(value["id"]) is None:
+        return None
+    return value["id"]
+
+
+def read_existing_result(paths: Paths, slug: str) -> dict[str, object] | None:
+    try:
+        raw = read_capped(
+            os.path.join(paths.results, f"{slug}.json"), limit=MAX_RESULT_BYTES, owner_uids=[paths.root_uid]
+        )
+    except OSError:
+        return None
+    if raw is None:
+        return None
+    try:
+        value = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def parse_receipt(stdout: str, slug: str) -> Outcome | None:
+    """Reads the enrolment's one receipt line. Exact keys, the tenant named back, a public recipient."""
+    lines = [line for line in stdout.split("\n") if line.startswith(RECEIPT_PREFIX)]
+    if len(lines) != 1:
+        return None
+    try:
+        value = json.loads(lines[0][len(RECEIPT_PREFIX) :])
+    except ValueError:
+        return None
+    if not isinstance(value, dict) or value.get("tenant") != slug:
+        return None
+    keys = set(value)
+    if not keys <= {"tenant", "status", "recipient", "dump"} or not {"tenant", "status", "recipient"} <= keys:
+        return None
+    recipient = value["recipient"]
+    if not isinstance(recipient, str) or RECIPIENT_PATTERN.match(recipient) is None:
+        return None
+    if value["status"] == "already-enrolled" and "dump" not in keys:
+        return Outcome("already-enrolled", 0, recipient=recipient)
+    if value["status"] == "enrolled" and isinstance(value.get("dump"), str) and DUMP_PATTERN.match(value["dump"]):
+        return Outcome("enrolled", 0, recipient=recipient, dump=value["dump"])
+    return None
+
+
+def map_exit(code: int | None, stdout: str, slug: str) -> Outcome:
+    """The enrolment's exit codes, mapped to what the controller may do with them."""
+    if code is None:
+        return Outcome("incomplete", NO_STATUS_CODE)
+    if code == 0:
+        receipt = parse_receipt(stdout, slug)
+        return receipt if receipt is not None else Outcome("incomplete", 0)
+    if code == 5:
+        return Outcome("incomplete", 5)
+    # 1 refusal, 2 usage, 3 half enrolled (the owner resolves it), 4 wrong key, 6 rollback incomplete.
+    return Outcome("refused", code)
+
+
+def copy_record(paths: Paths, slug: str, request_id: str, candidate_owner: int) -> str | None:
+    """Reads the controller's record now, checks its path and its file, and writes root's candidate
+    copy for this run. None when the record cannot be read; the enrolment validates the copy."""
+    check_chain(
+        os.path.dirname(paths.stack), owner_uids=[ROOT_UID, paths.root_uid, candidate_owner],
+        word="record-path", anchor=paths.anchor,
+    )
+    try:
+        raw = read_capped(paths.stack, limit=MAX_STACK_BYTES, owner_uids=[candidate_owner])
+    except OSError:
+        return None
+    if raw is None:
+        return None
+    candidate = os.path.join(paths.candidate_dir, f"{slug}-{request_id}.json")
+    fd = os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(raw)
+        handle.flush()
+        os.fsync(handle.fileno())
+    return candidate
+
+
+def resolve_script(paths: Paths) -> str:
+    """Resolves `current` once. Every component of the resolved path is checked; the resolved path
+    is the one that runs."""
+    resolved = os.path.realpath(paths.script)
+    check_chain(os.path.dirname(resolved), owner_uids=[ROOT_UID, paths.root_uid], word="script-path", anchor=paths.anchor)
+    try:
+        info = os.lstat(resolved)
+    except OSError:
+        raise fatal("script-missing") from None
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != paths.root_uid or info.st_mode & 0o022:
+        raise fatal("script-owner-or-mode")
+    return resolved
+
+
+def run_enrolment(
+    paths: Paths,
+    slug: str,
+    request_id: str,
+    *,
+    script: str,
+    record: str,
+    runner: Callable[..., subprocess.CompletedProcess[str]],
+) -> Outcome:
+    try:
+        completed = runner(
+            [paths.python, "-B", script, "--tenant", slug, "--controller-record", record],
+            env=dict(CHILD_ENVIRONMENT),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            text=True,
+            timeout=ENROL_TIMEOUT_S,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return Outcome("incomplete", TIMEOUT_CODE)
+    return map_exit(completed.returncode, completed.stdout or "", slug)
+
+
+def write_result(paths: Paths, slug: str, request_id: str, outcome: Outcome) -> None:
+    value: dict[str, object] = {"code": outcome.code, "id": request_id, "slug": slug, "status": outcome.status}
+    if outcome.recipient is not None:
+        value["recipient"] = outcome.recipient
+    if outcome.dump is not None:
+        value["dump"] = outcome.dump
+    final = os.path.join(paths.results, f"{slug}.json")
+    tmp = os.path.join(paths.results, f".{slug}.json.tmp")
+    try:
+        os.unlink(tmp)
+    except FileNotFoundError:
+        pass
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(json.dumps(value, sort_keys=True) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, final)
+
+
+def process(
+    paths: Paths,
     *,
     euid: int,
-    owner_uids: Collection[int] = (ROOT_UID,),
-    record: str = RECORD_FILE,
-    script: str = ENROL_SCRIPT,
-    execve: Callable[[str, list[str], dict[str, str]], NoReturn] = os.execve,
+    uid_of_controller: Callable[[], int] = controller_uid,
+    runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+    clock: Callable[[], float] = time.monotonic,
 ) -> int:
-    """Checks, then replaces this process with the enrolment program. Returns only on a refusal."""
-    if euid != ROOT_UID:
-        refuse("must-run-as-root")
-    slug = parse_slug(argv)
-    check_root_directories(record, owner_uids=owner_uids)
-    check_root_file(record, owner_uids=owner_uids, follow_links=False)
-    check_root_directories(script, owner_uids=owner_uids)
-    # The enrolment is run with its own directory on the import path (no -I): its modules sit beside
-    # it, and that directory is checked above to be root's and writable by nobody else.
-    check_root_file(script, owner_uids=owner_uids, follow_links=True)
-    execve(
-        PYTHON,
-        [PYTHON, "-B", script, "--tenant", slug, "--controller-record", record],
-        dict(CHILD_ENVIRONMENT),
-    )
-    return EXIT_REFUSED  # pragma: no cover -- execve does not return
+    if euid != paths.root_uid:
+        raise fatal("must-run-as-root")
+    account = uid_of_controller()
+    trusted = [ROOT_UID, paths.root_uid]
+    check_chain(paths.base, owner_uids=trusted, word="base", anchor=paths.anchor)
+    if os.lstat(paths.base).st_uid != paths.root_uid:
+        raise fatal("base-owner")
+    try:
+        req_info = os.lstat(paths.requests)
+    except OSError:
+        return EXIT_OK  # nothing has been requested yet
+    if not stat.S_ISDIR(req_info.st_mode) or req_info.st_uid != account or req_info.st_mode & 0o022:
+        raise fatal("requests-owner-or-mode")
+    check_chain(paths.requests, owner_uids=[*trusted, account], word="requests-path", anchor=paths.anchor)
+    if not os.path.isdir(paths.results):
+        os.mkdir(paths.results, 0o755)
+    check_chain(paths.results, owner_uids=trusted, word="results", anchor=paths.anchor)
+    if os.lstat(paths.results).st_uid != paths.root_uid:
+        raise fatal("results-owner")
+    if not os.path.isdir(paths.candidate_dir):
+        os.mkdir(paths.candidate_dir, 0o700)
+    check_chain(paths.candidate_dir, owner_uids=trusted, word="candidate-dir", anchor=paths.anchor)
+    script = resolve_script(paths)
+
+    started = clock()
+    names = sorted(os.listdir(paths.requests))
+    if len(names) > MAX_REQUESTS:
+        log(f"{len(names) - MAX_REQUESTS} request file(s) beyond the cap were not read")
+        names = names[:MAX_REQUESTS]
+    for name in names:
+        match = REQUEST_NAME.match(name)
+        if match is None or len(match.group(1)) > MAX_SLUG_LENGTH or SLUG_PATTERN.match(match.group(1)) is None:
+            log("a request file with a name of the wrong shape was skipped")
+            continue
+        slug = match.group(1)
+        try:
+            raw = read_capped(os.path.join(paths.requests, name), limit=MAX_REQUEST_BYTES, owner_uids=[account])
+        except OSError:
+            log(f"request for {slug} was skipped: not a plain file the controller wrote")
+            continue
+        if raw is None:
+            continue
+        request_id = parse_request(raw, slug)
+        if request_id is None:
+            log(f"request for {slug} was skipped: its shape is wrong")
+            continue
+        existing = read_existing_result(paths, slug)
+        if existing is not None and existing.get("id") == request_id and existing.get("status") in TERMINAL:
+            continue
+        if clock() - started + ENROL_TIMEOUT_S > SERVICE_BUDGET_S:
+            log("the run's time is spent; the rest wait for the next run")
+            break
+        try:
+            record = copy_record(paths, slug, request_id, account)
+        except OSError:
+            record = None
+        if record is None:
+            write_result(paths, slug, request_id, Outcome("incomplete", 1))
+            continue
+        try:
+            outcome = run_enrolment(paths, slug, request_id, script=script, record=record, runner=runner)
+        finally:
+            try:
+                os.unlink(record)
+            except OSError:
+                pass
+        write_result(paths, slug, request_id, outcome)
+        log(f"request for {slug}: {outcome.status} (code {outcome.code})")
+    return EXIT_OK
+
+
+def main(argv: Sequence[str]) -> int:
+    if argv:
+        log("refused: request-shape")
+        return EXIT_REFUSED
+    try:
+        return process(Paths(), euid=os.geteuid())
+    except Fatal as exc:
+        log(f"refused: {exc}")
+        return EXIT_REFUSED
 
 
 if __name__ == "__main__":
-    run(sys.argv[1:], euid=os.geteuid())
+    sys.exit(main(sys.argv[1:]))
