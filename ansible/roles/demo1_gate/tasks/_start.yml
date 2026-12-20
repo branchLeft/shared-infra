@@ -1,0 +1,114 @@
+---
+# Internal to the role. The unit is started only once the image the pin names is on the host,
+# by a push the role does not make. Without it the unit stays stopped and the run says so;
+# with it, the unit is enabled and, when the running container is not on that image, restarted.
+# The three reads change nothing, so they run in check mode too (check_mode: false).
+- name: Look for the pinned image on the host
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/docker
+      - image
+      - inspect
+      - --format
+      - '{{ "{{.Id}}" }}'
+      - '{{ demo1_gate_image_name }}@{{ demo1_gate_image_digest }}'
+  register: demo1_gate_image_inspect
+  changed_when: false
+  failed_when: demo1_gate_image_inspect.rc not in [0, 1]
+  check_mode: false
+
+- name: Say that the gate is NOT started while its image is not on the host
+  ansible.builtin.debug:
+    msg: >-
+      Demo gate NOT started: the pinned image is not loaded on this host. The pin, the launcher,
+      the unit and the key are installed; push the image, then apply again. This is a stated
+      skip, not a pass.
+  when: demo1_gate_image_inspect.rc != 0
+
+- name: Look at the image the running gate was started from
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/docker
+      - container
+      - inspect
+      - --format
+      - '{{ "{{.Image}}" }}'
+      - '{{ demo1_gate_container_name }}'
+  register: demo1_gate_container_inspect
+  changed_when: false
+  failed_when: demo1_gate_container_inspect.rc not in [0, 1]
+  check_mode: false
+  when: demo1_gate_image_inspect.rc == 0
+
+- name: Look at the installed unit
+  ansible.builtin.stat:
+    path: '{{ demo1_gate_unit_dest }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: demo1_gate_unit_stat
+
+- name: Enable and start the gate
+  ansible.builtin.systemd_service:
+    name: '{{ demo1_gate_unit_name }}'
+    enabled: true
+    state: started
+  register: demo1_gate_started
+  when:
+    - demo1_gate_image_inspect.rc == 0
+    - demo1_gate_unit_stat.stat.exists
+
+# The pin is written before the push, so a second apply after the push is what moves a running
+# gate onto a new digest. A changed launcher or unit restarts a running gate too.
+- name: Restart a gate that is running another image or an older launcher or unit
+  ansible.builtin.systemd_service:
+    name: '{{ demo1_gate_unit_name }}'
+    state: restarted
+  register: demo1_gate_restarted
+  when:
+    - demo1_gate_image_inspect.rc == 0
+    - demo1_gate_unit_stat.stat.exists
+    - demo1_gate_container_inspect.rc == 0
+    - >-
+      (demo1_gate_container_inspect.stdout | trim != demo1_gate_image_inspect.stdout | trim)
+      or demo1_gate_program_result is changed
+      or demo1_gate_unit_result is changed
+    - not ansible_check_mode
+
+# A start that the unit reports is not a gate that stays up: the launcher refuses and exits, or
+# the container dies, within moments. Only after a start or restart this run made (so a settled
+# host pays nothing), wait briefly and require "active". "activating" is a unit in its restart
+# loop and is refused.
+- name: Wait a moment for a gate that exits at once
+  ansible.builtin.pause:
+    seconds: 3
+  when:
+    - demo1_gate_started is changed or demo1_gate_restarted is changed
+    - not ansible_check_mode
+
+- name: Read the unit's state back
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/systemctl
+      - is-active
+      - '{{ demo1_gate_unit_name }}'
+  register: demo1_gate_active
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when:
+    - demo1_gate_started is changed or demo1_gate_restarted is changed
+    - not ansible_check_mode
+
+- name: Refuse a gate that is not running
+  ansible.builtin.assert:
+    that:
+      - demo1_gate_active.stdout | trim == 'active'
+    quiet: true
+    fail_msg: >-
+      The demo gate was started and is not running ({{ demo1_gate_active.stdout | trim }}).
+      Read the unit's journal on the host (journalctl -u {{ demo1_gate_unit_name }}).
+  when:
+    - demo1_gate_started is changed or demo1_gate_restarted is changed
+    - not ansible_check_mode

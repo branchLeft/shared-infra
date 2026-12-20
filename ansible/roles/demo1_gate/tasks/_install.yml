@@ -1,0 +1,116 @@
+---
+# Internal to the role: reached only with an image digest set. The order is the one the host
+# needs (demo_gate.md): the pin, the program, the unit and the directories, the key, and only
+# then the unit, started once its image is on the host. Nothing here loads or pulls an image,
+# opens a port, or writes the demo edge.
+- name: Hold each pinned file to its sha256
+  ansible.builtin.include_tasks: _vendored.yml
+
+- name: Look at /etc/branchleft
+  ansible.builtin.stat:
+    path: '{{ demo1_gate_config_dir }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: demo1_gate_config_stat
+  check_mode: false
+
+# host_inputs makes it, first in the play; this role never does.
+- name: Refuse an /etc/branchleft that is missing or that someone else can change
+  ansible.builtin.assert:
+    that:
+      - demo1_gate_config_stat.stat.isdir | default(false)
+      - not (demo1_gate_config_stat.stat.islnk | default(true))
+      - demo1_gate_config_stat.stat.uid == 0
+      - not demo1_gate_config_stat.stat.wgrp
+      - not demo1_gate_config_stat.stat.woth
+    quiet: true
+    fail_msg: /etc/branchleft must be a directory, not a link, root's, and writable by no one else.
+
+- name: Look for docker
+  ansible.builtin.stat:
+    path: /usr/bin/docker
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: demo1_gate_docker_stat
+  check_mode: false
+
+- name: Refuse a host without docker
+  ansible.builtin.assert:
+    that:
+      - demo1_gate_docker_stat.stat.exists
+    quiet: true
+    fail_msg: /usr/bin/docker is not on this host; the demo gate runs as a container.
+
+# The pin first: the slot wrapper names a pushed gate image only when this file already
+# pins its digest, and the unit will not start without it.
+- name: Write the gate's image pin
+  ansible.builtin.copy:
+    content: "DEMO_GATE_IMAGE={{ demo1_gate_image_name }}@{{ demo1_gate_image_digest }}\n"
+    dest: '{{ demo1_gate_pin_file }}'
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Make the gate's program directory
+  ansible.builtin.file:
+    path: '{{ demo1_gate_lib_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install the gate's launcher
+  ansible.builtin.copy:
+    src: '{{ demo1_gate_vendored_root }}/{{ demo1_gate_files[0].path }}'
+    dest: '{{ demo1_gate_program_dest }}'
+    owner: root
+    group: root
+    mode: '0755'
+  register: demo1_gate_program_result
+
+- name: Install the gate's tmpfiles entry
+  ansible.builtin.copy:
+    src: '{{ demo1_gate_vendored_root }}/{{ demo1_gate_files[2].path }}'
+    dest: '{{ demo1_gate_tmpfiles_dest }}'
+    owner: root
+    group: root
+    mode: '0644'
+
+# The entry makes these at boot; declared here as well so that a plan shows them and the
+# key below has its directory on a first run. Held to the entry by the role's unit tests.
+- name: Make the gate's state and key directories
+  ansible.builtin.file:
+    path: '{{ item.path }}'
+    state: directory
+    owner: '{{ item.owner }}'
+    group: '{{ item.owner }}'
+    mode: '0755'
+  loop:
+    - { path: '{{ demo1_gate_state_dir }}', owner: root }
+    - { path: '{{ demo1_gate_traffic_dir }}', owner: '{{ demo1_gate_uid }}' }
+    - { path: '{{ demo1_gate_key_dir }}', owner: root }
+  loop_control:
+    label: '{{ item.path }}'
+
+- name: Install the gate's unit
+  ansible.builtin.copy:
+    src: '{{ demo1_gate_vendored_root }}/{{ demo1_gate_files[1].path }}'
+    dest: '{{ demo1_gate_unit_dest }}'
+    owner: root
+    group: root
+    mode: '0644'
+  register: demo1_gate_unit_result
+  notify: Reload systemd manager
+
+- name: Load the unit before it is handled
+  ansible.builtin.meta: flush_handlers
+
+- name: Make the cookie-signing key on this host
+  ansible.builtin.include_tasks: _key.yml
+
+- name: Start the gate once its image is on the host
+  ansible.builtin.include_tasks: _start.yml

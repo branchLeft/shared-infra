@@ -1,0 +1,11 @@
+---
+# One make of the key, with the watcher running: remove it, then make it with the role's own tasks.
+- name: Remove the key so the role makes it again
+  ansible.builtin.file:
+    path: /etc/branchleft/demo-gate/signing.key
+    state: absent
+
+- name: Make the key with the role's key tasks
+  ansible.builtin.include_role:
+    name: branchleft.demo1_gate
+    tasks_from: _key.yml

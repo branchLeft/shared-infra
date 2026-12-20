@@ -1,0 +1,100 @@
+---
+# Internal to the role. The cookie-signing key is made here, on this host, and never leaves it:
+# no task reads, hashes, registers or copies it, and only the gate (uid 1000, the image's own
+# user) can read it afterwards. A key of the launcher's minimum length or more is never replaced.
+#
+# It is made as random bytes in a root-only (0700) scratch directory, given its final owner and
+# mode THERE, and only then renamed into the open key directory with `mv --no-clobber`. A rename
+# keeps the file's owner and mode, so no moment has the key readable by another account. (A
+# `copy` with `remote_src` writes a temporary file in the open directory first and sets the mode
+# after the rename: a window another account can read through.) `openssl` is run on every make,
+# with no `creates:`, so a scratch file a dead run left behind is overwritten, never adopted.
+- name: Look for the signing key
+  ansible.builtin.stat:
+    path: '{{ demo1_gate_key_file }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: demo1_gate_key_stat
+  check_mode: false
+
+# A key shorter than the launcher's minimum (an empty file a dead run left) cannot start the
+# gate and has never signed anything usable, so it is replaced; anything longer is kept.
+- name: Work out whether a usable key is there
+  ansible.builtin.set_fact:
+    demo1_gate_key_usable: '{{ demo1_gate_key_stat.stat.exists and demo1_gate_key_stat.stat.isreg and demo1_gate_key_stat.stat.size >= 32 }}'
+
+# Reached in a check run only: the tasks below make nothing under --check.
+- name: Say that the signing key would be made on this host
+  ansible.builtin.debug:
+    msg: The demo gate's signing key would be made on this host.
+  changed_when: true
+  when: not demo1_gate_key_usable and ansible_check_mode
+
+- name: Remove a key file too short to be one
+  ansible.builtin.file:
+    path: '{{ demo1_gate_key_file }}'
+    state: absent
+  when: not demo1_gate_key_usable and demo1_gate_key_stat.stat.exists and not ansible_check_mode
+
+- name: Make the scratch directory, root's only
+  ansible.builtin.file:
+    path: '{{ demo1_gate_key_scratch_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+  when: not demo1_gate_key_usable
+
+- name: Make the key's random bytes in the scratch directory
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/openssl
+      - rand
+      - -out
+      - '{{ demo1_gate_key_scratch_file }}'
+      - '{{ demo1_gate_key_bytes }}'
+  changed_when: true
+  no_log: true
+  when: not demo1_gate_key_usable and not ansible_check_mode
+
+- name: Give the key its owner and mode while it is still in the scratch directory
+  ansible.builtin.file:
+    path: '{{ demo1_gate_key_scratch_file }}'
+    state: file
+    owner: '{{ demo1_gate_uid }}'
+    group: '{{ demo1_gate_gid }}'
+    mode: '0400'
+  no_log: true
+  when: not demo1_gate_key_usable and not ansible_check_mode
+
+# The rename keeps owner and mode. --no-clobber never replaces a file that is there.
+- name: Move the key into place
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/mv
+      - --no-clobber
+      - --no-target-directory
+      - '{{ demo1_gate_key_scratch_file }}'
+      - '{{ demo1_gate_key_file }}'
+  changed_when: true
+  no_log: true
+  when: not demo1_gate_key_usable and not ansible_check_mode
+
+- name: Remove the scratch directory
+  ansible.builtin.file:
+    path: '{{ demo1_gate_key_scratch_dir }}'
+    state: absent
+  when: not ansible_check_mode
+
+# Owner and mode only: the content is never opened.
+- name: Hold an existing key to the owner and mode the launcher requires
+  ansible.builtin.file:
+    path: '{{ demo1_gate_key_file }}'
+    state: file
+    follow: false
+    owner: '{{ demo1_gate_uid }}'
+    group: '{{ demo1_gate_gid }}'
+    mode: '0400'
+  when: demo1_gate_key_usable

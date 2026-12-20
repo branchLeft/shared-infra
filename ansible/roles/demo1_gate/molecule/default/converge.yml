@@ -1,0 +1,12 @@
+---
+# The role as an unconfigured demo1 gets it: no image digest. It must write nothing; verify.yml
+# reads the host back for that, then turns the role on in stages.
+- name: Converge
+  hosts: all
+  gather_facts: false
+  tasks:
+    # Molecule links the role under its namespace and name, the namespace from
+    # galaxy_info in meta/main.yml.
+    - name: Apply the role with no image digest
+      ansible.builtin.include_role:
+        name: branchleft.demo1_gate

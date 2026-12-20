@@ -358,6 +358,7 @@ SCANNED_SUFFIXES = frozenset(
         ".sh",
         ".state-gateway",
         ".timer",
+        ".tmpfiles",
         ".tmpl",
         ".toml",
         ".trusted-session",

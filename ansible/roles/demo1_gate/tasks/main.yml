@@ -1,0 +1,22 @@
+---
+# Off unless an image digest is set. With none, the role says that it installed nothing and
+# returns: every other task of the role is behind the include below, so a host without the
+# pin is left exactly as it is.
+- name: Refuse an image digest that is not 'sha256:' and 64 lower-case hex digits
+  ansible.builtin.assert:
+    that:
+      - demo1_gate_image_digest is string
+      - (demo1_gate_image_digest | length == 0) or (demo1_gate_image_digest is match(demo1_gate_digest_pattern))
+    quiet: true
+    fail_msg: demo1_gate_image_digest must be empty, or 'sha256:' and 64 lower-case hex digits.
+
+- name: Say that the demo gate is NOT installed while no image digest is set
+  ansible.builtin.debug:
+    msg: >-
+      Demo gate NOT installed: demo1_gate_image_digest is empty. Nothing was written to this
+      host. This is a stated skip, not a pass.
+  when: demo1_gate_image_digest | length == 0
+
+- name: Install the demo gate
+  ansible.builtin.include_tasks: _install.yml
+  when: demo1_gate_image_digest | length > 0
