@@ -442,7 +442,7 @@ ERASURE_DAYS: Final = 7
 
 
 def erasure_date_for(now: datetime.datetime) -> str:
-    """The date the demo's public addresses stop working: ERASURE_DAYS after `now`, as YYYY-MM-DD."""
+    """The date the demo's public addresses stop working: ERASURE_DAYS after now, YYYY-MM-DD."""
     return (now + datetime.timedelta(days=ERASURE_DAYS)).strftime("%Y-%m-%d")
 
 
