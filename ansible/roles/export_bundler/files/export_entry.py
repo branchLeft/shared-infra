@@ -125,6 +125,8 @@ DOCUMENT_WAIT_SECONDS: Final = 30.0
 ATTEMPTS_DIR: Final = "attempts"
 # The host's own slot records, root-only: each slot's demo id and loopback port.
 SLOT_RECORDS_NAME: Final = "slot-records.json"
+SLOT_RECORDS_VERSION: Final = 1
+MAX_SLOT_RECORD_BYTES: Final = 64 * 1024
 
 # datetime.UTC is 3.11 and later; the host's Python is 3.9, so the zone is named here once.
 UTC: Final = datetime.timezone.utc  # noqa: UP017 - 3.9 host, datetime.UTC is 3.11
@@ -480,24 +482,36 @@ def read_slot_record(paths: Paths, slot: str) -> SlotRecord:
     """The slot's record from the host's own file, root-only. The port comes from here, never from
     the request, so a request cannot point at another demo's port.
 
+    The file is the broker's `slot-records.json`: a top-level `version` (1), then one entry per
+    slot keyed `demo-N`, for the broker's slot N. An entry carries `demo_id` (the demo's UUID, which
+    may be missing) and `port` (the live colour's port). A link, another owner, a file over the size
+    limit, or a duplicate key is refused. The record is a hint that can only refuse: the approval
+    names the demo's UUID and must equal `demo_id`.
+
     Raises:
-        RefusalError: the record is missing, is not the owner's root-only file, or does not name
-            this slot with a demo id and a port in range.
+        RefusalError: the record is missing, is not the owner's root-only plain file, is too big, or
+            does not name this slot with a port in range; `no-demo-id` when the slot has no demo id.
     """
     path = f"{paths.state_dir}/{SLOT_RECORDS_NAME}"
     if not _plain_file(path, paths.owner_uid, private=True):
         raise RefusalError("no-slot-record", EXIT_NOT_READY)
+    if os.lstat(path).st_size > MAX_SLOT_RECORD_BYTES:
+        raise RefusalError("slot-record-too-big", EXIT_NOT_READY)
     try:
         with open(path, encoding="utf-8") as handle:
             records = json.load(handle, object_pairs_hook=_reject_duplicate_keys)
+        if not isinstance(records, dict) or records.get("version") != SLOT_RECORDS_VERSION:
+            raise RefusalError("no-slot-record", EXIT_NOT_READY)
         entry = records[slot]
-        demo_id = entry["demo_id"]
         port = entry["port"]
-    except (OSError, ValueError, KeyError, TypeError, RefusalError):
+        demo_id = entry.get("demo_id")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RefusalError):
         raise RefusalError("no-slot-record", EXIT_NOT_READY) from None
-    if not isinstance(demo_id, str) or re.fullmatch(ID_PATTERN, demo_id) is None:
-        raise RefusalError("no-slot-record", EXIT_NOT_READY)
     if not isinstance(port, int) or isinstance(port, bool) or not MIN_PORT <= port <= MAX_PORT:
+        raise RefusalError("no-slot-record", EXIT_NOT_READY)
+    if demo_id is None:
+        raise RefusalError("no-demo-id", EXIT_NOT_READY)
+    if not isinstance(demo_id, str) or re.fullmatch(ID_PATTERN, demo_id) is None:
         raise RefusalError("no-slot-record", EXIT_NOT_READY)
     return SlotRecord(demo_id=demo_id, port=port)
 

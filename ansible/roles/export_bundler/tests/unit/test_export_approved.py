@@ -65,7 +65,10 @@ class Approved(Scratch):
         self.write_record({SLOT: {"demo_id": DEMO_ID, "port": PORT}})
 
     def write_record(self, records: object, mode: int = 0o600) -> None:
+        """Write the broker's slot-records.json; a dict gets the format's version 1 at the top."""
         path = os.path.join(self.paths.state_dir, entry.SLOT_RECORDS_NAME)
+        if isinstance(records, dict):
+            records = {"version": entry.SLOT_RECORDS_VERSION, **records}
         with open(path, "w", encoding="utf-8") as handle:
             handle.write(records if isinstance(records, str) else json.dumps(records))
         os.chmod(path, mode)
@@ -378,3 +381,43 @@ class Drained(Approved):
     def test_the_default_reader_refuses_until_a_real_reader_is_wired(self) -> None:
         self.paths = replace(self.paths, drained_check=entry.unread_is_not_drained)
         self.refused("not-drained", document(), attempt=ATTEMPT)
+
+
+class SlotRecordFormat(Approved):
+    """The broker's record: `demo-N` is the broker's slot N; the demo id may be missing; a link, a
+    big file or another format is refused before anything is read from the bundler's side."""
+
+    def record_path(self) -> str:
+        return os.path.join(self.paths.state_dir, entry.SLOT_RECORDS_NAME)
+
+    def test_a_missing_demo_id_refuses_by_name_before_the_attempt_is_recorded(self) -> None:
+        self.write_record({SLOT: {"port": PORT}})
+        self.refused("no-demo-id", document())
+        self.assertFalse(os.path.exists(os.path.join(self.paths.state_dir, entry.ATTEMPTS_DIR)))
+
+    def test_a_slot_whose_customer_changed_is_refused_for_the_old_demo_id(self) -> None:
+        # The record names the new customer's demo; the approval still names the one before it.
+        self.write_record({SLOT: {"demo_id": "new-customer-uuid", "port": PORT}})
+        self.refused("wrong-demo", document(demo_id=DEMO_ID))
+
+    def test_the_slot_name_demo_N_is_the_broker_slot_N_and_a_bare_number_is_no_entry(self) -> None:
+        self.write_record({"3": {"demo_id": DEMO_ID, "port": PORT}})
+        self.refused("no-slot-record", document())
+
+    def test_a_record_without_the_version_is_refused(self) -> None:
+        self.write_record('{"demo-3": {"demo_id": "%s", "port": %d}}' % (DEMO_ID, PORT))
+        self.refused("no-slot-record", document())
+
+    def test_a_link_in_place_of_the_record_is_refused(self) -> None:
+        target = os.path.join(self.paths.state_dir, "elsewhere.json")
+        with open(target, "w", encoding="utf-8") as handle:
+            json.dump({"version": 1, SLOT: {"demo_id": DEMO_ID, "port": PORT}}, handle)
+        os.chmod(target, 0o600)
+        os.remove(self.record_path())
+        os.symlink(target, self.record_path())
+        self.refused("no-slot-record", document())
+
+    def test_a_record_over_the_size_limit_is_refused(self) -> None:
+        self.write_record({SLOT: {"demo_id": DEMO_ID, "port": PORT, "pad": "x" * entry.MAX_SLOT_RECORD_BYTES}})
+        self.refused("slot-record-too-big", document())
+
