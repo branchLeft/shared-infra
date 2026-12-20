@@ -175,7 +175,10 @@ the program in the container is stopped (TERM, then KILL after 10 seconds) and t
 process with the runner's path is left before it replies. A program still running then is `failed: stop`.
 
 The site's own start marker (`/var/lib/ghost/content/data/site-import.marker`) decides what a repeated
-import does. No marker: the import runs. A marker that says this promotion passed (`state` `passed`,
+import does. The host gives the runner the promotion, the attempt and the bundle's sha256 (`--promotion`,
+`--attempt`, `--sha256`), and the runner writes them into the marker with its pass. A pass counts only when all
+three match this header; a pass for another attempt or another bundle is refused `marker-other-attempt`, so a
+crash after the site's import cannot make a later attempt's import look passed. No marker: the import runs. A marker that says this promotion passed (`state` `passed`,
 `promotion`, `counts`, `uploads`): nothing runs, and the record moves to passed from the marker's
 report. Any other marker, including an empty one, is refused `marker-present`, and no import runs over
 it. The runner must write that pass into the marker before it exits (ghost-platform#1528).

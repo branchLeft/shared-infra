@@ -375,7 +375,7 @@ class FakeHost:
         if self.import_raises is not None:
             raise self.import_raises
         if self.import_rc == 0:
-            self.marker_text = PASS_MARKER
+            self.marker_text = marker_from_run(args)
         return entry.Outcome(self.import_rc, self.import_stdout, self.import_stderr)
 
     def volume(self, args: list[str]) -> entry.Outcome:
@@ -2765,12 +2765,8 @@ class ImportTests(EntryTestCase):
         self.assertTrue(key_file(self.host).exists())
 
     def test_a_bundle_is_imported_once_and_the_key_is_destroyed(self) -> None:
-        code, out, err = import_send(
-            self,
-            import_stream(
-                self,
-            ),
-        )
+        stream = import_stream(self)
+        code, out, err = import_send(self, stream)
         self.assertEqual((code, err), (entry.EXIT_DONE, ""))
         self.assertEqual(out, "counts posts=2 pages=2 members=2\nuploads 1\n")
         self.assertNotIn("TAR-PLAINTEXT", out)
@@ -2783,7 +2779,9 @@ class ImportTests(EntryTestCase):
             [
                 "/fake/docker", "exec", "-i", "-u", "30000:30000", CONTAINER_ID, "node",
                 entry.IMPORT_RUNNER, "--site-url", RENDERED["url"], "--media-base", MEDIA_BASE,
-                "--demo-address", DEMO, "--bundle", "/dev/stdin", "--marker", entry.IMPORT_MARKER,
+                "--demo-address", DEMO, "--promotion", PROMOTION, "--attempt", ATTEMPT,
+                "--sha256", header_of(stream)["sha256"],
+                "--bundle", "/dev/stdin", "--marker", entry.IMPORT_MARKER,
             ],
         )  # fmt: skip
         for path in self.host.root.rglob("*"):
@@ -3304,8 +3302,9 @@ class ImportMarkerTests(EntryTestCase):
         prepare_import(self)
 
     def test_a_marker_that_says_the_promotion_passed_is_the_result_and_nothing_runs(self) -> None:
-        self.host.marker_text = PASS_MARKER
-        code, out, err = import_send(self, import_stream(self))
+        stream = import_stream(self)
+        self.host.marker_text = marker_for(header_of(stream))
+        code, out, err = import_send(self, stream)
         self.assertEqual(
             (code, out, err), (entry.EXIT_DONE, "counts posts=2 pages=2 members=2\nuploads 1\n", "")
         )
@@ -3323,6 +3322,20 @@ class ImportMarkerTests(EntryTestCase):
                 self.assertEqual(self.host.import_argv, [])
                 self.assertEqual(json.loads(self.record_file().read_text())["state"], "awaiting")
                 self.assertTrue(key_file(self.host).exists())
+
+    def test_a_marker_from_an_earlier_attempt_is_refused_and_nothing_runs(self) -> None:
+        # Attempt 1 passed in the site, and the host died before its record said so. Its key is
+        # gone (swept); attempt 2 asks again for the same promotion.
+        first = import_stream(self)
+        self.host.marker_text = marker_for(header_of(first))
+        key_file(self.host).unlink()
+        sidecar_file(self.host).unlink()
+        self.public = make_import_key(self, attempt="attempt-2")
+        second = import_stream(self, attempt="attempt-2")
+        self.assert_refused(import_send(self, second), "marker-other-attempt")
+        self.assertEqual(self.host.import_argv, [])
+        self.assertEqual(json.loads(self.record_file().read_text())["state"], "awaiting")
+        self.assertTrue(key_file(self.host, attempt="attempt-2").exists())
 
     def record_file(self) -> Path:
         return self.host.awaiting_dir / f"{SLUG}.json"
@@ -3920,6 +3933,40 @@ def import_stream_for(public: str) -> bytes:
         "length": len(cipher),
     }
     return json.dumps(header).encode() + b"\n" + cipher
+def marker_from_run(args: list[str]) -> str:
+    """The marker the runner writes on a pass: the promotion, attempt and digest it was given."""
+
+    def value(flag: str) -> str:
+        return args[args.index(flag) + 1]
+
+    return json.dumps(
+        {
+            "state": "passed",
+            "promotion": value("--promotion"),
+            "attempt": value("--attempt"),
+            "sha256": value("--sha256"),
+            "counts": {"posts": 2, "pages": 2, "members": 2},
+            "uploads": {"images/a.png": "https://m/a"},
+        }
+    )
+
+
+def header_of(raw: bytes) -> dict[str, object]:
+    return cast(dict[str, object], json.loads(raw.split(b"\n", 1)[0]))
+
+
+def marker_for(header: Mapping[str, object]) -> str:
+    """The start marker the runner writes for a pass: its promotion, attempt and bundle digest."""
+    return json.dumps(
+        {
+            "state": "passed",
+            "promotion": header["promotion"],
+            "attempt": header["attempt"],
+            "sha256": header["sha256"],
+            "counts": {"posts": 2, "pages": 2, "members": 2},
+            "uploads": {"images/a.png": "https://m/a"},
+        }
+    )
 
 
 class ContainerImportTests(EntryTestCase):

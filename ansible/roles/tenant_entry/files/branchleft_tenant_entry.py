@@ -2027,11 +2027,15 @@ def require_runner(host: Host, container: str, user: str) -> None:
         refuse("runner-missing")
 
 
-def marker_result(host: Host, container: str, user: str, promotion: str) -> list[str] | None:
+def marker_result(
+    host: Host, container: str, user: str, header: Mapping[str, object]
+) -> list[str] | None:
     """What the program's own start marker in the site says. None when there is no marker.
 
-    The report lines when the marker says this promotion passed. Any other marker is refused: an
-    import is never run over one, and never run again over a marker it cannot read.
+    The report lines when the marker says this promotion, attempt and bundle passed. A pass for
+    another attempt or another bundle is refused `marker-other-attempt`: it is an earlier attempt's
+    result and must not stand for this one. Any other marker is refused too: an import is never run
+    over one, and never run again over a marker it cannot read.
     """
     try:
         present = inside(host, container, user, "test", "-f", IMPORT_MARKER)
@@ -2051,12 +2055,12 @@ def marker_result(host: Host, container: str, user: str, promotion: str) -> list
         data: object = json.loads(shown.stdout)
     except ValueError:
         refuse("marker-present")
-    if (
-        not isinstance(data, dict)
-        or data.get("state") != "passed"
-        or data.get("promotion") != promotion
-    ):
+    if not isinstance(data, dict) or data.get("state") != "passed":
         refuse("marker-present")
+    if data.get("promotion") != header["promotion"]:
+        refuse("marker-present")
+    if data.get("attempt") != header["attempt"] or data.get("sha256") != header["sha256"]:
+        refuse("marker-other-attempt")
     try:
         return report_lines(shown.stdout)
     except FailedError:
@@ -2109,6 +2113,12 @@ def run_import(
                 media_base,
                 "--demo-address",
                 cast(str, header["demo_origin"]),
+                "--promotion",
+                cast(str, header["promotion"]),
+                "--attempt",
+                cast(str, header["attempt"]),
+                "--sha256",
+                cast(str, header["sha256"]),
                 "--bundle",
                 "/dev/stdin",
                 "--marker",
@@ -2188,7 +2198,7 @@ def step_import(host: Host, slug: str) -> list[str]:
     container = running_colour(host, slug, colour)
     user = f"{uid}:{uid}"
     require_runner(host, container, user)
-    passed = marker_result(host, container, user, promotion)
+    passed = marker_result(host, container, user, header)
     if passed is not None:
         return record_pass(host, slug, promotion, attempt, awaiting, passed)
     plaintext = decrypt_bundle(host, slug, promotion, attempt, read_spooled(bundle.path))
