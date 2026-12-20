@@ -1,4 +1,4 @@
-"""demo1_open rides on one exported value: demo1_build publishes its provision directory as a host fact.
+"""demo1_open rides on one exported value: demo1_build publishes its provision directory as a fact.
 
 The edge role reads that fact when demo1_edge_open is true.
 """
@@ -18,7 +18,8 @@ EDGE_DEFAULTS = ROOT / "ansible" / "roles" / "demo1_edge" / "defaults" / "main.y
 class DemoOpenExportTests(unittest.TestCase):
     def test_demo1_build_exports_its_provision_directory(self) -> None:
         tasks, problem = load_yaml(BUILD_MAIN)
-        assert problem is None, problem
+        if problem is not None or not isinstance(tasks, list):
+            self.fail(str(problem))
         facts = [
             task["ansible.builtin.set_fact"]
             for task in tasks or []
@@ -30,7 +31,8 @@ class DemoOpenExportTests(unittest.TestCase):
 
     def test_the_switch_is_off_by_default(self) -> None:
         defaults, problem = load_yaml(EDGE_DEFAULTS)
-        assert problem is None, problem
+        if problem is not None or not isinstance(defaults, dict):
+            self.fail(str(problem))
         self.assertIs(defaults["demo1_edge_open"], False)
         self.assertEqual(defaults["demo1_edge_image"], "")
 

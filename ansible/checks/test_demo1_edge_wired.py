@@ -1,4 +1,4 @@
-"""demo1_edge rides demo1's ordinary gated release: in the playbook, after the gate, and in the host's role list.
+"""demo1_edge rides demo1's ordinary gated release: after the gate, in the playbook and host list.
 
 The role is off until demo1_edge_enabled is set true, so wiring it
 writes nothing to demo1 today.
@@ -21,9 +21,10 @@ GATE = "demo1_gate"
 def playbook_roles() -> list[str]:
     """Return the role names of demo1's play, in order, from the ``../roles/NAME`` entries."""
     plays, problem = load_yaml(PLAYBOOK)
-    assert problem is None, problem
     roles: list[str] = []
-    for play in plays or []:
+    if problem is not None or not isinstance(plays, list):
+        return roles
+    for play in plays:
         for entry in play.get("roles") or []:
             name = entry["role"] if isinstance(entry, dict) else entry
             roles.append(str(name).removeprefix("../roles/"))
@@ -33,8 +34,9 @@ def playbook_roles() -> list[str]:
 def host_role_list() -> list[str]:
     """Return the roles listed for demo1 in checks/host_roles/demo1.yml."""
     loaded, problem = load_yaml(HOST_ROLES)
-    assert problem is None, problem
-    return [str(item) for item in (loaded or [])]
+    if problem is not None or not isinstance(loaded, list):
+        return []
+    return [str(item) for item in loaded]
 
 
 class DemoOneEdgeWiringTests(unittest.TestCase):

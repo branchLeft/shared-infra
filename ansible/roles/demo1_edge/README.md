@@ -22,7 +22,7 @@ Every refusal comes before any write.
 
 - Default false. The value is a repository value, set by a pull request, merged once by the owner.
 - When true, the role runs the pinned `demo_go_live.py` (the release's copy, exported by demo1_build as the play fact `demo1_build_release_provision_dir`) after the candidate check. The program places the live Caddyfile at `/etc/branchleft/demo-edge/Caddyfile`, and it refuses while any test stand-in is loaded. That refusal stops the role with the program's own message. The role does not bypass it.
-- Ruling of 4 Oct 2026 (the owner's, on the go-live question), "Rob chose: b: Install now with the stand-ins (on condition the go-live step refuses while any stand-in remains)".
+- Ruling of 4 Oct 2026 (the owner's, on the go-live question): install now with the stand-ins, on condition that the go-live step refuses while any stand-in remains.
 
 ## What it never does
 
