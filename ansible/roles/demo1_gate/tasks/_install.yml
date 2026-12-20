@@ -65,7 +65,7 @@
 
 - name: Install the gate's launcher
   ansible.builtin.copy:
-    src: '{{ demo1_gate_vendored_root }}/{{ demo1_gate_files[0].path }}'
+    src: 'files/ghost-platform/demo-host/provision/demo_gate.py'
     dest: '{{ demo1_gate_program_dest }}'
     owner: root
     group: root
@@ -74,7 +74,7 @@
 
 - name: Install the gate's tmpfiles entry
   ansible.builtin.copy:
-    src: '{{ demo1_gate_vendored_root }}/{{ demo1_gate_files[2].path }}'
+    src: 'files/ghost-platform/demo-host/provision/branchleft-demo-gate.tmpfiles'
     dest: '{{ demo1_gate_tmpfiles_dest }}'
     owner: root
     group: root
@@ -98,7 +98,7 @@
 
 - name: Install the gate's unit
   ansible.builtin.copy:
-    src: '{{ demo1_gate_vendored_root }}/{{ demo1_gate_files[1].path }}'
+    src: 'files/ghost-platform/demo-host/provision/branchleft-demo-gate.service'
     dest: '{{ demo1_gate_unit_dest }}'
     owner: root
     group: root
