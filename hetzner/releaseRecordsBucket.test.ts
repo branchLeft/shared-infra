@@ -54,8 +54,12 @@ describe('the bucket', () => {
   it('keeps every version and expires only a stranded multipart upload', () => {
     const [rule, ...rest] = releaseRecordsLifecycleRules();
     expect(rest).toEqual([]);
-    expect(rule?.filter).toEqual({ prefix: '' });
-    expect(rule?.abortIncompleteMultipartUpload).toEqual({ daysAfterInitiation: 7 });
+    expect(rule).toEqual({
+      id: 'release-records-housekeeping',
+      enabled: true,
+      prefix: '',
+      abortIncompleteMultipartUploadDays: 7,
+    });
     expect(rule).not.toHaveProperty('noncurrentVersionExpiration');
     expect(rule).not.toHaveProperty('expiration');
   });
