@@ -40,6 +40,14 @@
     group: root
     mode: '0700'
 
+- name: Make the awaiting-import record directory
+  ansible.builtin.file:
+    path: '{{ tenant_entry_awaiting_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
 - name: Clear import keys left past their life
   ansible.builtin.copy:
     dest: /etc/tmpfiles.d/branchleft-tenant-entry-import.conf
