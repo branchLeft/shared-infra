@@ -43,6 +43,7 @@ on:
         required: true
         type: choice
         options:
+          - approval-signing-key
           - backup-status
           - caddy-config
           - container-health

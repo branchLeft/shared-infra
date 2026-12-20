@@ -35,6 +35,8 @@ WORKFLOW = ROOT / ".github" / "workflows" / "host-look.yml"
 ROLE_DEFAULTS = ROOT / "ansible" / "roles" / "host_age_identity" / "defaults" / "main.yml"
 # A well-formed age public key shape (58 bech32 characters after age1), public by design.
 AGE_PUBLIC_KEY = "age1" + "q" * 58
+SSH_PUBLIC_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + "A" * 43
+CONTROL_PLANE_DEFAULTS = ROOT / "ansible" / "roles" / "control_plane" / "defaults" / "main.yml"
 
 # Planted in the input of every check. None may ever reach an output.
 TENANT = "tnt-9f3a2c71e5"
@@ -790,6 +792,7 @@ class HostileFiles(look.Files):
             "backup-status": ("ok", BACKUP_METRICS, "ok", BACKUP_FAILURE),
             "status-uptime": ("ok", STATUS_UPTIME_TEXT),
             "host-age-public": ("ok", AGE_PUBLIC_KEY + "\n"),
+            "approval-signing-public": ("ok", SSH_PUBLIC_KEY + "\n"),
             "edge-live-colours": ("ok", f"{TENANT}.sites.example.test b 40000 40001\n"),
             "resources": (
                 "ok",
@@ -1350,6 +1353,7 @@ class FieldSabotageTests(unittest.TestCase):
                 "etc-branchleft",
                 "file-stat",
                 "host-age-key",
+                "approval-signing-key",
                 "secret-file-mode",
                 "caddy-config",
             ):
@@ -2617,6 +2621,7 @@ class NamedReadGuardTests(unittest.TestCase):
         "resources": ("/proc/meminfo", "/", "/var/backups", "/var/lib/docker"),
         "status-uptime": ("/var/lib/branchleft/status-uptime/report.json",),
         "host-age-public": ("/etc/branchleft/host-age.pub",),
+        "approval-signing-public": ("/etc/branchleft/approval-signing.pub",),
         "edge-live-colours": ("/etc/branchleft/edge-tenants/live-colours.txt",),
     }
 
@@ -6148,6 +6153,57 @@ class HostAgeKeyTests(unittest.TestCase):
     def test_the_published_path_is_the_roles_default(self) -> None:
         text = ROLE_DEFAULTS.read_text(encoding="utf-8")
         self.assertIn(f"host_age_identity_public_file: {look.HOST_AGE_PUBLIC_FILE}", text)
+
+
+class ApprovalSigningKeyTests(unittest.TestCase):
+    """The approval-signing-key check prints the ed25519 public key only, and only when the file
+    holds exactly one well-formed public key line. Nothing else of the file is printed."""
+
+    class OneFile(look.Files):
+        """A Files whose one named read is the given state and text, and nothing else."""
+
+        def __init__(self, state: str, text: str) -> None:
+            self.state = state
+            self.text = text
+
+        def fact(self, name: str) -> look.Raw:
+            return look.Raw(0, (self.state, self.text))
+
+    def run_with(self, state: str, text: str) -> dict[str, str]:
+        text_out = look.run_check("approval-signing-key", hostile_runner, self.OneFile(state, text))
+        return dict(allowed_lines("approval-signing-key", text_out))
+
+    def test_a_well_formed_public_key_line_is_printed(self) -> None:
+        got = self.run_with("ok", SSH_PUBLIC_KEY + "\n")
+        expected = {
+            "approval_signing_public_status": "ok",
+            "approval_signing_public_key": SSH_PUBLIC_KEY,
+        }
+        self.assertEqual(expected, got)
+
+    def test_a_missing_file_prints_a_word_and_no_key(self) -> None:
+        self.assertEqual({"approval_signing_public_status": "absent"}, self.run_with("absent", ""))
+
+    def test_a_private_key_or_any_other_text_prints_malformed_and_never_its_text(self) -> None:
+        # A planted stand-in shaped like a private key, never a real one.
+        planted = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAAPLANTED\n"
+        text_out = look.run_check(
+            "approval-signing-key", hostile_runner, self.OneFile("ok", planted)
+        )
+        self.assertNotIn("PRIVATE", text_out)
+        self.assertNotIn("PLANTED", text_out)
+        got = dict(allowed_lines("approval-signing-key", text_out))
+        self.assertEqual({"approval_signing_public_status": "malformed"}, got)
+
+    def test_two_key_lines_are_malformed(self) -> None:
+        got = self.run_with("ok", SSH_PUBLIC_KEY + "\n" + SSH_PUBLIC_KEY + "\n")
+        self.assertEqual({"approval_signing_public_status": "malformed"}, got)
+
+    def test_the_published_path_is_the_control_plane_default(self) -> None:
+        text = CONTROL_PLANE_DEFAULTS.read_text(encoding="utf-8")
+        self.assertIn(
+            f"control_plane_approval_signing_public_file: {look.APPROVAL_SIGNING_PUBLIC_FILE}", text
+        )
 
 
 class EdgeLiveColourTests(unittest.TestCase):
