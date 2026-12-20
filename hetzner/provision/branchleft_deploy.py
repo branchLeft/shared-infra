@@ -442,6 +442,44 @@ def compose_file_path(stack: str, stack_dir: str = STACK_DIR) -> str:
     return os.path.join(stack_dir, stack, "compose.yml")
 
 
+ATTESTATION_RECORD_FOLDER = "tenant-attestation"
+ATTESTATION_SWITCH = "tenant-attestation/enabled"
+
+
+def require_passing_record(image: str, *, config_dir: str = CONFIG_DIR) -> None:
+    """With the offline switch on, refuse a deploy unless this digest has a passing record.
+
+    The record is written by the tenant entry point's prefetch once the proof verified offline. The
+    refusal names its reason: no-record, record-unreadable, record-other-digest or record-failed.
+    With the switch off this passes through, as before.
+
+    Raises:
+        DeployError: the switch is on and the record for this digest is missing, unreadable, for
+            another digest, or a failure.
+    """
+    if not os.path.lexists(os.path.join(config_dir, ATTESTATION_SWITCH)):
+        return
+    digest = image.partition("@sha256:")[2]
+    path = os.path.join(config_dir, ATTESTATION_RECORD_FOLDER, f"{digest}.json")
+    if not os.path.lexists(path):
+        raise DeployError(f"no-record: {image} has no attestation record; refusing to deploy it")
+    try:
+        if os.path.islink(path):
+            raise OSError("a link")
+        with open(path, encoding="utf-8") as handle:
+            record = json.load(handle)
+    except (OSError, ValueError):
+        raise DeployError(
+            f"record-unreadable: the attestation record for {image} cannot be read"
+        ) from None
+    if not isinstance(record, dict) or record.get("digest") != f"sha256:{digest}":
+        raise DeployError(f"record-other-digest: the attestation record is not for {image}")
+    if record.get("verdict") != "pass":
+        raise DeployError(
+            f"record-failed: the attestation for {image} did not pass; refusing to deploy it"
+        )
+
+
 def deploy_lock_path(stack: str, config_dir: str = CONFIG_DIR) -> str:
     return os.path.join(config_dir, f"{stack}.deploy.lock")
 
@@ -1258,7 +1296,8 @@ def deploy(
     refuse_nextcloud_target(stack, image, config_dir=config_dir, stack_dir=stack_dir)
     # Before the lock, the compose read, the pin write and any restart: a
     # refusal here leaves the pin file and the running stack exactly as they were.
-    verify_attestation(image, stack=stack, run=run)
+    if verify_attestation(image, stack=stack, run=run):
+        require_passing_record(image, config_dir=config_dir)
 
     compose_file = compose_file_path(stack, stack_dir)
     if not os.path.exists(compose_file):
