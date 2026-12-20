@@ -10,6 +10,7 @@ was deleted; only its public line and signature are committed.
 from __future__ import annotations
 
 import base64
+import hashlib
 import datetime
 import json
 import os
@@ -24,6 +25,7 @@ from test_export_entry import RECIPIENT
 
 FIXTURE = Path(__file__).parent / "fixtures" / "portal_approval_signature.json"
 TENANT_PRINCIPAL = "tenant-host"
+PORTAL_GOLDEN_SHA256 = "b13a4ade32ed655578ece082fa8be3224a2c99b5a2a060d75a09776c259a49a2"
 FIXTURE_TENANT = Path(__file__).parent / "fixtures" / "tenant_import_sign.json"
 
 
@@ -150,6 +152,13 @@ class Switch(Signed):
 
 
 class Valid(Signed):
+    def test_the_golden_portal_output_is_the_one_the_signer_made(self) -> None:
+        # The golden file is the real portal signer's output (ghost-platform, the same bytes its
+        # test checks by this hash). A change to the file, or to what the signer signs, fails here.
+        self.assertEqual(
+            hashlib.sha256(FIXTURE.read_bytes()).hexdigest(), PORTAL_GOLDEN_SHA256
+        )
+
     def test_both_signatures_export(self) -> None:
         self.assertEqual(self.send_doc(self.signed_doc()), 0)
         self.assertEqual(len(self.runner.calls), 1)
