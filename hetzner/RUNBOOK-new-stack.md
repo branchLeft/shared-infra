@@ -369,16 +369,16 @@ Storage knowledge lives. `scripts/probe-object-storage.py` prints a dated
 markdown block recording what it observed:
 
 ```bash
-# In the LAB project, with that project's own Object Storage credentials --
-# not the ones exported in step 1. A key pair is valid only within the project
-# it was created in, so a production key against a lab bucket is the opaque
-# 403 this file keeps warning about.
+# With the Object Storage credentials of the project that owns the scratch bucket
+# (declared in hetzner/media.ts), not the ones exported in step 1. A key pair is
+# valid only within the project it was created in, so a key from another project
+# against this bucket is the opaque 403 this file keeps warning about.
 export AWS_REGION=hel1
-read -rs "AWS_ACCESS_KEY_ID?LAB Object Storage access key: "; echo; export AWS_ACCESS_KEY_ID
-read -rs "AWS_SECRET_ACCESS_KEY?LAB Object Storage secret:     "; echo; export AWS_SECRET_ACCESS_KEY
+read -rs "AWS_ACCESS_KEY_ID?Object Storage access key: "; echo; export AWS_ACCESS_KEY_ID
+read -rs "AWS_SECRET_ACCESS_KEY?Object Storage secret:     "; echo; export AWS_SECRET_ACCESS_KEY
 
 python3 scripts/probe-object-storage.py \
-  --bucket branchleft-lab-probe \
+  --bucket branchleft-scratch-probe-throwaway \
   --endpoint hel1.your-objectstorage.com --region hel1
 ```
 

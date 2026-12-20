@@ -41,13 +41,17 @@ PLAN: list[tuple[str, str, list[str]]] = [
     ("ANSIBLE_JUMP2_HOSTS", "SSH_JUMP2_HOSTS", _ANSIBLE),
     ("ANSIBLE_CHECK_KEY", "SSH_CHECK_KEY", ["ansible-plan"]),
     ("ANSIBLE_HOST_CHECK_KEYS", "SSH_HOST_CHECK_KEYS", ["ansible-plan"]),
+    ("ANSIBLE_KNOWN_HOSTS", "SSH_KNOWN_HOSTS", ["control-plane-step"]),
+    ("SSH_JUMP_HOST", "SSH_JUMP_HOST", ["control-plane-step"]),
+    ("SSH_JUMP_KEY", "SSH_JUMP_KEY", ["control-plane-step"]),
 ]
 # Ten secrets for ansible-plan and the eight the apply job reads for ansible-hosts, by the
-# reusable workflows' input names.
-PLAN_PLACEMENTS = 18
+# reusable workflows' input names; three for control-plane-step, the owner's gated step.
+PLAN_PLACEMENTS = 21
 PLAN_ENVIRONMENTS = {
     "ansible-plan": 10,
     "ansible-hosts": 8,
+    "control-plane-step": 3,
 }
 # The apply keys are secrets of ansible-hosts already; the organisation secret is not a repository one.
 EXCLUDED = {"SSH_APPLY_KEY", "SSH_HOST_APPLY_KEYS", "GH_PAT_GHOST_PLATFORM_READ"}

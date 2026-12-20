@@ -1,0 +1,25 @@
+---
+argument_specs:
+  main:
+    short_description: Run one tenant-mode health router per claimed tenant, off by default
+    description: >-
+      When switched on, installs the tenant-mode health router program at one pinned ghost-platform
+      commit and runs one systemd unit per tenant claim, as that tenant's own claimed uid, on the
+      host's private address and the claim's health port.
+    author: branchLeft
+    options:
+      tenant_health_router_enabled:
+        type: bool
+        required: false
+        default: false
+        description: Switches the router on. Off installs and starts nothing.
+      tenant_health_router_source_sha:
+        type: str
+        required: false
+        default: bd129067bb91712d22215cd8c0d89cd58b3679c0
+        description: The ghost-platform commit the vendored router is from.
+      tenant_health_router_program_sha256:
+        type: str
+        required: false
+        default: b02b2d9c0fd370e66f8d7836a527c6264e5b8b760f4286fcf4bce9db5c2724fb
+        description: The sha256 the vendored router must have; a copy that differs stops the role.

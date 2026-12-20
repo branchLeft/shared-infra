@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import http.client
 import http.server
+import ipaddress
 import os
 import re
 import socket
@@ -18,7 +20,7 @@ import stat
 import sys
 import threading
 import time
-from typing import Any, Iterator, Sequence
+from typing import Any, Callable, Iterator, Sequence
 
 # Mirrors render_demo_edge.py. Duplicated rather than imported: this file is
 # installed alone on the demo host. test_health_router.py fails if either
@@ -384,16 +386,156 @@ def make_server(
     return RouterServer((EDGE_ADDR, bind_port), handler, max_connections=max_connections)
 
 
+# Tenant mode: one tenant's app host, not a demo slot. The health port is the
+# tenant's claim `port_health` (app_host_port + 2); colour a's Ghost is on
+# app_host_port and colour b's on the next port. No slot table, no socket and
+# no fixed uid: the caller names both ports and the process runs as whichever
+# user it is given. Tenant mode answers `/healthz` only.
+TENANT_HEALTH_OFFSET = 2
+# Stand-in until the drain sidecar's design is settled (see the PR's open
+# decisions): a colour is healthy when Ghost answers 200 on this path.
+TENANT_PROBE_URI = "/"
+MAX_PORT = 65535
+TENANT_COLOUR_OFFSETS: dict[str, int] = {"a": 0, "b": 1}
+
+Probe = Callable[[int], int]
+
+
+def tenant_health_port(app_port: int) -> int:
+    return app_port + TENANT_HEALTH_OFFSET
+
+
+TENANT_BIND_NETWORKS: tuple[ipaddress.IPv4Network, ...] = (
+    # RFC 1918 private space, where the estate's addresses sit; loopback for a local check.
+    ipaddress.IPv4Network("10.0.0.0/8"),
+    ipaddress.IPv4Network("172.16.0.0/12"),
+    ipaddress.IPv4Network("192.168.0.0/16"),
+    ipaddress.IPv4Network("127.0.0.0/8"),
+)
+
+
+def tenant_bind_address(text: str) -> str:
+    """The address tenant mode binds and the collector connects to: an RFC 1918 or
+    loopback IPv4 address. Never 0.0.0.0, never a public or documentation address."""
+    try:
+        ip = ipaddress.IPv4Address(text)
+    except ValueError:
+        raise ValueError(f"tenant bind address {text!r} is not an IPv4 address") from None
+    if not any(ip in network for network in TENANT_BIND_NETWORKS):
+        raise ValueError(f"tenant bind address {text!r} is not a private (RFC 1918) or loopback address")
+    return str(ip)
+
+
+def tenant_upstreams(app_port: int, bind_addr: str) -> dict[str, str]:
+    """The only header values tenant mode accepts: each colour's own upstream as the
+    collector sends it, `<bind address>:<colour's app port>`."""
+    return {f"{bind_addr}:{app_port + offset}": colour for colour, offset in TENANT_COLOUR_OFFSETS.items()}
+
+
+def probe_ghost(port: int) -> int:
+    """The status Ghost answers on `GET TENANT_PROBE_URI` at loopback `port`.
+    Any failure to ask or to read the status line is an exception, never a status."""
+    conn = http.client.HTTPConnection(EDGE_ADDR, port, timeout=BACKEND_TIMEOUT_SECONDS)
+    try:
+        conn.request("GET", TENANT_PROBE_URI)
+        return conn.getresponse().status
+    finally:
+        conn.close()
+
+
+def decide_tenant(app_port: int, bind_addr: str, probe: Probe, upstream_values: Sequence[str]) -> tuple[int, str]:
+    """(status, reason) for one tenant `/healthz`: 200 only when exactly one header
+    names a colour of this tenant and that colour's Ghost answered 200."""
+    if len(upstream_values) != 1:
+        return 503, "no single colour named"
+    colour = tenant_upstreams(app_port, bind_addr).get(upstream_values[0].strip())
+    if colour is None:
+        return 503, "not a colour of this tenant"
+    try:
+        status = probe(app_port + TENANT_COLOUR_OFFSETS[colour])
+    except (OSError, http.client.HTTPException) as exc:
+        return 503, f"colour {colour} unreachable: {exc}"
+    if status != 200:
+        return 503, f"colour {colour} answered {status}"
+    return 200, f"colour {colour} healthy"
+
+
+def make_tenant_handler(app_port: int, bind_addr: str, probe: Probe) -> type[http.server.BaseHTTPRequestHandler]:
+    class TenantHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.0"
+        timeout = CLIENT_TIMEOUT_SECONDS
+
+        def do_GET(self) -> None:  # noqa: N802 - http.server's naming
+            if self.path != HEALTH_URI:
+                self._reply(404, b"not found")
+                return
+            upstream = self.headers.get_all(COLOUR_HEADER) or []
+            status, reason = decide_tenant(app_port, bind_addr, probe, upstream)
+            if status != 200:
+                sys.stderr.write(f"health_router tenant {app_port}: 503 {reason}\n")
+            self._reply(status, b"ok" if status == 200 else b"unhealthy")
+
+        def _reply(self, status: int, data: bytes) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+    return TenantHandler
+
+
+def make_tenant_server(
+    app_port: int,
+    health_port: int,
+    bind_addr: str,
+    *,
+    probe: Probe = probe_ghost,
+    port: int | None = None,
+    max_connections: int = MAX_CONNECTIONS,
+) -> RouterServer:
+    if app_port < 1 or tenant_health_port(app_port) > MAX_PORT:
+        raise ValueError(f"app port {app_port} leaves no room for its health port")
+    if health_port != tenant_health_port(app_port):
+        raise ValueError(f"health port {health_port} is not app port {app_port} + {TENANT_HEALTH_OFFSET}")
+    bound = tenant_bind_address(bind_addr)
+    bind_port = health_port if port is None else port
+    handler = make_tenant_handler(app_port, bound, probe)
+    return RouterServer((bound, bind_port), handler, max_connections=max_connections)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--slot", required=True)
+    parser.add_argument("--slot")
     parser.add_argument("--socket-root", default=SOCKET_ROOT)
     parser.add_argument("--owner-uid", type=int, default=ROUTER_UID)
+    parser.add_argument("--tenant-app-port", type=int)
+    parser.add_argument("--tenant-health-port", type=int)
+    parser.add_argument("--tenant-bind")
     args = parser.parse_args(argv)
-    if args.slot not in SLOT_NAMES:
-        print(f"health_router: unknown slot {args.slot!r}", file=sys.stderr)
-        return 2
-    server = make_server(args.slot, root=args.socket_root, owner_uid=args.owner_uid)
+    if args.tenant_app_port is not None or args.tenant_health_port is not None or args.tenant_bind is not None:
+        if (
+            args.slot is not None
+            or args.tenant_app_port is None
+            or args.tenant_health_port is None
+            or args.tenant_bind is None
+        ):
+            parser.error("tenant mode takes --tenant-app-port, --tenant-health-port and --tenant-bind, and no --slot")
+        try:
+            server = make_tenant_server(args.tenant_app_port, args.tenant_health_port, args.tenant_bind)
+        except ValueError as exc:
+            print(f"health_router: {exc}", file=sys.stderr)
+            return 2
+    else:
+        if args.slot is None:
+            parser.error("--slot is required (or the tenant ports)")
+        if args.slot not in SLOT_NAMES:
+            print(f"health_router: unknown slot {args.slot!r}", file=sys.stderr)
+            return 2
+        server = make_server(args.slot, root=args.socket_root, owner_uid=args.owner_uid)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

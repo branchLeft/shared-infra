@@ -1,0 +1,138 @@
+---
+# The bind address is this host's own private address. It is read from the file tenant_entry
+# writes; a missing or public address stops the role before anything is written.
+- name: Read this host's private address from the tenant entry point
+  ansible.builtin.slurp:
+    src: '{{ tenant_health_router_bind_address_file }}'
+  register: tenant_health_router_bind_read
+  no_log: true
+
+- name: Refuse a bind address that is not one private IPv4 address
+  ansible.builtin.assert:
+    that:
+      - (tenant_health_router_bind_read.content | b64decode | trim) is match(tenant_health_router_private_pattern)
+    fail_msg: 'tenant_health_router refused: the bind address file is missing or is not a private IPv4 address (rule: bind-address).'
+    quiet: true
+  no_log: true
+
+- name: Hold this host's private address for the unit files
+  ansible.builtin.set_fact:
+    tenant_health_router_bind_address: '{{ tenant_health_router_bind_read.content | b64decode | trim }}'
+  no_log: true
+
+# The register is root's and private; its markers hold a uid and a port and no name is printed.
+- name: List the tenants this entry point has claimed
+  ansible.builtin.find:
+    paths: '{{ tenant_health_router_register_dir }}'
+    patterns: '*.json'
+    file_type: file
+  register: tenant_health_router_markers
+
+- name: Read each claim's uid and app port
+  ansible.builtin.slurp:
+    src: '{{ item.path }}'
+  loop: '{{ tenant_health_router_markers.files }}'
+  loop_control:
+    label: claim
+  register: tenant_health_router_claim_reads
+  no_log: true
+
+- name: Hold each claim's uid and app port
+  ansible.builtin.set_fact:
+    tenant_health_router_claims: '{{ tenant_health_router_claim_reads.results | map(attribute="content") | map("b64decode") | map("from_json") | list }}'
+  no_log: true
+
+# A uid is the tenant's own, from the volume program's range; a port is the first of a block of four.
+- name: Refuse a claim that is not a tenant uid and an app port in a claim block
+  ansible.builtin.assert:
+    that:
+      - item.uid is integer
+      - item.uid >= 30000
+      - item.uid <= 30999
+      - item.port is integer
+      - item.port >= 40000
+      - item.port <= 65531
+    fail_msg: 'tenant_health_router refused: a claim marker is not a tenant uid and a port block (rule: claim-shape).'
+    quiet: true
+  loop: '{{ tenant_health_router_claims }}'
+  loop_control:
+    label: claim
+  no_log: true
+
+- name: Create the directory of the router program
+  ansible.builtin.file:
+    path: '{{ tenant_health_router_program_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+# Check mode compares the vendored file with its pin before anything is copied.
+- name: Refuse a vendored router that is not the pinned bytes
+  ansible.builtin.assert:
+    that:
+      # rstrip=false: the lookup strips the trailing newline by default, which changes the digest.
+      - >-
+        lookup('ansible.builtin.file', 'ghost-platform/demo-host/provision/health_router.py', rstrip=false)
+        | hash('sha256') == tenant_health_router_program_sha256
+    fail_msg: 'tenant_health_router refused: the vendored health_router.py is not the pinned bytes (rule: pin).'
+    quiet: true
+
+- name: Install the tenant-mode health router program
+  ansible.builtin.copy:
+    src: ghost-platform/demo-host/provision/health_router.py
+    dest: '{{ tenant_health_router_program }}'
+    owner: root
+    group: root
+    mode: '0755'
+  notify: Restart the tenant health routers
+
+- name: Create the directory of the tenant env files
+  ansible.builtin.file:
+    path: '{{ tenant_health_router_env_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+# Each router reads only its own ports and bind address. The instance name is the tenant's uid,
+# so each router runs as that uid, which the register allocated and no other tenant holds.
+- name: Write each tenant's router env file
+  ansible.builtin.copy:
+    dest: '{{ tenant_health_router_env_dir }}/{{ item.uid }}.env'
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      # Managed by Ansible. The tenant's app port, its health port (app port + 2) and this host's address.
+      APP_PORT={{ item.port }}
+      HEALTH_PORT={{ item.port + 2 }}
+      BIND_ADDRESS={{ tenant_health_router_bind_address }}
+  loop: '{{ tenant_health_router_claims }}'
+  loop_control:
+    label: claim
+  notify: Restart the tenant health routers
+  no_log: true
+
+- name: Write the router unit template
+  ansible.builtin.template:
+    src: branchleft-tenant-health@.service.j2
+    dest: '/etc/systemd/system/{{ tenant_health_router_unit_name }}'
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reload systemd manager
+
+- name: Load queued changes before the routers are enabled
+  ansible.builtin.meta: flush_handlers
+
+# Check mode writes no unit file, so there is nothing for systemd to start yet.
+- name: Enable and start each tenant's router
+  ansible.builtin.systemd_service:
+    name: 'branchleft-tenant-health@{{ item.uid }}.service'
+    enabled: true
+    state: started
+  loop: '{{ tenant_health_router_claims }}'
+  loop_control:
+    label: claim
+  when: not ansible_check_mode

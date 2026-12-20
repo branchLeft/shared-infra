@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Exercise a Hetzner Object Storage bucket and report what it actually does.
 
-Usage and rationale: probe-object-storage.md. It writes an anonymous-read policy;
-its only protection against a state-backend bucket is the PROTECTED_SUFFIX refusal."""
+Usage and rationale: probe-object-storage.md. It writes an anonymous-read policy,
+so it runs only against SCRATCH_BUCKET (an allowlist); PROTECTED_SUFFIX is a second refusal."""
 
 # Keeps the `X | None` annotations legal on Python 3.9, which is what
 # `/usr/bin/python3` still is on macOS. Without it the script fails at import
@@ -24,6 +24,11 @@ import xml.etree.ElementTree as ET
 # Bucket names ending here are Pulumi state backends. This refusal is this
 # script's own; the same-named check in ghost-platform is unrelated (see the .md).
 PROTECTED_SUFFIX = "-pulumi-state"
+
+# The only bucket this script may ever touch: the throwaway scratch bucket that
+# hetzner/media.ts creates and nothing depends on. An allowlist, not a deny-list:
+# branchleft-db-backups and every future bucket are refused by default.
+SCRATCH_BUCKET = "branchleft-scratch-probe-throwaway"
 
 ALGORITHM = "AWS4-HMAC-SHA256"
 EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
@@ -646,6 +651,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--endpoint", required=True, help="e.g. hel1.your-objectstorage.com")
     parser.add_argument("--region", required=True, help="the bucket's own location, e.g. hel1")
     args = parser.parse_args(argv)
+
+    if args.bucket != SCRATCH_BUCKET:
+        print(
+            f"refusing to probe {args.bucket!r}: this script only ever runs against the"
+            f" throwaway scratch bucket {SCRATCH_BUCKET!r}. It writes and publishes an"
+            " anonymous-read grant, so no other bucket is allowed, production or not.",
+            file=sys.stderr,
+        )
+        return 2
 
     if args.bucket.endswith(PROTECTED_SUFFIX):
         print(

@@ -7,7 +7,7 @@
 # that does not match stops the role before it writes. The commit must be at or after
 # 0a23634b652a37260d77e656ded3c37ff24d62ec, the commit that moved the drain flags to
 # /var/lib/branchleft-broker/drain-flags.
-demo1_build_source_sha: eef44a82c7cf4f0a010bc6977b37bb5c12991bbe
+demo1_build_source_sha: 7136a6dfc96db3dcdd1836cc78930a684ae6daca
 
 # Every program the role carries, one path and one sha256 each, relative to the
 # repository root. This is the import closure of the programs the role runs
@@ -24,7 +24,7 @@ demo1_build_release_files:
   - path: demo-host/provision/demo_uid_claims.py
     sha256: 2d2536eb516ed5fab1e743cd1fa974ac6339c9334b529db7d94c47cc19152230
   - path: demo-host/provision/health_router.py
-    sha256: df46bb6765c0bb49f3c00969a8c518099cf646fe7cf5c5d1ee0194b562f08305
+    sha256: 62a5621d7e31c754882c9f4635f7f5a7ee51e11f67cf9cbcc6e1d99d2169b65d
   - path: demo-host/provision/recycle_residue.py
     sha256: 13f7776b571cdfdae128b7882538dfd2881c05a9e971cfba0b3ed769d51aae05
   - path: demo-host/provision/render_colour_units.py

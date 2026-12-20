@@ -7,13 +7,16 @@ Design: `ghost-platform-docs/21-storage-decision.md`, decision 1. Issue: branchL
 
 ## Who runs `pulumi up`
 
-Hetzner has no API for projects or S3 keys, so the owner makes those in the Console.
-With them in hand, this stack is applied by hand, once, by an operator or an agent
-holding the bucket-admin key. It is first-time provisioning, not steady state.
-CI does not run this stack yet; a CI job is a follow-up, to be added only after this
-first apply has been read back.
+CI does, from the `hetzner-media-plan` and `hetzner-media-apply` jobs in
+`.github/workflows/ci.yml`, a copy of the release-records pair. A merge that touches the
+stack's inputs plans it; the apply waits in `production` for the owner's approval, and
+the plan's preview is read before that approval. Nobody runs `pulumi up` by hand.
 
-Do not run it before the owner's keys exist.
+Until the owner's values below are set, the `hetzner-media-values` job skips the plan
+and the apply with a notice in the job summary, and main stays green.
+
+Hetzner has no API for projects or S3 keys, so the owner makes those in the Console.
+Do not set the values before the keys exist.
 
 ## Before the first apply
 
@@ -22,19 +25,24 @@ Do not run it before the owner's keys exist.
    the three keys this stack names are needed here: the gateway, the reader and the erasure
    key. The tenant-state and estate-state keys are not part of this stack.
 2. Each key's Hetzner project id and access key id are known to the operator.
-3. Stack init follows `RUNBOOK-new-stack.md`. Pulumi's passphrase provider and the salt
-   come from there, not from this file.
+3. Stack init is done by the first CI plan (`hetzner-media-plan`), not by hand. The
+   passphrase provider is the stack's own; the salt is read from the stack's state.
 
-## Config (set per run, never committed)
+## Config (set by CI from the owner's values, never committed)
 
-From `hetzner/media/`, with `pulumi stack select production`:
+The workflow writes these with `pulumi config set` on the runner. Nobody sets them by hand.
 
-    pulumi config set --secret mediaBuckets:accessKey    # bucket-admin access key id
-    pulumi config set --secret mediaBuckets:secretKey    # bucket-admin secret
-    pulumi config set mediaBuckets:adminKey   'PROJECT:ACCESS_KEY'   # bucket-admin principal
-    pulumi config set mediaBuckets:gatewayKey 'PROJECT:ACCESS_KEY'   # gateway-upstream
-    pulumi config set mediaBuckets:readerKey  'PROJECT:ACCESS_KEY'   # media-reader
-    pulumi config set mediaBuckets:erasureKey 'PROJECT:ACCESS_KEY'   # media-erasure
+    mediaBuckets:accessKey    # secret; the bucket-admin access key id, the part of MEDIA_BUCKET_ADMIN_KEY after its colon
+    mediaBuckets:secretKey    # secret; the bucket-admin secret, from the secret MEDIA_BUCKET_ADMIN_SECRET_ACCESS_KEY
+    mediaBuckets:adminKey     # 'PROJECT:ACCESS_KEY' from the variable MEDIA_BUCKET_ADMIN_KEY (bucket-admin principal)
+    mediaBuckets:gatewayKey   # 'PROJECT:ACCESS_KEY' from the variable MEDIA_GATEWAY_KEY (gateway-upstream)
+    mediaBuckets:readerKey    # 'PROJECT:ACCESS_KEY' from the variable MEDIA_READER_KEY (media-reader)
+    mediaBuckets:erasureKey   # 'PROJECT:ACCESS_KEY' from the variable MEDIA_ERASURE_KEY (media-erasure)
+
+The owner's values, by name: the secrets `PULUMI_PASSPHRASE_HETZNER_MEDIA` and
+`MEDIA_BUCKET_ADMIN_SECRET_ACCESS_KEY`; the variables above; and the environment
+`media-plan` (main only, no reviewer). The state backend's `HETZNER_S3_ACCESS_KEY_ID` and
+`HETZNER_S3_SECRET_ACCESS_KEY` are the repository's existing secrets.
 
 The bucket-admin secret and access key id come from the password manager entry
 `hetzner object storage / branchleft-storage / bucket-admin`. Each `PROJECT:ACCESS_KEY`
@@ -45,6 +53,7 @@ the repository because they name every principal the policy admits.
 
 ## Apply
 
+    # Not run by hand: CI runs this (see "Who runs pulumi up" above).
     pulumi preview
     pulumi up
 
@@ -54,21 +63,12 @@ bucket that holds objects is never removed by an apply.
 
 ## Read-back proof
 
-The apply is not proof. Read each bucket back from Hetzner, with the bucket-admin key, and
-check it against the stack:
+The `hetzner-media-apply` job reads the buckets back from Hetzner after the apply, with
+`pulumi preview --stack production --refresh --expect-no-changes`. A red there means the
+read-back differs from the program: do not re-apply over it.
 
-    aws --endpoint-url https://nbg1.your-objectstorage.com s3api get-bucket-versioning --bucket BUCKET
-    aws --endpoint-url https://nbg1.your-objectstorage.com s3api get-bucket-lifecycle-configuration --bucket BUCKET
-    aws --endpoint-url https://nbg1.your-objectstorage.com s3api get-bucket-policy --bucket BUCKET --output text
-
-Versioning reads `Enabled`; the lifecycle reads 30 noncurrent days and 7 days for an
-incomplete upload; the policy equals `renderMediaPolicy(BUCKET, keys)`. Hetzner can store
-something other than what was sent, so the comparison is against the read-back, not the
-request.
-
-Then, unauthenticated, an anonymous list of each bucket must be refused. The gateway key
-must write and must not delete. The reader key must list and read, and must not write.
-These probes are the `Done when` of workspace#1772 and are recorded on that issue.
+The anonymous-list refusal and the gateway and reader key probes are the done-when of
+the media buckets' issue. They are run by the owner and recorded there, not from this file.
 
 ## If the read-back differs
 

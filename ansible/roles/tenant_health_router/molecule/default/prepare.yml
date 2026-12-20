@@ -1,0 +1,57 @@
+---
+# The register is the tenant entry point's: root's, mode 0700. Two claim markers stand in for
+# two tenants (the uid and the app port the claim writes), and the bind-address file holds the
+# container's own private address, so each router can bind it. Names are fixtures, not tenants.
+- name: Prepare the register and two claims
+  hosts: all
+  gather_facts: true
+  tasks:
+    - name: Create the register directory
+      ansible.builtin.file:
+        path: /etc/branchleft/tenant-entry
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+
+    - name: Write the host's private address, as tenant_entry does
+      ansible.builtin.copy:
+        dest: /etc/branchleft/tenant-entry/bind-address
+        owner: root
+        group: root
+        mode: '0600'
+        content: '{{ ansible_default_ipv4.address }}'
+
+    # Each router runs as its tenant's claimed uid, so the uid must exist in the container, as it
+    # does on a host where the volume program has created the tenant's user (fixtures, not tenants).
+    - name: Create the fixture tenant groups
+      ansible.builtin.group:
+        name: '{{ item.slug }}'
+        gid: '{{ item.uid }}'
+        system: false
+      loop:
+        - { slug: fixture-one, uid: 30001 }
+        - { slug: fixture-two, uid: 30002 }
+
+    - name: Create the fixture tenant users
+      ansible.builtin.user:
+        name: '{{ item.slug }}'
+        uid: '{{ item.uid }}'
+        group: '{{ item.slug }}'
+        shell: /usr/sbin/nologin
+        create_home: false
+        system: false
+      loop:
+        - { slug: fixture-one, uid: 30001 }
+        - { slug: fixture-two, uid: 30002 }
+
+    - name: Write two claim markers
+      ansible.builtin.copy:
+        dest: '/etc/branchleft/tenant-entry/{{ item.slug }}.json'
+        owner: root
+        group: root
+        mode: '0600'
+        content: '{"uid": {{ item.uid }}, "port": {{ item.port }}}'
+      loop:
+        - { slug: fixture-one, uid: 30001, port: 40000 }
+        - { slug: fixture-two, uid: 30002, port: 40004 }

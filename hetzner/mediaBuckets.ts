@@ -6,6 +6,14 @@ export const SHARED_BUCKET_NAMES = [
   'branchleft-shared-media-3',
 ] as const;
 
+/**
+ * THROWAWAY. The only bucket hetzner/scripts/probe-object-storage.py may touch
+ * (its SCRATCH_BUCKET). Nothing depends on it; it has no policy and no lifecycle,
+ * because the probe refuses a bucket that has either. Object Storage bills per
+ * account, not per bucket, and PUT/GET/DELETE are free, so this adds no charge.
+ */
+export const SCRATCH_PROBE_BUCKET_NAME = 'branchleft-scratch-probe-throwaway';
+
 /** Decision 4 of page 21: live media in `nbg1`, next to the hosts. */
 export const MEDIA_LOCATION = 'nbg1';
 

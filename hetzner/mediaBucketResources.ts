@@ -4,6 +4,7 @@ import {
   MEDIA_ENDPOINT,
   MEDIA_LOCATION,
   MediaKeys,
+  SCRATCH_PROBE_BUCKET_NAME,
   SHARED_BUCKET_NAMES,
   mediaLifecycleRules,
   renderMediaPolicy,
@@ -61,4 +62,13 @@ export function createMediaBuckets(provider: aws.Provider, keys: MediaKeys): aws
 
     return bucket;
   });
+}
+
+/** The throwaway probe bucket. See mediaBuckets.ts, SCRATCH_PROBE_BUCKET_NAME. */
+export function createScratchProbeBucket(provider: aws.Provider): aws.s3.Bucket {
+  return new aws.s3.Bucket(
+    'scratch-probe-throwaway',
+    { bucket: SCRATCH_PROBE_BUCKET_NAME, forceDestroy: false },
+    { provider }
+  );
 }

@@ -74,7 +74,7 @@ class FakeTransport:
         return [m for (meth, m, *_rest) in self.calls if method is None or meth == method]
 
 
-def _bucket(transport, name="branchleft-lab-probe"):
+def _bucket(transport, name="branchleft-scratch-probe-throwaway"):
     return probe.Bucket(name, "hel1.your-objectstorage.com", "hel1", ACCESS_KEY, SECRET_KEY, transport)
 
 
@@ -170,7 +170,7 @@ class SigV4HeaderTests(unittest.TestCase):
     def _headers(self, **overrides):
         kwargs = dict(
             method="GET",
-            bucket="branchleft-lab-probe",
+            bucket="branchleft-scratch-probe-throwaway",
             key=None,
             query={"versioning": ""},
             payload=b"",
@@ -199,7 +199,7 @@ class SigV4HeaderTests(unittest.TestCase):
     def test_canonical_request_for_a_bucket_subresource_get(self):
         canonical_request = (
             "GET\n"
-            "/branchleft-lab-probe\n"
+            "/branchleft-scratch-probe-throwaway\n"
             "versioning=\n"
             "host:hel1.your-objectstorage.com\n"
             f"x-amz-content-sha256:{probe.EMPTY_SHA256}\n"
@@ -218,7 +218,7 @@ class SigV4HeaderTests(unittest.TestCase):
         payload_hash = hashlib.sha256(payload).hexdigest()
         canonical_request = (
             "PUT\n"
-            "/branchleft-lab-probe/_probe/object-storage-probe.txt\n"
+            "/branchleft-scratch-probe-throwaway/_probe/object-storage-probe.txt\n"
             "\n"
             "host:hel1.your-objectstorage.com\n"
             f"x-amz-content-sha256:{payload_hash}\n"
@@ -237,7 +237,7 @@ class SigV4HeaderTests(unittest.TestCase):
     def test_canonical_request_with_multiple_query_parameters(self):
         canonical_request = (
             "GET\n"
-            "/branchleft-lab-probe\n"
+            "/branchleft-scratch-probe-throwaway\n"
             "prefix=_probe%2Fobject-storage-probe.txt&versions=\n"
             "host:hel1.your-objectstorage.com\n"
             f"x-amz-content-sha256:{probe.EMPTY_SHA256}\n"
@@ -256,7 +256,7 @@ class SigV4HeaderTests(unittest.TestCase):
         payload_hash = hashlib.sha256(payload).hexdigest()
         canonical_request = (
             "PUT\n"
-            "/branchleft-lab-probe\n"
+            "/branchleft-scratch-probe-throwaway\n"
             "lifecycle=\n"
             "content-md5:abc==\n"
             "host:hel1.your-objectstorage.com\n"
@@ -312,7 +312,7 @@ class TransportWiringTests(unittest.TestCase):
         transport = FakeTransport()
         _bucket(transport).request("GET", query={"versioning": ""})
         _method, _marker, url, headers, _payload = transport.calls[0]
-        self.assertTrue(url.endswith("/branchleft-lab-probe?versioning="))
+        self.assertTrue(url.endswith("/branchleft-scratch-probe-throwaway?versioning="))
         self.assertIn("Authorization", headers)
         self.assertIn("x-amz-content-sha256", headers)
 
@@ -395,6 +395,46 @@ class ProtectedBucketTests(unittest.TestCase):
         self.assertEqual(self._run("branchleft-pulumi-state")[0], 2)
 
 
+class ScratchAllowlistTests(unittest.TestCase):
+    """The probe writes and publishes an anonymous-read grant, so it may run
+    against one bucket only: the throwaway scratch bucket. Every other name,
+    including the production backup bucket, is refused before any request."""
+
+    def _run(self, name):
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code = probe.main(
+                ["--bucket", name, "--endpoint", "hel1.your-objectstorage.com", "--region", "hel1"]
+            )
+        return code, stderr.getvalue()
+
+    def _assert_refused_by_allowlist(self, name):
+        """Exit 2 alone is not proof: missing credentials also exit 2. The
+        allowlist's own message is what shows it refused the bucket."""
+        code, err = self._run(name)
+        self.assertEqual(code, 2)
+        self.assertIn(f"refusing to probe {name!r}: this script only ever runs", err)
+
+    def test_refuses_the_production_backup_bucket(self):
+        self._assert_refused_by_allowlist("branchleft-db-backups")
+
+    def test_refuses_an_arbitrary_bucket(self):
+        self._assert_refused_by_allowlist("branchleft-shared-media-1")
+
+    def test_refuses_a_name_that_only_contains_the_scratch_name(self):
+        self._assert_refused_by_allowlist(probe.SCRATCH_BUCKET + "-copy")
+
+    def test_accepts_the_scratch_bucket_name(self):
+        """Gets past the allowlist and stops at credential sourcing, which fails with no keys set."""
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code = probe.main(
+                ["--bucket", probe.SCRATCH_BUCKET, "--endpoint", "hel1.your-objectstorage.com", "--region", "hel1"]
+            )
+        self.assertEqual(code, 2)
+        self.assertNotIn("refusing to probe", stderr.getvalue())
+
+
 class CredentialSourcingTests(unittest.TestCase):
     def test_missing_credentials_exit_without_probing(self):
         for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
@@ -407,7 +447,7 @@ class CredentialSourcingTests(unittest.TestCase):
             code = probe.main(
                 [
                     "--bucket",
-                    "branchleft-lab-probe",
+                    probe.SCRATCH_BUCKET,
                     "--endpoint",
                     "hel1.your-objectstorage.com",
                     "--region",
@@ -738,7 +778,7 @@ class EndToEndTests(unittest.TestCase):
             code = probe.main(
                 [
                     "--bucket",
-                    "branchleft-lab-probe",
+                    probe.SCRATCH_BUCKET,
                     "--endpoint",
                     "hel1.your-objectstorage.com",
                     "--region",

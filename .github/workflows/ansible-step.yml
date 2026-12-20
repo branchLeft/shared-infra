@@ -1,0 +1,37 @@
+name: ansible-step
+
+# The owner's step caller for the control plane's gated steps (ANS-17). The owner dispatches it by
+# hand, types the step id and its word, and approves the send in the control-plane-step environment.
+# The reusable workflow does the guard and the send; this caller passes no secret. Its one step on
+# the allow-list is named in owner_vars/ops1.yml (pull_trigger_steps). Pinned to a tag of
+# github-workflows (the README, "Versioning"); the step runs only when dispatched by the owner.
+
+on:
+  workflow_dispatch:
+    inputs:
+      step:
+        description: The step id (for example identity)
+        required: true
+        type: string
+      confirm:
+        description: The word of that step in ansible/owner_vars/ops1.yml
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  step:
+    uses: branchLeft/github-workflows/.github/workflows/ansible-gated-step.yml@v2.2.1
+    with:
+      step: ${{ inputs.step }}
+      confirm: ${{ inputs.confirm }}
+      # The owner's account, from merged_by on shared-infra #1620 and #1621 and ghost-platform
+      # #1509 (the owner's account, all User accounts). Public values, not secrets.
+      owner-login: Rob-branchLeft
+      owner-id: '311375434'
+      step-inventory: ansible/owner_vars/ops1.yml
+      step-inputs: |
+        migrate=ansible/owner_vars/ops1.yml
+        identity=ansible/owner_vars/ops1.yml
