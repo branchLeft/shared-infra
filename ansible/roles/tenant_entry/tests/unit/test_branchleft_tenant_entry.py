@@ -3323,6 +3323,13 @@ class ImportMarkerTests(EntryTestCase):
                 self.assertEqual(json.loads(self.record_file().read_text())["state"], "awaiting")
                 self.assertTrue(key_file(self.host).exists())
 
+    def test_a_failed_import_leaves_its_colour_in_the_record(self) -> None:
+        # The program can stop after the site's pass and before the record says so. The colour is
+        # written first, so the reset can find that pass in the site.
+        self.host.import_rc = 7
+        self.assertEqual(import_send(self, import_stream(self))[0], entry.EXIT_FAILED)
+        self.assertIsNotNone(json.loads(self.record_file().read_text()).get("colour"))
+
     def test_a_marker_from_an_earlier_attempt_is_refused_and_nothing_runs(self) -> None:
         # Attempt 1 passed in the site, and the host died before its record said so. Its key is
         # gone (swept); attempt 2 asks again for the same promotion.
@@ -3461,6 +3468,7 @@ class ImportResetTests(EntryTestCase):
         record = json.loads(self.record_file.read_text())
         record["state"] = "awaiting"
         self.record_file.write_text(json.dumps(record))
+        self.host.marker_text = None  # the site holds no pass
         code, out, err = self.reset()
         self.assertEqual((code, err), (entry.EXIT_DONE, ""))
         self.assertEqual(out, f"import-reset promotion={PROMOTION} state=none\n")
@@ -3472,6 +3480,7 @@ class ImportResetTests(EntryTestCase):
         record = json.loads(self.record_file.read_text())
         record["state"] = "awaiting"
         self.record_file.write_text(json.dumps(record))
+        self.host.marker_text = None  # the site holds no pass
         code, _o, err = self.host.request(
             f"import-key {SLUG}",
             {"promotion": PROMOTION, "attempt": "attempt-2", "approved_at": self.earlier},
@@ -3537,6 +3546,68 @@ class ImportResetTests(EntryTestCase):
         for argv in runner_calls:
             with self.subTest(argv=argv):
                 self.assertEqual(argv[argv.index(entry.IMPORT_RUNNER) - 1], "node")
+
+    def awaiting_record(self) -> None:
+        record = json.loads(self.record_file.read_text())
+        record["state"] = "awaiting"
+        self.record_file.write_text(json.dumps(record))
+
+    def test_an_awaiting_reset_empties_a_pass_the_record_never_took(self) -> None:
+        # The import passed in the site, then the host stopped before the record said so. Attempt 2
+        # asks to reset: the site's marker is the pass, and it is emptied as an unpublished import.
+        self.awaiting_record()
+        self.host.marker_text = marker_from_run(
+            ["--promotion", PROMOTION, "--attempt", "attempt-1", "--sha256", "a" * 64]
+        )
+        code, out, err = self.reset()
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        self.assertEqual(out, f"import-reset promotion={PROMOTION} state=awaiting\n")
+        self.assertEqual(len(self.host.reset_argv), 1)
+        self.assertEqual(json.loads(self.record_file.read_text())["state"], "awaiting")
+
+    def test_an_awaiting_reset_with_another_promotions_marker_answers_none(self) -> None:
+        self.awaiting_record()
+        self.host.marker_text = marker_from_run(
+            ["--promotion", "promo-2", "--attempt", "attempt-1", "--sha256", "a" * 64]
+        )
+        code, out, err = self.reset()
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        self.assertEqual(out, f"import-reset promotion={PROMOTION} state=none\n")
+        self.assertEqual(self.host.reset_argv, [])
+
+    def test_a_repeat_refuses_a_site_that_grew_since_the_first_run(self) -> None:
+        # The first run recorded 2/2/2 before it emptied anything, then failed. Someone added a post
+        # in the meantime: the repeat must not finish the reset over it.
+        self.host.reset_rc = 7
+        self.assertEqual(self.reset()[0], entry.EXIT_FAILED)
+        self.host.state_out = json.dumps(
+            {"counts": {"posts": 3, "pages": 2, "members": 2}, "newest": None}
+        )
+        self.host.reset_rc = 0
+        self.host.reset_argv.clear()
+        self.assert_nothing_changed(self.reset(), "site-used")
+        self.assertEqual(self.host.reset_argv, [])
+
+    def test_import_publishing_is_refused_while_a_reset_is_under_way(self) -> None:
+        self.host.reset_rc = 7
+        self.assertEqual(self.reset()[0], entry.EXIT_FAILED)
+        self.host.reset_rc = 0
+        self.assert_refused(
+            self.host.request(
+                f"import-publishing {SLUG}", {"promotion": PROMOTION, "approval_id": "approval-2"}
+            ),
+            "reset-in-progress",
+        )
+        self.assertEqual(json.loads(self.record_file.read_text())["state"], "passed")
+
+    def test_an_import_is_refused_while_a_reset_is_under_way(self) -> None:
+        record = json.loads(self.record_file.read_text())
+        record["resetting"] = "approval-2"
+        record["reset_counts"] = {"posts": 2, "pages": 2, "members": 2}
+        self.record_file.write_text(json.dumps(record))
+        self.host.import_argv.clear()
+        self.assert_refused(self.import_send(import_stream(self)), "reset-in-progress")
+        self.assertEqual(self.host.import_argv, [])
 
     def test_an_unreadable_record_is_refused_by_name(self) -> None:
         self.record_file.write_text("{ not json")
