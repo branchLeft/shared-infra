@@ -93,7 +93,7 @@
     # off (a file that is not there is no change). Nothing is copied in check mode.
     - name: Render the certificate check's override while its switch is on
       ansible.builtin.template:
-        src: '{{ edge_stack_source_dir }}/{{ edge_stack_odask_template }}'
+        src: '{{ edge_stack_tenant_source_dir }}/{{ edge_stack_odask_template }}'
         dest: '{{ edge_stack_project_dir }}/{{ edge_stack_odask_file }}'
         owner: root
         group: root
