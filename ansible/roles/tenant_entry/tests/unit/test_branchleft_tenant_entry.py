@@ -3466,6 +3466,78 @@ class ImportResetTests(EntryTestCase):
         self.assertEqual(out, f"import-reset promotion={PROMOTION} state=none\n")
         self.assertEqual(self.host.reset_argv, [])
 
+    def test_an_awaiting_reset_retires_a_failed_attempts_keys_before_it_answers(self) -> None:
+        # The attempt that never passed left its key; the controller's reset at the start of the
+        # next attempt must empty it, or that attempt's import-key is refused key-in-use for 7 days.
+        record = json.loads(self.record_file.read_text())
+        record["state"] = "awaiting"
+        self.record_file.write_text(json.dumps(record))
+        code, _o, err = self.host.request(
+            f"import-key {SLUG}",
+            {"promotion": PROMOTION, "attempt": "attempt-2", "approved_at": self.earlier},
+        )
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        self.assertNotEqual(list(self.host.import_dir.glob(f"{SLUG}.*")), [])
+        code, out, err = self.reset()
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        self.assertEqual(out, f"import-reset promotion={PROMOTION} state=none\n")
+        self.assertEqual(list(self.host.import_dir.glob(f"{SLUG}.*")), [])
+        self.assertEqual(self.host.reset_argv, [])
+        code, _o, err = self.host.request(
+            f"import-key {SLUG}",
+            {"promotion": PROMOTION, "attempt": "attempt-3", "approved_at": self.earlier},
+        )
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+
+    def test_a_same_second_change_with_the_same_counts_is_used_and_refused(self) -> None:
+        # The site changed after the pass, in the same second the pass was written, and its counts
+        # did not move: the newest change time is the only thing that says so.
+        passed_second = json.loads(self.record_file.read_text())["passed_at"][:19] + "Z"
+        self.host.state_out = json.dumps(
+            {"counts": {"posts": 2, "pages": 2, "members": 2}, "newest": passed_second}
+        )
+        self.assert_nothing_changed(self.reset(), "site-used")
+
+    def test_a_reset_that_failed_in_the_site_is_finished_by_the_next_call(self) -> None:
+        # The site's runner emptied part of the site and then failed. Its counts no longer match
+        # the import's, so the second lock would refuse site-used for ever. The next call, with the
+        # same approval, finishes the reset instead.
+        self.host.reset_rc = 7
+        self.assertEqual(self.reset()[0], entry.EXIT_FAILED)
+        self.host.state_out = json.dumps(
+            {"counts": {"posts": 0, "pages": 0, "members": 0}, "newest": None}
+        )
+        self.host.reset_rc = 0
+        code, out, err = self.reset()
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        self.assertEqual(out, f"import-reset promotion={PROMOTION} state=awaiting\n")
+        record = json.loads(self.record_file.read_text())
+        self.assertEqual(record["state"], "awaiting")
+        self.assertNotIn("resetting", record)
+
+    def test_a_different_approval_cannot_finish_an_interrupted_reset(self) -> None:
+        self.host.reset_rc = 7
+        self.assertEqual(self.reset()[0], entry.EXIT_FAILED)
+        self.host.reset_rc = 0
+        self.host.reset_argv.clear()
+        self.assert_nothing_changed(self.reset({"approval_id": "approval-3"}), "reset-unfinished")
+
+    def test_every_call_to_the_site_runner_goes_through_node(self) -> None:
+        # The runner is a JavaScript file: run directly it cannot start in the container.
+        self.reset()
+        # A run names the runner and then its flag; `test -f` on the file is not a run.
+        runner_calls = [
+            c.argv
+            for c in self.host.calls
+            if entry.IMPORT_RUNNER in c.argv
+            and c.argv[-1] != entry.IMPORT_RUNNER
+            and c.argv[c.argv.index(entry.IMPORT_RUNNER) + 1].startswith("--")
+        ]
+        self.assertGreaterEqual(len(runner_calls), 4)
+        for argv in runner_calls:
+            with self.subTest(argv=argv):
+                self.assertEqual(argv[argv.index(entry.IMPORT_RUNNER) - 1], "node")
+
     def test_an_unreadable_record_is_refused_by_name(self) -> None:
         self.record_file.write_text("{ not json")
         self.assert_nothing_changed(self.reset(), "record-unreadable")
@@ -3494,6 +3566,31 @@ class ImportResetTests(EntryTestCase):
         del record["approved_at"]
         self.record_file.write_text(json.dumps(record))
         self.assert_nothing_changed(self.reset(), "approval-not-later")
+
+    def test_an_approval_in_the_same_whole_second_as_the_earlier_one_is_not_later(self) -> None:
+        # approved_at is whole seconds as signed: a fraction of a second later is the same second.
+        second = self.now - 3600
+        record = json.loads(self.record_file.read_text())
+        record["approved_at"] = datetime.fromtimestamp(second, UTC).isoformat()
+        self.record_file.write_text(json.dumps(record))
+        whole = datetime.fromtimestamp(second, UTC).strftime("%Y-%m-%dT%H:%M:%S")
+        self.assert_nothing_changed(
+            self.reset(
+                {"promotion": PROMOTION, "approval_id": "a2", "approved_at": whole + ".500Z"}
+            ),
+            "approval-not-later",
+        )
+
+    def test_an_approval_time_with_milliseconds_is_read_as_its_whole_second(self) -> None:
+        record = json.loads(self.record_file.read_text())
+        record["state"] = "awaiting"
+        self.record_file.write_text(json.dumps(record))
+        whole = datetime.fromtimestamp(self.now - 3600, UTC).strftime("%Y-%m-%dT%H:%M:%S")
+        code, _o, err = self.host.request(
+            f"import-key {SLUG}",
+            {"promotion": PROMOTION, "attempt": "attempt-2", "approved_at": whole + ".123Z"},
+        )
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
 
     def test_a_new_approval_older_than_a_day_is_refused(self) -> None:
         self.assert_nothing_changed(
@@ -3592,8 +3689,13 @@ class ImportResetTests(EntryTestCase):
         self.assert_nothing_changed(self.reset(), "site-used")
 
     def test_a_site_changed_before_the_import_is_not_used(self) -> None:
+        # The site's newest change at the pass is what the second lock compares against: a change
+        # older than the pass that the pass already recorded is not a use of the site.
         passed = datetime.fromisoformat(str(self.record()["passed_at"]))
         older = (passed - timedelta(hours=1)).isoformat()
+        record = self.record()
+        record["site_newest"] = older
+        self.write_record(record)
         self.host.state_out = (
             json.dumps({"counts": {"posts": 2, "pages": 2, "members": 2}, "newest": older}) + "\n"
         )
@@ -3933,6 +4035,8 @@ def import_stream_for(public: str) -> bytes:
         "length": len(cipher),
     }
     return json.dumps(header).encode() + b"\n" + cipher
+
+
 def marker_from_run(args: list[str]) -> str:
     """The marker the runner writes on a pass: the promotion, attempt and digest it was given."""
 
@@ -4132,13 +4236,21 @@ const fs = require('fs');
 const path = require('path');
 const argv = process.argv.slice(2);
 const at = (name) => argv[argv.indexOf(name) + 1];
+if (argv.includes('--site-state')) {
+  const empty = { counts: { posts: 0, pages: 0, members: 0 }, newest: null };
+  process.stdout.write(JSON.stringify(empty) + '\\n');
+  process.exit(0);
+}
 const bundle = fs.readFileSync(at('--bundle'));
 const marker = at('--marker');
 fs.mkdirSync(path.dirname(marker), { recursive: true });
-const record = { uid: process.getuid(), argv, bytes: bundle.length };
+const counts = { posts: 0, pages: 0, members: 0 };
+const record = {
+  state: 'passed', promotion: at('--promotion'), attempt: at('--attempt'),
+  sha256: at('--sha256'), counts, uploads: {}, uid: process.getuid(), bytes: bundle.length, argv,
+};
 fs.writeFileSync(marker, JSON.stringify(record), { flag: 'wx' });
-const report = { counts: { posts: 0, pages: 0, members: 0 }, uploads: {} };
-process.stdout.write(JSON.stringify(report) + '\\n');
+process.stdout.write(JSON.stringify({ counts, uploads: {} }) + '\\n');
 """
 
 

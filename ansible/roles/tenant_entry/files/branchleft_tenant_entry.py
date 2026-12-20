@@ -287,7 +287,7 @@ AWAITING_LIMIT: Final = 8192
 AWAITING_KEYS: Final = frozenset({"slug", "promotion", "state", "report"})
 # Set by later steps: whether the site was published, the import approval time, and its colour.
 AWAITING_OPTIONAL_KEYS: Final = frozenset(
-    {"published", "approved_at", "colour", "passed_at", "approval_id"}
+    {"published", "approved_at", "colour", "passed_at", "approval_id", "site_newest", "resetting"}
 )
 AWAITING_STATES: Final = frozenset({"awaiting", "passed", "publishing"})
 PROMOTION_PATTERN: Final = re.compile(r"\A[a-z0-9][a-z0-9-]{0,62}\Z")
@@ -1719,6 +1719,12 @@ def read_awaiting(host: Host, slug: str) -> dict[str, object] | None:
         or ("approval_id" in parsed and not isinstance(parsed["approval_id"], str))
         or ("approved_at" in parsed and not isinstance(parsed["approved_at"], str))
         or ("colour" in parsed and not isinstance(parsed["colour"], str))
+        or ("resetting" in parsed and not isinstance(parsed["resetting"], str))
+        or (
+            "site_newest" in parsed
+            and parsed["site_newest"] is not None
+            and not isinstance(parsed["site_newest"], str)
+        )
         or parsed["slug"] != slug
         or not isinstance(parsed["promotion"], str)
         or PROMOTION_PATTERN.match(parsed["promotion"]) is None
@@ -2144,12 +2150,26 @@ def record_pass(
     attempt: str,
     awaiting: Mapping[str, object],
     lines: list[str],
+    site_newest: datetime | None,
 ) -> list[str]:
-    """Write the pass, then remove the key. A host that dies between them asks again."""
+    """Write the pass, then remove the key. A host that dies between them asks again.
+
+    The site's newest change time is written with the pass, exactly as the site reported it, so a
+    reset can tell any later change apart at the site's own resolution.
+    """
     try:
         passed_at = datetime.fromtimestamp(time.time(), UTC).isoformat()
+        newest_text = site_newest.isoformat() if site_newest is not None else None
         write_record(
-            host, slug, {**awaiting, "state": "passed", "report": lines, "passed_at": passed_at}
+            host,
+            slug,
+            {
+                **awaiting,
+                "state": "passed",
+                "report": lines,
+                "passed_at": passed_at,
+                "site_newest": newest_text,
+            },
         )
     except OSError:
         fail("record")
@@ -2200,14 +2220,23 @@ def step_import(host: Host, slug: str) -> list[str]:
     require_runner(host, container, user)
     passed = marker_result(host, container, user, header)
     if passed is not None:
-        return record_pass(host, slug, promotion, attempt, awaiting, passed)
+        newest = site_state(host, container, user)[1]
+        return record_pass(host, slug, promotion, attempt, awaiting, passed, newest)
     plaintext = decrypt_bundle(host, slug, promotion, attempt, read_spooled(bundle.path))
     lines = run_import(host, container, user, header, site_url, media_base, plaintext)
-    return record_pass(host, slug, promotion, attempt, {**awaiting, "colour": colour}, lines)
+    newest = site_state(host, container, user)[1]
+    return record_pass(
+        host, slug, promotion, attempt, {**awaiting, "colour": colour}, lines, newest
+    )
 
 
 def approval_time(value: object) -> datetime:
-    """A timezone-aware ISO time of an approval. Anything else is a bad payload."""
+    """A timezone-aware ISO time of an approval, in whole seconds. Anything else is a bad payload.
+
+    The signed approval time is whole seconds. A time sent with a fraction of a second (for example
+    `2026-12-20T05:00:00.123Z`) is read as its whole second, so the comparisons below are made on
+    the signed resolution and never on a fraction the signer did not sign.
+    """
     if not isinstance(value, str) or len(value) > 64:
         refuse("bad-payload")
     try:
@@ -2216,7 +2245,7 @@ def approval_time(value: object) -> datetime:
         refuse("bad-payload")
     if parsed.tzinfo is None:
         refuse("bad-payload")
-    return parsed
+    return parsed.replace(microsecond=0)
 
 
 RESET_MAX_AGE_SECONDS: Final = 24 * 60 * 60
@@ -2295,7 +2324,7 @@ def recorded_pass_time(record: Mapping[str, object]) -> datetime:
 def site_state(host: Host, container: str, user: str) -> tuple[dict[str, int], datetime | None]:
     """The site's own counts and newest change time, from its runner. Unclear refuses."""
     try:
-        seen = inside(host, container, user, IMPORT_RUNNER, "--site-state")
+        seen = inside(host, container, user, "node", IMPORT_RUNNER, "--site-state")
     except FailedError:
         refuse("site-unreadable")
     if seen.returncode != 0:
@@ -2365,17 +2394,31 @@ def step_import_reset(host: Host, slug: str) -> list[str]:
     if record["state"] == "publishing":
         refuse("publishing")
     if record["state"] != "passed":
-        # Nothing was imported for this request, so there is nothing to empty.
+        # Nothing was imported for this request, so there is nothing to empty. A failed attempt may
+        # still hold its key: it is retired here, under the step's lock, before the answer, so the
+        # next attempt's import-key is not refused key-in-use.
+        retire_slug_keys(host, slug)
         return [f"import-reset promotion={promotion} state=none"]
     if record.get("published") is not False:
         refuse("site-published")
     recorded_count = recorded_counts(record)
-    passed_at = recorded_pass_time(record)
-    recorded = record.get("approved_at")
-    if not isinstance(recorded, str) or approval_time(recorded) >= new_at:
-        refuse("approval-not-later")
-    if time.time() - new_at.timestamp() > RESET_MAX_AGE_SECONDS:
-        refuse("approval-expired")
+    recorded_pass_time(record)  # a pass without its time is unreadable; the time is not compared
+    recorded_newest = record.get("site_newest")
+    if "site_newest" not in record or not (
+        recorded_newest is None or isinstance(recorded_newest, str)
+    ):
+        # A pass recorded before the site's newest change time was kept cannot be checked.
+        refuse("record-unreadable")
+    interrupted = record.get("resetting")
+    if interrupted is None:
+        recorded = record.get("approved_at")
+        if not isinstance(recorded, str) or approval_time(recorded) >= new_at:
+            refuse("approval-not-later")
+        if time.time() - new_at.timestamp() > RESET_MAX_AGE_SECONDS:
+            refuse("approval-expired")
+    elif interrupted != approval_id:
+        # A reset that began and stopped is finished by its own approval, and no other.
+        refuse("reset-unfinished")
     colour = record.get("colour")
     if not isinstance(colour, str):
         fail("reset", "colour")
@@ -2385,23 +2428,33 @@ def step_import_reset(host: Host, slug: str) -> list[str]:
     require_runner(host, container, user)
     # The site's own answer: only `private` lets an import be emptied. Anything else refuses.
     try:
-        seen = inside(host, container, user, IMPORT_RUNNER, "--site-private")
+        seen = inside(host, container, user, "node", IMPORT_RUNNER, "--site-private")
     except FailedError:
         refuse("site-unreadable")
     if seen.returncode != 0 or seen.stdout not in ("private\n", "public\n"):
         refuse("site-unreadable")
     if seen.stdout == "public\n":
         refuse("site-public")
-    # The second lock trusts no caller: the site must still hold exactly what the import recorded,
-    # with no change to it after the pass. Anything else means somebody has used the site.
-    counts, newest = site_state(host, container, user)
-    if counts != recorded_count or (newest is not None and newest > passed_at):
-        refuse("site-used")
+    if interrupted is None:
+        # The second lock trusts no caller: the site must still hold exactly the counts the import
+        # recorded, and the newest change time it recorded at the pass. Anything else is a change
+        # since the pass, in any second, so somebody has used the site.
+        counts, newest = site_state(host, container, user)
+        newest_text = newest.isoformat() if newest is not None else None
+        if counts != recorded_count or newest_text != recorded_newest:
+            refuse("site-used")
+        # Written before anything is emptied: a reset that stops from here is finished by a repeat.
+        try:
+            write_record(host, slug, {**record, "resetting": approval_id})
+        except OSError:
+            fail("reset", "record")
     # Every key of this slug is retired: the failed attempt's bundle is sealed to a key that is
     # gone, so it can never be imported, and the next attempt gets its key at once.
     retire_slug_keys(host, slug)
     try:
-        outcome = inside(host, container, user, IMPORT_RUNNER, "--reset", "--promotion", promotion)
+        outcome = inside(
+            host, container, user, "node", IMPORT_RUNNER, "--reset", "--promotion", promotion
+        )
     except FailedError:
         fail("reset")
     if outcome.returncode != 0:
