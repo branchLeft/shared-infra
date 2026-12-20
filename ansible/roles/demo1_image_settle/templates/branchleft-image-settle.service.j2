@@ -1,0 +1,7 @@
+[Unit]
+Description=Name the carried images that the broker has loaded on demo1
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I {{ demo1_image_settle_dir }}/settle/carry_image.py settle-all

@@ -1,0 +1,16 @@
+[Unit]
+Description=Send the listed images to demo1 through the broker's image route
+ConditionPathExists={{ ops1_image_push_dir }}/push.key
+
+[Service]
+Type=oneshot
+User=root
+Environment=LISTED_IMAGES_FILE={{ ops1_image_push_dir }}/carried_images.json
+Environment=PUSH_KEY_PATH={{ ops1_image_push_dir }}/push.key
+Environment=PUSH_BASE_URL={{ ops1_image_push_base_url }}
+Environment=VERIFY_SCRIPT={{ ops1_image_push_verifier }}
+Environment=LISTED_IMAGES_WORK_DIR={{ ops1_image_push_state_dir }}
+Environment=LISTED_IMAGES_LEDGER={{ ops1_image_push_state_dir }}/sent.json
+Environment=LISTED_IMAGES_HOST={{ ops1_image_push_host }}
+Environment=DOCKER_CONFIG={{ ops1_image_push_docker_config }}
+ExecStart={{ ops1_image_push_command | join(' ') }}
