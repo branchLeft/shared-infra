@@ -11,6 +11,12 @@ export interface RrsetSpec {
   type: string;
   ttl: number;
   values: string[];
+  /**
+   * Listed as new: the program creates this record and never imports it. A record that already
+   * exists live then makes the apply fail; it is never replaced, and the program protects it.
+   * Absent or false: the record is imported, and an import of a record that does not exist stops.
+   */
+  new?: boolean;
 }
 
 export interface ZoneSpec {
@@ -70,6 +76,8 @@ export function validateZone(input: unknown): ZoneSpec {
     }
     if (!Number.isInteger(raw.ttl) || raw.ttl < 60)
       errors.push(`${where}: ttl must be an integer >= 60`);
+    if (raw.new !== undefined && typeof raw.new !== 'boolean')
+      errors.push(`${where}: new must be true or false`);
     if (!Array.isArray(raw.values) || raw.values.length === 0) {
       errors.push(`${where}: no values`);
       continue;
@@ -80,7 +88,13 @@ export function validateZone(input: unknown): ZoneSpec {
     const types = typesByName.get(raw.name) ?? new Set<string>();
     types.add(raw.type);
     typesByName.set(raw.name, types);
-    rrsets.push({ name: raw.name, type: raw.type, ttl: raw.ttl, values: [...raw.values] });
+    rrsets.push({
+      name: raw.name,
+      type: raw.type,
+      ttl: raw.ttl,
+      values: [...raw.values],
+      ...(raw.new === true ? { new: true } : {}),
+    });
   }
 
   for (const [name, types] of typesByName) {

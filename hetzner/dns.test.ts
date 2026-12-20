@@ -18,7 +18,7 @@ const zoneFiles = ZONE_FILES.map((zoneFile) => ({
   ...zoneFile,
   data: JSON.parse(fs.readFileSync(path.join(__dirname, 'dns', zoneFile.file), 'utf8')) as {
     zone: string;
-    rrsets: { name: string; type: string; ttl: number; values: string[] }[];
+    rrsets: { name: string; type: string; ttl: number; values: string[]; new?: boolean }[];
   },
 }));
 
@@ -163,12 +163,49 @@ describe('dns.ts, as Pulumi resolves it', () => {
     for (const name of names(DEMO_ZONE)) expect(name).toMatch(/^trypublicpress-co-uk-/);
   });
 
-  it('leaves rrsets unprotected, so removing one from a zone file can delete it', () => {
+  it('leaves imported rrsets unprotected, so removing one from a zone file can delete it', () => {
     expect(program.zones.length).toBeGreaterThan(0);
-    for (const built of program.zones) {
+    zoneFiles.forEach((file, z) => {
+      const built = program.zones[z];
       expect(built.rrsets.length).toBeGreaterThan(0);
-      for (const rrset of built.rrsets) expect(resolvedProtect(rrset)).not.toBe(true);
-    }
+      file.data.rrsets.forEach((rrset, index) => {
+        // A record listed as new is protected instead (see the demo zone's tests below).
+        if (!rrset.new) expect(resolvedProtect(built.rrsets[index])).not.toBe(true);
+      });
+    });
+  });
+
+  describe('a record listed as new in an adopted zone', () => {
+    const created = () => {
+      const demo = zoneFiles.find((z) => z.data.zone === DEMO_ZONE);
+      return (demo?.data.rrsets ?? []).filter((r) => r.new);
+    };
+
+    it('is created, not imported: its resource has no import ID', () => {
+      expect(created().length).toBeGreaterThan(0);
+      for (const rrset of created()) {
+        const resource = registered.find(
+          (r) =>
+            r.type === 'hcloud:index/zoneRrset:ZoneRrset' &&
+            r.inputs.zone === DEMO_ZONE &&
+            r.inputs.name === rrset.name &&
+            r.inputs.type === rrset.type
+        );
+        expect(resource).toBeDefined();
+        expect(resource?.id).not.toBe(rrsetImportId(DEMO_ZONE, rrset));
+      }
+    });
+
+    it('is protected in Pulumi, so the program can never replace or delete it', () => {
+      const demoIndex = zoneFiles.findIndex((z) => z.data.zone === DEMO_ZONE);
+      const demo = zoneFiles[demoIndex];
+      const built = program.zones.find((z) => z.name === DEMO_ZONE);
+      expect(built).toBeDefined();
+      expect(demo.data.rrsets.some((r) => r.new)).toBe(true);
+      demo.data.rrsets.forEach((rrset, index) => {
+        if (rrset.new) expect(resolvedProtect(built!.rrsets[index])).toBe(true);
+      });
+    });
   });
 
   describe('the demo zone, adopted from the Hetzner Console', () => {
@@ -180,21 +217,22 @@ describe('dns.ts, as Pulumi resolves it', () => {
       expect(zone.id).toBe(DEMO_ZONE);
     });
 
-    it('imports every rrset by <zone>/<owner>/<type>, none of them without an ID', () => {
+    it('imports every rrset not listed as new by <zone>/<owner>/<type>, none of them without an ID', () => {
       const rrsets = registered.filter(
         (r) => r.type === 'hcloud:index/zoneRrset:ZoneRrset' && r.inputs.zone === DEMO_ZONE
       );
       const demo = zoneFiles.find((z) => z.data.zone === DEMO_ZONE);
+      const imported = (demo?.data.rrsets ?? []).filter((r) => !r.new);
       expect(rrsets.length).toBe(demo?.data.rrsets.length);
-      expect(rrsets.map((r) => r.id).sort()).toEqual(
-        [
-          'trypublicpress.co.uk/@/MX',
-          'trypublicpress.co.uk/@/TXT',
-          'trypublicpress.co.uk/_dmarc/TXT',
-          'trypublicpress.co.uk/bl._domainkey/TXT',
-        ].sort()
-      );
-      for (const r of rrsets) {
+      expect(
+        rrsets
+          .filter((r) => r.id !== undefined && r.id.includes('/'))
+          .map((r) => r.id)
+          .sort()
+      ).toEqual(imported.map((r) => rrsetImportId(DEMO_ZONE, r)).sort());
+      for (const r of rrsets.filter((rr) =>
+        imported.some((i) => i.name === rr.inputs.name && i.type === rr.inputs.type)
+      )) {
         expect(r.id).toBe(
           rrsetImportId(DEMO_ZONE, { name: String(r.inputs.name), type: String(r.inputs.type) })
         );

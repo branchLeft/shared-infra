@@ -424,7 +424,12 @@ describe('the checked-in trypublicpress.co.uk zone', () => {
     expect(find('@', 'TXT')?.values).toEqual(['"v=spf1 mx -all"']);
     expect(find('_dmarc', 'TXT')?.values).toEqual(['"v=DMARC1; p=none; adkim=s; aspf=s"']);
     expect(find('bl._domainkey', 'TXT')?.values[0]).toMatch(/^"v=DKIM1; k=rsa; h=sha256; p=MIIB/);
-    expect(spec.rrsets).toHaveLength(4);
+    // Four records the zone serves live, and the demo edge's wildcard, listed as new: not live yet,
+    // so the program creates it rather than importing it.
+    expect(spec.rrsets.filter((r) => !r.new)).toHaveLength(4);
+    expect(spec.rrsets.filter((r) => r.new)).toEqual([
+      { name: '*', type: 'A', ttl: 60, values: ['2.28.114.186'], new: true },
+    ]);
     for (const rrset of spec.rrsets) expect(rrset.ttl).toBe(60);
   });
 });
