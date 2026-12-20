@@ -10,8 +10,9 @@ its render as they are on main (no override file, and compose.yml is not changed
 
 import unittest
 from pathlib import Path
+from typing import cast
 
-from jinja2 import Environment, StrictUndefined
+from jinja2 import Environment, StrictUndefined, select_autoescape
 from ruamel.yaml import YAML
 
 ROLE = Path(__file__).resolve().parents[2]
@@ -26,22 +27,27 @@ PUBLIC = "/etc/branchleft/approval-signing.pub"
 MOUNT_TARGET = "/run/approval-signing/key"
 
 
-def _load(path: Path) -> list:
-    loaded = YAML(typ="safe").load(path.read_text(encoding="utf-8"))
-    if not isinstance(loaded, list):
-        raise AssertionError(f"{path} is not a list of tasks")
-    return loaded
+Task = dict[str, object]
 
 
-def _module(task: dict) -> tuple[str, dict]:
+def _load(path: Path) -> list[Task]:
+    document: object = YAML(typ="safe").load(path.read_text(encoding="utf-8"))
+    if not isinstance(document, list):
+        msg = f"{path} is not a list of tasks"
+        raise TypeError(msg)
+    return cast("list[Task]", document)
+
+
+def _module(task: Task) -> tuple[str, Task]:
     for name, value in task.items():
         if name not in {"name", "when", "no_log", "diff", "register", "loop", "vars", "tags"}:
-            return name, value if isinstance(value, dict) else {"argv": value}
-    raise AssertionError(f"task has no module: {task}")
+            return name, cast("Task", value) if isinstance(value, dict) else {"argv": value}
+    msg = f"task has no module: {task}"
+    raise AssertionError(msg)
 
 
-def _argv(args: dict) -> list[str]:
-    return [str(item) for item in args.get("argv", [])]
+def _argv(args: Task) -> list[str]:
+    return [str(item) for item in cast("list[object]", args.get("argv", []))]
 
 
 class KeyMadeOnceTests(unittest.TestCase):
@@ -50,13 +56,16 @@ class KeyMadeOnceTests(unittest.TestCase):
 
     def test_the_key_is_made_by_ssh_keygen_with_a_creates_guard(self) -> None:
         makers = [
-            t for t in self.tasks
-            if _module(t)[0] == "ansible.builtin.command" and "ssh-keygen" in " ".join(_argv(_module(t)[1]))
+            t
+            for t in self.tasks
+            if _module(t)[0] == "ansible.builtin.command"
+            and "ssh-keygen" in " ".join(_argv(_module(t)[1]))
             and "-t" in _argv(_module(t)[1])
         ]
         self.assertEqual(1, len(makers), "exactly one task makes the key")
         _, args = _module(makers[0])
-        self.assertEqual(KEY, makers[0].get("args", {}).get("creates", args.get("creates")))
+        made = cast("Task", makers[0].get("args", {}))
+        self.assertEqual(KEY, made.get("creates", args.get("creates")))
         self.assertIn("ed25519", _argv(args))
         self.assertIn("", _argv(args), "no passphrase")
 
@@ -78,7 +87,8 @@ class KeyOwnerAndModeTests(unittest.TestCase):
     def test_the_key_is_read_only_by_the_container_user(self) -> None:
         tasks = _load(TASKS)
         keyed = [
-            _module(t)[1] for t in tasks
+            _module(t)[1]
+            for t in tasks
             if _module(t)[0] == "ansible.builtin.file" and _module(t)[1].get("path") == KEY
         ]
         self.assertEqual(1, len(keyed))
@@ -89,7 +99,8 @@ class KeyOwnerAndModeTests(unittest.TestCase):
     def test_the_public_half_is_published_at_its_fixed_path_as_0644(self) -> None:
         tasks = _load(TASKS)
         published = [
-            _module(t)[1] for t in tasks
+            _module(t)[1]
+            for t in tasks
             if _module(t)[0] == "ansible.builtin.copy" and _module(t)[1].get("dest") == PUBLIC
         ]
         self.assertEqual(1, len(published))
@@ -115,8 +126,10 @@ class OffMeansIdenticalTests(unittest.TestCase):
         removes = [t for t in tasks if _module(t)[1].get("path") == override]
         self.assertEqual(1, len(writes))
         self.assertEqual(1, len(removes))
-        self.assertEqual("absent", removes[0][_module(removes[0])[0]].get("state"))
-        self.assertIn("not (control_plane_approval_signing_enabled | bool)", str(removes[0].get("when")))
+        self.assertEqual("absent", _module(removes[0])[1].get("state"))
+        self.assertIn(
+            "not (control_plane_approval_signing_enabled | bool)", str(removes[0].get("when"))
+        )
         self.assertIn("control_plane_approval_signing_enabled | bool", str(writes[0].get("when")))
 
     def test_the_compose_file_is_not_changed_by_this_role(self) -> None:
@@ -135,18 +148,21 @@ class OffMeansIdenticalTests(unittest.TestCase):
 
 
 class OverrideRenderTests(unittest.TestCase):
-    def render(self) -> dict:
-        env = Environment(undefined=StrictUndefined)
+    def render(self) -> dict[str, object]:
+        env = Environment(
+            undefined=StrictUndefined, autoescape=select_autoescape(default_for_string=False)
+        )
         text = env.from_string(OVERRIDE_TEMPLATE.read_text(encoding="utf-8")).render(
             control_plane_approval_signing_key_file=KEY,
         )
-        return YAML(typ="safe").load(text)
+        document: object = YAML(typ="safe").load(text)
+        return cast("dict[str, object]", document)
 
     def test_only_the_provisioning_service_is_named(self) -> None:
-        self.assertEqual({"provisioning"}, set(self.render()["services"]))
+        self.assertEqual({"provisioning"}, set(cast("Task", self.render()["services"])))
 
     def test_the_service_gets_the_switch_the_file_and_one_read_only_mount(self) -> None:
-        service = self.render()["services"]["provisioning"]
+        service = cast("Task", cast("Task", self.render()["services"])["provisioning"])
         self.assertEqual(
             {"APPROVAL_SIGNING_ENABLED": "on", "APPROVAL_SIGNING_KEY_FILE": MOUNT_TARGET},
             service["environment"],
