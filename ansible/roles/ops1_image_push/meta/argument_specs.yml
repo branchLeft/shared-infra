@@ -1,0 +1,47 @@
+---
+argument_specs:
+  main:
+    short_description: Make ops1's listed-image signing key and install the push wrapper and timer, off until a command is set
+    description: >-
+      Makes ops1's own request-signing key on the host once, writes its public
+      half beside it, copies the carried image list, installs the verify wrapper
+      and an hourly timer. The timer is enabled only when ops1_image_push_command
+      is non-empty. The key never leaves the host.
+    author: branchLeft
+    options:
+      ops1_image_push_command:
+        type: list
+        elements: str
+        required: false
+        default: []
+        description: Argv words of the control plane's listed-image CLI. Empty keeps the timer off.
+      ops1_image_push_base_url:
+        type: str
+        required: false
+        default: ''
+        description: Base URL of the demo host's broker, reached through the tunnel ops1 already dials.
+      ops1_image_push_host:
+        type: str
+        required: false
+        default: demo1
+        description: Name of the demo host the images are pushed to.
+      ops1_image_push_dir:
+        type: str
+        required: false
+        default: /etc/branchleft/image-push
+        description: Directory holding the push key, its public half and the image list.
+      ops1_image_push_state_dir:
+        type: str
+        required: false
+        default: /var/lib/branchleft/image-push
+        description: State directory of the push.
+      ops1_image_push_docker_config:
+        type: str
+        required: false
+        default: /etc/branchleft/registry/docker
+        description: Docker config carrying the owner's registry read key, placed by the owner.
+      ops1_image_push_verifier:
+        type: str
+        required: false
+        default: /usr/local/sbin/branchleft-listed-image-verify
+        description: Path of the verify wrapper the role installs.

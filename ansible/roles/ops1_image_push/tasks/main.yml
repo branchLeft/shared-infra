@@ -3,6 +3,7 @@
 # for the owner to pin on the demo host's broker as the image-only key.
 
 - name: Off until switched on
+  when: ops1_image_push_command | default([]) | length > 0
   block:
     - name: Make the state and config directories
       ansible.builtin.file:
@@ -59,4 +60,3 @@
         enabled: '{{ ops1_image_push_command | length > 0 }}'
         state: "{{ 'started' if ops1_image_push_command | length > 0 else 'stopped' }}"
         daemon_reload: true
-  when: ops1_image_push_command | default([]) | length > 0

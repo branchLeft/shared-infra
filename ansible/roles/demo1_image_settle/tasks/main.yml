@@ -2,6 +2,7 @@
 # step. A load that has not happened yet is a wait, so the timer is quiet until it has.
 
 - name: Off until switched on
+  when: demo1_image_settle_enabled | bool
   block:
     - name: Make the tool and list directories
       ansible.builtin.file:
@@ -48,4 +49,3 @@
         enabled: '{{ demo1_image_settle_enabled | bool }}'
         state: "{{ 'started' if demo1_image_settle_enabled | bool else 'stopped' }}"
         daemon_reload: true
-  when: demo1_image_settle_enabled | bool
