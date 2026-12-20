@@ -196,3 +196,11 @@ provisioning_controller_host_source_sha: 5c2519bf785d670f753ba131af674c3fc5da8a5
 provisioning_controller_host_recorder_source: ghost-platform/portal/host/branchleft-placement-record.py
 provisioning_controller_host_recorder_program: /usr/local/sbin/branchleft-placement-record
 provisioning_controller_host_recorder_sha256: e0c4df429d25da61ce361dabe66700015fb7370e2a9bae52f40b27fd7d5a97c9
+
+# The offline attestation check's reader key (workspace#3133). Off: the role holds no storage key and
+# checks nothing. On: the key must already be on the host at the path below, placed by the sealed
+# route (host_age_identity: the owner seals the key to ops1's public key, commits it, and lists it in
+# host_age_identity_sealed with this dest). The role refuses by name while it is absent. Its value is
+# never read or shown here.
+provisioning_controller_host_offline_attestation_enabled: false
+provisioning_controller_host_release_records_reader_file: '{{ provisioning_controller_host_inputs_dir }}/release-records-reader.credentials'
