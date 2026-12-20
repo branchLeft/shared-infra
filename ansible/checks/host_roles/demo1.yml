@@ -19,3 +19,4 @@
 # has seeded the controller's key) holds nothing else back. It carries the export bundler that a demo's
 # promotion runs, and the restricted account that ops1 reaches it through.
 - export_bundler
+- demo1_image_settle

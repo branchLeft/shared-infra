@@ -25,3 +25,4 @@
 - provisioning_controller_host
 - health_collector_host
 - broker_tunnel_client
+- ops1_image_push
