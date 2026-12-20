@@ -126,6 +126,52 @@ UNITS: Final[tuple[str, ...]] = (
     # policy unit, `ansible/roles/deploy_tooling/vars/main.yml`). A host without it reads
     # "inactive" or "not-found", as any absent unit does.
     "branchleft-docker-user-policy.service",
+    # Every other unit a role installs (ansible/roles/*/files or templates). A test holds this list
+    # to the roles, so a role that adds a unit adds it here too; a failed one prints by name.
+    "branchleft-abuse-page.service",
+    "branchleft-abuse-page.timer",
+    "branchleft-broker-tunnel.service",
+    "branchleft-db-binlog-ship.service",
+    "branchleft-db-binlog-ship.timer",
+    "branchleft-db-dump.service",
+    "branchleft-db-dump.timer",
+    "branchleft-db-prune.service",
+    "branchleft-db-prune.timer",
+    "branchleft-db-tunnel.service",
+    "branchleft-dbt1-listener-rule.service",
+    "branchleft-demo-gate.service",
+    "branchleft-demo-host-deny.service",
+    "branchleft-demo-host-deny.timer",
+    "branchleft-docker-image-prune.service",
+    "branchleft-docker-image-prune.timer",
+    "branchleft-docker-user-watch.service",
+    "branchleft-docker-user-watch.timer",
+    "branchleft-edge-ban-owner.service",
+    "branchleft-edge-ban-owner.timer",
+    "branchleft-media-backup.service",
+    "branchleft-media-backup.timer",
+    "branchleft-nat.service",
+    "branchleft-probe-collect.service",
+    "branchleft-probe-collect.timer",
+    "branchleft-probe-reader.service",
+    "branchleft-promote.service",
+    "branchleft-promote.timer",
+    "branchleft-sgw-listener-rule.service",
+    "branchleft-sink-reader.service",
+    "branchleft-slot-image-textfile.service",
+    "branchleft-slot-image-textfile.timer",
+    "branchleft-sweego-drain-rule.service",
+    "branchleft-tenant-scrape.service",
+    "content-safety.service",
+    "mail-collector.service",
+    "restore-drill-failed.service",
+    "snds-collector.service",
+    "snds-collector.timer",
+    "storage-gateway-probe.service",
+    "storage-gateway-probe.timer",
+    "storage-gateway.service",
+    "uptime-collect.service",
+    "uptime-collect.timer",
 )
 BROKER_UNIT: Final = "branchleft-broker.service"
 # Syslog identifiers the two tenant entry points write under (not lines of any unit).
@@ -268,6 +314,10 @@ DIGEST_FIELDS: Final[Mapping[str, str]] = {
     "/usr/local/sbin/branchleft-demo-egress": "demo_egress_script",
     "/etc/systemd/system/branchleft-demo-egress.service": "unit_file_demo_egress",
     "/opt/branchleft/mail-spool/compose.yml": "mail_spool_compose",
+    # edge-t: the tenant edge's compose file, byte-copied by `edge_stack` from
+    # `hetzner/edge-t/stack/compose.yml` (its `_deliver.yml` copy task), so the digest equals the
+    # sha256 of that file on the commit applied.
+    "/opt/branchleft/edge/compose.yml": "edge_t_compose",
     f"{DEMO_RELEASE_DIRECTORY}/demo_uid_claims.py": "demo_release_uid_claims",
     f"{DEMO_RELEASE_DIRECTORY}/health_router.py": "demo_release_health_router",
     f"{DEMO_RELEASE_DIRECTORY}/render_colour_units.py": "demo_release_render_colour_units",
@@ -377,6 +427,8 @@ DIGEST_DIRECTORIES: Final[frozenset[str]] = frozenset(
         "/opt/branchleft/db/provision",
         "/opt/branchleft/website",
         "/opt/branchleft/mail-spool",
+        # edge-t's compose project directory: one exact directory; its env files are in /etc.
+        "/opt/branchleft/edge",
         # edge1's monitoring stack: two exact directories, never the stack's root or the siblings
         # that hold credentials (`ntfy`, `grafana`).
         "/opt/branchleft/monitoring/alertmanager",
@@ -849,8 +901,40 @@ def _portal_db_argv(query: str) -> tuple[str, ...]:
 
 PORTAL_SETTINGS_ARGV: Final[tuple[str, ...]] = _portal_db_argv(PORTAL_SETTINGS_QUERY)
 PORTAL_HISTORY_ARGV: Final[tuple[str, ...]] = _portal_db_argv(PORTAL_HISTORY_QUERY)
+# The look login's read (`portal-db-look`): the portal database's migration level and counts,
+# as the read-only `look` login (control_plane_db_look_login). The login holds SELECT on the
+# migration table
+# and nothing else. Its password is never in an argument: psql reads it from the password file the
+# stack mounts in the container, named by PGPASSFILE (a path, not a secret). The query prints one
+# line: the count of applied migrations, the UTC time of the last one (or `none`), and whether the
+# approval table exists. The argument list is held to exactly this tuple (`PORTAL_DB_LOOK_ARGV`).
+PORTAL_DB_LOOK_QUERY: Final = (
+    "SELECT (SELECT count(*) FROM drizzle.__drizzle_migrations)"
+    " || '|' || coalesce((SELECT to_char(t, 'YYYY-MM-DD') || 'T' || to_char(t, 'HH24:MI:SS') || 'Z'"
+    " FROM (SELECT to_timestamp(max(created_at) / 1000.0) AT TIME ZONE 'UTC' AS t"
+    " FROM drizzle.__drizzle_migrations) AS latest), 'none')"
+    " || '|' || (SELECT count(*) FROM pg_tables"
+    " WHERE schemaname = 'portal' AND tablename = 'approval')"
+)
+PORTAL_DB_LOOK_ARGV: Final[tuple[str, ...]] = (
+    DOCKER,
+    "exec",
+    "--user",
+    "postgres",
+    "--env",
+    "PGPASSFILE=/run/look/pgpass",
+    CONTROL_PLANE_DB_CONTAINER,
+    "psql",
+    "--username=look",
+    "--dbname=portal",
+    "--no-psqlrc",
+    "--tuples-only",
+    "--no-align",
+    "--set=ON_ERROR_STOP=1",
+    f"--command={PORTAL_DB_LOOK_QUERY}",
+)
 PORTAL_DB_ARGVS: Final[frozenset[tuple[str, ...]]] = frozenset(
-    {PORTAL_DB_ARGV, PORTAL_SETTINGS_ARGV, PORTAL_HISTORY_ARGV}
+    {PORTAL_DB_ARGV, PORTAL_SETTINGS_ARGV, PORTAL_HISTORY_ARGV, PORTAL_DB_LOOK_ARGV}
 )
 _PORTAL_SETTINGS_LINE: Final = re.compile(
     r"(\d{1,3})\|(\d{1,2})\|([01])\|(\d{1,3})\|(\d{1,3})\|(\d{1,3})\Z"
@@ -862,7 +946,8 @@ _PORTAL_DB_LINE: Final = re.compile(
 
 
 SHOW_PROPERTY_FLAG: Final = (
-    "--property=LoadState,ActiveState,SubState,UnitFileState,Result,NRestarts,ActiveEnterTimestamp"
+    "--property=LoadState,ActiveState,SubState,UnitFileState,Result,NRestarts,ActiveEnterTimestamp,"
+    "ExecMainExitTimestamp"
 )
 # What the broker unit's sandbox is: the paths it may write and read, as the loaded unit says. Read
 # for counts and two yes-or-no facts, never printed as paths.
@@ -1033,6 +1118,10 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # the migration is recorded, the tables and the tenant role's grants, and the history's row
     # count. Two fixed reads of the one container; no input and no tenant data.
     "portal-settings": (Run(PORTAL_SETTINGS_ARGV), Run(PORTAL_HISTORY_ARGV)),
+    # The portal database's migration level and counts, read as the look login
+    # (`fmt_portal_db_look`).
+    # One fixed read of the one container; no input, no row data and no password.
+    "portal-db-look": (Run(PORTAL_DB_LOOK_ARGV),),
     "resources": (Fact("resources"),),
     "host-age-key": (Fact("host-age-public"),),
     # The app host's DOCKER-USER chain read back against the isolation policy: one verdict word, the
@@ -1381,14 +1470,13 @@ ENTRY_REASON_WORDS: Final = (
     "bind-address", "claim-mismatch", "claim-missing", "claims", "claims-unreadable",
     "compose-not-accepted", "container-not-running", "enable", "enable-first", "field-colour",
     "field-environment", "field-length", "field-mail", "field-size", "field-template",
-    "field-values", "image-reference", "judge-missing", "judge-refused", "judge-unsafe",
-    "judge-yaml-missing",
-    "marker", "no-free-port", "no-free-uid", "not-claimed-here", "owner", "path-outside-slot",
-    "payload-keys", "payload-not-json", "payload-not-object", "payload-too-large",
-    "pin-not-accepted", "program-missing", "pull", "register-unsafe", "request-shape", "restart",
-    "secrets", "secrets-file", "secrets-first", "slot", "slot-exists", "slot-register",
-    "slug-in-use", "slug-shape", "stack-exists", "stack-first", "timeout", "unknown-verb",
-    "volumes", "write",
+    "field-values", "frozen-setting", "image-reference", "judge-missing", "judge-refused",
+    "judge-unsafe", "judge-yaml-missing", "marker", "no-free-port", "no-free-uid",
+    "not-claimed-here", "owner", "path-outside-slot", "payload-keys", "payload-not-json",
+    "payload-not-object", "payload-too-large", "pin-not-accepted", "program-missing", "pull",
+    "register-unsafe", "request-shape", "restart", "secrets", "secrets-file", "secrets-first",
+    "slot", "slot-exists", "slot-register", "stack-read", "slug-in-use", "slug-shape",
+    "stack-exists", "stack-first", "timeout", "unknown-verb", "volumes", "write",
 )  # fmt: skip
 STOP_REASON: Final = ("step-failed", "input-changed", "none")
 # The events of the controller's run history (`STEP_EVENTS` and `RUN_EVENTS` in its
@@ -1671,7 +1759,15 @@ _MEDIA_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
 # The newest export's manifest against the served tree of its tenant's content volume.
 _EXPORT_MANIFEST_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "export_manifest_status": _enum(
-        "ok", "absent", "unreadable", "not-regular", "too-large", "malformed", "no-media", "other"
+        "ok",
+        "absent",
+        "unreadable",
+        "not-regular",
+        "too-large",
+        "malformed",
+        "no-media",
+        "no-breakdown",
+        "other",
     ),
     "export_manifest_tenant": re.compile(r"[0-9a-f]{12}"),
     "export_manifest_tree_files": _INT,
@@ -1679,6 +1775,8 @@ _EXPORT_MANIFEST_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "export_manifest_served_status": _enum("ok", "absent"),
     "export_manifest_served_files": _INT,
     "export_manifest_served_capped": _BOOL,
+    "export_manifest_left_out": _INT,
+    "export_manifest_carried_agree": _enum("yes", "no"),
     "export_manifest_agree": _enum("yes", "no"),
 }
 # Each slot's colour units and its router: load, active and sub state; a colour's health answer.
@@ -1818,6 +1916,14 @@ _PORTAL_DATABASE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "database_approval_table": _BOOL,
     "database_controller_role": _BOOL,
     "database_controller_login": _BOOL,
+}
+
+_UTC_TIME_OR_NONE: Final = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z|none")
+_PORTAL_DB_LOOK_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "portal_db_look_status": _enum("read", "unreadable"),
+    "portal_db_look_migrations": _INT,
+    "portal_db_look_last_migration": _UTC_TIME_OR_NONE,
+    "portal_db_look_approval_table": _BOOL,
 }
 
 _PORTAL_SETTINGS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
@@ -2010,6 +2116,8 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     ),
     "units": _schema(
         {key: _enum(*UNIT_ACTIVE, "unknown") for key in _unit_keys("active")},
+        {"failed_unit_#": _enum(*UNITS, OTHER)},
+        {f"unit_{_slug(unit)}_next": _TS for unit in UNITS if unit.endswith(".timer")},
         {
             "failed_units": _INT,
             "failed_units_exit": _INT,
@@ -2034,6 +2142,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
         {key: _enum(*UNIT_RESULT, OTHER) for key in _unit_keys("result")},
         {key: _INT_OR_NONE for key in _unit_keys("restarts")},
         {key: _TS for key in _unit_keys("since")},
+        {key: _TS for key in _unit_keys("finished")},
         {key: _INT for key in _unit_keys("exit")},
         _SANDBOX_SCHEMA,
         _SLOT_SCHEMA,
@@ -2239,6 +2348,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     ),
     "backup-status": _schema(_BACKUP_STATUS_SCHEMA),
     "portal-settings": _schema(_PORTAL_SETTINGS_SCHEMA),
+    "portal-db-look": _schema(_PORTAL_DB_LOOK_SCHEMA),
     "resources": _schema(_RESOURCES_SCHEMA),
     "host-age-key": _schema(_HOST_AGE_SCHEMA),
     "secret-file-mode": _schema(_SECRET_STAT_SCHEMA),
@@ -2636,7 +2746,13 @@ class Files:
             return Raw(0, ("no-media",))
         tree = media.get("treeFileCount")
         carried = media.get("carried")
-        counts = (tree, carried)
+        # The files the bundler deliberately leaves out: oversized, not sent, unreferenced and
+        # unrepresentable. Every other tree file is carried, so carried must equal the rest.
+        left_out_keys = ("oversized", "notSent", "unreferenced", "unrepresentable")
+        if any(key not in media for key in left_out_keys):
+            return Raw(0, ("no-breakdown",))
+        left_out = [media.get(key) for key in left_out_keys]
+        counts = (tree, carried, *left_out)
         if not all(isinstance(n, int) and not isinstance(n, bool) and n >= 0 for n in counts):
             return Raw(0, ("malformed",))
         tenant_hash = hashlib.sha256(tenant.encode("ascii")).hexdigest()[:12]
@@ -2656,6 +2772,7 @@ class Files:
                 "ok" if served_ok else "absent",
                 str(served),
                 "1" if capped else "0",
+                str(sum(n for n in left_out if isinstance(n, int))),
             ),
         )
 
@@ -3092,8 +3209,14 @@ def _media_trees(out: Out, raw: Raw) -> None:
     out.put("demo_content_media_capped", any(capped == "1" for _, capped in counts))
 
 
+def _failed_name(line: str) -> str:
+    """The unit a `list-units --failed` line names, when it is on the closed list; else `other`."""
+    words = line.replace("\u25cf", " ").split()
+    return words[0] if words and words[0] in UNITS else OTHER
+
+
 def fmt_units(out: Out, results: Sequence[Raw]) -> None:
-    """Each named unit's active state, the count of failed units and of timers."""
+    """Each named unit's active state, the failed units (each named if listed), and the timers."""
     active, failed, timers = results
     states = [line.strip() for line in active.lines if line.strip()]
     for index, unit in enumerate(UNITS):
@@ -3101,13 +3224,29 @@ def fmt_units(out: Out, results: Sequence[Raw]) -> None:
         out.put(f"unit_{_slug(unit)}_active", _pick(state, UNIT_ACTIVE, "unknown"))
     _exit(out, "failed_units_exit", failed)
     if failed.code == 0:
-        out.put("failed_units", sum(1 for line in failed.lines if line.strip()))
+        named = [line for line in failed.lines if line.strip()]
+        out.put("failed_units", len(named))
+        for index, line in enumerate(named, start=1):
+            out.put(f"failed_unit_{index}", _failed_name(line))
     _exit(out, "timers_exit", timers)
     if timers.code == 0:
         out.put(
             "timers_listed",
             sum(1 for line in timers.lines if any(w.endswith(".timer") for w in line.split())),
         )
+        for unit in UNITS:
+            if unit.endswith(".timer"):
+                out.put(f"unit_{_slug(unit)}_next", _timer_next(timers.lines, unit))
+
+
+def _timer_next(lines: Sequence[str], timer: str) -> str:
+    """The next run of a timer, as the list prints it in its first four words (UTC), or `none`."""
+    for line in lines:
+        words = line.split()
+        if timer in words:
+            found = _SYSTEMD_STAMP.fullmatch(" ".join(words[:4]))
+            return _stamp(found[1], found[2]) if found else "none"
+    return "none"
 
 
 def _properties(raw: Raw) -> dict[str, str]:
@@ -3137,6 +3276,8 @@ def fmt_unit_status(out: Out, results: Sequence[Raw]) -> None:
         out.put(f"unit_{slug}_result", _pick(result, UNIT_RESULT, OTHER))
         out.put(f"unit_{slug}_restarts", restarts if restarts.isdigit() else "none")
         out.put(f"unit_{slug}_since", _stamp(stamp[1], stamp[2]) if stamp else "none")
+        finish = _SYSTEMD_STAMP.fullmatch(props.get("ExecMainExitTimestamp", ""))
+        out.put(f"unit_{slug}_finished", _stamp(finish[1], finish[2]) if finish else "none")
 
 
 def _slot_units(out: Out, results: Sequence[Raw]) -> None:
@@ -4177,6 +4318,29 @@ def fmt_secret_file_mode(out: Out, results: Sequence[Raw]) -> None:
         out.put(f"secret_{slug}_age_days", max(0, int(now - int(mtime))) // 86400)
 
 
+_PORTAL_DB_LOOK_LINE: Final = re.compile(
+    r"(\d{1,9})\|(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z|none)\|([01])\Z"
+)
+
+
+def fmt_portal_db_look(out: Out, results: Sequence[Raw]) -> None:
+    """The migration count, the UTC time of the last migration (or `none`) and whether the approval
+    table exists, as the look login reads them. One line, fully matched; anything else prints
+    `portal_db_look_status: unreadable` and nothing of the answer.
+    """
+    answer = results[0]
+    single = answer.code == 0 and len(answer.lines) == 1
+    match = _PORTAL_DB_LOOK_LINE.fullmatch(answer.lines[0]) if single else None
+    if match is None:
+        out.put("portal_db_look_status", "unreadable")
+        return
+    count, last, table = match.groups()
+    out.put("portal_db_look_status", "read")
+    out.put("portal_db_look_migrations", count)
+    out.put("portal_db_look_last_migration", last)
+    out.put("portal_db_look_approval_table", table == "1")
+
+
 def fmt_portal_settings(out: Out, results: Sequence[Raw]) -> None:
     """The portal database's settings, placement and history: whether the migration that added them
     is recorded, the tables and the tenant role's grants on the history, and its row count.
@@ -4268,16 +4432,19 @@ def fmt_demo_export_manifest(out: Out, results: Sequence[Raw]) -> None:
         return
     status = raw.lines[0] if raw.lines else "other"
     out.put("export_manifest_status", status)
-    if status != "ok" or len(raw.lines) != 7:
+    if status != "ok" or len(raw.lines) != 8:
         return
-    _, tenant_hash, tree, carried, served_status, served, capped = raw.lines
+    _, tenant_hash, tree, carried, served_status, served, capped, left_out = raw.lines
     out.put("export_manifest_tenant", tenant_hash)
     out.put("export_manifest_tree_files", tree)
     out.put("export_manifest_carried", carried)
     out.put("export_manifest_served_status", served_status)
     out.put("export_manifest_served_files", served)
     out.put("export_manifest_served_capped", capped == "1")
-    agree = served_status == "ok" and capped == "0" and int(tree) == int(served)
+    out.put("export_manifest_left_out", left_out)
+    carried_agree = int(carried) == int(tree) - int(left_out)
+    out.put("export_manifest_carried_agree", "yes" if carried_agree else "no")
+    agree = served_status == "ok" and capped == "0" and int(tree) == int(served) and carried_agree
     out.put("export_manifest_agree", "yes" if agree else "no")
 
 
@@ -4663,6 +4830,7 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "controller-pass": fmt_controller_pass,
     "backup-status": fmt_backup_status,
     "portal-settings": fmt_portal_settings,
+    "portal-db-look": fmt_portal_db_look,
     "resources": fmt_resources,
     "host-age-key": fmt_host_age_key,
     "secret-file-mode": fmt_secret_file_mode,

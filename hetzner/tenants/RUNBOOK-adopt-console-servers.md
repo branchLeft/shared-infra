@@ -725,6 +725,8 @@ the token and the passphrase salt never do (`CLAUDE.md`). Reverting a working-co
 
 ## app-t1
 
+**Status (updated 20 Dec 2026): steps 7 and 8 are done.** Step 7 (remove the leftover public IPv6 address, confirm private-only) was done by the owner on 26 Nov 2026 at 16:36 UTC, answer "0 0", recorded on workspace#3612. Step 8 (move `appt1Adopt` to `stage: converge`) landed as shared-infra PR 1136 (commit 079d8484, 26 Nov 2026 16:53 UTC), and the owner applied it at 21:00 UTC the same day (run 45894666276): the server was updated in place, 16 unchanged, nothing replaced or deleted. The steps below are the record of how it was done; read them as history, not as work still to do.
+
 `app-t1` is declared in `hetzner/tenants.ts` behind `appt1Enabled`, which the stack file does
 not set, so a merge of that change plans and creates nothing. Its register address is
 `10.20.1.201` (`TENANTS_HOST_IPS.appT1`), its type is CX23 and its location is `nbg1`, as for the

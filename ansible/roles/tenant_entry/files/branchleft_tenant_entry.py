@@ -223,6 +223,20 @@ ENVIRONMENT_NAMES: Final = frozenset(
         "url",
     }
 )
+# The only settings a restack may change after a tenant's first stack. Every other setting holds the
+# value the installed file has: a request that omits it gets that value, an equal value passes, and
+# a different or added value is refused by name. A name added to ENVIRONMENT_NAMES later is frozen
+# until it is listed here, and `mail` is frozen as well.
+RESTACKABLE_SETTINGS: Final = frozenset(
+    {
+        "hostSettings__limits__limitSocialWeb__disabled",
+        "hostSettings__limits__members__max",
+        "hostSettings__limits__staff__max",
+        "theme__uploadLimits__compressedBytes",
+        "theme__uploadLimits__entryUncompressedBytes",
+        "theme__uploadLimits__totalUncompressedBytes",
+    }
+)
 # The most names one request may carry: every name the set holds, so a maximal render is
 # never refused for its size. The allow-list above bounds the names; this is its count.
 MAX_ENVIRONMENT: Final = len(ENVIRONMENT_NAMES)
@@ -1170,6 +1184,57 @@ def judge_stack(
         refuse("claim-mismatch")
 
 
+def installed_stack(host: Host, slug: str) -> tuple[dict[str, str], bool]:
+    """The environment and the mail flag of the tenant's one Ghost service, as the file on the host.
+
+    Refuses `stack-read` when the file is not the one this entry point wrote.
+    """
+    try:
+        fd = os.open(compose_path(host, slug), os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as handle:
+            parsed: object = json.loads(handle.read(MAX_PAYLOAD).decode("utf-8"))
+    except (OSError, ValueError):
+        fail("stack-read")
+    services = parsed.get("services") if isinstance(parsed, dict) else None
+    ghost = services.get("ghost-a") if isinstance(services, dict) else None
+    environment = ghost.get("environment") if isinstance(ghost, dict) else None
+    if not isinstance(ghost, dict) or not isinstance(environment, dict):
+        fail("stack-read")
+    if not all(
+        isinstance(name, str) and isinstance(value, str) for name, value in environment.items()
+    ):
+        fail("stack-read")
+    return cast(dict[str, str], environment), "networks" in ghost
+
+
+def restack_parameters(host: Host, slug: str, requested: StackParameters) -> StackParameters:
+    """The parameters a restack builds from: the request's values for the restackable settings,
+    and the installed value for every other setting.
+
+    A frozen setting that the request changes, adds, or sets to something other than its installed
+    value is refused as `frozen-setting`, naming the settings and never a value. Omitting a frozen
+    setting keeps its installed value. `mail` is frozen too.
+    """
+    installed, installed_mail = installed_stack(host, slug)
+    differing = [
+        name
+        for name in set(installed) | set(requested.environment)
+        if name not in RESTACKABLE_SETTINGS
+        and requested.environment.get(name, installed.get(name)) != installed.get(name)
+    ]
+    if requested.mail != installed_mail:
+        differing.append("mail")
+    if differing:
+        refuse("frozen-setting", "settings: " + ", ".join(sorted(differing)))
+    merged = {name: value for name, value in installed.items() if name not in RESTACKABLE_SETTINGS}
+    merged.update(
+        (name, value)
+        for name, value in requested.environment.items()
+        if name in RESTACKABLE_SETTINGS
+    )
+    return StackParameters(requested.size, installed_mail, merged)
+
+
 def step_restack(host: Host, slug: str) -> list[str]:
     """Replace an enabled tenant's compose file in place, under the same checks, then restart it.
 
@@ -1184,6 +1249,7 @@ def step_restack(host: Host, slug: str) -> list[str]:
     compose = check_slot_targets(host, slug)
     if not stack_is_in_place(host, slug):
         refuse("stack-first")
+    parameters = restack_parameters(host, slug, parameters)
     secrets_text = read_secrets_text(host, slug)
     text = build_stack(slug, marker, read_bind_address(host), parameters)
     if compose_matches(host, compose, text):

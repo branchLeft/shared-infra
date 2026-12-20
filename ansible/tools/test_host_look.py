@@ -329,6 +329,7 @@ DELIVERED_FILES = {
     "/opt/branchleft/db/provision/bounded_snapshot.py": "sha256_db_bounded_snapshot",
     "/opt/branchleft/db/provision/rewrite_media_links.py": "sha256_db_rewrite_media_links",
     "/opt/branchleft/website/compose.yml": "sha256_website_compose",
+    "/opt/branchleft/edge/compose.yml": "sha256_edge_t_compose",
     "/usr/local/sbin/branchleft-deploy": "sha256_branchleft_deploy",
     "/opt/branchleft/monitoring/alertmanager/alertmanager.yml.tmpl": (
         "sha256_edge1_alertmanager_template"
@@ -832,6 +833,21 @@ class HostileFiles(look.Files):
 
     def export_manifest(self) -> look.Raw:
         return look.Raw(1)
+
+
+def _manifest_body(tenant: str, *, tree: int, carried: int, unreferenced: int = 0) -> str:
+    """A sidecar manifest's media section with the counts the bundler writes."""
+    media = {
+        "treeFileCount": tree,
+        "carried": carried,
+        "carriedBytes": 0,
+        "oversized": 0,
+        "notSent": 0,
+        "unreferenced": unreferenced,
+        "unrepresentable": 0,
+        "danglingReferences": 0,
+    }
+    return json.dumps({"tenantId": tenant, "mediaFiles": media})
 
 
 def allowed_lines(check: str, text: str) -> list[tuple[str, str]]:
@@ -2085,6 +2101,116 @@ def _fields(
 def _missing(check: str) -> list[str]:
     printed = {line.partition(": ")[0] for line in _look(check).splitlines()}
     return sorted(set(NEW_FIELDS[check]) - printed)
+
+
+# Every unit a role installs (a unit file under a role's files/ or templates/, never a molecule
+# scenario's) must be on the closed list `look.UNITS`, so a failed one is named and not `other`.
+# A role that adds a unit and forgets the list turns this test red. A unit whose installed name
+# differs from its file's name is aliased here.
+ROLE_UNIT_INSTALLED_AS = {
+    # node_exporter's unit file is named for the package; the role's `node_exporter_unit_path`
+    # installs it as node_exporter.service.
+    "node-exporter.service": "node_exporter.service",
+}
+
+
+def _role_unit_names() -> set[str]:
+    roles = ROOT / "ansible" / "roles"
+    names: set[str] = set()
+    for path in roles.rglob("*"):
+        parts = set(path.relative_to(roles).parts)
+        if not path.is_file() or "molecule" in parts or not parts & {"files", "templates"}:
+            continue
+        name = path.name.removesuffix(".j2")
+        if re.fullmatch(r"[a-z][a-z0-9-]*\.(service|timer|path)", name):
+            names.add(name)
+    return names
+
+
+class RoleUnitTests(unittest.TestCase):
+    def test_every_unit_a_role_installs_is_on_the_closed_list(self) -> None:
+        roles = _role_unit_names()
+        self.assertGreater(len(roles), 60, "the scan must find the roles' unit files")
+        for unit in sorted(roles):
+            installed = ROLE_UNIT_INSTALLED_AS.get(unit, unit)
+            self.assertIn(installed, look.UNITS, f"{unit} is installed by a role, not on UNITS")
+
+
+def _units_text(failed_lines: str) -> str:
+    def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+        if argv[0] == look.SYSTEMCTL and tuple(argv[1:2]) == ("list-units",):
+            return 0, failed_lines
+        return hostile_runner(argv, timeout)
+
+    return _look("units", runner=runner)
+
+
+class FailedUnitNameTests(unittest.TestCase):
+    def test_a_failed_unit_on_the_list_is_named(self) -> None:
+        text = _units_text(f"● docker.service loaded failed failed Docker {SECRET_PATH}\n")
+        got = dict(allowed_lines("units", text))
+        self.assertEqual(got["failed_units"], "1")
+        self.assertEqual(got["failed_unit_1"], "docker.service")
+        self.assertNotIn(SECRET_PATH, text, "the description of a unit is never printed")
+
+    def test_a_unit_off_the_list_is_other_and_its_name_is_never_printed(self) -> None:
+        name = "branchleft-tenant-zz9.service"
+        text = _units_text(f"● {name} loaded failed failed {SECRET_PATH}\n")
+        got = dict(allowed_lines("units", text))
+        self.assertEqual(got["failed_units"], "1")
+        self.assertEqual(got["failed_unit_1"], "other")
+        self.assertNotIn(name, text)
+        self.assertNotIn("zz9", text)
+
+    def test_no_failed_unit_prints_no_name_and_a_count_of_zero(self) -> None:
+        got = dict(allowed_lines("units", _units_text("")))
+        self.assertEqual(got["failed_units"], "0")
+        self.assertEqual([key for key in got if key.startswith("failed_unit_")], [])
+
+
+def _show_runner(finish: str) -> look.Runner:
+    """Answers `systemctl show` of a unit with its finish time as given, the rest as hostile."""
+
+    def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+        if argv[0] == look.SYSTEMCTL and look.SHOW_PROPERTY_FLAG in argv:
+            return 0, SHOW_OUT + f"ExecMainExitTimestamp={finish}\n"
+        return hostile_runner(argv, timeout)
+
+    return runner
+
+
+def _timers_runner(timers: str) -> look.Runner:
+    def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+        if argv[0] == look.SYSTEMCTL and tuple(argv[1:2]) == ("list-timers",):
+            return 0, timers
+        return hostile_runner(argv, timeout)
+
+    return runner
+
+
+class DbDumpRunTests(unittest.TestCase):
+    def test_a_unit_prints_when_its_last_run_finished(self) -> None:
+        got = _fields("unit-status", runner=_show_runner("Wed 2026-12-02 10:20:00 UTC"))
+        self.assertEqual(got["unit_branchleft_db_dump_service_finished"], "2026-12-02T10:20:00Z")
+
+    def test_a_unit_with_no_finish_time_prints_none(self) -> None:
+        got = _fields("unit-status", runner=_show_runner("n/a"))
+        self.assertEqual(got["unit_branchleft_db_dump_service_finished"], "none")
+
+    def test_a_timers_next_run_is_printed_in_utc(self) -> None:
+        timers = (
+            "Sun 2026-12-20 03:00:00 UTC 5h left Sat 2026-12-19 03:00:00 UTC 19h ago "
+            "branchleft-db-dump.timer branchleft-db-dump.service\n"
+        )
+        got = _fields("units", runner=_timers_runner(timers))
+        self.assertEqual(got["unit_branchleft_db_dump_timer_next"], "2026-12-20T03:00:00Z")
+
+    def test_a_timer_not_listed_or_with_no_next_run_prints_none(self) -> None:
+        timers = "n/a n/a n/a n/a branchleft-db-dump.timer branchleft-db-dump.service\n"
+        got = _fields("units", runner=_timers_runner(timers))
+        self.assertEqual(got["unit_branchleft_db_dump_timer_next"], "none")
+        got = _fields("units", runner=_timers_runner(""))
+        self.assertEqual(got["unit_branchleft_db_dump_timer_next"], "none")
 
 
 class NewFieldTests(unittest.TestCase):
@@ -3434,7 +3560,7 @@ class BatchTwoTests(unittest.TestCase):
             self._manifest(
                 out,
                 "b.manifest.json",
-                '{"tenantId": "demo-2", "mediaFiles": {"treeFileCount": 2, "carried": 2}}',
+                _manifest_body("demo-2", tree=2, carried=2),
                 2.0,
             )
             data = volumes / "ghost-demo-2-content" / "_data"
@@ -3453,6 +3579,58 @@ class BatchTwoTests(unittest.TestCase):
         self.assertEqual(values["export_manifest_served_files"], "2")
         self.assertEqual(values["export_manifest_agree"], "yes")
         self.assertNotIn("demo-2", dict(fields).values())
+
+    def _served_export(self, root: Path, body: str, files: tuple[str, ...]) -> dict[str, str]:
+        out, volumes = self._export_root(root)
+        self._manifest(out, "d.manifest.json", body, 1.0)
+        data = volumes / "ghost-demo-2-content" / "_data"
+        for rel in files:
+            (data / rel).parent.mkdir(parents=True, exist_ok=True)
+            (data / rel).write_bytes(b"x")
+        with (
+            mock.patch.object(look, "EXPORT_OUT_DIR", out),
+            mock.patch.object(look, "DOCKER_VOLUME_ROOT", volumes),
+        ):
+            return dict(_fields("demo-export-manifest", files=look.Files()))
+
+    def test_a_carried_count_one_short_of_the_tree_fails_the_check(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as root:
+            values = self._served_export(
+                Path(root),
+                _manifest_body("demo-2", tree=2, carried=1),
+                ("images/a.jpg", "images/b.jpg"),
+            )
+        self.assertEqual(values["export_manifest_status"], "ok")
+        self.assertEqual(values["export_manifest_served_files"], "2")
+        self.assertEqual(values["export_manifest_carried_agree"], "no")
+        self.assertEqual(values["export_manifest_agree"], "no")
+
+    def test_a_file_deliberately_left_out_is_not_a_shortfall(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as root:
+            values = self._served_export(
+                Path(root),
+                _manifest_body("demo-2", tree=3, carried=2, unreferenced=1),
+                ("images/a.jpg", "images/b.jpg", "media/m.mp4"),
+            )
+        self.assertEqual(values["export_manifest_left_out"], "1")
+        self.assertEqual(values["export_manifest_carried_agree"], "yes")
+        self.assertEqual(values["export_manifest_agree"], "yes")
+
+    def test_a_manifest_without_the_left_out_counts_says_so(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as root:
+            values = self._served_export(
+                Path(root),
+                '{"tenantId": "demo-2", "mediaFiles": {"treeFileCount": 2, "carried": 2}}',
+                ("images/a.jpg", "images/b.jpg"),
+            )
+        self.assertEqual(values["export_manifest_status"], "no-breakdown")
+        self.assertNotIn("export_manifest_agree", values)
 
     def test_a_manifest_link_or_an_oversized_one_is_refused_and_nothing_is_read(self) -> None:
         import tempfile
@@ -5648,6 +5826,78 @@ class DockerUserChainTests(unittest.TestCase):
 # The answer of the settings read: migration recorded, columns, table, role, UPDATE, DELETE.
 SETTINGS_OUT = "1|9|1|1|0|0\n"
 HISTORY_OUT = "12\n"
+
+
+class PortalDbLookTests(unittest.TestCase):
+    """The `portal-db-look` check: the migration count, the UTC time of the last migration and
+    whether the approval table exists, read as the `look` login by one fixed statement. The
+    password is read by psql from the file the stack mounts (PGPASSFILE), never from an argument,
+    and no row data is printed."""
+
+    ANSWER = "9|2026-12-06T06:57:59Z|1"
+
+    def test_the_argument_list_is_the_fixed_read_as_the_look_login(self) -> None:
+        argv = look.PORTAL_DB_LOOK_ARGV
+        self.assertIn(argv, look.PORTAL_DB_ARGVS)
+        self.assertIn("--username=look", argv)
+        self.assertIn("PGPASSFILE=/run/look/pgpass", argv)
+        self.assertIn("--user", argv)
+        self.assertEqual(argv[argv.index("--user") + 1], "postgres")
+        self.assertNotIn("postgres", [a for a in argv if a.startswith("--username")])
+        joined = " ".join(argv)
+        self.assertNotIn("POSTGRES_PASSWORD", joined)
+        self.assertNotRegex(joined, r"(?i)password=(?!/run/look/pgpass)")
+
+    def test_the_query_reads_only_the_migration_table_and_the_catalog(self) -> None:
+        query = look.PORTAL_DB_LOOK_QUERY.lower()
+        self.assertIsNone(re.search(r"\b(insert|update|delete|create|alter|grant)\b", query))
+        self.assertIn("drizzle.__drizzle_migrations", query)
+
+    def test_the_answer_prints_the_level_the_time_and_the_table_flag(self) -> None:
+        out = look.Out(look.SCHEMAS["portal-db-look"])
+        look.fmt_portal_db_look(out, (look.Raw(0, (self.ANSWER,)),))
+        self.assertEqual(
+            out.text(),
+            "portal_db_look_status: read\n"
+            "portal_db_look_migrations: 9\n"
+            "portal_db_look_last_migration: 2026-12-06T06:57:59Z\n"
+            "portal_db_look_approval_table: true\n",
+        )
+
+    def test_a_row_value_or_an_odd_answer_prints_unreadable_and_nothing_of_it(self) -> None:
+        for answer in ("9|2026-12-06T06:57:59Z|1|Jane Example", "ERROR: x", "9|none"):
+            with self.subTest(answer=answer):
+                out = look.Out(look.SCHEMAS["portal-db-look"])
+                look.fmt_portal_db_look(out, (look.Raw(0, (answer,)),))
+                self.assertEqual(out.text(), "portal_db_look_status: unreadable\n")
+                self.assertNotIn("Jane", out.text())
+
+    def test_the_check_prints_only_its_allowed_fields(self) -> None:
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if tuple(argv) == look.PORTAL_DB_LOOK_ARGV:
+                return 0, self.ANSWER + "\n"
+            return hostile_runner(argv, timeout)
+
+        text = look.run_check("portal-db-look", runner, HostileFiles())
+        self.assertNotIn("fields_rejected", text)
+        self.assertEqual(
+            {name for name, _ in allowed_lines("portal-db-look", text)},
+            {
+                "portal_db_look_status",
+                "portal_db_look_migrations",
+                "portal_db_look_last_migration",
+                "portal_db_look_approval_table",
+            },
+        )
+
+    # Sabotage: a row value reaching the output is what the output-schema test must refuse.
+
+    def test_sabotage_a_row_value_in_the_answer_is_refused_by_the_schema(self) -> None:
+        out = look.Out(look.SCHEMAS["portal-db-look"])
+        out.put("portal_db_look_status", "read")
+        out.put("portal_db_look_migrations", "Jane Example")
+        self.assertEqual(out.rejected, 1)
+        self.assertNotIn("Jane", out.text())
 
 
 class PortalSettingsTests(unittest.TestCase):
