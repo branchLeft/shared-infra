@@ -23,6 +23,7 @@ import tempfile
 import unittest
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import cast
 from unittest import mock
 
 import branchleft_tenant_entry as entry
@@ -41,6 +42,8 @@ VALUES = {"GHOST_DB_PASSWORD": CANARY, "GHOST_OWNER_EMAIL": OWNER_EMAIL}
 CONTAINER_ID = "a" * 64
 DEFERRED = "deferred: restart queued, the new file is read when the unit starts"
 IMAGE_DIGEST = "sha256:" + "b" * 64
+KEY_A = "ssh-ed25519 " + "A" * 68
+KEY_B = "ssh-ed25519 " + "B" * 68
 PIN = f"IMAGE=ghcr.io/branchleft/ghost-tenant@{IMAGE_DIGEST}\n"
 BIND = "10.20.2.30"
 # Every key of a Ghost service the host's template writes, with mail on. A parameter adds none.
@@ -79,6 +82,17 @@ def jmap(document: object, *path: str) -> dict[str, object]:
     if not isinstance(value, dict):
         raise TypeError(path)
     return value
+
+
+def environment_of(parameters: Mapping[str, object]) -> dict[str, object]:
+    """The environment of a parameter set, as a plain dict."""
+    return dict(cast(Mapping[str, object], parameters["environment"]))
+
+
+def frozen_part(environment: object) -> dict[str, object]:
+    """The settings of an environment that a restack may not change."""
+    values = cast(Mapping[str, object], environment)
+    return {name: value for name, value in values.items() if name in entry.FROZEN_SETTINGS}
 
 
 def stack_parameters(**changes: object) -> dict[str, object]:
@@ -1689,6 +1703,88 @@ class StackTests(EntryTestCase):
             self.assertNotIn(CANARY, " ".join(call.argv))
 
 
+class FrozenSettingTests(EntryTestCase):
+    """A restack may not change, add or drop a break-glass, database or mail setting."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.host.get_to("enable")
+        self.env = environment_of(stack_parameters())
+        self.env["adapters__sso__BreakGlassSSO__publicKey"] = KEY_A
+        self.env["adapters__sso__BreakGlassSSO__tenant"] = "example-tenant"
+        self.assertEqual(self.host.stack(**stack_parameters(environment=self.env))[0], 0)
+        self.host.running.add(f"branchleft-compose@{SLUG}.service")
+        self.compose = self.host.opt / SLUG / "compose.yml"
+
+    def restack_with(self, environment: Mapping[str, object]) -> tuple[int, str, str]:
+        return self.host.request(f"restack {SLUG}", stack_parameters(environment=dict(environment)))
+
+    def test_a_different_break_glass_key_is_refused_naming_only_the_setting(self) -> None:
+        # Guard: a changed break-glass key is refused, and neither key appears in the refusal.
+        before = self.compose.read_bytes()
+        env = {**self.env, "adapters__sso__BreakGlassSSO__publicKey": KEY_B}
+        code, out, err = self.restack_with(env)
+        self.assertEqual(
+            (code, out, err),
+            (
+                entry.EXIT_REFUSED,
+                "",
+                "refused: frozen-setting\nsettings: adapters__sso__BreakGlassSSO__publicKey\n",
+            ),
+        )
+        self.assertNotIn(KEY_B, err)
+        self.assertNotIn(KEY_A, err)
+        self.assertEqual(self.compose.read_bytes(), before)
+
+    def test_every_frozen_setting_refuses_a_change_a_removal_and_an_addition(self) -> None:
+        # Guard: each setting in FROZEN_SETTINGS, in each way a restack can alter it. The refusal
+        # names the setting and never the value it was given.
+        self.assertTrue(entry.FROZEN_SETTINGS <= entry.ENVIRONMENT_NAMES)
+        for name in sorted(entry.FROZEN_SETTINGS):
+            if name in self.env:
+                with self.subTest(setting=name, change="changed"):
+                    env = {**self.env, name: "EXAMPLE_CHANGED"}
+                    code, _out, err = self.restack_with(env)
+                    self.assertEqual(code, entry.EXIT_REFUSED)
+                    self.assertIn(name, err)
+                    self.assertNotIn("EXAMPLE_CHANGED", err)
+                with self.subTest(setting=name, change="removed"):
+                    env = {k: v for k, v in self.env.items() if k != name}
+                    self.assertEqual(
+                        self.restack_with(env)[2],
+                        f"refused: frozen-setting\nsettings: {name}\n",
+                    )
+            else:
+                with self.subTest(setting=name, change="added"):
+                    env = {**self.env, name: "EXAMPLE_ADDED"}
+                    code, _out, err = self.restack_with(env)
+                    self.assertEqual(code, entry.EXIT_REFUSED)
+                    self.assertIn(name, err)
+                    self.assertNotIn("EXAMPLE_ADDED", err)
+
+    def test_equal_frozen_values_pass_and_an_ordinary_change_still_does(self) -> None:
+        # Guard: equal values pass, so ordinary restacks keep working.
+        self.assertEqual(self.restack_with(self.env)[0], entry.EXIT_DONE)
+        ordinary = {**self.env, "url": "https://new.example.invalid"}
+        self.assertEqual(self.restack_with(ordinary)[0], entry.EXIT_DONE)
+
+    def test_a_refusal_writes_nothing_and_restarts_nothing(self) -> None:
+        before = self.host.files()
+        calls = len(self.host.calls)
+        code, _out, _err = self.restack_with({**self.env, "mail__transport": "EXAMPLE_TRANSPORT"})
+        self.assertEqual(code, entry.EXIT_REFUSED)
+        self.assertEqual(self.host.files(), before)
+        self.assertFalse(
+            any(c.argv[:2] == ["/fake/systemctl", "try-restart"] for c in self.host.calls[calls:])
+        )
+
+    def test_a_compose_file_the_entry_point_did_not_write_stops_by_name(self) -> None:
+        # Guard: the check reads the installed file; one it cannot read as this program's stops.
+        self.compose.write_text("[]\n", encoding="utf-8")
+        code, _out, err = self.restack_with(self.env)
+        self.assertEqual((code, err), (entry.EXIT_FAILED, "failed: stack-read\n"))
+
+
 class RestackTests(EntryTestCase):
     """`restack` replaces an enabled tenant's compose file in place, judged, then restarts it."""
 
@@ -1701,7 +1797,15 @@ class RestackTests(EntryTestCase):
         self.unit = f"branchleft-compose@{SLUG}.service"
 
     def restack(self, **changes: object) -> tuple[int, str, str]:
-        return self.host.request(f"restack {SLUG}", {**stack_parameters(), **changes})
+        # A restack carries the frozen settings with the values the file holds. A case that names
+        # its own environment keeps those values unless it sets one itself.
+        base = stack_parameters()
+        if "environment" in changes:
+            changes["environment"] = {
+                **frozen_part(base["environment"]),
+                **environment_of(changes),
+            }
+        return self.host.request(f"restack {SLUG}", {**base, **changes})
 
     def document(self) -> object:
         loaded: object = json.loads(self.compose.read_text())
@@ -1710,6 +1814,7 @@ class RestackTests(EntryTestCase):
     def test_a_judged_file_replaces_the_old_one_and_the_running_colour_restarts(self) -> None:
         # Guard: the rename over the old file, then the restart of the unit that is running.
         before = self.compose.read_text()
+        installed = jmap(self.document(), "services", "ghost-a", "environment")
         code, out, err = self.restack(environment={"url": "https://new.example.invalid"})
         self.assertEqual(
             (code, out, err),
@@ -1717,7 +1822,11 @@ class RestackTests(EntryTestCase):
         )
         self.assertNotEqual(self.compose.read_text(), before)
         environment = jmap(self.document(), "services", "ghost-a", "environment")
-        self.assertEqual(environment, {"url": "https://new.example.invalid"})
+        # The frozen settings carry over unchanged; the one ordinary setting is the new value.
+        self.assertEqual(
+            environment,
+            {**frozen_part(installed), "url": "https://new.example.invalid"},
+        )
         self.assertEqual(stat.S_IMODE(self.compose.stat().st_mode), 0o644)
         self.assertEqual([p.name for p in self.compose.parent.iterdir()], ["compose.yml"])
         self.assertEqual(self.host.restarted, [self.unit])
