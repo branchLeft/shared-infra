@@ -1,0 +1,10 @@
+---
+# The role has no state to assert yet while its switch is off. This play runs after converge so
+# the scenario proves the role loads and converges; it checks nothing on the container.
+- name: Verify
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Report that there is nothing to verify yet
+      ansible.builtin.debug:
+        msg: ops1_image_push has no managed state while its switch is off; there is nothing to assert.

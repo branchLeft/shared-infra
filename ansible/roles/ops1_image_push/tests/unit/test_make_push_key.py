@@ -15,7 +15,7 @@ import make_push_key as tool
 # RFC 8032 section 7.1, test 1: the seed and the public key of the empty message.
 RFC_SEED = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
 RFC_PUBLIC = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
-HERE = Path(__file__).resolve().parent
+HERE = Path(__file__).resolve().parents[2] / "files"
 
 
 class DerivePublic(unittest.TestCase):

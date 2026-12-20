@@ -1,0 +1,16 @@
+---
+argument_specs:
+  main:
+    short_description: Name the loaded carried images on demo1 by a timer, off until the owner switches it on
+    description: >-
+      The defaults hold each option's value; the role does nothing until its switch is on.
+    author: branchLeft
+    options:
+      demo1_image_settle_enabled:
+        type: bool
+        default: false
+        description: Switches the settle timer on.
+      demo1_image_settle_dir:
+        type: str
+        default: /usr/local/lib/branchleft
+        description: Where the settle tool and the image list are installed.
