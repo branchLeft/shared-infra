@@ -315,7 +315,10 @@ class FakeHost:
             return entry.Outcome(self.pull_returncode, "", "EXAMPLE pull refusal")
         return entry.Outcome(0, self.containers + "\n" if self.containers else "", "")
     def age(self, args: list[str], stdin: bytes | None) -> entry.Outcome:
-        """A stand-in for age: a key's public half is named in its file, and a bundle is 'AGE:<public>:' + plaintext."""
+        """A stand-in for age.
+
+        A key's public half is named in its file, and a bundle is 'AGE:<public>:' + plaintext.
+        """
         if args == ["--version"]:
             return entry.Outcome(self.age_version_rc, "v1.2.3\n", "")
         self.case.assertEqual(args[:2], ["-d", "-i"])
@@ -2661,7 +2664,10 @@ class RoleContractTests(unittest.TestCase):
 
 
 class ImportKeyTests(EntryTestCase):
-    """`import-key` makes one private key for one slug and promotion, here, and prints only its public half."""
+    """`import-key` makes one private key for one slug and promotion, here.
+
+    It prints only the public half.
+    """
 
     def setUp(self) -> None:
         super().setUp()
@@ -2733,7 +2739,7 @@ class ImportKeyTests(EntryTestCase):
                 self.host.keygen_output = None
 
     def test_a_directory_that_is_not_private_refuses(self) -> None:
-        os.chmod(self.host.import_dir, 0o755)
+        os.chmod(self.host.import_dir, 0o755)  # noqa: S103 - the unsafe directory the refusal is for
         self.assert_refused(self.make(), "import-dir-unsafe")
         os.chmod(self.host.import_dir, 0o700)
         self.host.import_dir.rmdir()
@@ -2744,7 +2750,9 @@ class ImportKeyTests(EntryTestCase):
         stale.write_text("AGE-SECRET-KEY-FAKE old\n")
         os.chmod(stale, 0o600)
         (self.host.import_dir / f"{OTHER}.json").write_text(
-            json.dumps({"slug": OTHER, "promotion": "old", "public": "age1" + "q" * 58, "expires": 1})
+            json.dumps(
+                {"slug": OTHER, "promotion": "old", "public": "age1" + "q" * 58, "expires": 1}
+            )
         )
         self.assertEqual(self.make()[0], entry.EXIT_DONE)
         self.assertFalse(stale.exists())
@@ -2752,7 +2760,10 @@ class ImportKeyTests(EntryTestCase):
 
 
 class ImportTests(EntryTestCase):
-    """`import` decrypts one bundle with the slug's key, in memory, into the running colour, once."""
+    """`import` decrypts one bundle with the slug's key, in memory, once.
+
+    The plaintext goes into the running colour.
+    """
 
     def setUp(self) -> None:
         super().setUp()
@@ -2887,7 +2898,8 @@ class ImportTests(EntryTestCase):
         self.assertTrue((self.host.import_dir / f"{SLUG}.key").exists())
 
     def test_a_record_that_is_not_sound_is_swept_away_and_the_bundle_is_refused(self) -> None:
-        # A record the host cannot trust is removed with its key before any use; the import is refused.
+        # A record the host cannot trust is removed with its key before any use.
+        # The import is refused.
         record = self.host.import_dir / f"{SLUG}.json"
         good = json.loads(record.read_text())
         for name, changed in {
