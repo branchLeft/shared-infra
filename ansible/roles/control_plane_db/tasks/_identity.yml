@@ -76,18 +76,29 @@
             owner: '{{ control_plane_db_image_user.split(":")[0] }}'
             group: '{{ control_plane_db_image_user.split(":")[1] }}'
             mode: '0700'
+            follow: false
 
         - name: Note that this run made the working directory
           ansible.builtin.set_fact:
             control_plane_db_work_owned: true
 
-        - name: Write the reconciler's configuration
+        # The configuration is root's, in a folder of root's, and the image user reads it through its
+        # group. Root writes nothing into the working directory, which the image user owns.
+        - name: Make the folder of the reconciler's configuration, root's
+          ansible.builtin.file:
+            path: '{{ control_plane_db_reconciler_config_dir }}'
+            state: directory
+            owner: root
+            group: root
+            mode: '0755'
+
+        - name: Write the reconciler's configuration, root's and readable by the image user
           ansible.builtin.copy:
             content: '{{ control_plane_db_identity_config_json }}'
-            dest: '{{ control_plane_db_work_dir }}/config.json'
-            owner: '{{ control_plane_db_image_user.split(":")[0] }}'
+            dest: '{{ control_plane_db_reconciler_config_file }}'
+            owner: root
             group: '{{ control_plane_db_image_user.split(":")[1] }}'
-            mode: '0600'
+            mode: '0640'
 
         - name: Run the identity reconciler
           ansible.builtin.command:
@@ -99,9 +110,10 @@
                     '--add-host', control_plane_db_identity_hostnames.identity ~ ':127.0.0.1',
                     '-v', control_plane_db_pat_file ~ ':/state/reconciler.pat:ro',
                     '-v', control_plane_db_work_dir ~ ':/work',
+                    '-v', control_plane_db_reconciler_config_file ~ ':/config/config.json:ro',
                     '-e', 'ZITADEL_URL=http://' ~ control_plane_db_identity_hostnames.identity ~ ':' ~ control_plane_db_identity_port,
                     '-e', 'ZITADEL_TOKEN_FILE=/state/reconciler.pat']
-                 + [control_plane_db_apps_image, 'node', 'dist/cli.js', '/work/config.json', '/work/outputs.json'] }}
+                 + [control_plane_db_apps_image, 'node', 'dist/cli.js', '/config/config.json', '/work/outputs.json'] }}
           register: control_plane_db_run
           environment:
             DOCKER_CONFIG: '{{ control_plane_db_registry_docker_config }}'
