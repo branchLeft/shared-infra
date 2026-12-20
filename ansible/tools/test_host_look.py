@@ -2087,6 +2087,71 @@ def _missing(check: str) -> list[str]:
     return sorted(set(NEW_FIELDS[check]) - printed)
 
 
+# Every unit a role installs (a unit file under a role's files/ or templates/, never a molecule
+# scenario's) must be on the closed list `look.UNITS`, so a failed one is named and not `other`.
+# A role that adds a unit and forgets the list turns this test red. A unit whose installed name
+# differs from its file's name is aliased here.
+ROLE_UNIT_INSTALLED_AS = {
+    # node_exporter's unit file is named for the package; the role's `node_exporter_unit_path`
+    # installs it as node_exporter.service.
+    "node-exporter.service": "node_exporter.service",
+}
+
+
+def _role_unit_names() -> set[str]:
+    roles = ROOT / "ansible" / "roles"
+    names: set[str] = set()
+    for path in roles.rglob("*"):
+        parts = set(path.relative_to(roles).parts)
+        if not path.is_file() or "molecule" in parts or not parts & {"files", "templates"}:
+            continue
+        name = path.name.removesuffix(".j2")
+        if re.fullmatch(r"[a-z][a-z0-9-]*\.(service|timer|path)", name):
+            names.add(name)
+    return names
+
+
+class RoleUnitTests(unittest.TestCase):
+    def test_every_unit_a_role_installs_is_on_the_closed_list(self) -> None:
+        roles = _role_unit_names()
+        self.assertGreater(len(roles), 60, "the scan must find the roles' unit files")
+        for unit in sorted(roles):
+            installed = ROLE_UNIT_INSTALLED_AS.get(unit, unit)
+            self.assertIn(installed, look.UNITS, f"{unit} is installed by a role, not on UNITS")
+
+
+def _units_text(failed_lines: str) -> str:
+    def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+        if argv[0] == look.SYSTEMCTL and tuple(argv[1:2]) == ("list-units",):
+            return 0, failed_lines
+        return hostile_runner(argv, timeout)
+
+    return _look("units", runner=runner)
+
+
+class FailedUnitNameTests(unittest.TestCase):
+    def test_a_failed_unit_on_the_list_is_named(self) -> None:
+        text = _units_text(f"● docker.service loaded failed failed Docker {SECRET_PATH}\n")
+        got = dict(allowed_lines("units", text))
+        self.assertEqual(got["failed_units"], "1")
+        self.assertEqual(got["failed_unit_1"], "docker.service")
+        self.assertNotIn(SECRET_PATH, text, "the description of a unit is never printed")
+
+    def test_a_unit_off_the_list_is_other_and_its_name_is_never_printed(self) -> None:
+        name = "branchleft-tenant-zz9.service"
+        text = _units_text(f"● {name} loaded failed failed {SECRET_PATH}\n")
+        got = dict(allowed_lines("units", text))
+        self.assertEqual(got["failed_units"], "1")
+        self.assertEqual(got["failed_unit_1"], "other")
+        self.assertNotIn(name, text)
+        self.assertNotIn("zz9", text)
+
+    def test_no_failed_unit_prints_no_name_and_a_count_of_zero(self) -> None:
+        got = dict(allowed_lines("units", _units_text("")))
+        self.assertEqual(got["failed_units"], "0")
+        self.assertEqual([key for key in got if key.startswith("failed_unit_")], [])
+
+
 class NewFieldTests(unittest.TestCase):
     """The fields the named reads and the new steps add, and the values they must show."""
 

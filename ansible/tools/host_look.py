@@ -126,6 +126,52 @@ UNITS: Final[tuple[str, ...]] = (
     # policy unit, `ansible/roles/deploy_tooling/vars/main.yml`). A host without it reads
     # "inactive" or "not-found", as any absent unit does.
     "branchleft-docker-user-policy.service",
+    # Every other unit a role installs (ansible/roles/*/files or templates). A test holds this list
+    # to the roles, so a role that adds a unit adds it here too; a failed one prints by name.
+    "branchleft-abuse-page.service",
+    "branchleft-abuse-page.timer",
+    "branchleft-broker-tunnel.service",
+    "branchleft-db-binlog-ship.service",
+    "branchleft-db-binlog-ship.timer",
+    "branchleft-db-dump.service",
+    "branchleft-db-dump.timer",
+    "branchleft-db-prune.service",
+    "branchleft-db-prune.timer",
+    "branchleft-db-tunnel.service",
+    "branchleft-dbt1-listener-rule.service",
+    "branchleft-demo-gate.service",
+    "branchleft-demo-host-deny.service",
+    "branchleft-demo-host-deny.timer",
+    "branchleft-docker-image-prune.service",
+    "branchleft-docker-image-prune.timer",
+    "branchleft-docker-user-watch.service",
+    "branchleft-docker-user-watch.timer",
+    "branchleft-edge-ban-owner.service",
+    "branchleft-edge-ban-owner.timer",
+    "branchleft-media-backup.service",
+    "branchleft-media-backup.timer",
+    "branchleft-nat.service",
+    "branchleft-probe-collect.service",
+    "branchleft-probe-collect.timer",
+    "branchleft-probe-reader.service",
+    "branchleft-promote.service",
+    "branchleft-promote.timer",
+    "branchleft-sgw-listener-rule.service",
+    "branchleft-sink-reader.service",
+    "branchleft-slot-image-textfile.service",
+    "branchleft-slot-image-textfile.timer",
+    "branchleft-sweego-drain-rule.service",
+    "branchleft-tenant-scrape.service",
+    "content-safety.service",
+    "mail-collector.service",
+    "restore-drill-failed.service",
+    "snds-collector.service",
+    "snds-collector.timer",
+    "storage-gateway-probe.service",
+    "storage-gateway-probe.timer",
+    "storage-gateway.service",
+    "uptime-collect.service",
+    "uptime-collect.timer",
 )
 BROKER_UNIT: Final = "branchleft-broker.service"
 # Syslog identifiers the two tenant entry points write under (not lines of any unit).
@@ -1999,6 +2045,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     ),
     "units": _schema(
         {key: _enum(*UNIT_ACTIVE, "unknown") for key in _unit_keys("active")},
+        {"failed_unit_#": _enum(*UNITS, OTHER)},
         {
             "failed_units": _INT,
             "failed_units_exit": _INT,
@@ -3081,8 +3128,14 @@ def _media_trees(out: Out, raw: Raw) -> None:
     out.put("demo_content_media_capped", any(capped == "1" for _, capped in counts))
 
 
+def _failed_name(line: str) -> str:
+    """The unit a `list-units --failed` line names, when it is on the closed list; else `other`."""
+    words = line.replace("\u25cf", " ").split()
+    return words[0] if words and words[0] in UNITS else OTHER
+
+
 def fmt_units(out: Out, results: Sequence[Raw]) -> None:
-    """Each named unit's active state, the count of failed units and of timers."""
+    """Each named unit's active state, the failed units (each named if listed), and the timers."""
     active, failed, timers = results
     states = [line.strip() for line in active.lines if line.strip()]
     for index, unit in enumerate(UNITS):
@@ -3090,7 +3143,10 @@ def fmt_units(out: Out, results: Sequence[Raw]) -> None:
         out.put(f"unit_{_slug(unit)}_active", _pick(state, UNIT_ACTIVE, "unknown"))
     _exit(out, "failed_units_exit", failed)
     if failed.code == 0:
-        out.put("failed_units", sum(1 for line in failed.lines if line.strip()))
+        named = [line for line in failed.lines if line.strip()]
+        out.put("failed_units", len(named))
+        for index, line in enumerate(named, start=1):
+            out.put(f"failed_unit_{index}", _failed_name(line))
     _exit(out, "timers_exit", timers)
     if timers.code == 0:
         out.put(
