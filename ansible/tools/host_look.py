@@ -706,6 +706,13 @@ class ExportManifest:
 
 
 @dataclass(frozen=True)
+class TenantRouters:
+    """The tenant health routers: whether the router unit is installed, then one line per claimed
+    tenant (its uid, app port and the status word of its `/healthz`). Read to count; never
+    printed."""
+
+
+@dataclass(frozen=True)
 class CaddyConfig:
     """The edge's Caddy: its state, image id and directory mount; the digest of the Caddyfile the
     running container reads; and the digest of the Caddyfile on the host. Nothing is printed but
@@ -729,11 +736,13 @@ Step = (
     | Pin
     | RegistryConfig
     | Answer
+    | TenantRouters
     | MediaTrees
     | ExportManifest
 )
 
 SYSTEMCTL: Final = "/usr/bin/systemctl"
+LIST_UNITS_ARGV: Final = (SYSTEMCTL, "list-units", "--all", "--no-legend", "--no-pager", "--plain")
 DOCKER: Final = "/usr/bin/docker"
 # The edge's Caddy, for the `caddy-config` check. The container is the Compose service `caddy` of
 # project `edge`; it has no fixed container name, so Compose names it `edge-caddy-1`. Its
@@ -1036,6 +1045,10 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
         Run(_show_sandbox(BROKER_UNIT)),
         *(Run(_show(unit)) for unit in SLOT_UNITS),
         *(Answer(slot, colour) for slot in SLOT_NAMES for colour in COLOURS),
+        # The unit list (the claimed tenants' router units are not named in advance), then the
+        # routers.
+        Run(LIST_UNITS_ARGV),
+        TenantRouters(),
     ),
     # The containers, and the Docker server's version.
     "containers": (Run((DOCKER, "ps", "--format", PS_FORMAT)), Run(DOCKER_VERSION_ARGV)),
@@ -1232,7 +1245,7 @@ def assert_read_only(step: Step) -> None:
     elif isinstance(step, Answer):
         if step.slot not in SLOT_NAMES or step.colour not in COLOURS:
             raise NotReadOnly("answer-not-a-slot-and-colour-of-the-table")
-    elif isinstance(step, MediaTrees | ExportManifest):
+    elif isinstance(step, MediaTrees | ExportManifest | TenantRouters):
         return
     elif isinstance(step, CaddyConfig):
         # Fixed argument lists only (see `_assert_docker`); nothing is read from the input.
@@ -1509,6 +1522,23 @@ STEP_FAILURE_WORDS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
 DIR_STATE: Final = ("present", "absent", "unreadable")
 # A loopback answer of a slot's router: the status code it gave, or one word for why there was none.
 ANSWER_WORDS: Final = ("200", "503", "404", "other-status", "refused", "timeout", "error")
+# The tenant health routers (ansible/roles/tenant_health_router): one unit per claimed tenant, named
+# by the tenant's uid; each claim's marker sits in the tenant register, beside the router's private
+# bind address. The router takes only a private or loopback address (the router's own rule).
+TENANT_REGISTER_DIR: Final = "/etc/branchleft/tenant-entry"
+TENANT_BIND_FILE: Final = f"{TENANT_REGISTER_DIR}/bind-address"
+TENANT_ROUTER_UNIT_FILE: Final = "/etc/systemd/system/branchleft-tenant-health@.service"
+TENANT_ROUTER_UNIT: Final = "branchleft-tenant-health@{uid}.service"
+TENANT_HEALTH_OFFSET: Final = 2
+TENANT_MARKER: Final = re.compile(r"[a-z0-9][a-z0-9-]{0,62}\.json\Z")
+TENANT_BIND_NETWORKS: Final[tuple[ipaddress.IPv4Network, ...]] = (
+    ipaddress.IPv4Network("10.0.0.0/8"),
+    ipaddress.IPv4Network("172.16.0.0/12"),
+    ipaddress.IPv4Network("192.168.0.0/16"),
+    ipaddress.IPv4Network("127.0.0.0/8"),
+)
+TENANT_STATE_WORDS: Final = ("not-wired", "no-register", "no-bind", "bind-refused", "ok", "error")
+TENANT_NOT_PROBED: Final = "not-probed"
 # The source of each accepted ssh login, by kind of address (a count per kind; never an address).
 SOURCE_CLASSES: Final = ("private", "loopback", "public", "link_local", "other")
 # The owner verb's result lines of the app host's entry point, and the word that says why: the
@@ -1770,6 +1800,15 @@ _EXPORT_MANIFEST_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "export_manifest_agree": _enum("yes", "no"),
 }
 # Each slot's colour units and its router: load, active and sub state; a colour's health answer.
+_TENANT_ROUTER_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "tenant_routers_wired": _enum("yes", "no"),
+    "tenant_routers_state": _enum(*TENANT_STATE_WORDS),
+    "tenant_routers_claims": _INT,
+    "tenant_routers_active": _INT,
+    "tenant_routers_absent": _INT,
+    "tenant_routers_healthy": _INT,
+    "tenant_routers_red": _INT,
+}
 _SLOT_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     **{f"slot_#_colour_{colour}_load": _enum(*UNIT_LOAD, "unknown") for colour in COLOURS},
     **{f"slot_#_colour_{colour}_active": _enum(*UNIT_ACTIVE, "unknown") for colour in COLOURS},
@@ -2136,6 +2175,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
         {key: _INT for key in _unit_keys("exit")},
         _SANDBOX_SCHEMA,
         _SLOT_SCHEMA,
+        _TENANT_ROUTER_SCHEMA,
     ),
     "containers": _schema(
         {
@@ -2555,6 +2595,52 @@ def _count_media(data: Path) -> tuple[int, bool]:
     return total, False
 
 
+def _tenant_bind(text: str) -> str | None:
+    """The bind address if it is one IPv4 address the router takes, else None."""
+    try:
+        address = ipaddress.IPv4Address(text)
+    except ValueError:
+        return None
+    return str(address) if any(address in net for net in TENANT_BIND_NETWORKS) else None
+
+
+def _read_claim(path: str) -> tuple[int, int] | None:
+    """The uid and app port of one claim marker, or None when it is not that shape."""
+    try:
+        with open(path, "rb") as handle:  # noqa: PTH123
+            value = json.loads(handle.read(4096).decode("utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(value, dict):
+        return None
+    uid, port = value.get("uid"), value.get("port")
+    if type(uid) is not int or type(port) is not int:
+        return None
+    if uid <= 0 or not 0 < port <= 65535 - TENANT_HEALTH_OFFSET:
+        return None
+    return uid, port
+
+
+def _tenant_answer(bind: str, port: int) -> str:
+    """One GET of a claim's `/healthz` on the bind address, naming its colour a upstream as the
+    edge does. One word: the status code, or why there was none."""
+    connection = http.client.HTTPConnection(
+        bind, port + TENANT_HEALTH_OFFSET, timeout=PROBE_SECONDS
+    )
+    try:
+        connection.request("GET", HEALTH_URI, headers={COLOUR_HEADER: f"{bind}:{port}"})
+        status = connection.getresponse().status
+    except ConnectionRefusedError:
+        return "refused"
+    except TimeoutError:
+        return "timeout"
+    except (OSError, http.client.HTTPException):
+        return "error"
+    finally:
+        connection.close()
+    return str(status) if str(status) in ANSWER_WORDS else "other-status"
+
+
 class Files:
     """The file-reading step kinds, on the real filesystem. A test supplies another."""
 
@@ -2661,6 +2747,42 @@ class Files:
             connection.close()
         word = str(status) if str(status) in ANSWER_WORDS else "other-status"
         return Raw(0, (word,))
+
+    def tenant_routers(self) -> Raw:
+        """The router state, then one line per claimed tenant: its uid, its app port and the status
+        word of its `/healthz` on the router's bind address (`not-probed` when the bind address is
+        not one the router takes). A host the routers are not installed on reads `not-wired` and no
+        claim. Only the GETs are sent; a uid, port or bind address is read to match and never
+        printed."""
+        if not os.path.lexists(TENANT_ROUTER_UNIT_FILE):
+            return Raw(0, ("not-wired",))
+        try:
+            with open(TENANT_BIND_FILE, "rb") as handle:  # noqa: PTH123
+                bind_text = handle.read(64).decode("ascii", errors="replace").strip()
+        except FileNotFoundError:
+            bind_text = ""
+        except OSError:
+            return Raw(2, ("error",))
+        bind = _tenant_bind(bind_text)
+        try:
+            names = sorted(os.listdir(TENANT_REGISTER_DIR))
+        except FileNotFoundError:
+            return Raw(0, ("no-register",))
+        except OSError:
+            return Raw(2, ("error",))
+        state = "ok" if bind is not None else ("bind-refused" if bind_text else "no-bind")
+        lines = [state]
+        for name in names:
+            if not TENANT_MARKER.fullmatch(name):
+                continue
+            claim = _read_claim(os.path.join(TENANT_REGISTER_DIR, name))
+            if claim is None:
+                lines.append("unreadable")
+                continue
+            uid, port = claim
+            answer = TENANT_NOT_PROBED if bind is None else _tenant_answer(bind, port)
+            lines.append(f"{uid} {port} {answer}")
+        return Raw(0, tuple(lines))
 
     def media_trees(self) -> Raw:
         """One line per content volume: its media files and whether the count stopped at the limit.
@@ -2991,6 +3113,8 @@ def run_step(step: Step, runner: Runner, files: Files) -> Raw:
         return files.registry_config(step.path)
     if isinstance(step, Answer):
         return files.answer(step.slot, step.colour)
+    if isinstance(step, TenantRouters):
+        return files.tenant_routers()
     if isinstance(step, MediaTrees):
         return files.media_trees()
     if isinstance(step, ExportManifest):
@@ -3248,9 +3372,11 @@ def fmt_unit_status(out: Out, results: Sequence[Raw]) -> None:
     unit_results = results[: len(UNITS)]
     sandbox = results[len(UNITS)]
     slot_end = len(UNITS) + 1 + len(SLOT_UNITS)
+    answers_end = slot_end + len(SLOT_NAMES) * len(COLOURS)
     _sandbox(out, sandbox)
     _slot_units(out, results[len(UNITS) + 1 : slot_end])
-    _slot_answers(out, results[slot_end:])
+    _slot_answers(out, results[slot_end:answers_end])
+    _tenant_routers(out, results[answers_end], results[answers_end + 1])
     for unit, raw in zip(UNITS, unit_results, strict=True):
         slug = _slug(unit)
         _exit(out, f"unit_{slug}_exit", raw)
@@ -3287,6 +3413,47 @@ def _slot_answers(out: Out, results: Sequence[Raw]) -> None:
     for (slot, colour), raw in zip(keys, results, strict=True):
         word = raw.lines[0] if raw.lines else "error"
         out.put(f"slot_{slot}_colour_{colour}_health", _pick(word, ANSWER_WORDS, "error"))
+
+
+def _unit_states(raw: Raw) -> dict[str, str]:
+    """The active state of each tenant router unit the unit list names."""
+    states: dict[str, str] = {}
+    for line in raw.lines:
+        tokens = line.lstrip("● ").split()
+        if len(tokens) >= 3 and tokens[0].startswith("branchleft-tenant-health@"):
+            states[tokens[0]] = tokens[2]
+    return states
+
+
+def _tenant_routers(out: Out, units: Raw, probe: Raw) -> None:
+    """Whether the tenant routers are on this host, and for each claimed tenant whether its unit is
+    active and its `/healthz` answers 200. A claimed tenant with no router, or a router that is not
+    healthy, is red. A host the routers are not installed on says `no` and is not red. Counts
+    only."""
+    state = probe.lines[0] if probe.code == 0 and probe.lines else "error"
+    wired = state != "not-wired"
+    out.put("tenant_routers_wired", "yes" if wired else "no")
+    out.put("tenant_routers_state", _pick(state, TENANT_STATE_WORDS, "error"))
+    states = _unit_states(units)
+    claims = active = absent = healthy = red = 0
+    for line in probe.lines[1:] if wired else ():
+        claims += 1
+        parts = line.split()
+        if len(parts) != 3 or not parts[0].isdigit():
+            red += 1
+            continue
+        uid, _port, answer = parts
+        unit = TENANT_ROUTER_UNIT.format(uid=uid)
+        unit_active = states.get(unit) == "active"
+        active += unit_active
+        absent += unit not in states
+        healthy += answer == "200"
+        red += not (unit_active and answer == "200")
+    out.put("tenant_routers_claims", str(claims))
+    out.put("tenant_routers_active", str(active))
+    out.put("tenant_routers_absent", str(absent))
+    out.put("tenant_routers_healthy", str(healthy))
+    out.put("tenant_routers_red", str(red))
 
 
 def fmt_containers(out: Out, results: Sequence[Raw]) -> None:
