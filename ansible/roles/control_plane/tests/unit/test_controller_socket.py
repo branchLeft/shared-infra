@@ -194,6 +194,10 @@ class HbaTests(unittest.TestCase):
         self.assertIn("dest: '{{ control_plane_project_dir }}/{{ control_plane_hba_file }}'", text)
 
 
+# What a partial override says again, so the file read alone is as locked down as the base service.
+LOCK_DOWN = ("read_only", "cap_drop", "security_opt", "mem_limit", "pids_limit", "cpus")
+
+
 class OverrideTests(unittest.TestCase):
     """The compose override adds one socket directory and nothing else."""
 
@@ -204,7 +208,10 @@ class OverrideTests(unittest.TestCase):
         self.assertEqual({"services"}, set(self.override))
         services = cast(dict[str, dict[str, object]], self.override["services"])
         self.assertEqual({"db"}, set(services))
-        self.assertEqual({"command", "volumes"}, set(services["db"]))
+        self.assertEqual({"command", "volumes", *LOCK_DOWN}, set(services["db"]))
+        base = cast(dict[str, dict[str, object]], self.base["services"])["db"]
+        for key in LOCK_DOWN:
+            self.assertEqual(base[key], services["db"][key], key)
 
     def test_its_command_is_the_base_command_plus_the_one_setting(self) -> None:
         extra = ["-c", "unix_socket_directories=/var/run/postgresql,/run/controller-socket"]
