@@ -225,14 +225,50 @@ control_plane_controller_socket_dir: /var/lib/branchleft/control-plane-db-socket
 control_plane_controller_socket_owner: '70'
 control_plane_controller_socket_group: provisioning-controller
 control_plane_controller_socket_dir_mode: '0710'
-# The access rules the database reads, and the file the database's compose project merges. The
-# rules differ from the stack's own by the one rule for the controller's login; a test holds that.
-# The stack's own rules unless the switch is on, when the task below the group check sets the
-# variable to the second path (a plain value here, so the plan-diff scan's test can read the file).
+# ----- The provisioning API's reach into the portal database, off until its own switch is true -----
+# The switch is control_plane_db_api_enabled (roles/control_plane_db/vars/main.yml), read here with
+# default(false) for the same reason. It is separate from the controller's: either may be on without the other.
+# The service is a container, so its directory is one of its own, owned by the database's user and closed
+# but to the image's group (1000), which the service runs as and which also reads its password file. Off, no
+# directory is made and nothing below is delivered.
+control_plane_api_socket_enabled: "{{ control_plane_db_api_enabled | default(false) | ansible.builtin.bool }}"
+control_plane_api_socket_dir: /var/lib/branchleft/control-plane-db-api-socket
+control_plane_api_socket_owner: '70'
+control_plane_api_socket_group: '1000'
+control_plane_api_socket_dir_mode: '0710'
+# The password file the override mounts as the service's one secret. A test holds it equal to the file
+# control_plane_db keeps.
+control_plane_api_credential_file: /etc/branchleft/control-plane/provisioning-api-password
+control_plane_any_socket_enabled: >-
+  {{ control_plane_controller_socket_enabled | ansible.builtin.bool
+  or control_plane_api_socket_enabled | ansible.builtin.bool }}
+
+# The access rules the database reads: the stack's own file, with one rule for each login whose socket is on,
+# put before the rule that refuses everything else. The stack's file is delivered as it is when both are off,
+# and each rule comes from a file of its own, so one login's rule never changes the other's.
 control_plane_hba_source: stack/postgres/pg_hba.conf
-control_plane_hba_source_controller: stack/controller/postgres/pg_hba.conf
+control_plane_hba_rule_controller: stack/controller/postgres/rule-controller.conf
+control_plane_hba_rule_api: stack/controller/postgres/rule-provisioning-api.conf
+control_plane_hba_marker: "# Everything else is refused.\n"
+control_plane_hba_rules: >-
+  {{ (lookup('ansible.builtin.file', control_plane_hba_rule_controller, rstrip=false) if control_plane_controller_socket_enabled | ansible.builtin.bool else '')
+  ~ (lookup('ansible.builtin.file', control_plane_hba_rule_api, rstrip=false) if control_plane_api_socket_enabled | ansible.builtin.bool else '') }}
+control_plane_hba_rendered: >-
+  {{ lookup('ansible.builtin.file', control_plane_hba_source, rstrip=false)
+  | replace(control_plane_hba_marker, control_plane_hba_rules ~ control_plane_hba_marker) }}
+
+# The compose file the database's project merges beside the stack's own, one for each combination of the
+# two switches, and where it goes. Delivered only while a switch is on; removed when none is, and only if it
+# is one of these three files.
+control_plane_override_source_controller: stack/controller/compose.override.yml
+control_plane_override_source_api: stack/controller/compose.override.api.yml
+control_plane_override_source_both: stack/controller/compose.override.controller-api.yml
 control_plane_controller_override_source: stack/controller/compose.override.yml
 control_plane_controller_override_file: '{{ control_plane_project_dir }}/compose.override.yml'
+control_plane_override_shipped_checksums: >-
+  {{ [lookup('ansible.builtin.file', control_plane_override_source_controller, rstrip=false) | hash('sha256'),
+      lookup('ansible.builtin.file', control_plane_override_source_api, rstrip=false) | hash('sha256'),
+      lookup('ansible.builtin.file', control_plane_override_source_both, rstrip=false) | hash('sha256')] }}
 
 # The database container, as Compose names it: the project, the service and the replica
 # number. A unit test pins it to the project name in compose.yml. The role reloads the

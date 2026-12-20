@@ -523,6 +523,18 @@ are in the pull_trigger README, "Step requests".
 - **A check-mode request shows the checks and none of the effect.** A container run is
   skipped in check mode, and the gated pull refuses a step in check mode anyway.
 
+## The provisioning API's login (off until its switch is on)
+
+`control_plane_db_api_enabled` (vars/main.yml, `false`) is the switch for the provisioning API's own login,
+`portal_provisioning_api_login`. It is separate from the controller's, and `control_plane` reads it with
+`default(false)`. On, the delivery's principals step keeps one more login the same way it keeps the others:
+absent from the server, it is given a password the delivery makes, staged for the portal image's
+`--add-principals` (`PORTAL_PROVISIONING_API_PASSWORD_FILE`); the image creates it as a member of
+`portal_controller` and of nothing else. The credential is a bare password, `provisioning-api-password`, owned by
+the image's user and mode 0400, because the service mounts it as a secret and refuses a password file another
+user owns or can read. Only the `provisioning` service mounts it. The module never prints the password, and its
+step is `no_log`. Before switching on: the portal image the stack runs must be one whose manifest names the login.
+
 ## The provisioning controller's login (off until its switch is on)
 
 `control_plane_db_controller_enabled` (vars/main.yml, `false`) is the one switch for the controller's reach

@@ -160,9 +160,35 @@ control_plane_db_controller_logins:
     # A login of this name that exists with no credential file is one the image made with a password no
     # one holds: nothing else connects as it.
     reissue_without_file: true
-# What the delivery asks the image to keep: the three always, and the controller's when the switch is on.
+# ----- The provisioning API's own login, off until its switch is true -----
+# The provisioning API (the `provisioning` service of the control-plane stack) reads the portal's register
+# through a login of its own, a member of the controller's read-only role and of nothing else, over a Unix
+# socket directory mounted into that one container (roles/control_plane). It is a switch separate from the
+# controller's: either may be on without the other. The control_plane role reads this name with
+# `default(false)`, as it reads the controller's. Off, nothing below renders a byte.
+# The password is made on the host by this role's module and never printed. Its file is a bare password,
+# owned by the image's user (1000) and readable by it alone (0400): the service mounts it as a secret and
+# refuses a password file that another user owns or can read (its own trusted-file rule); no other service
+# mounts it.
+control_plane_db_api_enabled: false
+control_plane_db_api_login: portal_provisioning_api_login
+control_plane_db_api_credential_file: '{{ control_plane_db_config_dir }}/provisioning-api-password'
+control_plane_db_api_logins:
+  - login: '{{ control_plane_db_api_login }}'
+    credential: '{{ control_plane_db_api_credential_file }}'
+    credential_format: password
+    credential_owner: '1000'
+    credential_group: '1000'
+    credential_mode: '0400'
+    staged_name: provisioning-api-new-password
+    staged: '{{ control_plane_db_input_dir }}/provisioning-api-new-password'
+    env: PORTAL_PROVISIONING_API_PASSWORD_FILE
+    reissue_without_file: true
+# What the delivery asks the image to keep: the three always, and each optional login's when its switch is on.
 control_plane_db_principal_logins: >-
-  {{ control_plane_db_new_logins + (control_plane_db_controller_logins if (control_plane_db_controller_enabled | ansible.builtin.bool) else []) }}
+  {{ control_plane_db_new_logins
+     + (control_plane_db_controller_logins if (control_plane_db_controller_enabled | ansible.builtin.bool) else [])
+     + (control_plane_db_api_logins if (control_plane_db_api_enabled | ansible.builtin.bool) else []) }}
 control_plane_db_database_host: db
 control_plane_db_database_name: portal
 
