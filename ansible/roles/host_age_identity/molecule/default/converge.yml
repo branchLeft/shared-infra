@@ -197,6 +197,27 @@
           loop_control:
             label: '{{ item.dest }}'
 
+        # The byte test needs age, which CI's tool tests lack: it runs here, and a skip is a failure.
+        - name: Copy the byte test into the container
+          ansible.builtin.copy:
+            src: '{{ playbook_dir }}/../../../../tools/seal_host_value_bytes.py'
+            dest: /root/seal-e2e/seal_host_value_bytes.py
+            mode: '0600'
+
+        - name: Run the byte test with age, and refuse a skipped or failed run
+          ansible.builtin.command:
+            argv:
+              - python3
+              - /root/seal-e2e/seal_host_value_bytes.py
+              - /root/seal-e2e/look.log
+          register: host_age_identity_bytes
+          changed_when: false
+          failed_when: >-
+            host_age_identity_bytes.rc != 0 or
+            'skipped' in host_age_identity_bytes.stderr or
+            not (host_age_identity_bytes.stderr is search('^OK$', multiline=True))
+          when: not ansible_check_mode
+
         - name: Make the group the controller's entry names
           ansible.builtin.group:
             name: provisioning-controller

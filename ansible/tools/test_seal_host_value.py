@@ -391,41 +391,33 @@ class ReadValueTests(unittest.TestCase):
         self.assertEqual(terminal.state[-1], "echo-on")
 
 
-@unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "needs age on PATH")
-class ByteFidelityTests(unittest.TestCase):
-    """A sealed value opens to its access word line and then the same bytes, whatever they are."""
+class ByteTestIsNotQuietlySkippedTests(unittest.TestCase):
+    """The byte-for-byte test needs `age`, which CI's tool tests do not have, so it is not here.
 
-    def test_the_value_round_trips_byte_for_byte_behind_its_access_word(self) -> None:
-        tmp = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, tmp, True)
-        identity = tmp / "identity.txt"
-        subprocess.run(["age-keygen", "-o", str(identity)], check=True, capture_output=True)  # noqa: S603, S607
-        pub = subprocess.run(  # noqa: S603
-            ["age-keygen", "-y", str(identity)],  # noqa: S607
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout.strip()
-        value = b"line one\n  line two with trailing spaces  \n\nlast line without newline\xff"
-        message = seal.run(
-            "db-pass",
-            "root",
-            lambda: value,
-            lambda: True,
-            replace=False,
-            runs_json=lambda: runs((1, T1)),
-            log_of=logs({1: look_log(key=pub)}),
-            encrypt=seal.encrypt,
-            sealed_dir=tmp / "sealed",
-            say=lambda _text: None,
+    A test that skips when `age` is missing passes quietly where it never ran. The byte test is the
+    program seal_host_value_bytes.py, which fails when `age` is missing, and the role's Molecule
+    scenario (the container has `age`) runs it. These tests hold that wiring.
+    """
+
+    def test_the_byte_test_exists_and_does_not_skip(self) -> None:
+        text = (Path(__file__).resolve().parent / "seal_host_value_bytes.py").read_text(
+            encoding="utf-8"
         )
-        self.assertIn(f"{len(value)} bytes", message)
-        plain = subprocess.run(  # noqa: S603
-            ["age", "-d", "-i", str(identity), str(tmp / "sealed" / "db-pass.age")],  # noqa: S607
-            check=True,
-            capture_output=True,
-        ).stdout
-        self.assertEqual(plain, b"branchleft-sealed-v1 access=root\n" + value)
+        self.assertNotIn("unittest.skip", text)
+        self.assertNotIn("skipTest", text)
+        self.assertIn("\\xff", text)
+
+    def test_molecule_runs_the_byte_test_and_refuses_a_skip(self) -> None:
+        converge = (
+            Path(__file__).resolve().parents[1]
+            / "roles"
+            / "host_age_identity"
+            / "molecule"
+            / "default"
+            / "converge.yml"
+        ).read_text(encoding="utf-8")
+        self.assertIn("seal_host_value_bytes.py", converge)
+        self.assertIn("OK", converge)
 
 
 if __name__ == "__main__":
