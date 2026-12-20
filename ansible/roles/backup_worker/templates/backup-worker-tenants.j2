@@ -1,3 +1,6 @@
 {% for tenant in backup_worker_tenants %}
 {{ tenant['slug'] }}
 {% endfor %}
+{% for slug in backup_worker_listed_slugs if slug not in (backup_worker_tenants | map(attribute='slug') | list) %}
+{{ slug }}
+{% endfor %}
