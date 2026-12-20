@@ -16,7 +16,7 @@ from pathlib import Path
 
 import carry_image as tool
 
-LIST = Path(tool.__file__).resolve().parent / "carried_images.json"
+LIST = tool.LIST_PATH
 DIGEST = "sha256:" + "a" * 64
 OTHER = "sha256:" + "b" * 64
 

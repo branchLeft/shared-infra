@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Protocol
 
-LIST_PATH: Final = Path(__file__).resolve().parent / "carried_images.json"
+LIST_PATH: Final = Path(__file__).resolve().parents[1] / "images" / "carried_images.json"
 NAME_PATTERN: Final = re.compile(r"[a-z0-9][a-z0-9._-]*")
 DIGEST_PATTERN: Final = re.compile(r"sha256:[0-9a-f]{64}")
 REPOSITORY_PATTERN: Final = re.compile(r"ghcr\.io/branchleft/[a-z0-9][a-z0-9._-]*")
