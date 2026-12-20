@@ -1432,30 +1432,40 @@ def write_new_file(path: str, data: bytes) -> None:
         handle.write(data)
 
 
-def stage_proof(host: Host, digest: str, manifest: bytes, bundle: bytes) -> None:
-    """Put the proof where the deploy verifier reads it, whole or not at all.
+def make_scratch(host: Host) -> str:
+    """A scratch folder for one proof, inside the staging folder, cleared whatever happens."""
+    os.makedirs(host.paths.staging_dir, mode=0o755, exist_ok=True)
+    return tempfile.mkdtemp(prefix=".proof-", dir=host.paths.staging_dir)
 
-    Both files are written into a scratch folder that is renamed into place in one step, so a
-    failure part-way leaves no folder for the digest and nothing a deploy could read half-done.
-    """
-    root = host.paths.staging_dir
-    os.makedirs(root, mode=0o755, exist_ok=True)
-    scratch = tempfile.mkdtemp(prefix=f".{digest}.", dir=root)
+
+def write_proof(folder: str, manifest: bytes, bundle: bytes) -> None:
+    os.makedirs(folder, mode=0o755)
     try:
-        write_new_file(os.path.join(scratch, "manifest.json"), manifest)
-        write_new_file(os.path.join(scratch, "bundle.jsonl"), bundle)
-        os.chmod(scratch, 0o755)  # noqa: S103  # the verifier reads it as root; others only read.
-        final = os.path.join(root, digest)
+        write_new_file(os.path.join(folder, "manifest.json"), manifest)
+        write_new_file(os.path.join(folder, "bundle.jsonl"), bundle)
+    except OSError:
+        fail("stage-proof")
+    os.chmod(folder, 0o755)  # noqa: S103  # the verifier reads it as root; others only read.
+
+
+def promote_proof(host: Host, scratch_root: str, digest: str) -> None:
+    """Move a verified proof into the verifier's folder: the one step that replaces a held proof."""
+    final = os.path.join(host.paths.staging_dir, digest)
+    try:
         if os.path.lexists(final):
             shutil.rmtree(final)
-        os.rename(scratch, final)
+        os.rename(os.path.join(scratch_root, digest), final)
     except OSError:
-        shutil.rmtree(scratch, ignore_errors=True)
         fail("stage-proof")
 
 
-def discard_proof(host: Host, digest: str) -> None:
-    shutil.rmtree(os.path.join(host.paths.staging_dir, digest), ignore_errors=True)
+def passing_record_held(host: Host, digest: str) -> bool:
+    try:
+        with open(os.path.join(record_dir(host), f"{digest}.json"), encoding="ascii") as handle:
+            record = json.load(handle)
+    except (OSError, ValueError):
+        return False
+    return isinstance(record, dict) and record.get("verdict") == "pass"
 
 
 def write_record(host: Host, digest: str, verdict: str, reason: str) -> None:
@@ -1473,11 +1483,11 @@ def write_record(host: Host, digest: str, verdict: str, reason: str) -> None:
     os.replace(scratch, final)
 
 
-def load_deploy_wrapper(host: Host) -> ModuleType:
+def load_deploy_wrapper(host: Host, staging_dir: str) -> ModuleType:
     """The deploy wrapper, the one home of the offline verifier, loaded from its installed file.
 
-    Its module constants are pointed at this host's paths, so the verifier reads what this step
-    staged and no other place.
+    Its module constants are pointed at the folder this step verifies from, so the verifier reads
+    what this step staged and no other place.
     """
     spec = importlib.util.spec_from_file_location("branchleft_deploy", host.paths.deploy_wrapper)
     if spec is None or spec.loader is None:
@@ -1487,16 +1497,16 @@ def load_deploy_wrapper(host: Host) -> ModuleType:
         spec.loader.exec_module(module)
     except OSError:
         fail("verifier-missing")
-    setattr(module, "OFFLINE_STAGING_DIR", host.paths.staging_dir)  # noqa: B010
+    setattr(module, "OFFLINE_STAGING_DIR", staging_dir)  # noqa: B010
     setattr(module, "OFFLINE_TRUSTED_ROOT", host.paths.trusted_root)  # noqa: B010
     setattr(module, "OFFLINE_OWNER_UID", host.paths.root_uid)  # noqa: B010
     setattr(module, "GH_BIN", host.paths.gh_bin)  # noqa: B010
     return module
 
 
-def verify_proof(host: Host, image: str) -> None:
-    """Verify the staged proof offline with the deploy verifier. Refuses on any failure."""
-    module = load_deploy_wrapper(host)
+def verify_proof(host: Host, image: str, staging_dir: str) -> None:
+    """Verify the proof staged in `staging_dir` offline with the deploy verifier."""
+    module = load_deploy_wrapper(host, staging_dir)
     signer = module.ATTESTED_IMAGES.get(image.partition("@")[0])
     if signer is None:
         refuse("proof-unknown-image")
@@ -1510,11 +1520,13 @@ def verify_proof(host: Host, image: str) -> None:
 
 
 def prefetch_with_proof(host: Host) -> list[str]:
-    """`prefetch` with the proof: check it offline, record the verdict, then pull the image.
+    """`prefetch` with the proof: verify it in scratch, promote it only if it passed, then pull.
+
+    A failing proof never replaces the proof or the pass record already held for its digest.
 
     Raises:
-        RefusedError: the proof or the request is refused; the verdict is recorded first.
-        FailedError: staging the proof failed; nothing is left staged.
+        RefusedError: the proof or the request is refused.
+        FailedError: staging the proof failed.
     """
     payload = read_object(host)
     if "image" not in payload or "manifest" not in payload or "bundle" not in payload:
@@ -1525,22 +1537,26 @@ def prefetch_with_proof(host: Host) -> list[str]:
     if not isinstance(image, str) or IMAGE_REFERENCE_PATTERN.fullmatch(image) is None:
         refuse("image-reference")
     digest = image.partition("@sha256:")[2]
+    scratch_root: str | None = None
     try:
-        manifest = decode_proof_part(payload["manifest"])
-        bundle = decode_proof_part(payload["bundle"])
-        if hashlib.sha256(manifest).hexdigest() != digest:
-            refuse("proof-digest")
-        stage_proof(host, digest, manifest, bundle)
-        verify_proof(host, image)
-    except RefusedError as error:
-        discard_proof(host, digest)
-        write_record(host, digest, "fail", error.reason)
-        raise
-    except FailedError:
-        discard_proof(host, digest)
-        raise
+        try:
+            manifest = decode_proof_part(payload["manifest"])
+            bundle = decode_proof_part(payload["bundle"])
+            if hashlib.sha256(manifest).hexdigest() != digest:
+                refuse("proof-digest")
+            scratch_root = make_scratch(host)
+            write_proof(os.path.join(scratch_root, digest), manifest, bundle)
+            verify_proof(host, image, scratch_root)
+            promote_proof(host, scratch_root, digest)
+        except RefusedError as error:
+            if not passing_record_held(host, digest):
+                write_record(host, digest, "fail", error.reason)
+            raise
+    finally:
+        if scratch_root is not None:
+            shutil.rmtree(scratch_root, ignore_errors=True)
     write_record(host, digest, "pass", "verified offline")
-    return pull_image(host, image)
+    return [f"attestation=pass digest=sha256:{digest}", *pull_image(host, image)]
 
 
 def claim_status_lines(host: Host, slug: str) -> list[str]:

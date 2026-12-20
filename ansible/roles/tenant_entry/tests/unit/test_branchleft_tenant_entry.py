@@ -2506,7 +2506,10 @@ class ProofPrefetchTests(EntryTestCase):
 
     def test_a_good_proof_passes_is_staged_whole_and_recorded(self) -> None:
         code, out, err = self.request(self.proof())
-        self.assertEqual((code, out, err), (entry.EXIT_DONE, "prefetch=done\n", ""))
+        self.assertEqual(
+            (code, out, err),
+            (entry.EXIT_DONE, f"attestation=pass digest=sha256:{self.digest}\nprefetch=done\n", ""),
+        )
         self.assertEqual(self.staged_names(), [self.digest])
         staged = sorted(p.name for p in (self.staging / self.digest).iterdir())
         self.assertEqual(staged, ["bundle.jsonl", "manifest.json"])
@@ -2568,4 +2571,63 @@ class ProofPrefetchTests(EntryTestCase):
             mock.patch.object(socket, "getaddrinfo", refuse_network),
         ):
             code, out, _err = self.request(self.proof())
+        self.assertEqual(
+            (code, out),
+            (entry.EXIT_DONE, f"attestation=pass digest=sha256:{self.digest}\nprefetch=done\n"),
+        )
+
+    def test_a_failing_proof_leaves_a_passing_one_in_place(self) -> None:
+        self.assertEqual(self.request(self.proof())[0], entry.EXIT_DONE)
+        before = (self.staging / self.digest / "manifest.json").read_bytes()
+        tampered = make_bundle("0" * 64)
+        self.assert_refused(
+            self.request(self.proof(bundle=base64.b64encode(tampered).decode("ascii"))),
+            "proof-verify",
+        )
+        self.assertEqual((self.staging / self.digest / "manifest.json").read_bytes(), before)
+        self.assertEqual(self.record()["verdict"], "pass")
+        self.assertEqual(self.staged_names(), [self.digest])
+
+    def test_an_interrupted_run_leaves_no_scratch_folder_and_keeps_a_passing_proof(self) -> None:
+        self.assertEqual(self.request(self.proof())[0], entry.EXIT_DONE)
+        before = (self.staging / self.digest / "bundle.jsonl").read_bytes()
+        newer = make_bundle(self.digest) + b"a newer, unverified bundle\n"
+        with mock.patch.object(entry, "verify_proof", side_effect=entry.Terminated()):
+            try:
+                self.request(self.proof(bundle=base64.b64encode(newer).decode("ascii")))
+            except entry.Terminated:
+                pass
+        self.assertEqual(self.staged_names(), [self.digest])
+        self.assertEqual((self.staging / self.digest / "bundle.jsonl").read_bytes(), before)
+        self.assertEqual(self.record()["verdict"], "pass")
+
+    def test_a_repeated_passing_proof_prints_the_attestation_line_again(self) -> None:
+        self.assertEqual(self.request(self.proof())[0], entry.EXIT_DONE)
+        code, out, _err = self.request(self.proof())
+        self.assertEqual(
+            (code, out),
+            (entry.EXIT_DONE, f"attestation=pass digest=sha256:{self.digest}\nprefetch=done\n"),
+        )
+
+    def test_with_the_switch_off_no_attestation_line_is_printed(self) -> None:
+        (self.host.etc / "tenant-attestation" / "enabled").unlink()
+        code, out, _err = self.host.request(f"prefetch {SLUG}", raw=(IMAGE_REF + "\n").encode())
         self.assertEqual((code, out), (entry.EXIT_DONE, "prefetch=done\n"))
+        self.assertNotIn("attestation=", out)
+
+    def test_the_attestation_line_is_quoted_exactly_for_the_controller(self) -> None:
+        # The controller requires this exact line beside prefetch=done. The digest is a
+        # literal, so the form is pinned by a quoted string, not only by the code that builds it.
+        self.assertEqual(
+            self.digest, "4baa14f286b081de5c1d6eaef46be0aca56de7b2f5aa9489383797e0ac3d749e"
+        )
+        code, out, _err = self.request(self.proof())
+        self.assertEqual(code, entry.EXIT_DONE)
+        self.assertEqual(
+            out.splitlines(),
+            [
+                "attestation=pass digest=sha256:"
+                "4baa14f286b081de5c1d6eaef46be0aca56de7b2f5aa9489383797e0ac3d749e",
+                "prefetch=done",
+            ],
+        )
