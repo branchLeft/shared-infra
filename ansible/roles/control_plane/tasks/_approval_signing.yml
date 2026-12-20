@@ -1,0 +1,116 @@
+---
+# The approval-signing key. The provisioning controller signs each promotion
+# approval with it; the demo host checks the signature against the public half. Made once on the
+# host and kept: the creates guard means a later run never rewrites it. Its private half is owned by
+# the container user (1000) and mode 0400, mounted read-only into the provisioning service only, and
+# never printed, logged, passed as an argument or shown in a diff. Only the public half is published.
+# Off (control_plane_approval_signing_enabled false): nothing here touches the host except removing an
+# override file an earlier run wrote, so the stack renders as on main.
+
+- name: Remove the compose override when approval signing is off
+  ansible.builtin.file:
+    path: '{{ control_plane_project_dir }}/compose.override.yml'
+    state: absent
+  when: not (control_plane_approval_signing_enabled | bool)
+
+- name: Make the folder of the approval-signing key, closed to every other account
+  ansible.builtin.file:
+    path: /etc/branchleft/control-plane/approval-signing
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+  when:
+    - control_plane_approval_signing_enabled | bool
+    - not ansible_check_mode
+
+- name: Make the approval-signing key once, on the host, with no passphrase
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/ssh-keygen
+      - -q
+      - -t
+      - ed25519
+      - -N
+      - ''
+      - -C
+      - ''
+      - -f
+      - /etc/branchleft/control-plane/approval-signing/key
+    creates: /etc/branchleft/control-plane/approval-signing/key
+  changed_when: true
+  when:
+    - control_plane_approval_signing_enabled | bool
+    - not ansible_check_mode
+  no_log: true
+  diff: false
+
+- name: Look for the approval-signing key before anything else is written
+  ansible.builtin.stat:
+    path: /etc/branchleft/control-plane/approval-signing/key
+    follow: false
+    get_checksum: false
+  register: approval_signing_key
+  no_log: true
+  diff: false
+
+# The key's owner and mode, set on the file as it is: its bytes are never rewritten here.
+- name: Let only the container user read the approval-signing key
+  ansible.builtin.file:
+    path: /etc/branchleft/control-plane/approval-signing/key
+    state: file
+    owner: '1000'
+    group: '1000'
+    mode: '0400'
+  when:
+    - control_plane_approval_signing_enabled | bool
+    - not ansible_check_mode
+  no_log: true
+  diff: false
+
+# Switched on without the key, the run stops here, before the override mounts a missing file.
+- name: Refuse approval signing on with no key in place
+  ansible.builtin.assert:
+    that:
+      - approval_signing_key.stat.exists
+    quiet: true
+    fail_msg: >-
+      control_plane_approval_signing_enabled is on, but the approval-signing key is not in place
+      (APPROVAL_SIGNING_KEY_FILE). Nothing was mounted and the stack was not changed.
+  when:
+    - control_plane_approval_signing_enabled | bool
+    - not ansible_check_mode
+
+- name: Read the public half of the approval-signing key
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/ssh-keygen
+      - -y
+      - -f
+      - /etc/branchleft/control-plane/approval-signing/key
+  register: approval_signing_public
+  when: approval_signing_key.stat.exists
+  check_mode: false
+  changed_when: false
+  no_log: true
+  diff: false
+
+- name: Publish the public half at the fixed path host-look reads
+  ansible.builtin.copy:
+    dest: /etc/branchleft/approval-signing.pub
+    content: "{{ approval_signing_public.stdout | trim }}\n"
+    owner: root
+    group: root
+    mode: '0644'
+  when: approval_signing_key.stat.exists
+  no_log: true
+  diff: false
+
+- name: Write the compose override that mounts the key into the provisioning service
+  ansible.builtin.template:
+    src: compose.approval-signing.override.yml.j2
+    dest: '{{ control_plane_project_dir }}/compose.override.yml'
+    owner: root
+    group: root
+    mode: '0644'
+  when: control_plane_approval_signing_enabled | bool
