@@ -8,26 +8,33 @@ Runs the demo edge on demo1: Caddy (the `demo-edge` image, Caddy with the Hetzne
 
 Every refusal comes before any write.
 
-1. Refuses an image that is not `name@sha256:<64 hex>`.
+1. Refuses an image that is not `name@sha256:<64 hex>`. The pin is empty until demo-edge-image.yml's first signed digest on main sets it; empty means off.
 2. Refuses a host with no `/usr/bin/docker`.
 3. Refuses a DNS token that is not placed at `/etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard` as a plain, root-owned, non-empty file with group root or 65532 and mode 0640 at most. The token is never read. It arrives by the gated apply's push delivery (`demo1-dns-token`), placed by `demo1_build`.
 4. Refuses a missing candidate Caddyfile at `/var/lib/branchleft/demo-candidates/Caddyfile`, which `demo1_build` stages and judges.
 5. Refuses an image not loaded on the host under the pinned digest. The role never pulls.
 6. Checks the candidate: a copy in a root-only scratch directory, run through `caddy validate` in the pinned image with `--network none`. A refusal removes the copy and changes nothing live. Caddy's message is withheld.
-7. Writes `/etc/systemd/system/branchleft-demo-edge.service`: `docker run --pull never --network host --user 65532:65532 --cap-drop ALL --cap-add NET_BIND_SERVICE`, with read-only mounts of the live Caddyfile and the token and writable `/data` and `/config`.
-8. Starts the edge only when the live Caddyfile exists, and restarts it when the unit changed.
+7. With `demo1_edge_open` true, runs the pinned go-live program (see "Opening the demo").
+8. Writes `/etc/systemd/system/branchleft-demo-edge.service`: `docker run --pull never --network host --user 65532:65532 --cap-drop ALL --cap-add NET_BIND_SERVICE`, with read-only mounts of the live Caddyfile and the token and writable `/data` and `/config`.
+9. Starts the edge only when the live Caddyfile exists, and restarts it when the unit changed.
+
+## Opening the demo: `demo1_edge_open`
+
+- Default false. The value is a repository value, set by a pull request, merged once by the owner.
+- When true, the role runs the pinned `demo_go_live.py` (the release's copy, exported by demo1_build as the play fact `demo1_release_provision_dir`) after the candidate check. The program places the live Caddyfile at `/etc/branchleft/demo-edge/Caddyfile`, and it refuses while any test stand-in is loaded. That refusal stops the role with the program's own message. The role does not bypass it.
+- Ruling: workspace#1254, comment of 4 Oct 2026, "Rob chose: b: Install now with the stand-ins (on condition the go-live step refuses while any stand-in remains)".
 
 ## What it never does
 
-- It never writes the live Caddyfile at `/etc/branchleft/demo-edge/Caddyfile`. Only the owner's go-live step places it (`demo_go_live.py --install`). That step refuses while any test stand-in is loaded. A role that wrote the live file would open the demo without that check.
-- It never pulls, loads or tags an image, never touches DNS, never reads the token, and never runs go-live.
-- The unit has `ConditionPathExists` on the live Caddyfile, so nothing starts before go-live.
+- With the switch off it never writes the live Caddyfile.
+- It never pulls, loads or tags an image, never touches DNS, and never reads the token.
+- The unit has `ConditionPathExists` on the live Caddyfile, so nothing starts before go-live places it.
 
 ## Stated limits
 
 - Validation does not mount the token. `caddy validate` does not read it, so a missing token file is judged by the refusal in step 3 instead.
 - `demo1_build`'s judge (`judge_caddy_config.py`) is not run here; it runs at staging, in the same apply.
-- A change to the live Caddyfile made by go-live does not restart the edge. The owner restarts the unit.
+- The image is not fetched here: the release carries the pinned image to demo1. A pin that is not loaded is refused by name.
 
 ## Tests
 
