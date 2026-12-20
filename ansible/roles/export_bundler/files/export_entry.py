@@ -23,7 +23,9 @@ import fcntl
 import hashlib
 import json
 import os
+import pwd
 import re
+import stat
 import select
 import signal
 import subprocess
@@ -127,6 +129,10 @@ ATTEMPTS_DIR: Final = "attempts"
 SLOT_RECORDS_NAME: Final = "slot-records.json"
 SLOT_RECORDS_VERSION: Final = 1
 MAX_SLOT_RECORD_BYTES: Final = 64 * 1024
+# The broker runs as this account, and writes its records directory (services/broker slotRecords.ts,
+# mode 0644, swapped in by rename). The export reads the file as root and accepts only this account.
+BROKER_ACCOUNT: Final = "broker"
+BROKER_RECORDS_DIR: Final = "/var/lib/branchleft-broker/state/records"
 
 # datetime.UTC is 3.11 and later; the host's Python is 3.9, so the zone is named here once.
 UTC: Final = datetime.timezone.utc  # noqa: UP017 - 3.9 host, datetime.UTC is 3.11
@@ -169,6 +175,9 @@ class Paths:
     node: str = NODE
     bundler_dir: str = BUNDLER_DIR
     state_dir: str = STATE_DIR
+    # The broker's records directory, and the broker's account uid (None: looked up by name).
+    records_dir: str = BROKER_RECORDS_DIR
+    broker_uid: int | None = None
     lock: str = LOCK_PATH
     # Only root may own what the program runs or reads. A test owns its scratch tree itself.
     owner_uid: int = 0
@@ -358,6 +367,16 @@ def exit_status_of(child_status: int) -> int:
     return EXIT_FAILED
 
 
+def stdout_line(text: str) -> None:
+    """The answer the controller reads from standard output, one line."""
+    print(text, flush=True)
+
+
+def stderr_line(text: str) -> None:
+    """The send's answer, on standard error: standard output carries the bundle itself."""
+    print(text, file=sys.stderr, flush=True)
+
+
 def syslog_line(text: str) -> None:
     """One line to the system log. Never the request, the recipient or the reference."""
     syslog.openlog(SYSLOG_IDENT, syslog.LOG_PID, syslog.LOG_AUTH)
@@ -398,7 +417,9 @@ def main() -> int:
     try:
         original = os.environ.get("SSH_ORIGINAL_COMMAND") or ""
         if original.startswith(f"{SEND_COMMAND_WORD} "):
-            return serve_send(os.environ, Paths(), sys.stdout.fileno(), syslog_line, _utc_now)
+            return serve_send(
+                os.environ, Paths(), sys.stdout.fileno(), syslog_line, _utc_now, stderr_line
+            )
         if original.startswith(f"{DISCARD_COMMAND_WORD} "):
             return discard_bundle(os.environ, Paths(), syslog_line, _utc_now)
         if original.startswith(f"{APPROVED_COMMAND_WORD} "):
@@ -409,6 +430,7 @@ def main() -> int:
                 run_child,
                 syslog_line,
                 lambda: datetime.datetime.now(UTC),
+                stdout_line,
             )
         return serve(os.environ, Paths(), run_child, syslog_line)
     except RefusalError as refusal:
@@ -478,34 +500,93 @@ def erasure_date_for(now: datetime.datetime) -> str:
     return (now + datetime.timedelta(days=ERASURE_DAYS)).strftime("%Y-%m-%d")
 
 
-def read_slot_record(paths: Paths, slot: str) -> SlotRecord:
-    """The slot's record from the host's own file, root-only. The port comes from here, never from
-    the request, so a request cannot point at another demo's port.
-
-    The file is the broker's `slot-records.json`: a top-level `version` (1), then one entry per
-    slot keyed `demo-N`, for the broker's slot N. An entry carries `demo_id` (the demo's UUID, which
-    may be missing) and `port` (the live colour's port). A link, another owner, a file over the size
-    limit, or a duplicate key is refused. The record is a hint that can only refuse: the approval
-    names the demo's UUID and must equal `demo_id`.
+def _broker_uid(paths: Paths) -> int:
+    """The broker's account uid: the test's own, or the account named BROKER_ACCOUNT on the host.
 
     Raises:
-        RefusalError: the record is missing, is not the owner's root-only plain file, is too big, or
-            does not name this slot with a port in range; `no-demo-id` when the slot has no demo id.
+        RefusalError: the account does not exist.
     """
-    path = f"{paths.state_dir}/{SLOT_RECORDS_NAME}"
-    if not _plain_file(path, paths.owner_uid, private=True):
-        raise RefusalError("no-slot-record", EXIT_NOT_READY)
-    if os.lstat(path).st_size > MAX_SLOT_RECORD_BYTES:
-        raise RefusalError("slot-record-too-big", EXIT_NOT_READY)
+    if paths.broker_uid is not None:
+        return paths.broker_uid
     try:
-        with open(path, encoding="utf-8") as handle:
-            records = json.load(handle, object_pairs_hook=_reject_duplicate_keys)
+        return pwd.getpwnam(BROKER_ACCOUNT).pw_uid
+    except KeyError:
+        raise RefusalError("no-slot-record", EXIT_NOT_READY) from None
+
+
+def _read_broker_record(paths: Paths) -> bytes:
+    """The record's bytes, read through open file descriptors so no link is followed and the
+    checks hold on the very file read.
+
+    The records directory must be owned by the broker or root and not writable by group or others.
+    The file must be a regular file with one link, owned by the broker, not writable by group or
+    others, and no larger than MAX_SLOT_RECORD_BYTES.
+
+    Raises:
+        RefusalError: any of those fails (`no-slot-record`), or the file is too big
+            (`slot-record-too-big`).
+    """
+    broker_uid = _broker_uid(paths)
+    try:
+        dir_fd = os.open(paths.records_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        raise RefusalError("no-slot-record", EXIT_NOT_READY) from None
+    try:
+        dir_info = os.fstat(dir_fd)
+        if dir_info.st_uid not in (broker_uid, 0) or dir_info.st_mode & 0o022:
+            raise RefusalError("no-slot-record", EXIT_NOT_READY)
+        try:
+            file_fd = os.open(SLOT_RECORDS_NAME, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
+        except OSError:
+            raise RefusalError("no-slot-record", EXIT_NOT_READY) from None
+    finally:
+        os.close(dir_fd)
+    try:
+        info = os.fstat(file_fd)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_nlink != 1
+            or info.st_uid != broker_uid
+            or info.st_mode & 0o022
+        ):
+            raise RefusalError("no-slot-record", EXIT_NOT_READY)
+        if info.st_size > MAX_SLOT_RECORD_BYTES:
+            raise RefusalError("slot-record-too-big", EXIT_NOT_READY)
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(file_fd, 64 * 1024)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_SLOT_RECORD_BYTES:
+                raise RefusalError("slot-record-too-big", EXIT_NOT_READY)
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(file_fd)
+
+
+def read_slot_record(paths: Paths, slot: str) -> SlotRecord:
+    """The slot's record from the broker's file, for the export slot name `demo-N` (the broker's
+    slot N). The port comes from here, never from the request, so a request cannot point at another
+    demo's port. The record is a hint that can only refuse: the approval names the demo's UUID and
+    must equal the record's `demo_id`, which the caller checks.
+
+    Raises:
+        RefusalError: the record is missing or not the broker's own plain file, is too big, is not
+            the format (version 1, `demo-N` entries), or names no port in range (`no-slot-record`);
+            an entry with no `demo_id` refuses by name (`no-demo-id`).
+    """
+    data = _read_broker_record(paths)
+    try:
+        records = json.loads(data.decode("utf-8"), object_pairs_hook=_reject_duplicate_keys)
         if not isinstance(records, dict) or records.get("version") != SLOT_RECORDS_VERSION:
             raise RefusalError("no-slot-record", EXIT_NOT_READY)
         entry = records[slot]
         port = entry["port"]
         demo_id = entry.get("demo_id")
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, RefusalError):
+    except (UnicodeDecodeError, ValueError, KeyError, TypeError, AttributeError, RefusalError):
         raise RefusalError("no-slot-record", EXIT_NOT_READY) from None
     if not isinstance(port, int) or isinstance(port, bool) or not MIN_PORT <= port <= MAX_PORT:
         raise RefusalError("no-slot-record", EXIT_NOT_READY)
@@ -666,6 +747,7 @@ def serve_approved(
     runner: Runner,
     log: Log,
     now: Callable[[], datetime.datetime],
+    answer: Callable[[str], None] | None = None,
 ) -> int:
     """Serve one approved export and return the exit status.
 
@@ -703,7 +785,11 @@ def serve_approved(
         log(f"started approved slot={request.slot} attempt={approved.attempt}")
         status = exit_status_of(runner(argv, CHILD_ENVIRONMENT))
         if status == EXIT_EXPORTED:
-            record_finished(paths, request.slot, approved.attempt, document, current, before, log)
+            figures = record_finished(
+                paths, request.slot, approved.attempt, document, current, before, log
+            )
+            if figures is not None and answer is not None:
+                answer(figures_line("export-finished", request.slot, approved.attempt, *figures))
         else:
             _discard_new_archives(paths, before)
         log(f"finished approved slot={request.slot} attempt={approved.attempt} status={status}")
@@ -901,14 +987,14 @@ def record_finished(
     finished: datetime.datetime,
     before: set[str],
     log: Log,
-) -> None:
+) -> tuple[int, str] | None:
     """Record the finished bundle the export just made: its path, size, sha256 and the approval's
     expiry. Exactly one new archive must exist; with none or several, no record is made and the
-    send verb has nothing to send for this attempt."""
+    send verb has nothing to send for this attempt. Returns the size and sha256 recorded, or None."""
     new = sorted(_archives(paths) - before)
     if len(new) != 1:
         log(f"no finished record slot={slot} attempt={attempt} archives={len(new)}")
-        return
+        return None
     bundle = f"{_out_dir(paths)}/{new[0]}"
     try:
         size, sha256 = _digest_file(bundle)
@@ -930,6 +1016,13 @@ def record_finished(
         )
     except (OSError, FileExistsError):
         log(f"no finished record slot={slot} attempt={attempt} reason=record")
+        return None
+    return size, sha256
+
+
+def figures_line(verb: str, slot: str, attempt: str, size: int, sha256: str) -> str:
+    """The answer line the controller records before any transfer: fixed names, fixed order."""
+    return f"{verb} slot={slot} attempt={attempt} bundle_size={size} bundle_sha256={sha256}"
 
 
 def parse_send(original: str | None) -> SendRequest:
@@ -972,6 +1065,7 @@ def serve_send(
     out_fd: int,
     log: Log,
     now: Callable[[], datetime.datetime],
+    answer: Callable[[str], None] | None = None,
 ) -> int:
     """Write the finished bundle of one promotion and attempt to `out_fd`, and return the status.
 
@@ -1005,6 +1099,9 @@ def serve_send(
     size, sha256 = _digest_file(bundle)
     if size != record.get("bundle_size") or sha256 != record.get("bundle_sha256"):
         raise RefusalError("bundle-changed", EXIT_REFUSED)
+    if answer is not None:
+        # Before the first byte, so the controller has the size and sha256 recorded before the transfer.
+        answer(figures_line("send-bundle", request.slot, request.attempt, size, sha256))
     end = time.monotonic() + TRANSFER_SECONDS
     with open(bundle, "rb") as handle:
         for chunk in iter(lambda: handle.read(STREAM_CHUNK), b""):

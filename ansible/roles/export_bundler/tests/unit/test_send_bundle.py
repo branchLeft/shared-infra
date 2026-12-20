@@ -35,12 +35,20 @@ def _at(text: str) -> datetime.datetime:
 class SendFixture(Scratch):
     def setUp(self) -> None:
         super().setUp()
-        self.paths = replace(self.paths, send_enabled=True)
+        records_dir = os.path.join(self.root, "records")
+        os.mkdir(records_dir, 0o755)
+        self.paths = replace(
+            self.paths, send_enabled=True, records_dir=records_dir, broker_uid=os.getuid()
+        )
         os.makedirs(f"{self.paths.state_dir}/out", mode=0o700)
-        slots = f"{self.paths.state_dir}/{entry.SLOT_RECORDS_NAME}"
+        self.write_slot_record({SLOT: {"demo_id": DEMO_ID, "port": 18123}})
+
+    def write_slot_record(self, entries: dict[str, object]) -> None:
+        """The broker's record, as the broker writes it: version 1 at the top, mode 0644."""
+        slots = f"{self.paths.records_dir}/{entry.SLOT_RECORDS_NAME}"
         with open(slots, "w", encoding="utf-8") as handle:
-            json.dump({SLOT: {"demo_id": DEMO_ID, "port": 18123}}, handle)
-        os.chmod(slots, 0o600)
+            json.dump({"version": entry.SLOT_RECORDS_VERSION, **entries}, handle)
+        os.chmod(slots, 0o644)
 
     def make_bundle(
         self, *, attempt: str = ATTEMPT, promotion: str = PROMOTION, expires: str = EXPIRES,
@@ -150,9 +158,7 @@ class SendTheBundle(SendFixture):
 
     def test_a_demo_reopened_since_the_export_is_never_sent(self) -> None:
         self.make_bundle()
-        slots = f"{self.paths.state_dir}/{entry.SLOT_RECORDS_NAME}"
-        with open(slots, "w", encoding="utf-8") as handle:
-            json.dump({SLOT: {"demo_id": "99999999-2222-4333-8444-555555555555", "port": 18123}}, handle)
+        self.write_slot_record({SLOT: {"demo_id": "99999999-2222-4333-8444-555555555555", "port": 18123}})
         self.refused(self.send_command(), "demo-changed")
 
     def test_a_transfer_that_takes_no_bytes_for_the_idle_limit_ends(self) -> None:
@@ -228,6 +234,38 @@ class CleanUp(SendFixture):
         bundle = self.make_bundle(finished="2026-12-12T10:00:00Z")
         self.assertEqual(entry.EXIT_EXPORTED, entry.sweep_main(self.paths, NOW))
         self.assertFalse(os.path.exists(bundle))
+
+
+
+class AnswerAndExpiry(SendFixture):
+    def test_the_send_answer_line_is_golden_and_comes_before_the_first_byte(self) -> None:
+        import hashlib
+
+        self.make_bundle()
+        answers: list[str] = []
+        read_end, write_end = os.pipe()
+        try:
+            entry.serve_send(
+                {"SSH_ORIGINAL_COMMAND": self.send_command()},
+                self.paths, write_end, self.log.append, lambda: NOW, answers.append,
+            )
+        finally:
+            os.close(write_end)
+        received = os.read(read_end, 1 << 20)
+        os.close(read_end)
+        digest = hashlib.sha256(PAYLOAD).hexdigest()
+        self.assertEqual(
+            [f"send-bundle slot={SLOT} attempt={ATTEMPT} bundle_size={len(PAYLOAD)} bundle_sha256={digest}"],
+            answers,
+        )
+        self.assertEqual(PAYLOAD, received)
+
+    def test_the_expiry_comes_from_the_finished_record_and_send_reads_no_approval(self) -> None:
+        import inspect
+
+        self.assertNotIn("stdin", inspect.signature(entry.serve_send).parameters)
+        self.make_bundle(expires="2026-12-20T10:45:00Z")
+        self.refused(self.send_command(), "expired")
 
 
 if __name__ == "__main__":

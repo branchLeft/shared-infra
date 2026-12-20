@@ -59,16 +59,24 @@ class Approved(Scratch):
 
     def setUp(self) -> None:
         super().setUp()
-        self.paths = replace(self.paths, approved_enabled=True, drained_check=lambda slot: True)
+        records_dir = os.path.join(self.root, "records")
+        os.mkdir(records_dir, 0o755)
+        self.paths = replace(
+            self.paths,
+            approved_enabled=True,
+            drained_check=lambda slot: True,
+            records_dir=records_dir,
+            broker_uid=os.getuid(),
+        )
         self.runner = Recorder(status=0)
         self.reads: list[int] = []
         self.write_record({SLOT: {"demo_id": DEMO_ID, "port": PORT}})
 
-    def write_record(self, records: object, mode: int = 0o600) -> None:
+    def write_record(self, records: object, mode: int = 0o644) -> None:
         """Write the broker's slot-records.json; a dict gets the format's version 1 at the top."""
-        path = os.path.join(self.paths.state_dir, entry.SLOT_RECORDS_NAME)
         if isinstance(records, dict):
             records = {"version": entry.SLOT_RECORDS_VERSION, **records}
+        path = os.path.join(self.paths.records_dir, entry.SLOT_RECORDS_NAME)
         with open(path, "w", encoding="utf-8") as handle:
             handle.write(records if isinstance(records, str) else json.dumps(records))
         os.chmod(path, mode)
@@ -192,7 +200,7 @@ class Attempts(Approved):
 
 class SlotRecord(Approved):
     def test_a_missing_slot_record_refuses_before_the_attempt_is_recorded(self) -> None:
-        os.remove(os.path.join(self.paths.state_dir, entry.SLOT_RECORDS_NAME))
+        os.remove(os.path.join(self.paths.records_dir, entry.SLOT_RECORDS_NAME))
         self.refused("no-slot-record", document())
         self.assertFalse(os.path.exists(os.path.join(self.paths.state_dir, entry.ATTEMPTS_DIR)))
 
@@ -201,7 +209,7 @@ class SlotRecord(Approved):
         self.refused("no-slot-record", document())
 
     def test_a_record_that_is_not_root_only_is_refused(self) -> None:
-        self.write_record({SLOT: {"demo_id": DEMO_ID, "port": PORT}}, mode=0o644)
+        self.write_record({SLOT: {"demo_id": DEMO_ID, "port": PORT}}, mode=0o666)
         self.refused("no-slot-record", document())
 
     def test_a_port_out_of_range_or_a_duplicate_key_is_refused(self) -> None:
@@ -383,12 +391,69 @@ class Drained(Approved):
         self.refused("not-drained", document(), attempt=ATTEMPT)
 
 
+class AnswerLine(Approved):
+    """The export's answer names the finished bundle's size and sha256, in a fixed golden line."""
+
+    def test_the_export_answer_line_is_golden(self) -> None:
+        import hashlib
+
+        payload = b"ciphertext-for-the-answer"
+
+        def run(argv: list[str], env: Mapping[str, str]) -> int:
+            del argv, env
+            os.makedirs(os.path.join(self.paths.state_dir, "out"), exist_ok=True)
+            with open(os.path.join(self.paths.state_dir, "out", "tenant-export-1.tar.age"), "wb") as f:
+                f.write(payload)
+            return 0
+
+        answers: list[str] = []
+        status = entry.serve_approved(
+            {"SSH_ORIGINAL_COMMAND": COMMAND},
+            self.reader(document()),
+            self.paths,
+            run,
+            self.log.append,
+            lambda: NOW,
+            answers.append,
+        )
+        self.assertEqual(0, status)
+        digest = hashlib.sha256(payload).hexdigest()
+        self.assertEqual(
+            [
+                "export-finished slot=demo-3 attempt=attempt-0001 "
+                f"bundle_size={len(payload)} bundle_sha256={digest}"
+            ],
+            answers,
+        )
+
+
 class SlotRecordFormat(Approved):
-    """The broker's record: `demo-N` is the broker's slot N; the demo id may be missing; a link, a
-    big file or another format is refused before anything is read from the bundler's side."""
+    """The broker's real record (services/broker slotRecords.ts): `demo-N` is the broker's slot N, the
+    demo id may be missing, and the file's owner, mode, links and size are checked on the open file."""
 
     def record_path(self) -> str:
-        return os.path.join(self.paths.state_dir, entry.SLOT_RECORDS_NAME)
+        return os.path.join(self.paths.records_dir, entry.SLOT_RECORDS_NAME)
+
+    def golden(self) -> bytes:
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, "fixtures", "slot-records.golden.json"), "rb") as handle:
+            return handle.read()
+
+    def test_the_real_writers_output_is_read_for_its_slot(self) -> None:
+        with open(self.record_path(), "wb") as handle:
+            handle.write(self.golden())
+        os.chmod(self.record_path(), 0o644)
+        record = entry.read_slot_record(self.paths, "demo-3")
+        self.assertEqual(record.demo_id, "6f1c2a9e-3b4d-4e8f-9a0b-1c2d3e4f5a6b")
+        self.assertEqual(record.port, 4006)
+
+    def test_a_real_writers_slot_without_a_demo_id_refuses_by_name(self) -> None:
+        with open(self.record_path(), "wb") as handle:
+            handle.write(self.golden())
+        os.chmod(self.record_path(), 0o644)
+        with self.assertRaises(RefusalError) as caught:
+            entry.read_slot_record(self.paths, "demo-4")
+        self.assertEqual(caught.exception.reason, "no-demo-id")
 
     def test_a_missing_demo_id_refuses_by_name_before_the_attempt_is_recorded(self) -> None:
         self.write_record({SLOT: {"port": PORT}})
@@ -396,25 +461,42 @@ class SlotRecordFormat(Approved):
         self.assertFalse(os.path.exists(os.path.join(self.paths.state_dir, entry.ATTEMPTS_DIR)))
 
     def test_a_slot_whose_customer_changed_is_refused_for_the_old_demo_id(self) -> None:
-        # The record names the new customer's demo; the approval still names the one before it.
         self.write_record({SLOT: {"demo_id": "new-customer-uuid", "port": PORT}})
         self.refused("wrong-demo", document(demo_id=DEMO_ID))
 
-    def test_the_slot_name_demo_N_is_the_broker_slot_N_and_a_bare_number_is_no_entry(self) -> None:
+    def test_a_bare_number_is_not_the_slot_entry(self) -> None:
         self.write_record({"3": {"demo_id": DEMO_ID, "port": PORT}})
         self.refused("no-slot-record", document())
 
     def test_a_record_without_the_version_is_refused(self) -> None:
-        self.write_record('{"demo-3": {"demo_id": "%s", "port": %d}}' % (DEMO_ID, PORT))
+        with open(self.record_path(), "w", encoding="utf-8") as handle:
+            handle.write('{"demo-3": {"demo_id": "%s", "port": %d}}' % (DEMO_ID, PORT))
+        os.chmod(self.record_path(), 0o644)
         self.refused("no-slot-record", document())
 
     def test_a_link_in_place_of_the_record_is_refused(self) -> None:
-        target = os.path.join(self.paths.state_dir, "elsewhere.json")
+        target = os.path.join(self.root, "elsewhere.json")
         with open(target, "w", encoding="utf-8") as handle:
             json.dump({"version": 1, SLOT: {"demo_id": DEMO_ID, "port": PORT}}, handle)
-        os.chmod(target, 0o600)
+        os.chmod(target, 0o644)
         os.remove(self.record_path())
         os.symlink(target, self.record_path())
+        self.refused("no-slot-record", document())
+
+    def test_a_hard_link_to_the_record_is_refused(self) -> None:
+        self.write_record({SLOT: {"demo_id": DEMO_ID, "port": PORT}})
+        os.link(self.record_path(), os.path.join(self.root, "second-name.json"))
+        self.refused("no-slot-record", document())
+
+    def test_a_record_of_another_account_is_refused(self) -> None:
+        self.write_record({SLOT: {"demo_id": DEMO_ID, "port": PORT}})
+        other = replace(self.paths, broker_uid=os.getuid() + 1)
+        with self.assertRaises(RefusalError) as caught:
+            entry.read_slot_record(other, SLOT)
+        self.assertEqual(caught.exception.reason, "no-slot-record")
+
+    def test_a_group_or_other_writable_record_is_refused(self) -> None:
+        self.write_record({SLOT: {"demo_id": DEMO_ID, "port": PORT}}, mode=0o664)
         self.refused("no-slot-record", document())
 
     def test_a_record_over_the_size_limit_is_refused(self) -> None:
