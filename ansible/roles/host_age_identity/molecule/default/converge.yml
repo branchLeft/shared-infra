@@ -395,3 +395,59 @@
               - host_age_identity_mismatch_refused | default(false) | bool
             quiet: true
             fail_msg: The role installed a file whose access word differs from its entry.
+
+        # A value of only a line break, sealed to this host's own key (made with age directly: the sealing
+        # program now refuses to make one), listed under the name of a good value. The role must refuse it
+        # and leave the good value as it was.
+        - name: Seal a value that is only a line break, to this host's key
+          ansible.builtin.command:
+            argv: [age, -R, /etc/branchleft/host-age.pub, -o, /root/seal-e2e/out/e2e-blank.age]
+            stdin: "branchleft-sealed-v1 access=root\n\n"
+            stdin_add_newline: false
+            creates: /root/seal-e2e/out/e2e-blank.age
+          no_log: true
+          diff: false
+
+        - name: Fetch only that ciphertext to the controller
+          ansible.builtin.fetch:
+            src: /root/seal-e2e/out/e2e-blank.age
+            dest: '{{ host_age_identity_e2e_dir }}/e2e-blank.age'
+            flat: true
+
+        - name: Look at the good value before the blank one is offered
+          ansible.builtin.stat:
+            path: /etc/branchleft/sealed/e2e-root
+          register: host_age_identity_good_before
+
+        - name: Offer the blank value in place of the good one
+          block:
+            - name: List the blank value under the good value's name
+              ansible.builtin.include_role:
+                name: branchleft.host_age_identity
+              vars:
+                host_age_identity_enabled: true
+                host_age_identity_sealed:
+                  - name: e2e-root
+                    src: '{{ host_age_identity_e2e_dir }}/e2e-blank.age'
+                    dest: /etc/branchleft/sealed/e2e-root
+                    owner: root
+                    group: root
+                    mode: '0600'
+          rescue:
+            - name: Record that the role refused
+              ansible.builtin.set_fact:
+                host_age_identity_blank_refused: true
+
+        - name: Look at the good value after
+          ansible.builtin.stat:
+            path: /etc/branchleft/sealed/e2e-root
+          register: host_age_identity_good_after
+
+        - name: Refuse a blank value that was installed over a good one
+          ansible.builtin.assert:
+            that:
+              - host_age_identity_blank_refused | default(false) | bool
+              - host_age_identity_good_after.stat.checksum == host_age_identity_good_before.stat.checksum
+              - host_age_identity_good_after.stat.mode == '0600'
+            quiet: true
+            fail_msg: A blank value was accepted, or it replaced a good one.

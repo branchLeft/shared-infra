@@ -322,6 +322,12 @@ def run(  # noqa: PLR0913
     if not value:
         message = "the value is empty; nothing was written and an old value is kept"
         raise RefusalError(message)
+    if not value.strip():
+        message = (
+            "the value is blank (only spaces or line breaks); nothing was written and an old value "
+            "is kept. Paste the value, then press Ctrl-D"
+        )
+        raise RefusalError(message)
     cipher = encrypt(envelope(access, value), look.key)
     sealed_dir.mkdir(parents=True, exist_ok=True)
     if old is None:
@@ -363,7 +369,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return sys.stdin.buffer.readline().strip() == b"yes"
 
     def read() -> bytes:
-        sys.stderr.write("Type the value, then Ctrl-D on a new line (nothing is echoed):\n")
+        sys.stderr.write(
+            "Type or paste the value, then press Ctrl-D (nothing is echoed; "
+            "a line break you type before Ctrl-D is part of the value):\n"
+        )
         sys.stderr.flush()
         return read_value(sys.stdin.buffer)
 

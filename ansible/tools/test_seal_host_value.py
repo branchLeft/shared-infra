@@ -9,6 +9,7 @@ timestamp); `ops1-host-age-key.api.log` has the prefix `gh api .../jobs/ID/logs`
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import shutil
@@ -273,6 +274,15 @@ class EnvelopeTests(Harness):
         with self.assertRaises(seal.RefusalError):
             self.go()
         self.assertFalse(self.sealed.exists() and list(self.sealed.iterdir()))
+
+    def test_a_value_of_only_whitespace_is_refused_and_writes_nothing(self) -> None:
+        for blank in (b"\n", b"  \n", b"\r\n\t\n", b" "):
+            with self.subTest(blank=blank):
+                self.read_value = functools.partial(bytes, blank)  # type: ignore[method-assign]
+                with self.assertRaises(seal.RefusalError) as caught:
+                    self.go()
+                self.assertIn("blank", str(caught.exception))
+                self.assertFalse(self.sealed.exists() and list(self.sealed.iterdir()))
 
 
 class ReplaceTests(Harness):

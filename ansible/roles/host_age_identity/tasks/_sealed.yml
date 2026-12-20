@@ -37,36 +37,36 @@
 # closed list lets in two groups and one owner, so this is a second wall, kept because the installed
 # file takes its owner and group from the entry and a name that is not here would otherwise leave a
 # file nobody meant to leave.
+# `getent` answers by status alone: 0 when the name is there, 2 when it is not. (The module form answers a
+# found-nothing lookup with a dict that holds the name, which no test on the dict can tell from a find.)
 - name: Look up each owner an entry names on this host
-  ansible.builtin.getent:
-    database: passwd
-    key: '{{ item }}'
-    fail_key: false
+  ansible.builtin.command:
+    argv: [getent, passwd, '{{ item }}']
   loop: '{{ host_age_identity_sealed | map(attribute="owner") | unique | list }}'
   register: host_age_identity_owners
+  changed_when: false
+  failed_when: false
   when: not ansible_check_mode
 
 - name: Look up each group an entry names on this host
-  ansible.builtin.getent:
-    database: group
-    key: '{{ item }}'
-    fail_key: false
+  ansible.builtin.command:
+    argv: [getent, group, '{{ item }}']
   loop: '{{ host_age_identity_sealed | map(attribute="group") | unique | list }}'
   register: host_age_identity_groups
+  changed_when: false
+  failed_when: false
   when: not ansible_check_mode
 
 - name: Refuse an entry whose owner or group is not on this host, before anything is opened
   ansible.builtin.assert:
     that:
-      - >-
-        host_age_identity_owners.results | selectattr('ansible_facts.getent_passwd', 'none') | list | length == 0
-      - >-
-        host_age_identity_groups.results | selectattr('ansible_facts.getent_group', 'none') | list | length == 0
+      - host_age_identity_owners.results | selectattr('rc', 'ne', 0) | list | length == 0
+      - host_age_identity_groups.results | selectattr('rc', 'ne', 0) | list | length == 0
     quiet: true
     fail_msg: >-
       A sealed entry names an owner or a group that this host does not have, so nothing was opened:
-      owners {{ host_age_identity_owners.results | selectattr('ansible_facts.getent_passwd', 'none') | map(attribute='item') | list }},
-      groups {{ host_age_identity_groups.results | selectattr('ansible_facts.getent_group', 'none') | map(attribute='item') | list }}.
+      owners {{ host_age_identity_owners.results | selectattr('rc', 'ne', 0) | map(attribute='item') | list }},
+      groups {{ host_age_identity_groups.results | selectattr('rc', 'ne', 0) | map(attribute='item') | list }}.
   when: not ansible_check_mode
 
 # Traverse only: the values inside carry their own owner, group and mode.
@@ -215,6 +215,33 @@
         fail_msg: >-
           These sealed values are empty, so nothing was installed:
           {{ host_age_identity_size.results | rejectattr('stat.size', 'gt', 0) | map(attribute='item.item.name') | list }}.
+
+    # A value of only whitespace (the owner pressed Enter, then Ctrl-D) is a mistake, and must never take
+    # the place of a good one. grep answers by status alone: 0 when some line holds a non-blank character.
+    - name: Look for a blank value, by status alone
+      ansible.builtin.command:
+        argv:
+          - grep
+          - -q
+          - '[^[:space:]]'
+          - '{{ host_age_identity_work_dir }}/{{ item.item.name }}.plain'
+      loop: '{{ host_age_identity_plain.results }}'
+      loop_control:
+        label: '{{ item.item.name }}'
+      register: host_age_identity_blank
+      changed_when: false
+      failed_when: false
+      no_log: true
+      diff: false
+
+    - name: Refuse a blank value, so a good value is never replaced by nothing
+      ansible.builtin.assert:
+        that:
+          - host_age_identity_blank.results | selectattr('rc', 'ne', 0) | list | length == 0
+        quiet: true
+        fail_msg: >-
+          These sealed values are blank, so nothing was installed:
+          {{ host_age_identity_blank.results | selectattr('rc', 'ne', 0) | map(attribute='item.item.name') | list }}.
 
     - name: Install each decrypted value through the staging folder, with its own owner, group and mode
       ansible.builtin.include_tasks: _install_one.yml
