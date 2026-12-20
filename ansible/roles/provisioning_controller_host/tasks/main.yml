@@ -614,7 +614,9 @@
   ansible.builtin.systemd_service:
     name: '{{ provisioning_controller_host_service_unit }}'
   register: provisioning_controller_host_pass_wait
-  until: "{{ (provisioning_controller_host_pass_wait.status | default({'ActiveState': 'inactive'})).ActiveState not in ['active', 'activating', 'deactivating', 'reloading'] }}"
+  until: >-
+    {{ (provisioning_controller_host_pass_wait.status | default({'ActiveState': 'inactive'})).ActiveState
+    not in ['active', 'activating', 'deactivating', 'reloading'] }}
   retries: 360
   delay: 5
   failed_when: false
