@@ -1,20 +1,13 @@
-"""The certificate check's override, rendered from the role's own values and run as the real image.
+"""The certificate check's override, rendered from the role's own values and held to odask's own rules.
 
-The static tests read the rendered Compose file: the switch is off in code, the image is pinned by
-digest, nothing publishes a port, and the descriptors are read only. The docker test starts the pinned
-image with exactly the environment the rendered file gives it, on the rendered network and address,
-and asks it for one listed name (200) and one unlisted name (403). It makes one container and one
-network, both named for this run, and removes them after. It is skipped only when docker is absent.
+The pinned image is built and run from its source commit, which the CI runner cannot pull: GHCR denies an
+unauthenticated pull and the build needs GitHub Packages. So the rules odask's config refuses by are written
+down here, beside the pin, with the commit they come from (ghost-platform services/odask/src/config.ts at
+RECORDED_SOURCE_COMMIT). Changing the digest without recording its source and rules turns these red.
 """
 
-import json
-import os
-import shutil
-import subprocess
-import tempfile
-import time
+import re
 import unittest
-import uuid
 from pathlib import Path
 
 import jinja2
@@ -24,6 +17,16 @@ ROLE = Path(__file__).resolve().parents[2]
 STACK = ROLE.parents[2] / "hetzner" / "edge-t" / "stack"
 TEMPLATE = STACK / "compose.override.yml.j2"
 IMAGE = "ghcr.io/branchleft/odask@sha256:92ed49da64fe3d3664ea77d47e43440058ac46e30d3091d22d8ff0dfac599840"
+# The digest above was published by ghost-platform's odask-image workflow (run 47441970002) from this source
+# commit, whose services/odask is the same as main's on 20 Dec 2026. Its config.ts refuses a wildcard BIND_HOST
+# (0.0.0.0, ::, and their bracketed forms) and needs BIND_HOST, DESCRIPTOR_DIR, BASE_DOMAIN and OWNED_DOMAINS,
+# each OWNED_DOMAINS entry and BASE_DOMAIN a well-formed hostname. The local build of this commit could not run:
+# pnpm install needs GitHub Packages (401), so the rules below are the record, not a run.
+RECORDED_SOURCE_COMMIT = "13171c039331bffbeeb2e7d1a58cfa620043d519"
+RECORDED_DIGEST = "sha256:92ed49da64fe3d3664ea77d47e43440058ac46e30d3091d22d8ff0dfac599840"
+REQUIRED_NAMES = ("BIND_HOST", "DESCRIPTOR_DIR", "BASE_DOMAIN", "OWNED_DOMAINS")
+WILDCARD_BIND_HOSTS = {"0.0.0.0", "::", "0:0:0:0:0:0:0:0"}
+HOSTNAME_LABEL = re.compile(r"^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$")
 
 
 def role_vars() -> dict[str, object]:
@@ -50,6 +53,29 @@ class OdaskOverrideTests(unittest.TestCase):
     def test_the_image_is_pinned_by_digest(self) -> None:
         self.assertEqual(self.service["image"], IMAGE)
 
+    def test_the_pin_is_the_one_recorded_with_its_source_commit(self) -> None:
+        """Red when the digest changes: the source commit and rules recorded above must change with it."""
+        self.assertEqual(IMAGE.split("@", 1)[1], RECORDED_DIGEST)
+
+    def test_every_name_odask_requires_is_set(self) -> None:
+        env = self.service["environment"]
+        for name in REQUIRED_NAMES:
+            with self.subTest(name=name):
+                self.assertTrue(str(env.get(name, "")).strip())
+
+    def test_the_bind_address_is_not_a_wildcard(self) -> None:
+        bind = str(self.service["environment"]["BIND_HOST"]).strip().lower().strip("[]")
+        self.assertNotIn(bind, WILDCARD_BIND_HOSTS)
+
+    def test_owned_domains_and_base_domain_are_well_formed_hostnames(self) -> None:
+        env = self.service["environment"]
+        names = [d.strip() for d in str(env["OWNED_DOMAINS"]).split(",") if d.strip()]
+        self.assertTrue(names)
+        for name in [*names, str(env["BASE_DOMAIN"])]:
+            with self.subTest(name=name):
+                labels = name.rstrip(".").split(".")
+                self.assertTrue(all(HOSTNAME_LABEL.match(label) for label in labels))
+
     def test_it_publishes_no_port(self) -> None:
         self.assertNotIn("ports", self.service)
 
@@ -72,66 +98,6 @@ class OdaskOverrideTests(unittest.TestCase):
         self.assertTrue(networks["odask"]["internal"])
         self.assertIn("odask", self.compose["services"]["caddy"]["networks"])  # type: ignore[index]
         self.assertEqual(set(self.service["networks"]), {"odask"})
-
-
-@unittest.skipUnless(shutil.which("docker"), "docker is needed to run the pinned image")
-class OdaskImageTests(unittest.TestCase):
-    """The real pinned image, with the rendered environment, asked for one listed and one unlisted name."""
-
-    def test_a_listed_name_is_200_and_an_unlisted_name_is_403(self) -> None:
-        service = rendered()["services"]["odask"]  # type: ignore[index]
-        subnet = rendered()["networks"]["odask"]["ipam"]["config"][0]["subnet"]  # type: ignore[index]
-        address = service["networks"]["odask"]["ipv4_address"]
-        zone = role_vars()["edge_stack_entry_zones"]["platformZone"]  # type: ignore[index]
-        run = uuid.uuid4().hex[:8]
-        name, network = f"odask-test-{run}", f"odask-test-net-{run}"
-        listed, unlisted = f"alpha.{zone}", f"omega.{zone}"
-        with tempfile.TemporaryDirectory() as descriptors:
-            Path(descriptors, "alpha.json").write_text(
-                json.dumps(
-                    {
-                        "version": 1,
-                        "kind": "tenant",
-                        "slug": "alpha",
-                        "hostname": {"kind": "ours", "sub": "alpha", "gated": False},
-                    }
-                ),
-                encoding="utf-8",
-            )
-            try:
-                docker(["network", "create", "--internal", "--subnet", subnet, network])
-                env_args = [arg for key, value in service["environment"].items() for arg in ("-e", f"{key}={value}")]
-                docker(
-                    ["run", "-d", "--name", name, "--network", network, "--ip", address, *env_args,
-                     "-v", f"{descriptors}:/descriptors:ro", IMAGE]
-                )
-                self.assertEqual(self.ask(name, address, listed, wait=True), "200")
-                self.assertEqual(self.ask(name, address, unlisted, wait=False), "403")
-            finally:
-                subprocess.run(["docker", "rm", "-f", name], capture_output=True, check=False)
-                subprocess.run(["docker", "network", "rm", network], capture_output=True, check=False)
-
-    @staticmethod
-    def ask(container: str, address: str, domain: str, wait: bool) -> str:
-        """Ask the check from inside its own container, which is the only place with its address."""
-        code = (
-            f"fetch('http://{address}:9000/?domain={domain}').then(r=>console.log(r.status))"
-            ".catch(()=>console.log('error'))"
-        )
-        deadline = time.monotonic() + (60 if wait else 5)
-        status = "error"
-        while True:
-            result = subprocess.run(
-                ["docker", "exec", container, "node", "-e", code], capture_output=True, text=True, check=False
-            )
-            status = result.stdout.strip() or "error"
-            if status == "200" or not wait or time.monotonic() > deadline:
-                return status
-            time.sleep(2)
-
-
-def docker(args: list[str]) -> None:
-    subprocess.run(["docker", *args], check=True, capture_output=True, text=True)
 
 
 if __name__ == "__main__":
