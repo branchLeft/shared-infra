@@ -13,6 +13,8 @@
 # `command` is the base file's, with the one added setting. Compose replaces a command whole, so it is
 # written out in full here; a test holds it equal to compose.yml's command plus the setting.
 services:
+  # A partial override of the base file's db service, which declares the runtime lock-down; it adds settings and a mount only.
+  # standards-allow-next-line CON-5 partial override; standards-allow-next-line CON-6 partial override; standards-allow-next-line CON-10 partial override
   db:
     command:
       [
@@ -33,6 +35,8 @@ services:
   # only there: the directory is mounted read-only (connecting to a socket needs no write to the directory), the
   # password is the one secret named below and no other service mounts it, and the settings are by variable with
   # the password by file. The service's other inputs are the base file's.
+  # A partial override of the base file's provisioning service, which declares the runtime lock-down; it adds settings and a mount only.
+  # standards-allow-next-line CON-5 partial override; standards-allow-next-line CON-6 partial override; standards-allow-next-line CON-10 partial override
   provisioning:
     environment:
       PROVISIONING_TENANT_SOURCE: database
