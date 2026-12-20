@@ -212,6 +212,27 @@ control_plane_stack_dirs:
 # file once the stack runs on the new mount, so nobody edits a copy that governs nothing.
 control_plane_legacy_hba_file: '{{ control_plane_project_dir }}/pg_hba.conf'
 
+# ----- The provisioning controller's reach into the portal database, off until the switch is true -----
+# The switch is control_plane_db_controller_enabled (roles/control_plane_db/vars/main.yml), the one
+# home, read here with default(false) because the role that holds it runs earlier on ops1 and a role
+# imports no role (ANS-12). Off, none of what follows is delivered or made: the access rules are the
+# stack's own file, no override file is delivered, and no directory is made.
+control_plane_controller_socket_enabled: "{{ control_plane_db_controller_enabled | default(false) | ansible.builtin.bool }}"
+# The host's end of the socket. A directory of its own, so that closing it closes nothing else. The
+# database image's user (postgres:17-alpine, uid 70) owns it, because the server makes the socket in it, and
+# the controller's group may open it and nobody else: mode 0710 (search, no listing, for the group).
+control_plane_controller_socket_dir: /var/lib/branchleft/control-plane-db-socket
+control_plane_controller_socket_owner: '70'
+control_plane_controller_socket_group: provisioning-controller
+control_plane_controller_socket_dir_mode: '0710'
+# The access rules the database reads, and the file the database's compose project merges. The
+# rules differ from the stack's own by the one rule for the controller's login; a test holds that.
+control_plane_hba_source: >-
+  {{ 'stack/controller/postgres/pg_hba.conf' if (control_plane_controller_socket_enabled | ansible.builtin.bool)
+     else 'stack/postgres/pg_hba.conf' }}
+control_plane_controller_override_source: stack/controller/compose.override.yml
+control_plane_controller_override_file: '{{ control_plane_project_dir }}/compose.override.yml'
+
 # The database container, as Compose names it: the project, the service and the replica
 # number. A unit test pins it to the project name in compose.yml. The role reloads the
 # server in it after every deploy.
@@ -237,7 +258,7 @@ control_plane_stack_files_hidden:
 # registers are the two delivery tasks'; the loops of the block and its rescue read this list.
 control_plane_kept_stack_copies: >-
   {{ ((control_plane_compose_delivery | default({})).results | default([])
-      + [control_plane_env_delivery | default({})])
+      + [control_plane_env_delivery | default({}), control_plane_override_delivery | default({})])
      | selectattr('backup_file', 'defined') | list }}
 
 # True unless the deploy wrapper ran and exited 0: the start did not go through. The rescue puts the

@@ -134,6 +134,35 @@ control_plane_db_new_logins:
     staged: '{{ control_plane_db_input_dir }}/documents-reader-new-password'
     env: PORTAL_DOCUMENTS_READER_PASSWORD_FILE
     reissue_without_file: true
+# ----- The provisioning controller's own login, off until the switch below is true -----
+# The one switch for the controller's reach into the portal database. It is read by three roles in this
+# order on ops1: this role (the login and its credential), then control_plane (the socket the database
+# listens on, the access rule and the compose file that mounts it), then provisioning_controller_host
+# (the controller's configuration and the credential it is handed). The later two read this name and no
+# other, with `default(false)`, so the switch lives here alone and a host with no such role sees it off.
+# test_controller_switch.py holds the three together. Off, none of the three renders a byte of this.
+# It is a constant, not an input: turning it on is a change to this file, and the portal image that
+# carries the controller's tables (the manifest names the login, and the role it joins) must be the one the
+# stack runs first, or the login is not created and the controller cannot connect.
+control_plane_db_controller_enabled: false
+control_plane_db_controller_login: portal_controller_login
+# The controller reads a bare password from a file, not a connection URL, and its login has one such
+# file: root:root 0600 here. The controller's unit hands the account a private copy of it for each run
+# (systemd's LoadCredential), the way it hands the ssh key, so the file itself is never readable by the account.
+control_plane_db_controller_credential_file: '{{ control_plane_db_config_dir }}/controller-password'
+control_plane_db_controller_logins:
+  - login: '{{ control_plane_db_controller_login }}'
+    credential: '{{ control_plane_db_controller_credential_file }}'
+    credential_format: password
+    staged_name: controller-new-password
+    staged: '{{ control_plane_db_input_dir }}/controller-new-password'
+    env: PORTAL_CONTROLLER_PASSWORD_FILE
+    # A login of this name that exists with no credential file is one the image made with a password no
+    # one holds: nothing else connects as it.
+    reissue_without_file: true
+# What the delivery asks the image to keep: the three always, and the controller's when the switch is on.
+control_plane_db_principal_logins: >-
+  {{ control_plane_db_new_logins + (control_plane_db_controller_logins if (control_plane_db_controller_enabled | ansible.builtin.bool) else []) }}
 control_plane_db_database_host: db
 control_plane_db_database_name: portal
 

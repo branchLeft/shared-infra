@@ -454,6 +454,68 @@
     mode: '0755'
   loop: '{{ control_plane_stack_dirs }}'
 
+# ----- The provisioning controller's socket, only while its switch is on (vars/main.yml) -----
+# With the switch off nothing below changes anything: the override file is looked at and, if it is the very
+# file this role delivers, removed; a host that never had it reports no change. The directory the socket
+# lives in is left where it is when the switch goes off again (it holds no file the database does not
+# remake), and the controller's credential is the other role's.
+- name: Look at the controller's group, which alone may open the socket directory
+  ansible.builtin.getent:
+    database: group
+    key: '{{ control_plane_controller_socket_group }}'
+    fail_key: false
+  register: control_plane_controller_group
+  when: control_plane_controller_socket_enabled | ansible.builtin.bool
+
+- name: Refuse the controller's socket while the controller's account has no group
+  ansible.builtin.assert:
+    that:
+      - control_plane_controller_group.ansible_facts.getent_group[control_plane_controller_socket_group] is not none
+    quiet: true
+    fail_msg: >-
+      control_plane[controller-group-missing]: the controller's socket is switched on but the group
+      {{ control_plane_controller_socket_group }} does not exist on this host. The provisioning_controller_host
+      role makes the account and its group; apply it first, then switch the socket on. Nothing was made.
+  when: control_plane_controller_socket_enabled | ansible.builtin.bool
+
+- name: Make the directory the database's controller socket lives in, closed to every account but the controller's
+  ansible.builtin.file:
+    path: '{{ control_plane_controller_socket_dir }}'
+    state: directory
+    owner: '{{ control_plane_controller_socket_owner }}'
+    group: '{{ control_plane_controller_socket_group }}'
+    mode: '{{ control_plane_controller_socket_dir_mode }}'
+  when: control_plane_controller_socket_enabled | ansible.builtin.bool
+
+- name: Deliver the compose override that mounts the socket directory into the database
+  ansible.builtin.copy:
+    src: '{{ control_plane_controller_override_source }}'
+    dest: '{{ control_plane_controller_override_file }}'
+    owner: root
+    group: root
+    mode: '0644'
+    backup: true
+  register: control_plane_override_delivery
+  when: control_plane_controller_socket_enabled | ansible.builtin.bool
+
+- name: Look at the compose override on a host where the controller's socket is off
+  ansible.builtin.stat:
+    path: '{{ control_plane_controller_override_file }}'
+    get_checksum: true
+    checksum_algorithm: sha256
+  register: control_plane_override_stat
+  when: not (control_plane_controller_socket_enabled | ansible.builtin.bool)
+
+# Only the file this role delivers is removed. Any other file of that name is somebody's and stays.
+- name: Remove the compose override this role delivered when the controller's socket is switched off
+  ansible.builtin.file:
+    path: '{{ control_plane_controller_override_file }}'
+    state: absent
+  when:
+    - not (control_plane_controller_socket_enabled | ansible.builtin.bool)
+    - control_plane_override_stat.stat.exists
+    - control_plane_override_stat.stat.checksum == (lookup('ansible.builtin.file', control_plane_controller_override_source, rstrip=false) | hash('sha256'))
+
 # Every file the compose file mounts as a secret must be on the host before anything of this
 # run is delivered. On 8 Dec a compose file mounted a file the host did not have, the start
 # failed inside the deploy wrapper, which put back only the image pin, and the console was down
@@ -817,7 +879,7 @@
     # file, and a second apply of one commit reports zero changes.
     - name: Deliver the access rules, keeping the rules they replace
       ansible.builtin.copy:
-        src: 'stack/{{ control_plane_hba_file }}'
+        src: '{{ control_plane_hba_source }}'
         dest: '{{ control_plane_project_dir }}/{{ control_plane_hba_file }}'
         owner: root
         group: root

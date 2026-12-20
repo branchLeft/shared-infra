@@ -7,8 +7,12 @@
     "port": {{ provisioning_controller_host_database_port | int }},
     "name": {{ provisioning_controller_host_database_name | to_json }},
     "user": {{ provisioning_controller_host_database_user | to_json }},
-    "passwordFile": {{ provisioning_controller_host_database_password_file | to_json }},
+    "passwordFile": {{ provisioning_controller_host_database_password_runtime_path | to_json }},
+{% if provisioning_controller_host_database_host.startswith('/') %}
+    "tls": "off"
+{% else %}
     "tls": {{ ({"caFile": provisioning_controller_host_database_tls_ca_file} if provisioning_controller_host_database_tls_ca_file | length > 0 else {}) | to_json }}
+{% endif %}
   },
 {% else %}
   "approvalsFile": {{ provisioning_controller_host_approvals_file | to_json }},

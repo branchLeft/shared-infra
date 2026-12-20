@@ -1267,7 +1267,7 @@ class PrincipalsTests(unittest.TestCase):
         self.assertEqual([names.index(n) for n in order], sorted(names.index(n) for n in order))
         task = self._task(order[0])
         module = cast(dict[str, str], task["control_plane_db_new_login"])
-        self.assertEqual(task["loop"], "{{ control_plane_db_new_logins }}")
+        self.assertEqual(task["loop"], "{{ control_plane_db_principal_logins }}")
         self.assertEqual(task["no_log"], True)
         self.assertEqual(task["failed_when"], False)
         # The credential is root-only unless the login's entry names a group and mode, and the
@@ -1420,7 +1420,7 @@ class PrincipalsTests(unittest.TestCase):
         deliver = _text("_deliver.yml")
         cleanup = deliver.index("Remove the staged passwords of the logins")
         self.assertGreater(cleanup, deliver.index("always:"))
-        self.assertIn("loop: '{{ control_plane_db_new_logins }}'", deliver[cleanup:])
+        self.assertIn("loop: '{{ control_plane_db_principal_logins }}'", deliver[cleanup:])
 
     def test_the_program_runs_with_the_mode_flag_and_the_same_limits_as_every_container(
         self,
