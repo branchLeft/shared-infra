@@ -12,8 +12,6 @@
 # `command` is the base file's, with the one added setting. Compose replaces a command whole, so it is
 # written out in full here; a test holds it equal to compose.yml's command plus the one setting.
 services:
-  # A partial override of the base file's db service, which declares the runtime lock-down; it adds one setting and one volume.
-  # standards-allow-next-line CON-5 partial override; standards-allow-next-line CON-6 partial override; standards-allow-next-line CON-10 partial override
   db:
     command:
       [
@@ -29,3 +27,11 @@ services:
       ]
     volumes:
       - /var/lib/branchleft/control-plane-db-socket:/run/controller-socket
+    # The base file's runtime lock-down, said again so that this file, read on its own, is as locked
+    # down as the service it adds to. A test holds each value equal to compose.yml's.
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    mem_limit: 512m
+    pids_limit: 256
+    cpus: 2
