@@ -50,7 +50,7 @@
     path: /etc/branchleft/control-plane/approval-signing/key
     follow: false
     get_checksum: false
-  register: approval_signing_key
+  register: control_plane_approval_signing_key
   no_log: true
   diff: false
 
@@ -72,7 +72,7 @@
 - name: Refuse approval signing on with no key in place
   ansible.builtin.assert:
     that:
-      - approval_signing_key.stat.exists
+      - control_plane_approval_signing_key.stat.exists
     quiet: true
     fail_msg: >-
       control_plane_approval_signing_enabled is on, but the approval-signing key is not in place
@@ -88,8 +88,8 @@
       - -y
       - -f
       - /etc/branchleft/control-plane/approval-signing/key
-  register: approval_signing_public
-  when: approval_signing_key.stat.exists
+  register: control_plane_approval_signing_public
+  when: control_plane_approval_signing_key.stat.exists
   check_mode: false
   changed_when: false
   no_log: true
@@ -98,11 +98,11 @@
 - name: Publish the public half at the fixed path host-look reads
   ansible.builtin.copy:
     dest: /etc/branchleft/approval-signing.pub
-    content: "{{ approval_signing_public.stdout | trim }}\n"
+    content: "{{ control_plane_approval_signing_public.stdout | trim }}\n"
     owner: root
     group: root
     mode: '0644'
-  when: approval_signing_key.stat.exists
+  when: control_plane_approval_signing_key.stat.exists
   no_log: true
   diff: false
 
