@@ -1,4 +1,5 @@
 - host_inputs
+- host_age_identity
 - host_baseline
 - ci_step_login
 - egress_nat

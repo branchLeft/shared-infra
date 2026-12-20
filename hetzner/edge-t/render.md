@@ -12,7 +12,7 @@ delivered by the same role, `ansible/roles/edge_stack`, selected by
 `hetzner/edge/stack/` is the estate's. The two differ in four ways, each on purpose:
 
 1. **No hostname is written into any file.** The estate's files name the registry's
-   hostnames. A tenant's name is data (ISSUE branchLeft/workspace#1802), so this
+   hostnames. A tenant's name is data, so this
    profile's renderer takes no registry and no hostname. The three Ghost-specific
    CrowdSec files (the admin preview exclusion and the two scenarios, admin-interface probing
    and admin brute force) are rendered with the `EVERY_HOST` scope

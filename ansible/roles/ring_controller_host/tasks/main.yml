@@ -158,6 +158,7 @@
     owner: '{{ ring_controller_host_account }}'
     group: '{{ ring_controller_host_account }}'
     mode: '0700'
+    follow: false
   when: ring_controller_host_account_present
 
 # The hold gauge directory, read by node_exporter and written by the controller under the account. The
@@ -170,6 +171,7 @@
     owner: '{{ ring_controller_host_account }}'
     group: '{{ ring_controller_host_account }}'
     mode: '0755'
+    follow: false
   when: ring_controller_host_account_present
 
 # --- The record-signing key. One module makes it inside one process and never returns a private
@@ -246,6 +248,7 @@
     owner: '{{ ring_controller_host_account }}'
     group: '{{ ring_controller_host_account }}'
     mode: '{{ ring_controller_host_ledger_writer_key_directory_mode }}'
+    follow: false
   no_log: true
   diff: false
   when:

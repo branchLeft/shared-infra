@@ -23,4 +23,7 @@
 # adds no account, no rule and no key (see test_tenant_depart_entry_host.py).
 - tenant_entry
 - tenant_depart_entry
+# tenant_health_router follows tenant_entry: it reads the bind address and the claim markers that
+# tenant_entry writes. Off unless the play's switch is on (HOST_PLAY_VARS).
+- tenant_health_router
 - node_exporter

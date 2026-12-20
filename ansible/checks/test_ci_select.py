@@ -1270,7 +1270,10 @@ class TextReferenceTest(unittest.TestCase):
         changed = "hetzner/edge-t/stack/caddy/Caddyfile"
         chosen = ci_select.select("pull_request", [changed], shards, ROOT)
         self.assertEqual({"ansible/roles/edge_stack"}, paths_of(chosen))
-        self.assertEqual(5, len(chosen))
+        # Six shards: the default, adoption, envgen, refusals, services and tenant scenarios. The
+        # tenant scenario converges the tenant stack, whose Caddyfile this is, so it is one of them.
+        self.assertEqual(6, len(chosen))
+        self.assertIn("ansible/roles/edge_stack (tenant)", {c["name"] for c in chosen})
 
 
 class TextReferenceSabotageTest(unittest.TestCase):

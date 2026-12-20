@@ -1,0 +1,57 @@
+---
+# The tenant profile applied to a host that has none of the stack on it, the state the first
+# delivery to edge-t meets. The harness runs this playbook in check mode first (check-fresh: the
+# plan an approver reads), then applies it (converge), then applies it again (idempotence: a second
+# run must report zero changed tasks). The profile is a play variable, as playbooks/edget.yml sets it.
+- name: Converge the tenant profile
+  hosts: all
+  gather_facts: false
+  vars:
+    edge_stack_profile: tenant
+    edge_stack_converge_tenant_dir: /opt/branchleft/edge
+  tasks:
+    # The containers' view of the two single-file mounts, as the default scenario's converge makes
+    # it: a hard link to the file the role writes in place, so the stand-in docker reads what the
+    # role placed. It needs the file, so the placeholder comes first and only when none is there.
+    - name: Create the directories the containers' single-file mounts are in
+      ansible.builtin.file:
+        path: '{{ edge_stack_converge_tenant_dir }}/{{ item }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      loop:
+        - caddy
+        - crowdsec
+      when: not ansible_check_mode
+
+    - name: Put a placeholder Caddyfile and CrowdSec config on the host, when none is there
+      ansible.builtin.copy:
+        content: "# placeholder, replaced by the role\n"
+        dest: '{{ edge_stack_converge_tenant_dir }}/{{ item }}'
+        force: false
+        owner: root
+        group: root
+        mode: '0644'
+      loop:
+        - caddy/Caddyfile
+        - crowdsec/config.yaml.local
+      when: not ansible_check_mode
+
+    - name: Give the containers their view of the single-file mounts
+      ansible.builtin.file:
+        src: '{{ edge_stack_converge_tenant_dir }}/{{ item.src }}'
+        dest: '/var/lib/standin-mount/{{ item.name }}'
+        state: hard
+        force: true
+        mode: '0644'
+      loop:
+        - { src: caddy/Caddyfile, name: Caddyfile }
+        - { src: crowdsec/config.yaml.local, name: config.yaml.local }
+      loop_control:
+        label: '{{ item.name }}'
+      when: not ansible_check_mode
+
+    - name: Apply the role with the tenant profile
+      ansible.builtin.include_role:
+        name: branchleft.edge_stack
