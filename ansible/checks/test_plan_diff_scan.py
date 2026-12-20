@@ -913,8 +913,9 @@ class FailureMessageCase(unittest.TestCase):
 
 
 class ReportedCopyCase(unittest.TestCase):
-    """A copy with diff: false of a file with no secret-looking line is allowed only where the same
-    role prints the file's size and sha256 in the plan. Each red case below is one way to lose it."""
+    """A copy with diff: false of a file with no secret-looking line is allowed only where the
+    same role prints the file's size and sha256 in the plan. Each red case below is one way to
+    lose it."""
 
     COPY = (
         "- name: Install it\n  ansible.builtin.copy:\n    src: '{{ r_src }}'\n    dest: /x\n"
