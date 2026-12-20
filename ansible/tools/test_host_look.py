@@ -2152,6 +2152,51 @@ class FailedUnitNameTests(unittest.TestCase):
         self.assertEqual([key for key in got if key.startswith("failed_unit_")], [])
 
 
+def _show_runner(finish: str) -> look.Runner:
+    """Answers `systemctl show` of a unit with its finish time as given, the rest as hostile."""
+
+    def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+        if argv[0] == look.SYSTEMCTL and look.SHOW_PROPERTY_FLAG in argv:
+            return 0, SHOW_OUT + f"ExecMainExitTimestamp={finish}\n"
+        return hostile_runner(argv, timeout)
+
+    return runner
+
+
+def _timers_runner(timers: str) -> look.Runner:
+    def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+        if argv[0] == look.SYSTEMCTL and tuple(argv[1:2]) == ("list-timers",):
+            return 0, timers
+        return hostile_runner(argv, timeout)
+
+    return runner
+
+
+class DbDumpRunTests(unittest.TestCase):
+    def test_a_unit_prints_when_its_last_run_finished(self) -> None:
+        got = _fields("unit-status", runner=_show_runner("Wed 2026-12-02 10:20:00 UTC"))
+        self.assertEqual(got["unit_branchleft_db_dump_service_finished"], "2026-12-02T10:20:00Z")
+
+    def test_a_unit_with_no_finish_time_prints_none(self) -> None:
+        got = _fields("unit-status", runner=_show_runner("n/a"))
+        self.assertEqual(got["unit_branchleft_db_dump_service_finished"], "none")
+
+    def test_a_timers_next_run_is_printed_in_utc(self) -> None:
+        timers = (
+            "Sun 2026-12-20 03:00:00 UTC 5h left Sat 2026-12-19 03:00:00 UTC 19h ago "
+            "branchleft-db-dump.timer branchleft-db-dump.service\n"
+        )
+        got = _fields("units", runner=_timers_runner(timers))
+        self.assertEqual(got["unit_branchleft_db_dump_timer_next"], "2026-12-20T03:00:00Z")
+
+    def test_a_timer_not_listed_or_with_no_next_run_prints_none(self) -> None:
+        timers = "n/a n/a n/a n/a branchleft-db-dump.timer branchleft-db-dump.service\n"
+        got = _fields("units", runner=_timers_runner(timers))
+        self.assertEqual(got["unit_branchleft_db_dump_timer_next"], "none")
+        got = _fields("units", runner=_timers_runner(""))
+        self.assertEqual(got["unit_branchleft_db_dump_timer_next"], "none")
+
+
 class NewFieldTests(unittest.TestCase):
     """The fields the named reads and the new steps add, and the values they must show."""
 
