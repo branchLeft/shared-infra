@@ -30,13 +30,13 @@ WILDCARD_BIND_HOSTS = {"0.0.0.0", "::", "0:0:0:0:0:0:0:0"}
 HOSTNAME_LABEL = re.compile(r"^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$")
 
 
-def role_vars() -> dict[str, Any]:
+def role_vars() -> dict[str, Any]:  # type: ignore[explicit-any]
     """The role's constants, read as the role reads them (vars only; no defaults are needed here)."""
     loaded = YAML(typ="safe").load((ROLE / "vars" / "main.yml").read_text(encoding="utf-8"))
     return dict(loaded)
 
 
-def rendered() -> Any:
+def rendered() -> Any:  # type: ignore[explicit-any]
     """The override as the role renders it, parsed."""
     env = jinja2.Environment(undefined=jinja2.StrictUndefined, autoescape=False)  # noqa: S701 - YAML, not HTML
     text = env.from_string(TEMPLATE.read_text(encoding="utf-8")).render(role_vars())
