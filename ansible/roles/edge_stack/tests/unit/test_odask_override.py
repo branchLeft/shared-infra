@@ -8,6 +8,7 @@ RECORDED_SOURCE_COMMIT). Changing the digest without recording its source and ru
 
 import re
 import unittest
+from typing import Any
 from pathlib import Path
 
 import jinja2
@@ -29,23 +30,23 @@ WILDCARD_BIND_HOSTS = {"0.0.0.0", "::", "0:0:0:0:0:0:0:0"}
 HOSTNAME_LABEL = re.compile(r"^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$")
 
 
-def role_vars() -> dict[str, object]:
+def role_vars() -> dict[str, Any]:
     """The role's constants, read as the role reads them (vars only; no defaults are needed here)."""
     loaded = YAML(typ="safe").load((ROLE / "vars" / "main.yml").read_text(encoding="utf-8"))
     return dict(loaded)
 
 
-def rendered() -> dict[str, object]:
+def rendered() -> Any:
     """The override as the role renders it, parsed."""
     env = jinja2.Environment(undefined=jinja2.StrictUndefined, autoescape=False)  # noqa: S701 - YAML, not HTML
     text = env.from_string(TEMPLATE.read_text(encoding="utf-8")).render(role_vars())
-    return dict(YAML(typ="safe").load(text))
+    return YAML(typ="safe").load(text)
 
 
 class OdaskOverrideTests(unittest.TestCase):
     def setUp(self) -> None:
         self.compose = rendered()
-        self.service = self.compose["services"]["odask"]  # type: ignore[index]
+        self.service = self.compose["services"]["odask"]
 
     def test_the_switch_is_off_in_code(self) -> None:
         self.assertIs(False, role_vars()["edge_stack_odask_enabled"])
@@ -94,9 +95,9 @@ class OdaskOverrideTests(unittest.TestCase):
         self.assertEqual(env["BASE_DOMAIN"], zones["platformZone"])
 
     def test_only_caddy_and_the_check_share_the_internal_network(self) -> None:
-        networks = self.compose["networks"]  # type: ignore[index]
+        networks = self.compose["networks"]
         self.assertTrue(networks["odask"]["internal"])
-        self.assertIn("odask", self.compose["services"]["caddy"]["networks"])  # type: ignore[index]
+        self.assertIn("odask", self.compose["services"]["caddy"]["networks"])
         self.assertEqual(set(self.service["networks"]), {"odask"})
 
 
