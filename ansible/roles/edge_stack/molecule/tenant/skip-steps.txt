@@ -1,0 +1,9 @@
+# The steps this scenario's shard leaves out, one per line; a line that starts with # is
+# a comment. The harness reads it (ansible/README.md, "Sharing steps between scenarios").
+#
+# This scenario proves the tenant profile on a fresh host (check-fresh) and that a second apply
+# changes nothing (idempotence), and it keeps check-configured. Its verify.yml would be the
+# estate's cases, which the default scenario runs, so it has none. Molecule's own check runs in
+# the default scenario on the configured estate host.
+verify
+molecule-check
