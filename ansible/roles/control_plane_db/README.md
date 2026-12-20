@@ -563,3 +563,14 @@ argument, an environment value or an output: the check names the file with PGPAS
 The server part needs the database container running. When it is not, the module names that and makes the
 files only; the next apply makes the login. The local socket admits `look` with scram-sha-256 on the portal
 database alone (`hetzner/control-plane/stack/postgres/pg_hba.conf`). The stack test pins that rule.
+
+### While the look login's flag is off: its leftover grants
+
+A look login run that fails after it makes the login leaves three direct grants to `look`: CONNECT on the
+portal database, USAGE on the drizzle schema and SELECT on the migration table. While
+`control_plane_db_look_enabled` is false, `library/control_plane_db_look_revoke.py` removes exactly those three,
+and only those that are present, before the migrations are delivered (`tasks/main.yml`). The portal's migration
+check refuses an unknown login that holds any grant, so without this the next portal image would stop at its
+migration. The module reads direct grants from the catalogue's access lists, so PUBLIC's default CONNECT is
+never touched. It never drops the login. It does nothing when the login is absent or the server is not running,
+and check mode reports what it would revoke and changes nothing. With the flag on, this task does not run.
