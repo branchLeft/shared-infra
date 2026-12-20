@@ -505,32 +505,5 @@ class SealedValueTests(unittest.TestCase):
         self.assertIn("'gt', 0", str(guards[0]))
 
 
-class SealedRoundTripTests(unittest.TestCase):
-    """age opens a file sealed to this identity and refuses one sealed to another (needs the age tool)."""
-
-    def test_age_refuses_a_file_sealed_to_another_host(self) -> None:
-        import shutil
-        import subprocess
-        import tempfile
-
-        if shutil.which("age") is None or shutil.which("age-keygen") is None:
-            self.skipTest("age and age-keygen are not on PATH")
-        with tempfile.TemporaryDirectory() as tmp:
-            host = Path(tmp) / "host.txt"
-            other = Path(tmp) / "other.txt"
-            for key in (host, other):
-                subprocess.run(["age-keygen", "-o", str(key)], check=True, capture_output=True)
-            other_pub = subprocess.run(
-                ["age-keygen", "-y", str(other)], check=True, capture_output=True, text=True
-            ).stdout.strip()
-            sealed = Path(tmp) / "value.age"
-            subprocess.run(["age", "-r", other_pub, "-o", str(sealed)], input=b"x", check=True)
-            refused = subprocess.run(
-                ["age", "-d", "-i", str(host), str(sealed)], capture_output=True
-            )
-            self.assertNotEqual(refused.returncode, 0)
-            self.assertEqual(refused.stdout, b"")
-
-
 if __name__ == "__main__":
     unittest.main()

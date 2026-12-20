@@ -419,7 +419,17 @@
             path: /etc/branchleft/sealed/e2e-root
           register: host_age_identity_good_before
 
+        # The blank case writes its ciphertext under the good value's name in the identity's directory before
+        # the role refuses it. So the case runs once per container, like the orphan case: a marker written at
+        # its end makes the idempotence re-run skip it, and the good ciphertext is put back under the name
+        # first, so the re-run's apply finds what it installed.
+        - name: Look for the marker that the blank case already ran
+          ansible.builtin.stat:
+            path: /root/host-age-blank-case.done
+          register: host_age_identity_blank_marker
+
         - name: Offer the blank value in place of the good one
+          when: not host_age_identity_blank_marker.stat.exists
           block:
             - name: List the blank value under the good value's name
               ansible.builtin.include_role:
@@ -451,3 +461,20 @@
               - host_age_identity_good_after.stat.mode == '0600'
             quiet: true
             fail_msg: A blank value was accepted, or it replaced a good one.
+          when: not host_age_identity_blank_marker.stat.exists
+
+        - name: Put the good value's ciphertext back under its name, as the blank case found it
+          ansible.builtin.copy:
+            src: '{{ host_age_identity_e2e_dir }}/e2e-root.age'
+            dest: /etc/branchleft/host-age/e2e-root.age
+            owner: root
+            group: root
+            mode: '0600'
+          when: not host_age_identity_blank_marker.stat.exists
+
+        - name: Record that the blank case ran, so the idempotence re-run skips it
+          ansible.builtin.file:
+            path: /root/host-age-blank-case.done
+            state: touch
+            mode: '0600'
+          when: not host_age_identity_blank_marker.stat.exists
