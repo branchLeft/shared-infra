@@ -8,4 +8,4 @@ mounts: []
 getent_passwd: {}
 getent_shadow: {}
 getent_group:
-  provisioning-controller: [x, "10101", ""]
+  provisioning-controller: [x, '10101', '']
