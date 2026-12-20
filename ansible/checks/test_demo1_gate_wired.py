@@ -1,4 +1,6 @@
-"""demo1_gate rides demo1's ordinary gated release: in the playbook, the host's role list and the vendored check.
+"""demo1_gate rides demo1's ordinary gated release.
+
+It is wired in the playbook, the host's role list and the vendored check.
 
 The role is off until its image digest is set, so wiring it writes
 nothing to demo1 today.
@@ -22,11 +24,12 @@ EGRESS = "demo1_egress_spool"
 def playbook_roles() -> list[str]:
     """Return the role names of demo1's play, in order, from the ``../roles/NAME`` entries."""
     plays, problem = load_yaml(PLAYBOOK)
-    assert problem is None, problem
-    assert isinstance(plays, list)
     roles: list[str] = []
+    if problem is not None or not isinstance(plays, list):
+        return roles  # unread playbook: no roles, so each test below fails
     for play in plays:
-        assert isinstance(play, dict)
+        if not isinstance(play, dict):
+            return []
         for entry in play.get("roles") or []:
             name = entry["role"] if isinstance(entry, dict) else entry
             roles.append(str(name).removeprefix("../roles/"))
@@ -36,8 +39,8 @@ def playbook_roles() -> list[str]:
 def host_role_list() -> list[str]:
     """Return the roles listed for demo1 in checks/host_roles/demo1.yml."""
     loaded, problem = load_yaml(HOST_ROLES)
-    assert problem is None, problem
-    assert isinstance(loaded, list)
+    if problem is not None or not isinstance(loaded, list):
+        return []  # unread list: no roles, so each test below fails
     return [str(item) for item in loaded]
 
 
