@@ -192,7 +192,7 @@
               dest: seal_host_value.py
             - src: seal_host_value_e2e.py
               dest: seal_host_value_e2e.py
-            - src: fixtures/seal_look/ops1-host-age-key.runview.log
+            - src: fixtures/seal_look/ops1-host-age-key.runview.txt
               dest: look.log
           loop_control:
             label: '{{ item.dest }}'

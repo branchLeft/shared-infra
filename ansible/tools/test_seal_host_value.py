@@ -3,8 +3,8 @@
 The log fixtures in fixtures/seal_look/ are cut down from a real run of host-look.yml (run
 50572475815, a look at ops1): the lines, their prefixes and their timestamps are the real ones. Only
 the check name and the output lines were changed to the host-age-key shape, and the key is made up.
-`ops1-host-age-key.runview.log` has the prefix `gh run view --log` prints (job name, step name, tab,
-timestamp); `ops1-host-age-key.api.log` has the prefix `gh api .../jobs/ID/logs` prints.
+`ops1-host-age-key.runview.txt` has the prefix `gh run view --log` prints (job name, step name, tab,
+timestamp); `ops1-host-age-key.api.txt` has the prefix `gh api .../jobs/ID/logs` prints.
 """
 
 from __future__ import annotations
@@ -24,8 +24,8 @@ from unittest import mock
 import seal_host_value as seal
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "seal_look"
-RUNVIEW = (FIXTURES / "ops1-host-age-key.runview.log").read_text(encoding="utf-8")
-API = (FIXTURES / "ops1-host-age-key.api.log").read_text(encoding="utf-8")
+RUNVIEW = (FIXTURES / "ops1-host-age-key.runview.txt").read_text(encoding="utf-8")
+API = (FIXTURES / "ops1-host-age-key.api.txt").read_text(encoding="utf-8")
 FIXTURE_KEY = "age1qpzry9x8gf2tvdw0s3jn54khce6muqpzry9x8gf2tvdw0s3jn54khce6mu"
 OTHER_KEY = "age1" + "z" * 58
 THIRD_KEY = "age1" + "q" * 58
