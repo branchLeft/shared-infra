@@ -213,33 +213,18 @@ ENVIRONMENT_NAMES: Final = frozenset(
         "url",
     }
 )
-# Settings a live tenant's restack may not change. Each one decides who can sign in to the site
-# (the break-glass key and its identity), which database the site reads, or where its mail goes.
-# A restack must carry each of them with the value the installed file already holds: a changed
-# value, a new one or a dropped one is refused as `frozen-setting`, naming the setting only. A
-# change to one is a gated apply by the owner, never a request from the controller's key.
-FROZEN_SETTINGS: Final = frozenset(
+# The only settings a restack may change after a tenant's first stack. Every other setting holds the
+# value the installed file has: a request that omits it gets that value, an equal value passes, and
+# a different or added value is refused by name. A name added to ENVIRONMENT_NAMES later is frozen
+# until it is listed here, and `mail` is frozen as well.
+RESTACKABLE_SETTINGS: Final = frozenset(
     {
-        "adapters__sso__BreakGlassSSO__publicKey",
-        "adapters__sso__BreakGlassSSO__supportIdentity",
-        "adapters__sso__BreakGlassSSO__tenant",
-        "bulkEmail__mailgun__apiKey",
-        "bulkEmail__mailgun__baseUrl",
-        "bulkEmail__mailgun__domain",
-        "database__client",
-        "database__connection__database",
-        "database__connection__filename",
-        "database__connection__host",
-        "database__connection__password",
-        "database__connection__port",
-        "database__connection__ssl__rejectUnauthorized",
-        "database__connection__user",
-        "mail__options__auth__pass",
-        "mail__options__auth__user",
-        "mail__options__host",
-        "mail__options__port",
-        "mail__options__secure",
-        "mail__transport",
+        "hostSettings__limits__limitSocialWeb__disabled",
+        "hostSettings__limits__members__max",
+        "hostSettings__limits__staff__max",
+        "theme__uploadLimits__compressedBytes",
+        "theme__uploadLimits__entryUncompressedBytes",
+        "theme__uploadLimits__totalUncompressedBytes",
     }
 )
 # The most names one request may carry: every name the set holds, so a maximal render is
@@ -1177,8 +1162,8 @@ def judge_stack(
         refuse("claim-mismatch")
 
 
-def installed_environment(host: Host, slug: str) -> dict[str, str]:
-    """The environment of the tenant's one Ghost service, as the compose file on the host holds it.
+def installed_stack(host: Host, slug: str) -> tuple[dict[str, str], bool]:
+    """The environment and the mail flag of the tenant's one Ghost service, as the file on the host.
 
     Refuses `stack-read` when the file is not the one this entry point wrote.
     """
@@ -1191,24 +1176,41 @@ def installed_environment(host: Host, slug: str) -> dict[str, str]:
     services = parsed.get("services") if isinstance(parsed, dict) else None
     ghost = services.get("ghost-a") if isinstance(services, dict) else None
     environment = ghost.get("environment") if isinstance(ghost, dict) else None
-    if not isinstance(environment, dict) or not all(
+    if not isinstance(ghost, dict) or not isinstance(environment, dict):
+        fail("stack-read")
+    if not all(
         isinstance(name, str) and isinstance(value, str) for name, value in environment.items()
     ):
         fail("stack-read")
-    return cast(dict[str, str], environment)
+    return cast(dict[str, str], environment), "networks" in ghost
 
 
-def refuse_frozen_changes(host: Host, slug: str, parameters: StackParameters) -> None:
-    """Refuse a restack that changes, adds or drops a frozen setting. Equal values pass.
+def restack_parameters(host: Host, slug: str, requested: StackParameters) -> StackParameters:
+    """The parameters a restack builds from: the request's values for the restackable settings,
+    and the installed value for every other setting.
 
-    The refusal names the settings that differ, in sorted order, and never a value.
+    A frozen setting that the request changes, adds, or sets to something other than its installed
+    value is refused as `frozen-setting`, naming the settings and never a value. Omitting a frozen
+    setting keeps its installed value. `mail` is frozen too.
     """
-    installed = installed_environment(host, slug)
-    differing = sorted(
-        name for name in FROZEN_SETTINGS if installed.get(name) != parameters.environment.get(name)
-    )
+    installed, installed_mail = installed_stack(host, slug)
+    differing = [
+        name
+        for name in set(installed) | set(requested.environment)
+        if name not in RESTACKABLE_SETTINGS
+        and requested.environment.get(name, installed.get(name)) != installed.get(name)
+    ]
+    if requested.mail != installed_mail:
+        differing.append("mail")
     if differing:
-        refuse("frozen-setting", "settings: " + ", ".join(differing))
+        refuse("frozen-setting", "settings: " + ", ".join(sorted(differing)))
+    merged = {name: value for name, value in installed.items() if name not in RESTACKABLE_SETTINGS}
+    merged.update(
+        (name, value)
+        for name, value in requested.environment.items()
+        if name in RESTACKABLE_SETTINGS
+    )
+    return StackParameters(requested.size, installed_mail, merged)
 
 
 def step_restack(host: Host, slug: str) -> list[str]:
@@ -1225,7 +1227,7 @@ def step_restack(host: Host, slug: str) -> list[str]:
     compose = check_slot_targets(host, slug)
     if not stack_is_in_place(host, slug):
         refuse("stack-first")
-    refuse_frozen_changes(host, slug, parameters)
+    parameters = restack_parameters(host, slug, parameters)
     secrets_text = read_secrets_text(host, slug)
     text = build_stack(slug, marker, read_bind_address(host), parameters)
     if compose_matches(host, compose, text):
