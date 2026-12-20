@@ -213,6 +213,35 @@ ENVIRONMENT_NAMES: Final = frozenset(
         "url",
     }
 )
+# Settings a live tenant's restack may not change. Each one decides who can sign in to the site
+# (the break-glass key and its identity), which database the site reads, or where its mail goes.
+# A restack must carry each of them with the value the installed file already holds: a changed
+# value, a new one or a dropped one is refused as `frozen-setting`, naming the setting only. A
+# change to one is a gated apply by the owner, never a request from the controller's key.
+FROZEN_SETTINGS: Final = frozenset(
+    {
+        "adapters__sso__BreakGlassSSO__publicKey",
+        "adapters__sso__BreakGlassSSO__supportIdentity",
+        "adapters__sso__BreakGlassSSO__tenant",
+        "bulkEmail__mailgun__apiKey",
+        "bulkEmail__mailgun__baseUrl",
+        "bulkEmail__mailgun__domain",
+        "database__client",
+        "database__connection__database",
+        "database__connection__filename",
+        "database__connection__host",
+        "database__connection__password",
+        "database__connection__port",
+        "database__connection__ssl__rejectUnauthorized",
+        "database__connection__user",
+        "mail__options__auth__pass",
+        "mail__options__auth__user",
+        "mail__options__host",
+        "mail__options__port",
+        "mail__options__secure",
+        "mail__transport",
+    }
+)
 # The most names one request may carry: every name the set holds, so a maximal render is
 # never refused for its size. The allow-list above bounds the names; this is its count.
 MAX_ENVIRONMENT: Final = len(ENVIRONMENT_NAMES)
@@ -1148,6 +1177,40 @@ def judge_stack(
         refuse("claim-mismatch")
 
 
+def installed_environment(host: Host, slug: str) -> dict[str, str]:
+    """The environment of the tenant's one Ghost service, as the compose file on the host holds it.
+
+    Refuses `stack-read` when the file is not the one this entry point wrote.
+    """
+    try:
+        fd = os.open(compose_path(host, slug), os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as handle:
+            parsed: object = json.loads(handle.read(MAX_PAYLOAD).decode("utf-8"))
+    except (OSError, ValueError):
+        fail("stack-read")
+    services = parsed.get("services") if isinstance(parsed, dict) else None
+    ghost = services.get("ghost-a") if isinstance(services, dict) else None
+    environment = ghost.get("environment") if isinstance(ghost, dict) else None
+    if not isinstance(environment, dict) or not all(
+        isinstance(name, str) and isinstance(value, str) for name, value in environment.items()
+    ):
+        fail("stack-read")
+    return cast(dict[str, str], environment)
+
+
+def refuse_frozen_changes(host: Host, slug: str, parameters: StackParameters) -> None:
+    """Refuse a restack that changes, adds or drops a frozen setting. Equal values pass.
+
+    The refusal names the settings that differ, in sorted order, and never a value.
+    """
+    installed = installed_environment(host, slug)
+    differing = sorted(
+        name for name in FROZEN_SETTINGS if installed.get(name) != parameters.environment.get(name)
+    )
+    if differing:
+        refuse("frozen-setting", "settings: " + ", ".join(differing))
+
+
 def step_restack(host: Host, slug: str) -> list[str]:
     """Replace an enabled tenant's compose file in place, under the same checks, then restart it.
 
@@ -1162,6 +1225,7 @@ def step_restack(host: Host, slug: str) -> list[str]:
     compose = check_slot_targets(host, slug)
     if not stack_is_in_place(host, slug):
         refuse("stack-first")
+    refuse_frozen_changes(host, slug, parameters)
     secrets_text = read_secrets_text(host, slug)
     text = build_stack(slug, marker, read_bind_address(host), parameters)
     if compose_matches(host, compose, text):
