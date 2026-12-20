@@ -236,6 +236,11 @@ control_plane_api_socket_dir: /var/lib/branchleft/control-plane-db-api-socket
 control_plane_api_socket_owner: '70'
 control_plane_api_socket_group: '1000'
 control_plane_api_socket_dir_mode: '0710'
+# What this host may name uid 1000 and gid 1000, which the service's image runs as and which the directory and
+# the password file are given to by number. A host account or group at those numbers can open the socket and
+# read the password, so the role refuses by name unless the number is unnamed on the host or its name is in
+# this list (the owner's to widen, in this file).
+control_plane_api_host_id_1000_allowed_names: []
 # The password file the override mounts as the service's one secret. A test holds it equal to the file
 # control_plane_db keeps.
 control_plane_api_credential_file: /etc/branchleft/control-plane/provisioning-api-password

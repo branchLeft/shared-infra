@@ -854,3 +854,9 @@ changes another's. Off, the stack's rules, compose files and unit are delivered 
 A rule names a login, not a socket: the API's container could try the controller's login, and is stopped by its
 password, which it does not hold. The container gets no more of the host than the directory: no network, no
 capability, no write to it.
+
+The directory and the password file are given to the numbers uid 1000 and gid 1000, the image's. While the
+switch is on the role first asks the host who holds those numbers and refuses by name
+(`control_plane[api-id-1000-held]`, nothing made) if an account or group other than those in
+`control_plane_api_host_id_1000_allowed_names` (empty; the owner's to widen in `vars/main.yml`) does,
+because that account could open the socket and read the password.

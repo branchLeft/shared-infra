@@ -487,6 +487,44 @@
     mode: '{{ control_plane_controller_socket_dir_mode }}'
   when: control_plane_controller_socket_enabled | ansible.builtin.bool
 
+- name: Look at who holds uid 1000 on this host, which the API's directory and password file are given to
+  ansible.builtin.getent:
+    database: passwd
+    key: '1000'
+    fail_key: false
+  register: control_plane_api_uid_1000
+  when: control_plane_api_socket_enabled | ansible.builtin.bool
+
+- name: Look at who holds gid 1000 on this host
+  ansible.builtin.getent:
+    database: group
+    key: '1000'
+    fail_key: false
+  register: control_plane_api_gid_1000
+  when: control_plane_api_socket_enabled | ansible.builtin.bool
+
+- name: Refuse the API's socket while a host account or group other than the expected ones holds 1000
+  ansible.builtin.assert:
+    that:
+      - control_plane_api_uid_1000_names | difference(control_plane_api_host_id_1000_allowed_names) | length == 0
+      - control_plane_api_gid_1000_names | difference(control_plane_api_host_id_1000_allowed_names) | length == 0
+    quiet: true
+    fail_msg: >-
+      control_plane[api-id-1000-held]: the provisioning API's socket is switched on, and its directory and
+      password file belong to the numbers uid 1000 and gid 1000, but this host names them: account(s)
+      {{ control_plane_api_uid_1000_names | difference(control_plane_api_host_id_1000_allowed_names) | join(', ') | default('none', true) }},
+      group(s) {{ control_plane_api_gid_1000_names | difference(control_plane_api_host_id_1000_allowed_names) | join(', ') | default('none', true) }}.
+      A host account at those numbers could open the socket and read the password. Remove or renumber it, or
+      name it in control_plane_api_host_id_1000_allowed_names (the owner's file). Nothing was made.
+  vars:
+    control_plane_api_uid_1000_names: >-
+      {{ (control_plane_api_uid_1000.ansible_facts.getent_passwd | default({})).keys() | list
+      | reject("equalto", "1000") | list }}
+    control_plane_api_gid_1000_names: >-
+      {{ (control_plane_api_gid_1000.ansible_facts.getent_group | default({})).keys() | list
+      | reject("equalto", "1000") | list }}
+  when: control_plane_api_socket_enabled | ansible.builtin.bool
+
 - name: Make the directory the database's provisioning API socket lives in, closed to every account but the image's group
   ansible.builtin.file:
     path: '{{ control_plane_api_socket_dir }}'

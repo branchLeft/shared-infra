@@ -11,12 +11,14 @@ These tests read the real files of both roles, never a copy. The control each on
 red on a sabotaged copy and green on the file as shipped; the pull request records both.
 """
 
+import ast
 import re
 import sys
 import unittest
 from pathlib import Path
 from typing import cast
 
+import jinja2
 from ruamel.yaml import YAML
 
 ROLE = Path(__file__).resolve().parents[2]
@@ -391,3 +393,76 @@ class TaskTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HostIdTests(unittest.TestCase):
+    """The role refuses the API's socket by name when the host names uid or gid 1000.
+
+    The assert's own expressions and message are rendered here against what `getent` reports, so
+    the test judges the task the apply runs, not a copy of its logic.
+    """
+
+    tasks = {
+        str(t["name"]): t
+        for t in cast(
+            list[dict[str, object]],
+            YAML(typ="safe").load((ROLE / "tasks" / "main.yml").read_text(encoding="utf-8")),
+        )
+        if "name" in t
+    }
+    CHECK = "Refuse the API's socket while a host account or group other than the expected ones"
+
+    def _verdict(
+        self, passwd: dict[str, object], group: dict[str, object], allowed: list[str]
+    ) -> tuple[bool, str]:
+        task = next(t for n, t in self.tasks.items() if n.startswith(self.CHECK))
+        env = jinja2.Environment(undefined=jinja2.StrictUndefined)  # noqa: S701
+        env.filters["difference"] = lambda a, b: [x for x in a if x not in b]
+        context: dict[str, object] = {
+            "control_plane_api_uid_1000": {"ansible_facts": {"getent_passwd": passwd}},
+            "control_plane_api_gid_1000": {"ansible_facts": {"getent_group": group}},
+            "control_plane_api_host_id_1000_allowed_names": allowed,
+        }
+        for key, expression in cast(dict[str, str], task["vars"]).items():
+            context[key] = ast.literal_eval(env.from_string(expression).render(context))
+        assertion = cast(dict[str, object], task["ansible.builtin.assert"])
+        passed = all(
+            env.compile_expression(str(c))(**context) for c in cast(list[str], assertion["that"])
+        )
+        message = " ".join(env.from_string(str(assertion["fail_msg"])).render(context).split())
+        return bool(passed), message
+
+    def test_numbers_nobody_holds_pass(self) -> None:
+        self.assertTrue(self._verdict({"1000": None}, {"1000": None}, [])[0])
+
+    def test_an_account_at_uid_1000_is_refused_by_name(self) -> None:
+        passed, message = self._verdict({"ubuntu": ["x"]}, {"1000": None}, [])
+        self.assertFalse(passed)
+        self.assertIn("control_plane[api-id-1000-held]", message)
+        self.assertIn("account(s) ubuntu", message)
+
+    def test_a_group_at_gid_1000_is_refused_by_name(self) -> None:
+        passed, message = self._verdict({"1000": None}, {"deploy": ["x"]}, [])
+        self.assertFalse(passed)
+        self.assertIn("group(s) deploy", message)
+
+    def test_a_name_the_owner_lists_passes_and_another_does_not(self) -> None:
+        self.assertTrue(self._verdict({"ubuntu": ["x"]}, {"ubuntu": ["x"]}, ["ubuntu"])[0])
+        self.assertFalse(self._verdict({"ubuntu": ["x"]}, {"other": ["x"]}, ["ubuntu"])[0])
+
+    def test_the_check_runs_only_with_the_switch_on_and_before_the_directory_is_made(self) -> None:
+        names = list(self.tasks)
+        on = "control_plane_api_socket_enabled | ansible.builtin.bool"
+        for prefix in ("Look at who holds uid 1000", "Look at who holds gid 1000", self.CHECK):
+            task = next(t for n, t in self.tasks.items() if n.startswith(prefix))
+            self.assertEqual(on, task["when"], prefix)
+        check = next(i for i, n in enumerate(names) if n.startswith(self.CHECK))
+        made = next(
+            i
+            for i, n in enumerate(names)
+            if n.startswith("Make the directory the database's provisioning API")
+        )
+        self.assertLess(check, made)
+
+    def test_the_allowed_names_start_empty(self) -> None:
+        self.assertEqual([], _vars("control_plane")["control_plane_api_host_id_1000_allowed_names"])
