@@ -1451,7 +1451,10 @@ def check_import_dir(host: Host) -> None:
 
 
 def remove_key(host: Host, slug: str) -> None:
-    """Destroy a slug's private key and its record. Nothing is left behind that could open a bundle."""
+    """Destroy a slug's private key and its record.
+
+    Nothing is left behind that could open a bundle.
+    """
     for path in (key_path(host, slug), sidecar_path(host, slug)):
         with contextlib.suppress(FileNotFoundError):
             os.unlink(path)
@@ -1501,7 +1504,10 @@ def read_sidecar(host: Host, slug: str) -> dict[str, object] | None:
 
 
 def sweep_expired_keys(host: Host) -> None:
-    """Remove every key past its expiry, and every key with no record. Runs before a key is used or made."""
+    """Remove every key past its expiry, and every key with no record.
+
+    Runs before a key is used or made.
+    """
     check_import_dir(host)
     now = int(time.time())
     for name in sorted(os.listdir(host.paths.import_dir)):
@@ -1527,7 +1533,10 @@ def sweep_expired_keys(host: Host) -> None:
 
 
 def require_age(host: Host) -> None:
-    """age and age-keygen are installed on the host. A missing program is a refusal, not a failure."""
+    """age and age-keygen are installed on the host.
+
+    A missing program is a refusal, not a failure.
+    """
     try:
         outcome = host.runner([host.paths.age, "--version"], None)
     except FailedError:
@@ -1573,7 +1582,10 @@ def step_import_key(host: Host, slug: str) -> list[str]:
 
 
 def read_import_header(host: Host) -> dict[str, object]:
-    """The first line of the import stream: one JSON object, the fields of the bundle and nothing else."""
+    """The first line of the import stream.
+
+    One JSON object, the fields of the bundle and nothing else.
+    """
     line = host.stdin.readline(IMPORT_HEADER_LIMIT + 1)
     if len(line) > IMPORT_HEADER_LIMIT:
         refuse("header-too-large")
@@ -1591,7 +1603,11 @@ def read_import_header(host: Host) -> dict[str, object]:
     text_field(parsed, "demo_origin", SITE_URL_PATTERN)
     text_field(parsed, "sha256", SHA256_HEX_PATTERN)
     length = parsed["length"]
-    if isinstance(length, bool) or not isinstance(length, int) or not 0 < length <= MAX_BUNDLE_BYTES:
+    if (
+        isinstance(length, bool)
+        or not isinstance(length, int)
+        or not 0 < length <= MAX_BUNDLE_BYTES
+    ):
         refuse("field-length")
     return parsed
 
@@ -1660,7 +1676,10 @@ def report_lines(stdout: str) -> list[str]:
 
 
 def step_import(host: Host, slug: str) -> list[str]:
-    """Import one promotion's bundle into the running colour, once. The key is removed after success."""
+    """Import one promotion's bundle into the running colour, once.
+
+    The key is removed after success.
+    """
     require_enabled(host, slug)
     check_import_dir(host)
     sweep_expired_keys(host)
