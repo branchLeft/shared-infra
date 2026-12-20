@@ -233,6 +233,7 @@
             owner: '{{ control_plane_identity_image_user.split(":")[0] }}'
             group: '{{ control_plane_identity_image_user.split(":")[1] }}'
             mode: '0700'
+            follow: false
           changed_when: false
 
         - name: Write the reconciler's configuration

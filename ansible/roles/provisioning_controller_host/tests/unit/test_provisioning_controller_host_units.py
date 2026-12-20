@@ -151,7 +151,7 @@ def module_of(task: dict[str, object]) -> str:
     """Return the short name of the module a task calls."""
     reserved = {"name", "when", "register", "notify", "loop", "loop_control", "no_log", "diff",
                 "failed_when", "changed_when", "vars", "check_mode", "tags",
-                "delegate_to", "become"}  # fmt: skip
+                "delegate_to", "become", "until", "retries", "delay", "ignore_errors"}  # fmt: skip
     (name,) = [k for k in task if k not in reserved]
     return name.rsplit(".", 1)[-1]
 
