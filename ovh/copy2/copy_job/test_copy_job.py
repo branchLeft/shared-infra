@@ -31,7 +31,7 @@ class EncryptedOnlyTests(unittest.TestCase):
         self.assertTrue(copy_job.is_encrypted_backup("a.age", MADE_UP))
 
     def test_a_plaintext_file_named_age_is_refused(self) -> None:
-        self.assertFalse(copy_job.is_encrypted_backup("a.age", b"CREATE TABLE users;"))
+        self.assertFalse(copy_job.is_encrypted_backup("a.age", b"neutral bytes, not an age file"))
 
     def test_an_encrypted_body_without_the_suffix_is_not_a_backup_file(self) -> None:
         self.assertFalse(copy_job.is_encrypted_backup("a.sql", MADE_UP))
