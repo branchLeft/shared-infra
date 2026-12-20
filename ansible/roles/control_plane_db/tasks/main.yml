@@ -34,7 +34,6 @@
     owner: '{{ control_plane_db_input_owner }}'
     group: '{{ control_plane_db_input_gid }}'
     mode: '{{ control_plane_db_input_dir_mode }}'
-    follow: false
   when: control_plane_db_config_dir_stat.stat.exists
 
 # The one thing a plain apply does beyond the directory: migrate the image this apply deploys, before
