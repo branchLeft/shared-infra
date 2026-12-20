@@ -85,22 +85,25 @@ describe('media buckets, as the provider is asked to create them', () => {
   });
 
   it('sets the 30-day noncurrent and 7-day multipart lifecycle on every bucket', async () => {
-    const lifecycle = await ofType(
-      'aws:s3/bucketLifecycleConfiguration:BucketLifecycleConfiguration',
-      3
-    );
-    expect(lifecycle).toHaveLength(3);
-    for (const l of lifecycle) {
-      expect(l.inputs.rules).toEqual([
+    const buckets = await ofType('aws:s3/bucket:Bucket', 3);
+    expect(buckets).toHaveLength(3);
+    for (const b of buckets) {
+      expect(b.inputs.lifecycleRules).toEqual([
         {
           id: 'shared-media-retention',
-          status: 'Enabled',
-          filter: { prefix: '' },
-          noncurrentVersionExpiration: { noncurrentDays: 30 },
-          abortIncompleteMultipartUpload: { daysAfterInitiation: 7 },
+          enabled: true,
+          prefix: '',
+          noncurrentVersionExpiration: { days: 30 },
+          abortIncompleteMultipartUploadDays: 7,
         },
       ]);
     }
+  });
+
+  it('refuses the separate lifecycle resource on every bucket', () => {
+    expect(
+      created.filter((r) => r.type.startsWith('aws:s3/bucketLifecycleConfiguration:'))
+    ).toEqual([]);
   });
 
   it('attaches the access policy to every bucket, carrying the gateway Allow and no delete for it', async () => {

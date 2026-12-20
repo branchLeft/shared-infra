@@ -118,14 +118,18 @@ def record(argv: list[str], mounts: dict[str, str], stdin_is_admin_url: bool | N
     """Append the call to the log. `stdin_is_admin_url` is set only for a call with open standard
     input."""
     STATE.mkdir(parents=True, exist_ok=True)
+    # The configuration is read from a file mounted at /config/config.json, or from a folder
+    # mounted with a config.json in it. Only those two are read: the token file is never recorded.
+    config: dict[str, str] = {}
+    for container, host in mounts.items():
+        if container == "/config/config.json" and Path(host).is_file():
+            config[host] = Path(host).read_text(encoding="utf-8")
+        elif (Path(host) / "config.json").is_file():
+            config[host] = (Path(host) / "config.json").read_text(encoding="utf-8")
     entry: dict[str, object] = {
         "argv": argv,
         "mounts": {host: snapshot(host) for host in mounts.values()},
-        "config": {
-            host: (Path(host) / "config.json").read_text(encoding="utf-8")
-            for host in mounts.values()
-            if (Path(host) / "config.json").is_file()
-        },
+        "config": config,
     }
     if stdin_is_admin_url is not None:
         entry["stdin_is_admin_url"] = stdin_is_admin_url
@@ -271,7 +275,8 @@ def run_program(
             print("reconcile failed: the service answered 404", file=sys.stderr)
             return 1
         work = mounts.get("/work")
-        if work is None or not (Path(work) / "config.json").is_file():
+        config = mounts.get("/config/config.json")
+        if work is None or config is None or not Path(config).is_file():
             print("reconcile failed: no configuration", file=sys.stderr)
             return 1
         (Path(work) / "outputs.json").write_text('{"ids":"EXAMPLE_ID"}\n', encoding="utf-8")
