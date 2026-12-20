@@ -24,6 +24,9 @@
           ansible.builtin.debug:
             msg: 'Refused as expected: no DNS token placed.'
 
+    # Test scaffolding, as demo1_build's plan scenario does it: these are real writes even in the
+    # check-fresh run, because the role's own token, image and candidate checks read the real host in
+    # check mode and would otherwise refuse the one run that must complete. Each write is idempotent.
     - name: Place the token and the candidate
       block:
         - name: Make the secrets directory
@@ -33,6 +36,7 @@
             owner: root
             group: root
             mode: '0755'
+          check_mode: false
         - name: Place a root-owned token file, group 65532, mode 0640 (content is a test marker)
           ansible.builtin.copy:
             content: 'test-marker-not-a-token'
@@ -40,6 +44,7 @@
             owner: root
             group: '65532'
             mode: '0640'
+          check_mode: false
         - name: Load the image on the stand-in (a fixed content, so a second run changes nothing)
           ansible.builtin.copy:
             content: 'loaded'
@@ -47,7 +52,9 @@
             owner: root
             group: root
             mode: '0644'
+          check_mode: false
         - name: Make the candidate directory and a test candidate with a local CA (tls internal)
+          check_mode: false
           ansible.builtin.copy:
             content: |
               {
