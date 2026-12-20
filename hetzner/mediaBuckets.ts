@@ -282,15 +282,18 @@ export function renderMediaPolicy(bucket: string, keys: MediaKeys): BucketPolicy
   });
 }
 
-/** The lifecycle rules every shared bucket carries. */
+/**
+ * The lifecycle rules every shared bucket carries, in the bucket's own `lifecycleRules` form
+ * (see mediaBucketResources.ts for why not a separate resource).
+ */
 export function mediaLifecycleRules() {
   return [
     {
       id: LIFECYCLE_RULE_ID,
-      status: 'Enabled' as const,
-      filter: { prefix: '' },
-      noncurrentVersionExpiration: { noncurrentDays: NONCURRENT_VERSION_DAYS },
-      abortIncompleteMultipartUpload: { daysAfterInitiation: INCOMPLETE_UPLOAD_DAYS },
+      enabled: true,
+      prefix: '',
+      noncurrentVersionExpiration: { days: NONCURRENT_VERSION_DAYS },
+      abortIncompleteMultipartUploadDays: INCOMPLETE_UPLOAD_DAYS,
     },
   ];
 }

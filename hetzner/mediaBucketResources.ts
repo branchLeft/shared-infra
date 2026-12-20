@@ -34,9 +34,16 @@ export function mediaProvider(
  */
 export function createMediaBuckets(provider: aws.Provider, keys: MediaKeys): aws.s3.Bucket[] {
   return SHARED_BUCKET_NAMES.map((bucketName) => {
+    // The rule rides on the bucket, not a separate aws.s3.BucketLifecycleConfiguration: that
+    // resource waits for the store to echo x-amz-transition-default-minimum-object-size, which
+    // Hetzner does not return, so it never completes (@pulumi/aws 7.55.0, terraform-provider-aws
+    // v6.73.0, bucket_lifecycle_configuration.go). The bucket's lifecycle_rule path (bucket.go,
+    // resourceBucketUpdate) sends the same rules with no such wait. Deprecated upstream: revisit
+    // when the pinned provider drops it. Versioning stays a separate resource (not the deprecated
+    // bucket.versioning argument).
     const bucket = new aws.s3.Bucket(
       bucketName,
-      { bucket: bucketName, forceDestroy: false },
+      { bucket: bucketName, forceDestroy: false, lifecycleRules: mediaLifecycleRules() },
       { provider }
     );
     new aws.s3.BucketAcl(`${bucketName}-acl`, { bucket: bucket.id, acl: 'private' }, { provider });
@@ -45,13 +52,6 @@ export function createMediaBuckets(provider: aws.Provider, keys: MediaKeys): aws
       `${bucketName}-versioning`,
       { bucket: bucket.id, versioningConfiguration: { status: 'Enabled' } },
       { provider }
-    );
-
-    // Lifecycle noncurrent-version expiry needs versioning to be on first.
-    new aws.s3.BucketLifecycleConfiguration(
-      `${bucketName}-lifecycle`,
-      { bucket: bucket.id, rules: mediaLifecycleRules() },
-      { provider, dependsOn: [versioning] }
     );
 
     new aws.s3.BucketPolicy(
