@@ -543,15 +543,6 @@
       and the units stay off. This is a stated skip, not a pass.
   when: not provisioning_controller_host_configured
 
-# Whether the controller runs now. A restart after the move is for a controller that was running.
-- name: Look at the controller's service before its configuration moves
-  ansible.builtin.systemd_service:
-    name: '{{ provisioning_controller_host_service_unit }}'
-  register: provisioning_controller_host_service_before
-  failed_when: false
-  check_mode: false
-  when: provisioning_controller_host_account_present
-
 - name: Write the controller's configuration, closed to everyone but the account
   ansible.builtin.template:
     src: config.json.j2
@@ -561,7 +552,6 @@
     mode: '0600'
   no_log: true
   diff: false
-  notify: Restart the provisioning controller
   when:
     - provisioning_controller_host_configured
     - provisioning_controller_host_account_present
@@ -617,27 +607,21 @@
     - (provisioning_controller_host_demo_tenant_owner_email | default('')) | length > 0
     - provisioning_controller_host_account_present
 
-# The controller reads its files again on a restart, so a running controller restarts here, before
-# the copies it read before the move are removed.
-- name: Restart the controller now if it was running, so it reads the new file paths
-  ansible.builtin.meta: flush_handlers
-
-- name: Look at the controller's service after the move
+# The old copies are removed only while no pass runs: a pass that started before the configuration named
+# the new paths reads the old copies. The wait is the lock; no trigger is stopped or started, so an apply
+# that changes nothing changes nothing. A pass that starts after the wait reads the new paths.
+- name: Wait for a running pass to end before the old copies are removed
   ansible.builtin.systemd_service:
     name: '{{ provisioning_controller_host_service_unit }}'
-  register: provisioning_controller_host_service_after
+  register: provisioning_controller_host_pass_wait
+  until: "{{ (provisioning_controller_host_pass_wait.status | default({'ActiveState': 'inactive'})).ActiveState not in ['active', 'activating', 'deactivating', 'reloading'] }}"
+  retries: 360
+  delay: 5
   failed_when: false
   check_mode: false
-  when: provisioning_controller_host_service_before.status is defined and provisioning_controller_host_service_before.status.ActiveState == 'active'
-
-- name: Require a controller that was running to be running after the move, or keep the old copies
-  ansible.builtin.assert:
-    that:
-      - provisioning_controller_host_service_after.status is defined
-      - provisioning_controller_host_service_after.status.ActiveState == 'active'
-    quiet: true
-    fail_msg: The controller was running before its files moved and is not running after the restart. The copies it read before are kept.
-  when: provisioning_controller_host_service_before.status is defined and provisioning_controller_host_service_before.status.ActiveState == 'active'
+  when:
+    - provisioning_controller_host_account_present
+    - not ansible_check_mode
 
 # The copies the controller read before the move, in the account's inputs folder. Removed only when
 # config.json names the new paths, and the secrets copy only once the new secrets file is written.

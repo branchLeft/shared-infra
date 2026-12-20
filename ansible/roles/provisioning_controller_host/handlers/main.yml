@@ -10,12 +10,3 @@
   # In check mode the unit is not installed, so there is nothing to restart: the same guard as the
   # relay's other tasks that name an installed unit.
   when: not ansible_check_mode
-
-- name: Restart the provisioning controller
-  ansible.builtin.systemd_service:
-    name: '{{ provisioning_controller_host_service_unit }}'
-    state: restarted
-  when:
-    - not ansible_check_mode
-    - provisioning_controller_host_service_before.status is defined
-    - provisioning_controller_host_service_before.status.ActiveState == 'active'
