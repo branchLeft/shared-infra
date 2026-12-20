@@ -64,12 +64,19 @@ def accepted_pin(line: str) -> tuple[int, int, int] | None:
 
 
 def committed_pin() -> tuple[str, str]:
-    """The committed caller's ref and the rest of its `uses:` line after the ref (its comment)."""
+    """The committed caller's ref and the rest of its `uses:` line after the ref (its comment).
+
+    Raises:
+        AssertionError: the committed caller has no `uses:` line for the drift check.
+    """
     for line in (REPO_ROOT / CALLER).read_text(encoding="utf-8").splitlines():
         if line.lstrip().startswith("uses: " + CALLER_PREFIX):
             ref, _, rest = line.split(CALLER_PREFIX, 1)[1].partition(" ")
             return ref, (" " + rest if rest else "")
-    raise AssertionError(f"{CALLER} has no uses: line for the drift check")
+    message = f"{CALLER} has no uses: line for the drift check"
+    raise AssertionError(message)
+
+
 TOP_KEYS = frozenset({"name", "on", "permissions", "jobs"})
 JOB_KEYS = frozenset({"uses", "with", "secrets"})
 FLOOR = max(MIN_RELEASE, PLAN_ENVIRONMENT_RELEASE)
