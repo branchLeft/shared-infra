@@ -23,6 +23,52 @@
   loop_control:
     label: '{{ item.name | default("?") }}'
 
+# The controller's group is made here when an entry names it. On a rebuilt host this role runs long
+# before provisioning_controller_host, which makes the same system group with the same arguments, so
+# whichever runs first leaves the other nothing to change. Without it the first apply would stop at
+# the install, once the group was needed and not there yet.
+- name: Make the controller's group when an entry names it
+  ansible.builtin.group:
+    name: provisioning-controller
+    system: true
+  when: host_age_identity_sealed | selectattr('group', 'equalto', 'provisioning-controller') | list | length > 0
+
+# Before anything is copied or opened: every owner and group an entry names must be on this host. The
+# closed list lets in two groups and one owner, so this is a second wall, kept because the installed
+# file takes its owner and group from the entry and a name that is not here would otherwise leave a
+# file nobody meant to leave.
+- name: Look up each owner an entry names on this host
+  ansible.builtin.getent:
+    database: passwd
+    key: '{{ item }}'
+    fail_key: false
+  loop: '{{ host_age_identity_sealed | map(attribute="owner") | unique | list }}'
+  register: host_age_identity_owners
+  when: not ansible_check_mode
+
+- name: Look up each group an entry names on this host
+  ansible.builtin.getent:
+    database: group
+    key: '{{ item }}'
+    fail_key: false
+  loop: '{{ host_age_identity_sealed | map(attribute="group") | unique | list }}'
+  register: host_age_identity_groups
+  when: not ansible_check_mode
+
+- name: Refuse an entry whose owner or group is not on this host, before anything is opened
+  ansible.builtin.assert:
+    that:
+      - >-
+        host_age_identity_owners.results | selectattr('ansible_facts.getent_passwd', 'none') | list | length == 0
+      - >-
+        host_age_identity_groups.results | selectattr('ansible_facts.getent_group', 'none') | list | length == 0
+    quiet: true
+    fail_msg: >-
+      A sealed entry names an owner or a group that this host does not have, so nothing was opened:
+      owners {{ host_age_identity_owners.results | selectattr('ansible_facts.getent_passwd', 'none') | map(attribute='item') | list }},
+      groups {{ host_age_identity_groups.results | selectattr('ansible_facts.getent_group', 'none') | map(attribute='item') | list }}.
+  when: not ansible_check_mode
+
 # Traverse only: the values inside carry their own owner, group and mode.
 - name: Make the folder the sealed values are installed into
   ansible.builtin.file:
@@ -43,6 +89,26 @@
         group: root
         mode: '0700'
       # Made and removed on every run, so it is never a change to report.
+      changed_when: false
+
+    # A value is never made at its destination. It is made in a root-only folder of its own, with its
+    # final owner, group and mode, and renamed into place (same filesystem, so one atomic step). The
+    # folder holds nothing a stranger can open, so no account sees a value before it has its final
+    # attributes, and a stop between the write and the rename leaves nothing at the destination. A
+    # leftover folder from a stop is removed first.
+    - name: Remove a staging folder a stopped run left behind
+      ansible.builtin.file:
+        path: '{{ host_age_identity_stage_dir }}'
+        state: absent
+      changed_when: false
+
+    - name: Make the staging folder, root-only, beside the destinations
+      ansible.builtin.file:
+        path: '{{ host_age_identity_stage_dir }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
       changed_when: false
 
     - name: Copy each sealed file into the identity's directory
@@ -150,23 +216,23 @@
           These sealed values are empty, so nothing was installed:
           {{ host_age_identity_size.results | rejectattr('stat.size', 'gt', 0) | map(attribute='item.item.name') | list }}.
 
-    - name: Install each decrypted value with its own owner, group and mode
-      ansible.builtin.copy:
-        src: '{{ host_age_identity_work_dir }}/{{ item.item.name }}.plain'
-        remote_src: true
-        dest: '{{ item.item.dest }}'
-        owner: '{{ item.item.owner }}'
-        group: '{{ item.item.group }}'
-        mode: '{{ item.item.mode }}'
+    - name: Install each decrypted value through the staging folder, with its own owner, group and mode
+      ansible.builtin.include_tasks: _install_one.yml
       loop: '{{ host_age_identity_plain.results }}'
       loop_control:
-        label: '{{ item.item.name }}'
-      no_log: true
-      diff: false
+        loop_var: host_age_identity_one
+        label: '{{ host_age_identity_one.item.name }}'
   always:
     - name: Remove the working folder and every file in it, whether or not anything was installed
       ansible.builtin.file:
         path: '{{ host_age_identity_work_dir }}'
+        state: absent
+      changed_when: false
+      check_mode: false
+
+    - name: Remove the staging folder, whether or not anything was installed
+      ansible.builtin.file:
+        path: '{{ host_age_identity_stage_dir }}'
         state: absent
       changed_when: false
       check_mode: false

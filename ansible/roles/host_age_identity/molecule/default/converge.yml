@@ -218,9 +218,55 @@
             not (host_age_identity_bytes.stderr is search('^OK$', multiline=True))
           when: not ansible_check_mode
 
-        - name: Make the group the controller's entry names
-          ansible.builtin.group:
-            name: provisioning-controller
+        # As control_plane leaves it on ops1: other accounts may enter /etc/branchleft, so a value's own
+        # attributes are all that keep them out.
+        - name: Open /etc/branchleft to traversal, as it is on ops1
+          ansible.builtin.file:
+            path: /etc/branchleft
+            state: directory
+            owner: root
+            group: root
+            mode: '0755'
+
+        # The group the controller's entry names is NOT made here: on a rebuilt host it does not exist yet
+        # when this role runs, so the role must make it (or refuse by name) and never leave a value open.
+        - name: Refuse a scenario in which the controller's group already exists
+          ansible.builtin.command:
+            argv: [getent, group, provisioning-controller]
+          register: host_age_identity_group_before
+          changed_when: false
+          failed_when: host_age_identity_group_before.rc == 0
+          when: not host_age_identity_orphan_marker.stat.exists
+
+        - name: Keep an ordinary account's eyes on every sealed destination while the role installs
+          ansible.builtin.copy:
+            dest: /tmp/host-age-watch.py
+            mode: '0644'
+            content: |
+              import os, sys, time
+              names = ["e2e-root", "e2e-ctl"]
+              end = time.time() + float(sys.argv[1])
+              seen = []
+              while time.time() < end:
+                  for name in names:
+                      try:
+                          with open("/etc/branchleft/sealed/" + name, "rb") as handle:
+                              if handle.read(1):
+                                  seen.append(name)
+                      except OSError:
+                          pass
+                  if seen:
+                      break
+              open("/tmp/watch.result", "w").write(",".join(seen) + "\n")
+
+        - name: Start the watcher as an ordinary account
+          ansible.builtin.command:
+            argv: [runuser, -u, nobody, --, python3, /tmp/host-age-watch.py, '25']
+          async: 60
+          poll: 0
+          register: host_age_identity_watch
+          changed_when: false
+          when: not host_age_identity_orphan_marker.stat.exists
 
         - name: Seal the made-up value once for each access
           ansible.builtin.command:
@@ -268,6 +314,60 @@
                 owner: root
                 group: provisioning-controller
                 mode: '0640'
+
+        - name: Wait for the watcher
+          ansible.builtin.async_status:
+            jid: '{{ host_age_identity_watch.ansible_job_id }}'
+          register: host_age_identity_watch_done
+          until: host_age_identity_watch_done.finished
+          retries: 40
+          delay: 1
+          when: not host_age_identity_orphan_marker.stat.exists
+
+        - name: Read what the watcher saw
+          ansible.builtin.slurp:
+            src: /tmp/watch.result
+          register: host_age_identity_watch_seen
+          when: not host_age_identity_orphan_marker.stat.exists
+
+        - name: Refuse any moment at which an ordinary account could read a value
+          ansible.builtin.assert:
+            that:
+              - (host_age_identity_watch_seen.content | b64decode | trim) == ''
+            quiet: true
+            fail_msg: An ordinary account read a sealed value while the role was installing it.
+          when: not host_age_identity_orphan_marker.stat.exists
+
+        - name: Look at the installed values and the staging folder
+          ansible.builtin.stat:
+            path: '{{ item }}'
+          loop:
+            - /etc/branchleft/sealed/e2e-root
+            - /etc/branchleft/sealed/e2e-ctl
+            - /etc/branchleft/sealed/.staging
+          register: host_age_identity_after
+
+        - name: Refuse a value that is not the entry's own attributes, or a staging folder left behind
+          ansible.builtin.assert:
+            that:
+              - host_age_identity_after.results[0].stat.mode == '0600'
+              - host_age_identity_after.results[0].stat.gr_name == 'root'
+              - host_age_identity_after.results[1].stat.mode == '0640'
+              - host_age_identity_after.results[1].stat.gr_name == 'provisioning-controller'
+              - not host_age_identity_after.results[2].stat.exists
+            quiet: true
+            fail_msg: A value was installed with other attributes than its entry's, or the staging folder was left behind.
+
+        - name: Try to read each value as an ordinary account, which must fail for both
+          ansible.builtin.command:
+            argv: [runuser, -u, nobody, --, cat, '{{ item }}']
+          loop:
+            - /etc/branchleft/sealed/e2e-root
+            - /etc/branchleft/sealed/e2e-ctl
+          register: host_age_identity_stranger
+          changed_when: false
+          failed_when: host_age_identity_stranger.rc == 0
+          no_log: true
 
         # A file sealed for root, listed with the controller's group: the role must refuse it and install nothing.
         - name: Apply the role with a file whose access word differs from its entry

@@ -84,10 +84,10 @@ where ACCESS is `root` or `provisioning-controller`. Then the owner commits the 
 word is the entry's group, so a file sealed as `root` and listed with the controller's group (or the other
 way round) is refused by name before anything is installed.
 
-**Decrypting (on the host).** The role makes `/etc/branchleft/sealed/` (root, mode 0711: traverse only; each
+**Decrypting (on the host).** When an entry names the controller's group the role makes that system group first (`provisioning_controller_host` makes the same group later, with the same arguments), and any owner or group an entry names that the host does not have is refused by name before anything is opened. The role makes `/etc/branchleft/sealed/` (root, mode 0711: traverse only; each
 value carries its own owner, group and mode). It copies each file, decrypts it with the identity into a
 root-only folder under `/run` (memory), checks the access word, drops that line, refuses an empty value,
-installs the value at `dest`, and removes the folder in an `always` section, so a refusal or a failure for
+makes the value in a root-only staging folder (`/etc/branchleft/sealed/.staging`, 0700) with its entry's final owner, group and mode, and renames it to `dest` (one step on one filesystem), so no account can read a value at any moment and a stop between the write and the rename leaves nothing at `dest`; and removes the folder in an `always` section, so a refusal or a failure for
 one entry leaves no plaintext. A file this identity does not open is refused by name, and nothing is
 installed for it. Nothing here runs in check mode. No task prints or logs a value (`no_log`, `diff:
 false`). Values are bytes: a trailing newline or a non-text byte is kept.

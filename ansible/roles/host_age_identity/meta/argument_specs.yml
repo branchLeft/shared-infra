@@ -40,6 +40,11 @@ argument_specs:
         required: false
         default: /run/branchleft-sealed-work
         description: Root-only folder in memory where sealed values are decrypted; removed before the role ends.
+      host_age_identity_stage_dir:
+        type: str
+        required: false
+        default: /etc/branchleft/sealed/.staging
+        description: Root-only folder beside the destinations where a value is made with its final attributes and renamed into place.
       host_age_identity_owner:
         type: str
         required: false
