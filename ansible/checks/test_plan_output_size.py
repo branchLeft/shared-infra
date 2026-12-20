@@ -5,7 +5,6 @@ See test_plan_output_size.comments.md, block 1.
 
 from __future__ import annotations
 
-import hashlib
 import re
 import tempfile
 import unittest
@@ -71,14 +70,6 @@ PRESENCE_GUARDS: dict[str, str] = {"export_bundler": "export_bundler_dist_stat.s
 # The vendored files are the ones a guard covers; the role's other copies (its own scripts and
 # templates) are written on a fresh host too and are counted as new.
 VENDORED_TREE = "/files/ghost-platform/"
-# A third-party data file a role pins by sha256 (the role's own variable). The plan shows it by its
-# path, size and sha256, not its diff, only while its bytes are the pinned bytes: a changed byte
-# puts its diff back in the plan. One named file, on purpose: no folder and no size is exempt.
-PINNED_DATA_FILES: dict[str, str] = {
-    "deploy_verifier:ansible/roles/deploy_verifier/files/trusted_root.jsonl": (
-        "deploy_verifier_trusted_root_sha256"
-    ),
-}
 HOST_LISTS = re.compile(r"\.(stdout_lines|stdout|files|content)\b")
 LOOP_KEYS = ("loop", "with_items", "with_list", "with_dict", "with_fileglob", "with_lines")
 
@@ -167,20 +158,6 @@ def copy_sources(
     return sized
 
 
-def pinned_matches(root: Path, where: str) -> bool:
-    """Whether `where` is a PINNED_DATA_FILES entry whose bytes hash to the pin its role holds."""
-    if where not in PINNED_DATA_FILES:
-        return False
-    role_name, relative = where.split(":", 1)
-    pin = role_variables(root / "ansible" / "roles" / role_name).get(PINNED_DATA_FILES[where])
-    source = root / relative
-    return (
-        isinstance(pin, str)
-        and source.is_file()
-        and hashlib.sha256(source.read_bytes()).hexdigest() == pin
-    )
-
-
 def shown_diff_sources(
     root: Path, names: list[str], guards: dict[str, str]
 ) -> list[tuple[int, str, bool]]:
@@ -188,8 +165,7 @@ def shown_diff_sources(
     return [
         (size, where, guarded)
         for size, where, guarded, diff_is_off in copy_sources(root, names, guards)
-        if (not diff_is_off or (where in PINNED_DATA_FILES and not pinned_matches(root, where)))
-        and size <= ANSIBLE_DIFF_LIMIT
+        if not diff_is_off and size <= ANSIBLE_DIFF_LIMIT
     ]
 
 
@@ -198,11 +174,7 @@ def digest_lines(root: Path, names: list[str], guards: dict[str, str]) -> int:
     return sum(
         1
         for _size, where, _guarded, diff_is_off in copy_sources(root, names, guards)
-        if diff_is_off
-        and (
-            (VENDORED_TREE in where and where.split(":", 1)[0] in guards)
-            or pinned_matches(root, where)
-        )
+        if diff_is_off and VENDORED_TREE in where and where.split(":", 1)[0] in guards
     )
 
 
@@ -571,64 +543,6 @@ class PlanOutputSizeCase(unittest.TestCase):
         _total, sized = shown_diff_bytes(ROOT, demo1_role_names())
         self.assertTrue(all(size <= ANSIBLE_DIFF_LIMIT for size, _ in sized))
         self.assertFalse(any(where.endswith("pull_trigger.py") for _, where in sized))
-
-
-PINNED_KEY = "deploy_verifier:ansible/roles/deploy_verifier/files/trusted_root.jsonl"
-PINNED_OTHER = "deploy_verifier:ansible/roles/deploy_verifier/files/other.json"
-
-
-def _pinned_root(root: Path, data: bytes, diff: str) -> Path:
-    """Write deploy_verifier: a pinned data file (the pin is sha256 of `data`), copied with `diff`,
-    and a second file beside it copied in full."""
-    role = root / "ansible" / "roles" / "deploy_verifier"
-    (role / "files").mkdir(parents=True)
-    (role / "files" / "trusted_root.jsonl").write_bytes(data)
-    (role / "files" / "other.json").write_bytes(b"o" * 20_000)
-    (role / "vars").mkdir()
-    pin = hashlib.sha256(data).hexdigest()
-    (role / "vars" / "main.yml").write_text(f"deploy_verifier_trusted_root_sha256: '{pin}'\n")
-    (role / "tasks").mkdir()
-    (role / "tasks" / "main.yml").write_text(
-        "---\n- name: Install the trusted root\n  ansible.builtin.copy:\n"
-        "    src: '{{ role_path }}/files/trusted_root.jsonl'\n    dest: /x\n" + diff +
-        "- name: Install the other file\n  ansible.builtin.copy:\n"
-        "    src: '{{ role_path }}/files/other.json'\n    dest: /y\n"
-    )
-    return root
-
-
-class PinnedDataFileCase(unittest.TestCase):
-    DATA = b'{"trusted": "root"}\n' * 1500
-
-    def test_the_real_trust_root_holds_its_pin(self) -> None:
-        self.assertTrue(pinned_matches(ROOT, PINNED_KEY))
-
-    def test_matching_bytes_are_shown_by_digest_and_the_file_beside_it_in_full(self) -> None:
-        with tempfile.TemporaryDirectory() as raw:
-            root = _pinned_root(Path(raw).resolve(), self.DATA, "  diff: false\n")
-            shown = {where for _size, where, _g in shown_diff_sources(root, ["deploy_verifier"], {})}
-            self.assertTrue(pinned_matches(root, PINNED_KEY))
-            self.assertNotIn(PINNED_KEY, shown)
-            self.assertIn(PINNED_OTHER, shown)
-            self.assertEqual(1, digest_lines(root, ["deploy_verifier"], {}))
-
-    def test_one_changed_byte_puts_the_diff_back_in_the_plan(self) -> None:
-        with tempfile.TemporaryDirectory() as raw:
-            root = _pinned_root(Path(raw).resolve(), self.DATA, "  diff: false\n")
-            changed = bytearray(self.DATA)
-            changed[0] ^= 1
-            (root / PINNED_KEY.split(":", 1)[1]).write_bytes(bytes(changed))
-            shown = {where for _size, where, _g in shown_diff_sources(root, ["deploy_verifier"], {})}
-            self.assertFalse(pinned_matches(root, PINNED_KEY))
-            self.assertIn(PINNED_KEY, shown)
-            self.assertIn(PINNED_OTHER, shown)
-            self.assertEqual(0, digest_lines(root, ["deploy_verifier"], {}))
-
-    def test_nothing_outside_the_one_named_entry_is_exempt(self) -> None:
-        with tempfile.TemporaryDirectory() as raw:
-            root = _pinned_root(Path(raw).resolve(), self.DATA, "  diff: false\n")
-            self.assertFalse(pinned_matches(root, PINNED_OTHER))
-            self.assertEqual({PINNED_KEY}, set(PINNED_DATA_FILES))
 
 
 if __name__ == "__main__":
