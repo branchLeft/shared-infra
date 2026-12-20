@@ -6,11 +6,15 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 import branchleft_deploy as bd
 
 DIGEST = hashlib.sha256(b"a manifest the record is about").hexdigest()
 IMAGE = f"ghcr.io/branchleft/ghost-tenant@sha256:{DIGEST}"
+
+
+PORTAL = "ghcr.io/branchleft/portal-apps@sha256:" + DIGEST
 
 
 class RecordGateTests(unittest.TestCase):
@@ -62,3 +66,27 @@ class RecordGateTests(unittest.TestCase):
             {"digest": f"sha256:{DIGEST}", "verdict": "pass", "reason": "x"}
         )
         bd.require_passing_record(IMAGE, config_dir=self.config)
+
+    def test_an_image_other_than_the_customer_site_is_not_gated(self) -> None:
+        # prefetch writes records only for ghost-tenant; every other registered image passes through.
+        self.assertIsNone(bd.require_passing_record(PORTAL, config_dir=self.config))
+
+    def deploy_refused_or_not(self, image: str) -> str:
+        stack_dir = os.path.join(self.directory.name, "opt")
+        os.makedirs(stack_dir)
+        with mock.patch.object(bd, "verify_attestation", return_value=True):
+            try:
+                bd.deploy("site", image, config_dir=self.config, stack_dir=stack_dir, run=None)
+            except bd.DeployError as error:
+                return str(error)
+        return "passed the gate"
+
+    def test_deploy_refuses_a_customer_site_with_no_record_before_anything_else(self) -> None:
+        self.assertIn("no-record", self.deploy_refused_or_not(IMAGE))
+
+    def test_deploy_lets_a_customer_site_with_a_passing_record_on_to_the_compose_check(self) -> None:
+        self.write_record({"digest": f"sha256:{DIGEST}", "verdict": "pass", "reason": "x"})
+        self.assertIn("no compose file", self.deploy_refused_or_not(IMAGE))
+
+    def test_deploy_does_not_gate_a_portal_image_with_no_record(self) -> None:
+        self.assertIn("no compose file", self.deploy_refused_or_not(PORTAL))

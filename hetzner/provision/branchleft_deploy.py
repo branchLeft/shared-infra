@@ -443,6 +443,7 @@ def compose_file_path(stack: str, stack_dir: str = STACK_DIR) -> str:
 
 
 ATTESTATION_RECORD_FOLDER = "tenant-attestation"
+CUSTOMER_SITE_IMAGE = "ghcr.io/branchleft/ghost-tenant"
 ATTESTATION_SWITCH = "tenant-attestation/enabled"
 
 
@@ -457,6 +458,9 @@ def require_passing_record(image: str, *, config_dir: str = CONFIG_DIR) -> None:
         DeployError: the switch is on and the record for this digest is missing, unreadable, for
             another digest, or a failure.
     """
+    if image.partition("@")[0] != CUSTOMER_SITE_IMAGE:
+        # prefetch writes a record only for the customer site image; no other image is gated.
+        return
     if not os.path.lexists(os.path.join(config_dir, ATTESTATION_SWITCH)):
         return
     digest = image.partition("@sha256:")[2]
