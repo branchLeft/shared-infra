@@ -1,0 +1,11 @@
+{
+  "slug": "example-tenant",
+  "promotion_id": "promo-2026",
+  "attempt_id": "attempt-1",
+  "approval_id": "approval-88",
+  "expires_at": "2026-12-21T11:00:00Z",
+  "recipient": "age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq",
+  "signer": "tenant-host",
+  "signer_public_line": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKEz13eucLTiJJRSdwNteVvGLJ5KN4tnlBoJB/4GOWNK",
+  "signature": "LS0tLS1CRUdJTiBTU0ggU0lHTkFUVVJFLS0tLS0KVTFOSVUwbEhBQUFBQVFBQUFETUFBQUFMYzNOb0xXVmtNalUxTVRrQUFBQWdvVFBYZDY1d3RPSWtsRkozQTIxNVc4WXNuawpvM2kyZVVHZ2tIL2dZNVkwb0FBQUFZWW5KaGJtTm9iR1ZtZEMxMFpXNWhiblF0YVcxd2IzSjBBQUFBQUFBQUFBWnphR0UxCk1USUFBQUJUQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBUUxmS0llREtxS0hTVWVqS1F5Y0FWbXZzOFVlQk8raHZ1NmJkT0MKd0xGdzlpeGdITW1nb1MwcVZtUC9xNUpDazZXQWt5bFFMbkljWWJEOTlOeXEwUmJnST0KLS0tLS1FTkQgU1NIIFNJR05BVFVSRS0tLS0tCg=="
+}
