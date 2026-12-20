@@ -51,4 +51,4 @@ argument_specs:
         default: []
         description: >-
           Values sealed to this host, one entry each with name, src (age ciphertext under the role's
-          files/) and dest (the root-only file the decrypted value is written to).
+          files/), dest (/etc/branchleft/sealed/<name>), owner, group and mode from the closed list.

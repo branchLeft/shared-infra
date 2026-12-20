@@ -239,20 +239,32 @@ class SealedValueTests(unittest.TestCase):
         self.assertEqual(argv[1], "-d")
 
     def test_a_refusal_names_the_files_and_never_a_value(self) -> None:
-        refusals = [
+        refusals = [t for t in self._tasks() if "ansible.builtin.assert" in t]
+        self.assertEqual(len(refusals), 2)
+        decrypt_refusal = str(cast(dict[str, object], refusals[1]["ansible.builtin.assert"])["fail_msg"])
+        self.assertIn("item.name", decrypt_refusal)
+        self.assertNotIn("stdout", decrypt_refusal)
+
+    def test_the_closed_list_is_checked_before_anything_is_copied(self) -> None:
+        tasks = self._tasks()
+        first = tasks[0]
+        self.assertIn("ansible.builtin.assert", first)
+        checks = " ".join(str(c) for c in cast(dict[str, object], first["ansible.builtin.assert"])["that"])
+        self.assertIn("root', 'provisioning-controller", checks.replace('"', "'"))
+        self.assertIn("'0640'", checks)
+
+    def test_each_value_is_installed_with_its_own_attributes_and_no_log(self) -> None:
+        installs = [
             t
             for t in self._tasks()
-            if "ansible.builtin.assert" in t
+            if "ansible.builtin.copy" in t
+            and cast(dict[str, object], t["ansible.builtin.copy"]).get("remote_src") is True
         ]
-        self.assertEqual(len(refusals), 1)
-        message = str(cast(dict[str, object], refusals[0]["ansible.builtin.assert"])["fail_msg"])
-        self.assertIn("item.name", message)
-        self.assertNotIn("stdout", message)
-
-    def test_a_value_is_written_only_by_a_no_log_copy(self) -> None:
-        writes = [t for t in self._tasks() if "ansible.builtin.copy" in t and "content" in cast(dict[str, object], t["ansible.builtin.copy"])]
-        self.assertEqual(len(writes), 1)
-        self.assertIs(writes[0].get("no_log"), True)
+        self.assertEqual(len(installs), 1)
+        self.assertIs(installs[0].get("no_log"), True)
+        args = cast(dict[str, object], installs[0]["ansible.builtin.copy"])
+        self.assertEqual(args["owner"], "{{ item.item.owner }}")
+        self.assertEqual(args["mode"], "{{ item.item.mode }}")
 
 
 class SealedRoundTripTests(unittest.TestCase):

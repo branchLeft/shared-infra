@@ -15,6 +15,6 @@ host_age_identity_package: age
 host_age_identity_owner: root
 host_age_identity_group: root
 # Values sealed to this host's public key, one entry each: name, src (a file under the role's files/,
-# age ciphertext) and dest (where the decrypted value is written, root-only). Empty, the default, means
-# nothing is copied or decrypted.
+# age ciphertext), dest (/etc/branchleft/sealed/<name>), owner, group and mode from the closed list in
+# tasks/_sealed.yml (README, "Sealed values"). Empty, the default, means nothing is copied or decrypted.
 host_age_identity_sealed: []

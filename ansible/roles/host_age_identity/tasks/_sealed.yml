@@ -1,7 +1,23 @@
-# Values the owner sealed to this host's public key. Each file is age ciphertext, committed under the
-# role's files/ directory, so copying it is safe. This host decrypts it with the identity it made, and
-# writes the value root-only. A file this host's identity does not open (sealed to another host, or
-# damaged) is refused by name, and nothing is written for it. No task here prints a value (ANS-16).
+# Values the owner sealed to this host's public key (ansible/tools/seal_host_value.py). Each entry is
+# age ciphertext committed under files/, so copying it is safe. The entry states its own owner, group and
+# mode, from a closed list that the first task checks: never wider than one group's read. This host
+# decrypts with the identity it made, straight to a root-only working file, and installs the value with
+# those attributes. A file this identity does not open is refused by name and nothing is installed for
+# it. The value never goes through a variable or a log (no_log, diff: false), so newlines survive.
+- name: Refuse a sealed entry whose access, destination or name is outside the closed list
+  ansible.builtin.assert:
+    that:
+      - item.name is match('^[a-z][a-z0-9-]{0,62}$')
+      - item.dest == '/etc/branchleft/sealed/' ~ item.name
+      - >-
+        [item.owner, item.group, item.mode] in
+        [['root', 'root', '0600'], ['root', 'provisioning-controller', '0640']]
+    quiet: true
+    fail_msg: 'sealed entry {{ item.name | default("?") }} is outside the closed list (name, dest, owner, group, mode)'
+  loop: '{{ host_age_identity_sealed }}'
+  loop_control:
+    label: '{{ item.name | default("?") }}'
+
 - name: Copy each sealed file into the identity's directory
   ansible.builtin.copy:
     src: '{{ item.src }}'
@@ -14,13 +30,15 @@
     label: '{{ item.name }}'
   when: not ansible_check_mode
 
-- name: Decrypt each sealed value with this host's identity
+- name: Decrypt each sealed value to a root-only working file with this host's identity
   ansible.builtin.command:
     argv:
       - age
       - -d
       - -i
       - '{{ host_age_identity_file }}'
+      - -o
+      - '{{ host_age_identity_dir }}/{{ item.name }}.plain'
       - '{{ host_age_identity_dir }}/{{ item.name }}.age'
   loop: '{{ host_age_identity_sealed }}'
   loop_control:
@@ -39,18 +57,30 @@
       - host_age_identity_plain.results | selectattr('rc', 'ne', 0) | list | length == 0
     quiet: true
     fail_msg: >-
-      These sealed values are not encrypted to this host's key, or are damaged, so nothing was written
+      These sealed values are not encrypted to this host's key, or are damaged, so nothing was installed
       for them: {{ host_age_identity_plain.results | selectattr('rc', 'ne', 0) | map(attribute='item.name') | list }}.
-      Seal them to this host's public key (host-look host-age-key) and commit the new files.
+      Seal them with ansible/tools/seal_host_value.py and commit the new files.
   when: not ansible_check_mode
 
-- name: Write each decrypted value root-only
+- name: Install each decrypted value with its own owner, group and mode
   ansible.builtin.copy:
-    content: '{{ item.stdout }}'
+    src: '{{ host_age_identity_dir }}/{{ item.item.name }}.plain'
+    remote_src: true
     dest: '{{ item.item.dest }}'
-    owner: root
-    group: root
-    mode: '0600'
+    owner: '{{ item.item.owner }}'
+    group: '{{ item.item.group }}'
+    mode: '{{ item.item.mode }}'
+  loop: '{{ host_age_identity_plain.results }}'
+  loop_control:
+    label: '{{ item.item.name }}'
+  no_log: true
+  diff: false
+  when: not ansible_check_mode
+
+- name: Remove each working file, whether or not it was installed
+  ansible.builtin.file:
+    path: '{{ host_age_identity_dir }}/{{ item.item.name }}.plain'
+    state: absent
   loop: '{{ host_age_identity_plain.results }}'
   loop_control:
     label: '{{ item.item.name }}'
