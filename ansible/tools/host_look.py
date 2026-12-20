@@ -268,6 +268,10 @@ DIGEST_FIELDS: Final[Mapping[str, str]] = {
     "/usr/local/sbin/branchleft-demo-egress": "demo_egress_script",
     "/etc/systemd/system/branchleft-demo-egress.service": "unit_file_demo_egress",
     "/opt/branchleft/mail-spool/compose.yml": "mail_spool_compose",
+    # edge-t: the tenant edge's compose file, byte-copied by `edge_stack` from
+    # `hetzner/edge-t/stack/compose.yml` (its `_deliver.yml` copy task), so the digest equals the
+    # sha256 of that file on the commit applied.
+    "/opt/branchleft/edge/compose.yml": "edge_t_compose",
     f"{DEMO_RELEASE_DIRECTORY}/demo_uid_claims.py": "demo_release_uid_claims",
     f"{DEMO_RELEASE_DIRECTORY}/health_router.py": "demo_release_health_router",
     f"{DEMO_RELEASE_DIRECTORY}/render_colour_units.py": "demo_release_render_colour_units",
@@ -377,6 +381,8 @@ DIGEST_DIRECTORIES: Final[frozenset[str]] = frozenset(
         "/opt/branchleft/db/provision",
         "/opt/branchleft/website",
         "/opt/branchleft/mail-spool",
+        # edge-t's compose project directory: one exact directory; its env files are in /etc.
+        "/opt/branchleft/edge",
         # edge1's monitoring stack: two exact directories, never the stack's root or the siblings
         # that hold credentials (`ntfy`, `grafana`).
         "/opt/branchleft/monitoring/alertmanager",
