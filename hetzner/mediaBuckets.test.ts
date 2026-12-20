@@ -53,10 +53,10 @@ describe('lifecycle', () => {
   it('expires noncurrent versions after 30 days and aborts incomplete uploads after 7', () => {
     const [rule] = mediaLifecycleRules();
     expect(rule.id).toBe(LIFECYCLE_RULE_ID);
-    expect(rule.status).toBe('Enabled');
-    expect(rule.filter).toEqual({ prefix: '' });
-    expect(rule.noncurrentVersionExpiration).toEqual({ noncurrentDays: 30 });
-    expect(rule.abortIncompleteMultipartUpload).toEqual({ daysAfterInitiation: 7 });
+    expect(rule.enabled).toBe(true);
+    expect(rule.prefix).toBe('');
+    expect(rule.noncurrentVersionExpiration).toEqual({ days: 30 });
+    expect(rule.abortIncompleteMultipartUploadDays).toBe(7);
   });
 });
 
