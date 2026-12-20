@@ -356,6 +356,16 @@ def exit_status_of(child_status: int) -> int:
     return EXIT_FAILED
 
 
+def stdout_line(text: str) -> None:
+    """The answer the controller reads from standard output, one line."""
+    print(text, flush=True)
+
+
+def stderr_line(text: str) -> None:
+    """The send's answer, on standard error: standard output carries the bundle itself."""
+    print(text, file=sys.stderr, flush=True)
+
+
 def syslog_line(text: str) -> None:
     """One line to the system log. Never the request, the recipient or the reference."""
     syslog.openlog(SYSLOG_IDENT, syslog.LOG_PID, syslog.LOG_AUTH)
@@ -396,7 +406,9 @@ def main() -> int:
     try:
         original = os.environ.get("SSH_ORIGINAL_COMMAND") or ""
         if original.startswith(f"{SEND_COMMAND_WORD} "):
-            return serve_send(os.environ, Paths(), sys.stdout.fileno(), syslog_line, _utc_now)
+            return serve_send(
+                os.environ, Paths(), sys.stdout.fileno(), syslog_line, _utc_now, stderr_line
+            )
         if original.startswith(f"{DISCARD_COMMAND_WORD} "):
             return discard_bundle(os.environ, Paths(), syslog_line, _utc_now)
         if original.startswith(f"{APPROVED_COMMAND_WORD} "):
@@ -407,6 +419,7 @@ def main() -> int:
                 run_child,
                 syslog_line,
                 lambda: datetime.datetime.now(UTC),
+                stdout_line,
             )
         return serve(os.environ, Paths(), run_child, syslog_line)
     except RefusalError as refusal:
@@ -652,6 +665,7 @@ def serve_approved(
     runner: Runner,
     log: Log,
     now: Callable[[], datetime.datetime],
+    answer: Callable[[str], None] | None = None,
 ) -> int:
     """Serve one approved export and return the exit status.
 
@@ -689,7 +703,11 @@ def serve_approved(
         log(f"started approved slot={request.slot} attempt={approved.attempt}")
         status = exit_status_of(runner(argv, CHILD_ENVIRONMENT))
         if status == EXIT_EXPORTED:
-            record_finished(paths, request.slot, approved.attempt, document, current, before, log)
+            figures = record_finished(
+                paths, request.slot, approved.attempt, document, current, before, log
+            )
+            if figures is not None and answer is not None:
+                answer(figures_line("export-finished", request.slot, approved.attempt, *figures))
         else:
             _discard_new_archives(paths, before)
         log(f"finished approved slot={request.slot} attempt={approved.attempt} status={status}")
@@ -887,14 +905,14 @@ def record_finished(
     finished: datetime.datetime,
     before: set[str],
     log: Log,
-) -> None:
+) -> tuple[int, str] | None:
     """Record the finished bundle the export just made: its path, size, sha256 and the approval's
     expiry. Exactly one new archive must exist; with none or several, no record is made and the
-    send verb has nothing to send for this attempt."""
+    send verb has nothing to send for this attempt. Returns the size and sha256 recorded, or None."""
     new = sorted(_archives(paths) - before)
     if len(new) != 1:
         log(f"no finished record slot={slot} attempt={attempt} archives={len(new)}")
-        return
+        return None
     bundle = f"{_out_dir(paths)}/{new[0]}"
     try:
         size, sha256 = _digest_file(bundle)
@@ -916,6 +934,13 @@ def record_finished(
         )
     except (OSError, FileExistsError):
         log(f"no finished record slot={slot} attempt={attempt} reason=record")
+        return None
+    return size, sha256
+
+
+def figures_line(verb: str, slot: str, attempt: str, size: int, sha256: str) -> str:
+    """The answer line the controller records before any transfer: fixed names, fixed order."""
+    return f"{verb} slot={slot} attempt={attempt} bundle_size={size} bundle_sha256={sha256}"
 
 
 def parse_send(original: str | None) -> SendRequest:
@@ -958,6 +983,7 @@ def serve_send(
     out_fd: int,
     log: Log,
     now: Callable[[], datetime.datetime],
+    answer: Callable[[str], None] | None = None,
 ) -> int:
     """Write the finished bundle of one promotion and attempt to `out_fd`, and return the status.
 
@@ -991,6 +1017,9 @@ def serve_send(
     size, sha256 = _digest_file(bundle)
     if size != record.get("bundle_size") or sha256 != record.get("bundle_sha256"):
         raise RefusalError("bundle-changed", EXIT_REFUSED)
+    if answer is not None:
+        # Before the first byte, so the controller has the size and sha256 recorded before the transfer.
+        answer(figures_line("send-bundle", request.slot, request.attempt, size, sha256))
     end = time.monotonic() + TRANSFER_SECONDS
     with open(bundle, "rb") as handle:
         for chunk in iter(lambda: handle.read(STREAM_CHUNK), b""):

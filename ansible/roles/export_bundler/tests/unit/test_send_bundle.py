@@ -230,5 +230,37 @@ class CleanUp(SendFixture):
         self.assertFalse(os.path.exists(bundle))
 
 
+
+class AnswerAndExpiry(SendFixture):
+    def test_the_send_answer_line_is_golden_and_comes_before_the_first_byte(self) -> None:
+        import hashlib
+
+        self.make_bundle()
+        answers: list[str] = []
+        read_end, write_end = os.pipe()
+        try:
+            entry.serve_send(
+                {"SSH_ORIGINAL_COMMAND": self.send_command()},
+                self.paths, write_end, self.log.append, lambda: NOW, answers.append,
+            )
+        finally:
+            os.close(write_end)
+        received = os.read(read_end, 1 << 20)
+        os.close(read_end)
+        digest = hashlib.sha256(PAYLOAD).hexdigest()
+        self.assertEqual(
+            [f"send-bundle slot={SLOT} attempt={ATTEMPT} bundle_size={len(PAYLOAD)} bundle_sha256={digest}"],
+            answers,
+        )
+        self.assertEqual(PAYLOAD, received)
+
+    def test_the_expiry_comes_from_the_finished_record_and_send_reads_no_approval(self) -> None:
+        import inspect
+
+        self.assertNotIn("stdin", inspect.signature(entry.serve_send).parameters)
+        self.make_bundle(expires="2026-12-20T10:45:00Z")
+        self.refused(self.send_command(), "expired")
+
+
 if __name__ == "__main__":
     unittest.main()
