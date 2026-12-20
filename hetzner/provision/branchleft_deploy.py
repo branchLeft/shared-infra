@@ -447,6 +447,18 @@ CUSTOMER_SITE_IMAGE = "ghcr.io/branchleft/ghost-tenant"
 ATTESTATION_SWITCH = "tenant-attestation/enabled"
 
 
+CUSTOMER_SITE_REFERENCE = re.compile(re.escape(CUSTOMER_SITE_IMAGE) + r"@sha256:[0-9a-f]{64}")
+
+
+def repository_name(image: str) -> str:
+    """The parsed repository of a reference: host without its port, then the path, no tag or digest."""
+    name = image.partition("@")[0]
+    host, _, path = name.partition("/")
+    if ":" in path.rpartition("/")[2]:
+        path = path.rpartition(":")[0]
+    return f"{host.partition(':')[0]}/{path}"
+
+
 def require_passing_record(image: str, *, config_dir: str = CONFIG_DIR) -> None:
     """With the offline switch on, refuse a deploy unless this digest has a passing record.
 
@@ -458,11 +470,16 @@ def require_passing_record(image: str, *, config_dir: str = CONFIG_DIR) -> None:
         DeployError: the switch is on and the record for this digest is missing, unreadable, for
             another digest, or a failure.
     """
-    if image.partition("@")[0] != CUSTOMER_SITE_IMAGE:
-        # prefetch writes a record only for the customer site image; no other image is gated.
-        return
     if not os.path.lexists(os.path.join(config_dir, ATTESTATION_SWITCH)):
         return
+    if repository_name(image) != CUSTOMER_SITE_IMAGE:
+        # prefetch writes a record only for the customer site image; no other image is gated.
+        return
+    if CUSTOMER_SITE_REFERENCE.fullmatch(image) is None:
+        raise DeployError(
+            f"reference-not-canonical: {image} is not {CUSTOMER_SITE_IMAGE}@sha256:<64 hex>; "
+            "the customer site is gated by its digest only"
+        )
     digest = image.partition("@sha256:")[2]
     path = os.path.join(config_dir, ATTESTATION_RECORD_FOLDER, f"{digest}.json")
     if not os.path.lexists(path):

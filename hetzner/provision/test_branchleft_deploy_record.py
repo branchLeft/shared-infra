@@ -90,3 +90,28 @@ class RecordGateTests(unittest.TestCase):
 
     def test_deploy_does_not_gate_a_portal_image_with_no_record(self) -> None:
         self.assertIn("no compose file", self.deploy_refused_or_not(PORTAL))
+
+    def test_a_tagged_customer_site_reference_is_refused_not_skipped(self) -> None:
+        tagged = f"ghcr.io/branchleft/ghost-tenant:latest@sha256:{DIGEST}"
+        with self.assertRaises(bd.DeployError) as caught:
+            bd.require_passing_record(tagged, config_dir=self.config)
+        self.assertIn("reference-not-canonical", str(caught.exception))
+
+    def test_a_customer_site_reference_with_a_registry_port_is_refused_not_skipped(self) -> None:
+        ported = f"ghcr.io:443/branchleft/ghost-tenant@sha256:{DIGEST}"
+        with self.assertRaises(bd.DeployError) as caught:
+            bd.require_passing_record(ported, config_dir=self.config)
+        self.assertIn("reference-not-canonical", str(caught.exception))
+
+    def test_a_tag_only_customer_site_reference_is_refused(self) -> None:
+        with self.assertRaises(bd.DeployError) as caught:
+            bd.require_passing_record(
+                "ghcr.io/branchleft/ghost-tenant:latest", config_dir=self.config
+            )
+        self.assertIn("reference-not-canonical", str(caught.exception))
+
+    def test_deploy_refuses_a_tagged_customer_site_reference_through_deploy(self) -> None:
+        self.assertIn(
+            "reference-not-canonical",
+            self.deploy_refused_or_not(f"ghcr.io/branchleft/ghost-tenant:latest@sha256:{DIGEST}"),
+        )
