@@ -96,8 +96,18 @@
       - demo1_edge_image in demo1_edge_image_inspect.stdout
     quiet: true
     fail_msg: >-
-      The pinned image {{ demo1_edge_image }} is not loaded on this host. The owner carries it on.
-      The role never pulls. Nothing was written to this host.
+      The pinned image {{ demo1_edge_image }} is not loaded on this host under its digest. The role
+      never pulls: the release carries the pinned image to the host. Nothing was written to this host.
+
+- name: Refuse the open switch without the release's provision directory
+  ansible.builtin.assert:
+    that:
+      - demo1_release_provision_dir is defined
+      - demo1_release_provision_dir | length > 0
+    quiet: true
+    fail_msg: >-
+      demo1_edge_open is true, but demo1_build did not export its provision directory. Nothing was written.
+  when: demo1_edge_open | bool
 
 - name: Make the directories Caddy and the live config live in
   ansible.builtin.file:
@@ -186,6 +196,29 @@
         state: absent
       changed_when: false
       when: not ansible_check_mode
+
+# Reached only when demo1_edge_open is true, after the candidate check above. The pinned go-live
+# program places the live Caddyfile, and it refuses (exit non-zero, nothing written) while any test
+# stand-in is loaded. That refusal stops the role here, with the program's own message.
+- name: Open the demo through the pinned go-live program
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -E
+      - -s
+      - -B
+      - '{{ demo1_release_provision_dir }}/demo_go_live.py'
+      - --broker-url
+      - '{{ demo1_edge_broker_url }}'
+      - --caddyfile
+      - '{{ demo1_edge_candidate }}'
+      - --install
+      - '{{ demo1_edge_live_caddyfile }}'
+  register: demo1_edge_go_live
+  changed_when: true
+  when:
+    - demo1_edge_open | bool
+    - not ansible_check_mode
 
 - name: Write the unit that runs the edge
   ansible.builtin.template:
