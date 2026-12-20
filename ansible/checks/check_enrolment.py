@@ -327,7 +327,11 @@ HOST_PLAY_VARS: dict[str, dict[str, object]] = {
     # notice states for server logs; test_tenant_host_monitoring.py holds the figure and
     # the ceiling.
     "dbt1": {"deploy_tooling_host_class": "internal", "host_baseline_journal_retention_days": 30},
-    "appt1": {"deploy_tooling_host_class": "internal", "host_baseline_journal_retention_days": 30},
+    "appt1": {
+        "deploy_tooling_host_class": "internal",
+        "host_baseline_journal_retention_days": 30,
+        "tenant_health_router_enabled": True,
+    },
     # mx1's jail has no ignoreip line (the opt-out of host_baseline). The pin is here, and the
     # playbook must carry the same value (R2 holds it exactly).
     "mx1": {"host_baseline_fail2ban_ignoreip_none": True},
