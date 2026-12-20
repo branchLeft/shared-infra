@@ -57,6 +57,10 @@ def _command(path: Path) -> list[str]:
     return [str(w) for w in cast(list[object], _services(path)["db"]["command"])]
 
 
+# What a partial override says again, so the file read alone is as locked down as the base.
+LOCK_DOWN = ("read_only", "cap_drop", "security_opt", "mem_limit", "pids_limit", "cpus")
+
+
 class SwitchTests(unittest.TestCase):
     """One switch, one home, off, and not the controller's."""
 
@@ -257,8 +261,19 @@ class OverrideTests(unittest.TestCase):
         self.assertEqual({"services", "secrets"}, set(_mapping(override)))
         services = _services(override)
         self.assertEqual({"db", "provisioning"}, set(services))
-        self.assertEqual({"command", "volumes"}, set(services["db"]))
-        self.assertEqual({"environment", "volumes", "secrets"}, set(services["provisioning"]))
+        self.assertEqual({"command", "volumes", *LOCK_DOWN}, set(services["db"]))
+        self.assertEqual(
+            {"environment", "volumes", "secrets", *LOCK_DOWN}, set(services["provisioning"])
+        )
+
+    def test_each_variant_says_the_base_services_lock_down_again_unchanged(self) -> None:
+        for name in ("compose.override.api.yml", "compose.override.controller-api.yml"):
+            services = _services(CONTROLLER_STACK / name)
+            for service in ("db", "provisioning"):
+                for key in LOCK_DOWN:
+                    self.assertEqual(
+                        self.base[service][key], services[service][key], f"{name} {service} {key}"
+                    )
 
     def test_the_commands_are_the_base_command_plus_the_one_setting(self) -> None:
         base = [str(w) for w in cast(list[object], self.base["db"]["command"])]
