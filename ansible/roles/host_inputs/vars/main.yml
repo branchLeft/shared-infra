@@ -61,6 +61,13 @@ host_inputs_required_by_host:
     - backup_worker_s3_access_key_id
     - backup_worker_s3_secret_access_key
     - backup_worker_tenants
+    - tenant_backup_enrol_spare_bucket
+    - tenant_backup_enrol_spare_endpoint
+    - tenant_backup_enrol_spare_region
+    - tenant_backup_enrol_spare_access_key_id
+    - tenant_backup_enrol_spare_secret_access_key
+    - tenant_backup_enrol_wrapping_recipient
+    - tenant_backup_enrol_wrapping_sha256
     - backup_restore_state_copy_recipient
     - backup_restore_state_copy_dest_access_key_id
     - backup_restore_state_copy_estate_bucket
@@ -132,6 +139,13 @@ host_inputs_escrow_by_host:
     backup_worker_s3_access_key_id: all
     backup_worker_s3_secret_access_key: all
     backup_worker_tenants: all
+    tenant_backup_enrol_spare_bucket: all
+    tenant_backup_enrol_spare_endpoint: all
+    tenant_backup_enrol_spare_region: all
+    tenant_backup_enrol_spare_access_key_id: all
+    tenant_backup_enrol_spare_secret_access_key: all
+    tenant_backup_enrol_wrapping_recipient: all
+    tenant_backup_enrol_wrapping_sha256: all
     backup_restore_state_copy_recipient: all
     backup_restore_state_copy_dest_access_key_id: all
     backup_restore_state_copy_estate_bucket: all
@@ -181,6 +195,13 @@ host_inputs_escrow_by_host:
 # any other, and a name outside the row is refused as ever.
 host_inputs_optional_by_host:
   ops1:
+    - tenant_backup_enrol_spare_bucket
+    - tenant_backup_enrol_spare_endpoint
+    - tenant_backup_enrol_spare_region
+    - tenant_backup_enrol_spare_access_key_id
+    - tenant_backup_enrol_spare_secret_access_key
+    - tenant_backup_enrol_wrapping_recipient
+    - tenant_backup_enrol_wrapping_sha256
     - control_plane_portal_support_smtp_password
     - provisioning_controller_host_edge1_jump_user
     - provisioning_controller_host_edget_jump_user

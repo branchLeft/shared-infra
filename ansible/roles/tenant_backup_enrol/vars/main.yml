@@ -1,0 +1,22 @@
+---
+# Constants of the role, not inputs: role variables outrank a caller's, so a caller cannot change
+# which program, which account or which record the controller reaches.
+
+# The one program the controller's account may run as root, and the file it is installed from.
+tenant_backup_enrol_program: /usr/local/sbin/branchleft-enrol-tenant-backup-entry
+tenant_backup_enrol_program_source: branchleft_enrol_tenant_backup_entry.py
+tenant_backup_enrol_sudoers_path: /etc/sudoers.d/branchleft-enrol-tenant-backup
+
+# The account the provisioning controller runs as on ops1 (provisioning_controller_host).
+tenant_backup_enrol_controller_account: provisioning-controller
+tenant_backup_enrol_sudoers_lines:
+  - '{{ tenant_backup_enrol_controller_account }} ALL=(root) NOPASSWD: {{ tenant_backup_enrol_program }} *'
+
+# The spare store's environment, read by the enrolment program (its DEFAULT_SPARE_CONFIG).
+tenant_backup_enrol_env_file: /etc/branchleft/enrol-tenant-backup.env
+
+# The controller's record of tenants, as root's copy. The controller keeps its own copy
+# (the inputs file) owned by its account, and the root program refuses that file.
+tenant_backup_enrol_record_dir: /etc/branchleft/tenant-backup-enrol
+tenant_backup_enrol_record_file: /etc/branchleft/tenant-backup-enrol/controller-stack.json
+tenant_backup_enrol_record_source: /var/lib/branchleft/provisioning-controller/inputs/stack.json
