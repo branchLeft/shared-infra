@@ -785,6 +785,7 @@ class HostileFiles(look.Files):
             "owners": OWNER_LINES,
             "jump-keys": ("ok", JUMP_KEY_FILE_TEXT),
             "backup-status": ("ok", BACKUP_METRICS, "ok", BACKUP_FAILURE),
+            "status-uptime": ("ok", STATUS_UPTIME_TEXT),
             "host-age-public": ("ok", AGE_PUBLIC_KEY + "\n"),
             "edge-live-colours": ("ok", f"{TENANT}.sites.example.test b 40000 40001\n"),
             "resources": (
@@ -2501,6 +2502,7 @@ class NamedReadGuardTests(unittest.TestCase):
             "/var/lib/branchleft/backup-worker-exporter/control_plane_backup_failed.prom",
         ),
         "resources": ("/proc/meminfo", "/", "/var/backups", "/var/lib/docker"),
+        "status-uptime": ("/var/lib/branchleft/status-uptime/report.json",),
         "host-age-public": ("/etc/branchleft/host-age.pub",),
         "edge-live-colours": ("/etc/branchleft/edge-tenants/live-colours.txt",),
     }
@@ -5312,6 +5314,67 @@ BACKUP_FAILURE = (
 
 def _stamp(seconds: int) -> str:
     return datetime.fromtimestamp(seconds, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+STATUS_UPTIME_TEXT = json.dumps(
+    {
+        "window_days": 90,
+        "generated_at": "2026-12-20T02:00:30Z",
+        "endpoints": [
+            {
+                "endpoint_key": f"sites_{TENANT}",
+                "samples": 129_600,
+                "successes": 129_500,
+                "uptime_percent": 99.9229,
+                "expected_samples": 129_600,
+                "coverage_percent": 100.0,
+                "first_sample": "2026-09-21T02:00:00Z",
+            },
+            {
+                "endpoint_key": "test_test",
+                "samples": 1_000,
+                "successes": 1_000,
+                "uptime_percent": 100.0,
+                "expected_samples": 129_600,
+                "coverage_percent": 0.77,
+                "first_sample": "2026-12-19T02:00:00Z",
+            },
+        ],
+    }
+)
+
+
+class StatusUptimeTests(unittest.TestCase):
+    """The 90-day report's fixed numbers only: no endpoint name, no path. Red before the check,
+    green after."""
+
+    def _fields(self, text: str) -> dict[str, str]:
+        out = look.Out(look.SCHEMAS["status-uptime"])
+        look.fmt_status_uptime(out, [look.Raw(0, ("ok", text))])
+        return dict(allowed_lines("status-uptime", out.text()))
+
+    def test_prints_the_bounds_and_counts_and_never_a_name(self) -> None:
+        fields = self._fields(STATUS_UPTIME_TEXT)
+        self.assertEqual(fields["status_uptime_state"], "ok")
+        self.assertEqual(fields["status_uptime_endpoints"], "2")
+        self.assertEqual(fields["status_uptime_window_days"], "90")
+        self.assertEqual(fields["status_uptime_min_samples"], "1000")
+        self.assertEqual(fields["status_uptime_min_uptime_percent"], "99.9229")
+        self.assertEqual(fields["status_uptime_max_uptime_percent"], "100.0000")
+        self.assertEqual(fields["status_uptime_min_coverage_percent"], "0.77")
+        self.assertNotIn(TENANT, str(fields))
+        self.assertNotIn("test_test", str(fields))
+
+    def test_a_report_of_another_shape_prints_malformed_and_nothing_else(self) -> None:
+        fields = self._fields('{"endpoints": 3}')
+        self.assertEqual(fields, {"status_uptime_state": "malformed"})
+
+    def test_an_absent_report_prints_its_state_word(self) -> None:
+        out = look.Out(look.SCHEMAS["status-uptime"])
+        look.fmt_status_uptime(out, [look.Raw(0, ("absent", ""))])
+        self.assertEqual(
+            dict(allowed_lines("status-uptime", out.text())), {"status_uptime_state": "absent"}
+        )
 
 
 def _backup_fields(metrics: tuple[str, str], now: float) -> dict[str, str]:

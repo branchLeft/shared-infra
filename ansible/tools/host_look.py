@@ -421,6 +421,9 @@ TAIL_PATHS: Final[Mapping[str, int]] = {
 BACKUP_METRICS_DIR: Final = "/var/lib/branchleft/backup-worker-exporter"
 BACKUP_METRICS_FILE: Final = f"{BACKUP_METRICS_DIR}/control_plane_backup.prom"
 BACKUP_FAILED_FILE: Final = f"{BACKUP_METRICS_DIR}/control_plane_backup_failed.prom"
+# The 90-day uptime report the status page's collector writes on ops1 (`ansible/roles/status_page`,
+# `report --out`). One exact path; a test pins it to the collector's `_publish` target.
+STATUS_UPTIME_REPORT_FILE: Final = "/var/lib/branchleft/status-uptime/report.json"
 # The age public key the `host_age_identity` role publishes (ansible/roles/host_age_identity). It is
 # public by design; the role's defaults hold the same path, and a test pins the two together.
 HOST_AGE_PUBLIC_FILE: Final = "/etc/branchleft/host-age.pub"
@@ -479,6 +482,8 @@ FACT_FILES: Final[Mapping[str, tuple[str, ...]]] = {
     # holds the time its nightly unit last failed. Read for the age of the newest stored copy and
     # the last results; the text is never printed.
     "backup-status": (BACKUP_METRICS_FILE, BACKUP_FAILED_FILE),
+    # ops1: the 90-day uptime report, read whole and printed only as the fixed numbers below.
+    "status-uptime": (STATUS_UPTIME_REPORT_FILE,),
     # Any host: the memory file, then the root filesystem and the two directories' filesystems.
     # Each path is read by `statvfs` (totals and free bytes, never the path) and `/` is allowed for
     # this read alone (`assert_fact_path`). Free is the space an unprivileged user may use.
@@ -1059,6 +1064,9 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # The newest stored portal copy's age and the backup's last results, from the metric files the
     # backup program writes on ops1 (`FACT_FILES["backup-status"]`). One named read, no command.
     "backup-status": (Fact("backup-status"),),
+    # ops1: the 90-day uptime report's state, window, endpoint count and the lowest and highest
+    # uptime and coverage across its endpoints. Its names are never printed.
+    "status-uptime": (Fact("status-uptime"),),
     # Memory, swap and the three filesystems' totals and free space, from `FACT_FILES["resources"]`.
     # One named read, no command and no input.
     # The portal database's settings, placement and history read (`fmt_portal_settings`): whether
@@ -1885,6 +1893,17 @@ _BACKUP_STATUS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "backup_failed_after_last_ship": _BOOL,
 }
 
+_STATUS_UPTIME_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "status_uptime_state": _enum(*READ_STATUS, "malformed"),
+    "status_uptime_generated": _TS,
+    "status_uptime_window_days": _INT,
+    "status_uptime_endpoints": _INT,
+    "status_uptime_min_samples": _INT,
+    "status_uptime_min_uptime_percent": re.compile(r"\d{1,3}\.\d{4}"),
+    "status_uptime_max_uptime_percent": re.compile(r"\d{1,3}\.\d{4}"),
+    "status_uptime_min_coverage_percent": re.compile(r"\d{1,3}\.\d{2}"),
+}
+
 _MIB_OR_ABSENT: Final = re.compile(r"\d{1,9}|absent")
 # An age X25519 public key: `age1` and 58 characters of bech32.
 _AGE_PUBLIC_KEY: Final = re.compile(r"age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}")
@@ -2281,6 +2300,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
         _PORTAL_DATABASE_SCHEMA,
     ),
     "backup-status": _schema(_BACKUP_STATUS_SCHEMA),
+    "status-uptime": _schema(_STATUS_UPTIME_SCHEMA),
     "portal-settings": _schema(_PORTAL_SETTINGS_SCHEMA),
     "portal-db-look": _schema(_PORTAL_DB_LOOK_SCHEMA),
     "resources": _schema(_RESOURCES_SCHEMA),
@@ -4715,6 +4735,43 @@ def fmt_file_stat(out: Out, results: Sequence[Raw]) -> None:
         out.put(f"{prefix}_sha256", digest)
 
 
+def fmt_status_uptime(out: Out, results: Sequence[Raw]) -> None:
+    """The 90-day report's state, window and the lowest and highest figures across its endpoints.
+
+    Only numbers are printed: each endpoint's name is read and dropped. A file that is not `ok`,
+    or that is not the report's shape, prints its state word (`malformed` for the shape) and nothing
+    else. The coverage line is the lowest coverage, so a gap in recording shows.
+    """
+    state, text = results[0].lines
+    out.put("status_uptime_state", _pick(state, READ_STATUS, "unreadable"))
+    if state != "ok":
+        return
+    try:
+        report = json.loads(text)
+        endpoints = report["endpoints"]
+        generated = report["generated_at"]
+        window = report["window_days"]
+        figures = [
+            (
+                int(item["samples"]),
+                float(item["uptime_percent"]),
+                float(item["coverage_percent"]),
+            )
+            for item in endpoints
+        ]
+    except (ValueError, KeyError, TypeError):
+        out.put("status_uptime_state", "malformed")
+        return
+    out.put("status_uptime_generated", generated if _TS.fullmatch(str(generated)) else "none")
+    out.put("status_uptime_window_days", window)
+    out.put("status_uptime_endpoints", len(figures))
+    if figures:
+        out.put("status_uptime_min_samples", min(samples for samples, _, _ in figures))
+        out.put("status_uptime_min_uptime_percent", f"{min(u for _, u, _ in figures):.4f}")
+        out.put("status_uptime_max_uptime_percent", f"{max(u for _, u, _ in figures):.4f}")
+        out.put("status_uptime_min_coverage_percent", f"{min(c for _, _, c in figures):.2f}")
+
+
 FORMATTERS: Final[Mapping[str, Formatter]] = {
     "caddy-config": fmt_caddy_config,
     "file-stat": fmt_file_stat,
@@ -4739,6 +4796,7 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "journal-deploy": fmt_journal_deploy,
     "controller-pass": fmt_controller_pass,
     "backup-status": fmt_backup_status,
+    "status-uptime": fmt_status_uptime,
     "portal-settings": fmt_portal_settings,
     "portal-db-look": fmt_portal_db_look,
     "resources": fmt_resources,
