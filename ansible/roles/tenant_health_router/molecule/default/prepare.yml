@@ -55,3 +55,50 @@
       loop:
         - { slug: fixture-one, uid: 30001, port: 40000 }
         - { slug: fixture-two, uid: 30002, port: 40004 }
+
+    # Stand-in for colour a's Ghost of each claim: a plain HTTP server on the private bind address
+    # only, as tenant_entry publishes Ghost. The router must reach it there. Fixtures, not tenants.
+    - name: Create the stand-in Ghost page directory
+      ansible.builtin.file:
+        path: /srv/fixture-ghost
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Write a stand-in Ghost page for each claim
+      ansible.builtin.copy:
+        dest: /srv/fixture-ghost/index.html
+        owner: root
+        group: root
+        mode: '0644'
+        content: 'fixture ghost\n'
+
+    - name: Write a stand-in Ghost unit for each claim's colour a
+      ansible.builtin.copy:
+        dest: '/etc/systemd/system/fixture-ghost-{{ item.port }}.service'
+        owner: root
+        group: root
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Fixture stand-in for colour a of one claim (not a tenant)
+
+          [Service]
+          ExecStart=/usr/bin/python3 -m http.server {{ item.port }} --bind {{ ansible_default_ipv4.address }} --directory /srv/fixture-ghost
+          Restart=no
+      loop:
+        - { port: 40000 }
+        - { port: 40004 }
+
+    - name: Load the stand-in units
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+
+    - name: Start the stand-in Ghost for each claim's colour a
+      ansible.builtin.systemd_service:
+        name: 'fixture-ghost-{{ item.port }}.service'
+        state: started
+      loop:
+        - { port: 40000 }
+        - { port: 40004 }

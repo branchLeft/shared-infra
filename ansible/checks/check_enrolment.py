@@ -82,6 +82,12 @@ EDGE_STACK_SWITCH_KEY = "edge_stack_enabled"
 # it; text only, and the role refuses an empty or malformed value before it writes anything. edge1
 # holds the same mailbox (owner_vars/edge1.yml), with its own generate-once opt-in in the playbook.
 EDGE_STACK_ACME_EMAIL_KEY = "edge_stack_acme_email"
+# The two inputs of the edge_entry role (the tenant edge's entry account and its forced-command key
+# line). The switch is a bool the owner flips; the key is the controller's public key, one line of
+# text whose shape the role holds (edge_entry_key_pattern), so only the type is read here. Both are
+# required on edget, where the file ships the switch false.
+EDGE_ENTRY_SWITCH_KEY = "edge_entry_enabled"
+EDGE_ENTRY_KEY_KEY = "edge_entry_key"
 APPS_IMAGE_KEY = "control_plane_db_apps_image"
 # See check_enrolment.comments.md, block 4.
 CONTROL_PLANE_IMAGE_KEY = "control_plane_app_image"
@@ -197,7 +203,13 @@ _BASE_OWNER_KEYS = {
     "demo1": BROKER_TUNNEL_ACCOUNT_KEYS,
     "edge1": CI_LOGIN_VARS | SWEEGO_RECEIVER_PORT_KEYS | frozenset((EDGE_STACK_ACME_EMAIL_KEY,)),
     "edget": frozenset(
-        (EDGE_STACK_FIRST_IMAGE_KEY, EDGE_STACK_SWITCH_KEY, EDGE_STACK_ACME_EMAIL_KEY)
+        (
+            EDGE_STACK_FIRST_IMAGE_KEY,
+            EDGE_STACK_SWITCH_KEY,
+            EDGE_STACK_ACME_EMAIL_KEY,
+            EDGE_ENTRY_SWITCH_KEY,
+            EDGE_ENTRY_KEY_KEY,
+        )
     ),
     "ops1": frozenset(
         (
@@ -327,7 +339,11 @@ HOST_PLAY_VARS: dict[str, dict[str, object]] = {
     # notice states for server logs; test_tenant_host_monitoring.py holds the figure and
     # the ceiling.
     "dbt1": {"deploy_tooling_host_class": "internal", "host_baseline_journal_retention_days": 30},
-    "appt1": {"deploy_tooling_host_class": "internal", "host_baseline_journal_retention_days": 30},
+    "appt1": {
+        "deploy_tooling_host_class": "internal",
+        "host_baseline_journal_retention_days": 30,
+        "tenant_health_router_enabled": True,
+    },
     # mx1's jail has no ignoreip line (the opt-out of host_baseline). The pin is here, and the
     # playbook must carry the same value (R2 holds it exactly).
     "mx1": {"host_baseline_fail2ban_ignoreip_none": True},
@@ -1112,6 +1128,10 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
     # A bool is an int in Python, but the role reads this one as a switch: only true or false.
     if EDGE_STACK_SWITCH_KEY in doc and not isinstance(doc[EDGE_STACK_SWITCH_KEY], bool):
         problems.append(f"{EDGE_STACK_SWITCH_KEY} must be a bool")
+    if EDGE_ENTRY_SWITCH_KEY in doc and not isinstance(doc[EDGE_ENTRY_SWITCH_KEY], bool):
+        problems.append(f"{EDGE_ENTRY_SWITCH_KEY} must be a bool")
+    if EDGE_ENTRY_KEY_KEY in doc and not isinstance(doc[EDGE_ENTRY_KEY_KEY], str):
+        problems.append(f"{EDGE_ENTRY_KEY_KEY} must be text")
     if CONTROL_PLANE_PROVISIONING_KEY in doc and not isinstance(
         doc[CONTROL_PLANE_PROVISIONING_KEY], bool
     ):

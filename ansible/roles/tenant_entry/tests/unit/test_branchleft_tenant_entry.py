@@ -23,6 +23,7 @@ import tempfile
 import unittest
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import cast
 from unittest import mock
 
 import branchleft_tenant_entry as entry
@@ -41,6 +42,8 @@ VALUES = {"GHOST_DB_PASSWORD": CANARY, "GHOST_OWNER_EMAIL": OWNER_EMAIL}
 CONTAINER_ID = "a" * 64
 DEFERRED = "deferred: restart queued, the new file is read when the unit starts"
 IMAGE_DIGEST = "sha256:" + "b" * 64
+KEY_A = "ssh-ed25519 " + "A" * 68
+KEY_B = "ssh-ed25519 " + "B" * 68
 PIN = f"IMAGE=ghcr.io/branchleft/ghost-tenant@{IMAGE_DIGEST}\n"
 BIND = "10.20.2.30"
 # Every key of a Ghost service the host's template writes, with mail on. A parameter adds none.
@@ -79,6 +82,11 @@ def jmap(document: object, *path: str) -> dict[str, object]:
     if not isinstance(value, dict):
         raise TypeError(path)
     return value
+
+
+def environment_of(parameters: Mapping[str, object]) -> dict[str, object]:
+    """The environment of a parameter set, as a plain dict."""
+    return dict(cast(Mapping[str, object], parameters["environment"]))
 
 
 def stack_parameters(**changes: object) -> dict[str, object]:
@@ -1689,6 +1697,162 @@ class StackTests(EntryTestCase):
             self.assertNotIn(CANARY, " ".join(call.argv))
 
 
+SITE_ADDRESS = "https://blog.example.invalid"
+SCRIPT_ADDRESS = "https://scripts.example.invalid/toolbar.js"
+
+
+class FrozenSettingTests(EntryTestCase):
+    """After the first stack, a restack changes only the restackable settings and `size`."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.host.get_to("enable")
+        self.env = environment_of(stack_parameters())
+        self.env["adapters__sso__BreakGlassSSO__publicKey"] = KEY_A
+        self.env["adapters__sso__BreakGlassSSO__tenant"] = "example-tenant"
+        self.env["adminToolbar__url"] = SCRIPT_ADDRESS
+        self.env["url"] = SITE_ADDRESS
+        self.assertEqual(self.host.stack(**stack_parameters(environment=self.env))[0], 0)
+        self.host.running.add(f"branchleft-compose@{SLUG}.service")
+        self.compose = self.host.opt / SLUG / "compose.yml"
+
+    def restack_with(
+        self, environment: Mapping[str, object], **changes: object
+    ) -> tuple[int, str, str]:
+        return self.host.request(
+            f"restack {SLUG}", stack_parameters(environment=dict(environment), **changes)
+        )
+
+    def installed_env(self) -> dict[str, object]:
+        return dict(
+            jmap(json.loads(self.compose.read_text()), "services", "ghost-a", "environment")
+        )
+
+    def test_a_site_address_change_is_refused_by_name(self) -> None:
+        # Guard: the site address is frozen; a changed value is refused and never echoed.
+        before = self.compose.read_bytes()
+        env = {**self.env, "url": "https://elsewhere.example.invalid"}
+        self.assertEqual(
+            self.restack_with(env),
+            (entry.EXIT_REFUSED, "", "refused: frozen-setting\nsettings: url\n"),
+        )
+        self.assertNotIn("elsewhere.example.invalid", self.restack_with(env)[2])
+        self.assertEqual(self.compose.read_bytes(), before)
+
+    def test_a_script_address_change_is_refused_by_name(self) -> None:
+        # Guard: a remote script address is frozen like any other setting outside the short list.
+        env = {**self.env, "adminToolbar__url": "https://elsewhere.example.invalid/x.js"}
+        code, _out, err = self.restack_with(env)
+        self.assertEqual(
+            (code, err),
+            (entry.EXIT_REFUSED, "refused: frozen-setting\nsettings: adminToolbar__url\n"),
+        )
+        self.assertNotIn("elsewhere.example.invalid", err)
+
+    def test_a_break_glass_key_change_is_refused_naming_only_the_setting(self) -> None:
+        before = self.compose.read_bytes()
+        env = {**self.env, "adapters__sso__BreakGlassSSO__publicKey": KEY_B}
+        code, out, err = self.restack_with(env)
+        self.assertEqual(
+            (code, out, err),
+            (
+                entry.EXIT_REFUSED,
+                "",
+                "refused: frozen-setting\nsettings: adapters__sso__BreakGlassSSO__publicKey\n",
+            ),
+        )
+        self.assertNotIn(KEY_B, err)
+        self.assertNotIn(KEY_A, err)
+        self.assertEqual(self.compose.read_bytes(), before)
+
+    def test_every_setting_outside_the_short_list_is_frozen(self) -> None:
+        # Guard: each allowed name not on the short list. A changed or added value is refused by
+        # name; an omitted one keeps its installed value, so a default that changes later cannot
+        # break a restack.
+        for name in sorted(entry.ENVIRONMENT_NAMES - entry.RESTACKABLE_SETTINGS):
+            if name in self.env:
+                with self.subTest(setting=name, change="changed"):
+                    env = {**self.env, name: "EXAMPLE_CHANGED"}
+                    code, _out, err = self.restack_with(env)
+                    self.assertEqual(
+                        (code, err),
+                        (entry.EXIT_REFUSED, f"refused: frozen-setting\nsettings: {name}\n"),
+                    )
+                    self.assertNotIn("EXAMPLE_CHANGED", err)
+                with self.subTest(setting=name, change="omitted"):
+                    installed = self.installed_env()
+                    env = {k: v for k, v in self.env.items() if k != name}
+                    self.assertEqual(self.restack_with(env)[0], entry.EXIT_DONE)
+                    self.assertEqual(self.installed_env()[name], installed[name])
+            else:
+                with self.subTest(setting=name, change="added"):
+                    env = {**self.env, name: "EXAMPLE_ADDED"}
+                    code, _out, err = self.restack_with(env)
+                    self.assertEqual(
+                        (code, err),
+                        (entry.EXIT_REFUSED, f"refused: frozen-setting\nsettings: {name}\n"),
+                    )
+                    self.assertNotIn("EXAMPLE_ADDED", err)
+
+    def test_an_unknown_new_setting_is_frozen_until_it_is_listed(self) -> None:
+        # Guard: a name the allowed list gains in a later release is frozen by default.
+        new_names = entry.ENVIRONMENT_NAMES | {"EXAMPLE_NEW_SETTING"}
+        with mock.patch.object(entry, "ENVIRONMENT_NAMES", new_names):
+            env = {**self.env, "EXAMPLE_NEW_SETTING": "EXAMPLE_VALUE"}
+            code, _out, err = self.restack_with(env)
+        self.assertEqual(
+            (code, err),
+            (entry.EXIT_REFUSED, "refused: frozen-setting\nsettings: EXAMPLE_NEW_SETTING\n"),
+        )
+
+    def test_the_short_list_is_exactly_the_restackable_settings(self) -> None:
+        self.assertEqual(
+            sorted(entry.RESTACKABLE_SETTINGS),
+            [
+                "hostSettings__limits__limitSocialWeb__disabled",
+                "hostSettings__limits__members__max",
+                "hostSettings__limits__staff__max",
+                "theme__uploadLimits__compressedBytes",
+                "theme__uploadLimits__entryUncompressedBytes",
+                "theme__uploadLimits__totalUncompressedBytes",
+            ],
+        )
+        self.assertTrue(entry.RESTACKABLE_SETTINGS <= entry.ENVIRONMENT_NAMES)
+
+    def test_a_restackable_setting_changes_and_size_still_does(self) -> None:
+        env = {**self.env, "hostSettings__limits__members__max": "25"}
+        self.assertEqual(self.restack_with(env, size="small")[0], entry.EXIT_DONE)
+        self.assertEqual(self.installed_env()["hostSettings__limits__members__max"], "25")
+
+    def test_equal_values_pass(self) -> None:
+        self.assertEqual(self.restack_with(self.env)[0], entry.EXIT_DONE)
+
+    def test_a_changed_mail_flag_is_refused_by_name(self) -> None:
+        code, _out, err = self.host.request(
+            f"restack {SLUG}", stack_parameters(environment=self.env, mail=False)
+        )
+        self.assertEqual(
+            (code, err), (entry.EXIT_REFUSED, "refused: frozen-setting\nsettings: mail\n")
+        )
+
+    def test_a_refusal_writes_nothing_and_restarts_nothing(self) -> None:
+        before = self.host.files()
+        calls = len(self.host.calls)
+        code, _out, _err = self.restack_with(
+            {**self.env, "url": "https://elsewhere.example.invalid"}
+        )
+        self.assertEqual(code, entry.EXIT_REFUSED)
+        self.assertEqual(self.host.files(), before)
+        self.assertFalse(
+            any(c.argv[:2] == ["/fake/systemctl", "try-restart"] for c in self.host.calls[calls:])
+        )
+
+    def test_a_compose_file_the_entry_point_did_not_write_stops_by_name(self) -> None:
+        self.compose.write_text("[]\n", encoding="utf-8")
+        code, _out, err = self.restack_with(self.env)
+        self.assertEqual((code, err), (entry.EXIT_FAILED, "failed: stack-read\n"))
+
+
 class RestackTests(EntryTestCase):
     """`restack` replaces an enabled tenant's compose file in place, judged, then restarts it."""
 
@@ -1710,14 +1874,19 @@ class RestackTests(EntryTestCase):
     def test_a_judged_file_replaces_the_old_one_and_the_running_colour_restarts(self) -> None:
         # Guard: the rename over the old file, then the restart of the unit that is running.
         before = self.compose.read_text()
-        code, out, err = self.restack(environment={"url": "https://new.example.invalid"})
+        installed = jmap(self.document(), "services", "ghost-a", "environment")
+        code, out, err = self.restack(environment={"hostSettings__limits__members__max": "25"})
         self.assertEqual(
             (code, out, err),
             (entry.EXIT_DONE, f"compose.yml replaced\n{DEFERRED}\n", ""),
         )
         self.assertNotEqual(self.compose.read_text(), before)
         environment = jmap(self.document(), "services", "ghost-a", "environment")
-        self.assertEqual(environment, {"url": "https://new.example.invalid"})
+        # The frozen settings carry over unchanged; the one ordinary setting is the new value.
+        self.assertEqual(
+            environment,
+            {**installed, "hostSettings__limits__members__max": "25"},
+        )
         self.assertEqual(stat.S_IMODE(self.compose.stat().st_mode), 0o644)
         self.assertEqual([p.name for p in self.compose.parent.iterdir()], ["compose.yml"])
         self.assertEqual(self.host.restarted, [self.unit])
@@ -1726,7 +1895,8 @@ class RestackTests(EntryTestCase):
     def test_a_restack_never_adds_a_second_ghost(self) -> None:
         # Guard (Mode A): the file a restack writes is the stack verb's one-colour file.
         self.assertEqual(
-            self.restack(environment={"url": "https://new.example.invalid"})[0], entry.EXIT_DONE
+            self.restack(environment={"hostSettings__limits__members__max": "25"})[0],
+            entry.EXIT_DONE,
         )
         self.assertEqual(sorted(jmap(self.document(), "services")), ["ghost-a"])
         self.assertNotIn("ghost-b", self.compose.read_text())
@@ -1736,7 +1906,9 @@ class RestackTests(EntryTestCase):
         # judge's refusal for this environment; the old file must survive it byte for byte.
         before = self.compose.read_bytes()
         code, out, err = self.restack(
-            environment={"url": {"secret": "GHOST_NOT_IN_THE_SECRETS_FILE"}}
+            environment={
+                "hostSettings__limits__members__max": {"secret": "GHOST_NOT_IN_THE_SECRETS_FILE"}
+            }
         )
         self.assertEqual((code, out), (entry.EXIT_REFUSED, ""))
         self.assertTrue(err.startswith("refused: judge-refused\n"), err)
@@ -1773,7 +1945,7 @@ class RestackTests(EntryTestCase):
         # would start a stopped one; the fake records that as `started`, and a sabotage of the
         # program to `restart` turns this case red.
         self.host.running.discard(self.unit)
-        code, out, err = self.restack(environment={"url": "https://new.example.invalid"})
+        code, out, err = self.restack(environment={"hostSettings__limits__members__max": "25"})
         self.assertEqual(code, entry.EXIT_DONE, err)
         self.assertIn("not restarted: not running", out)
         self.assertEqual(self.host.started, [])
@@ -1784,7 +1956,7 @@ class RestackTests(EntryTestCase):
         # Guard: --no-block returns at once, so a start that outlasts the step timeout is reported
         # as deferred, not as `failed: timeout`. Only a unit in a failed state fails the request.
         self.host.states[self.unit] = "activating"
-        code, out, err = self.restack(environment={"url": "https://new.example.invalid"})
+        code, out, err = self.restack(environment={"hostSettings__limits__members__max": "25"})
         self.assertEqual((code, err), (entry.EXIT_DONE, ""))
         self.assertIn(DEFERRED, out)
         self.assertEqual(self.host.started, [])
@@ -1795,7 +1967,7 @@ class RestackTests(EntryTestCase):
         # Guard: the restack reply is deferred while the unit starts, so the failure that comes
         # after it is never in that reply. A later `status` read must show the unit's own state.
         self.host.states[self.unit] = "activating"
-        code, out, err = self.restack(environment={"url": "https://new.example.invalid"})
+        code, out, err = self.restack(environment={"hostSettings__limits__members__max": "25"})
         self.assertEqual((code, err), (entry.EXIT_DONE, ""))
         self.assertIn(DEFERRED, out)
         self.host.states[self.unit] = "failed"

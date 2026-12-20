@@ -71,6 +71,7 @@ on:
           - resources
           - secret-file-mode
           - ssh-effective
+          - status-uptime
           - unit-status
           - units
 

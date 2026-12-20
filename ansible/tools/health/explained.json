@@ -401,6 +401,13 @@
       "file": "ansible/roles/node_exporter/files/node-exporter.service"
     },
     {
+      "host": "appt1",
+      "kind": "unit",
+      "name": "branchleft-tenant-health@.service",
+      "reason": "a template unit: one instance per claimed tenant, named by the tenant's uid (branchleft-tenant-health@<uid>.service), so no instance is named here; the host look reads units, compose instances and tenant slugs, not these instances",
+      "file": "ansible/roles/tenant_health_router/templates/branchleft-tenant-health@.service.j2"
+    },
+    {
       "host": "ops1",
       "kind": "unit",
       "name": "branchleft-control-plane-backup.service",
