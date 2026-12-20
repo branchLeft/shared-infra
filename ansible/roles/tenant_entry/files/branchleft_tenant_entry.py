@@ -30,6 +30,10 @@ MAX_PAYLOAD: Final = 64 * 1024
 MAX_TEMPLATE: Final = 16 * 1024
 MAX_SECRETS_FILE: Final = 64 * 1024
 STEP_TIMEOUT_SECONDS: Final = 120
+# A tenant image is about 341 MiB compressed (38 layers, amd64). At 20 Mbit/s that is about 143 s
+# of transfer, so `prefetch` alone gets 540 s, under the 600 s the controller's transport accepts
+# as a timeout. A pull stopped by this limit is run again and resumes its finished layers.
+PREFETCH_TIMEOUT_SECONDS: Final = 540
 
 # The tenant uid range is the volume program's own (TENANT_UID_MIN, TENANT_UID_MAX).
 UID_MIN: Final = 30000
@@ -331,11 +335,20 @@ class Outcome:
     stderr: str
 
 
-Runner = Callable[[Sequence[str], bytes | None], Outcome]
+class Runner(Protocol):
+    """Runs one fixed argument list. A step keeps STEP_TIMEOUT_SECONDS unless it names its own."""
+
+    def __call__(
+        self, argv: Sequence[str], stdin: bytes | None, timeout: float = STEP_TIMEOUT_SECONDS
+    ) -> Outcome: ...
+
+
 Logger = Callable[[str], None]
 
 
-def run_command(argv: Sequence[str], stdin: bytes | None) -> Outcome:
+def run_command(
+    argv: Sequence[str], stdin: bytes | None, timeout: float = STEP_TIMEOUT_SECONDS
+) -> Outcome:
     """Run one fixed argument list with a clean environment, a timeout and no shell."""
     try:
         done = subprocess.run(  # noqa: S603  # argv holds fixed program paths and checked words.
@@ -344,7 +357,7 @@ def run_command(argv: Sequence[str], stdin: bytes | None) -> Outcome:
             stdin=None if stdin is not None else subprocess.DEVNULL,
             capture_output=True,
             env=CHILD_ENVIRONMENT,
-            timeout=STEP_TIMEOUT_SECONDS,
+            timeout=timeout,
             check=False,
         )
     except subprocess.TimeoutExpired:
@@ -1359,6 +1372,7 @@ def step_prefetch(host: Host, slug: str) -> list[str]:
             reference,
         ],
         None,
+        timeout=PREFETCH_TIMEOUT_SECONDS,
     )
     if pulled.returncode != 0:
         fail("pull", detail_of(pulled))
