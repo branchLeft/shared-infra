@@ -26,7 +26,7 @@ import tempfile
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from types import FrameType
 from typing import IO, Final, NoReturn, Protocol, cast
 
@@ -52,7 +52,7 @@ PORT_BASE: Final = 40000
 PORT_BLOCKS: Final = 250
 PORT_BLOCK_SIZE: Final = 4
 
-REQUEST_PATTERN: Final = re.compile(r"\A([a-z][a-z-]{0,15}) ([a-z0-9-]{1,26})\Z")
+REQUEST_PATTERN: Final = re.compile(r"\A([a-z][a-z-]{0,31}) ([a-z0-9-]{1,26})\Z")
 # The volume program's slug rule, at its length. The program stays the authority.
 SLUG_PATTERN: Final = re.compile(r"\A[a-z]([a-z0-9-]{0,24}[a-z0-9])?\Z")
 KEY_NAME_PATTERN: Final = re.compile(r"\A[A-Z][A-Z0-9_]{0,63}\Z")
@@ -286,8 +286,10 @@ AWAITING_DIR_MODE: Final = 0o700
 AWAITING_LIMIT: Final = 8192
 AWAITING_KEYS: Final = frozenset({"slug", "promotion", "state", "report"})
 # Set by later steps: whether the site was published, the import approval time, and its colour.
-AWAITING_OPTIONAL_KEYS: Final = frozenset({"published", "publishing", "approved_at", "colour"})
-AWAITING_STATES: Final = frozenset({"awaiting", "passed"})
+AWAITING_OPTIONAL_KEYS: Final = frozenset(
+    {"published", "approved_at", "colour", "passed_at", "approval_id"}
+)
+AWAITING_STATES: Final = frozenset({"awaiting", "passed", "publishing"})
 PROMOTION_PATTERN: Final = re.compile(r"\A[a-z0-9][a-z0-9-]{0,62}\Z")
 # An attempt is one try at one promotion's import under the same approval: a retry is a new one.
 ATTEMPT_PATTERN: Final = re.compile(r"\A[a-z0-9][a-z0-9-]{0,62}\Z")
@@ -1713,7 +1715,8 @@ def read_awaiting(host: Host, slug: str) -> dict[str, object] | None:
         or not isinstance(parsed, dict)
         or not AWAITING_KEYS <= set(parsed) <= AWAITING_KEYS | AWAITING_OPTIONAL_KEYS
         or ("published" in parsed and not isinstance(parsed["published"], bool))
-        or ("publishing" in parsed and not isinstance(parsed["publishing"], bool))
+        or ("passed_at" in parsed and not isinstance(parsed["passed_at"], str))
+        or ("approval_id" in parsed and not isinstance(parsed["approval_id"], str))
         or ("approved_at" in parsed and not isinstance(parsed["approved_at"], str))
         or ("colour" in parsed and not isinstance(parsed["colour"], str))
         or parsed["slug"] != slug
@@ -2134,7 +2137,10 @@ def record_pass(
 ) -> list[str]:
     """Write the pass, then remove the key. A host that dies between them asks again."""
     try:
-        write_record(host, slug, {**awaiting, "state": "passed", "report": lines})
+        passed_at = datetime.fromtimestamp(time.time(), UTC).isoformat()
+        write_record(
+            host, slug, {**awaiting, "state": "passed", "report": lines, "passed_at": passed_at}
+        )
     except OSError:
         fail("record")
     remove_key(host, slug, promotion, attempt)
@@ -2166,6 +2172,8 @@ def step_import(host: Host, slug: str) -> list[str]:
     promotion = cast(str, header["promotion"])
     attempt = cast(str, header["attempt"])
     awaiting = require_awaiting(host, slug, promotion)
+    if awaiting["state"] == "publishing":
+        refuse("publishing")
     if awaiting["state"] == "passed":
         # A repeated import after a pass changes nothing and returns what the pass recorded.
         remove_key(host, slug, promotion, attempt)
@@ -2219,6 +2227,98 @@ def read_reset_payload(host: Host) -> dict[str, object]:
     return parsed
 
 
+def step_import_publishing(host: Host, slug: str) -> list[str]:
+    """Record that this site is about to be published: passed becomes publishing, and never back.
+
+    The controller calls this straight before the edge publishes the site. A repeat is answered the
+    same way and writes nothing. The record is written and synced before the answer is given.
+    """
+    payload = read_reset_payload(host)
+    if set(payload) != {"promotion", "approval_id"}:
+        refuse("bad-payload")
+    promotion = payload["promotion"]
+    if not isinstance(promotion, str) or PROMOTION_PATTERN.match(promotion) is None:
+        refuse("bad-payload")
+    approval_id = payload["approval_id"]
+    if not isinstance(approval_id, str) or not 0 < len(approval_id) <= 128:
+        refuse("bad-payload")
+    require_claimed(host, slug)
+    record = read_awaiting(host, slug)
+    if record is None:
+        refuse("record-missing")
+    if record["promotion"] != promotion:
+        refuse("other-request")
+    if record["state"] == "awaiting":
+        refuse("nothing-passed")
+    if record["state"] == "passed":
+        try:
+            write_record(host, slug, {**record, "state": "publishing", "approval_id": approval_id})
+        except OSError:
+            fail("record")
+    return [f"import-publishing promotion={promotion} state=publishing"]
+
+
+def recorded_counts(record: Mapping[str, object]) -> dict[str, int]:
+    """The counts the pass recorded from the report. A record without them is unreadable."""
+    report = record.get("report")
+    if isinstance(report, list):
+        for line in report:
+            found = RECORDED_COUNTS.match(line) if isinstance(line, str) else None
+            if found is not None:
+                return {name: int(found.group(i)) for i, name in enumerate(COUNT_NAMES, 1)}
+    refuse("record-unreadable")
+
+
+def recorded_pass_time(record: Mapping[str, object]) -> datetime:
+    value = record.get("passed_at")
+    if not isinstance(value, str):
+        refuse("record-unreadable")
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        refuse("record-unreadable")
+    if parsed.tzinfo is None:
+        refuse("record-unreadable")
+    return parsed
+
+
+def site_state(host: Host, container: str, user: str) -> tuple[dict[str, int], datetime | None]:
+    """The site's own counts and newest change time, from its runner. Unclear refuses."""
+    try:
+        seen = inside(host, container, user, IMPORT_RUNNER, "--site-state")
+    except FailedError:
+        refuse("site-unreadable")
+    if seen.returncode != 0:
+        refuse("site-unreadable")
+    try:
+        parsed: object = json.loads(seen.stdout)
+    except ValueError:
+        refuse("site-unreadable")
+    if not isinstance(parsed, dict) or set(parsed) != {"counts", "newest"}:
+        refuse("site-unreadable")
+    counts = parsed["counts"]
+    if not isinstance(counts, dict) or set(counts) != set(COUNT_NAMES):
+        refuse("site-unreadable")
+    if not all(isinstance(counts[name], int) and counts[name] >= 0 for name in COUNT_NAMES):
+        refuse("site-unreadable")
+    newest_raw = parsed["newest"]
+    if newest_raw is None:
+        return {name: counts[name] for name in COUNT_NAMES}, None
+    if not isinstance(newest_raw, str):
+        refuse("site-unreadable")
+    try:
+        newest = datetime.fromisoformat(newest_raw)
+    except ValueError:
+        refuse("site-unreadable")
+    if newest.tzinfo is None:
+        refuse("site-unreadable")
+    return {name: counts[name] for name in COUNT_NAMES}, newest
+
+
+RECORDED_COUNTS: Final = re.compile(r"counts posts=(\d+) pages=(\d+) members=(\d+)\Z")
+COUNT_NAMES: Final = ("posts", "pages", "members")
+
+
 def step_import_reset(host: Host, slug: str) -> list[str]:
     """Empty this site's earlier import, when the host's own records say it is safe.
 
@@ -2245,12 +2345,15 @@ def step_import_reset(host: Host, slug: str) -> list[str]:
         refuse("record-missing")
     if record["promotion"] != promotion:
         refuse("other-request")
+    if record["state"] == "publishing":
+        refuse("publishing")
     if record["state"] != "passed":
         # Nothing was imported for this request, so there is nothing to empty.
         return [f"import-reset promotion={promotion} state=none"]
-    # Either word refuses: `publishing` is written before the site goes public, `published` after.
-    if record.get("published") is not False or record.get("publishing", False) is not False:
+    if record.get("published") is not False:
         refuse("site-published")
+    recorded_count = recorded_counts(record)
+    passed_at = recorded_pass_time(record)
     recorded = record.get("approved_at")
     if not isinstance(recorded, str) or approval_time(recorded) >= new_at:
         refuse("approval-not-later")
@@ -2272,6 +2375,11 @@ def step_import_reset(host: Host, slug: str) -> list[str]:
         refuse("site-unreadable")
     if seen.stdout == "public\n":
         refuse("site-public")
+    # The second lock trusts no caller: the site must still hold exactly what the import recorded,
+    # with no change to it after the pass. Anything else means somebody has used the site.
+    counts, newest = site_state(host, container, user)
+    if counts != recorded_count or (newest is not None and newest > passed_at):
+        refuse("site-used")
     try:
         outcome = inside(host, container, user, IMPORT_RUNNER, "--reset", "--promotion", promotion)
     except FailedError:
@@ -2307,6 +2415,7 @@ STEPS: Final[dict[str, Step]] = {
     "await-import": step_await_import,
     "import-status": step_import_status,
     "import-reset": step_import_reset,
+    "import-publishing": step_import_publishing,
 }
 VERBS: Final = frozenset(STEPS)
 

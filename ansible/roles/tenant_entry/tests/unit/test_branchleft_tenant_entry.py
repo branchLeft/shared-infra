@@ -26,7 +26,7 @@ import threading
 import time
 import unittest
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import IO, cast
 from unittest import mock
@@ -281,6 +281,10 @@ class FakeHost:
         self.reset_rc = 0
         self.site_out = "private\n"
         self.site_rc = 0
+        self.state_out = (
+            json.dumps({"counts": {"posts": 2, "pages": 2, "members": 2}, "newest": None}) + "\n"
+        )
+        self.state_rc = 0
         # The import directory as the program was started: what was on disk during the run.
         self.seen_in_import: dict[str, bytes] = {}
         # Set by the container test: the real docker binary, run as it is.
@@ -354,6 +358,8 @@ class FakeHost:
             return entry.Outcome(0 if self.marker_text is not None else 1, "", "")
         if args[-3:] == ["test", "-f", entry.IMPORT_RUNNER]:
             return entry.Outcome(self.runner_present_rc, "", "")
+        if "--site-state" in args:
+            return entry.Outcome(self.state_rc, self.state_out, "")
         if "--site-private" in args:
             return entry.Outcome(self.site_rc, self.site_out, "")
         if "--reset" in args:
@@ -3402,15 +3408,12 @@ class ImportResetTests(EntryTestCase):
         self.assert_nothing_changed(self.reset(), "site-unreadable")
 
     def test_a_publish_that_was_begun_and_not_finished_is_refused(self) -> None:
-        record = json.loads(self.record_file.read_text())
-        record["publishing"] = True
-        self.record_file.write_text(json.dumps(record))
-        self.assert_nothing_changed(self.reset(), "site-published")
+        self.assertEqual(self.publishing()[0], entry.EXIT_DONE)
+        self.assert_nothing_changed(self.reset(), "publishing")
 
     def test_a_record_that_says_published_is_refused(self) -> None:
         record = json.loads(self.record_file.read_text())
         record["published"] = True
-        record["publishing"] = False
         self.record_file.write_text(json.dumps(record))
         self.assert_nothing_changed(self.reset(), "site-published")
 
@@ -3491,6 +3494,110 @@ class ImportResetTests(EntryTestCase):
         record = json.loads(self.record_file.read_text())
         self.assertEqual(record["state"], "passed")
         self.assertIsNotNone(self.host.marker_text)
+
+    def publishing(
+        self, promotion: str = PROMOTION, approval_id: str = "approval-2"
+    ) -> tuple[int, str, str]:
+        return self.host.request(
+            f"import-publishing {SLUG}", {"promotion": promotion, "approval_id": approval_id}
+        )
+
+    def record(self) -> dict[str, object]:
+        return cast(dict[str, object], json.loads(self.record_file.read_text()))
+
+    def write_record(self, record: dict[str, object]) -> None:
+        self.record_file.write_text(json.dumps(record))
+
+    def test_import_publishing_moves_the_record_to_publishing_and_answers(self) -> None:
+        code, out, err = self.publishing()
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        self.assertEqual(out, f"import-publishing promotion={PROMOTION} state=publishing\n")
+        self.assertEqual(self.record()["state"], "publishing")
+
+    def test_a_kill_between_the_write_and_the_answer_is_answered_the_same_on_repeat(self) -> None:
+        # The controller never saw the first answer: the record is already publishing.
+        self.publishing()
+        written = self.record_file.read_bytes()
+        code, out, err = self.publishing()
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        self.assertEqual(out, f"import-publishing promotion={PROMOTION} state=publishing\n")
+        self.assertEqual(self.record_file.read_bytes(), written)
+        self.assert_nothing_changed(self.reset(), "publishing")
+
+    def test_import_publishing_refuses_a_bad_payload_and_changes_nothing(self) -> None:
+        before = self.record_file.read_bytes()
+        cases: list[object] = [
+            {"promotion": PROMOTION},
+            {"promotion": PROMOTION, "approval_id": "a", "published": False},
+            {"promotion": PROMOTION, "approval_id": 3},
+        ]
+        for payload in cases:
+            with self.subTest(payload=payload):
+                self.assertEqual(
+                    self.host.request(f"import-publishing {SLUG}", payload)[2],
+                    "refused: bad-payload\n",
+                )
+        self.assertEqual(
+            self.host.request(f"import-publishing {SLUG}", raw=b"{")[2], "refused: bad-payload\n"
+        )
+        self.assertEqual(self.record_file.read_bytes(), before)
+
+    def test_import_publishing_refuses_a_missing_record_another_request_and_an_unpassed_import(
+        self,
+    ) -> None:
+        self.assertEqual(self.publishing(promotion="promo-9")[2], "refused: other-request\n")
+        record = self.record()
+        self.record_file.unlink()
+        self.assertEqual(self.publishing()[2], "refused: record-missing\n")
+        self.write_record({**record, "state": "awaiting"})
+        self.assertEqual(self.publishing()[2], "refused: nothing-passed\n")
+        self.assertEqual(self.record()["state"], "awaiting")
+
+    def test_after_publishing_begins_no_import_and_no_key_is_made(self) -> None:
+        self.publishing()
+        code, _out, err = self.import_send(import_stream(self))
+        self.assertEqual((code, err), (entry.EXIT_REFUSED, "refused: publishing\n"))
+        self.assertEqual(
+            self.host.request(
+                f"import-key {SLUG}", {"promotion": PROMOTION, "attempt": "attempt-3"}
+            )[2],
+            "refused: record-passed\n",
+        )
+
+    def test_a_site_whose_counts_differ_from_the_import_is_used_and_refused(self) -> None:
+        self.host.state_out = (
+            json.dumps({"counts": {"posts": 3, "pages": 2, "members": 2}, "newest": None}) + "\n"
+        )
+        self.assert_nothing_changed(self.reset(), "site-used")
+
+    def test_a_site_changed_after_the_import_is_used_and_refused(self) -> None:
+        passed = datetime.fromisoformat(str(self.record()["passed_at"]))
+        newer = (passed + timedelta(minutes=1)).isoformat()
+        self.host.state_out = (
+            json.dumps({"counts": {"posts": 2, "pages": 2, "members": 2}, "newest": newer}) + "\n"
+        )
+        self.assert_nothing_changed(self.reset(), "site-used")
+
+    def test_a_site_changed_before_the_import_is_not_used(self) -> None:
+        passed = datetime.fromisoformat(str(self.record()["passed_at"]))
+        older = (passed - timedelta(hours=1)).isoformat()
+        self.host.state_out = (
+            json.dumps({"counts": {"posts": 2, "pages": 2, "members": 2}, "newest": older}) + "\n"
+        )
+        self.assertEqual(self.reset()[0], entry.EXIT_DONE)
+
+    def test_a_site_whose_state_cannot_be_read_is_refused(self) -> None:
+        self.host.state_rc = 1
+        self.assert_nothing_changed(self.reset(), "site-unreadable")
+        self.host.state_rc = 0
+        self.host.state_out = "not json\n"
+        self.assert_nothing_changed(self.reset(), "site-unreadable")
+
+    def test_a_passed_record_without_its_pass_time_is_unreadable(self) -> None:
+        record = self.record()
+        del record["passed_at"]
+        self.write_record(record)
+        self.assert_nothing_changed(self.reset(), "record-unreadable")
 
     def test_import_key_refuses_an_approval_time_that_is_not_a_time(self) -> None:
         code, _out, err = self.host.request(
