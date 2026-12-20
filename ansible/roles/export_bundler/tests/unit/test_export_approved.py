@@ -10,6 +10,7 @@ import datetime
 import json
 import os
 import stat
+import unittest.mock
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 
@@ -306,4 +307,57 @@ class Ready(Approved):
         with self.assertRaises(RefusalError) as caught:
             self.send(document())
         self.assertEqual(caught.exception.reason, "no-bundler")
+        self.assertEqual(self.runner.calls, [])
+
+
+class ClockAfterDocument(Approved):
+    def test_the_clock_is_read_after_the_document_arrives(self) -> None:
+        order: list[str] = []
+
+        def read(limit: int) -> bytes:
+            order.append("document")
+            return raw_of(document())[:limit]
+
+        def clock() -> datetime.datetime:
+            order.append("clock")
+            return NOW
+
+        entry.serve_approved(
+            {"SSH_ORIGINAL_COMMAND": COMMAND}, read, self.paths, self.runner, self.log.append, clock
+        )
+        self.assertEqual(order, ["document", "clock"])
+
+
+class DocumentWait(Approved):
+    def test_a_document_that_never_arrives_is_refused_after_a_bounded_wait(self) -> None:
+        read_end, write_end = os.pipe()
+        self.addCleanup(os.close, read_end)
+        self.addCleanup(os.close, write_end)
+        with self.assertRaises(RefusalError) as caught:
+            entry.read_document(read_end, entry.MAX_DOCUMENT_BYTES + 1, timeout_seconds=0.2)
+        self.assertEqual(caught.exception.reason, "document-timeout")
+
+    def test_a_document_that_arrives_is_read_whole(self) -> None:
+        read_end, write_end = os.pipe()
+        self.addCleanup(os.close, read_end)
+        os.write(write_end, b"{}")
+        os.close(write_end)
+        self.assertEqual(entry.read_document(read_end, 10, timeout_seconds=5), b"{}")
+
+
+class SyncParents(Approved):
+    def test_the_state_directory_is_synced_as_well_as_the_attempts_directory(self) -> None:
+        synced: list[str] = []
+        with unittest.mock.patch.object(entry, "_sync_directory", side_effect=synced.append):
+            self.send(document(), attempt=ATTEMPT)
+        self.assertIn(self.paths.state_dir, synced)
+        self.assertIn(os.path.join(self.paths.state_dir, entry.ATTEMPTS_DIR), synced)
+
+
+class LegacyVerb(Approved):
+    def test_the_old_export_demo_verb_is_refused_once_the_approved_verb_is_on(self) -> None:
+        command = f"export-demo {SLOT} {RECIPIENT} 2027-03-01 18123 consent/2026-12-19#4"
+        with self.assertRaises(RefusalError) as caught:
+            entry.serve({"SSH_ORIGINAL_COMMAND": command}, self.paths, self.runner, self.log.append)
+        self.assertEqual(caught.exception.reason, "superseded-by-approval")
         self.assertEqual(self.runner.calls, [])
