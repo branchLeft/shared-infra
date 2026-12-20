@@ -217,7 +217,7 @@ control_plane_legacy_hba_file: '{{ control_plane_project_dir }}/pg_hba.conf'
 # home, read here with default(false) because the role that holds it runs earlier on ops1 and a role
 # imports no role (ANS-12). Off, none of what follows is delivered or made: the access rules are the
 # stack's own file, no override file is delivered, and no directory is made.
-control_plane_controller_socket_enabled: "{{ control_plane_db_controller_enabled | default(false) | ansible.builtin.bool }}"
+control_plane_controller_socket_enabled: '{{ control_plane_db_controller_enabled | default(false) | ansible.builtin.bool }}'
 # The host's end of the socket. A directory of its own, so that closing it closes nothing else. The
 # database image's user (postgres:17-alpine, uid 70) owns it, because the server makes the socket in it, and
 # the controller's group may open it and nobody else: mode 0710 (search, no listing, for the group).

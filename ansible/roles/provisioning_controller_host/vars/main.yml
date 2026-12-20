@@ -60,7 +60,7 @@ provisioning_controller_host_owners_key_enabled: false
 # owner input: the controller is a program on this host, and reaches the database through a Unix socket in a
 # directory only its own group can open (control_plane's controller_socket_dir), which is why TLS is off for
 # it (a socket has no TLS; the config names "off", which the controller accepts for a socket directory).
-provisioning_controller_host_database_enabled: "{{ control_plane_db_controller_enabled | default(false) | ansible.builtin.bool }}"
+provisioning_controller_host_database_enabled: '{{ control_plane_db_controller_enabled | default(false) | ansible.builtin.bool }}'
 # A socket directory in place of a host name: libpq and the controller's driver read a host that begins with a
 # slash as the directory the socket is in, and add the socket's own name and the port.
 # Both paths are the makers' own constants, read by name and never copied: the socket directory is
