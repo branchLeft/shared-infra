@@ -2,6 +2,9 @@
 
 export const PROBE_PREFIX = 'zz-probe-';
 export const PROBE_MAX_RETENTION_DAYS = 1;
+/** The production copy-two bucket: named for no tenant, locked in Compliance mode for the ruled 14 days. */
+export const COPY2_BUCKET = 'branchleft-backup-copy2';
+export const COPY2_RETENTION_DAYS = 14;
 
 export type LockMode = 'COMPLIANCE' | 'GOVERNANCE';
 export type VersioningStatus = 'ENABLED' | 'DISABLED' | 'SUSPENDED';
@@ -79,12 +82,26 @@ export function bucketViolations(buckets: readonly BucketConfig[]): string[] {
           `${label}: retention of ${lock.retentionDays} days exceeds the probe limit of ${PROBE_MAX_RETENTION_DAYS} day`
         );
       }
-      if (lock.mode === 'COMPLIANCE' && !isProbe(bucket.name)) {
-        problems.push(`${label}: COMPLIANCE is allowed only on buckets named ${PROBE_PREFIX}*`);
+      if (lock.mode === 'COMPLIANCE' && !isProbe(bucket.name) && bucket.name !== COPY2_BUCKET) {
+        problems.push(
+          `${label}: COMPLIANCE is allowed only on buckets named ${PROBE_PREFIX}* and on ${COPY2_BUCKET}`
+        );
+      }
+      if (
+        bucket.name === COPY2_BUCKET &&
+        (lock.mode !== 'COMPLIANCE' || lock.retentionDays !== COPY2_RETENTION_DAYS)
+      ) {
+        problems.push(
+          `${label}: the copy-two bucket must lock in COMPLIANCE mode for ${COPY2_RETENTION_DAYS} days`
+        );
       }
       if (bucket.versioning !== 'ENABLED') {
         problems.push(`${label}: object lock needs versioning ENABLED`);
       }
+    }
+
+    if (bucket.name === COPY2_BUCKET && lock === undefined) {
+      problems.push(`${label}: the copy-two bucket must carry its object lock`);
     }
 
     if (!isProbe(bucket.name) && bucket.protect !== true) {

@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import {
   assertBuckets,
+  COPY2_BUCKET,
+  COPY2_RETENTION_DAYS,
   PROBE_MAX_RETENTION_DAYS,
   PROBE_PREFIX,
   type BucketConfig,
@@ -134,5 +136,48 @@ describe('assertBuckets, shape', () => {
     expect(message).toMatch(/exceeds the probe limit/);
     expect(message).toMatch(/COMPLIANCE is allowed only/);
     expect(message).toMatch(/protect: true/);
+  });
+});
+
+describe('assertBuckets, the copy-two bucket', () => {
+  const copy2 = (overrides: Partial<BucketConfig> = {}): BucketConfig => ({
+    name: COPY2_BUCKET,
+    region: 'UK',
+    versioning: 'ENABLED',
+    objectLock: { mode: 'COMPLIANCE', retentionDays: COPY2_RETENTION_DAYS },
+    protect: true,
+    ...overrides,
+  });
+
+  it('is the 14-day Compliance bucket the owner ruled on', () => {
+    expect(COPY2_RETENTION_DAYS).toBe(14);
+    expect(() => assertBuckets([copy2()])).not.toThrow();
+  });
+
+  it('refuses the copy-two bucket in any other mode or length', () => {
+    expect(() =>
+      assertBuckets([copy2({ objectLock: { mode: 'GOVERNANCE', retentionDays: 14 } })])
+    ).toThrow(/copy-two bucket must lock in COMPLIANCE mode for 14 days/);
+    expect(() =>
+      assertBuckets([copy2({ objectLock: { mode: 'COMPLIANCE', retentionDays: 1 } })])
+    ).toThrow(/copy-two bucket must lock in COMPLIANCE mode for 14 days/);
+    expect(() =>
+      assertBuckets([copy2({ objectLock: { mode: 'COMPLIANCE', retentionDays: 30 } })])
+    ).toThrow(/copy-two bucket must lock in COMPLIANCE mode for 14 days/);
+  });
+
+  it('refuses the copy-two bucket without protect: true', () => {
+    expect(() => assertBuckets([copy2({ protect: false })])).toThrow(/protect: true/);
+  });
+
+  it('still refuses Compliance on any other name at 14 days', () => {
+    expect(() =>
+      assertBuckets([
+        real({
+          name: 'branchleft-backup-copy2-2',
+          objectLock: { mode: 'COMPLIANCE', retentionDays: 14 },
+        }),
+      ])
+    ).toThrow(/COMPLIANCE is allowed only/);
   });
 });

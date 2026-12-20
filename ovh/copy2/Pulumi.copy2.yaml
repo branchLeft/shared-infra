@@ -1,0 +1,45 @@
+# The production copy-two stack: one bucket at OVHcloud London, Compliance-locked for 14 days,
+# and three users. Declared here, never applied by CI: there is no workflow for it, and the
+# owner's approval comes first (see README.md, "Owner acts").
+#
+# The stack must pin its own persistent backend in Pulumi.yaml before its first `pulumi up`.
+# The encryption salt is appended by the operator from their own copy, never committed.
+#
+# The bucket name identifies no tenant. The config guard (configGuard.ts) allows Compliance
+# only on this name and only at 14 days.
+config:
+  ovh:endpoint: ovh-eu
+  branchleft-ovh-copy2:allowedProjectId: 5dd5eda4165c48fa80428816500bc992
+  branchleft-ovh-copy2:users:
+    # Owns the bucket and never receives an S3 credential.
+    - name: backup-copy2-owner
+      s3Credential: false
+    # The nightly copy's credential: it lists and writes, and cannot read back or delete.
+    - name: backup-copy2-writer
+      s3Credential: true
+      statements:
+        - sid: CopyTwoWrite
+          effect: Allow
+          buckets: [branchleft-backup-copy2]
+          actions:
+            - s3:ListBucket
+            - s3:PutObject
+    # The restore drill's credential: it lists and reads, and cannot write or delete.
+    - name: backup-copy2-drill
+      s3Credential: true
+      statements:
+        - sid: CopyTwoRead
+          effect: Allow
+          buckets: [branchleft-backup-copy2]
+          actions:
+            - s3:ListBucket
+            - s3:GetObject
+  branchleft-ovh-copy2:buckets:
+    - name: branchleft-backup-copy2
+      region: UK
+      versioning: ENABLED
+      ownerUser: backup-copy2-owner
+      protect: true
+      objectLock:
+        mode: COMPLIANCE
+        retentionDays: 14

@@ -394,6 +394,12 @@ jobs:
         if: steps.skip.outputs.run != 'false'
         run: python3 -m unittest discover -s probe -p 'test_*.py' -v
 
+      # The copy-two job (ovh/copy2/copy_job): the encrypted-only copy, the freshness check and the
+      # restore drill, against an in-memory store with made-up data. Imports no third-party package.
+      - name: Copy job unit tests
+        if: steps.skip.outputs.run != 'false'
+        run: python3 -m unittest discover -s copy_job -p 'test_*.py' -v
+
   edge-widget-pins:
     name: Edge widget files match ghost-platform pins
     runs-on: ubuntu-latest
