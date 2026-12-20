@@ -57,6 +57,11 @@ edge_stack_candidate_dir: /var/lib/branchleft/edge.candidate
 # refused. Paths are relative to the stack directory.
 edge_stack_caddy_file: caddy/Caddyfile
 edge_stack_compose_file: compose.yml
+# The certificate check (odask): a partial override of the Compose project, placed beside compose.yml
+# only while the switch is on. Off, the plan is main's: nothing is copied, nothing restarts and no
+# container is added. Code, not an owner input: it is turned on by the pull request that sets it.
+edge_stack_odask_file: compose.override.yml
+edge_stack_odask_enabled: false
 edge_stack_crowdsec_files:
   - crowdsec/config.yaml.local
   - crowdsec/appsec-configs/ghost-admin-previews.yaml
