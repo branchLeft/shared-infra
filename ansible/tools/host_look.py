@@ -1472,7 +1472,17 @@ STEP_PLACES: Final = ("ran", "skipped", "not-applicable", "stopped", "not-reache
 OWNER_SECRET_STATES: Final = ("yes", "no", "not-running", "unreadable")
 # The verbs of the app host's entry point (`STEPS` in branchleft_tenant_entry.py) and the three
 # results a request line ends in. A line of any other verb or result is not counted.
-ENTRY_VERBS: Final = ("status", "claim", "secrets", "stack", "enable", "key", "owner", "restack")
+ENTRY_VERBS: Final = (
+    "status",
+    "prefetch",
+    "claim",
+    "secrets",
+    "stack",
+    "enable",
+    "key",
+    "owner",
+    "restack",
+)
 ENTRY_RESULTS: Final = ("done", "failed", "refused")
 # The words an entry point line ends in after `reason=` (a refusal) or `step=` (a failed step): the
 # literals of `refuse(...)` and `fail(...)` in the app host's entry program, which a test holds to
@@ -1481,10 +1491,11 @@ ENTRY_REASON_WORDS: Final = (
     "bind-address", "claim-mismatch", "claim-missing", "claims", "claims-unreadable",
     "compose-not-accepted", "container-not-running", "enable", "enable-first", "field-colour",
     "field-environment", "field-length", "field-mail", "field-size", "field-template",
-    "field-values", "frozen-setting", "judge-missing", "judge-refused", "judge-unsafe",
-    "judge-yaml-missing", "marker", "no-free-port", "no-free-uid", "not-claimed-here", "owner",
-    "path-outside-slot", "payload-keys", "payload-not-json", "payload-not-object",
-    "payload-too-large", "pin-not-accepted", "program-missing", "register-unsafe", "request-shape",
+    "field-values", "frozen-setting", "image-reference", "judge-missing", "judge-refused",
+    "judge-unsafe", "judge-yaml-missing", "marker", "no-free-port", "no-free-uid",
+    "not-claimed-here", "owner", "path-outside-slot", "payload-keys", "payload-not-json",
+    "payload-not-object", "payload-too-large", "pin-not-accepted", "program-missing", "pull",
+    "register-unsafe", "request-shape",
     "restart", "secrets", "secrets-file", "secrets-first", "slot", "slot-exists", "slot-register",
     "stack-read", "slug-in-use", "slug-shape", "stack-exists", "stack-first", "timeout",
     "unknown-verb", "volumes", "write",

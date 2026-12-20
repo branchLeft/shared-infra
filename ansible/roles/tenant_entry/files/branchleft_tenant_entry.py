@@ -30,6 +30,10 @@ MAX_PAYLOAD: Final = 64 * 1024
 MAX_TEMPLATE: Final = 16 * 1024
 MAX_SECRETS_FILE: Final = 64 * 1024
 STEP_TIMEOUT_SECONDS: Final = 120
+# A tenant image is about 341 MiB compressed (38 layers, amd64). At 20 Mbit/s that is about 143 s
+# of transfer, so `prefetch` alone gets 540 s, under the 600 s the controller's transport accepts
+# as a timeout. A pull stopped by this limit is run again and resumes its finished layers.
+PREFETCH_TIMEOUT_SECONDS: Final = 540
 
 # The tenant uid range is the volume program's own (TENANT_UID_MIN, TENANT_UID_MAX).
 UID_MIN: Final = 30000
@@ -55,6 +59,12 @@ PRINTABLE_PATTERN: Final = re.compile(r"\A[ -~]+\Z")
 # be read there as an option, so it is refused here.
 OWNER_TEXT_PATTERN: Final = re.compile(r"\A(?!-)[ -~]+\Z")
 SITE_URL_PATTERN: Final = re.compile(r"\Ahttps://[a-z0-9]([a-z0-9.-]{0,250}[a-z0-9])?\Z")
+# The one image `status` and `prefetch` take on stdin: the tenant image, by digest and never by tag.
+# The line is at most this long with its newline; a longer one is refused unread.
+IMAGE_REFERENCE_PATTERN: Final = re.compile(
+    r"\Aghcr\.io/branchleft/ghost-tenant@sha256:[0-9a-f]{64}\Z"
+)
+IMAGE_LINE_LIMIT: Final = 256
 
 # What `stack` writes: one compose file, built here from the claim and a few checked parameters.
 # The modes are tenant_compose's own, held equal by tests/unit/test_branchleft_tenant_entry.py.
@@ -323,6 +333,9 @@ class Paths:
     judge_module: str = "/usr/local/lib/branchleft-tenant-entry/tenant_compose_check.py"
     systemctl: str = "/usr/bin/systemctl"
     docker: str = "/usr/bin/docker"
+    env: str = "/usr/bin/env"
+    # The registry read key's directory, the one the compose unit reads as DOCKER_CONFIG.
+    registry_config: str = "/etc/branchleft/registry/docker"
     node: str = "/usr/local/lib/branchleft-tenant-entry/node/bin/node"
     root_uid: int = 0
 
@@ -336,11 +349,20 @@ class Outcome:
     stderr: str
 
 
-Runner = Callable[[Sequence[str], bytes | None], Outcome]
+class Runner(Protocol):
+    """Runs one fixed argument list. A step keeps STEP_TIMEOUT_SECONDS unless it names its own."""
+
+    def __call__(
+        self, argv: Sequence[str], stdin: bytes | None, timeout: float = STEP_TIMEOUT_SECONDS
+    ) -> Outcome: ...
+
+
 Logger = Callable[[str], None]
 
 
-def run_command(argv: Sequence[str], stdin: bytes | None) -> Outcome:
+def run_command(
+    argv: Sequence[str], stdin: bytes | None, timeout: float = STEP_TIMEOUT_SECONDS
+) -> Outcome:
     """Run one fixed argument list with a clean environment, a timeout and no shell."""
     try:
         done = subprocess.run(  # noqa: S603  # argv holds fixed program paths and checked words.
@@ -349,7 +371,7 @@ def run_command(argv: Sequence[str], stdin: bytes | None) -> Outcome:
             stdin=None if stdin is not None else subprocess.DEVNULL,
             capture_output=True,
             env=CHILD_ENVIRONMENT,
-            timeout=STEP_TIMEOUT_SECONDS,
+            timeout=timeout,
             check=False,
         )
     except subprocess.TimeoutExpired:
@@ -1357,9 +1379,74 @@ def stack_is_in_place(host: Host, slug: str) -> bool:
     )
 
 
+def read_image_reference(host: Host) -> str | None:
+    """Read the one image line `status` and `prefetch` take on stdin.
+
+    Returns None for empty stdin, which is how a caller asks for no image. A line that is not one
+    tenant digest reference, or that runs on past its newline, is refused by name and never echoed.
+    """
+    raw = host.stdin.read(IMAGE_LINE_LIMIT + 1)
+    if raw == b"":
+        return None
+    if len(raw) > IMAGE_LINE_LIMIT:
+        refuse("image-reference")
+    try:
+        text = raw.decode("ascii")
+    except UnicodeDecodeError:
+        refuse("image-reference")
+    line = text[:-1] if text.endswith("\n") else text
+    if IMAGE_REFERENCE_PATTERN.match(line) is None:
+        refuse("image-reference")
+    return line
+
+
+def image_present(host: Host, reference: str) -> bool:
+    """True when this host's local image store holds the reference. It makes no network call."""
+    found = host.runner(
+        [host.paths.docker, "image", "inspect", "--format={{.Id}}", reference], None
+    )
+    return found.returncode == 0
+
+
 def step_status(host: Host, slug: str) -> list[str]:
-    """Report how far one slug has got. A slug this entry point never claimed reports only that."""
+    """Report how far one slug has got. With one image reference on stdin, also whether the host
+    holds that image. Without it, the lines are exactly the slug's own."""
     check_register_dir(host)
+    reference = read_image_reference(host)
+    lines = claim_status_lines(host, slug)
+    if reference is not None:
+        lines.append(f"image={'yes' if image_present(host, reference) else 'no'}")
+    return lines
+
+
+def step_prefetch(host: Host, slug: str) -> list[str]:
+    """Pull one tenant image by digest into the local store, with the registry read key.
+
+    It changes no site, no pin and no stack: the image is only held, so a later `first-deploy`
+    finds it on the host. The slug is checked by the request's shape alone.
+    """
+    reference = read_image_reference(host)
+    if reference is None:
+        refuse("image-reference")
+    pulled = host.runner(
+        [
+            host.paths.env,
+            f"DOCKER_CONFIG={host.paths.registry_config}",
+            host.paths.docker,
+            "pull",
+            "--quiet",
+            reference,
+        ],
+        None,
+        timeout=PREFETCH_TIMEOUT_SECONDS,
+    )
+    if pulled.returncode != 0:
+        fail("pull", detail_of(pulled))
+    return ["prefetch=done"]
+
+
+def claim_status_lines(host: Host, slug: str) -> list[str]:
+    """The slug's own status lines, as `status` has always printed them."""
     if not os.path.lexists(marker_path(host, slug)):
         return ["claimed-here=no"]
     marker = read_marker(host, marker_path(host, slug))
@@ -1389,6 +1476,7 @@ def unit_state(host: Host, slug: str) -> str:
 Step = Callable[[Host, str], list[str]]
 STEPS: Final[dict[str, Step]] = {
     "status": step_status,
+    "prefetch": step_prefetch,
     "claim": step_claim,
     "secrets": step_secrets,
     "stack": step_stack,
