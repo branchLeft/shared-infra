@@ -203,6 +203,7 @@ class EveryPortalField(Signed):
     CHANGES = {
         "approval_id": "approval-99",
         "demo_id": "demo-uuid-4",
+        "approved_at": stamp(NOW - datetime.timedelta(minutes=5)),
         "expires_at": stamp(NOW + datetime.timedelta(hours=1)),
         "promotion_id": "promo-2026-12-20b",
         "slug": "demo-4",
