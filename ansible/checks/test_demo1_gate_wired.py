@@ -1,6 +1,6 @@
 """demo1_gate rides demo1's ordinary gated release: in the playbook, the host's role list and the vendored check.
 
-Refs branchLeft/workspace#1254. The role is off until its image digest is set, so wiring it writes
+The role is off until its image digest is set, so wiring it writes
 nothing to demo1 today.
 """
 
