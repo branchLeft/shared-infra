@@ -3542,7 +3542,7 @@ class PromotionLedgerFilterTests(unittest.TestCase):
 
     def test_the_filter_names_the_probe_the_apply_runs(self):
         # The probe is run by the apply step, so a change to it must plan the stack again.
-        # Removing this line leaves every other test green (branchLeft/shared-infra#1349).
+        # Removing this line leaves every other test green.
         self.assertIn(
             "scripts/promotion_ledger_probe.py",
             filter_patterns(self.text, "hetzner_promotion_ledger"),
