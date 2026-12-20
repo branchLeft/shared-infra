@@ -1,6 +1,6 @@
 """demo1_edge rides demo1's ordinary gated release: in the playbook, after the gate, and in the host's role list.
 
-Refs branchLeft/workspace#1254. The role is off until demo1_edge_enabled is set true, so wiring it
+The role is off until demo1_edge_enabled is set true, so wiring it
 writes nothing to demo1 today.
 """
 
