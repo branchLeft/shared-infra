@@ -1,0 +1,20 @@
+2026-12-20T03:02:37.4478100Z ##[endgroup]
+2026-12-20T03:02:37.4680956Z ##[group]Run python3 ansible/tools/host_look_client.py
+2026-12-20T03:02:37.4681627Z [36;1mpython3 ansible/tools/host_look_client.py[0m
+2026-12-20T03:02:37.4724318Z shell: /usr/bin/bash -e ***0***
+2026-12-20T03:02:37.4724771Z env:
+2026-12-20T03:02:37.4725150Z   HOST: ops1
+2026-12-20T03:02:37.4725565Z   CHECK: host-age-key
+2026-12-20T03:02:37.4726604Z   TARGETS: ***
+2026-12-20T03:02:37.4728255Z   KEY: ***
+2026-12-20T03:02:37.4731144Z   KNOWN_HOSTS: ***
+2026-12-20T03:02:37.4731570Z   JUMP_HOST: ***
+2026-12-20T03:02:37.4733214Z   JUMP_KEY: ***
+2026-12-20T03:02:37.4733621Z   JUMP2_HOST: ***
+2026-12-20T03:02:37.4735284Z   JUMP2_KEY: ***
+2026-12-20T03:02:37.4735738Z   JUMP2_HOSTS: ***
+2026-12-20T03:02:37.4736122Z ##[endgroup]
+2026-12-20T03:02:40.7904857Z host-look host=ops1 check=host-age-key exit=0
+2026-12-20T03:02:40.7905333Z host-look check=host-age-key
+2026-12-20T03:02:40.7905714Z host_age_public_status: ok
+2026-12-20T03:02:40.7906073Z host_age_public_key: age1qpzry9x8gf2tvdw0s3jn54khce6muqpzry9x8gf2tvdw0s3jn54khce6mu
