@@ -23,7 +23,7 @@ plain markdown with front matter, so it can also be written by hand:
 
 ```markdown
 ---
-"@branchleft/hetzner-host": patch
+'@branchleft/hetzner-host': patch
 ---
 
 One line for the changelog.
