@@ -1,0 +1,9 @@
+---
+# Documentation values only: made-up names and credentials, and a public age line made for this test.
+# Nothing here is a real value. The backup worker's own inputs come from its own scenario, loaded beside
+# this file; only its release list is replaced (inputs/release.json), by the real files and their pins.
+tenant_backup_enrol_enabled: true
+tenant_backup_enrol_spare_bucket: spare-bucket
+tenant_backup_enrol_spare_endpoint: s3.example.invalid
+tenant_backup_enrol_spare_region: example-region
+tenant_backup_enrol_wrapping_recipient: age1cfk89hk8arltc6ds8326pmvdrwv73sxqyg2capj4tzwj3c4fcuhqd2nzt4

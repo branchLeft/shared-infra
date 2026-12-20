@@ -51,9 +51,9 @@ class Tree:
             return os.path.join(self.root, *parts)
 
         self.paths = entry.Paths(
-            base=p("var/lib/branchleft/provisioning-controller/backup-enrol"),
-            requests=p("var/lib/branchleft/provisioning-controller/backup-enrol/requests"),
-            results=p("var/lib/branchleft/provisioning-controller/backup-enrol/results"),
+            base=p("var/lib/branchleft/backup-enrol"),
+            requests=p("var/lib/branchleft/backup-enrol/requests"),
+            results=p("var/lib/branchleft/backup-enrol/results"),
             stack=p("var/lib/branchleft/provisioning-controller/inputs/stack.json"),
             candidate_dir=p("run/branchleft-enrol-tenant-backup"),
             script=p("opt/branchleft/backup-worker/current/infra/provisioning/scripts/enrol_tenant_backup.py"),

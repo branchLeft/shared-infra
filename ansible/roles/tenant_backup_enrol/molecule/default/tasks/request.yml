@@ -1,0 +1,26 @@
+---
+# One request from the controller's side: the real controller unit, with the stand-in's `request`
+# command, runs as the controller's account under the real sandbox. Sets tenant_backup_enrol_verify_request_id.
+- name: Tell the controller stand-in to request {{ tenant_backup_enrol_verify_slug }}
+  ansible.builtin.copy:
+    content: 'request {{ tenant_backup_enrol_verify_slug }}'
+    dest: /run/scenario/controller-command
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Run the controller's unit
+  ansible.builtin.systemd_service:
+    name: provisioning-controller.service
+    state: started
+
+- name: Read what the controller said
+  ansible.builtin.slurp:
+    src: /run/scenario/controller.out
+  register: tenant_backup_enrol_verify_controller_out
+
+- name: Keep the request's id
+  ansible.builtin.set_fact:
+    tenant_backup_enrol_verify_request_id: >-
+      {{ (tenant_backup_enrol_verify_controller_out.content | b64decode)
+      | regex_findall('REQUESTED ' ~ tenant_backup_enrol_verify_slug ~ ' ([0-9a-f]{32})') | first }}

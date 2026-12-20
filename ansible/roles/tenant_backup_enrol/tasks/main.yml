@@ -2,13 +2,13 @@
 # Two states, chosen by one switch that is off unless the host's inputs turn it on.
 #
 # On: the owner's values and the host's identity are checked first, and a refusal changes nothing.
-# Then the request and result directories are made (the controller writes requests and reads
-# results; root writes results), the storage key is read from the two values host_age_identity has
-# written, the environment file is written (root's, 0600), the program is installed, and the path
-# unit and its oneshot are installed and started. The controller's record is NOT copied here: the
+# Then the first-dump unit, the drill's identity directory and the exchange directories are made (the
+# controller writes requests and reads results; root writes results), the storage key is read from the
+# two values host_age_identity has written, the environment file is written (root's, 0600), the program
+# is installed, and the path unit, the timer and the oneshot are installed and started. The controller's record is NOT copied here: the
 # program reads it at request time, so a tenant added after the last apply is enrolled too.
 #
-# Off: the path unit and the oneshot are stopped and removed, then the program and the environment
+# Off: the path unit, the timer and the oneshot are stopped and removed, then the program and the environment
 # file. The request and result directories and the host's identity stay.
 #
 # No task prints a value: every task that handles a credential says no_log.
@@ -38,6 +38,37 @@
         fail_msg: >-
           This host has no age identity yet: host_age_identity must run on this host first (its
           switch is set in owner_vars for this host). No value is shown.
+
+    # What the first dump and the drill need from the other backup roles. Each is a refusal by name, so a
+    # missing piece shows up at the apply and not as a customer whose first dump never comes.
+    - name: Look for the pieces the first dump and the restore drill need
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        get_checksum: false
+      loop:
+        - '{{ tenant_backup_enrol_first_dump_unit_source }}'
+        - '{{ tenant_backup_enrol_worker_env_file }}'
+        - '{{ tenant_backup_enrol_drill_env_file }}'
+      register: tenant_backup_enrol_piece_stats
+
+    - name: Refuse until the worker's release, the worker's environment and the drill's environment are there
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.isreg
+        quiet: true
+        fail_msg: >-
+          {{ item.item }} is not there. The first-dump unit comes from the backup worker's release (the
+          backup_worker role, with a release), the worker's environment from backup_worker, and the drill's
+          environment from backup_restore (backup_restore_drill_env_enabled, with the drill's read key,
+          which the owner gives; see README.md). The enrolment stays off until each is in place.
+      loop: '{{ tenant_backup_enrol_piece_stats.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+      # In check mode on a host that has not had the backup worker applied yet, the release and its
+      # environment are not there to be found: that role's own tasks would create them. The drill's
+      # environment is never made by a role in this play, so it is held in every mode.
+      when: not ansible_check_mode or item.item == tenant_backup_enrol_drill_env_file
 
     # The storage key is an owner-sealed value, decrypted and written root-only by host_age_identity
     # (its host_age_identity_sealed list, one entry per value). This role only reads the two written
@@ -87,6 +118,20 @@
         tenant_backup_enrol_secret_access_key: '{{ tenant_backup_enrol_key_values.results[1].content | b64decode | trim }}'
       no_log: true
 
+    # The exchange lives in root's own directory, outside the controller's state: the controller owns
+    # that (0700), and a path with a component it owns is refused by root's program.
+    - name: Make the exchange base and the results directory, root's (the controller can read results, not write them)
+      ansible.builtin.file:
+        path: '{{ item }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      loop:
+        - '{{ tenant_backup_enrol_base_dir | dirname }}'
+        - '{{ tenant_backup_enrol_base_dir }}'
+        - '{{ tenant_backup_enrol_results_dir }}'
+
     - name: Make the requests directory, owned by the controller's account (it writes requests here)
       ansible.builtin.file:
         path: '{{ tenant_backup_enrol_requests_dir }}'
@@ -95,16 +140,31 @@
         group: '{{ tenant_backup_enrol_controller_account }}'
         mode: '0700'
 
-    - name: Make the base and results directories, root's (the controller can read results, not write them)
+    # One private identity per enrolled tenant, written and read by root only. The nightly run never
+    # opens it: it is run by the backup account, which has no business here.
+    - name: Make the directory of the tenants' private identities, root's alone
       ansible.builtin.file:
-        path: '{{ item }}'
+        path: '{{ item.path }}'
         state: directory
         owner: root
         group: root
-        mode: '0755'
+        mode: '{{ item.mode }}'
       loop:
-        - '{{ tenant_backup_enrol_base_dir }}'
-        - '{{ tenant_backup_enrol_results_dir }}'
+        - { path: '{{ tenant_backup_enrol_identity_parent_dir }}', mode: '0755' }
+        - { path: '{{ tenant_backup_enrol_identity_dir }}', mode: '0700' }
+
+    # The first dump of a new customer is a unit of its own, run as the backup account. The release's
+    # pinned file is installed here; backup_worker installs only the nightly pair.
+    - name: Install the first-dump unit from the backup worker's release
+      ansible.builtin.copy:
+        src: '{{ tenant_backup_enrol_first_dump_unit_source }}'
+        remote_src: true
+        dest: '{{ tenant_backup_enrol_first_dump_unit }}'
+        owner: root
+        group: root
+        mode: '0644'
+      when: not ansible_check_mode or tenant_backup_enrol_piece_stats.results[0].stat.exists
+      notify: Reload systemd for the backup enrolment units
 
     - name: Make the program's environment file, closed to everyone but root
       ansible.builtin.template:
@@ -127,7 +187,7 @@
 
     # Checked with `systemd-analyze verify` in the role's test; the path unit starts the oneshot
     # when the controller changes the requests directory.
-    - name: Install the request watcher and its root oneshot
+    - name: Install the request watcher, its timer and the root oneshot
       ansible.builtin.template:
         src: '{{ item.src }}'
         dest: '{{ item.dest }}'
@@ -137,23 +197,42 @@
       loop:
         - { src: enrol-tenant-backup.path.j2, dest: '{{ tenant_backup_enrol_path_unit }}' }
         - { src: enrol-tenant-backup.service.j2, dest: '{{ tenant_backup_enrol_service_unit }}' }
+        - { src: enrol-tenant-backup.timer.j2, dest: '{{ tenant_backup_enrol_timer_unit }}' }
       notify: Reload systemd for the backup enrolment units
 
-    - name: Watch the requests directory
+    # In check mode on a host that has never had the units, the templates above wrote nothing, and the
+    # systemd module cannot find a unit that is not there: it is started only when it exists or for real.
+    - name: Look for the installed watcher and timer
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        get_checksum: false
+      loop:
+        - '{{ tenant_backup_enrol_path_unit }}'
+        - '{{ tenant_backup_enrol_timer_unit }}'
+      register: tenant_backup_enrol_unit_stats
+
+    - name: Watch the requests directory, and take up what is still waiting now and then
       ansible.builtin.systemd:
-        name: '{{ tenant_backup_enrol_path_name }}'
+        name: '{{ item.item | basename }}'
         state: started
         enabled: true
         daemon_reload: true
+      loop: '{{ tenant_backup_enrol_unit_stats.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+      when: not ansible_check_mode or item.stat.exists
 
 - name: Take the backup enrolment away
   when: not (tenant_backup_enrol_enabled | bool)
   block:
-    - name: Stop and disable the request watcher
+    - name: Stop and disable the request watcher and its timer
       ansible.builtin.systemd:
-        name: '{{ tenant_backup_enrol_path_name }}'
+        name: '{{ item }}'
         state: stopped
         enabled: false
+      loop:
+        - '{{ tenant_backup_enrol_path_name }}'
+        - '{{ tenant_backup_enrol_timer_name }}'
       failed_when: false
 
     - name: Remove the request watcher and its oneshot
@@ -162,6 +241,7 @@
         state: absent
       loop:
         - '{{ tenant_backup_enrol_path_unit }}'
+        - '{{ tenant_backup_enrol_timer_unit }}'
         - '{{ tenant_backup_enrol_service_unit }}'
       notify: Reload systemd for the backup enrolment units
 

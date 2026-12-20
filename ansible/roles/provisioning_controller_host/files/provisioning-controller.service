@@ -37,3 +37,8 @@ RestrictSUIDSGID=yes
 LockPersonality=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 ReadWritePaths=/var/lib/branchleft/provisioning-controller
+# The backup enrolment's requests directory: root's program (tenant_backup_enrol) made it, with this
+# account as its owner, outside this state directory. The leading dash lets the unit start on a host
+# where that role is off and the directory does not exist. Only `requests/` is writable; the results
+# beside it are root's and are read here.
+ReadWritePaths=-/var/lib/branchleft/backup-enrol/requests

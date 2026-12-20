@@ -1,0 +1,27 @@
+{
+  "slot-alpha": {
+    "environment": {
+      "database__connection__database": "ghost_alpha"
+    }
+  },
+  "slot-bravo": {
+    "environment": {
+      "database__connection__database": "ghost_bravo"
+    }
+  },
+  "slot-charlie": {
+    "environment": {
+      "database__connection__database": "ghost_charlie"
+    }
+  },
+  "slot-delta": {
+    "environment": {
+      "database__connection__database": "ghost_delta"
+    }
+  },
+  "slot-echo": {
+    "environment": {
+      "database__connection__database": "ghost_echo"
+    }
+  }
+}

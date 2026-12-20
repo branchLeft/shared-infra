@@ -1,0 +1,268 @@
+---
+# Test scaffolding, not role tasks. It makes what the estate has before this role runs: the controller's
+# account and its record, the owner's sealed storage key, the drill's environment, a stand-in for the
+# object store and for Percona's mysqldump (the one thing that dials the database host), and the
+# controller's real unit with only its program swapped. The container cannot run seccomp-based unit
+# hardening (it has no CAP_SYS_ADMIN, and a scenario may not add one), so the test-only drop-ins turn
+# off exactly those directives and no others: User, NoNewPrivileges, ProtectSystem, ProtectHome,
+# PrivateTmp, the read-write paths and every file mode stay as shipped.
+- name: Prepare
+  hosts: all
+  gather_facts: false
+  vars_files:
+    - '{{ playbook_dir }}/../../../backup_worker/molecule/default/vars/test.yml'
+    - vars/test.yml
+    - inputs/release.json
+  vars:
+    prepare_relaxed_hardening: |
+      ProtectKernelTunables=no
+      ProtectKernelModules=no
+      ProtectControlGroups=no
+      RestrictAddressFamilies=
+      RestrictSUIDSGID=no
+      LockPersonality=no
+  tasks:
+    - name: Install age and the tools the programs call
+      ansible.builtin.apt:
+        name:
+          - age
+          - ca-certificates
+          - openssl
+        update_cache: true
+        state: present
+
+    - name: Copy the test-only release files into the container
+      ansible.builtin.copy:
+        src: source/
+        dest: '{{ backup_worker_test_source_dir }}/'
+        owner: root
+        group: root
+        mode: '0644'
+        directory_mode: '0755'
+
+    - name: Install stand-ins for mysqldump and mysql
+      ansible.builtin.copy:
+        src: mysqldump
+        dest: /usr/local/bin/{{ item }}
+        owner: root
+        group: root
+        mode: '0755'
+      loop:
+        - mysqldump
+        - mysql
+
+    - name: Make the scenario's own directories
+      ansible.builtin.file:
+        path: '{{ item.path }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '{{ item.mode }}'
+      loop:
+        - { path: /opt/scenario, mode: '0755' }
+        - { path: /run/scenario, mode: '0755' }
+        - { path: /run/scenario-dump-fails, mode: '0755' }
+        - { path: /run/scenario-dump-slow, mode: '0755' }
+        - { path: /srv/s3, mode: '0755' }
+        - { path: /etc/branchleft, mode: '0755' }
+        - { path: /etc/branchleft/sealed, mode: '0711' }
+        - { path: /etc/branchleft/host-age, mode: '0700' }
+
+    - name: Copy the object-store and controller stand-ins
+      ansible.builtin.copy:
+        src: '{{ item }}'
+        dest: /opt/scenario/{{ item }}
+        owner: root
+        group: root
+        mode: '0755'
+      loop:
+        - fake_s3.py
+        - controller_standin.py
+
+    # The store speaks TLS under its own name, trusted system-wide, so the programs' ordinary HTTPS
+    # client reaches it with no flag and no changed code.
+    - name: Make the store's key and certificate
+      ansible.builtin.command:
+        argv:
+          - openssl
+          - req
+          - -x509
+          - -newkey
+          - rsa:2048
+          - -nodes
+          - -keyout
+          - /etc/branchleft/scenario-s3.key
+          - -out
+          - /usr/local/share/ca-certificates/scenario-s3.crt
+          - -subj
+          - /CN=s3.example.invalid
+          - -addext
+          - subjectAltName=DNS:s3.example.invalid
+          - -days
+          - '2'
+        creates: /usr/local/share/ca-certificates/scenario-s3.crt
+
+    - name: Trust the store's certificate
+      ansible.builtin.command:
+        argv:
+          - update-ca-certificates
+        creates: /etc/ssl/certs/scenario-s3.pem
+
+    - name: Name the store
+      ansible.builtin.lineinfile:
+        path: /etc/hosts
+        line: 127.0.0.1 s3.example.invalid
+        unsafe_writes: true
+
+    - name: Install the store's unit
+      ansible.builtin.copy:
+        content: |
+          [Unit]
+          Description=Scenario object store (test only)
+          [Service]
+          ExecStart=/usr/bin/python3 /opt/scenario/fake_s3.py /srv/s3 /usr/local/share/ca-certificates/scenario-s3.crt /etc/branchleft/scenario-s3.key
+        dest: /etc/systemd/system/scenario-fake-s3.service
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Start the store
+      ansible.builtin.systemd_service:
+        name: scenario-fake-s3.service
+        state: started
+        daemon_reload: true
+
+    # The controller's account, its state directory (its own, 0700) and the record the root program copies.
+    - name: Make the controller's account
+      ansible.builtin.user:
+        name: provisioning-controller
+        system: true
+        shell: /usr/sbin/nologin
+        home: /var/lib/branchleft/provisioning-controller
+        create_home: false
+
+    - name: Make /var/lib/branchleft root's, as the host has it
+      ansible.builtin.file:
+        path: /var/lib/branchleft
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Make the controller's state directory and its inputs, the controller's own
+      ansible.builtin.file:
+        path: '{{ item }}'
+        state: directory
+        owner: provisioning-controller
+        group: provisioning-controller
+        mode: '0700'
+      loop:
+        - /var/lib/branchleft/provisioning-controller
+        - /var/lib/branchleft/provisioning-controller/inputs
+
+    - name: Write the controller's record of the deployed tenants (one entry for each slug)
+      ansible.builtin.copy:
+        src: stack.json
+        dest: /var/lib/branchleft/provisioning-controller/inputs/stack.json
+        owner: provisioning-controller
+        group: provisioning-controller
+        mode: '0600'
+
+    # What host_age_identity writes on the real host, and what the role reads: the owner's sealed storage
+    # key, root's alone. The values are made up. That role's own scenario proves the sealing.
+    - name: Write the sealed storage key, as host_age_identity leaves it
+      ansible.builtin.copy:
+        content: '{{ item.value }}'
+        dest: /etc/branchleft/sealed/{{ item.name }}
+        owner: root
+        group: root
+        mode: '0600'
+      loop:
+        - { name: tenant-backup-spare-access-key-id, value: SPAREKEYID0001 }
+        - { name: tenant-backup-spare-secret-access-key, value: sparesecret000000 }
+      no_log: true
+
+    - name: Write the host's identity file, as host_age_identity leaves it
+      ansible.builtin.copy:
+        content: ''
+        dest: /etc/branchleft/host-age/identity.txt
+        owner: root
+        group: root
+        mode: '0600'
+        force: false
+
+    # What backup_restore writes on the real host, from the owner's drill read key. Made up here; that
+    # role's own scenario proves the file.
+    - name: Write the restore drill's environment, as backup_restore leaves it
+      ansible.builtin.copy:
+        content: |
+          BACKUP_DRILL_COPY_PRIMARY_BUCKET=example-bucket
+          BACKUP_DRILL_COPY_PRIMARY_ENDPOINT=s3.example.invalid
+          BACKUP_DRILL_COPY_PRIMARY_REGION=hel1
+          BACKUP_DRILL_COPY_PRIMARY_ACCESS_KEY_ID=DRILLREADKEYID
+          BACKUP_DRILL_COPY_PRIMARY_SECRET_ACCESS_KEY=drillreadsecret0000
+          BACKUP_DRILL_RECOVERY_IMAGE=ghcr.io/branchleft/db-recovery@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          BACKUP_DRILL_MYSQL_IMAGE=mysql:8.0@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          BACKUP_DRILL_GHOST_IMAGE=ghcr.io/branchleft/ghost-tenant@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          BACKUP_DRILL_SIDECAR_IMAGE=ghcr.io/branchleft/drain-sidecar@sha256:0000000000000000000000000000000000000000000000000000000000000000
+        dest: /etc/branchleft/restore-drill.env
+        owner: root
+        group: root
+        mode: '0600'
+      no_log: true
+
+    # The controller's real unit, from the role that owns it. Only its program is swapped, and its
+    # credential and condition are dropped (no bundle and no ssh key exist here).
+    - name: Install the provisioning controller's real unit
+      ansible.builtin.copy:
+        content: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../../../provisioning_controller_host/files/provisioning-controller.service') }}"
+        dest: /etc/systemd/system/provisioning-controller.service
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Make the drop-in directories of the units the test runs
+      ansible.builtin.file:
+        path: /etc/systemd/system/{{ item }}.d
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      loop:
+        - provisioning-controller.service
+        - branchleft-backup-worker.service
+        - branchleft-backup-worker-first-dump@.service
+
+    - name: Swap the controller's program for the stand-in, and relax the seccomp directives
+      ansible.builtin.copy:
+        content: |
+          [Unit]
+          ConditionPathExists=
+          [Service]
+          LoadCredential=
+          ExecStart=
+          ExecStart=/usr/bin/python3 /opt/scenario/controller_standin.py
+          StandardOutput=truncate:/run/scenario/controller.out
+          {{ prepare_relaxed_hardening }}
+        dest: /etc/systemd/system/provisioning-controller.service.d/scenario.conf
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Relax the seccomp directives of the worker's units, and take the snapshot the stand-in serves
+      ansible.builtin.copy:
+        content: |
+          [Service]
+          Environment=BACKUP_WORKER_SNAPSHOT_MODE=gtid
+          {{ prepare_relaxed_hardening }}
+        dest: /etc/systemd/system/{{ item }}.d/scenario.conf
+        owner: root
+        group: root
+        mode: '0644'
+      loop:
+        - branchleft-backup-worker.service
+        - branchleft-backup-worker-first-dump@.service
+
+    - name: Load the units
+      ansible.builtin.systemd_service:
+        daemon_reload: true

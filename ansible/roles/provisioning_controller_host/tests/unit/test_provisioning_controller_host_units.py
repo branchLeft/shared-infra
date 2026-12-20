@@ -58,6 +58,7 @@ TOP_KEYS = {
     "hosts",
     "sshEntry",
     "dbEntry",
+    "backupEnrolDir",
     "retry",
     "reportTimeoutMs",
 }
@@ -479,6 +480,18 @@ class ConfigTests(unittest.TestCase):
         self.assertNotIn("database", config)
         self.assertEqual(config["approvalsFile"], values[PREFIX + "approvals_file"])
         self.assertEqual(config["registerFile"], values[PREFIX + "register_file"])
+
+    def test_the_backup_enrolment_is_off_in_the_config_unless_the_one_switch_is_on(self) -> None:
+        self.assertNotIn("backupEnrolDir", self.rendered())
+        self.assertNotIn("backupEnrolDir", self.rendered({"tenant_backup_enrol_enabled": False}))
+        on = self.rendered({"tenant_backup_enrol_enabled": True})
+        self.assertEqual(on["backupEnrolDir"], "/var/lib/branchleft/backup-enrol")
+        self.assertTrue(set(on) <= TOP_KEYS)
+
+    def test_the_unit_may_write_only_the_requests_directory_of_the_exchange(self) -> None:
+        text = SERVICE.read_text(encoding="utf-8")
+        self.assertIn("ReadWritePaths=-/var/lib/branchleft/backup-enrol/requests\n", text)
+        self.assertNotRegex(text, r"ReadWritePaths=-?/var/lib/branchleft/backup-enrol(/results)?\n")
 
     def test_switched_on_the_config_names_the_database_and_neither_file(self) -> None:
         values = role_vars()

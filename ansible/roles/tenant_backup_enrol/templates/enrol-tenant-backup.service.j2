@@ -4,6 +4,8 @@
 # only when it can finish inside that, so a request left over is taken by the next run.
 [Unit]
 Description=Enrol the tenants the provisioning controller asked for in backups
+# Started by a path unit for each request and by a timer; a burst must not trip the start limit.
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
