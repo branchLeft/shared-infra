@@ -51,6 +51,7 @@ provisioner:
         scenario_sudoers_path: /etc/sudoers.d/tenant-entry
         scenario_program: /usr/local/sbin/branchleft-tenant-entry
         scenario_register_dir: /etc/branchleft/tenant-entry
+        scenario_import_dir: /var/lib/branchleft/tenant-entry/import
         scenario_program_dir: /root/platform-provision
         scenario_volume_program: /root/platform-provision/provision_tenant_volume.py
         scenario_secrets_program: /root/platform-provision/render_tenant_secrets.py
