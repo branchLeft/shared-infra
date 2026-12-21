@@ -129,6 +129,7 @@ class FakeRunner:
     def __init__(self, split: str = GOOD_SPLIT, split_status: int = 0) -> None:
         self.split = split
         self.split_status = split_status
+        self.split_stderr = ""
         self.calls: list[tuple[list[str], dict[str, str]]] = []
         self.environment: object = GOOD_ENVIRONMENT
         self.policies: object = GOOD_POLICIES
@@ -167,7 +168,7 @@ class FakeRunner:
         program = Path(command[1]).name
         if program == "release_gate.py":
             if "split" in command:
-                return done(self.split + "\n", self.split_status)
+                return done(self.split + "\n", self.split_status, self.split_stderr)
             return done(self.recheck_output, self.recheck_status)
         if "next-tag" in command:
             return done(f"{command[command.index('--host') + 1]}/2026.12.12.1\n")
@@ -490,6 +491,14 @@ class DecideTests(Quiet):
 
     def test_a_gate_that_refuses_hands_nothing_on(self) -> None:
         self.assertIn("refused", self.refused(FakeRunner(split_status=1)))
+
+    def test_the_reason_the_gate_printed_reaches_the_refusal(self) -> None:
+        fake = FakeRunner(split_status=1)
+        fake.split_stderr = (
+            "release_gate: refused: 1234567890ab is not the tip of main (c6e060d6de87)\n"
+        )
+        message = self.refused(fake)
+        self.assertIn("is not the tip of main (c6e060d6de87)", message)
 
     # ---- a run started again ---------------------------------------------------------------
 
