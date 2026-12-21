@@ -208,3 +208,13 @@ LINT_ONLY, so these three win over the folder entry in LINT_ONLY below.
     because the merge queue reads it: the queue tests everything when the harness or the lock
     changes, and must go on doing so.
 ```
+
+## Block 20 (source lines 741-770)
+
+```text
+    Return the roles and patterns that read the carried-image list ``path``, or None.
+
+    A role reads a list from ``{{ role_path }}/../../images/``, so the list is named by its file
+    name alone. None (every shard) when the path is deeper than the folder, when no role or pattern
+    names the file, or when a playbook names it: a playbook's reads are not mapped to a unit here.
+```
