@@ -455,6 +455,34 @@
       "name": "export-sweep.timer",
       "reason": "the role installs this template under the destination name branchleft-export-sweep.timer, which the list names; installed only while the send verb is on",
       "file": "ansible/roles/export_bundler/templates/export-sweep.timer.j2"
+    },
+    {
+      "host": "demo1",
+      "kind": "unit",
+      "name": "branchleft-export-sweep.timer",
+      "reason": "off on demo1: the export_bundler role installs branchleft-export-sweep.service and .timer only while export_bundler_send_enabled is on, and it is off by default, so the units are absent and nothing runs",
+      "file": "ansible/roles/export_bundler/tasks/_sweep.yml"
+    },
+    {
+      "host": "demo1",
+      "kind": "unit",
+      "name": "branchleft-export-sweep.service",
+      "reason": "off on demo1: the export_bundler role installs branchleft-export-sweep.service and .timer only while export_bundler_send_enabled is on, and it is off by default, so the units are absent and nothing runs",
+      "file": "ansible/roles/export_bundler/tasks/_sweep.yml"
+    },
+    {
+      "host": "app1",
+      "kind": "unit",
+      "name": "branchleft-export-sweep.timer",
+      "reason": "off on app1: the export_bundler role installs branchleft-export-sweep.service and .timer only while export_bundler_send_enabled is on, and it is off by default, so the units are absent and nothing runs",
+      "file": "ansible/roles/export_bundler/tasks/_sweep.yml"
+    },
+    {
+      "host": "app1",
+      "kind": "unit",
+      "name": "branchleft-export-sweep.service",
+      "reason": "off on app1: the export_bundler role installs branchleft-export-sweep.service and .timer only while export_bundler_send_enabled is on, and it is off by default, so the units are absent and nothing runs",
+      "file": "ansible/roles/export_bundler/tasks/_sweep.yml"
     }
   ]
 }
