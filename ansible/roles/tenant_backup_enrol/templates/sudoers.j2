@@ -1,0 +1,8 @@
+# Managed by the tenant_backup_enrol role of branchLeft/shared-infra; a change made on the host is
+# overwritten by the next run.
+#
+# The one thing the controller's account may do as root: run the enrolment program. The `*` is the
+# one argument the controller passes, a tenant slug. The program itself refuses any argument that is
+# not exactly one slug, and refuses a record it cannot check, so this rule names the program and
+# nothing else.
+{{ tenant_backup_enrol_sudoers_lines | join('\n') }}

@@ -1,0 +1,17 @@
+---
+# Off by default. A host that is not told to turn the enrolment on has no way in for it: the
+# sudoers rule, the program, the environment file and the record copy are all absent.
+tenant_backup_enrol_enabled: false
+
+# The owner's values for the spare backup store and its wrapping key. Each is empty by default,
+# and the role refuses to switch on while any is empty. They come from the host's private inputs
+# (ansible/roles/host_inputs, optional for ops1, placed by ansible/tools/seed_host_inputs.py), never
+# from this file. The wrapping key's PUBLIC half and its sha256 pin are not secret, but they are
+# kept with the other owner values so that one file holds every value the owner sets for this role.
+tenant_backup_enrol_spare_bucket: ''
+tenant_backup_enrol_spare_endpoint: ''
+tenant_backup_enrol_spare_region: ''
+tenant_backup_enrol_spare_access_key_id: ''
+tenant_backup_enrol_spare_secret_access_key: ''
+tenant_backup_enrol_wrapping_recipient: ''
+tenant_backup_enrol_wrapping_sha256: ''

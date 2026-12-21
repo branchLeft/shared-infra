@@ -1,0 +1,120 @@
+---
+# Two states, chosen by one switch that is off unless the host's inputs turn it on.
+#
+# On: the owner's values are checked first and nothing changes on a refusal. Then the controller's
+# record is copied to root's directory, the enrolment's environment file is written (root's, 0600),
+# the program is installed, and the sudoers rule last: the rule is what lets the controller's
+# account reach the program, so it is the last thing to appear.
+#
+# Off: the way in is taken away in the reverse order, the rule first, then the program, the
+# environment and the record copy. The owner's values stay in the host's inputs file; only the
+# copies on the host are removed.
+#
+# No task prints a value: the environment file's task says no_log, and a refusal names an input,
+# never its value.
+
+- name: Put the backup enrolment entry point in place
+  when: tenant_backup_enrol_enabled | bool
+  block:
+    - name: Refuse until every owner value is present and in shape
+      ansible.builtin.assert:
+        that:
+          - tenant_backup_enrol_spare_bucket | length > 0
+          - tenant_backup_enrol_spare_endpoint | length > 0
+          - tenant_backup_enrol_spare_region | length > 0
+          - tenant_backup_enrol_spare_access_key_id | length > 0
+          - tenant_backup_enrol_spare_secret_access_key | length > 0
+          - tenant_backup_enrol_wrapping_recipient is match('^age1[a-z0-9]{58}$')
+          - tenant_backup_enrol_wrapping_sha256 is match('^[0-9a-f]{64}$')
+        quiet: true
+        fail_msg: >-
+          The backup enrolment is switched on but an owner value is missing or malformed: the spare
+          store's bucket, endpoint, region, access key or secret, the wrapping key's public half or
+          its sha256. They are set in the host's private inputs (ansible/tools/seed_host_inputs.py).
+          No value is shown here.
+
+    - name: Look for the controller's record
+      ansible.builtin.stat:
+        path: '{{ tenant_backup_enrol_record_source }}'
+      register: tenant_backup_enrol_record_stat
+
+    - name: Refuse until the controller has written its record on this host
+      ansible.builtin.assert:
+        that:
+          - tenant_backup_enrol_record_stat.stat.exists
+          - tenant_backup_enrol_record_stat.stat.isreg
+        quiet: true
+        fail_msg: 'The controller record is not on this host yet; the enrolment is not switched on.'
+
+    - name: Make the record's directory, root's and not writable by anyone else
+      ansible.builtin.file:
+        path: '{{ tenant_backup_enrol_record_dir }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    # The root copy is taken at apply time from the controller's record. Tenants the controller
+    # adds later reach this copy at the next apply, as the stack file itself already does.
+    - name: Keep root's copy of the controller's record
+      ansible.builtin.copy:
+        src: '{{ tenant_backup_enrol_record_source }}'
+        dest: '{{ tenant_backup_enrol_record_file }}'
+        remote_src: true
+        owner: root
+        group: root
+        mode: '0640'
+      diff: false
+
+    - name: Make the program's environment file, closed to everyone but root
+      ansible.builtin.template:
+        src: enrol-tenant-backup.env.j2
+        dest: '{{ tenant_backup_enrol_env_file }}'
+        owner: root
+        group: root
+        mode: '0600'
+      no_log: true
+      diff: false
+
+    - name: Install the program
+      ansible.builtin.copy:
+        src: '{{ tenant_backup_enrol_program_source }}'
+        dest: '{{ tenant_backup_enrol_program }}'
+        owner: root
+        group: root
+        mode: '0755'
+      diff: false
+
+    # Checked with `visudo -csf`, never put in place if refused.
+    - name: Let the controller's account run the program as root, and nothing else
+      ansible.builtin.template:
+        src: sudoers.j2
+        dest: '{{ tenant_backup_enrol_sudoers_path }}'
+        owner: root
+        group: root
+        mode: '0440'
+        validate: /usr/sbin/visudo -csf %s
+
+- name: Take the backup enrolment entry point away
+  when: not (tenant_backup_enrol_enabled | bool)
+  block:
+    - name: Remove the sudoers rule
+      ansible.builtin.file:
+        path: '{{ tenant_backup_enrol_sudoers_path }}'
+        state: absent
+
+    - name: Remove the program
+      ansible.builtin.file:
+        path: '{{ tenant_backup_enrol_program }}'
+        state: absent
+
+    - name: Remove the environment file
+      ansible.builtin.file:
+        path: '{{ tenant_backup_enrol_env_file }}'
+        state: absent
+      no_log: true
+
+    - name: Remove root's copy of the record
+      ansible.builtin.file:
+        path: '{{ tenant_backup_enrol_record_file }}'
+        state: absent
