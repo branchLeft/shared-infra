@@ -1,0 +1,14 @@
+# ops1's listed-image push. Off until a command is set: with no command the timer is not enabled,
+# and the list (ansible/images/carried_images.json) is copied only. The command is the control
+# plane's listed-image CLI (ghost-platform services/broker, listedImagePushCli.js), argv words
+# without spaces, run from the control plane's applications image by the owner's choice.
+ops1_image_push_command: []
+# The demo host's broker, through the tunnel ops1 already dials (controlPlaneDemoBroker.md).
+ops1_image_push_base_url: ''
+ops1_image_push_host: demo1
+ops1_image_push_dir: /etc/branchleft/image-push
+ops1_image_push_state_dir: /var/lib/branchleft/image-push
+# The registry read key the owner places (deploy_verifier, "The registry read key"); the pull uses it
+# through DOCKER_CONFIG, as branchleft-compose@ does.
+ops1_image_push_docker_config: /etc/branchleft/registry/docker
+ops1_image_push_verifier: /usr/local/sbin/branchleft-listed-image-verify

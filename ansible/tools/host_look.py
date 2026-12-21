@@ -122,6 +122,13 @@ UNITS: Final[tuple[str, ...]] = (
     "branchleft-control-plane-backup-failed.service",
     "warmup-controller.service",
     "warmup-controller.timer",
+    # demo1: the settle timer that names loaded carried images (off until the owner switches it on,
+    # so the unit reads inactive there by design). ops1: the listed-image push timer (off until a
+    # command is set).
+    "branchleft-image-settle.service",
+    "branchleft-image-settle.timer",
+    "branchleft-listed-image-push.service",
+    "branchleft-listed-image-push.timer",
     # appt1: the public demo tenant's compose stack (its slot unit). A host without it reads
     # "not-found" and "inactive", as any absent unit does.
     "branchleft-compose@demo-tenant.service",

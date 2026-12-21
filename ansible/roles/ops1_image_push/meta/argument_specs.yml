@@ -1,0 +1,36 @@
+---
+argument_specs:
+  main:
+    short_description: Push the listed images from ops1 to the demo host's broker, off until a command is set
+    description: >-
+      The defaults hold each option's value; the role does nothing until its switch is on.
+    author: branchLeft
+    options:
+      ops1_image_push_command:
+        type: list
+        default: []
+        description: The listed-image CLI argv words; empty keeps the timer off.
+      ops1_image_push_base_url:
+        type: str
+        default: ''
+        description: The demo host's broker address through the tunnel.
+      ops1_image_push_host:
+        type: str
+        default: demo1
+        description: The name of the demo host the push targets.
+      ops1_image_push_dir:
+        type: str
+        default: /etc/branchleft/image-push
+        description: Where the list, the key and its public half are kept.
+      ops1_image_push_state_dir:
+        type: str
+        default: /var/lib/branchleft/image-push
+        description: The push's state directory.
+      ops1_image_push_docker_config:
+        type: str
+        default: /etc/branchleft/registry/docker
+        description: The registry read key's Docker config directory.
+      ops1_image_push_verifier:
+        type: str
+        default: /usr/local/sbin/branchleft-listed-image-verify
+        description: Where the verify wrapper is installed.

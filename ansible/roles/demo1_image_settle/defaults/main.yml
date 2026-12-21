@@ -1,0 +1,5 @@
+# demo1 names the images the broker loaded from the carried list, so a slot can run them by name.
+# Off until the owner sets this: with the default the role does not run (its include in the demo1
+# playbook is gated on it), so demo1 gets no copy, unit or timer change.
+demo1_image_settle_enabled: false
+demo1_image_settle_dir: /usr/local/lib/branchleft

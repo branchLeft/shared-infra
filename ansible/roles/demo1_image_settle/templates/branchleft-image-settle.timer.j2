@@ -1,0 +1,9 @@
+[Unit]
+Description=Name carried images on demo1 every ten minutes (off until switched on)
+
+[Timer]
+OnCalendar=*:0/10
+Persistent=true
+
+[Install]
+WantedBy=timers.target
