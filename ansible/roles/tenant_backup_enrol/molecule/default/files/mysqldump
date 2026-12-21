@@ -1,0 +1,17 @@
+#!/bin/sh
+# A stand-in for Percona's mysqldump, for the role's container test only. It prints a dump with a
+# recovery position for the one database it is asked for, and fails for a tenant whose flag file exists.
+case "$1" in
+  --version) echo "mysqldump  Ver 8.0.99-90 for Linux on x86_64 (Percona Server (GPL), Release 90, Revision 0000000)"; exit 0;;
+esac
+db=""
+for arg in "$@"; do db=$arg; done
+tenant=$(printf '%s' "$db" | sed 's/^ghost_//; s/_/-/g')
+if [ -e "/run/scenario-dump-fails/$tenant" ]; then echo "scenario: the dump of $tenant is made to fail" >&2; exit 2; fi
+if [ -e "/run/scenario-dump-slow/$tenant" ]; then sleep 25; fi
+echo "-- MySQL dump (scenario stand-in)"
+echo "SET @@GLOBAL.GTID_PURGED=/*!80000 '+'*/ '3e11fa47-71ca-11e1-9e33-c80aa9429562:1-5';"
+echo "CREATE DATABASE /*!32312 IF NOT EXISTS*/ \`$db\`;"
+echo "USE \`$db\`;"
+echo "INSERT INTO \`settings\` VALUES (1,'title','scenario $tenant');"
+echo "INSERT INTO \`users\` VALUES (1,'owner','scenario $tenant');"

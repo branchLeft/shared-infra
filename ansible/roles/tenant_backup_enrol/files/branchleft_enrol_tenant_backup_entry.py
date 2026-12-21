@@ -2,7 +2,7 @@
 """Enrol the tenants the provisioning controller has asked for in backups. Root only.
 
 Run by the root oneshot unit (branchleft-enrol-tenant-backup.service), which a path unit starts when
-the controller's request directory changes. It takes no argument. For each request file the
+the controller's request directory changes, and by a timer that starts it again so nothing waits for a change that already happened. It takes no argument. For each request file the
 controller wrote, it runs the enrolment program once, and writes one result file that the
 controller can read but not write.
 
@@ -33,7 +33,9 @@ from typing import Final
 
 PROGRAM_NAME: Final = "branchleft-enrol-tenant-backup-entry"
 ACCOUNT: Final = "provisioning-controller"
-BASE: Final = "/var/lib/branchleft/provisioning-controller/backup-enrol"
+# Root's directory, beside the controller's state and not inside it: the controller owns its own
+# state directory (0700), and root's checks refuse a path with a component the controller owns.
+BASE: Final = "/var/lib/branchleft/backup-enrol"
 REQUESTS: Final = BASE + "/requests"
 RESULTS: Final = BASE + "/results"
 CONTROLLER_STACK: Final = "/var/lib/branchleft/provisioning-controller/inputs/stack.json"
@@ -51,16 +53,29 @@ RECIPIENT_PATTERN: Final = re.compile(r"\Aage1[a-z0-9]{58}\Z")
 DUMP_PATTERN: Final = re.compile(r"\A[a-z]+:[A-Za-z0-9/._-]{1,512}\Z")
 RECEIPT_PREFIX: Final = "enrol_tenant_backup: receipt "
 MAX_SLUG_LENGTH: Final = 26
+# At most this many pending requests are started in one run; the rest wait for the next.
 MAX_REQUESTS: Final = 64
+# At most this many names of the requests directory are looked at in one pass, finished or not.
+MAX_NAMES_SCANNED: Final = 1024
 MAX_REQUEST_BYTES: Final = 512
 MAX_RESULT_BYTES: Final = 1024
-MAX_STACK_BYTES: Final = 8 * 1024 * 1024
+# The enrolment's own limit for the record it reads (MAX_CONFIG_BYTES there): a bigger copy would be
+# refused by it for good, so none is made.
+MAX_STACK_BYTES: Final = 256 * 1024
 # The first dump waits up to two hours and ten minutes; a request gets that plus a margin.
 ENROL_TIMEOUT_S: Final = 2 * 3600 + 1200
 # The oneshot's own limit is three hours. A new request starts only if it can finish inside that.
 SERVICE_BUDGET_S: Final = 3 * 3600 - 300
 EXIT_OK: Final = 0
 EXIT_REFUSED: Final = 1
+# The run finished its work, and an identity on the host has no listing for its tenant (see
+# `unlisted_escrow`): a failing exit, so the unit shows as failed, and nothing else changes.
+EXIT_UNLISTED_ESCROW: Final = 3
+IDENTITY_DIR: Final = "/etc/branchleft/restore-drill/identities"
+TENANTS_FILE: Final = "/etc/branchleft/backup-worker-tenants"
+IDENTITY_NAME: Final = re.compile(r"\A([a-z][a-z0-9-]{0,25})\.key\Z")
+# An identity younger than this may belong to an enrolment that is under way.
+ENROL_IN_PROGRESS_S: Final = 6 * 3600
 ROOT_UID: Final = 0
 TIMEOUT_CODE: Final = 124
 NO_STATUS_CODE: Final = 125
@@ -90,6 +105,8 @@ class Paths:
     results: str = RESULTS
     stack: str = CONTROLLER_STACK
     candidate_dir: str = CANDIDATE_DIR
+    identity_dir: str = IDENTITY_DIR
+    tenants_file: str = TENANTS_FILE
     script: str = ENROL_SCRIPT
     python: str = PYTHON
     anchor: str = "/"
@@ -134,7 +151,7 @@ def read_capped(path: str, *, limit: int, owner_uids: Sequence[int]) -> bytes | 
     """A regular file, opened without following a link, of at most `limit` bytes, owned by one of
     `owner_uids`. None when it is absent. Anything else is refused by the caller."""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except FileNotFoundError:
         return None
     except OSError:
@@ -215,8 +232,9 @@ def map_exit(code: int | None, stdout: str, slug: str) -> Outcome:
     if code == 0:
         receipt = parse_receipt(stdout, slug)
         return receipt if receipt is not None else Outcome("incomplete", 0)
-    if code == 5:
-        return Outcome("incomplete", 5)
+    if code in (5, 7):
+        # 5: the first dump failed or was deferred. 7: a store could not be reached, nothing changed.
+        return Outcome("incomplete", code)
     # 1 refusal, 2 usage, 3 half enrolled (the owner resolves it), 4 wrong key, 6 rollback incomplete.
     return Outcome("refused", code)
 
@@ -333,15 +351,78 @@ def process(
     check_chain(paths.candidate_dir, owner_uids=trusted, word="candidate-dir", anchor=paths.anchor)
     script = resolve_script(paths)
 
+    run_requests(paths, account, script=script, runner=runner, clock=clock)
+    return EXIT_UNLISTED_ESCROW if unlisted_escrow(paths) else EXIT_OK
+
+
+def run_requests(
+    paths: Paths,
+    account: int,
+    *,
+    script: str,
+    runner: Callable[..., subprocess.CompletedProcess[str]],
+    clock: Callable[[], float],
+) -> None:
+    """Runs every pending request, and looks again when it is done, so a request that arrived while
+    the run was going is taken in the same run. A request is tried once per run; an incomplete one
+    waits for the next run."""
     started = clock()
+    attempted: set[tuple[str, str]] = set()
+    while True:
+        pending = pending_requests(paths, account, attempted)
+        if not pending:
+            return
+        for slug, request_id in pending[:MAX_REQUESTS]:
+            if clock() - started + ENROL_TIMEOUT_S > SERVICE_BUDGET_S:
+                log("the run's time is spent; the rest wait for the next run")
+                return
+            attempted.add((slug, request_id))
+            enrol_one(paths, slug, request_id, account=account, script=script, runner=runner)
+        if len(pending) > MAX_REQUESTS:
+            log(f"{len(pending) - MAX_REQUESTS} pending request(s) beyond the cap wait for the next run")
+            return
+
+
+def unlisted_escrow(paths: Paths) -> list[str]:
+    """The tenants that have a private identity on this host and no line in the tenants file, the
+    identity older than an enrolment takes. Such a tenant is backed up by nobody. Only reported: this
+    reads, and never removes or changes anything. The nightly run cannot do it (it runs as the backup
+    account, which cannot open the key directory), so root's oneshot does."""
+    try:
+        names = os.listdir(paths.identity_dir)
+        with open(paths.tenants_file, encoding="utf-8") as handle:
+            listed = {line.strip() for line in handle if line.strip()}
+    except OSError:
+        return []
+    now = time.time()
+    found = []
+    for name in sorted(names):
+        match = IDENTITY_NAME.match(name)
+        if match is None or match.group(1) in listed:
+            continue
+        try:
+            age = now - os.lstat(os.path.join(paths.identity_dir, name)).st_mtime
+        except OSError:
+            continue
+        if age > ENROL_IN_PROGRESS_S:
+            found.append(match.group(1))
+    for slug in found:
+        log(f"ALERT: {slug} has a private identity on this host and is not in the tenants file: nothing backs it up")
+    return found
+
+
+def pending_requests(paths: Paths, account: int, attempted: set[tuple[str, str]]) -> list[tuple[str, str]]:
+    """The (slug, request id) of each request that is well formed, has no finished result for its
+    own id, and was not tried in this run. A request that arrived while the run was going is seen
+    here on the next look. Names are read in order, and only a bounded number of them."""
     names = sorted(os.listdir(paths.requests))
-    if len(names) > MAX_REQUESTS:
-        log(f"{len(names) - MAX_REQUESTS} request file(s) beyond the cap were not read")
-        names = names[:MAX_REQUESTS]
+    if len(names) > MAX_NAMES_SCANNED:
+        log(f"{len(names) - MAX_NAMES_SCANNED} name(s) in the requests directory were not looked at")
+        names = names[:MAX_NAMES_SCANNED]
+    found: list[tuple[str, str]] = []
     for name in names:
         match = REQUEST_NAME.match(name)
         if match is None or len(match.group(1)) > MAX_SLUG_LENGTH or SLUG_PATTERN.match(match.group(1)) is None:
-            log("a request file with a name of the wrong shape was skipped")
             continue
         slug = match.group(1)
         try:
@@ -355,29 +436,41 @@ def process(
         if request_id is None:
             log(f"request for {slug} was skipped: its shape is wrong")
             continue
+        if (slug, request_id) in attempted:
+            continue
         existing = read_existing_result(paths, slug)
         if existing is not None and existing.get("id") == request_id and existing.get("status") in TERMINAL:
             continue
-        if clock() - started + ENROL_TIMEOUT_S > SERVICE_BUDGET_S:
-            log("the run's time is spent; the rest wait for the next run")
-            break
+        found.append((slug, request_id))
+    return found
+
+
+def enrol_one(
+    paths: Paths,
+    slug: str,
+    request_id: str,
+    *,
+    account: int,
+    script: str,
+    runner: Callable[..., subprocess.CompletedProcess[str]],
+) -> None:
+    """Copies the record, runs the enrolment once, and writes the one result."""
+    try:
+        record = copy_record(paths, slug, request_id, account)
+    except OSError:
+        record = None
+    if record is None:
+        write_result(paths, slug, request_id, Outcome("incomplete", 1))
+        return
+    try:
+        outcome = run_enrolment(paths, slug, request_id, script=script, record=record, runner=runner)
+    finally:
         try:
-            record = copy_record(paths, slug, request_id, account)
+            os.unlink(record)
         except OSError:
-            record = None
-        if record is None:
-            write_result(paths, slug, request_id, Outcome("incomplete", 1))
-            continue
-        try:
-            outcome = run_enrolment(paths, slug, request_id, script=script, record=record, runner=runner)
-        finally:
-            try:
-                os.unlink(record)
-            except OSError:
-                pass
-        write_result(paths, slug, request_id, outcome)
-        log(f"request for {slug}: {outcome.status} (code {outcome.code})")
-    return EXIT_OK
+            pass
+    write_result(paths, slug, request_id, outcome)
+    log(f"request for {slug}: {outcome.status} (code {outcome.code})")
 
 
 def main(argv: Sequence[str]) -> int:

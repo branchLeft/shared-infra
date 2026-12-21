@@ -1,0 +1,35 @@
+---
+argument_specs:
+  main:
+    short_description: Let the provisioning controller enrol a new tenant in backups, with no sudo
+    description: >-
+      Off unless tenant_backup_enrol_enabled is true. Then it makes root's exchange directory
+      (requests the controller writes, results root writes), the first-dump unit and the directory of the
+      tenants' private identities, writes the enrolment's environment from the owner's sealed storage key,
+      and installs a path unit, a timer and a root oneshot that run the enrolment for each request. It
+      refuses by name while the wrapping key's public line, the host's identity, the sealed storage key,
+      the backup worker's release and environment, or the restore drill's environment is missing.
+    author: branchLeft
+    options:
+      tenant_backup_enrol_enabled:
+        type: bool
+        required: false
+        default: false
+        description: The one switch. Off, the units, the program and the environment file are taken away.
+      tenant_backup_enrol_spare_bucket:
+        type: str
+        required: false
+        description: The spare store's bucket (ours, declared in hetzner/backupSpareBucket.ts).
+      tenant_backup_enrol_spare_endpoint:
+        type: str
+        required: false
+        description: The spare store's endpoint.
+      tenant_backup_enrol_spare_region:
+        type: str
+        required: false
+        description: The spare store's region.
+      tenant_backup_enrol_wrapping_recipient:
+        type: str
+        required: false
+        default: ''
+        description: The wrapping key's PUBLIC age line. Committed; the role refuses to switch on while it is empty.

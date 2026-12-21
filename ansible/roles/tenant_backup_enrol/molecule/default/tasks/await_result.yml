@@ -1,0 +1,15 @@
+---
+# Waits for the result file of tenant_backup_enrol_verify_slug to say tenant_backup_enrol_verify_status, then holds it in tenant_backup_enrol_verify_result.
+- name: Wait for the customer's result, slug then status {{ tenant_backup_enrol_verify_slug ~ ' ' ~ tenant_backup_enrol_verify_status }}
+  ansible.builtin.slurp:
+    src: /var/lib/branchleft/backup-enrol/results/{{ tenant_backup_enrol_verify_slug }}.json
+  register: tenant_backup_enrol_verify_result_raw
+  until:
+    - tenant_backup_enrol_verify_result_raw is succeeded
+    - (tenant_backup_enrol_verify_result_raw.content | b64decode | from_json).status == tenant_backup_enrol_verify_status
+  retries: '{{ tenant_backup_enrol_verify_retries | default(60) }}'
+  delay: 5
+
+- name: Keep the result
+  ansible.builtin.set_fact:
+    tenant_backup_enrol_verify_result: '{{ tenant_backup_enrol_verify_result_raw.content | b64decode | from_json }}'

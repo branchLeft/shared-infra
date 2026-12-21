@@ -49,5 +49,7 @@
       {"user": {{ provisioning_controller_host_edge1_jump_user | to_json }}, "host": {{ provisioning_controller_host_edge1_address | to_json }}}
     ],
     "platformZone": {{ provisioning_controller_host_platform_zone | to_json }}
-  }{% endif %}
+  }{% endif %}{% if (tenant_backup_enrol_enabled | default(false)) is sameas true %},
+  "backupEnrolDir": "/var/lib/branchleft/backup-enrol"
+{% endif %}
 }

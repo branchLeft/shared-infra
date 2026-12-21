@@ -1,2 +1,11 @@
 ---
+galaxy_info:
+  standalone: true
+  author: branchLeft
+  # Molecule derives a fully qualified role name from the namespace, or from
+  # the author when there is none, and refuses an upper-case author.
+  namespace: branchleft
+  description: Lets the provisioning controller enrol a new tenant in backups with no sudo, through a request file and a root oneshot.
+  license: PolyForm-Shield-1.0.0
+  min_ansible_version: '2.21.6'
 dependencies: []

@@ -10,6 +10,7 @@ import os
 import stat
 import subprocess
 import tempfile
+import time
 import unittest
 from collections.abc import Callable
 
@@ -63,11 +64,13 @@ class Tree(unittest.TestCase):
 
     def make_paths(self) -> entry.Paths:
         return entry.Paths(
-            base=self.p("var/lib/branchleft/provisioning-controller/backup-enrol"),
-            requests=self.p("var/lib/branchleft/provisioning-controller/backup-enrol/requests"),
-            results=self.p("var/lib/branchleft/provisioning-controller/backup-enrol/results"),
+            base=self.p("var/lib/branchleft/backup-enrol"),
+            requests=self.p("var/lib/branchleft/backup-enrol/requests"),
+            results=self.p("var/lib/branchleft/backup-enrol/results"),
             stack=self.p("var/lib/branchleft/provisioning-controller/inputs/stack.json"),
             candidate_dir=self.p("run/branchleft-enrol-tenant-backup"),
+            identity_dir=self.p("etc/branchleft/restore-drill/identities"),
+            tenants_file=self.p("etc/branchleft/backup-worker-tenants"),
             script=self.p("opt/branchleft/backup-worker/current/infra/provisioning/scripts/enrol_tenant_backup.py"),
             python="/usr/bin/python3",
             anchor=self.root,
@@ -85,6 +88,9 @@ class Tree(unittest.TestCase):
         self.mkdir(pa.results)
         self.mkdir(os.path.dirname(pa.stack))
         self.mkdir(os.path.dirname(pa.candidate_dir))
+        self.mkdir(pa.identity_dir, 0o700)
+        with open(pa.tenants_file, "w", encoding="utf-8") as handle:
+            handle.write("legacy\n")
         with open(pa.stack, "w", encoding="utf-8") as handle:
             handle.write(json.dumps({"slots": {}}))
         release = self.p("opt/branchleft/backup-worker/releases/r1")
@@ -115,6 +121,156 @@ class Tree(unittest.TestCase):
     def result(self, slug: str) -> dict:
         with open(os.path.join(self.paths.results, f"{slug}.json"), encoding="utf-8") as handle:
             return json.load(handle)
+
+
+def enrolling(slugs_seen: list[str] | None = None, on_call: Callable[[str], None] | None = None) -> FakeRunner:
+    """A runner that answers `enrolled` for whichever tenant it is asked about."""
+
+    def respond(argv: list[str]) -> subprocess.CompletedProcess:
+        slug = argv[argv.index("--tenant") + 1]
+        if slugs_seen is not None:
+            slugs_seen.append(slug)
+        if on_call is not None:
+            on_call(slug)
+        return subprocess.CompletedProcess(argv, 0, receipt(slug), "")
+
+    return FakeRunner(respond)
+
+
+class NothingIsLostOrStranded(Tree):
+    """The faults the second review found: a request that arrives during a run, a cap that counted
+    finished work, and a run cut short. Written first; red at 8c9537d0."""
+
+    def test_a_request_that_arrives_during_a_run_is_taken_in_the_same_run(self) -> None:
+        self.request("alpha")
+        seen: list[str] = []
+
+        def late(slug: str) -> None:
+            if slug == "alpha":
+                self.request("bravo", request_id="b" * 32)
+
+        self.run_process(enrolling(seen, late))
+        self.assertEqual(seen, ["alpha", "bravo"])
+        self.assertEqual(self.result("bravo")["status"], "enrolled")
+
+    def test_finished_requests_do_not_count_toward_the_cap(self) -> None:
+        for i in range(entry.MAX_REQUESTS + 6):
+            self.request(f"t{i:03d}")
+            entry.write_result(self.paths, f"t{i:03d}", ID, entry.Outcome("enrolled", 0, recipient=RECIPIENT, dump="d:k"))
+        self.request("zlast", request_id="c" * 32)
+        seen: list[str] = []
+        self.run_process(enrolling(seen))
+        self.assertEqual(seen, ["zlast"])
+
+    def test_pending_requests_beyond_the_cap_are_taken_by_the_next_run_not_never(self) -> None:
+        total = entry.MAX_REQUESTS + 5
+        for i in range(total):
+            self.request(f"t{i:03d}")
+        seen: list[str] = []
+        self.run_process(enrolling(seen))
+        self.assertEqual(len(seen), entry.MAX_REQUESTS)
+        self.run_process(enrolling(seen))
+        self.assertEqual(sorted(seen), [f"t{i:03d}" for i in range(total)])
+
+    def test_an_incomplete_request_is_tried_once_per_run_and_again_by_the_next(self) -> None:
+        self.request("alpha")
+        runner = done(5)
+        self.run_process(runner)
+        self.assertEqual(len(runner.calls), 1)
+        self.run_process(runner)
+        self.assertEqual(len(runner.calls), 2)
+
+    def test_a_request_replaced_by_a_new_id_after_incomplete_is_tried_again_in_the_run(self) -> None:
+        self.request("alpha")
+        calls: list[str] = []
+
+        def respond(argv: list[str]) -> subprocess.CompletedProcess:
+            calls.append("x")
+            if len(calls) == 1:
+                self.request("alpha", request_id="d" * 32)  # the controller asked again
+                return subprocess.CompletedProcess(argv, 5, "", "")
+            return subprocess.CompletedProcess(argv, 0, receipt("alpha"), "")
+
+        self.run_process(FakeRunner(respond))
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(self.result("alpha")["status"], "enrolled")
+
+    def test_a_directory_with_more_names_than_the_scan_limit_is_not_read_whole(self) -> None:
+        for i in range(entry.MAX_NAMES_SCANNED + 20):
+            open(os.path.join(self.paths.requests, f"junk{i:05d}.txt"), "w").close()
+        self.request("alpha")
+        self.run_process(done(0, receipt("alpha")))  # must finish, whether or not alpha was reached
+
+
+class AnEscrowedKeyNoOneBacksUpIsReported(Tree):
+    """An identity on the host whose tenant is not in the tenants file gets no backup. It is the
+    state a death between the key and the listing leaves, and the nightly run does not look (it runs as
+    the backup account, which cannot open the key directory). Root's oneshot looks, and only reports:
+    it never stops an enrolment and never removes anything."""
+
+    def key(self, slug: str, age_s: float) -> None:
+        path = os.path.join(self.paths.identity_dir, f"{slug}.key")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("AGE-SECRET-KEY-PLACEHOLDER\n")
+        old = time.time() - age_s
+        os.utime(path, (old, old))
+
+    def test_a_listed_tenant_is_not_reported(self) -> None:
+        self.key("legacy", 86400)
+        self.assertEqual(self.run_process(done(0)), entry.EXIT_OK)
+
+    def test_an_old_identity_with_no_listing_is_reported_by_a_failing_exit(self) -> None:
+        self.key("orphan", 86400)
+        self.assertEqual(self.run_process(done(0)), entry.EXIT_UNLISTED_ESCROW)
+
+    def test_a_young_identity_is_an_enrolment_under_way_and_is_not_reported(self) -> None:
+        self.key("orphan", 60)
+        self.assertEqual(self.run_process(done(0)), entry.EXIT_OK)
+
+    def test_the_report_never_stops_an_enrolment(self) -> None:
+        self.key("orphan", 86400)
+        self.request("alpha")
+        runner = done(0, receipt("alpha"))
+        self.assertEqual(self.run_process(runner), entry.EXIT_UNLISTED_ESCROW)
+        self.assertEqual(self.result("alpha")["status"], "enrolled")
+
+    def test_nothing_is_removed(self) -> None:
+        self.key("orphan", 86400)
+        self.run_process(done(0))
+        self.assertTrue(os.path.exists(os.path.join(self.paths.identity_dir, "orphan.key")))
+
+    def test_a_missing_tenants_file_or_key_directory_is_not_a_crash(self) -> None:
+        os.unlink(self.paths.tenants_file)
+        self.assertEqual(self.run_process(done(0)), entry.EXIT_OK)
+
+
+class AFifoDoesNotHoldTheRunUp(Tree):
+    """A named pipe in the requests directory would block `open` for ever: the cap and the owner check
+    come after it. The controller's account can make one."""
+
+    def test_a_fifo_named_like_a_request_is_skipped_and_the_rest_is_taken(self) -> None:
+        import signal
+
+        os.mkfifo(os.path.join(self.paths.requests, "aaa.json"))
+        self.request("bravo")
+        runner = done(0, receipt("bravo"))
+
+        def alarm(_signum: int, _frame: object) -> None:
+            raise AssertionError("the run is blocked on the pipe")
+
+        previous = signal.signal(signal.SIGALRM, alarm)
+        signal.alarm(10)
+        try:
+            self.run_process(runner)
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, previous)
+        self.assertEqual(len(runner.calls), 1)
+        self.assertEqual(self.result("bravo")["status"], "enrolled")
+
+    def test_the_record_cap_is_the_enrolments_own(self) -> None:
+        # Past this size the enrolment refuses the record for good; a copy that big is not made.
+        self.assertEqual(entry.MAX_STACK_BYTES, 256 * 1024)
 
 
 class ProgramRuns(Tree):
@@ -370,6 +526,7 @@ class EntryPoint(unittest.TestCase):
         self.assertEqual(entry.map_exit(6, "", "x").status, "refused")
         self.assertEqual(entry.map_exit(None, "", "x").status, "incomplete")
         self.assertEqual(entry.map_exit(5, "", "x").status, "incomplete")
+        self.assertEqual(entry.map_exit(7, "", "x").status, "incomplete")  # a store not reachable: try again
         self.assertIsNone(entry.map_exit(0, "", "x").recipient)
 
 
