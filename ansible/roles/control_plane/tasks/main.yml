@@ -491,6 +491,7 @@
     owner: '{{ control_plane_controller_socket_owner }}'
     group: '{{ control_plane_controller_socket_group }}'
     mode: '{{ control_plane_controller_socket_dir_mode }}'
+    follow: false
   when: control_plane_controller_socket_enabled | ansible.builtin.bool
 
 - name: Deliver the compose override that mounts the socket directory into the database
