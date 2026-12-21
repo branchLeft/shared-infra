@@ -1,25 +1,26 @@
-"""Carry a signed, digest-pinned container image to a host that never pulls.
+"""Settle an image that the broker's /image route loaded on demo1.
 
-Two halves, each refusing on the first failed check:
+The broker saves and loads an image by its content digest, so the loaded image has no name.
+`settle` gives it the listed name and then proves the pin, in the same way the spool and gate
+roles do:
 
-- ``release``: on a runner with a registry token, pull the image by digest, verify its
-  attestation with ``branchleft-verify-image`` for the signer listed for it, tag it with its
-  local name, save it, and write a sidecar with the archive's sha256.
-- ``host``: on the host, refuse an archive whose sha256 is not the sidecar's, load it, and
-  require that docker lists exactly one image whose RepoDigests hold the pinned digest. An image
-  already on the host is not loaded. The archive is removed on every way out.
+- If `name@sha256:<digest>` already lists exactly one image whose RepoDigests end in the digest,
+  nothing is done and the answer is "present".
+- Otherwise exactly one image must have that digest as its id, which is what a digest-named load
+  leaves. It is given the listed name, and `name@sha256:<digest>` must then list exactly one image
+  whose RepoDigests end in the digest. A create probe (`docker create --pull never`) then
+  confirms the layers unpack, because a tar with one changed layer loads with exit 0.
 
-The sha256 only proves the archive arrived whole. The pin is proved by the digest docker lists
-after the load, which is the same check the spool and demo1_build roles make.
+The archive is not this tool's: the broker's route deletes its own staged tar after the load.
+Nothing here pulls, and nothing here reads a registry. The list is carried_images.json; an image
+with an empty digest is not listed, so `settle` refuses it and does nothing else.
 
-Images are listed in carried_images.json; an entry with an empty digest is not listed, so the
-tool does nothing for it. Usage: ``carry_image.py release|host --help``.
+Usage: carry_image.py settle NAME
 """
 
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import re
 import subprocess
@@ -30,17 +31,9 @@ from pathlib import Path
 from typing import Final, Protocol
 
 LIST_PATH: Final = Path(__file__).resolve().parent / "carried_images.json"
-VERIFIER: Final = (
-    Path(__file__).resolve().parents[1]
-    / "roles"
-    / "deploy_verifier"
-    / "files"
-    / "branchleft-verify-image.py"
-)
-PLATFORM: Final = "linux/amd64"
-DIGEST_BARE: Final = re.compile(r"[0-9a-f]{64}")
 NAME_PATTERN: Final = re.compile(r"[a-z0-9][a-z0-9._-]*")
-REPOSITORY_PATTERN: Final = re.compile(r"[a-z0-9][a-z0-9.-]*(?::[0-9]+)?/[a-z0-9][a-z0-9._/-]*")
+DIGEST_PATTERN: Final = re.compile(r"sha256:[0-9a-f]{64}")
+REPOSITORY_PATTERN: Final = re.compile(r"ghcr\.io/branchleft/[a-z0-9][a-z0-9._-]*")
 REPO_PATTERN: Final = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 
 
@@ -56,23 +49,13 @@ class RefusedError(Exception):
 class Image:
     name: str
     repository: str
-    digest: str  # bare 64 hex, empty when the image is not listed
+    digest: str  # "sha256:<64 hex>", or empty when the image is not listed
     repo: str
     signer: str
 
     @property
-    def pull_reference(self) -> str:
-        return f"{self.repository}@sha256:{self.digest}"
-
-    @property
     def host_reference(self) -> str:
-        return f"{self.name}@sha256:{self.digest}"
-
-
-@dataclass(frozen=True)
-class Archive:
-    archive: Path
-    sidecar: Path
+        return f"{self.name}@{self.digest}"
 
 
 class Reply(Protocol):
@@ -103,28 +86,25 @@ def load_images(path: Path) -> tuple[Image, ...]:
     entries = document.get("images") if isinstance(document, dict) else None
     if not isinstance(entries, list):
         raise RefusedError("image_list_shape")
-    images: list[Image] = []
-    for entry in entries:
-        if not isinstance(entry, dict):
-            raise RefusedError("image_entry_shape")
-        images.append(_checked(entry))
-    return tuple(images)
+    return tuple(_checked(entry) for entry in entries)
 
 
-def _checked(entry: dict[str, object]) -> Image:
-    def text(key: str) -> str:
+def _checked(entry: object) -> Image:
+    if not isinstance(entry, dict):
+        raise RefusedError("image_entry_shape")
+    values: dict[str, str] = {}
+    for key in ("name", "repository", "digest", "repo", "signer"):
         value = entry.get(key)
         if not isinstance(value, str):
             raise RefusedError("image_entry_value")
-        return value
-
-    name, repository, digest = text("name"), text("repository"), text("digest")
-    repo, signer = text("repo"), text("signer")
+        values[key] = value
+    name, repository, digest = values["name"], values["repository"], values["digest"]
+    repo, signer = values["repo"], values["signer"]
     if not NAME_PATTERN.fullmatch(name):
         raise RefusedError("image_name")
-    if not REPOSITORY_PATTERN.fullmatch(repository):
+    if not REPOSITORY_PATTERN.fullmatch(repository) or repository != f"ghcr.io/branchleft/{name}":
         raise RefusedError("image_repository")
-    if digest and not DIGEST_BARE.fullmatch(digest):
+    if digest and not DIGEST_PATTERN.fullmatch(digest):
         raise RefusedError("image_digest")
     if not REPO_PATTERN.fullmatch(repo):
         raise RefusedError("image_repo")
@@ -154,103 +134,54 @@ def _holds_pin(stdout: str, digest: str) -> bool:
     repo_digests = listing[0].get("RepoDigests")
     if not isinstance(repo_digests, list):
         return False
-    return any(
-        isinstance(item, str) and item.endswith("@sha256:" + digest) for item in repo_digests
-    )
+    return any(isinstance(item, str) and item.endswith("@" + digest) for item in repo_digests)
 
 
-def release_prepare(image: Image, runner: Runner, workdir: Path) -> Archive:
-    """Pull by digest, verify the signer, save the tagged image, and write its sha256.
-
-    Raises:
-        RefusedError: a check failed before the archive was written.
-    """
-    pulled = runner(["docker", "pull", "--platform", PLATFORM, image.pull_reference])
-    if pulled.returncode != 0:
-        raise RefusedError("pull_failed")
-    seen = runner(["docker", "image", "inspect", image.pull_reference])
-    if not _holds_pin(seen.stdout, image.digest):
-        raise RefusedError("pulled_digest_mismatch")
-    verified = runner(
-        [sys.executable, str(VERIFIER), image.pull_reference, image.repo, image.signer]
-    )
-    if verified.returncode != 0:
-        raise RefusedError("attestation_missing")
-    tagged = runner(["docker", "tag", image.pull_reference, image.name])
-    if tagged.returncode != 0:
-        raise RefusedError("tag_failed")
-    archive = workdir / f"{image.name}.tar"
-    saved = runner(["docker", "save", "-o", str(archive), image.name])
-    if saved.returncode != 0 or not archive.exists():
-        raise RefusedError("save_failed")
-    sidecar = workdir / f"{image.name}.json"
-    sidecar.write_text(
-        json.dumps(
-            {
-                "name": image.name,
-                "digest": image.digest,
-                "sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
-            }
-        )
-    )
-    return Archive(archive=archive, sidecar=sidecar)
+def _holds_id(stdout: str, digest: str) -> bool:
+    """True only when docker lists exactly one image and its id is the digest."""
+    listing = _listing(stdout)
+    if listing is None or len(listing) != 1 or not isinstance(listing[0], dict):
+        return False
+    return listing[0].get("Id") == digest
 
 
-def host_apply(image: Image, archive: Path, sidecar: Path, runner: Runner) -> str:
-    """Load the archive unless the pinned digest is already there.
-
-    Returns:
-        "present" when nothing was loaded, "loaded" otherwise.
+def settle(image: Image, runner: Runner) -> str:
+    """Name the loaded image and prove the pin. Returns "present" or "named".
 
     Raises:
-        RefusedError: a check failed. The archive is removed on every way out.
+        RefusedError: a check failed; nothing is left named that the checks did not pass.
     """
-    try:
-        if _holds_pin(
-            runner(["docker", "image", "inspect", image.host_reference]).stdout, image.digest
-        ):
-            return "present"
-        expected = _sidecar_sha(sidecar, image)
-        if not archive.is_file() or hashlib.sha256(archive.read_bytes()).hexdigest() != expected:
-            raise RefusedError("archive_sha256_mismatch")
-        if runner(["docker", "load", "-i", str(archive)]).returncode != 0:
-            raise RefusedError("load_failed")
-        if not _holds_pin(
-            runner(["docker", "image", "inspect", image.host_reference]).stdout, image.digest
-        ):
-            raise RefusedError("loaded_digest_mismatch")
-        created = runner(["docker", "create", "--pull", "never", image.host_reference])
-        if created.returncode != 0:
-            raise RefusedError("create_probe_failed")
-        container = created.stdout.strip()
-        runner(["docker", "rm", container])
-        return "loaded"
-    finally:
-        archive.unlink(missing_ok=True)
-
-
-def _sidecar_sha(sidecar: Path, image: Image) -> str:
-    try:
-        record = json.loads(sidecar.read_text())
-    except (OSError, ValueError) as error:
-        raise RefusedError("sidecar_unreadable") from error
-    if (
-        not isinstance(record, dict)
-        or record.get("name") != image.name
-        or record.get("digest") != image.digest
+    if not image.digest:
+        raise RefusedError("not_listed")
+    if _holds_pin(
+        runner(["docker", "image", "inspect", image.host_reference]).stdout, image.digest
     ):
-        raise RefusedError("sidecar_other_image")
-    sha = record.get("sha256")
-    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha):
-        raise RefusedError("sidecar_no_sha256")
-    return sha
+        return "present"
+    if not _holds_id(runner(["docker", "image", "inspect", image.digest]).stdout, image.digest):
+        raise RefusedError("not_loaded")
+    if runner(["docker", "tag", image.digest, image.name]).returncode != 0:
+        raise RefusedError("tag_failed")
+    if not _holds_pin(
+        runner(["docker", "image", "inspect", image.host_reference]).stdout, image.digest
+    ):
+        raise RefusedError("loaded_digest_mismatch")
+    created = runner(["docker", "create", "--pull", "never", image.host_reference])
+    if created.returncode != 0:
+        raise RefusedError("create_probe_failed")
+    runner(["docker", "rm", created.stdout.strip()])
+    return "named"
 
 
-def _pick(images: Sequence[Image], name: str) -> Image:
-    for image in listed(images):
-        if image.name == name:
-            return image
-    raise RefusedError("not_listed")
+def listed_named(name: str) -> Image:
+    """The one listed image with this name.
+
+    Raises:
+        RefusedError: the name is not listed, or the list is not well formed.
+    """
+    matches = [image for image in listed(load_images(LIST_PATH)) if image.name == name]
+    if len(matches) != 1:
+        raise RefusedError("not_listed")
+    return matches[0]
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -258,23 +189,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     sub = parser.add_subparsers(dest="mode", required=True)
-    rel = sub.add_parser("release")
-    rel.add_argument("name")
-    rel.add_argument("workdir", type=Path)
-    host = sub.add_parser("host")
-    host.add_argument("name")
-    host.add_argument("archive", type=Path)
-    host.add_argument("sidecar", type=Path)
+    settle_parser = sub.add_parser("settle")
+    settle_parser.add_argument("name")
     args = parser.parse_args(argv)
     try:
-        image = _pick(load_images(LIST_PATH), args.name)
-        if args.mode == "release":
-            record = release_prepare(image, run, args.workdir)
-            print(f"{image.name}: archived to {record.archive.name}")
-        else:
-            print(f"{image.name}: {host_apply(image, args.archive, args.sidecar, run)}")
+        print(f"{args.name}: {settle(listed_named(args.name), run)}")
     except RefusedError as error:
-        print(f"refused: {error}", file=sys.stderr)
+        print(f"refused: {error.reason}", file=sys.stderr)
         return 1
     return 0
 

@@ -1,28 +1,24 @@
-"""Tests for the tool that carries a signed, digest-pinned container image to a host.
+"""Tests for the tool that names an image the broker loaded on demo1, and proves its pin.
 
-See carry_image.py for the two halves: the release side (pull by digest, verify, save) and the
-host side (check the archive, load it, and prove the pinned digest is what docker lists).
+See carry_image.py. The broker's route loads an image by digest, so it arrives unnamed; `settle`
+gives it the listed name and then checks the pinned digest, as the spool and gate roles do.
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 import shutil
-import sys
 import tempfile
 import unittest
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import carry_image as tool
 
 LIST = Path(tool.__file__).resolve().parent / "carried_images.json"
-DIGEST_A = "a" * 64
-DIGEST_B = "b" * 64
-ARCHIVE_BYTES = b"not really a tar, but its bytes are what the sha256 covers"
-Answer = Callable[[Sequence[str]], "Reply"]
+DIGEST = "sha256:" + "a" * 64
+OTHER = "sha256:" + "b" * 64
 
 
 @dataclass(frozen=True)
@@ -32,43 +28,46 @@ class Reply:
 
 
 @dataclass
-class FakeRunner:
-    """Answers each argv by the first scripted rule whose prefix it starts with."""
+class Docker:
+    """A fake docker: what an image id lists, and what the name lists once tagged."""
 
-    rules: list[tuple[tuple[str, ...], Answer]] = field(default_factory=list)
+    loaded_id: str | None = DIGEST  # the id of the unnamed image the load left, if any
+    tagged_digest: str = DIGEST  # the digest the name lists after `docker tag`
+    tag_rc: int = 0
+    create_rc: int = 0
+    named: bool = False
     calls: list[tuple[str, ...]] = field(default_factory=list)
 
     def __call__(self, argv: Sequence[str]) -> Reply:
         self.calls.append(tuple(argv))
-        for prefix, answer in self.rules:
-            if tuple(argv[: len(prefix)]) == prefix:
-                return answer(argv)
+        if tuple(argv[:3]) == ("docker", "image", "inspect"):
+            ref = argv[3]
+            if ref == f"demo-edge@{DIGEST}":
+                if not self.named:
+                    return Reply(returncode=1)
+                listing = [
+                    {"Id": "sha256:" + "c" * 64, "RepoDigests": [f"demo-edge@{self.tagged_digest}"]}
+                ]
+                return Reply(stdout=json.dumps(listing))
+            if ref == DIGEST:
+                if self.loaded_id is None:
+                    return Reply(stdout="[]")
+                return Reply(stdout=json.dumps([{"Id": self.loaded_id, "RepoDigests": []}]))
+            return Reply(returncode=1)
+        if tuple(argv[:2]) == ("docker", "tag"):
+            if self.tag_rc == 0:
+                self.named = True
+            return Reply(returncode=self.tag_rc)
+        if tuple(argv[:2]) == ("docker", "create"):
+            return Reply(returncode=self.create_rc, stdout="probe-id")
         return Reply()
 
-    def ran(self, prefix: str) -> bool:
-        words = tuple(prefix.split())
-        return any(call[: len(words)] == words for call in self.calls)
+    def ran(self, words: str) -> bool:
+        prefix = tuple(words.split())
+        return any(call[: len(prefix)] == prefix for call in self.calls)
 
 
-def inspect_reply(digests: list[str]) -> Answer:
-    listing = [
-        {"Id": "sha256:" + "c" * 64, "RepoDigests": [f"demo-edge@sha256:{d}" for d in digests]}
-    ]
-    return lambda _argv: Reply(stdout=json.dumps(listing))
-
-
-def after_load(runner: FakeRunner, digests: list[str]) -> Answer:
-    """Inspect finds nothing until docker load has run, then lists the given digests."""
-
-    def answer(argv: Sequence[str]) -> Reply:
-        if not runner.ran("docker load"):
-            return Reply(returncode=1)
-        return inspect_reply(digests)(argv)
-
-    return answer
-
-
-def image(digest: str = DIGEST_A) -> tool.Image:
+def image(digest: str = DIGEST) -> tool.Image:
     return tool.Image(
         name="demo-edge",
         repository="ghcr.io/branchleft/demo-edge",
@@ -78,179 +77,85 @@ def image(digest: str = DIGEST_A) -> tool.Image:
     )
 
 
-class ReleaseSide(unittest.TestCase):
-    def setUp(self) -> None:
-        self.work = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.work, True)
+class Settle(unittest.TestCase):
+    def test_a_loaded_image_is_named_and_its_pin_proved(self) -> None:
+        docker = Docker()
+        self.assertEqual(tool.settle(image(), docker), "named")
+        self.assertTrue(docker.ran("docker tag " + DIGEST + " demo-edge"))
+        self.assertTrue(docker.ran("docker create --pull never demo-edge@" + DIGEST))
 
-    def fake_save(self, argv: Sequence[str]) -> Reply:
-        Path(argv[argv.index("-o") + 1]).write_bytes(ARCHIVE_BYTES)
-        return Reply()
+    def test_an_image_already_named_with_the_pin_is_left_alone(self) -> None:
+        docker = Docker(named=True)
+        self.assertEqual(tool.settle(image(), docker), "present")
+        self.assertFalse(docker.ran("docker tag"))
 
-    def test_happy_path_saves_and_records_the_archive_sha(self) -> None:
-        runner = FakeRunner(
-            [
-                (("docker", "image", "inspect"), inspect_reply([DIGEST_A])),
-                ((sys.executable,), lambda _argv: Reply()),
-                (("docker", "save"), self.fake_save),
-            ]
-        )
-        record = tool.release_prepare(image(), runner, self.work)
-        self.assertEqual(record.archive.read_bytes(), ARCHIVE_BYTES)
-        sidecar = json.loads(record.sidecar.read_text())
-        self.assertEqual(sidecar["sha256"], hashlib.sha256(ARCHIVE_BYTES).hexdigest())
-        self.assertEqual(sidecar["digest"], DIGEST_A)
-        self.assertEqual(sidecar["name"], "demo-edge")
-        self.assertTrue(runner.ran("docker pull --platform linux/amd64"))
+    def test_no_loaded_image_with_that_id_is_refused_before_any_tag(self) -> None:
+        docker = Docker(loaded_id=None)
+        with self.assertRaisesRegex(tool.RefusedError, "not_loaded"):
+            tool.settle(image(), docker)
+        self.assertFalse(docker.ran("docker tag"))
 
-    def test_unsigned_image_is_refused_before_any_save(self) -> None:
-        runner = FakeRunner(
-            [
-                (("docker", "image", "inspect"), inspect_reply([DIGEST_A])),
-                ((sys.executable,), lambda _argv: Reply(returncode=1)),
-                (("docker", "save"), self.fake_save),
-            ]
-        )
-        with self.assertRaises(tool.RefusedError):
-            tool.release_prepare(image(), runner, self.work)
-        self.assertFalse(runner.ran("docker save"))
+    def test_an_image_of_another_id_is_refused_before_any_tag(self) -> None:
+        docker = Docker(loaded_id=OTHER)
+        with self.assertRaisesRegex(tool.RefusedError, "not_loaded"):
+            tool.settle(image(), docker)
+        self.assertFalse(docker.ran("docker tag"))
 
-    def test_verifier_is_given_the_listed_signer_and_repo(self) -> None:
-        runner = FakeRunner(
-            [
-                (("docker", "image", "inspect"), inspect_reply([DIGEST_A])),
-                ((sys.executable,), lambda _argv: Reply(returncode=1)),
-            ]
-        )
-        with self.assertRaises(tool.RefusedError):
-            tool.release_prepare(image(), runner, self.work)
-        verify = next(call for call in runner.calls if call[0] == sys.executable)
-        self.assertEqual(verify[-2:], ("branchLeft/ghost-platform", image().signer))
-        self.assertIn("ghcr.io/branchleft/demo-edge@sha256:" + DIGEST_A, verify)
+    def test_a_name_that_lists_another_digest_after_the_tag_is_refused(self) -> None:
+        docker = Docker(tagged_digest=OTHER)
+        with self.assertRaisesRegex(tool.RefusedError, "loaded_digest_mismatch"):
+            tool.settle(image(), docker)
 
-    def test_wrong_digest_after_the_pull_is_refused_before_any_save(self) -> None:
-        runner = FakeRunner(
-            [
-                (("docker", "image", "inspect"), inspect_reply([DIGEST_B])),
-                (("docker", "save"), self.fake_save),
-            ]
-        )
-        with self.assertRaises(tool.RefusedError):
-            tool.release_prepare(image(), runner, self.work)
-        self.assertFalse(runner.ran("docker save"))
-
-    def test_a_broken_save_is_refused(self) -> None:
-        runner = FakeRunner(
-            [
-                (("docker", "image", "inspect"), inspect_reply([DIGEST_A])),
-                ((sys.executable,), lambda _argv: Reply()),
-                (("docker", "save"), lambda _argv: Reply(returncode=1)),
-            ]
-        )
-        with self.assertRaises(tool.RefusedError):
-            tool.release_prepare(image(), runner, self.work)
-
-
-class HostSide(unittest.TestCase):
-    def setUp(self) -> None:
-        self.work = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.work, True)
-        self.archive = self.work / "demo-edge.tar"
-        self.sidecar = self.work / "demo-edge.json"
-        self.archive.write_bytes(ARCHIVE_BYTES)
-        self.sidecar.write_text(
-            json.dumps(
-                {
-                    "name": "demo-edge",
-                    "digest": DIGEST_A,
-                    "sha256": hashlib.sha256(ARCHIVE_BYTES).hexdigest(),
-                }
-            )
-        )
-
-    def apply(self, runner: FakeRunner, digest: str = DIGEST_A) -> str:
-        return tool.host_apply(image(digest), self.archive, self.sidecar, runner)
-
-    def test_image_already_there_sends_nothing_and_removes_the_archive(self) -> None:
-        runner = FakeRunner([(("docker", "image", "inspect"), inspect_reply([DIGEST_A]))])
-        self.assertEqual(self.apply(runner), "present")
-        self.assertFalse(runner.ran("docker load"))
-        self.assertFalse(self.archive.exists())
-
-    def test_happy_path_loads_checks_the_digest_and_removes_the_archive(self) -> None:
-        runner = FakeRunner([])
-        runner.rules = [
-            (("docker", "image", "inspect"), after_load(runner, [DIGEST_A])),
-            (("docker", "create"), lambda _argv: Reply(stdout="cid")),
-        ]
-        self.assertEqual(self.apply(runner), "loaded")
-        self.assertTrue(runner.ran("docker load -i"))
-        self.assertTrue(runner.ran("docker create --pull never"))
-        self.assertFalse(self.archive.exists())
-
-    def test_broken_transfer_is_refused_before_load_and_the_archive_is_removed(self) -> None:
-        self.sidecar.write_text(
-            json.dumps({"name": "demo-edge", "digest": DIGEST_A, "sha256": "0" * 64})
-        )
-        runner = FakeRunner([(("docker", "image", "inspect"), lambda _argv: Reply(returncode=1))])
-        with self.assertRaises(tool.RefusedError):
-            self.apply(runner)
-        self.assertFalse(runner.ran("docker load"))
-        self.assertFalse(self.archive.exists())
-
-    def test_loaded_image_with_another_digest_is_refused_and_the_archive_is_removed(self) -> None:
-        runner = FakeRunner([])
-        runner.rules = [(("docker", "image", "inspect"), after_load(runner, [DIGEST_B]))]
-        with self.assertRaises(tool.RefusedError):
-            self.apply(runner)
-        self.assertFalse(runner.ran("docker create"))
-        self.assertFalse(self.archive.exists())
+    def test_a_failed_tag_is_refused(self) -> None:
+        with self.assertRaisesRegex(tool.RefusedError, "tag_failed"):
+            tool.settle(image(), Docker(tag_rc=1))
 
     def test_a_failed_create_probe_is_refused(self) -> None:
-        runner = FakeRunner([])
-        runner.rules = [
-            (("docker", "image", "inspect"), after_load(runner, [DIGEST_A])),
-            (("docker", "create"), lambda _argv: Reply(returncode=1)),
-        ]
-        with self.assertRaises(tool.RefusedError):
-            self.apply(runner)
-        self.assertFalse(self.archive.exists())
+        with self.assertRaisesRegex(tool.RefusedError, "create_probe_failed"):
+            tool.settle(image(), Docker(create_rc=1))
+
+    def test_an_unlisted_image_is_refused_and_docker_is_not_asked(self) -> None:
+        docker = Docker()
+        with self.assertRaisesRegex(tool.RefusedError, "not_listed"):
+            tool.settle(image(digest=""), docker)
+        self.assertEqual(docker.calls, [])
 
 
 class TheList(unittest.TestCase):
-    def test_an_empty_digest_is_not_listed(self) -> None:
-        path = self.write([self.entry(digest="")])
-        self.assertEqual(tool.listed(tool.load_images(path)), ())
-
-    def test_a_malformed_digest_is_refused(self) -> None:
-        with self.assertRaises(tool.RefusedError):
-            tool.load_images(self.write([self.entry(digest="sha256:xyz")]))
-
-    def test_a_signer_outside_its_repo_workflows_is_refused(self) -> None:
-        entry = self.entry(digest="")
-        entry["signer"] = "branchLeft/shared-infra/.github/workflows/release.yml"
-        with self.assertRaises(tool.RefusedError):
-            tool.load_images(self.write([entry]))
-
     def test_the_shipped_list_lists_nothing(self) -> None:
         self.assertEqual(tool.listed(tool.load_images(LIST)), ())
 
-    @staticmethod
-    def entry(digest: str) -> dict[str, str]:
-        return {
-            "name": "demo-edge",
-            "repository": "ghcr.io/branchleft/demo-edge",
-            "digest": digest,
-            "repo": "branchLeft/ghost-platform",
-            "signer": "branchLeft/ghost-platform/.github/workflows/demo-edge-image.yml",
-        }
+    def test_a_malformed_digest_is_refused(self) -> None:
+        with self.assertRaisesRegex(tool.RefusedError, "image_digest"):
+            tool.load_images(self.write(entry(digest="sha256:xyz")))
 
-    def write(self, entries: list[dict[str, str]]) -> Path:
+    def test_a_repository_that_is_not_the_name_is_refused(self) -> None:
+        with self.assertRaisesRegex(tool.RefusedError, "image_repository"):
+            tool.load_images(self.write(entry(repository="ghcr.io/branchleft/other")))
+
+    def test_a_signer_outside_its_repo_is_refused(self) -> None:
+        signer = "branchLeft/shared-infra/.github/workflows/release.yml"
+        with self.assertRaisesRegex(tool.RefusedError, "image_signer_outside_repo"):
+            tool.load_images(self.write(entry(signer=signer)))
+
+    def write(self, values: dict[str, str]) -> Path:
         directory = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, directory, True)
         path = directory / "list.json"
-        path.write_text(json.dumps({"images": entries}))
+        path.write_text(json.dumps({"images": [values]}))
         return path
+
+
+def entry(**changes: str) -> dict[str, str]:
+    values = {
+        "name": "demo-edge",
+        "repository": "ghcr.io/branchleft/demo-edge",
+        "digest": DIGEST,
+        "repo": "branchLeft/ghost-platform",
+        "signer": "branchLeft/ghost-platform/.github/workflows/demo-edge-image.yml",
+    }
+    values.update(changes)
+    return values
 
 
 if __name__ == "__main__":
