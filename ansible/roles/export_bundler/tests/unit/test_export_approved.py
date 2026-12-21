@@ -177,7 +177,7 @@ class Attempts(Approved):
         self.assertEqual(len(self.runner.calls), 2)
 
     def test_a_refused_document_still_uses_its_attempt(self) -> None:
-        self.refused("wrong-demo", document(slug="demo-4"), attempt=ATTEMPT)
+        self.refused("wrong-demo", document(demo_id="demo-uuid-9"), attempt=ATTEMPT)
         self.refused("replayed", document(), attempt=ATTEMPT)
 
     def test_a_run_that_fails_still_uses_the_attempt(self) -> None:
@@ -215,8 +215,17 @@ class SlotRecord(Approved):
 
 
 class WrongDemo(Approved):
-    def test_a_document_for_another_demo_is_refused(self) -> None:
-        self.refused("wrong-demo", document(slug="demo-4"))
+    def test_the_site_slug_is_not_the_slot(self) -> None:
+        # The slug is the new site's, named by the signatures; the demo is the slot's demo id.
+        self.assertEqual(self.send(document(slug="example-tenant")), 0)
+
+    def test_the_gate_gets_the_slot_not_the_site_slug(self) -> None:
+        self.assertEqual(self.send(document(slug="example-tenant")), 0)
+        argv, _ = self.runner.calls[0]
+        self.assertEqual(argv[argv.index("--approval-slug") + 1], SLOT)
+
+    def test_a_site_slug_of_the_wrong_shape_is_refused(self) -> None:
+        self.refused("bad-document", document(slug="Demo 4"))
 
     def test_a_document_with_another_demo_id_is_refused(self) -> None:
         self.refused("wrong-demo", document(demo_id="demo-uuid-9"))
