@@ -573,6 +573,9 @@ jobs:
       # scripts/test_merge_group_triggers.py.
       - name: Run every role's unit tests
         if: matrix.part == 'units'
+        # tenant_entry's container test skips without this, and a skip fails this leg (run_role_unit_tests.py).
+        env:
+          BRANCHLEFT_TENANT_ENTRY_DOCKER: '1'
         run: 'PYTHON="$RUNNER_TEMP/ansible-venv/bin/python" python3 ansible/checks/run_role_unit_tests.py ansible'
 
       # The typed_module pattern's unit tests. Its module is imported by name, so its library/
