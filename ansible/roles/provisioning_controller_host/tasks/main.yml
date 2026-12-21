@@ -742,12 +742,16 @@
   no_log: true
   diff: false
 
-# A oneshot service reports a change on every start, so the copy runs only while the file is absent:
-# the path unit keeps it current after that.
+# The copy runs only while the file is absent: the path unit keeps it current after that.
+# changed_when: false, because the start reports a change on every run and the role cannot see
+# whether the relay wrote anything. The API has no owners file until its first approval with an
+# address, and the relay then writes nothing, so the file stays absent and this start repeats every
+# apply. A stat guard alone did not hold for that case. The start is not reported as a change.
 - name: Copy the owners file into the controller's inputs before the key names it
   ansible.builtin.systemd_service:
     name: '{{ provisioning_controller_host_relay_service_unit }}'
     state: started
+  changed_when: false
   when:
     - provisioning_controller_host_owners_key_enabled
     - not ansible_check_mode

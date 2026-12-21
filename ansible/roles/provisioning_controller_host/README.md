@@ -174,15 +174,15 @@ controller then stops at the secrets step for a paying tenant with no entry, nam
 `provisioning_controller_host_owners_key_enabled` is true (`vars/main.yml`, true). The controller
 refuses the whole run configuration on an unknown key in `sshEntry.inputs` (its parser names
 `sshEntry.inputs has unknown keys: ownersFile`), so the key goes on only with a bundle that reads it. The
-bundle pinned in `owner_vars/ops1.yml` is `provisioning-controller-v0.1.3` (sha256 `15c90ee1…`, its
+bundle pinned in `owner_vars/ops1.yml` is `provisioning-controller-v0.1.4` (sha256 `dafe0e81…`, its
 parser reads `ownersFile`); the previous pin, v0.1.2, predates the key and would refuse every run. The
 flag and the digest move in one change. The role runs the relay service once before the controller is
 pointed at the file, because the path unit copies only when the API changes its file (`no_log`, so the
 one run prints nothing of it). With the key off, the relay still copies the file, which the controller ignores.
 
 **Turning it back off.** Set `provisioning_controller_host_owners_key_enabled` to false in `vars/main.yml`
-and re-pin `owner_vars/ops1.yml` to the bundle that predates the key (v0.1.2, digest `e63c663c…`), in one
-change. The config drops the key on the next apply; the copy stays on disk, mode 0600, and nothing reads it.
+in one change. No re-pin: `ownersFile` is optional in later bundles, and v0.1.2 would drop every release since.
+The config drops the key on the next apply; the copy stays on disk, mode 0600, and nothing reads it.
 
 ## The approval trigger
 
