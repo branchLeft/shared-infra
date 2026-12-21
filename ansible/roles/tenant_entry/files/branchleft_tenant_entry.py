@@ -10,6 +10,8 @@ holds the verbs, the order and the exit codes.
 
 import contextlib
 import fcntl
+import hashlib
+import hmac
 import importlib.util
 import json
 import os
@@ -20,6 +22,7 @@ import subprocess
 import sys
 import syslog
 import tempfile
+import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from types import FrameType
@@ -47,7 +50,7 @@ PORT_BASE: Final = 40000
 PORT_BLOCKS: Final = 250
 PORT_BLOCK_SIZE: Final = 4
 
-REQUEST_PATTERN: Final = re.compile(r"\A([a-z]{1,16}) ([a-z0-9-]{1,26})\Z")
+REQUEST_PATTERN: Final = re.compile(r"\A([a-z][a-z-]{0,15}) ([a-z0-9-]{1,26})\Z")
 # The volume program's slug rule, at its length. The program stays the authority.
 SLUG_PATTERN: Final = re.compile(r"\A[a-z]([a-z0-9-]{0,24}[a-z0-9])?\Z")
 KEY_NAME_PATTERN: Final = re.compile(r"\A[A-Z][A-Z0-9_]{0,63}\Z")
@@ -261,6 +264,32 @@ METRICS_MOUNT: Final = "/var/lib/ghost/metrics"
 # The judge insists on a pin line. This one is never written: it only lets the judge read the rest.
 JUDGE_PLACEHOLDER_PIN: Final = "IMAGE=ghcr.io/branchleft/ghost-tenant@sha256:" + "0" * 64 + "\n"
 
+# The promotion import (workspace#5355). A key pair is made on this host for one slug and one
+# promotion: the private half stays here, root-only, and only the public half leaves. The demo
+# encrypts the bundle to it; `import` decrypts it in memory and pipes the plaintext into the site's
+# own container, so no plaintext is ever written to a disk. The key is removed after a successful
+# import, or when it expires, whichever comes first.
+IMPORT_DIR_MODE: Final = 0o700
+KEY_LIFETIME_SECONDS: Final = 7 * 24 * 60 * 60
+IMPORT_HEADER_LIMIT: Final = 1024
+MAX_BUNDLE_BYTES: Final = 512 * 1024 * 1024
+SIDECAR_LIMIT: Final = 4096
+STACK_FILE_LIMIT: Final = 256 * 1024
+IMPORT_HEADER_KEYS: Final = frozenset({"promotion", "colour", "demo_origin", "sha256", "length"})
+SIDECAR_KEYS: Final = frozenset({"slug", "promotion", "public", "expires"})
+PROMOTION_PATTERN: Final = re.compile(r"\A[a-z0-9][a-z0-9-]{0,62}\Z")
+SHA256_HEX_PATTERN: Final = re.compile(r"\A[0-9a-f]{64}\Z")
+AGE_PUBLIC_PATTERN: Final = re.compile(r"\Aage1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}\Z")
+AGE_PUBLIC_LINE: Final = re.compile(r"^Public key: (age1[a-z0-9]{58})$", re.MULTILINE)
+# The media base is read from the rendered environment and checked here; it is never the request's.
+MEDIA_BASE_NAME: Final = "storage__media__staticFileURLPrefix"
+MEDIA_BASE_PATTERN: Final = re.compile(
+    r"\Ahttps://[a-z0-9]([a-z0-9.-]{0,250}[a-z0-9])?(/[A-Za-z0-9._~-]{1,100}){0,4}\Z"
+)
+IMPORT_RUNNER: Final = "/opt/branchleft/export-bundler/site-import.cjs"
+IMPORT_MARKER: Final = "/var/lib/ghost/content/data/site-import.marker"
+RUNNER_REFUSAL: Final = re.compile(r"site import refused at ([a-z-]+)")
+
 CHILD_ENVIRONMENT: Final = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C.UTF-8"}
 
 EXIT_DONE: Final = 0
@@ -337,6 +366,9 @@ class Paths:
     # The registry read key's directory, the one the compose unit reads as DOCKER_CONFIG.
     registry_config: str = "/etc/branchleft/registry/docker"
     node: str = "/usr/local/lib/branchleft-tenant-entry/node/bin/node"
+    import_dir: str = "/var/lib/branchleft/tenant-entry/import"
+    age: str = "/usr/bin/age"
+    age_keygen: str = "/usr/bin/age-keygen"
     root_uid: int = 0
 
 
@@ -347,6 +379,8 @@ class Outcome:
     returncode: int
     stdout: str
     stderr: str
+    # The same stdout as bytes, for a program whose output is binary (the decrypted bundle).
+    stdout_bytes: bytes = b""
 
 
 class Runner(Protocol):
@@ -382,6 +416,7 @@ def run_command(
         done.returncode,
         done.stdout.decode("utf-8", "replace"),
         done.stderr.decode("utf-8", "replace"),
+        done.stdout,
     )
 
 
@@ -1310,18 +1345,8 @@ def step_key(host: Host, slug: str) -> list[str]:
     return ["slot granted"]
 
 
-def step_owner(host: Host, slug: str) -> list[str]:
-    """Make the Ghost owner before the site is reachable, through the platform's own script."""
-    require_enabled(host, slug)
-    payload = read_payload(host, frozenset({"colour", "name", "site_url", "site_title"}))
-    colour = payload["colour"]
-    if colour not in ("a", "b"):
-        refuse("field-colour")
-    name = text_field(payload, "name", OWNER_TEXT_PATTERN)
-    title = text_field(payload, "site_title", OWNER_TEXT_PATTERN)
-    site_url = text_field(payload, "site_url", SITE_URL_PATTERN)
-    if len(name) > 64 or len(title) > 120:
-        refuse("field-length")
+def running_colour(host: Host, slug: str, colour: str) -> str:
+    """The one running container of a slug's colour, or refuse."""
     found = host.runner(
         [
             host.paths.docker,
@@ -1344,12 +1369,28 @@ def step_owner(host: Host, slug: str) -> list[str]:
         or not CONTAINER_ID_PATTERN.match(containers[0])
     ):
         refuse("container-not-running")
+    return containers[0]
+
+
+def step_owner(host: Host, slug: str) -> list[str]:
+    """Make the Ghost owner before the site is reachable, through the platform's own script."""
+    require_enabled(host, slug)
+    payload = read_payload(host, frozenset({"colour", "name", "site_url", "site_title"}))
+    colour = payload["colour"]
+    if colour not in ("a", "b"):
+        refuse("field-colour")
+    name = text_field(payload, "name", OWNER_TEXT_PATTERN)
+    title = text_field(payload, "site_title", OWNER_TEXT_PATTERN)
+    site_url = text_field(payload, "site_url", SITE_URL_PATTERN)
+    if len(name) > 64 or len(title) > 120:
+        refuse("field-length")
+    container = running_colour(host, slug, colour)
     outcome = host.runner(
         [
             host.paths.node,
             host.paths.owner_program,
             "--container",
-            containers[0],
+            container,
             "--secrets-file",
             env_path(host, slug),
             "--name",
@@ -1473,6 +1514,293 @@ def unit_state(host: Host, slug: str) -> str:
     return state or "unknown"
 
 
+
+def key_path(host: Host, slug: str) -> str:
+    return os.path.join(host.paths.import_dir, f"{slug}.key")
+
+
+def sidecar_path(host: Host, slug: str) -> str:
+    return os.path.join(host.paths.import_dir, f"{slug}.json")
+
+
+def check_import_dir(host: Host) -> None:
+    """The import directory is a real directory, root's, mode 0700. Anything else stops."""
+    try:
+        info = os.lstat(host.paths.import_dir)
+    except OSError:
+        refuse("import-dir-unsafe")
+    if (
+        not stat.S_ISDIR(info.st_mode)
+        or info.st_uid != host.paths.root_uid
+        or stat.S_IMODE(info.st_mode) != IMPORT_DIR_MODE
+    ):
+        refuse("import-dir-unsafe")
+
+
+def remove_key(host: Host, slug: str) -> None:
+    """Destroy a slug's private key and its record. Nothing is left behind that could open a bundle."""
+    for path in (key_path(host, slug), sidecar_path(host, slug)):
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(path)
+
+
+def write_sidecar(host: Host, slug: str, record: Mapping[str, object]) -> None:
+    """The record is written whole and renamed into place, so a reader never sees half of one."""
+    data = (json.dumps(dict(record), sort_keys=True) + "\n").encode("utf-8")
+    fd, temp = tempfile.mkstemp(dir=host.paths.import_dir, prefix=".sidecar-")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, sidecar_path(host, slug))
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temp)
+        raise
+
+
+def read_sidecar(host: Host, slug: str) -> dict[str, object] | None:
+    """The record of a slug's key, None when there is none, and a refusal when it is not sound."""
+    path = sidecar_path(host, slug)
+    if not os.path.lexists(path):
+        return None
+    if not file_is_closed(host, path):
+        refuse("key-malformed")
+    try:
+        with open(path, "rb") as handle:
+            raw = handle.read(SIDECAR_LIMIT + 1)
+        parsed: object = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicate_keys)
+    except (OSError, ValueError, RecursionError):
+        refuse("key-malformed")
+    if (
+        len(raw) > SIDECAR_LIMIT
+        or not isinstance(parsed, dict)
+        or set(parsed) != SIDECAR_KEYS
+        or parsed["slug"] != slug
+        or not isinstance(parsed["public"], str)
+        or AGE_PUBLIC_PATTERN.match(parsed["public"]) is None
+        or not isinstance(parsed["expires"], int)
+        or isinstance(parsed["expires"], bool)
+    ):
+        refuse("key-malformed")
+    return parsed
+
+
+def sweep_expired_keys(host: Host) -> None:
+    """Remove every key past its expiry, and every key with no record. Runs before a key is used or made."""
+    check_import_dir(host)
+    now = int(time.time())
+    for name in sorted(os.listdir(host.paths.import_dir)):
+        if name.startswith("."):
+            continue
+        if name.endswith(".key") and not os.path.lexists(
+            os.path.join(host.paths.import_dir, name[:-4] + ".json")
+        ):
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(os.path.join(host.paths.import_dir, name))
+        if not name.endswith(".json"):
+            continue
+        slug = name[: -len(".json")]
+        if SLUG_PATTERN.match(slug) is None:
+            continue
+        try:
+            record = read_sidecar(host, slug)
+        except RefusedError:
+            remove_key(host, slug)
+            continue
+        if record is not None and cast(int, record["expires"]) <= now:
+            remove_key(host, slug)
+
+
+def require_age(host: Host) -> None:
+    """age and age-keygen are installed on the host. A missing program is a refusal, not a failure."""
+    try:
+        outcome = host.runner([host.paths.age, "--version"], None)
+    except FailedError:
+        refuse("age-missing")
+    if outcome.returncode != 0:
+        refuse("age-missing")
+
+
+def step_import_key(host: Host, slug: str) -> list[str]:
+    """Make this slug's one-time key for one promotion. Only the public half is printed."""
+    require_enabled(host, slug)
+    payload = read_payload(host, frozenset({"promotion"}))
+    promotion = text_field(payload, "promotion", PROMOTION_PATTERN)
+    check_import_dir(host)
+    sweep_expired_keys(host)
+    require_age(host)
+    remove_key(host, slug)  # a later key replaces an earlier one
+    try:
+        outcome = host.runner([host.paths.age_keygen, "-o", key_path(host, slug)], None)
+    except FailedError:
+        fail("keygen")
+    found = AGE_PUBLIC_LINE.search(outcome.stdout + "\n" + outcome.stderr)
+    if (
+        outcome.returncode != 0
+        or found is None
+        or AGE_PUBLIC_PATTERN.match(found.group(1)) is None
+        or not file_is_closed(host, key_path(host, slug))
+    ):
+        remove_key(host, slug)
+        fail("keygen")
+    public = found.group(1)
+    write_sidecar(
+        host,
+        slug,
+        {
+            "slug": slug,
+            "promotion": promotion,
+            "public": public,
+            "expires": int(time.time()) + KEY_LIFETIME_SECONDS,
+        },
+    )
+    return [public]
+
+
+def read_import_header(host: Host) -> dict[str, object]:
+    """The first line of the import stream: one JSON object, the fields of the bundle and nothing else."""
+    line = host.stdin.readline(IMPORT_HEADER_LIMIT + 1)
+    if len(line) > IMPORT_HEADER_LIMIT:
+        refuse("header-too-large")
+    if not line.endswith(b"\n"):
+        refuse("header-short")
+    try:
+        parsed: object = json.loads(line.decode("utf-8"), object_pairs_hook=_no_duplicate_keys)
+    except (ValueError, RecursionError):
+        refuse("header-json")
+    if not isinstance(parsed, dict) or set(parsed) != IMPORT_HEADER_KEYS:
+        refuse("header-keys")
+    if parsed["colour"] not in ("a", "b"):
+        refuse("field-colour")
+    text_field(parsed, "promotion", PROMOTION_PATTERN)
+    text_field(parsed, "demo_origin", SITE_URL_PATTERN)
+    text_field(parsed, "sha256", SHA256_HEX_PATTERN)
+    length = parsed["length"]
+    if isinstance(length, bool) or not isinstance(length, int) or not 0 < length <= MAX_BUNDLE_BYTES:
+        refuse("field-length")
+    return parsed
+
+
+def read_stream(host: Host, length: int, digest: str) -> bytes:
+    """Exactly `length` bytes, then the end. The digest is checked before anything is decrypted."""
+    data = host.stdin.read(length)
+    if len(data) != length:
+        refuse("stream-short")
+    if host.stdin.read(1) != b"":
+        refuse("stream-long")
+    if not hmac.compare_digest(hashlib.sha256(data).hexdigest(), digest):
+        refuse("stream-sha256")
+    return data
+
+
+def rendered_addresses(host: Host, slug: str, colour: str) -> tuple[str, str]:
+    """The site's address and its media base, from the stack the host rendered, and nothing else."""
+    if not stack_is_in_place(host, slug):
+        refuse("stack-missing")
+    try:
+        with open(compose_path(host, slug), encoding="utf-8") as handle:
+            document = json.loads(handle.read(STACK_FILE_LIMIT))
+        environment = document["services"][f"ghost-{colour}"]["environment"]
+    except (OSError, ValueError, KeyError, TypeError):
+        refuse("stack-unreadable")
+    site_url = environment.get("url")
+    media_base = environment.get(MEDIA_BASE_NAME)
+    if not isinstance(site_url, str) or SITE_URL_PATTERN.match(site_url) is None:
+        refuse("site-address")
+    if not isinstance(media_base, str) or MEDIA_BASE_PATTERN.match(media_base) is None:
+        refuse("media-base")
+    return site_url, media_base
+
+
+def decrypt_bundle(host: Host, slug: str, ciphertext: bytes) -> bytes:
+    """Decrypt with the slug's private key, in memory. A bundle made to another key is refused."""
+    try:
+        outcome = host.runner([host.paths.age, "-d", "-i", key_path(host, slug)], ciphertext)
+    except FailedError:
+        refuse("decrypt-failed")
+    if outcome.returncode != 0 or not outcome.stdout_bytes:
+        refuse("decrypt-failed")
+    return outcome.stdout_bytes
+
+
+def report_lines(stdout: str) -> list[str]:
+    """The program's report reduced to the counts and the number of uploads, never its addresses."""
+    try:
+        report: object = json.loads(stdout)
+    except ValueError:
+        fail("import", "report")
+    if not isinstance(report, dict) or not isinstance(report.get("counts"), dict):
+        fail("import", "report")
+    counts = cast(dict[str, object], report["counts"])
+    uploads = report.get("uploads")
+    if not isinstance(uploads, dict) or any(
+        not isinstance(counts.get(field), int) or isinstance(counts.get(field), bool)
+        for field in ("posts", "pages", "members")
+    ):
+        fail("import", "report")
+    return [
+        f"counts posts={counts['posts']} pages={counts['pages']} members={counts['members']}",
+        f"uploads {len(cast(dict[str, object], uploads))}",
+    ]
+
+
+def step_import(host: Host, slug: str) -> list[str]:
+    """Import one promotion's bundle into the running colour, once. The key is removed after success."""
+    require_enabled(host, slug)
+    check_import_dir(host)
+    sweep_expired_keys(host)
+    header = read_import_header(host)
+    record = read_sidecar(host, slug)
+    if record is None or not file_is_closed(host, key_path(host, slug)):
+        refuse("key-missing")
+    if record["promotion"] != header["promotion"]:
+        refuse("promotion-mismatch")
+    colour = cast(str, header["colour"])
+    ciphertext = read_stream(host, cast(int, header["length"]), cast(str, header["sha256"]))
+    site_url, media_base = rendered_addresses(host, slug, colour)
+    container = running_colour(host, slug, colour)
+    try:
+        present = host.runner(
+            [host.paths.docker, "exec", "-u", "node", container, "test", "-f", IMPORT_RUNNER], None
+        )
+    except FailedError:
+        refuse("runner-missing")
+    if present.returncode != 0:
+        refuse("runner-missing")
+    plaintext = decrypt_bundle(host, slug, ciphertext)
+    outcome = host.runner(
+        [
+            host.paths.docker,
+            "exec",
+            "-i",
+            "-u",
+            "node",
+            container,
+            "node",
+            IMPORT_RUNNER,
+            "--site-url",
+            site_url,
+            "--media-base",
+            media_base,
+            "--demo-address",
+            cast(str, header["demo_origin"]),
+            "--bundle",
+            "/dev/stdin",
+            "--marker",
+            IMPORT_MARKER,
+        ],
+        plaintext,
+    )
+    if outcome.returncode != 0:
+        refusal = RUNNER_REFUSAL.search(outcome.stderr)
+        fail("import", f"step={refusal.group(1)}" if refusal else "")
+    lines = report_lines(outcome.stdout)
+    remove_key(host, slug)
+    return lines
+
+
 Step = Callable[[Host, str], list[str]]
 STEPS: Final[dict[str, Step]] = {
     "status": step_status,
@@ -1484,6 +1812,8 @@ STEPS: Final[dict[str, Step]] = {
     "key": step_key,
     "owner": step_owner,
     "restack": step_restack,
+    "import-key": step_import_key,
+    "import": step_import,
 }
 VERBS: Final = frozenset(STEPS)
 
