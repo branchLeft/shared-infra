@@ -1,0 +1,209 @@
+---
+# The demo lifecycle worker, this host's side: one account at a fixed id, its directories, two
+# files written from its public inputs, a second copy of the two secrets it reads (owned by its own
+# uid), two static unit files, and the one thing that runs only while its inputs and files are there.
+# Imported by tasks/main.yml after the sink reader's tasks, which make the group and the sink
+# directory it shares with the reader.
+#
+# Nothing here runs a container or makes a secret. The two copies are made from files other work
+# made, and only while the original exists and holds a value. The broker signing key is put in the
+# configuration directory by the work that opens the tunnel to the broker; this file only looks at
+# whether it is there.
+
+# ----- The account, at its fixed id -----
+# Looked up by name first, as the reader's is: an account that exists at another id, in another
+# primary group or with a login shell is refused and left alone.
+- name: Look up the worker's account by name before it is made
+  ansible.builtin.getent:
+    database: '{{ item.database }}'
+    key: '{{ item.name }}'
+    fail_key: false
+  loop: '{{ control_plane_lifecycle_principals }}'
+  loop_control:
+    label: '{{ item.name }}'
+  register: control_plane_lifecycle_found
+
+- name: Refuse a worker account that exists at another id, in another group or with a shell
+  ansible.builtin.assert:
+    that:
+      - control_plane_lifecycle_entry is none or (control_plane_lifecycle_entry[1] | int) == (item.item.id | int)
+      - >-
+        control_plane_lifecycle_entry is none
+        or ((control_plane_lifecycle_entry[2] | int) == (control_plane_sink_gid | int)
+        and control_plane_lifecycle_entry[5] == control_plane_sink_shell)
+    quiet: true
+    fail_msg: >-
+      control_plane[lifecycle-id-held]: the account {{ item.item.name }} exists but not at id
+      {{ item.item.id }}, primary group {{ control_plane_sink_gid }} and shell {{ control_plane_sink_shell }}.
+      The role does not move an existing account. Nothing was changed.
+  vars:
+    # What the lookup found for this name: none, or the entry (the account's uid, then its group id,
+    # comment, home and shell).
+    control_plane_lifecycle_entry: "{{ item.ansible_facts['getent_passwd'][item.item.name] }}"
+  loop: '{{ control_plane_lifecycle_found.results }}'
+  loop_control:
+    label: '{{ item.item.name }}'
+
+- name: Create the worker's account at its fixed id
+  ansible.builtin.user:
+    name: '{{ control_plane_lifecycle_account.name }}'
+    uid: '{{ control_plane_lifecycle_account.uid }}'
+    group: '{{ control_plane_sink_group }}'
+    system: true
+    create_home: false
+    home: /nonexistent
+    shell: '{{ control_plane_sink_shell }}'
+    state: present
+
+# Read-only. A fresh host in check mode has no account yet, and a task that names it as an owner
+# would fail there, so those tasks run when it exists. On an apply it always does.
+- name: Look up the worker's account again
+  ansible.builtin.getent:
+    database: passwd
+    key: '{{ control_plane_lifecycle_account.name }}'
+    fail_key: false
+  register: control_plane_lifecycle_made
+
+- name: Note whether the worker's account exists
+  ansible.builtin.set_fact:
+    control_plane_lifecycle_account_present: >-
+      {{ control_plane_lifecycle_made.ansible_facts.getent_passwd[control_plane_lifecycle_account.name] is not none }}
+
+# ----- The worker's directories and files -----
+- name: Make the demo lifecycle worker's configuration directory
+  ansible.builtin.file:
+    path: '{{ control_plane_lifecycle_config_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Make the demo lifecycle worker's state directory, owned by its account
+  ansible.builtin.file:
+    path: '{{ control_plane_lifecycle_state_dir }}'
+    state: directory
+    owner: '{{ control_plane_lifecycle_account.name }}'
+    group: '{{ control_plane_sink_group }}'
+    mode: '{{ control_plane_lifecycle_state_dir_mode }}'
+  when: control_plane_lifecycle_account_present | ansible.builtin.bool
+
+# Written only when all three inputs are set, from them and from constants. The diff is not shown:
+# one line names the mounted mail login file in a form the plan's secret scan reads as an assignment,
+# and the name is the worker's own, which this role cannot reword (ANS-16, owner ruling: choice A).
+# The file holds public values only; the owner's values are in the change that set them.
+- name: Write the demo lifecycle worker's environment file from its three inputs
+  ansible.builtin.copy:
+    content: '{{ control_plane_lifecycle_env_text }}'
+    dest: '{{ control_plane_lifecycle_env_file }}'
+    owner: root
+    group: root
+    mode: '0644'
+  diff: false
+  when: control_plane_lifecycle_inputs_set | ansible.builtin.bool
+
+- name: Write the demo lifecycle worker's estate file from its input
+  ansible.builtin.copy:
+    content: "{{ demo_lifecycle_estate | ansible.builtin.to_nice_json }}\n"
+    dest: '{{ control_plane_lifecycle_estate_file }}'
+    owner: root
+    group: root
+    mode: '0644'
+  when: control_plane_lifecycle_inputs_set | ansible.builtin.bool
+
+# ----- The two secrets the worker reads, as copies its own uid owns -----
+# The originals are root-only and stay so; the worker runs as its own uid and could read neither.
+# Each copy is made only while its original exists and holds a value, and again whenever the
+# original's content changes (the copy module compares content). Owner, group and mode are set on
+# every run, so a copy that was widened by hand is put back. The content is never printed.
+- name: Look at the original of each secret the worker reads
+  ansible.builtin.stat:
+    path: '{{ item.source }}'
+    get_checksum: false
+  loop: '{{ control_plane_lifecycle_secret_copies }}'
+  loop_control:
+    label: '{{ item.name }}'
+  register: control_plane_lifecycle_secret_sources
+
+- name: Copy each secret the worker reads for its own uid, from an original that holds a value
+  ansible.builtin.copy:
+    src: '{{ item.item.source }}'
+    dest: '{{ item.item.dest }}'
+    remote_src: true
+    owner: '{{ control_plane_lifecycle_secret_copy_owner }}'
+    group: '{{ control_plane_lifecycle_secret_copy_group }}'
+    mode: '{{ control_plane_lifecycle_secret_copy_mode }}'
+  diff: false
+  no_log: true
+  loop: '{{ control_plane_lifecycle_secret_sources.results }}'
+  loop_control:
+    label: '{{ item.item.name }}'
+  when:
+    - control_plane_lifecycle_account_present | ansible.builtin.bool
+    - item.stat.exists
+    - item.stat.size | default(0) > 0
+
+# Every file and directory one pass reads, looked at after the role wrote what it writes. The timer is
+# held to this list below. In check mode a fresh host has not had its files written yet, so a plan
+# shows the timer held off where the apply would start it.
+- name: Look at each file and directory the demo lifecycle worker's pass reads
+  ansible.builtin.stat:
+    path: '{{ item }}'
+    get_checksum: false
+  loop: '{{ control_plane_lifecycle_required_paths }}'
+  register: control_plane_lifecycle_required_stats
+
+# ----- The two units, static files -----
+- name: Install the demo lifecycle worker's unit
+  ansible.builtin.copy:
+    src: branchleft-demo-lifecycle.service
+    dest: '{{ control_plane_sink_unit_dir }}/{{ control_plane_lifecycle_service_name }}'
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reload systemd manager
+
+- name: Install the demo lifecycle worker's timer
+  ansible.builtin.copy:
+    src: branchleft-demo-lifecycle.timer
+    dest: '{{ control_plane_sink_unit_dir }}/{{ control_plane_lifecycle_timer_name }}'
+    owner: root
+    group: root
+    mode: '0644'
+  notify:
+    - Reload systemd manager
+    - Restart the demo lifecycle timer
+
+# Without this the reload runs at the end of the play, and the tasks below would meet units systemd
+# has not read.
+- name: Load the worker's units before they are handled
+  ansible.builtin.meta: flush_handlers
+
+- name: Look at the installed timer
+  ansible.builtin.stat:
+    path: '{{ control_plane_sink_unit_dir }}/{{ control_plane_lifecycle_timer_name }}'
+    get_checksum: false
+  register: control_plane_lifecycle_timer_stat
+
+# ----- What runs -----
+# The worker's timer is held to one condition: the three inputs are set and every file the pass reads
+# exists. Any one missing, and the timer is stopped and disabled, so an input file that has not
+# arrived yet, or one that was taken away, leaves the worker inert rather than failing every minute.
+- name: Enable and start the demo lifecycle timer when its inputs and files are all there
+  ansible.builtin.systemd_service:
+    name: '{{ control_plane_lifecycle_timer_name }}'
+    enabled: true
+    state: started
+  when:
+    - control_plane_start_units | ansible.builtin.bool
+    - control_plane_lifecycle_timer_stat.stat.exists
+    - control_plane_lifecycle_ready | ansible.builtin.bool
+
+- name: Hold the demo lifecycle timer stopped and disabled until its inputs and files are all there
+  ansible.builtin.systemd_service:
+    name: '{{ control_plane_lifecycle_timer_name }}'
+    enabled: false
+    state: stopped
+  when:
+    - control_plane_start_units | ansible.builtin.bool
+    - control_plane_lifecycle_timer_stat.stat.exists
+    - not (control_plane_lifecycle_ready | ansible.builtin.bool)
