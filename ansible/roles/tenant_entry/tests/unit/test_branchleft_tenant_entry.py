@@ -296,6 +296,9 @@ class FakeHost:
         program, args = argv[0], list(argv[1:])
         if self.real_docker is not None and program == self.real_docker:
             return entry.run_command(argv, stdin, timeout=timeout or entry.STEP_TIMEOUT_SECONDS)
+        if program == self.paths.ssh_keygen:
+            # The signing step runs the real ssh-keygen: its signature is checked by the demo host.
+            return entry.run_command(argv, stdin, timeout=timeout or entry.STEP_TIMEOUT_SECONDS)
         if program == "/fake/volume":
             return self.volume(args)
         if program == "/fake/secrets":
