@@ -50,6 +50,7 @@
     owner: root
     group: root
     mode: '0644'
+  diff: false
 
 - name: Report the trusted root by its path, size, sha256 and source
   ansible.builtin.debug:

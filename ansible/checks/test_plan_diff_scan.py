@@ -33,7 +33,10 @@ WORKFLOW_ERE = (
 RETIRED_MATCHES: dict[str, str] = {}
 # See test_plan_diff_scan.comments.md, block 3.
 # See test_plan_diff_scan.comments.md, block 11.
-DIGEST_ONLY_TREES: tuple[str, ...] = ("ansible/roles/export_bundler/files/ghost-platform/",)
+DIGEST_ONLY_TREES: tuple[str, ...] = (
+    "ansible/roles/export_bundler/files/ghost-platform/",
+    "ansible/roles/deploy_verifier/files/trusted_root.jsonl",
+)
 # See test_plan_diff_scan.comments.md, block 12.
 SCAN_ALLOWANCES: tuple[tuple[str, str], ...] = ()
 EXAMPLE_ALLOWANCE = (
