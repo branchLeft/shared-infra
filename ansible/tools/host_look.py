@@ -288,6 +288,9 @@ DIGEST_FIELDS: Final[Mapping[str, str]] = {
     # `hetzner/provision/branchleft_deploy.py` (its `program:`), so the digest equals the sha256 of
     # that file on the commit applied.
     "/usr/local/sbin/branchleft-deploy": "branchleft_deploy",
+    # The tenant entry program (tenant_entry role), whose restack refuses a change to the
+    # break-glass sign-in settings: its digest equals the sha256 of the same file on main.
+    "/usr/local/sbin/branchleft-tenant-entry": "tenant_entry_program",
     "/etc/pull-trigger/config.json": "pull_trigger_config",
     "/etc/sudoers.d/ansible-ci": "sudoers_ansible_ci",
     "/etc/sudoers.d/ansible-look": "sudoers_ansible_look",

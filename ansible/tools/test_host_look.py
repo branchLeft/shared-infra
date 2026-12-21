@@ -335,6 +335,7 @@ DELIVERED_FILES = {
     "/opt/branchleft/website/compose.yml": "sha256_website_compose",
     "/opt/branchleft/edge/compose.yml": "sha256_edge_t_compose",
     "/usr/local/sbin/branchleft-deploy": "sha256_branchleft_deploy",
+    "/usr/local/sbin/branchleft-tenant-entry": "sha256_tenant_entry_program",
     "/opt/branchleft/monitoring/alertmanager/alertmanager.yml.tmpl": (
         "sha256_edge1_alertmanager_template"
     ),
