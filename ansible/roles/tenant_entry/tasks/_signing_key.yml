@@ -29,6 +29,11 @@
   no_log: true
   diff: false
 
+- name: Find out whether the tenant signing key exists (in check mode a fresh host has none yet)
+  ansible.builtin.stat:
+    path: /etc/branchleft/tenant-signing/key
+  register: tenant_entry_signing_key
+
 - name: Read the public half of the tenant signing key
   ansible.builtin.command:
     argv:
@@ -37,6 +42,8 @@
       - -f
       - /etc/branchleft/tenant-signing/key
   register: tenant_entry_signing_public
+  when: tenant_entry_signing_key.stat.exists
+  check_mode: false
   changed_when: false
   no_log: true
   diff: false
@@ -44,10 +51,10 @@
 - name: Publish the public half at the fixed path the demo host's list is built from
   ansible.builtin.copy:
     dest: /etc/branchleft/tenant-signing.pub
-    content: '{{ tenant_entry_signing_public.stdout }}
-'
+    content: "{{ tenant_entry_signing_public.stdout }}\n"
     owner: root
     group: root
     mode: '0644'
+  when: tenant_entry_signing_key.stat.exists
   no_log: true
   diff: false
