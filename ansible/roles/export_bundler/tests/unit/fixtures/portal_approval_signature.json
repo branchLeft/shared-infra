@@ -1,12 +1,13 @@
 {
   "fields": {
     "approval_id": "approval-88",
+    "approved_at": "2026-12-20T11:00:00Z",
     "demo_id": "demo-uuid-3",
     "expires_at": "2026-12-21T11:00:00Z",
     "promotion_id": "promo-2026",
     "slug": "example-tenant"
   },
-  "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgSkWWaWoa3KvgzlNVy2+5n9ns8S\n4pcdQutU4wRKaqGigAAAAdYnJhbmNobGVmdC1wcm9tb3Rpb24tYXBwcm92YWwAAAAAAAAA\nBnNoYTUxMgAAAFMAAAALc3NoLWVkMjU1MTkAAABAnnt44hjOND98my7bkMbyBWn9vEekb+\nOU0wTyJla/nFOuXXwpNQPVzyze+6jDEFhfXnwOSPiZ5Ocz++t43O9+BQ==\n-----END SSH SIGNATURE-----\n",
-  "public_line": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEpFlmlqGtyr4M5TVctvuZ/Z7PEuKXHULrVOMESmqhoo",
-  "canonical": "{\"approval_id\":\"approval-88\",\"demo_id\":\"demo-uuid-3\",\"expires_at\":\"2026-12-21T11:00:00Z\",\"promotion_id\":\"promo-2026\",\"slug\":\"example-tenant\"}"
+  "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgn8i+dk0FuOzVeNojQHpjxpCI2Z\nR6sGrodOUQxc4Y/qEAAAAdYnJhbmNobGVmdC1wcm9tb3Rpb24tYXBwcm92YWwAAAAAAAAA\nBnNoYTUxMgAAAFMAAAALc3NoLWVkMjU1MTkAAABAO2p3F325O2jQaenMDv6LCIs79JXPCS\nIIxYVM7Zs8OsdLqcXWfF7BAXckMtAL3IalGAO6V8S4y8UN2/Z//wtwDg==\n-----END SSH SIGNATURE-----\n",
+  "public_line": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ/IvnZNBbjs1XjaI0B6Y8aQiNmUerBq6HTlEMXOGP6h",
+  "canonical": "{\"approval_id\":\"approval-88\",\"approved_at\":\"2026-12-20T11:00:00Z\",\"demo_id\":\"demo-uuid-3\",\"expires_at\":\"2026-12-21T11:00:00Z\",\"promotion_id\":\"promo-2026\",\"slug\":\"example-tenant\"}"
 }
