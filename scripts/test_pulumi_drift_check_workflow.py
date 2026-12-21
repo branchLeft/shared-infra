@@ -279,8 +279,11 @@ class DriftWorkflowTests(unittest.TestCase):
         plans = sorted(name for name in self.ci["jobs"] if name.endswith("-plan"))
         covered = sorted(plan for plan, _ in STACKS.values())
         # The media stack has no drift check yet (a follow-up: it needs its own drift group and secrets).
+        # The promotion-ledger plan is exempt, for the reason release-records' is: its plan writes the
+        # stack's config values, can run `stack init`, and holds the bucket administrator's key.
         self.assertEqual(
-            sorted(set(plans) - set(covered)), ["hetzner-media-plan", "hetzner-release-records-plan"]
+            sorted(set(plans) - set(covered)),
+            ["hetzner-media-plan", "hetzner-promotion-ledger-plan", "hetzner-release-records-plan"],
         )
 
     def test_each_drift_group_is_its_own_plain_literal_and_no_apply_group(self) -> None:

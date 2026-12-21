@@ -1,7 +1,7 @@
 name: Pulumi drift check
 
 # The nightly check that each Pulumi stack still matches the default branch: it asks, for
-# every stack the CI plan jobs cover except release-records, what `pulumi preview --refresh`
+# every stack the CI plan jobs cover except promotion-ledger and release-records, what `pulumi preview --refresh`
 # of main's head would change. The refresh reads the running resources from the cloud
 # provider, so a change made by hand or by another tool shows up as a change here. It applies
 # nothing and cannot: it has no apply environment and no credential its stack's plan job in
@@ -29,8 +29,8 @@ name: Pulumi drift check
 # The verdicts and what each means are in scripts/pulumi_drift_verdict.md; the section "Drift
 # check of the Pulumi stacks" of .github/workflows/ci.md says how to read a red run.
 #
-# The release-records stack is not checked: its plan job writes five values into the stack's
-# configuration and can initialise the stack, and it holds the bucket administrator's key.
+# The release-records and promotion-ledger stacks are not checked: each plan job writes values into
+# the stack's configuration, can initialise the stack, and holds the bucket administrator's key.
 # That is more than a read-only check should hold or repeat.
 
 on:
