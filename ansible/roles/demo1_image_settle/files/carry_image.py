@@ -30,8 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Protocol
 
-# The list sits beside the tool's directory on the host (settle/ and images/ under one directory),
-# and under
+# The list sits beside the tool's directory on the host (settle/ and images/ under one directory), and under
 # ansible/images in the repository (this file is in ansible/roles/demo1_image_settle/files/).
 _LIST_CANDIDATES: Final = (
     Path(__file__).resolve().parents[1] / "images" / "carried_images.json",
@@ -184,9 +183,7 @@ PASSED: Final = frozenset(("named", "present"))
 
 
 def settle_all(images: Sequence[Image], runner: Runner) -> list[tuple[str, str]]:
-    """Settle every listed image.
-
-    Returns (name, outcome) with the outcome a result or a refusal reason.
+    """Settle every listed image. Returns (name, outcome) with the outcome a result or a refusal reason.
 
     A load that has not happened yet is reported as "not_loaded": the timer runs this again.
     """
