@@ -5940,14 +5940,18 @@ class DemoEgressChainTests(unittest.TestCase):
         Path(__file__).resolve().parents[1] / "roles/demo1_egress_spool/molecule/default/verify.yml"
     )
     # The rule text `iptables -S` prints for each chain, the same shapes verify.yml asserts.
+    # These are the IPv4 listings, with the default reject type `iptables -S` prints after REJECT.
     CHAIN_TEXT = {
         look.DEMO_EGRESS_CHAIN: (
             f"-N {look.DEMO_EGRESS_CHAIN}\n"
-            f"-A {look.DEMO_EGRESS_CHAIN} -i docker0 ! -o docker0 -j REJECT\n"
-            f"-A {look.DEMO_EGRESS_CHAIN} -i br-+ ! -o br-+ -j REJECT\n"
+            f"-A {look.DEMO_EGRESS_CHAIN} -i docker0 ! -o docker0 -j REJECT"
+            " --reject-with icmp-port-unreachable\n"
+            f"-A {look.DEMO_EGRESS_CHAIN} -i br-+ ! -o br-+ -j REJECT"
+            " --reject-with icmp-port-unreachable\n"
         ),
         look.DEMO_INPUT_CHAIN: (
-            f"-N {look.DEMO_INPUT_CHAIN}\n-A {look.DEMO_INPUT_CHAIN} -j REJECT\n"
+            f"-N {look.DEMO_INPUT_CHAIN}\n"
+            f"-A {look.DEMO_INPUT_CHAIN} -j REJECT --reject-with icmp-port-unreachable\n"
         ),
         "DOCKER-USER": (
             f"-N DOCKER-USER\n-A DOCKER-USER -j {look.DEMO_EGRESS_CHAIN}\n"
@@ -5961,9 +5965,16 @@ class DemoEgressChainTests(unittest.TestCase):
     }
     MISSING = (1, "No chain/target/match by that name.\n")
 
+    def _text(self, argv: tuple[str, ...]) -> str:
+        """One listing's text as `iptables -S` prints it: IPv6 names its reject type icmp6."""
+        text = self.CHAIN_TEXT[argv[-1]]
+        if argv[0] == look.IP6TABLES:
+            return text.replace("icmp-port-unreachable", "icmp6-port-unreachable")
+        return text
+
     def _good(self) -> dict[tuple[str, ...], tuple[int, str]]:
         """The fence as installed, in both families: every listing present and in order."""
-        return {argv: (0, self.CHAIN_TEXT[argv[-1]]) for argv in look.DEMO_EGRESS_ARGVS}
+        return {argv: (0, self._text(argv)) for argv in look.DEMO_EGRESS_ARGVS}
 
     def _verdict(self, outputs: dict[tuple[str, ...], tuple[int, str]]) -> dict[str, str]:
         def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
@@ -6006,12 +6017,34 @@ class DemoEgressChainTests(unittest.TestCase):
             self.assertEqual(got[f"demo_egress_{word}_rules"], "2")
             self.assertEqual(got[f"demo_input_{word}_rules"], "1")
 
+    def test_the_real_suffixed_listings_say_installed_in_each_family(self) -> None:
+        # Each family's deny-last text carries the reject type iptables prints by default.
+        v4 = self._text((look.IPTABLES, "-t", "filter", "-S", look.DEMO_EGRESS_CHAIN))
+        v6 = self._text((look.IP6TABLES, "-t", "filter", "-S", look.DEMO_EGRESS_CHAIN))
+        self.assertIn("-j REJECT --reject-with icmp-port-unreachable", v4)
+        self.assertIn("-j REJECT --reject-with icmp6-port-unreachable", v6)
+        got = self._verdict(self._good())
+        self.assertEqual(got["demo_egress_fence"], "installed")
+        self.assertEqual(got["demo_egress_v4_deny_last"], "yes")
+        self.assertEqual(got["demo_egress_v6_deny_last"], "yes")
+        self.assertEqual(got["demo_input_v4_deny_last"], "yes")
+        self.assertEqual(got["demo_input_v6_deny_last"], "yes")
+
+    def test_a_v6_egress_chain_with_no_deny_rule_is_not_yes(self) -> None:
+        # The IPv6 egress chain has no deny rule at all: deny-last reads `no` and the fence is
+        # incomplete, while the IPv4 family on the same host still reads `yes`.
+        text = f"-N {look.DEMO_EGRESS_CHAIN}\n-A {look.DEMO_EGRESS_CHAIN} -j RETURN\n"
+        got = self._verdict(self._with(look.IP6TABLES, look.DEMO_EGRESS_CHAIN, 0, text))
+        self.assertEqual(got["demo_egress_fence"], "incomplete")
+        self.assertEqual(got["demo_egress_v6_deny_last"], "no")
+        self.assertEqual(got["demo_egress_v4_deny_last"], "yes")
+
     def test_a_host_without_the_fence_is_not_installed(self) -> None:
         outputs = {
             argv: (
                 self.MISSING
                 if argv[-1] in (look.DEMO_EGRESS_CHAIN, look.DEMO_INPUT_CHAIN)
-                else (0, self.CHAIN_TEXT[argv[-1]])
+                else (0, self._text(argv))
             )
             for argv in look.DEMO_EGRESS_ARGVS
         }
@@ -6032,8 +6065,10 @@ class DemoEgressChainTests(unittest.TestCase):
     def test_a_deny_that_is_not_last_is_incomplete(self) -> None:
         text = (
             f"-N {look.DEMO_EGRESS_CHAIN}\n"
-            f"-A {look.DEMO_EGRESS_CHAIN} -i br-+ ! -o br-+ -j REJECT\n"
-            f"-A {look.DEMO_EGRESS_CHAIN} -i docker0 ! -o docker0 -j REJECT\n"
+            f"-A {look.DEMO_EGRESS_CHAIN} -i br-+ ! -o br-+ -j REJECT"
+            " --reject-with icmp6-port-unreachable\n"
+            f"-A {look.DEMO_EGRESS_CHAIN} -i docker0 ! -o docker0 -j REJECT"
+            " --reject-with icmp6-port-unreachable\n"
             f"-A {look.DEMO_EGRESS_CHAIN} -j RETURN\n"
         )
         got = self._verdict(self._with(look.IP6TABLES, look.DEMO_EGRESS_CHAIN, 0, text))

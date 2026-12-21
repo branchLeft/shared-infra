@@ -4889,7 +4889,9 @@ def _demo_assertions(family: _DemoFamily) -> bool:
         return False
     if not _demo_deny_last(host.rules, (DEMO_INPUT_DENY,)):
         return False
-    if egress.state != "present" or any(rule not in egress.rules for rule in DEMO_DENY_RULES):
+    if egress.state != "present" or not all(
+        any(_is_deny(rule, deny) for rule in egress.rules) for deny in DEMO_DENY_RULES
+    ):
         return False
     return _demo_deny_last(egress.rules, DEMO_DENY_RULES)
 
@@ -4899,13 +4901,23 @@ def _demo_jumps(family: _DemoFamily) -> int:
     return sum(rule in family.built_in_input.rules for rule in DEMO_INPUT_JUMPS)
 
 
+def _is_deny(rule: str, deny: str) -> bool:
+    """Whether a listed rule is the deny rule given. `iptables -S` prints the default reject type
+    after a bare `-j REJECT` (`--reject-with icmp-port-unreachable` on IPv4, and
+    `icmp6-port-unreachable` on IPv6), so the rule matches with that suffix or without it."""
+    return rule == deny or rule.startswith(f"{deny} --reject-with ")
+
+
 def _demo_deny_last(rules: tuple[str, ...], deny: tuple[str, ...]) -> bool:
     """Whether the chain's last rule is one of the deny rules given."""
-    return bool(rules) and rules[-1] in deny
+    return bool(rules) and any(_is_deny(rules[-1], rule) for rule in deny)
 
 
 def _demo_fence(families: Sequence[_DemoFamily]) -> str:
-    """The fence's verdict word over both families, by the same assertions as verify.yml."""
+    """The fence's verdict word over both families, by the same assertions as verify.yml.
+
+    `installed` does not check the forward chain's conntrack RETURN rule for established traffic,
+    which the role's read-back does check. It is weaker than the role's read-back on that point."""
     listings = [
         listing
         for family in families
