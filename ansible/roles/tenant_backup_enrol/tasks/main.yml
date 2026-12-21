@@ -2,36 +2,43 @@
 # Two states, chosen by one switch that is off unless the host's inputs turn it on.
 #
 # On: the owner's values are checked first and nothing changes on a refusal. Then the controller's
-# record is copied to root's directory, the enrolment's environment file is written (root's, 0600),
-# the program is installed, and the sudoers rule last: the rule is what lets the controller's
+# record is copied to root's directory, the spare store's credentials are decrypted on this host
+# with the host's own identity (host_age_identity), the environment file is written (root's,
+# 0600), the program is installed, and the sudoers rule last: the rule is what lets the controller's
 # account reach the program, so it is the last thing to appear.
 #
 # Off: the way in is taken away in the reverse order, the rule first, then the program, the
-# environment and the record copy. The owner's values stay in the host's inputs file; only the
-# copies on the host are removed.
+# environment file, the encrypted copy and the record copy. The host's identity stays.
 #
-# No task prints a value: the environment file's task says no_log, and a refusal names an input,
-# never its value.
+# No task prints a value: every task that handles a credential says no_log.
 
 - name: Put the backup enrolment entry point in place
   when: tenant_backup_enrol_enabled | bool
   block:
-    - name: Refuse until every owner value is present and in shape
+    - name: Refuse until the owner has given the wrapping key's public line and the spare store's credentials are sealed to this host
       ansible.builtin.assert:
         that:
-          - tenant_backup_enrol_spare_bucket | length > 0
-          - tenant_backup_enrol_spare_endpoint | length > 0
-          - tenant_backup_enrol_spare_region | length > 0
-          - tenant_backup_enrol_spare_access_key_id | length > 0
-          - tenant_backup_enrol_spare_secret_access_key | length > 0
           - tenant_backup_enrol_wrapping_recipient is match('^age1[a-z0-9]{58}$')
-          - tenant_backup_enrol_wrapping_sha256 is match('^[0-9a-f]{64}$')
+          - lookup('ansible.builtin.fileglob', role_path ~ '/files/spare-store.env.age') | length == 1
         quiet: true
         fail_msg: >-
-          The backup enrolment is switched on but an owner value is missing or malformed: the spare
-          store's bucket, endpoint, region, access key or secret, the wrapping key's public half or
-          its sha256. They are set in the host's private inputs (ansible/tools/seed_host_inputs.py).
-          No value is shown here.
+          The backup enrolment is switched on but two owner steps are not done: the wrapping key's
+          public line is not committed in defaults/main.yml, or files/spare-store.env.age (the spare
+          store's key and secret, encrypted to ops1's public key) is not committed. No value is shown.
+
+    - name: Look for the host's identity that opens the sealed credentials
+      ansible.builtin.stat:
+        path: '{{ tenant_backup_enrol_host_identity }}'
+      register: tenant_backup_enrol_identity_stat
+
+    - name: Refuse until host_age_identity has made this host's identity
+      ansible.builtin.assert:
+        that:
+          - tenant_backup_enrol_identity_stat.stat.exists
+        quiet: true
+        fail_msg: >-
+          This host has no age identity yet: host_age_identity must run on this host first (its
+          switch is set in owner_vars for this host). No value is shown.
 
     - name: Look for the controller's record
       ansible.builtin.stat:
@@ -54,8 +61,8 @@
         group: root
         mode: '0755'
 
-    # The root copy is taken at apply time from the controller's record. Tenants the controller
-    # adds later reach this copy at the next apply, as the stack file itself already does.
+    # The root copy is taken at apply time from the controller's record. Tenants the controller adds
+    # later reach this copy at the next apply, as the controller's stack file already does.
     - name: Keep root's copy of the controller's record
       ansible.builtin.copy:
         src: '{{ tenant_backup_enrol_record_source }}'
@@ -65,6 +72,45 @@
         group: root
         mode: '0640'
       diff: false
+
+    - name: Place the sealed spare-store credentials on the host, root's and closed to others
+      ansible.builtin.copy:
+        src: spare-store.env.age
+        dest: '{{ tenant_backup_enrol_sealed_file }}'
+        owner: root
+        group: root
+        mode: '0600'
+      diff: false
+
+    # Opened only on this host, by its own identity. The output is a registered value and is never
+    # printed: no_log on the decrypt, on the fact that carries it, and on the template that writes it.
+    - name: Open the sealed spare-store credentials with this host's identity
+      ansible.builtin.command:
+        argv:
+          - age
+          - --decrypt
+          - --identity
+          - '{{ tenant_backup_enrol_host_identity }}'
+          - '{{ tenant_backup_enrol_sealed_file }}'
+      register: tenant_backup_enrol_opened
+      no_log: true
+      changed_when: false
+      diff: false
+
+    - name: Refuse unless the opened text is exactly the two credential lines
+      ansible.builtin.assert:
+        that:
+          - tenant_backup_enrol_opened.stdout_lines | length == 2
+          - tenant_backup_enrol_opened.stdout_lines[0] is match('^ENROL_BACKUP_SPARE_ACCESS_KEY_ID=[A-Za-z0-9/+=_.-]+$')
+          - tenant_backup_enrol_opened.stdout_lines[1] is match('^ENROL_BACKUP_SPARE_SECRET_ACCESS_KEY=[A-Za-z0-9/+=_.-]+$')
+        quiet: true
+        fail_msg: 'The sealed spare-store credentials do not hold exactly the two credential lines. No value is shown.'
+      no_log: true
+
+    - name: Set the credential lines for the environment file
+      ansible.builtin.set_fact:
+        tenant_backup_enrol_spare_credentials: '{{ tenant_backup_enrol_opened.stdout }}'
+      no_log: true
 
     - name: Make the program's environment file, closed to everyone but root
       ansible.builtin.template:
@@ -111,6 +157,12 @@
     - name: Remove the environment file
       ansible.builtin.file:
         path: '{{ tenant_backup_enrol_env_file }}'
+        state: absent
+      no_log: true
+
+    - name: Remove the sealed copy
+      ansible.builtin.file:
+        path: '{{ tenant_backup_enrol_sealed_file }}'
         state: absent
       no_log: true
 

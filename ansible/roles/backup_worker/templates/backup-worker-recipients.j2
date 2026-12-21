@@ -1,3 +1,6 @@
-{% for tenant in backup_worker_tenants %}
+{% for tenant in backup_worker_tenants if tenant['slug'] not in backup_worker_listed_slugs %}
 {{ tenant['slug'] }} {{ tenant['recipient'] }}
+{% endfor %}
+{% for line in backup_worker_listed_lines %}
+{{ line }}
 {% endfor %}
