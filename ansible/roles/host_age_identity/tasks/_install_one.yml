@@ -1,0 +1,40 @@
+---
+# One value, from the decrypted working file to its destination. See the staging comment in _sealed.yml.
+# Nothing here prints the value: the stats look at checksums and attributes only, and every task is
+# no_log with diff off.
+- name: Make the value in the staging folder with its final owner, group and mode
+  ansible.builtin.copy:
+    src: '{{ host_age_identity_work_dir }}/{{ host_age_identity_one.item.name }}.plain'
+    remote_src: true
+    dest: '{{ host_age_identity_stage_dir }}/{{ host_age_identity_one.item.name }}'
+    owner: '{{ host_age_identity_one.item.owner }}'
+    group: '{{ host_age_identity_one.item.group }}'
+    mode: '{{ host_age_identity_one.item.mode }}'
+  changed_when: false
+  no_log: true
+  diff: false
+
+- name: Look at the staged value and the one in place, by checksum and attributes only
+  ansible.builtin.stat:
+    path: '{{ item }}'
+  loop:
+    - '{{ host_age_identity_stage_dir }}/{{ host_age_identity_one.item.name }}'
+    - '{{ host_age_identity_one.item.dest }}'
+  register: host_age_identity_pair
+  no_log: true
+
+- name: Rename the staged value into place, when it differs from the one there
+  ansible.builtin.command:
+    argv:
+      - mv
+      - -f
+      - '{{ host_age_identity_stage_dir }}/{{ host_age_identity_one.item.name }}'
+      - '{{ host_age_identity_one.item.dest }}'
+  when: >-
+    not host_age_identity_pair.results[1].stat.exists
+    or host_age_identity_pair.results[1].stat.checksum != host_age_identity_pair.results[0].stat.checksum
+    or host_age_identity_pair.results[1].stat.pw_name != host_age_identity_one.item.owner
+    or host_age_identity_pair.results[1].stat.gr_name != host_age_identity_one.item.group
+    or host_age_identity_pair.results[1].stat.mode != host_age_identity_one.item.mode
+  no_log: true
+  changed_when: true

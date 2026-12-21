@@ -247,18 +247,20 @@ class Tasks(unittest.TestCase):
         self.assertEqual(1, len(found), variable)
         return found[0]
 
-    def test_stack_file_is_the_accounts_and_closed(self) -> None:
+    def test_stack_file_is_roots_and_readable_by_the_account(self) -> None:
         task = self.task_writing(PREFIX + "stack_file")
         args = cast(dict[str, str], task.get("ansible.builtin.copy"))
         self.assertEqual("stack.json", args["src"])
-        self.assertEqual("{{ " + PREFIX + "account }}", args["owner"].replace("'", "").strip())
-        self.assertEqual("0600", args["mode"])
+        self.assertEqual("root", args["owner"])
+        self.assertEqual("{{ " + PREFIX + "account }}", args["group"].replace("'", "").strip())
+        self.assertEqual("0640", args["mode"])
 
     def test_secrets_file_is_hidden_closed_and_written_only_when_the_address_is_set(self) -> None:
         task = self.task_writing(PREFIX + "secrets_file")
         args = cast(dict[str, str], task.get("ansible.builtin.template"))
         self.assertEqual("secrets.json.j2", args["src"])
-        self.assertEqual("0600", args["mode"])
+        self.assertEqual("root", args["owner"])
+        self.assertEqual("0640", args["mode"])
         self.assertIs(True, task.get("no_log"))
         self.assertIs(False, task.get("diff"))
         self.assertIn(EMAIL_INPUT, json.dumps(task.get("when")))

@@ -1,0 +1,66 @@
+---
+- name: Verify that the switch off stops and removes the tenant health routers
+  hosts: all
+  gather_facts: false
+  vars:
+    verify_claim_ports: [40000, 40004]
+    verify_uids: [30001, 30002]
+  tasks:
+    - name: Find the router env files still on the host
+      ansible.builtin.find:
+        paths: /etc/branchleft/tenant-health
+        patterns: '*.env'
+        file_type: file
+      register: tenant_health_router_verify_envs
+
+    - name: No router env file is left
+      ansible.builtin.assert:
+        that:
+          - tenant_health_router_verify_envs.matched == 0
+        quiet: true
+
+    - name: The router unit file is removed
+      ansible.builtin.stat:
+        path: /etc/systemd/system/branchleft-tenant-health@.service
+      register: tenant_health_router_verify_unit
+
+    - name: The unit file is absent
+      ansible.builtin.assert:
+        that:
+          - not tenant_health_router_verify_unit.stat.exists
+        quiet: true
+
+    - name: The router program directory is removed
+      ansible.builtin.stat:
+        path: /usr/local/lib/branchleft-tenant-health
+      register: tenant_health_router_verify_dir
+
+    - name: The program directory is absent
+      ansible.builtin.assert:
+        that:
+          - not tenant_health_router_verify_dir.stat.exists
+        quiet: true
+
+    - name: Each claim's router unit is not active
+      ansible.builtin.systemd_service:
+        name: 'branchleft-tenant-health@{{ item }}.service'
+      register: tenant_health_router_verify_state
+      changed_when: false
+      loop: '{{ verify_uids }}'
+
+    - name: No router unit is active
+      ansible.builtin.assert:
+        that:
+          - item.status.ActiveState != 'active'
+        quiet: true
+      loop: '{{ tenant_health_router_verify_state.results }}'
+      loop_control:
+        label: claim
+
+    - name: Nothing listens on a claim's health port any more
+      ansible.builtin.wait_for:
+        host: '{{ ansible_default_ipv4.address | default("127.0.0.1") }}'
+        port: '{{ item + 2 }}'
+        state: stopped
+        timeout: 2
+      loop: '{{ verify_claim_ports }}'

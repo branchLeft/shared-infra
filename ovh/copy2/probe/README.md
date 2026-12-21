@@ -8,7 +8,7 @@ The workflow is dispatch-only and runs from `main`. The job waits on the protect
 
 The probe project id is the owner's id for the dedicated project `branchleft-backup-copy2`, committed in both places: `OVH_CLOUD_PROJECT_SERVICE` in the workflow and `allowedProjectId` in `Pulumi.probe.yaml`. The first step, `project`, still fails the job before the checkout and before any secret is read unless the workflow's value is a 32-character lower-case hex id, and the program's project guard still refuses `UNSET` and any mismatch. A test pins the two places equal and well formed.
 
-Cost: three empty buckets and one 5-byte object for a few minutes, in the London region, with no egress. It rounds to nothing.
+Cost: three empty buckets and one 5-byte object for a few minutes, in the London region, with no egress. It rounds to nothing. Who starts it: the owner, from the Actions tab (Run workflow on main), and the owner approves it in the `ovh-copy2-probe` environment before any step runs. No agent starts or approves a run.
 
 ## The checks
 

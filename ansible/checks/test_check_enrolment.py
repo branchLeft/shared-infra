@@ -20,6 +20,7 @@ from check_enrolment import (
     CONTROL_PLANE_PROVISIONING_KEY,
     DEMO_LIFECYCLE_BROKER_URL_KEY,
     HEALTH_COLLECTOR_HOSTS_KEY,
+    HOST_AGE_IDENTITY_KEY,
     HOST_TLS_HOSTS,
     HOST_TLS_KEY,
     JUMP_HOSTS,
@@ -153,6 +154,8 @@ class Sabotage(unittest.TestCase):
             "---\n"
             "edge_stack_enabled: false\n"
             "edge_stack_acme_email: ''\n"
+            "edge_entry_enabled: false\n"
+            "edge_entry_key: ''\n"
             "ci_jump_manage_keys: false\n"
             "ci_jump_own_address: ''\n"
             "ci_jump_destinations: []\n"
@@ -1717,6 +1720,7 @@ class Sabotage(unittest.TestCase):
                     CONTROL_PLANE_PROVISIONING_KEY,
                     DEMO_LIFECYCLE_BROKER_URL_KEY,
                     HEALTH_COLLECTOR_HOSTS_KEY,
+                    HOST_AGE_IDENTITY_KEY,
                     "pull_trigger_steps",
                     *RING_CONTROLLER_TEXT_KEYS,
                     *PROVISIONING_CONTROLLER_TEXT_KEYS,
@@ -1861,6 +1865,7 @@ class Sabotage(unittest.TestCase):
                         CONTROL_PLANE_BACKUP_TIMER_KEY,
                         CONTROL_PLANE_PROVISIONING_KEY,
                         HEALTH_COLLECTOR_HOSTS_KEY,
+                        HOST_AGE_IDENTITY_KEY,
                     )
                 )
                 | RING_CONTROLLER_OPTIONAL_TEXT_KEYS
@@ -1922,6 +1927,39 @@ class Sabotage(unittest.TestCase):
     def test_r10_edget_switch_is_a_bool(self) -> None:
         self._edit("owner_vars/edget.yml", "edge_stack_enabled: true", "edge_stack_enabled: 'no'")
         self._assert_one("R10 owner_vars/edget.yml: edge_stack_enabled must be a bool")
+
+    EDGE_ENTRY_KEY_TEXT = (
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH4BMWTrLt4jaXNkHrNI6ELNNRRBbUzK5TpuWOSinHMU"
+    )
+
+    def test_r10_edget_must_hold_the_edge_entry_switch_and_key(self) -> None:
+        for line in (
+            "edge_entry_enabled: false\n",
+            f"edge_entry_key: '{self.EDGE_ENTRY_KEY_TEXT}'\n",
+        ):
+            with self.subTest(line=line[:20]):
+                self._edit("owner_vars/edget.yml", line, "")
+                self._assert_one("R10 owner_vars/edget.yml: must hold exactly")
+                self._reset()
+
+    def test_r10_edget_edge_entry_switch_is_a_bool(self) -> None:
+        self._edit("owner_vars/edget.yml", "edge_entry_enabled: false", "edge_entry_enabled: 'no'")
+        self._assert_one("R10 owner_vars/edget.yml: edge_entry_enabled must be a bool")
+
+    def test_r10_edget_edge_entry_key_is_text(self) -> None:
+        self._edit(
+            "owner_vars/edget.yml",
+            f"edge_entry_key: '{self.EDGE_ENTRY_KEY_TEXT}'",
+            "edge_entry_key: 7",
+        )
+        self._assert_one("R10 owner_vars/edget.yml: edge_entry_key must be text")
+
+    def test_r10_edge1_may_not_set_the_edge_entry_keys(self) -> None:
+        path = self.ansible / "owner_vars" / "edge1.yml"
+        path.write_text(
+            path.read_text(encoding="utf-8") + "edge_entry_enabled: false\n", encoding="utf-8"
+        )
+        self._assert_one("R10 owner_vars/edge1.yml: must hold exactly")
 
     def test_r10_edge1_may_not_set_the_edge_stack_switch(self) -> None:
         path = self.ansible / "owner_vars" / "edge1.yml"

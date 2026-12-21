@@ -222,6 +222,9 @@ control_plane_db_hba_rule_suffix: '[ \t]+\S+[ \t]+scram-sha-256[ \t]*$'
 # Identity reconciler.
 control_plane_db_pat_file: '{{ control_plane_db_stack_state_dir }}/zitadel-state/reconciler.pat'
 control_plane_db_work_dir: '{{ control_plane_db_stack_state_dir }}/reconciler-work'
+# The reconciler's configuration: root's, in a folder of its own, read by the image user through its group.
+control_plane_db_reconciler_config_dir: /etc/branchleft/control-plane/reconciler
+control_plane_db_reconciler_config_file: '{{ control_plane_db_reconciler_config_dir }}/config.json'
 control_plane_db_outputs_file: '{{ control_plane_db_config_dir }}/identity-outputs.json'
 control_plane_db_identity_port: 8300
 # Every container the role starts runs as the image's user with no added

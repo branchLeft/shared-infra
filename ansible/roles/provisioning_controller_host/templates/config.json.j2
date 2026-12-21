@@ -46,5 +46,12 @@
   "dbEntry": {
     "target": {"user": {{ provisioning_controller_host_db_entry_user | to_json }}, "host": {{ provisioning_controller_host_db_t1_address | to_json }}},
     "handOverDir": {{ provisioning_controller_host_handover_dir | to_json }}
-  }
+  }{% if provisioning_controller_host_edge_entry_enabled %},
+  "edgeEntry": {
+    "target": {"user": {{ provisioning_controller_host_edge_entry_user | to_json }}, "host": {{ provisioning_controller_host_edget_address | to_json }}},
+    "jumpHops": [
+      {"user": {{ provisioning_controller_host_edge1_jump_user | to_json }}, "host": {{ provisioning_controller_host_edge1_address | to_json }}}
+    ],
+    "platformZone": {{ provisioning_controller_host_platform_zone | to_json }}
+  }{% endif %}
 }
