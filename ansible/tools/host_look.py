@@ -4123,16 +4123,38 @@ def _last_run_places(out: Out, run: Mapping[str, object]) -> None:
         out.put(f"controller_last_run_step_{_slug(step)}", place)
 
 
-def _controller(out: Out, raw: Raw) -> None:
+def _recorded_run_events(raw: Raw) -> list[str] | None:
+    """The run-level events (`run-complete`, `run-halted`) of the run history; None if unreadable.
+
+    The history is the whole of `run-state.jsonl`, not a journal window, so a run recorded days ago
+    still counts. A line of another shape is skipped, as `_run_state` skips it.
+    """
+    status, text = raw.lines
+    if status != "ok":
+        return None
+    lines = text.split("\n")
+    lines.pop()  # the last piece is a write that never finished, or nothing
+    parsed = (_state_line(line) for line in lines)
+    events = (record.event for record in parsed if record is not None)
+    return [event for event in events if event in RUN_STATE_RUN_EVENTS]
+
+
+def _controller(out: Out, raw: Raw, run_state: Raw) -> None:
     records = _controller_records(raw)
     _readable_approvals(out, records)
     runs = [record for record in records if record.get("status") in RUN_STATUS]
     if runs:
         _last_run_places(out, runs[-1])
     errors = [record for record in records if "error" in record and "status" not in record]
-    out.put("controller_runs", len(runs))
-    for status in RUN_STATUS:
-        out.put(f"controller_runs_{status}", sum(1 for run in runs if run["status"] == status))
+    recorded = _recorded_run_events(run_state)
+    if recorded is None:
+        out.put("controller_runs", len(runs))
+        for status in RUN_STATUS:
+            out.put(f"controller_runs_{status}", sum(1 for run in runs if run["status"] == status))
+    else:
+        out.put("controller_runs", len(recorded))
+        out.put("controller_runs_complete", recorded.count("run-complete"))
+        out.put("controller_runs_stopped", recorded.count("run-halted"))
     for index, run in enumerate(runs[-MAX_RUNS:], start=1):
         stopped = run.get("stoppedAt")
         reason = stopped.get("reason") if isinstance(stopped, dict) else None
@@ -4744,7 +4766,7 @@ def fmt_controller_pass(out: Out, results: Sequence[Raw]) -> None:
     unit, relay, entry, db_entry, ssh, tenant_ids, run_state, portal_db = results
     _tenant_ids(out, tenant_ids)
     _run_state(out, run_state, Raw(0, tenant_ids.lines[:2]))
-    _controller(out, unit)
+    _controller(out, unit, run_state)
     _relay_results(out, relay)
     _entry_results(out, entry)
     _owner_lines(out, entry)
