@@ -422,7 +422,7 @@ class Paths:
     awaiting_dir: str = "/var/lib/branchleft/tenant-entry/awaiting"
     age: str = "/usr/bin/age"
     age_keygen: str = "/usr/bin/age-keygen"
-    # The tenant host's own signing key (workspace#5359): root-only, made by the role, never read
+    # The tenant host's own signing key: root-only, made by the role, never read
     # back. Its public half is published beside it, as the host's age identity is.
     ssh_keygen: str = "/usr/bin/ssh-keygen"
     signing_key: str = "/etc/branchleft/tenant-signing/key"
@@ -2017,7 +2017,7 @@ def step_await_import(host: Host, slug: str) -> list[str]:
     return [f"state=awaiting promotion={promotion}"]
 
 
-# The tenant host's signature on its import-key answer, for the demo host to check (workspace#5359,
+# The tenant host's signature on its import-key answer, for the demo host to check
 # "Who signs what"). The signed bytes are the canonical JSON of these fields, as the demo host
 # builds them. The answer is one line of base64 over the SSHSIG text, so it travels in one field.
 TENANT_NAMESPACE: Final = "branchleft-tenant-import"

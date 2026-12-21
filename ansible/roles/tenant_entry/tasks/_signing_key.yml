@@ -1,5 +1,5 @@
 ---
-# The tenant host's signing key for its import-key answers (workspace#5359). Made once, on the host,
+# The tenant host's signing key for its import-key answers. Made once, on the host,
 # root-only; the private half never leaves the host and is never printed. Only the public half is
 # published, beside it at a fixed path, as the host's age identity is. The demo host's allowed
 # signers list names this key under the principal `tenant-host`.
