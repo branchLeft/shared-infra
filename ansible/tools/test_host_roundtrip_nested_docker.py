@@ -78,6 +78,7 @@ class StartArgumentsTest(unittest.TestCase):
             "--cap-add=NET_RAW",
             "--cap-add=MKNOD",
             "--cap-add=SYS_RESOURCE",
+            "--cap-add=SYS_PTRACE",
             "--security-opt",
             "seccomp=unconfined",
             "--security-opt",

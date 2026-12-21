@@ -1070,7 +1070,7 @@ container, so a capture that finds none or cannot query it is `not proven`) or `
 REASON` (its Docker client is a stand-in with no daemon behind it, so the layer reads `absent`, and
 a daemon, or a sign of one, is `not proven`), never both; see "The Docker layer". `nested_docker: REASON`,
 allowed only together with `docker_expected`, starts the container with what a dockerd of its own
-needs (five capabilities, seccomp, apparmor and system paths unconfined, one sysctl, volumes for
+needs (six capabilities, seccomp, apparmor and system paths unconfined, one sysctl, volumes for
 `/var/lib/docker` and `/var/lib/containerd`, four units that write the machine's kernel settings
 masked) and never `--privileged`; it relaxes no comparison or exclusion, refuses a role that writes
 a kernel setting, and a scenario without it starts exactly as before. With it there is no prepared

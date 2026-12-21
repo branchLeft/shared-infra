@@ -198,14 +198,23 @@ DEFAULT_EXCLUDES: Final = (
 # laptop: a container without these cannot start dockerd, so systemd never settles. Each flag:
 # SYS_ADMIN for the daemon's mounts and namespaces; NET_ADMIN and NET_RAW for its bridge, its
 # address translation and its raw sockets; MKNOD for the device nodes its storage driver makes;
-# SYS_RESOURCE for the limits it raises; seccomp and apparmor unconfined because the runtime's
+# SYS_RESOURCE for the limits it raises; SYS_PTRACE so a root shell can bind-mount the network
+# namespace of a child running as a non-root uid (media-cache, uid 101, in the edge stack), which
+# a host's own daemon already allows; seccomp and apparmor unconfined because the runtime's
 # default profiles refuse the mount and namespace calls above; systempaths unconfined and one
 # sysctl because dockerd writes a network setting under /proc/sys for every container it starts;
 # a volume each for /var/lib/docker and /var/lib/containerd, because the daemon's overlay
 # snapshots cannot sit on the container's own overlay layer. `rm -v` takes the volumes with the
 # container. `--privileged` is not used: on a laptop a privileged container's systemd wrote the
 # Docker VM's own binfmt table on stop, which stopped every x86-64 image on the machine.
-NESTED_DOCKER_CAPABILITIES: Final = ("SYS_ADMIN", "NET_ADMIN", "NET_RAW", "MKNOD", "SYS_RESOURCE")
+NESTED_DOCKER_CAPABILITIES: Final = (
+    "SYS_ADMIN",
+    "NET_ADMIN",
+    "NET_RAW",
+    "MKNOD",
+    "SYS_RESOURCE",
+    "SYS_PTRACE",
+)
 NESTED_DOCKER_FLAGS: Final = (
     *(f"--cap-add={c}" for c in NESTED_DOCKER_CAPABILITIES),
     "--security-opt",
