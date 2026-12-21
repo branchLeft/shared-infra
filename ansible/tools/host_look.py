@@ -120,6 +120,9 @@ UNITS: Final[tuple[str, ...]] = (
     "branchleft-control-plane-backup.service",
     "branchleft-control-plane-backup.timer",
     "branchleft-control-plane-backup-failed.service",
+    # ops1: the demo lifecycle worker (control_plane, off until the owner sets its three inputs).
+    "branchleft-demo-lifecycle.service",
+    "branchleft-demo-lifecycle.timer",
     "warmup-controller.service",
     "warmup-controller.timer",
     # appt1: the public demo tenant's compose stack (its slot unit). A host without it reads
