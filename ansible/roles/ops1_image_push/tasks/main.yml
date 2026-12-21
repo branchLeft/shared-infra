@@ -2,61 +2,58 @@
 # the timer. The key never leaves the host: its public half is written beside it (push.pub.hex),
 # for the owner to pin on the demo host's broker as the image-only key.
 
-- name: Off until switched on
-  when: ops1_image_push_command | default([]) | length > 0
-  block:
-    - name: Make the state and config directories
-      ansible.builtin.file:
-        path: '{{ item.path }}'
-        state: directory
-        owner: root
-        group: root
-        mode: '{{ item.mode }}'
-      loop:
-        - { path: '{{ ops1_image_push_dir }}', mode: '0700' }
-        - { path: '{{ ops1_image_push_state_dir }}', mode: '0700' }
+- name: Make the state and config directories
+  ansible.builtin.file:
+    path: '{{ item.path }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '{{ item.mode }}'
+  loop:
+    - { path: '{{ ops1_image_push_dir }}', mode: '0700' }
+    - { path: '{{ ops1_image_push_state_dir }}', mode: '0700' }
 
-    - name: Copy the image list
-      ansible.builtin.copy:
-        src: '{{ role_path }}/../../images/carried_images.json'
-        dest: '{{ ops1_image_push_dir }}/carried_images.json'
-        owner: root
-        group: root
-        mode: '0644'
+- name: Copy the image list
+  ansible.builtin.copy:
+    src: '{{ role_path }}/../../images/carried_images.json'
+    dest: '{{ ops1_image_push_dir }}/carried_images.json'
+    owner: root
+    group: root
+    mode: '0644'
 
-    - name: Make ops1's request-signing key, once, on the host
-      ansible.builtin.command:
-        argv:
-          - python3
-          - -I
-          - '{{ role_path }}/files/make_push_key.py'
-          - '{{ ops1_image_push_dir }}/push.key'
-          - '{{ ops1_image_push_dir }}/push.pub.hex'
-        creates: '{{ ops1_image_push_dir }}/push.pub.hex'
+- name: Make ops1's request-signing key, once, on the host
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -I
+      - '{{ role_path }}/files/make_push_key.py'
+      - '{{ ops1_image_push_dir }}/push.key'
+      - '{{ ops1_image_push_dir }}/push.pub.hex'
+    creates: '{{ ops1_image_push_dir }}/push.key'
 
-    - name: Install the verify wrapper
-      ansible.builtin.copy:
-        src: '{{ role_path }}/files/listed_image_verify.py'
-        dest: '{{ ops1_image_push_verifier }}'
-        owner: root
-        group: root
-        mode: '0755'
+- name: Install the verify wrapper
+  ansible.builtin.copy:
+    src: '{{ role_path }}/files/listed_image_verify.py'
+    dest: '{{ ops1_image_push_verifier }}'
+    owner: root
+    group: root
+    mode: '0755'
 
-    - name: Install the service and the timer
-      ansible.builtin.template:
-        src: '{{ item }}.j2'
-        dest: '/etc/systemd/system/{{ item }}'
-        owner: root
-        group: root
-        mode: '0644'
-      loop:
-        - branchleft-listed-image-push.service
-        - branchleft-listed-image-push.timer
-      notify: Reload systemd
+- name: Install the service and the timer
+  ansible.builtin.template:
+    src: '{{ item }}.j2'
+    dest: '/etc/systemd/system/{{ item }}'
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - branchleft-listed-image-push.service
+    - branchleft-listed-image-push.timer
+  notify: Reload systemd
 
-    - name: Enable the timer only once a command is set
-      ansible.builtin.systemd:
-        name: branchleft-listed-image-push.timer
-        enabled: '{{ ops1_image_push_command | length > 0 }}'
-        state: "{{ 'started' if ops1_image_push_command | length > 0 else 'stopped' }}"
-        daemon_reload: true
+- name: Enable the timer only once a command is set
+  ansible.builtin.systemd:
+    name: branchleft-listed-image-push.timer
+    enabled: '{{ ops1_image_push_command | length > 0 }}'
+    state: "{{ 'started' if ops1_image_push_command | length > 0 else 'stopped' }}"
+    daemon_reload: true

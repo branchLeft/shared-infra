@@ -7,7 +7,7 @@ The images come through the broker's existing `POST /image` route; the list is
 ## What the role does
 
 - Makes `push.key` (32 random bytes, `root`, `0600`) once, on the host, with `files/make_push_key.py`.
-  It never replaces an existing key; a key with no public half gets its public half derived again. The public half is written to `push.pub.hex`; the owner pins it
+  It never replaces an existing key. The public half is written to `push.pub.hex`; the owner pins it
   on the demo host as the broker's image-only key (`BROKER_IMAGE_VERIFY_KEY_FILE`, see below).
 - Copies the list to `/etc/branchleft/image-push/carried_images.json`.
 - Installs `/usr/local/sbin/branchleft-listed-image-verify`, which runs the installed verifier with
@@ -20,8 +20,7 @@ The pull uses the registry read key the owner places at `/etc/branchleft/registr
 
 ## What the role does not do
 
-- It is in the ops1 playbook, gated on `ops1_image_push_command` being non-empty, so with the default
-  it does not run. Its name is on `checks/host_roles/ops1.yml`, which is owner-owned and merges first.
+- It is not in any playbook or `checks/host_roles` list yet. Wiring it is an owner-merged change.
 - It does not set `ops1_image_push_command`. That is the owner's choice of image for the command.
 - It has no Molecule scenario. The Python tools are tested under `files/` with unittest.
 
@@ -29,4 +28,4 @@ The pull uses the registry read key the owner places at `/etc/branchleft/registr
 
 1. Pin ops1's public key (`push.pub.hex`) on the demo host: the image-only key, in a reviewed change to
    the demo host's broker deploy, with a broker release that reads `BROKER_IMAGE_VERIFY_KEY_FILE`.
-2. Set `ops1_image_push_command` and `ops1_image_push_base_url` (a follow-up PR; the role is already wired).
+2. Set `ops1_image_push_command` and `ops1_image_push_base_url`, and wire the role on ops1.
