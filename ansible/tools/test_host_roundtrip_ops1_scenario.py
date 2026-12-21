@@ -17,8 +17,8 @@ ROOT = Path(__file__).resolve().parents[2]
 HOST = "ops1"
 
 # Made once on the host by a role at its first run, with regenerate: never or a creates: guard
-# (ansible/roles/broker_tunnel_client/tasks/main.yml; ansible/roles/host_age_identity/tasks/_identity.yml).
-# Their content differs between two equal hosts, so they are compared by name, mode and owner.
+# (the tasks of the broker_tunnel_client and host_age_identity roles). Their content differs
+# between two equal hosts, so they are compared by name, mode and owner.
 MADE_ONCE = (
     "/etc/branchleft/broker-tunnel/id_ed25519",
     "/etc/branchleft/broker-tunnel/id_ed25519.pub",
