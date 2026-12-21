@@ -133,11 +133,11 @@ verb takes no uid, port, compose text or pin.
 
 ### The promotion import: one key, one bundle
 
-`import-key` and `import` carry a promotion from a demo into the tenant's own site (workspace#5355).
+`import-key` and `import` carry a promotion from a demo into the tenant's own site.
 Nothing secret leaves the host: the public half of a key is the only output of `import-key`, and the
 demo encrypts its bundle to that public half. The controller must take the public half over its
 pinned SSH connection to this host, and the demo must accept it only with the approved promotion's
-record. The export side checks both before it encrypts (see the plan in workspace#5355).
+record. The export side checks both before it encrypts.
 
 The `import` stream is one header line, then exactly `length` bytes, then the end of the stream. The
 header is one JSON object with `{"promotion", "attempt", "colour", "demo_origin", "sha256", "length"}`,

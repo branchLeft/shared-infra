@@ -36,7 +36,7 @@ STEP_TIMEOUT_SECONDS: Final = 300
 
 # The slug rule is the onboarding entry point's own (a lower-case letter first, then letters,
 # digits and hyphens, 26 characters at most). Held equal to it by tests/unit.
-REQUEST_PATTERN: Final = re.compile(r"\A([a-z]{1,16}) ([a-z0-9-]{1,26})\Z")
+REQUEST_PATTERN: Final = re.compile(r"\A([a-z][a-z-]{0,15}) ([a-z0-9-]{1,26})\Z")
 SLUG_PATTERN: Final = re.compile(r"\A[a-z]([a-z0-9-]{0,24}[a-z0-9])?\Z")
 CONTAINER_ID_PATTERN: Final = re.compile(r"\A[0-9a-f]{64}\Z")
 NETWORK_LINE_PATTERN: Final = re.compile(r"\A([0-9a-f]{64}) ([a-z0-9][a-z0-9_.-]{0,127})\Z")
