@@ -143,5 +143,5 @@ describe('the edge entry program', () => {
     );
     expect(`${result.stdout}${result.stderr}`, 'unittest output').toMatch(/OK/);
     expect(result.status).toBe(0);
-  });
+  }, 30_000); // the spawned unittest run took 7.5s on a loaded CI runner; vitest's default is 5s
 });
