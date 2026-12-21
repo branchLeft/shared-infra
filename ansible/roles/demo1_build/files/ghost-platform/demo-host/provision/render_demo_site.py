@@ -69,6 +69,19 @@ MEMBERS_UPLOAD_PATH_GLOBS = (
     "/ghost/api/*/admin/members/upload/",
 )
 MEMBERS_UPLOAD_PATH_REGEXP = r"(?i)^/ghost/api/(?:(?:v[0-9]+|canary)/)?admin/members/upload/?$"
+# Theme upload and install are refused on the demo edge as on the tenant edge
+# (shared-infra PR 1717 uses this same list, in the same order): a theme reaches
+# Ghost only through a route we run. Same matching rules as the members import.
+THEME_INSTALL_PATH_GLOBS = (
+    "/ghost/api/admin/themes/upload",
+    "/ghost/api/admin/themes/upload/",
+    "/ghost/api/admin/themes/install",
+    "/ghost/api/admin/themes/install/",
+    "/ghost/api/*/admin/themes/upload",
+    "/ghost/api/*/admin/themes/upload/",
+    "/ghost/api/*/admin/themes/install",
+    "/ghost/api/*/admin/themes/install/",
+)
 
 # Why uploads of active content are refused, not served as a download:
 # render_demo_site.md. Ghost serves what a tenant uploads from the tenant's
@@ -286,6 +299,11 @@ def routing_lines(slot: str) -> list[str]:
         "\t\t\t}",
         "\t\t\trespond @membersImportByPath 403",
         "\t\t\trespond @membersImportByPattern 403",
+        "\t\t\t@themeInstall {",
+        "\t\t\t\tmethod POST",
+        f"\t\t\t\tpath {' '.join(THEME_INSTALL_PATH_GLOBS)}",
+        "\t\t\t}",
+        "\t\t\trespond @themeInstall 403",
         *render_upload_guard(),
         f"\t\t\timport {rde.snippet_name(slot)}",
         "\t\t}",
