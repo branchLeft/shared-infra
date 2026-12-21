@@ -289,6 +289,8 @@ class Scenario:
     excludes: tuple[tuple[str, str], ...]
     excluded_trees: tuple[tuple[str, str], ...] = ()
     names_only_trees: tuple[tuple[str, str], ...] = ()
+    # Environment variables a host generates for itself, with the reason: compared by name only.
+    secret_env: tuple[tuple[str, str], ...] = ()
     # The reason the scenario gives for expecting a Docker daemon in the container, or empty. With
     # one, a capture that finds no daemon, or one that does not answer, is not proven.
     docker_expected: str = ""
@@ -413,6 +415,7 @@ def load_scenario(host: str, directory: Path = SCENARIO_DIR) -> Scenario:
         "excludes",
         "excluded_trees",
         "names_only_trees",
+        "secret_env",
         "docker_expected",
         "docker_stand_in",
         "nested_docker",
@@ -428,6 +431,10 @@ def load_scenario(host: str, directory: Path = SCENARIO_DIR) -> Scenario:
             raise RoundTripError(f"excludes: {pattern!r} names no kind of state it applies to")
     excluded_trees = reasons(doc.get("excluded_trees"), "excluded_trees")
     names_only_trees = reasons(doc.get("names_only_trees"), "names_only_trees")
+    secret_env = reasons(doc.get("secret_env"), "secret_env")
+    for name in secret_env:
+        if not scope.ENV_NAME.fullmatch(name):
+            raise RoundTripError(f"secret_env: {name!r} is not an environment variable name")
     for tree in (*excluded_trees, *names_only_trees):
         if not scope.valid_tree(tree):
             raise RoundTripError(f"{tree!r} is not an absolute normalised tree path")
@@ -454,6 +461,7 @@ def load_scenario(host: str, directory: Path = SCENARIO_DIR) -> Scenario:
         excludes=tuple(excludes.items()),
         excluded_trees=tuple(excluded_trees.items()),
         names_only_trees=tuple(names_only_trees.items()),
+        secret_env=tuple(secret_env.items()),
         docker_expected=docker_reasons["docker_expected"],
         docker_stand_in=docker_reasons["docker_stand_in"],
         nested_docker=docker_reasons["nested_docker"],
@@ -1276,6 +1284,7 @@ def probe_policy(scenario: Scenario, names: ContainerNames | None = None) -> dic
     return {
         "excluded_trees": [path for path, _ in scenario.excluded_trees],
         "names_only_trees": [path for path, _ in scenario.names_only_trees],
+        "secret_env": [name for name, _ in scenario.secret_env],
         "docker_layer": scenario.docker_mode,
         "docker_named": sorted(names.named),
         "docker_group_generated": names.group_generated,
@@ -1325,6 +1334,7 @@ def scope_report(scenario: Scenario) -> list[tuple[str, str, str]]:
     lines += [("excluded tree", path, why) for path, why in scenario.excluded_trees]
     lines += [("names, modes and owners only", p, why) for p, why in scope.NAMES_ONLY_TREES]
     lines += [("names, modes and owners only", p, why) for p, why in scenario.names_only_trees]
+    lines += [("environment, name only", n, why) for n, why in scenario.secret_env]
     lines += [("directories only", path, why) for path, why in scope.DIRS_ONLY_TREES]
     lines += [("nothing under a directory named", n, why) for n, why in scope.EXCLUDED_DIR_NAMES]
     lines += [

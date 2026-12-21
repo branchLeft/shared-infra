@@ -1558,5 +1558,101 @@ class RuntimeFilesTest(unittest.TestCase):
             probe.walk([str(root)], None, {self.ID_A: "same", self.ID_B: "same"})
 
 
+class ContainerNamedPathsTest(unittest.TestCase):
+    """A container's state directory and containerd task are named by its id, which is random per
+    container; the compared key names them by the container, as the rootfs is."""
+
+    ID_A = "a" * 64
+    ID_B = "b" * 64
+
+    def tree(self, files: Mapping[str, str]) -> Path:
+        root = Path(tempfile.mkdtemp())
+        for rel, text in files.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(text, encoding="utf-8")
+        return root
+
+    def world(self, container: str, extra: str = "") -> Path:
+        files = {
+            f"var/lib/docker/containers/{container}/config.v2.json": "config",
+            f"var/lib/containerd/io.containerd.runtime.v2.task/moby/{container}/init.pid": "1",
+        }
+        if extra:
+            files[f"var/lib/containerd/io.containerd.runtime.v2.task/moby/{container}/{extra}"] = "x"
+        return self.tree(files)
+
+    def snapshot(self, root: Path, keys: Mapping[str, str]) -> dict[str, str]:
+        found = probe.walk([str(root)], None, keys)
+        return {key.replace(str(root), "ROOT"): value for key, value in found.items()}
+
+    def test_a_new_container_id_under_the_same_name_is_green(self) -> None:
+        control = self.world(self.ID_A)
+        returned = self.world(self.ID_B)
+        self.assertEqual(
+            self.snapshot(control, {self.ID_A: "edge-caddy-1"}),
+            self.snapshot(returned, {self.ID_B: "edge-caddy-1"}),
+        )
+        self.assertTrue(
+            any("/docker/containers/edge-caddy-1/" in k for k in self.snapshot(control, {self.ID_A: "edge-caddy-1"}))
+        )
+
+    def test_a_real_leftover_under_the_named_task_is_red(self) -> None:
+        control = self.world(self.ID_A)
+        returned = self.world(self.ID_B, extra="leftover.conf")
+        self.assertNotEqual(
+            self.snapshot(control, {self.ID_A: "edge-caddy-1"}),
+            self.snapshot(returned, {self.ID_B: "edge-caddy-1"}),
+        )
+
+    def test_an_id_no_container_has_stays_by_id_and_is_red(self) -> None:
+        control = self.world(self.ID_A)
+        returned = self.world(self.ID_B)
+        self.assertNotEqual(
+            self.snapshot(control, {self.ID_A: "edge-caddy-1"}),
+            self.snapshot(returned, {}),
+        )
+
+
+class SecretEnvTest(unittest.TestCase):
+    """A variable the policy names as a host's own secret counts by name; every other value
+    still counts, so a real change in a container's environment is red."""
+
+    def record(self, env: list[str]) -> dict[str, object]:
+        return {
+            "Config": {"Cmd": ["run"], "Entrypoint": None, "Env": env, "User": "", "WorkingDir": "/"},
+            "HostConfig": {"Binds": None, "PortBindings": {}, "NetworkMode": "bridge",
+                           "Privileged": False, "CapAdd": None, "CapDrop": None},
+            "Mounts": [],
+        }
+
+    def test_a_different_generated_key_is_green_when_named_as_a_secret(self) -> None:
+        one = self.record(["CROWDSEC_BOUNCER_KEY=aaa", "ACME_EMAIL=ops@example.org"])
+        two = self.record(["CROWDSEC_BOUNCER_KEY=bbb", "ACME_EMAIL=ops@example.org"])
+        self.assertEqual(
+            probe.container_config(one, {}, {}, ["CROWDSEC_BOUNCER_KEY"]),
+            probe.container_config(two, {}, {}, ["CROWDSEC_BOUNCER_KEY"]),
+        )
+
+    def test_a_different_value_that_is_not_a_secret_is_red(self) -> None:
+        one = self.record(["CROWDSEC_BOUNCER_KEY=aaa", "ACME_EMAIL=ops@example.org"])
+        two = self.record(["CROWDSEC_BOUNCER_KEY=bbb", "ACME_EMAIL=other@example.org"])
+        self.assertNotEqual(
+            probe.container_config(one, {}, {}, ["CROWDSEC_BOUNCER_KEY"]),
+            probe.container_config(two, {}, {}, ["CROWDSEC_BOUNCER_KEY"]),
+        )
+
+    def test_a_secret_that_goes_missing_is_red(self) -> None:
+        one = self.record(["CROWDSEC_BOUNCER_KEY=aaa"])
+        two = self.record([])
+        self.assertNotEqual(
+            probe.container_config(one, {}, {}, ["CROWDSEC_BOUNCER_KEY"]),
+            probe.container_config(two, {}, {}, ["CROWDSEC_BOUNCER_KEY"]),
+        )
+
+    def test_a_secret_name_that_is_not_a_variable_name_refuses_the_policy(self) -> None:
+        with self.assertRaisesRegex(probe.CaptureError, "secret_env"):
+            probe.make_policy({"secret_env": ["NOT A NAME"]})
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -58,9 +58,14 @@ CONFIG_HASH_LENGTH: Final = 12
 # A volume Docker named itself: 64 hex digits.
 ANONYMOUS_VOLUME: Final = re.compile(r"[0-9a-f]{64}\Z")
 ANONYMOUS_LABEL: Final = "com.docker.volume.anonymous"
-# The rootfs Docker mounts for a container is named by the container's id, which is random per
-# container. The compared key names it by what the container is instead.
-ROOTFS_ID: Final = re.compile(r"/var/lib/docker/rootfs/overlayfs/(?P<id>[0-9a-f]{64})(?=/|\Z)")
+# Docker and containerd keep what they hold for a container under its id, which is random per
+# container: its rootfs, its state directory and its containerd task. The compared key names
+# each of them by what the container is instead.
+ENV_NAME: Final = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+CONTAINER_ID_PATH: Final = re.compile(
+    r"/var/lib/(?:docker/rootfs/overlayfs|docker/containers"
+    r"|containerd/io\.containerd\.runtime\.v2\.task/moby)/(?P<id>[0-9a-f]{64})(?=/|\Z)"
+)
 JOINED_CONTAINER: Final = "container:"
 JOINED_ID_PREFIX: Final = re.compile(r"[0-9a-f]{12,}\Z")
 NAME_KEY: Final = "name:"
@@ -167,6 +172,7 @@ POLICY_KEYS: Final = (
     "docker_layer",
     "docker_named",
     "docker_group_generated",
+    "secret_env",
 )
 
 
@@ -189,6 +195,9 @@ class Policy:
     docker_layer: str = MODE_AUTO
     docker_named: tuple[str, ...] = ()
     docker_group_generated: bool = True
+    # Environment variables whose values a host generates for itself (a key made on first start).
+    # A container's environment compares them by name only; every other value still counts.
+    secret_env: tuple[str, ...] = ()
 
 
 def valid_tree(path: str) -> bool:
@@ -223,7 +232,13 @@ def make_policy(extra: Mapping[str, object] | None = None) -> Policy:
     group = extra.get("docker_group_generated", True)
     if not isinstance(group, bool):
         raise CaptureError("docker_group_generated: not true or false")
+    secret = extra.get("secret_env", [])
+    if not isinstance(secret, list) or not all(
+        isinstance(n, str) and ENV_NAME.fullmatch(n) for n in secret
+    ):
+        raise CaptureError("secret_env: not a list of environment variable names")
     return Policy(
+        secret_env=tuple(secret),
         excluded=(
             *(p for p, _ in EXCLUDED_TREES),
             *tree_list(extra.get("excluded_trees", []), "excluded_trees"),
@@ -364,10 +379,10 @@ def left_out_file(path: str, policy: Policy) -> bool:
 
 
 def compared(path: str, container_keys: Mapping[str, str]) -> str:
-    """Return the path as it is compared: a container's rootfs named by what the container is, when
-    the capture knows the container. An id it does not know stays as it is, so a rootfs left
-    behind by a removed container still differs."""
-    match = ROOTFS_ID.search(path)
+    """Return the path as it is compared: a container's rootfs, state directory or task named by
+    what the container is, when the capture knows the container. An id it does not know stays as
+    it is, so a leftover of a removed container still differs."""
+    match = CONTAINER_ID_PATH.search(path)
     if match is None or match.group("id") not in container_keys:
         return path
     start, end = match.span("id")
@@ -605,18 +620,28 @@ def network_mode(record: object, targets: Mapping[str, str]) -> str:
     return f"{JOINED_CONTAINER}{found}"
 
 
+def hide_secret(entry: str, secret_env: Collection[str]) -> str:
+    """Return an environment entry with a host-generated secret's value replaced by a marker, so
+    its name is compared and its value is not."""
+    name, _, _ = entry.partition("=")
+    return f"{name}=<per-host secret>" if name in secret_env else entry
+
+
 def container_config(
     record: object,
     targets: Mapping[str, str] | None = None,
     kinds: Mapping[str, bool] | None = None,
+    secret_env: Collection[str] = (),
 ) -> str:
     """Hash what a container is configured to do: its command, entrypoint, environment, user,
-    working directory, mounts, published and exposed ports, network, privilege and capabilities."""
+    working directory, mounts, published and exposed ports, network, privilege and capabilities.
+    A variable the policy names as a host's own secret counts by name only."""
     exposed = dig(record, "Config", "ExposedPorts")
+    environment = [hide_secret(e, secret_env) for e in strings(dig(record, "Config", "Env"))]
     return config_hash(
         dig(record, "Config", "Cmd"),
         dig(record, "Config", "Entrypoint"),
-        sorted(strings(dig(record, "Config", "Env"))),
+        sorted(environment),
         dig(record, "Config", "User"),
         dig(record, "Config", "WorkingDir"),
         sorted(exposed) if isinstance(exposed, dict) else [],
@@ -840,6 +865,7 @@ def container_entries(
     named: Collection[str] = (),
     group_generated: bool = True,
     kinds: Mapping[str, bool] | None = None,
+    secret_env: Collection[str] = (),
 ) -> dict[str, str]:
     """Return `container:NAME` for each container; a name Docker generated is a group by image
     and command, since the name differs between two runs of the same thing.
@@ -859,7 +885,7 @@ def container_entries(
         state = token(must(record, "container", "State", "Status"))
         labels = dig(record, "Config", "Labels")
         project = label(labels, COMPOSE_PROJECT)
-        config = container_config(record, targets, kinds)
+        config = container_config(record, targets, kinds, secret_env)
         restart = token(must(record, "container", "HostConfig", "RestartPolicy", "Name"))
         key = group_key(record, named, group_generated)
         if key is not None:
@@ -1086,9 +1112,10 @@ def docker_layer(
         raise CaptureError("docker networks: none listed, and every daemon has its default ones")
     networks = inspected(["docker", "network", "inspect"], network_ids, "networks")
     targets = container_targets(containers, named, group_generated)
+    secret = () if policy is None else policy.secret_env
     return {
         LAYER_KEY: LAYER_PRESENT,
-        **container_entries(containers, named, group_generated, volume_kinds(volumes)),
+        **container_entries(containers, named, group_generated, volume_kinds(volumes), secret),
         **image_entries(images),
         **volume_entries(volumes, containers, targets, policy),
         **network_entries(networks, targets),
