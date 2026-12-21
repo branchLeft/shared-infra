@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import ast
 import base64
+import functools
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -24,6 +26,7 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import ModuleType
 from unittest import mock
 
 import host_look as look
@@ -170,9 +173,11 @@ class RequestTests(unittest.TestCase):
         recorder = Recorder()
         look.serve({"SSH_ORIGINAL_COMMAND": "container-health"}, [], recorder)
         inspected = [call for call in recorder.calls if call[1] == "inspect"]
-        self.assertEqual([call[-1] for call in inspected], ["web"])
+        # Each of the two inspect texts asks for the one plain name, and only that name.
+        self.assertEqual([call[-1] for call in inspected], ["web", "web"])
         self.assertEqual(inspected[0][2], "--format")
         self.assertEqual(inspected[0][3], look.INSPECT_FORMAT)
+        self.assertEqual(inspected[1][3], look.NODE_ENV_FORMAT)
 
 
 REFUSED_STEPS: tuple[tuple[str, look.Step], ...] = (
@@ -6835,3 +6840,198 @@ class TenantRouterLookTests(unittest.TestCase):
             ):
                 raw = look.Files().tenant_routers()
         self.assertEqual(raw.lines, ("bind-refused", "30001 40000 not-probed"))
+
+
+VENDORED_ROUTER = (
+    ROOT
+    / "ansible/roles/tenant_health_router/files/ghost-platform/demo-host/provision/health_router.py"
+)
+
+
+def _vendored_router() -> ModuleType:
+    """The vendored tenant router, loaded as a module of its own: its decision is the real one.
+
+    Raises:
+        AssertionError: when the vendored file cannot be loaded.
+    """
+    spec = importlib.util.spec_from_file_location("vendored_health_router", VENDORED_ROUTER)
+    if spec is None or spec.loader is None:
+        raise AssertionError
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class NodeEnvFormatTests(unittest.TestCase):
+    EXPECTED: str = (
+        '{{range .Config.Env}}{{if eq (printf "%.9s" .) "NODE_ENV="}} env-key{{end}}'
+        '{{if eq . "NODE_ENV=production"}} env-production{{end}}{{end}}'
+    )
+
+    def test_the_format_text_is_pinned_exactly(self) -> None:
+        self.assertEqual(look.NODE_ENV_FORMAT, self.EXPECTED)
+
+    def test_every_action_is_a_fixed_test_and_every_printed_word_is_a_literal(self) -> None:
+        actions = re.findall(r"\{\{(.*?)\}\}", look.NODE_ENV_FORMAT)
+        allowed = {
+            "range .Config.Env",
+            'if eq (printf "%.9s" .) "NODE_ENV="',
+            'if eq . "NODE_ENV=production"',
+            "end",
+        }
+        self.assertEqual(set(actions) - allowed, set())
+        self.assertNotIn("{{.}}", look.NODE_ENV_FORMAT)
+        self.assertNotIn("json", look.NODE_ENV_FORMAT)
+        # Text outside the actions is only the two fixed words.
+        literal = re.sub(r"\{\{.*?\}\}", " ", look.NODE_ENV_FORMAT).split()
+        self.assertEqual(sorted(set(literal)), ["env-key", "env-production"])
+        # `.Config.Env` appears once, and only as the range's subject.
+        self.assertEqual(look.NODE_ENV_FORMAT.count(".Config.Env"), 1)
+        self.assertIn("{{range .Config.Env}}", look.NODE_ENV_FORMAT)
+
+    def test_the_environment_format_stays_refused_by_the_inspect_step(self) -> None:
+        for fmt in ("{{.Config.Env}}", look.NODE_ENV_FORMAT + "{{.Config.Env}}"):
+            with self.assertRaises(look.NotReadOnly):
+                look.assert_read_only(look.EachContainer(fmt))
+        self.assertNotIn(look.NODE_ENV_FORMAT, look.INSPECT_FORMATS)
+
+
+class NodeEnvHostileTests(unittest.TestCase):
+    def _runner(self, env_text: str) -> look.Runner:
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if tuple(argv[1:2]) == ("inspect",) and argv[3] == look.NODE_ENV_FORMAT:
+                return 0, env_text
+            return hostile_runner(argv, timeout)
+
+        return runner
+
+    def test_planted_env_lines_names_and_secrets_never_reach_the_output(self) -> None:
+        hostile = f"NODE_ENV=production SECRET=hunter2 {CONTAINER} {IMAGE} {TENANT}\n"
+        text = look.run_check("container-health", self._runner(hostile), HostileFiles())
+        got = dict(allowed_lines("container-health", text))
+        for planted in ("hunter2", "SECRET", TENANT, IMAGE, CONTAINER, "NODE_ENV"):
+            self.assertNotIn(planted, text)
+        self.assertEqual(got["containers_node_env_checked"], "0")
+        self.assertEqual(got["containers_node_env_production_all"], "false")
+
+    def test_the_fixed_words_are_counted_and_all_production_is_true_only_when_every_one_is(
+        self,
+    ) -> None:
+        production = look.run_check(
+            "container-health", self._runner("env-key env-production"), HostileFiles()
+        )
+        got = dict(allowed_lines("container-health", production))
+        self.assertEqual(got["containers_node_env_checked"], "1")
+        self.assertEqual(got["containers_node_env_production"], "1")
+        self.assertEqual(got["containers_node_env_production_all"], "true")
+        staging = look.run_check("container-health", self._runner("env-key"), HostileFiles())
+        got = dict(allowed_lines("container-health", staging))
+        self.assertEqual(got["containers_node_env_checked"], "1")
+        self.assertEqual(got["containers_node_env_production"], "0")
+        self.assertEqual(got["containers_node_env_production_all"], "false")
+
+    def test_no_container_with_a_node_env_key_reads_as_not_checked(self) -> None:
+        text = look.run_check("container-health", self._runner("\n"), HostileFiles())
+        got = dict(allowed_lines("container-health", text))
+        self.assertEqual(got["containers_node_env_checked"], "0")
+        self.assertEqual(got["containers_node_env_production_all"], "false")
+
+
+class TenantColourTests(unittest.TestCase):
+    """Loopback claims answered by the vendored tenant handler, its Ghost probe stubbed: each
+    claim's colour names and the colourless GET go through the router's real decision."""
+
+    def setUp(self) -> None:
+        self.router = _vendored_router()
+        self.servers: list[ThreadingHTTPServer] = []
+        self.tmp = tempfile.TemporaryDirectory()
+        self.register = Path(self.tmp.name) / "register"
+        self.register.mkdir()
+        (self.register / "bind-address").write_text("127.0.0.1\n")
+        self.unit = Path(self.tmp.name) / "unit.service"
+        self.unit.write_text("")
+        self.patches = [
+            mock.patch.object(look, "TENANT_REGISTER_DIR", str(self.register)),
+            mock.patch.object(look, "TENANT_BIND_FILE", str(self.register / "bind-address")),
+            mock.patch.object(look, "TENANT_ROUTER_UNIT_FILE", str(self.unit)),
+        ]
+        for patch in self.patches:
+            patch.start()
+
+    def tearDown(self) -> None:
+        for patch in self.patches:
+            patch.stop()
+        for server in self.servers:
+            server.shutdown()
+            server.server_close()
+        self.tmp.cleanup()
+
+    def _claim(
+        self,
+        name: str,
+        ghost: Callable[[int, int], int] | None = None,
+        *,
+        stub: type | None = None,
+    ) -> None:
+        """One claim on an ephemeral health port, its app port two below. The real tenant handler
+        is installed once the app port is known; `ghost(app, port)` is its Ghost probe. `stub`
+        replaces the handler with a fixed one instead.
+
+        Raises:
+            AssertionError: when neither a Ghost probe nor a stub is given.
+        """
+        server = ThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
+        self.servers.append(server)
+        app = server.server_address[1] - self.router.TENANT_HEALTH_OFFSET
+        if stub is not None:
+            server.RequestHandlerClass = stub
+        elif ghost is None:
+            raise AssertionError
+        else:
+            probe = functools.partial(ghost, app)
+            server.RequestHandlerClass = self.router.make_tenant_handler(app, "127.0.0.1", probe)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        claim = {"uid": 1000 + len(self.servers), "port": app}
+        (self.register / f"{name}.json").write_text(json.dumps(claim))
+
+    def _answers(self) -> tuple[int, int, str]:
+        a, b, refused = look.Files().tenant_colours().lines
+        return int(a), int(b), refused
+
+    def test_each_colour_is_answered_by_name_and_the_colourless_get_is_refused(self) -> None:
+        self._claim("one", lambda app, port: 200)
+        self.assertEqual(self._answers(), (1, 1, "true"))
+
+    def test_the_count_follows_the_colour_whose_ghost_answers(self) -> None:
+        # Only colour a's Ghost, on the claim's own app port, answers 200.
+        self._claim("one", lambda app, port: 200 if port == app else 503)
+        self.assertEqual(self._answers(), (1, 0, "true"))
+
+    def test_a_stub_that_answers_200_to_a_colourless_get_is_not_refused(self) -> None:
+        class Always200(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.0"
+
+            def do_GET(self) -> None:  # noqa: N802
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                return
+
+        self._claim("one", stub=Always200)
+        self.assertEqual(self._answers(), (1, 1, "false"))
+
+    def test_an_unreadable_claim_counts_as_not_answering_and_is_not_refused(self) -> None:
+        self._claim("one", lambda app, port: 200)
+        (self.register / "broken.json").write_text("not json")
+        self.assertEqual(self._answers(), (1, 1, "false"))
+
+    def test_no_claim_is_not_refused(self) -> None:
+        self.assertEqual(self._answers(), (0, 0, "false"))
+
+    def test_the_offsets_header_and_health_offset_are_the_vendored_routers(self) -> None:
+        router = _vendored_router()
+        self.assertEqual(dict(look.TENANT_COLOUR_OFFSETS), dict(router.TENANT_COLOUR_OFFSETS))
+        self.assertEqual(look.TENANT_HEALTH_OFFSET, router.TENANT_HEALTH_OFFSET)
+        self.assertEqual(look.COLOUR_HEADER, router.COLOUR_HEADER)
