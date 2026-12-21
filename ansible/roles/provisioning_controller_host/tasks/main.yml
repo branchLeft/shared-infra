@@ -729,6 +729,21 @@
 # runs once here first, when the owner has turned the key on. It also copies the approvals, the same
 # copy the service makes at boot. no_log: it runs the copy of a file that holds addresses, and
 # its result is read by the systemd state alone.
+- name: Look at the owners file before the first copy
+  ansible.builtin.stat:
+    path: '{{ provisioning_controller_host_owners_file }}'
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: provisioning_controller_host_owners_stat
+  when:
+    - provisioning_controller_host_owners_key_enabled
+    - not ansible_check_mode
+  no_log: true
+  diff: false
+
+# A oneshot service reports a change on every start, so the copy runs only while the file is absent:
+# the path unit keeps it current after that.
 - name: Copy the owners file into the controller's inputs before the key names it
   ansible.builtin.systemd_service:
     name: '{{ provisioning_controller_host_relay_service_unit }}'
@@ -736,6 +751,7 @@
   when:
     - provisioning_controller_host_owners_key_enabled
     - not ansible_check_mode
+    - not provisioning_controller_host_owners_stat.stat.exists | default(false)
   no_log: true
   diff: false
 

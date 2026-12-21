@@ -181,7 +181,12 @@ class OwnersWiringTests(unittest.TestCase):
         self.assertEqual(len(copies), 1)
         when = copies[0].get("when")
         self.assertEqual(
-            when, ["provisioning_controller_host_owners_key_enabled", "not ansible_check_mode"]
+            when,
+            [
+                "provisioning_controller_host_owners_key_enabled",
+                "not ansible_check_mode",
+                "not provisioning_controller_host_owners_stat.stat.exists | default(false)",
+            ],
         )
 
     def test_the_config_names_the_owners_file_only_behind_the_gate(self) -> None:
