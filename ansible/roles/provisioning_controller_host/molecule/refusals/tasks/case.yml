@@ -54,8 +54,7 @@
             provisioning_controller_host_edget_host_key: "{{ scenario_case_vars.provisioning_controller_host_edget_host_key | default('') }}"
             provisioning_controller_host_app_t1_host_key: "{{ scenario_case_vars.provisioning_controller_host_app_t1_host_key | default('') }}"
             provisioning_controller_host_db_t1_host_key: "{{ scenario_case_vars.provisioning_controller_host_db_t1_host_key | default('') }}"
-            provisioning_controller_host_offline_attestation_enabled:
-              "{{ scenario_case_vars.provisioning_controller_host_offline_attestation_enabled | default(false) }}"
+            provisioning_controller_host_offline_attestation_enabled: '{{ scenario_case_vars.provisioning_controller_host_offline_attestation_enabled | default(false) }}'
 
         - name: Note that the role accepted
           ansible.builtin.set_fact:
