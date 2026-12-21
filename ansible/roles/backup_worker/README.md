@@ -32,6 +32,11 @@ follows the order the standard sets for a role README (ANS-14).
    leaves the timer as it is on the host, unless `backup_worker_timer_may_disable`
    is true; then it stops and disables it. A fresh host therefore stays off, and a
    timer enabled by hand is not stopped by a run with the defaults.
+7. **Checks the first run's metrics** (runbook 6.4, as a task). Only when the timer is
+   on, and only once the loop has written a `*.prom` file, it copies
+   `files/check_backup_metrics.py` beside the release and runs it. The script fails
+   the apply when the success time is over 15 minutes old, the lock wait is over
+   1 s, the lock hold is 0.6 s or more, or one of the four series is missing.
 
 It does not run the ghost-platform installer to install. The installer enables
 the timer itself once its inputs are present, which would bypass the variable,
@@ -112,6 +117,7 @@ caller cannot override them.
 - `/etc/branchleft/db1-ca.pem` `0644`; `backup-worker-tenants` and
   `backup-worker-recipients` `root:backup-worker` `0640`; `backup-worker.env`
   `root:root` `0600`.
+- `/opt/branchleft/backup-worker/check_backup_metrics.py` `0644`, copied only with the timer on.
 - The timer's enabled and active state.
 - When a probe finds `age` or the `mysqldump` 8.0 client missing: whatever
   `install_host_prereqs.py` does (an apt source, a pin, packages). This is not
