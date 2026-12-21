@@ -193,3 +193,21 @@ overrides:
   export_bundler_controller_key:
     type: str
     value: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF3xICRFpjKLiQq57/folErnf7oXJM0jK69qF5sHHm10
+  # Set by a task of the backup_worker role while it runs, from the lists already on the host: the
+  # slugs and lines of customers enrolled since the last apply. Made up, one of each shape.
+  backup_worker_listed_slugs:
+    type: list
+    value:
+      - offline-render-dummy
+  backup_worker_listed_lines:
+    type: list
+    value:
+      - offline-render-dummy age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq
+  # Set by a task of the tenant_backup_enrol role while it runs, from the values the host_age_identity
+  # role wrote. Made up; neither is a real key.
+  tenant_backup_enrol_access_key_id:
+    type: str
+    value: OFFLINERENDERDUMMY00
+  tenant_backup_enrol_secret_access_key:
+    type: str
+    value: offline-render-dummy-secret-not-a-real-key

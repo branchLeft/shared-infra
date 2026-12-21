@@ -255,6 +255,33 @@
     label: '{{ item.item.path }}'
   when: not ansible_check_mode or item.stat.exists
 
+# The enrolment (ghost-platform's enrol_tenant_backup.py) adds a tenant to these two files on ops1
+# itself. An apply must keep every tenant the enrolment listed: the files are merged, never replaced.
+# A listed tenant is never removed here; the owner removes one by hand, from the file, deliberately.
+- name: Look at the recipients file before the merge
+  ansible.builtin.stat:
+    path: '{{ backup_worker_recipients_file }}'
+    get_checksum: false
+  register: backup_worker_listed_stat
+
+- name: Read the recipients the enrolment has already listed
+  ansible.builtin.slurp:
+    src: '{{ backup_worker_recipients_file }}'
+  register: backup_worker_listed_raw
+  when: backup_worker_listed_stat.stat.exists
+  no_log: true
+
+- name: Keep the listed tenants, and the lines of every listed tenant, for the merge
+  ansible.builtin.set_fact:
+    backup_worker_listed_lines: >-
+      {{ ((backup_worker_listed_raw.content | default('')) | b64decode).splitlines()
+         | select('match', '^[a-z][a-z0-9-]* age1[a-z0-9]+$') | list }}
+    backup_worker_listed_slugs: >-
+      {{ ((backup_worker_listed_raw.content | default('')) | b64decode).splitlines()
+         | select('match', '^[a-z][a-z0-9-]* age1[a-z0-9]+$')
+         | map('regex_replace', ' .*$', '') | list }}
+  no_log: true
+
 - name: Write the tenants file
   ansible.builtin.template:
     src: backup-worker-tenants.j2

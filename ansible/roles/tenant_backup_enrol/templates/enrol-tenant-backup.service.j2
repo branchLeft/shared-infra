@@ -1,0 +1,15 @@
+# Managed by the tenant_backup_enrol role of branchLeft/shared-infra. Root's oneshot: it enrols each
+# tenant the controller has requested and writes one result per request. Its own limit is three
+# hours, enough for one first dump (two hours ten minutes) plus the rest; the program starts a request
+# only when it can finish inside that, so a request left over is taken by the next run.
+[Unit]
+Description=Enrol the tenants the provisioning controller asked for in backups
+# Started by a path unit for each request and by a timer; a burst must not trip the start limit.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart={{ tenant_backup_enrol_program }}
+TimeoutStartSec=3h
+NoNewPrivileges=yes
+PrivateTmp=yes

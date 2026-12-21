@@ -142,6 +142,18 @@ CONTRACT_DOES_NOT_REACH: dict[str, str] = {
         "the path as a stack name. The program is built from branchLeft/ghost-platform "
         "services/broker, and no Compose file exists for it anywhere."
     ),
+    "enrol-tenant-backup": (
+        "Not an instance of the template: the name of the backup enrolment's program, its "
+        "units and its environment file, which branchLeft/shared-infra's ansible/roles/tenant_backup_enrol role "
+        "installs on ops1 (a root path unit and oneshot). It is registered because the scan "
+        "reads the paths as a stack name. No Compose file exists for it anywhere."
+    ),
+    "erase-tenant-backup": (
+        "Not an instance of the template: the name of the program that takes a departed "
+        "customer's backups away, named in branchLeft/shared-infra's ansible/roles/tenant_backup_enrol "
+        "documentation. It is registered because the scan reads the name as a stack name. "
+        "No Compose file exists for it anywhere."
+    ),
     "backup-worker": (
         "branchLeft/ghost-platform commits the backup worker's programs and "
         "systemd units, and no Compose file for it. This repository names it "

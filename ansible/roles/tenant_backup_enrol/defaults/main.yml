@@ -1,0 +1,18 @@
+---
+# Off by default. A host that is not told to turn the enrolment on has no way in for it: the
+# request watcher, the program and the environment file are all absent.
+tenant_backup_enrol_enabled: false
+
+# The spare store. The bucket is ours and is declared in hetzner/releaseRecordsBucketResources.ts; its name,
+# endpoint and region are committed here. Nothing in this file is secret.
+tenant_backup_enrol_spare_bucket: branchleft-backup-spare
+tenant_backup_enrol_spare_endpoint: hel1.your-objectstorage.com
+tenant_backup_enrol_spare_region: hel1
+
+# The wrapping key's PUBLIC line (one `age1...` recipient). Public, so it is committed, and empty
+# until the owner gives it. The role refuses to switch on while it is empty. Its sha256 is computed
+# from this line by the role, never typed.
+tenant_backup_enrol_wrapping_recipient: ''
+
+# The storage key (access key ID and secret) is not here: the owner seals each to the host's public
+# key as a host_age_identity_sealed entry, and host_age_identity writes it root-only on the host. See README.md.

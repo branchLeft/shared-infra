@@ -1,7 +1,10 @@
 import * as pulumi from '@pulumi/pulumi';
 import { mediaProvider } from './mediaBucketResources';
 import { RELEASE_RECORDS_PREFIX, makeReleaseRecordKeys } from './releaseRecordsBucket';
-import { createReleaseRecordsBucket } from './releaseRecordsBucketResources';
+import {
+  createBackupSpareBucket,
+  createReleaseRecordsBucket,
+} from './releaseRecordsBucketResources';
 
 /** See releaseRecords.comments.md, block 1. */
 const config = new pulumi.Config('releaseRecords');
@@ -18,6 +21,9 @@ const keys = makeReleaseRecordKeys({
 });
 
 const bucket = createReleaseRecordsBucket(provider, keys);
+// The backup enrolment's spare store, on the same provider.
+const spare = createBackupSpareBucket(provider);
 
 export const bucketName = bucket.bucket;
+export const spareBucketName = spare.bucket;
 export const writerPrefix = RELEASE_RECORDS_PREFIX;

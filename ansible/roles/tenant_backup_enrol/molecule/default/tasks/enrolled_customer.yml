@@ -1,0 +1,36 @@
+---
+# What must be true about a customer once it is enrolled, whichever way it got there.
+- name: Look at the customer's identity, listing and spare
+  ansible.builtin.stat:
+    path: '{{ item }}'
+  loop:
+    - /etc/branchleft/restore-drill/identities/{{ tenant_backup_enrol_verify_slug }}.key
+    - /srv/s3/spare-bucket/spares/{{ tenant_backup_enrol_verify_slug }}.key.age
+  register: tenant_backup_enrol_verify_parts
+
+- name: Read the two lists
+  ansible.builtin.slurp:
+    src: '{{ item }}'
+  loop:
+    - /etc/branchleft/backup-worker-tenants
+    - /etc/branchleft/backup-worker-recipients
+  register: tenant_backup_enrol_verify_lists
+
+- name: Assert the customer is complete
+  ansible.builtin.assert:
+    that:
+      - tenant_backup_enrol_verify_result.status == 'enrolled'
+      - tenant_backup_enrol_verify_result.code == 0
+      - tenant_backup_enrol_verify_result.slug == tenant_backup_enrol_verify_slug
+      - tenant_backup_enrol_verify_result.recipient is match('^age1[a-z0-9]{58}$')
+      - tenant_backup_enrol_verify_result.dump is match('^primary:dumps/' ~ tenant_backup_enrol_verify_slug ~ '/[0-9TZ]+[.]sql[.]age$')
+      - tenant_backup_enrol_verify_parts.results[0].stat.exists
+      - tenant_backup_enrol_verify_parts.results[0].stat.pw_name == 'root'
+      - tenant_backup_enrol_verify_parts.results[0].stat.mode == '0600'
+      - tenant_backup_enrol_verify_parts.results[1].stat.exists
+      - (tenant_backup_enrol_verify_lists.results[0].content | b64decode).splitlines() | select('equalto', tenant_backup_enrol_verify_slug) | list | length == 1
+      - >-
+        (tenant_backup_enrol_verify_lists.results[1].content | b64decode).splitlines()
+        | select('match', '^' ~ tenant_backup_enrol_verify_slug ~ ' age1') | list | length == 1
+    quiet: true
+    fail_msg: '{{ tenant_backup_enrol_verify_slug }} is not completely enrolled.'
