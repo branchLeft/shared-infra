@@ -16,6 +16,7 @@ import importlib.util
 import json
 import os
 import re
+import select
 import signal
 import stat
 import subprocess
@@ -37,6 +38,10 @@ STEP_TIMEOUT_SECONDS: Final = 120
 # of transfer, so `prefetch` alone gets 540 s, under the 600 s the controller's transport accepts
 # as a timeout. A pull stopped by this limit is run again and resumes its finished layers.
 PREFETCH_TIMEOUT_SECONDS: Final = 540
+# The import runs longer than a step: the program reads the whole bundle and writes every row.
+IMPORT_TIMEOUT_SECONDS: Final = 30 * 60
+# The stop of a program that did not finish: TERM, then KILL, then a proof that nothing is left.
+IMPORT_STOP_SECONDS: Final = 60
 
 # The tenant uid range is the volume program's own (TENANT_UID_MIN, TENANT_UID_MAX).
 UID_MIN: Final = 30000
@@ -272,11 +277,18 @@ JUDGE_PLACEHOLDER_PIN: Final = "IMAGE=ghcr.io/branchleft/ghost-tenant@sha256:" +
 IMPORT_DIR_MODE: Final = 0o700
 KEY_LIFETIME_SECONDS: Final = 7 * 24 * 60 * 60
 IMPORT_HEADER_LIMIT: Final = 1024
-MAX_BUNDLE_BYTES: Final = 512 * 1024 * 1024
+# One role default for the largest bundle the host will receive. Set low until ghost-platform#1528
+# reports the largest size its import has proved in the tenant's container; raise it only then.
+MAX_BUNDLE_BYTES: Final = 64 * 1024 * 1024
+# Receiving: the bundle is spooled to the import directory in chunks, still encrypted.
+STREAM_CHUNK_BYTES: Final = 64 * 1024
+SPOOL_PREFIX: Final = ".bundle-"
 SIDECAR_LIMIT: Final = 4096
 STACK_FILE_LIMIT: Final = 256 * 1024
-IMPORT_HEADER_KEYS: Final = frozenset({"promotion", "colour", "demo_origin", "sha256", "length"})
-SIDECAR_KEYS: Final = frozenset({"slug", "promotion", "public", "expires"})
+IMPORT_HEADER_KEYS: Final = frozenset(
+    {"promotion", "attempt", "colour", "demo_origin", "sha256", "length"}
+)
+SIDECAR_KEYS: Final = frozenset({"slug", "promotion", "attempt", "public", "expires"})
 # The awaiting-import record (one per slug): "awaiting" until the import passes, then "passed". It
 # is never removed. `report` holds the lines the import printed, so a repeated import returns them.
 AWAITING_DIR_MODE: Final = 0o700
@@ -284,17 +296,47 @@ AWAITING_LIMIT: Final = 8192
 AWAITING_KEYS: Final = frozenset({"slug", "promotion", "state", "report"})
 AWAITING_STATES: Final = frozenset({"awaiting", "passed"})
 PROMOTION_PATTERN: Final = re.compile(r"\A[a-z0-9][a-z0-9-]{0,62}\Z")
+# An attempt is one try at one promotion's import under the same approval: a retry is a new one.
+ATTEMPT_PATTERN: Final = re.compile(r"\A[a-z0-9][a-z0-9-]{0,62}\Z")
 SHA256_HEX_PATTERN: Final = re.compile(r"\A[0-9a-f]{64}\Z")
 AGE_PUBLIC_PATTERN: Final = re.compile(r"\Aage1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}\Z")
 AGE_PUBLIC_LINE: Final = re.compile(r"^Public key: (age1[a-z0-9]{58})$", re.MULTILINE)
 # The media base is read from the rendered environment and checked here; it is never the request's.
-MEDIA_BASE_NAME: Final = "storage__media__staticFileURLPrefix"
+# It is built as the platform builds a tenant's media address: the object-storage address, then the
+# tenant's prefix when one is set. staticFileURLPrefix is a key prefix, not an address.
+MEDIA_CDN_NAME: Final = "storage__media__wrappedConfig__cdnUrl"
+MEDIA_CDN_FALLBACK_NAME: Final = "storage__media__cdnUrl"
+MEDIA_PREFIX_NAME: Final = "storage__media__wrappedConfig__tenantPrefix"
+MEDIA_PREFIX_FALLBACK_NAME: Final = "storage__media__tenantPrefix"
 MEDIA_BASE_PATTERN: Final = re.compile(
     r"\Ahttps://[a-z0-9]([a-z0-9.-]{0,250}[a-z0-9])?(/[A-Za-z0-9._~-]{1,100}){0,4}\Z"
 )
 IMPORT_RUNNER: Final = "/opt/branchleft/export-bundler/site-import.cjs"
 IMPORT_MARKER: Final = "/var/lib/ghost/content/data/site-import.marker"
 RUNNER_REFUSAL: Final = re.compile(r"site import refused at ([a-z-]+)")
+# Run inside the site's container after the program is started. It finds the program by its path
+# (the brackets match the path but not this script's own text), asks it to stop, and exits 0 only
+# when no process with that path is left. It exits 1 if one still runs after its grace.
+STOP_SCRIPT: Final = (
+    "n=0\n"
+    "while :; do\n"
+    "  found=\n"
+    "  for d in /proc/[0-9]*; do\n"
+    "    if tr '\\0' ' ' < \"$d/cmdline\" 2>/dev/null"
+    " | grep -q '[/]opt/branchleft/export-bundler/site-import[.]cjs'; then\n"
+    '      found="$found ${d#/proc/}"\n'
+    "    fi\n"
+    "  done\n"
+    '  [ -z "$found" ] && exit 0\n'
+    "  n=$((n + 1))\n"
+    "  sig=\n"
+    '  if [ "$n" -eq 1 ]; then sig=TERM; fi\n'
+    '  if [ "$n" -eq 11 ]; then sig=KILL; fi\n'
+    '  if [ -n "$sig" ]; then for p in $found; do kill -s "$sig" "$p" 2>/dev/null; done; fi\n'
+    '  [ "$n" -ge 21 ] && exit 1\n'
+    "  sleep 1\n"
+    "done\n"
+)
 
 CHILD_ENVIRONMENT: Final = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C.UTF-8"}
 
@@ -427,13 +469,43 @@ def run_command(
     )
 
 
+def free_bytes_of(path: str) -> int:
+    """Bytes a non-root user may still write on the filesystem holding `path`."""
+    info = os.statvfs(path)
+    return info.f_bavail * info.f_frsize
+
+
+@dataclass(frozen=True)
+class ImportLimits:
+    """The bounds on receiving one bundle. The defaults are the host's; tests give their own.
+
+    `idle_seconds` is the longest a sender may go quiet; `total_seconds` the longest a whole bundle
+    may take. `free_reserve` is what must stay free once the bundle is spooled.
+    """
+
+    idle_seconds: float = 30.0
+    total_seconds: float = 600.0
+    free_reserve: int = 256 * 1024 * 1024
+    free_bytes: Callable[[str], int] = free_bytes_of
+
+
+@dataclass(frozen=True)
+class Spooled:
+    """A received bundle: its encrypted copy in the import directory, and the checked header."""
+
+    path: str
+    header: Mapping[str, object]
+
+
 @dataclass
 class Host:
-    """What a step works with: the paths, the runner and the request's own stdin."""
+    """What a step works with: the paths, the runner, the request's own stdin and its limits."""
 
     paths: Paths
     runner: Runner
     stdin: IO[bytes]
+    limits: ImportLimits = ImportLimits()
+    bundle: Spooled | None = None
 
 
 def parse_request(text: str | None) -> tuple[str, str]:
@@ -1521,13 +1593,12 @@ def unit_state(host: Host, slug: str) -> str:
     return state or "unknown"
 
 
+def key_path(host: Host, slug: str, promotion: str, attempt: str) -> str:
+    return os.path.join(host.paths.import_dir, f"{slug}.{promotion}.{attempt}.key")
 
-def key_path(host: Host, slug: str) -> str:
-    return os.path.join(host.paths.import_dir, f"{slug}.key")
 
-
-def sidecar_path(host: Host, slug: str) -> str:
-    return os.path.join(host.paths.import_dir, f"{slug}.json")
+def sidecar_path(host: Host, slug: str, promotion: str, attempt: str) -> str:
+    return os.path.join(host.paths.import_dir, f"{slug}.{promotion}.{attempt}.json")
 
 
 def check_import_dir(host: Host) -> None:
@@ -1544,17 +1615,27 @@ def check_import_dir(host: Host) -> None:
         refuse("import-dir-unsafe")
 
 
-def remove_key(host: Host, slug: str) -> None:
-    """Destroy a slug's private key and its record.
-
-    Nothing is left behind that could open a bundle.
-    """
-    for path in (key_path(host, slug), sidecar_path(host, slug)):
+def remove_key(host: Host, slug: str, promotion: str, attempt: str) -> None:
+    """Destroy one key and its record. Nothing is left behind that could open a bundle."""
+    for path in (
+        key_path(host, slug, promotion, attempt),
+        sidecar_path(host, slug, promotion, attempt),
+    ):
         with contextlib.suppress(FileNotFoundError):
             os.unlink(path)
 
 
-def write_sidecar(host: Host, slug: str, record: Mapping[str, object]) -> None:
+def slug_records(host: Host, slug: str) -> list[str]:
+    """The record files of one slug's keys: one for each promotion and attempt that holds a key."""
+    prefix = f"{slug}."
+    return [
+        name
+        for name in os.listdir(host.paths.import_dir)
+        if name.startswith(prefix) and name.endswith(".json")
+    ]
+
+
+def write_sidecar(host: Host, path: str, record: Mapping[str, object]) -> None:
     """The record is written whole and renamed into place, so a reader never sees half of one."""
     data = (json.dumps(dict(record), sort_keys=True) + "\n").encode("utf-8")
     fd, temp = tempfile.mkstemp(dir=host.paths.import_dir, prefix=".sidecar-")
@@ -1563,16 +1644,16 @@ def write_sidecar(host: Host, slug: str, record: Mapping[str, object]) -> None:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temp, sidecar_path(host, slug))
+        os.replace(temp, path)
     except BaseException:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(temp)
         raise
 
 
-def read_sidecar(host: Host, slug: str) -> dict[str, object] | None:
-    """The record of a slug's key, None when there is none, and a refusal when it is not sound."""
-    path = sidecar_path(host, slug)
+def read_sidecar(host: Host, slug: str, promotion: str, attempt: str) -> dict[str, object] | None:
+    """The record of one key, None when there is none, and a refusal when it is not sound."""
+    path = sidecar_path(host, slug, promotion, attempt)
     if not os.path.lexists(path):
         return None
     if not file_is_closed(host, path):
@@ -1588,6 +1669,8 @@ def read_sidecar(host: Host, slug: str) -> dict[str, object] | None:
         or not isinstance(parsed, dict)
         or set(parsed) != SIDECAR_KEYS
         or parsed["slug"] != slug
+        or parsed["promotion"] != promotion
+        or parsed["attempt"] != attempt
         or not isinstance(parsed["public"], str)
         or AGE_PUBLIC_PATTERN.match(parsed["public"]) is None
         or not isinstance(parsed["expires"], int)
@@ -1598,7 +1681,7 @@ def read_sidecar(host: Host, slug: str) -> dict[str, object] | None:
 
 
 def sweep_expired_keys(host: Host) -> None:
-    """Remove every key past its expiry, and every key with no record.
+    """Remove every key past its expiry, every key with no record, and every unsound record.
 
     Runs before a key is used or made.
     """
@@ -1608,22 +1691,29 @@ def sweep_expired_keys(host: Host) -> None:
         if name.startswith("."):
             continue
         if name.endswith(".key") and not os.path.lexists(
-            os.path.join(host.paths.import_dir, name[:-4] + ".json")
+            os.path.join(host.paths.import_dir, name[: -len(".key")] + ".json")
         ):
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(os.path.join(host.paths.import_dir, name))
+            continue
         if not name.endswith(".json"):
             continue
-        slug = name[: -len(".json")]
-        if SLUG_PATTERN.match(slug) is None:
+        parts = name[: -len(".json")].split(".")
+        if (
+            len(parts) != 3
+            or SLUG_PATTERN.match(parts[0]) is None
+            or PROMOTION_PATTERN.match(parts[1]) is None
+            or ATTEMPT_PATTERN.match(parts[2]) is None
+        ):
             continue
+        slug, promotion, attempt = parts
         try:
-            record = read_sidecar(host, slug)
+            record = read_sidecar(host, slug, promotion, attempt)
         except RefusedError:
-            remove_key(host, slug)
+            remove_key(host, slug, promotion, attempt)
             continue
         if record is not None and cast(int, record["expires"]) <= now:
-            remove_key(host, slug)
+            remove_key(host, slug, promotion, attempt)
 
 
 def require_age(host: Host) -> None:
@@ -1751,22 +1841,31 @@ def step_import_status(host: Host, slug: str) -> list[str]:
 
 
 def step_import_key(host: Host, slug: str) -> list[str]:
-    """Make this slug's one-time key for one promotion. Only the public half is printed."""
+    """Make this slug's one-time key for one promotion and attempt. Only the public half prints."""
     require_enabled(host, slug)
-    payload = read_payload(host, frozenset({"promotion"}))
+    payload = read_payload(host, frozenset({"promotion", "attempt"}))
     promotion = text_field(payload, "promotion", PROMOTION_PATTERN)
+    attempt = text_field(payload, "attempt", ATTEMPT_PATTERN)
     if require_awaiting(host, slug, promotion)["state"] != "awaiting":
         refuse("record-passed")
     check_import_dir(host)
     sweep_expired_keys(host)
     require_age(host)
+    # The same promotion and attempt asked again gets the key it already made: the controller may
+    # have died before it recorded the public half, and a refusal would hold the customer for the
+    # key's whole life. The private half never leaves the host.
+    existing = read_sidecar(host, slug, promotion, attempt)
+    if existing is not None and os.path.lexists(key_path(host, slug, promotion, attempt)):
+        return [cast(str, existing["public"])]
     # A live key is never replaced: another request's key would be destroyed. It stays until its
-    # import uses it or it expires.
-    if read_sidecar(host, slug) is not None:
+    # import uses it or it expires, whatever promotion or attempt it is for.
+    if slug_records(host, slug):
         refuse("key-in-use")
-    remove_key(host, slug)
+    remove_key(host, slug, promotion, attempt)
     try:
-        outcome = host.runner([host.paths.age_keygen, "-o", key_path(host, slug)], None)
+        outcome = host.runner(
+            [host.paths.age_keygen, "-o", key_path(host, slug, promotion, attempt)], None
+        )
     except FailedError:
         fail("keygen")
     found = AGE_PUBLIC_LINE.search(outcome.stdout + "\n" + outcome.stderr)
@@ -1774,17 +1873,18 @@ def step_import_key(host: Host, slug: str) -> list[str]:
         outcome.returncode != 0
         or found is None
         or AGE_PUBLIC_PATTERN.match(found.group(1)) is None
-        or not file_is_closed(host, key_path(host, slug))
+        or not file_is_closed(host, key_path(host, slug, promotion, attempt))
     ):
-        remove_key(host, slug)
+        remove_key(host, slug, promotion, attempt)
         fail("keygen")
     public = found.group(1)
     write_sidecar(
         host,
-        slug,
+        sidecar_path(host, slug, promotion, attempt),
         {
             "slug": slug,
             "promotion": promotion,
+            "attempt": attempt,
             "public": public,
             "expires": int(time.time()) + KEY_LIFETIME_SECONDS,
         },
@@ -1792,18 +1892,42 @@ def step_import_key(host: Host, slug: str) -> list[str]:
     return [public]
 
 
-def read_import_header(host: Host) -> dict[str, object]:
-    """The first line of the import stream.
+def take(host: Host, size: int, deadline: float) -> bytes:
+    """Up to `size` bytes of the request, waiting no longer than the idle limit or the deadline.
 
-    One JSON object, the fields of the bundle and nothing else.
+    A pipe is read as it arrives, so a sender that goes quiet is refused. An in-memory stream has
+    nothing to wait for.
     """
-    line = host.stdin.readline(IMPORT_HEADER_LIMIT + 1)
-    if len(line) > IMPORT_HEADER_LIMIT:
-        refuse("header-too-large")
-    if not line.endswith(b"\n"):
-        refuse("header-short")
+    stream = host.stdin
     try:
-        parsed: object = json.loads(line.decode("utf-8"), object_pairs_hook=_no_duplicate_keys)
+        descriptor = stream.fileno()
+    except (OSError, ValueError):
+        return stream.read(size)
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        refuse("stream-total")
+    ready, _, _ = select.select([descriptor], [], [], min(host.limits.idle_seconds, remaining))
+    if not ready:
+        refuse("stream-total" if time.monotonic() >= deadline else "stream-idle")
+    return os.read(descriptor, size)
+
+
+def read_import_header(host: Host, deadline: float) -> dict[str, object]:
+    """The first line of the import stream: one JSON object, with the bundle's fields only."""
+    line = bytearray()
+    while True:
+        piece = take(host, 1, deadline)
+        if piece == b"":
+            refuse("header-short")
+        line += piece
+        if piece == b"\n":
+            break
+        if len(line) > IMPORT_HEADER_LIMIT:
+            refuse("header-too-large")
+    try:
+        parsed: object = json.loads(
+            bytes(line[:-1]).decode("utf-8"), object_pairs_hook=_no_duplicate_keys
+        )
     except (ValueError, RecursionError):
         refuse("header-json")
     if not isinstance(parsed, dict) or set(parsed) != IMPORT_HEADER_KEYS:
@@ -1811,6 +1935,7 @@ def read_import_header(host: Host) -> dict[str, object]:
     if parsed["colour"] not in ("a", "b"):
         refuse("field-colour")
     text_field(parsed, "promotion", PROMOTION_PATTERN)
+    text_field(parsed, "attempt", ATTEMPT_PATTERN)
     text_field(parsed, "demo_origin", SITE_URL_PATTERN)
     text_field(parsed, "sha256", SHA256_HEX_PATTERN)
     length = parsed["length"]
@@ -1823,41 +1948,96 @@ def read_import_header(host: Host) -> dict[str, object]:
     return parsed
 
 
-def read_stream(host: Host, length: int, digest: str) -> bytes:
-    """Exactly `length` bytes, then the end. The digest is checked before anything is decrypted."""
-    data = host.stdin.read(length)
-    if len(data) != length:
-        refuse("stream-short")
-    if host.stdin.read(1) != b"":
-        refuse("stream-long")
-    if not hmac.compare_digest(hashlib.sha256(data).hexdigest(), digest):
-        refuse("stream-sha256")
-    return data
+def receive_bundle(host: Host, header: Mapping[str, object], deadline: float) -> str:
+    """Spool the encrypted bundle to the import directory as it arrives; return its path.
+
+    Nothing is decrypted here and no lock is held. The copy is checked for length and digest before
+    anything reads it, and it is removed unless it is checked.
+    """
+    check_import_dir(host)
+    length = cast(int, header["length"])
+    if host.limits.free_bytes(host.paths.import_dir) < length + host.limits.free_reserve:
+        refuse("disk-full")
+    descriptor, path = tempfile.mkstemp(
+        dir=host.paths.import_dir, prefix=SPOOL_PREFIX, suffix=".age"
+    )
+    digest = hashlib.sha256()
+    try:
+        with os.fdopen(descriptor, "wb") as spool:
+            received = 0
+            while received < length:
+                piece = take(host, min(STREAM_CHUNK_BYTES, length - received), deadline)
+                if piece == b"":
+                    refuse("stream-short")
+                spool.write(piece)
+                digest.update(piece)
+                received += len(piece)
+            if take(host, 1, deadline) != b"":
+                refuse("stream-long")
+        if not hmac.compare_digest(digest.hexdigest(), cast(str, header["sha256"])):
+            refuse("stream-sha256")
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(path)
+        raise
+    return path
 
 
-def rendered_addresses(host: Host, slug: str, colour: str) -> tuple[str, str]:
-    """The site's address and its media base, from the stack the host rendered, and nothing else."""
+def receive_import(host: Host) -> Spooled:
+    """Read the header and spool the bundle, all before the register's lock is taken."""
+    deadline = time.monotonic() + host.limits.total_seconds
+    header = read_import_header(host, deadline)
+    return Spooled(receive_bundle(host, header, deadline), header)
+
+
+def media_base_of(environment: Mapping[str, object]) -> str:
+    """The base every media address of this site starts with, built as the platform builds it.
+
+    The object-storage address, then the tenant's prefix when one is set. Read from the rendered
+    environment and checked here; a request never supplies it.
+    """
+    address = environment.get(MEDIA_CDN_NAME) or environment.get(MEDIA_CDN_FALLBACK_NAME)
+    prefix = environment.get(MEDIA_PREFIX_NAME) or environment.get(MEDIA_PREFIX_FALLBACK_NAME) or ""
+    if not isinstance(address, str) or not isinstance(prefix, str):
+        refuse("media-base")
+    base = address.rstrip("/")
+    tail = prefix.strip("/")
+    if tail:
+        base = f"{base}/{tail}"
+    if MEDIA_BASE_PATTERN.match(base) is None:
+        refuse("media-base")
+    return base
+
+
+def rendered_stack(host: Host, slug: str, colour: str, uid: int) -> tuple[str, str]:
+    """The site's address and its media base, from the stack this host rendered, and nothing else.
+
+    The stack must name the claim's uid as the user the site runs as.
+    """
     if not stack_is_in_place(host, slug):
         refuse("stack-missing")
     try:
         with open(compose_path(host, slug), encoding="utf-8") as handle:
             document = json.loads(handle.read(STACK_FILE_LIMIT))
-        environment = document["services"][f"ghost-{colour}"]["environment"]
+        service = document["services"][f"ghost-{colour}"]
+        environment = service["environment"]
+        user = service["user"]
     except (OSError, ValueError, KeyError, TypeError):
         refuse("stack-unreadable")
+    if user != f"{uid}:{uid}":
+        refuse("stack-user")
     site_url = environment.get("url")
-    media_base = environment.get(MEDIA_BASE_NAME)
     if not isinstance(site_url, str) or SITE_URL_PATTERN.match(site_url) is None:
         refuse("site-address")
-    if not isinstance(media_base, str) or MEDIA_BASE_PATTERN.match(media_base) is None:
-        refuse("media-base")
-    return site_url, media_base
+    return site_url, media_base_of(environment)
 
 
-def decrypt_bundle(host: Host, slug: str, ciphertext: bytes) -> bytes:
-    """Decrypt with the slug's private key, in memory. A bundle made to another key is refused."""
+def decrypt_bundle(host: Host, slug: str, promotion: str, attempt: str, ciphertext: bytes) -> bytes:
+    """Decrypt with this key, in memory. A bundle made to another key is refused."""
     try:
-        outcome = host.runner([host.paths.age, "-d", "-i", key_path(host, slug)], ciphertext)
+        outcome = host.runner(
+            [host.paths.age, "-d", "-i", key_path(host, slug, promotion, attempt)], ciphertext
+        )
     except FailedError:
         refuse("decrypt-failed")
     if outcome.returncode != 0 or not outcome.stdout_bytes:
@@ -1886,73 +2066,183 @@ def report_lines(stdout: str) -> list[str]:
     ]
 
 
-def step_import(host: Host, slug: str) -> list[str]:
-    """Import one promotion's bundle into the running colour, once.
+def inside(host: Host, container: str, user: str, *command: str) -> Outcome:
+    """One command in the site's container, as the tenant's uid, with no shell."""
+    return host.runner([host.paths.docker, "exec", "-u", user, container, *command], None)
 
-    The key is removed after success.
-    """
-    require_enabled(host, slug)
-    check_import_dir(host)
-    sweep_expired_keys(host)
-    header = read_import_header(host)
-    awaiting = require_awaiting(host, slug, cast(str, header["promotion"]))
-    if awaiting["state"] == "passed":
-        # A repeated import after a pass changes nothing and returns what the pass recorded.
-        remove_key(host, slug)
-        return list(cast(list[str], awaiting["report"]))
-    record = read_sidecar(host, slug)
-    if record is None or not file_is_closed(host, key_path(host, slug)):
-        refuse("key-missing")
-    if record["promotion"] != header["promotion"]:
-        refuse("promotion-mismatch")
-    colour = cast(str, header["colour"])
-    ciphertext = read_stream(host, cast(int, header["length"]), cast(str, header["sha256"]))
-    site_url, media_base = rendered_addresses(host, slug, colour)
-    container = running_colour(host, slug, colour)
+
+def require_runner(host: Host, container: str, user: str) -> None:
+    """The site's image carries the program. An older image does not, and is refused."""
     try:
-        present = host.runner(
-            [host.paths.docker, "exec", "-u", "node", container, "test", "-f", IMPORT_RUNNER], None
-        )
+        present = inside(host, container, user, "test", "-f", IMPORT_RUNNER)
     except FailedError:
         refuse("runner-missing")
     if present.returncode != 0:
         refuse("runner-missing")
-    plaintext = decrypt_bundle(host, slug, ciphertext)
-    outcome = host.runner(
-        [
-            host.paths.docker,
-            "exec",
-            "-i",
-            "-u",
-            "node",
-            container,
-            "node",
-            IMPORT_RUNNER,
-            "--site-url",
-            site_url,
-            "--media-base",
-            media_base,
-            "--demo-address",
-            cast(str, header["demo_origin"]),
-            "--bundle",
-            "/dev/stdin",
-            "--marker",
-            IMPORT_MARKER,
-        ],
-        plaintext,
-    )
+
+
+def marker_result(host: Host, container: str, user: str, promotion: str) -> list[str] | None:
+    """What the program's own start marker in the site says. None when there is no marker.
+
+    The report lines when the marker says this promotion passed. Any other marker is refused: an
+    import is never run over one, and never run again over a marker it cannot read.
+    """
+    try:
+        present = inside(host, container, user, "test", "-f", IMPORT_MARKER)
+    except FailedError:
+        fail("marker")
+    if present.returncode == 1:
+        return None
+    if present.returncode != 0:
+        fail("marker")
+    try:
+        shown = inside(host, container, user, "cat", IMPORT_MARKER)
+    except FailedError:
+        fail("marker")
+    if shown.returncode != 0:
+        fail("marker")
+    try:
+        data: object = json.loads(shown.stdout)
+    except ValueError:
+        refuse("marker-present")
+    if (
+        not isinstance(data, dict)
+        or data.get("state") != "passed"
+        or data.get("promotion") != promotion
+    ):
+        refuse("marker-present")
+    try:
+        return report_lines(shown.stdout)
+    except FailedError:
+        refuse("marker-present")
+
+
+def stop_program(host: Host, container: str, user: str) -> None:
+    """Stop the program in the container and prove it is gone. Anything else is a failed stop."""
+    try:
+        outcome = host.runner(
+            [host.paths.docker, "exec", "-u", user, container, "sh", "-c", STOP_SCRIPT],
+            None,
+            timeout=IMPORT_STOP_SECONDS,
+        )
+    except FailedError:
+        fail("stop")
+    if outcome.returncode != 0:
+        fail("stop")
+
+
+def run_import(
+    host: Host,
+    container: str,
+    user: str,
+    header: Mapping[str, object],
+    site_url: str,
+    media_base: str,
+    plaintext: bytes,
+) -> list[str]:
+    """Run the program in the container with the plaintext on its stdin.
+
+    A run that does not finish, by timeout or termination, is stopped and proven stopped before this
+    returns: the client's death does not stop the program inside.
+    """
+    finished = False
+    try:
+        outcome = host.runner(
+            [
+                host.paths.docker,
+                "exec",
+                "-i",
+                "-u",
+                user,
+                container,
+                "node",
+                IMPORT_RUNNER,
+                "--site-url",
+                site_url,
+                "--media-base",
+                media_base,
+                "--demo-address",
+                cast(str, header["demo_origin"]),
+                "--bundle",
+                "/dev/stdin",
+                "--marker",
+                IMPORT_MARKER,
+            ],
+            plaintext,
+            timeout=IMPORT_TIMEOUT_SECONDS,
+        )
+        finished = True
+    finally:
+        if not finished:
+            stop_program(host, container, user)
     if outcome.returncode != 0:
         refusal = RUNNER_REFUSAL.search(outcome.stderr)
         fail("import", f"step={refusal.group(1)}" if refusal else "")
-    lines = report_lines(outcome.stdout)
-    # The pass is written and synced before the reply, and before the key goes: a host that dies
-    # between the two keeps the record awaiting and the key, and the controller asks again.
+    return report_lines(outcome.stdout)
+
+
+def record_pass(
+    host: Host,
+    slug: str,
+    promotion: str,
+    attempt: str,
+    awaiting: Mapping[str, object],
+    lines: list[str],
+) -> list[str]:
+    """Write the pass, then remove the key. A host that dies between them asks again."""
     try:
         write_record(host, slug, {**awaiting, "state": "passed", "report": lines})
     except OSError:
         fail("record")
-    remove_key(host, slug)
+    remove_key(host, slug, promotion, attempt)
     return lines
+
+
+def read_spooled(path: str) -> bytes:
+    """The received bundle, still encrypted. Read only after its length and digest have passed."""
+    try:
+        with open(path, "rb") as handle:
+            return handle.read()
+    except OSError:
+        fail("spool")
+
+
+def step_import(host: Host, slug: str) -> list[str]:
+    """Import one promotion's bundle into the running colour, once.
+
+    The bundle was received and checked before the lock was taken. Its key is removed after a pass.
+    A pass the site's own marker holds is taken as the result, and nothing runs again.
+    """
+    bundle = host.bundle
+    if bundle is None:
+        fail("import", "bundle")
+    claim = require_enabled(host, slug)
+    check_import_dir(host)
+    sweep_expired_keys(host)
+    header = bundle.header
+    promotion = cast(str, header["promotion"])
+    attempt = cast(str, header["attempt"])
+    awaiting = require_awaiting(host, slug, promotion)
+    if awaiting["state"] == "passed":
+        # A repeated import after a pass changes nothing and returns what the pass recorded.
+        remove_key(host, slug, promotion, attempt)
+        return list(cast(list[str], awaiting["report"]))
+    if read_sidecar(host, slug, promotion, attempt) is None or not file_is_closed(
+        host, key_path(host, slug, promotion, attempt)
+    ):
+        refuse("key-missing")
+    colour = cast(str, header["colour"])
+    uid = claim["uid"]
+    site_url, media_base = rendered_stack(host, slug, colour, uid)
+    container = running_colour(host, slug, colour)
+    user = f"{uid}:{uid}"
+    require_runner(host, container, user)
+    passed = marker_result(host, container, user, promotion)
+    if passed is not None:
+        return record_pass(host, slug, promotion, attempt, awaiting, passed)
+    plaintext = decrypt_bundle(host, slug, promotion, attempt, read_spooled(bundle.path))
+    lines = run_import(host, container, user, header, site_url, media_base, plaintext)
+    return record_pass(host, slug, promotion, attempt, awaiting, lines)
 
 
 Step = Callable[[Host, str], list[str]]
@@ -1983,13 +2273,22 @@ def serve(
     paths: Paths,
     runner: Runner,
     log: Logger,
+    limits: ImportLimits = ImportLimits(),
 ) -> int:
-    """Run one request under the register's lock and return the exit code."""
+    """Run one request and return the exit code.
+
+    An import's bundle is received first, with no lock held, so a sender that stalls holds nothing
+    another tenant needs. The register's lock is taken for the step, and the spool is removed on
+    every exit.
+    """
     verb = slug = "-"
+    host: Host | None = None
     try:
         verb, slug = parse_request(environ.get("SSH_ORIGINAL_COMMAND"))
-        host = Host(paths, runner, stdin)
+        host = Host(paths, runner, stdin, limits)
         check_register_dir(host)
+        if verb == "import":
+            host.bundle = receive_import(host)
         lock_fd = os.open(
             os.path.join(paths.entry_dir, ".lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600
         )
@@ -2019,6 +2318,10 @@ def serve(
         log(f"verb={verb} slug={slug} result=terminated")
         err.write("failed: terminated\n")
         return EXIT_FAILED
+    finally:
+        if host is not None and host.bundle is not None:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(host.bundle.path)
     log(f"verb={verb} slug={slug} result=done")
     out.write("\n".join(lines) + "\n")
     return EXIT_DONE
@@ -2039,6 +2342,7 @@ def main(
     runner: Runner = run_command,
     log: Logger = syslog_line,
     geteuid: Callable[[], int] = os.geteuid,
+    limits: ImportLimits = ImportLimits(),
 ) -> int:
     """The program's one entry. Only `--from-ssh` is accepted, and only as root."""
     chosen = paths if paths is not None else Paths()
@@ -2051,7 +2355,7 @@ def main(
     os.umask(0o077)
     previous = {number: signal.signal(number, on_termination) for number in TERMINATION_SIGNALS}
     try:
-        return serve(environ, stdin, out, err, paths=chosen, runner=runner, log=log)
+        return serve(environ, stdin, out, err, paths=chosen, runner=runner, log=log, limits=limits)
     finally:
         for number, handler in previous.items():
             signal.signal(number, handler)
