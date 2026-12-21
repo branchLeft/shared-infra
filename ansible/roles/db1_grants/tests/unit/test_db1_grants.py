@@ -190,6 +190,14 @@ class GrantSetTests(unittest.TestCase):
             sorted(["SELECT", "PROCESS", "LOCK TABLES", "REPLICATION CLIENT", "SHOW VIEW", "EVENT", "TRIGGER", "BACKUP_ADMIN"]),
         )
 
+    def test_the_dump_account_is_created_from_its_own_key_and_before_its_grants(self) -> None:
+        self.assertEqual(VARS["db1_grants_dump_key"], "DB_DUMP_MYSQL_PWD")
+        apply_text = (TASKS / "_apply.yml").read_text(encoding="utf-8")
+        create_at = apply_text.index('"CREATE USER " ~ db1_grants_backup_account')
+        grant_at = apply_text.index("'GRANT ' ~ (db1_grants_drift.backup_missing")
+        self.assertLess(create_at, grant_at, "the grants of the dump account must follow its creation in one batch")
+        self.assertNotIn("backup-absent", apply_text + (TASKS / "_checks.yml").read_text(encoding="utf-8"))
+
     def test_the_ops1_account_holds_exactly_the_approved_set(self) -> None:
         self.assertEqual(
             sorted(VARS["db1_grants_ops1_privileges"]),
