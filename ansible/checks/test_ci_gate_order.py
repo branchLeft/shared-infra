@@ -80,6 +80,7 @@ LINT_LEG_STEPS = {
     "checks": ("Test the harness", "Test the checks"),
     "slow": ("Test the slow checks", "Test the tools"),
     "units": (
+        "Install age for the role unit tests",
         "Run every role's unit tests",
         "Run the typed_module pattern's unit tests",
     ),
