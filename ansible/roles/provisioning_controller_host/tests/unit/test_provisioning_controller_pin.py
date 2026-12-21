@@ -8,7 +8,7 @@ import re
 import unittest
 from pathlib import Path
 
-import yaml
+import yaml  # type: ignore[import-untyped]
 
 OWNER_VARS = Path(__file__).resolve().parents[4] / "owner_vars" / "ops1.yml"
 PINNED_VERSION = "0.1.4"
@@ -28,12 +28,14 @@ class BundlePinTests(unittest.TestCase):
     def test_the_url_tag_and_the_file_name_name_the_same_version(self) -> None:
         match = URL.fullmatch(self.url)
         self.assertIsNotNone(match, "bundle URL is not the release asset shape")
-        assert match is not None
+        if match is None:
+            self.fail("bundle URL is not the release asset shape")
         self.assertEqual(match.group(1), match.group(2))
 
     def test_the_pin_is_the_reviewed_release_and_its_digest(self) -> None:
         match = URL.fullmatch(self.url)
-        assert match is not None
+        if match is None:
+            self.fail("bundle URL is not the release asset shape")
         self.assertEqual(match.group(1), PINNED_VERSION)
         self.assertEqual(self.digest, PINNED_DIGEST)
 
