@@ -1,18 +1,28 @@
 ---
 # Constants of the role, not inputs: role variables outrank a caller's, so a caller cannot change
-# which program, which account or which record the controller reaches.
+# which program, which directories or which account the controller reaches.
 
-# The one program the controller's account may run as root, and the file it is installed from.
+# The one root program, run by the oneshot unit, and the file it is installed from.
 tenant_backup_enrol_program: /usr/local/sbin/branchleft-enrol-tenant-backup-entry
 tenant_backup_enrol_program_source: branchleft_enrol_tenant_backup_entry.py
-tenant_backup_enrol_sudoers_path: /etc/sudoers.d/branchleft-enrol-tenant-backup
 
-# The account the provisioning controller runs as on ops1 (provisioning_controller_host).
+# The account the provisioning controller runs as on ops1 (provisioning_controller_host). It writes
+# request files into the requests directory and reads the results; it holds no privilege here.
 tenant_backup_enrol_controller_account: provisioning-controller
-tenant_backup_enrol_sudoers_lines:
-  - '{{ tenant_backup_enrol_controller_account }} ALL=(root) NOPASSWD: {{ tenant_backup_enrol_program }} *'
 
-# The spare store's environment, read by the enrolment program (its DEFAULT_SPARE_CONFIG).
+# The exchange with the controller. The controller's state directory is its own; the base and the
+# results are root's, so the controller cannot replace or write what root reports.
+tenant_backup_enrol_base_dir: /var/lib/branchleft/provisioning-controller/backup-enrol
+tenant_backup_enrol_requests_dir: /var/lib/branchleft/provisioning-controller/backup-enrol/requests
+tenant_backup_enrol_results_dir: /var/lib/branchleft/provisioning-controller/backup-enrol/results
+
+# The request watcher (a path unit) and its oneshot, both root's.
+tenant_backup_enrol_path_name: branchleft-enrol-tenant-backup.path
+tenant_backup_enrol_service_name: branchleft-enrol-tenant-backup.service
+tenant_backup_enrol_path_unit: /etc/systemd/system/branchleft-enrol-tenant-backup.path
+tenant_backup_enrol_service_unit: /etc/systemd/system/branchleft-enrol-tenant-backup.service
+
+# The spare store's environment, read by the enrolment program.
 tenant_backup_enrol_env_file: /etc/branchleft/enrol-tenant-backup.env
 
 # The storage key's two values, written root-only by host_age_identity from its sealed entries (the
@@ -22,9 +32,3 @@ tenant_backup_enrol_spare_secret_file: /etc/branchleft/host-age/sealed/tenant-ba
 
 # This host's own identity, made by host_age_identity. It never leaves the host.
 tenant_backup_enrol_host_identity: /etc/branchleft/host-age/identity.txt
-
-# The controller's record of tenants, as root's copy. The controller keeps its own copy
-# (the inputs file) owned by its account, and the root program refuses that file.
-tenant_backup_enrol_record_dir: /etc/branchleft/tenant-backup-enrol
-tenant_backup_enrol_record_file: /etc/branchleft/tenant-backup-enrol/controller-stack.json
-tenant_backup_enrol_record_source: /var/lib/branchleft/provisioning-controller/inputs/stack.json

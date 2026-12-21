@@ -1,0 +1,11 @@
+# Managed by the tenant_backup_enrol role of branchLeft/shared-infra. Starts the root oneshot when the
+# provisioning controller writes or changes a request in its requests directory.
+[Unit]
+Description=Start the backup enrolment when the provisioning controller asks for one
+
+[Path]
+PathChanged={{ tenant_backup_enrol_requests_dir }}
+Unit={{ tenant_backup_enrol_service_name }}
+
+[Install]
+WantedBy=multi-user.target

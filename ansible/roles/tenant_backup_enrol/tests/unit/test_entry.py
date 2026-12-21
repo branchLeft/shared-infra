@@ -1,136 +1,376 @@
-"""Tests for branchleft_enrol_tenant_backup_entry.py, as an ordinary user: the root-owned checks
-run with the owner the test files really have (owner_uid is passed in), and the exec is a fake
-that records what it would have run."""
+"""Unit tests for the root entry program. Real files, real links, real modes, in a temporary tree.
 
+The tree stands in for "/": `Paths.anchor` is its root and `Paths.root_uid` is the test user, so the
+same checks run on real links and modes without faking root. The enrolment program is replaced by a
+fake runner that returns the exit code and receipt the test chooses.
+"""
+
+import json
 import os
-import pathlib
-import sys
+import stat
+import subprocess
 import tempfile
 import unittest
+from collections.abc import Callable
 
-HERE = pathlib.Path(__file__).resolve()
-ROLE_FILES = HERE.parents[2] / "files"
-sys.path.insert(0, str(ROLE_FILES))
+import branchleft_enrol_tenant_backup_entry as entry
 
-import branchleft_enrol_tenant_backup_entry as entry  # noqa: E402
-
-
-class Refused(Exception):
-    pass
+RECIPIENT = "age1" + "q" * 58
+ID = "0123456789abcdef0123456789abcdef"
 
 
-class EntryTests(unittest.TestCase):
+class FakeRunner:
+    def __init__(self, respond: Callable[[list[str]], subprocess.CompletedProcess]) -> None:
+        self.calls: list[list[str]] = []
+        self.respond = respond
+
+    def __call__(self, argv, **kwargs):  # noqa: ANN001, ANN003
+        self.calls.append(list(argv))
+        return self.respond(list(argv))
+
+
+def receipt(slug: str, status: str = "enrolled", dump: str | None = "drill:spares/x.dump") -> str:
+    value = {"tenant": slug, "status": status, "recipient": RECIPIENT}
+    if dump is not None and status == "enrolled":
+        value["dump"] = dump
+    return "enrol_tenant_backup: receipt " + json.dumps(value, sort_keys=True) + "\n"
+
+
+def done(code: int, stdout: str = "") -> FakeRunner:
+    return FakeRunner(lambda argv: subprocess.CompletedProcess(argv, code, stdout, ""))
+
+
+class Tree(unittest.TestCase):
+    """A temporary root holding the controller's directories, the release and the record."""
+
     def setUp(self) -> None:
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = pathlib.Path(tmp.name).resolve()
+        self.root = os.path.realpath(tempfile.mkdtemp(prefix="entry-"))
+        self.addCleanup(self._cleanup)
         self.uid = os.getuid()
-        self.record = self.root / "record" / "controller-stack.json"
-        self.record.parent.mkdir()
-        self.record.write_text("{}")
-        os.chmod(self.record, 0o640)
-        self.script = self.root / "scripts" / "enrol_tenant_backup.py"
-        self.script.parent.mkdir()
-        self.script.write_text("")
-        os.chmod(self.script, 0o644)
-        self.calls: list[tuple[str, list[str], dict[str, str]]] = []
+        self.paths = self.make_paths()
+        self.make_tree()
 
-    def execve(self, program, argv, env):
-        self.calls.append((program, argv, env))
-        return 0
+    def _cleanup(self) -> None:
+        import shutil
 
-    def run_entry(self, argv, **overrides):
-        kwargs = dict(
-            euid=0,
-            owner_uids=(entry.ROOT_UID, self.uid),
-            record=str(self.record),
-            script=str(self.script),
-            execve=self.execve,
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def assert_nothing_ran(self, runner: FakeRunner) -> None:
+        self.assertEqual(runner.calls, [])
+
+    def p(self, *parts: str) -> str:
+        return os.path.join(self.root, *parts)
+
+    def make_paths(self) -> entry.Paths:
+        return entry.Paths(
+            base=self.p("var/lib/branchleft/provisioning-controller/backup-enrol"),
+            requests=self.p("var/lib/branchleft/provisioning-controller/backup-enrol/requests"),
+            results=self.p("var/lib/branchleft/provisioning-controller/backup-enrol/results"),
+            stack=self.p("var/lib/branchleft/provisioning-controller/inputs/stack.json"),
+            candidate_dir=self.p("run/branchleft-enrol-tenant-backup"),
+            script=self.p("opt/branchleft/backup-worker/current/infra/provisioning/scripts/enrol_tenant_backup.py"),
+            python="/usr/bin/python3",
+            anchor=self.root,
+            root_uid=self.uid,
         )
-        kwargs.update(overrides)
-        try:
-            return entry.run(argv, **kwargs)
-        except SystemExit as exc:
-            raise Refused(exc.code) from None
 
-    def test_one_slug_runs_the_enrolment_with_that_slug_and_the_record(self) -> None:
-        self.run_entry(["bravo"])
-        self.assertEqual(len(self.calls), 1)
-        program, argv, env = self.calls[0]
-        self.assertEqual(program, entry.PYTHON)
-        self.assertEqual(argv, [entry.PYTHON, "-B", str(self.script), "--tenant", "bravo", "--controller-record", str(self.record)])
-        self.assertEqual(env, entry.CHILD_ENVIRONMENT)
+    def mkdir(self, path: str, mode: int = 0o755) -> None:
+        os.makedirs(path, exist_ok=True)
+        os.chmod(path, mode)
 
-    def test_the_child_gets_no_environment_of_the_callers(self) -> None:
-        os.environ["ENROL_PROBE_VARIABLE"] = "must-not-pass"
-        self.addCleanup(os.environ.pop, "ENROL_PROBE_VARIABLE", None)
-        self.run_entry(["bravo"])
-        self.assertNotIn("ENROL_PROBE_VARIABLE", self.calls[0][2])
+    def make_tree(self) -> None:
+        pa = self.paths
+        self.mkdir(pa.base)
+        self.mkdir(pa.requests, 0o700)
+        self.mkdir(pa.results)
+        self.mkdir(os.path.dirname(pa.stack))
+        self.mkdir(os.path.dirname(pa.candidate_dir))
+        with open(pa.stack, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps({"slots": {}}))
+        release = self.p("opt/branchleft/backup-worker/releases/r1")
+        self.mkdir(os.path.join(release, "infra/provisioning/scripts"))
+        script = os.path.join(release, "infra/provisioning/scripts/enrol_tenant_backup.py")
+        with open(script, "w", encoding="utf-8") as handle:
+            handle.write("# fake enrolment program\n")
+        os.chmod(script, 0o755)
+        self.mkdir(self.p("opt/branchleft/backup-worker"))
+        os.symlink(release, self.p("opt/branchleft/backup-worker/current"))
 
-    def test_only_one_argument_that_is_a_slug_is_accepted(self) -> None:
+    def request(self, slug: str, request_id: str = ID, **extra: object) -> str:
+        body = {"id": request_id, "slug": slug, **extra}
+        path = os.path.join(self.paths.requests, f"{slug}.json")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(body))
+        return path
+
+    def run_process(self, runner: FakeRunner) -> int:
+        return entry.process(
+            self.paths,
+            euid=self.uid,
+            uid_of_controller=lambda: self.uid,
+            runner=runner,
+            clock=lambda: 0.0,
+        )
+
+    def result(self, slug: str) -> dict:
+        with open(os.path.join(self.paths.results, f"{slug}.json"), encoding="utf-8") as handle:
+            return json.load(handle)
+
+
+class ProgramRuns(Tree):
+    def test_a_valid_request_runs_the_enrolment_and_records_an_enrolled_result(self) -> None:
+        self.request("demo-tenant")
+        runner = done(0, receipt("demo-tenant"))
+        self.assertEqual(self.run_process(runner), 0)
+        self.assertEqual(len(runner.calls), 1)
+        self.assertEqual(
+            self.result("demo-tenant"),
+            {
+                "code": 0,
+                "dump": "drill:spares/x.dump",
+                "id": ID,
+                "recipient": RECIPIENT,
+                "slug": "demo-tenant",
+                "status": "enrolled",
+            },
+        )
+
+    def test_the_result_file_is_root_readable_and_has_exact_keys(self) -> None:
+        self.request("demo-tenant")
+        self.run_process(done(0, receipt("demo-tenant")))
+        path = os.path.join(self.paths.results, "demo-tenant.json")
+        self.assertEqual(sorted(self.result("demo-tenant")), ["code", "dump", "id", "recipient", "slug", "status"])
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode) & 0o022, 0)
+
+    def test_the_record_copy_is_removed_after_the_run(self) -> None:
+        self.request("demo-tenant")
+        runner = done(0, receipt("demo-tenant"))
+        self.run_process(runner)
+        record = runner.calls[0][runner.calls[0].index("--controller-record") + 1]
+        self.assertFalse(os.path.exists(record))
+
+    def test_a_receipt_without_the_tenant_is_incomplete_not_enrolled(self) -> None:
+        self.request("demo-tenant")
+        self.run_process(done(0, receipt("someone-else")))
+        self.assertEqual(self.result("demo-tenant")["status"], "incomplete")
+
+    def test_already_enrolled_is_not_done_and_no_dump_is_claimed(self) -> None:
+        self.request("demo-tenant")
+        self.run_process(done(0, receipt("demo-tenant", status="already-enrolled")))
+        self.assertEqual(self.result("demo-tenant")["status"], "already-enrolled")
+        self.assertNotIn("dump", self.result("demo-tenant"))
+
+    def test_exit_five_is_incomplete_and_exit_three_is_refused(self) -> None:
+        self.request("alpha")
+        self.request("bravo")
+        self.run_process(done(5))
+        self.assertEqual((self.result("alpha")["status"], self.result("alpha")["code"]), ("incomplete", 5))
+        self.run_process(done(3))
+        self.assertEqual((self.result("bravo")["status"], self.result("bravo")["code"]), ("refused", 3))
+
+    def test_a_timed_out_enrolment_is_incomplete(self) -> None:
+        self.request("demo-tenant")
+
+        def timeout(argv):  # noqa: ANN001
+            raise subprocess.TimeoutExpired(argv, 1)
+
+        self.run_process(FakeRunner(timeout))
+        self.assertEqual(self.result("demo-tenant")["status"], "incomplete")
+
+    def test_a_terminal_result_for_the_same_id_is_not_run_again(self) -> None:
+        self.request("demo-tenant")
+        runner = done(0, receipt("demo-tenant"))
+        self.run_process(runner)
+        self.run_process(runner)
+        self.assertEqual(len(runner.calls), 1)
+
+    def test_an_incomplete_result_is_run_again(self) -> None:
+        self.request("demo-tenant")
+        self.run_process(done(5))
+        runner = done(0, receipt("demo-tenant"))
+        self.run_process(runner)
+        self.assertEqual(len(runner.calls), 1)
+        self.assertEqual(self.result("demo-tenant")["status"], "enrolled")
+
+
+class HostileRequests(Tree):
+
+    def test_a_request_that_is_a_link_is_skipped(self) -> None:
+        target = self.p("elsewhere.json")
+        with open(target, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps({"id": ID, "slug": "demo-tenant"}))
+        os.symlink(target, os.path.join(self.paths.requests, "demo-tenant.json"))
+        runner = done(0, receipt("demo-tenant"))
+        self.run_process(runner)
+        self.assert_nothing_ran(runner)
+
+    def test_an_oversized_request_is_skipped(self) -> None:
+        path = os.path.join(self.paths.requests, "demo-tenant.json")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps({"id": ID, "slug": "demo-tenant", "pad": "x" * 600}))
+        runner = done(0, receipt("demo-tenant"))
+        self.run_process(runner)
+        self.assert_nothing_ran(runner)
+
+    def test_extra_keys_a_wrong_slug_and_a_bad_id_are_each_skipped(self) -> None:
         cases = [
-            [],
-            ["bravo", "extra"],
-            ["--tenant=bravo"],
-            ["-bravo"],
-            ["../bravo"],
-            ["bravo/x"],
-            ["Bravo"],
-            ["bra_vo"],
-            ["bravo x"],
-            [""],
-            ["a" * 27],
-            ["-"],
+            ("demo-tenant", ID, {"extra": 1}),
+            ("demo-tenant", ID, {"slug": "other-tenant"}),
+            ("demo-tenant", "NOT-AN-ID", {}),
         ]
-        for argv in cases:
-            with self.subTest(argv=argv):
-                with self.assertRaises(Refused):
-                    self.run_entry(argv)
-        self.assertEqual(self.calls, [])
+        for slug, request_id, extra in cases:
+            with self.subTest(extra=extra, id=request_id):
+                for name in os.listdir(self.paths.requests):
+                    os.unlink(os.path.join(self.paths.requests, name))
+                body = {"id": request_id, "slug": slug, **extra}
+                with open(os.path.join(self.paths.requests, "demo-tenant.json"), "w", encoding="utf-8") as handle:
+                    handle.write(json.dumps(body))
+                runner = done(0, receipt("demo-tenant"))
+                self.run_process(runner)
+                self.assert_nothing_ran(runner)
 
-    def test_a_slug_of_the_longest_allowed_length_is_accepted(self) -> None:
-        self.run_entry(["a" + "b" * 24 + "c"])
-        self.assertEqual(len(self.calls), 1)
+    def test_a_file_name_of_the_wrong_shape_is_skipped(self) -> None:
+        for name in ["Demo.json", "a--b-.json", "x.txt", "../evil.json"]:
+            with self.subTest(name=name):
+                path = os.path.join(self.paths.requests, name)
+                if os.path.exists(path) or "/" in name:
+                    continue
+                with open(path, "w", encoding="utf-8") as handle:
+                    handle.write(json.dumps({"id": ID, "slug": "demo-tenant"}))
+                runner = done(0, receipt("demo-tenant"))
+                self.run_process(runner)
+                self.assert_nothing_ran(runner)
+                os.unlink(path)
 
-    def test_not_root_is_refused(self) -> None:
-        with self.assertRaises(Refused):
-            self.run_entry(["bravo"], euid=1000)
-        self.assertEqual(self.calls, [])
+    def test_no_more_than_the_cap_are_read_in_one_run(self) -> None:
+        for i in range(entry.MAX_REQUESTS + 6):
+            self.request(f"t{i:03d}")
+        runner = done(5)
+        self.run_process(runner)
+        self.assertEqual(len(runner.calls), entry.MAX_REQUESTS)
 
-    def test_a_linked_record_is_refused(self) -> None:
-        link = self.root / "record" / "link.json"
-        os.symlink(self.record, link)
-        with self.assertRaises(Refused):
-            self.run_entry(["bravo"], record=str(link))
-        self.assertEqual(self.calls, [])
+    def test_the_requests_directory_owned_by_someone_else_refuses_the_run(self) -> None:
+        self.request("demo-tenant")
+        runner = done(0, receipt("demo-tenant"))
+        other = self.uid + 1
+        with self.assertRaises(entry.Fatal):
+            entry.process(
+                self.paths,
+                euid=self.uid,
+                uid_of_controller=lambda: other,
+                runner=runner,
+                clock=lambda: 0.0,
+            )
+        self.assert_nothing_ran(runner)
 
-    def test_a_record_another_user_could_write_is_refused(self) -> None:
-        os.chmod(self.record, 0o664)
-        with self.assertRaises(Refused):
-            self.run_entry(["bravo"])
-        self.assertEqual(self.calls, [])
+    def test_a_link_in_the_results_path_refuses_the_run(self) -> None:
+        elsewhere = self.p("elsewhere")
+        self.mkdir(elsewhere)
+        os.rmdir(self.paths.results)
+        os.symlink(elsewhere, self.paths.results)
+        self.request("demo-tenant")
+        runner = done(0, receipt("demo-tenant"))
+        with self.assertRaises(entry.Fatal):
+            self.run_process(runner)
+        self.assert_nothing_ran(runner)
+        self.assertEqual(os.listdir(elsewhere), [])
 
-    def test_a_record_with_the_wrong_owner_is_refused(self) -> None:
-        with self.assertRaises(Refused):
-            self.run_entry(["bravo"], owner_uids=(entry.ROOT_UID,))
-        self.assertEqual(self.calls, [])
+    def test_a_link_in_the_base_path_refuses_the_run(self) -> None:
+        real = self.p("real-base")
+        self.mkdir(real)
+        os.rename(self.paths.base, self.p("moved-base"))
+        os.symlink(real, self.paths.base)
+        runner = done(0)
+        with self.assertRaises(entry.Fatal):
+            self.run_process(runner)
+        self.assert_nothing_ran(runner)
 
-    def test_a_directory_on_the_way_that_is_writable_is_refused(self) -> None:
-        os.chmod(self.record.parent, 0o775)
-        with self.assertRaises(Refused):
-            self.run_entry(["bravo"])
-        self.assertEqual(self.calls, [])
 
-    def test_a_missing_record_is_refused(self) -> None:
-        with self.assertRaises(Refused):
-            self.run_entry(["bravo"], record=str(self.root / "nowhere" / "x.json"))
-        self.assertEqual(self.calls, [])
+class ScriptResolution(Tree):
+    def test_the_current_link_is_resolved_once_and_the_resolved_path_runs(self) -> None:
+        self.request("demo-tenant")
+        runner = done(0, receipt("demo-tenant"))
+        self.run_process(runner)
+        resolved = os.path.realpath(self.paths.script)
+        self.assertEqual(runner.calls[0][1:2], ["-B"])
+        self.assertEqual(runner.calls[0][2], resolved)
+        self.assertNotIn(os.path.join("backup-worker", "current"), runner.calls[0][2])
 
-    def test_a_script_that_is_not_the_releases_file_is_refused(self) -> None:
-        os.chmod(self.script, 0o666)
-        with self.assertRaises(Refused):
-            self.run_entry(["bravo"])
-        self.assertEqual(self.calls, [])
+    def test_a_release_directory_writable_by_others_refuses_the_run(self) -> None:
+        release = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(self.paths.script)))))
+        os.chmod(os.path.join(release, "infra"), 0o777)
+        self.request("demo-tenant")
+        runner = done(0, receipt("demo-tenant"))
+        with self.assertRaises(entry.Fatal):
+            self.run_process(runner)
+        self.assert_nothing_ran(runner)
+
+    def test_a_record_path_through_a_link_is_refused(self) -> None:
+        real = self.p("real-inputs")
+        self.mkdir(real)
+        os.rename(os.path.dirname(self.paths.stack), self.p("moved-inputs"))
+        os.symlink(real, os.path.dirname(self.paths.stack))
+        self.request("demo-tenant")
+        runner = done(0, receipt("demo-tenant"))
+        with self.assertRaises(entry.Fatal):
+            self.run_process(runner)
+        self.assert_nothing_ran(runner)
+
+
+class RecordAtRequestTime(Tree):
+    def test_a_tenant_added_after_the_last_apply_is_read_from_the_controllers_record(self) -> None:
+        with open(self.paths.stack, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps({"slots": {"new-tenant": 1}}))
+        self.request("new-tenant")
+        seen: list[bytes] = []
+
+        def capture(argv):  # noqa: ANN001
+            with open(argv[argv.index("--controller-record") + 1], "rb") as handle:
+                seen.append(handle.read())
+            return subprocess.CompletedProcess(argv, 0, receipt("new-tenant"), "")
+
+        self.run_process(FakeRunner(capture))
+        self.assertEqual(json.loads(seen[0]), {"slots": {"new-tenant": 1}})
+
+    def test_a_record_that_is_a_link_is_not_copied_and_the_step_stays_incomplete(self) -> None:
+        elsewhere = self.p("secret-elsewhere.json")
+        with open(elsewhere, "w", encoding="utf-8") as handle:
+            handle.write("{}")
+        os.unlink(self.paths.stack)
+        os.symlink(elsewhere, self.paths.stack)
+        self.request("demo-tenant")
+        runner = done(0, receipt("demo-tenant"))
+        self.run_process(runner)
+        self.assertEqual(runner.calls, [])
+        self.assertEqual(self.result("demo-tenant")["status"], "incomplete")
+
+
+class ResultsAreWrittenAtomically(Tree):
+    def test_a_stale_temporary_result_is_replaced(self) -> None:
+        self.request("demo-tenant")
+        stale = os.path.join(self.paths.results, ".demo-tenant.json.tmp")
+        with open(stale, "w", encoding="utf-8") as handle:
+            handle.write("stale")
+        self.run_process(done(0, receipt("demo-tenant")))
+        self.assertFalse(os.path.exists(stale))
+        self.assertEqual(self.result("demo-tenant")["status"], "enrolled")
+
+
+class EntryPoint(unittest.TestCase):
+    def test_an_argument_is_refused_before_anything_is_read(self) -> None:
+        self.assertEqual(entry.main(["demo-tenant"]), entry.EXIT_REFUSED)
+
+    def test_a_receipt_must_carry_a_public_recipient_and_the_named_tenant(self) -> None:
+        bad = "enrol_tenant_backup: receipt " + json.dumps({"tenant": "demo-tenant", "status": "enrolled", "recipient": "x", "dump": "d:k"}) + "\n"
+        self.assertIsNone(entry.parse_receipt(bad, "demo-tenant"))
+
+    def test_the_exit_code_map_is_the_one_the_controller_expects(self) -> None:
+        self.assertEqual(entry.map_exit(3, "", "x").status, "refused")
+        self.assertEqual(entry.map_exit(4, "", "x").status, "refused")
+        self.assertEqual(entry.map_exit(6, "", "x").status, "refused")
+        self.assertEqual(entry.map_exit(None, "", "x").status, "incomplete")
+        self.assertEqual(entry.map_exit(5, "", "x").status, "incomplete")
+        self.assertIsNone(entry.map_exit(0, "", "x").recipient)
 
 
 if __name__ == "__main__":
