@@ -2013,6 +2013,7 @@ _BACKUP_STATUS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "backup_shipped_offsite_last": _TS,
     "backup_shipped_offsite_age_hours": _INT,
     "backup_verified_on_host_last": _TS,
+    "backup_shipped_offsite_sha256": _SHA256,
     "backup_failure_status": _enum(*READ_STATUS),
     "backup_failure_last": _TS,
     "backup_failed_after_last_ship": _BOOL,
@@ -4438,6 +4439,9 @@ _BACKUP_STAGE_LINE: Final = re.compile(
     r"control_plane_backup_last_success_timestamp_seconds"
     r'\{stage="(shipped_offsite|verified_on_host)"\} (\d{1,10})'
 )
+_BACKUP_DIGEST_LINE: Final = re.compile(
+    r'control_plane_backup_last_shipped_sha256\{sha256="([0-9a-f]{64})"\} 1'
+)
 _BACKUP_FAILURE_LINE: Final = re.compile(
     r"control_plane_backup_last_failure_timestamp_seconds (\d{1,10})"
 )
@@ -4459,6 +4463,11 @@ def _backup_status(out: Out, raw: Raw, now: float) -> None:
         match = _BACKUP_STAGE_LINE.fullmatch(line)
         if match:
             stages[match[1]] = int(match[2])
+    digest: str | None = None
+    for line in m_text.splitlines():
+        digest_match = _BACKUP_DIGEST_LINE.fullmatch(line)
+        if digest_match:
+            digest = digest_match[1]
     failure: int | None = None
     for line in f_text.splitlines():
         match = _BACKUP_FAILURE_LINE.fullmatch(line)
@@ -4475,6 +4484,7 @@ def _backup_status(out: Out, raw: Raw, now: float) -> None:
         if shipped is not None:
             out.put("backup_shipped_offsite_age_hours", max(0, int(now - shipped)) // 3600)
         out.put("backup_verified_on_host_last", verified_text)
+        out.put("backup_shipped_offsite_sha256", digest if digest is not None else "none")
     if f_state == "ok":
         out.put("backup_failure_last", _backup_stamp(failure) if failure is not None else "none")
     if failure is not None and shipped is not None:

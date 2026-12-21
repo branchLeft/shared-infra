@@ -573,6 +573,8 @@ and nothing else.
 files the control-plane backup program writes in `/var/lib/branchleft/backup-worker-exporter`. It
 prints the metric file states, the UTC times of the last `shipped_offsite` and `verified_on_host`
 stages, the age of the newest stored copy in whole hours (`backup_shipped_offsite_age_hours`), the
+sha256 of that stored copy as the program recorded it (`backup_shipped_offsite_sha256`, `none` when
+not recorded: the ciphertext's digest, not a secret), the
 last failure time, and `backup_failed_after_last_ship`. A file that is not `ok` prints its state word
 and no time. The program records no restore or offsite-check result on the host, so none is printed.
 

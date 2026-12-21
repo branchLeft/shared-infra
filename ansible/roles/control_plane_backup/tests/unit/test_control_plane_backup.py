@@ -1131,6 +1131,14 @@ class MetricsTests(TmpCase):
         self.assertIn('{stage="verified_on_host"} 300', again)
         self.assertIn('{stage="shipped_offsite"} 200', again)
 
+    def test_the_shipped_digest_is_kept_by_later_stages(self) -> None:
+        digest = "cd" * 32
+        program.record_success(self.root, "shipped_offsite", now=200.0, digest=digest)
+        program.record_success(self.root, "verified_on_host", now=300.0)
+        text = (self.root / program.METRICS_FILE).read_text()
+        self.assertIn(f'{program.SHIPPED_DIGEST_METRIC}{{sha256="{digest}"}} 1', text)
+        self.assertIn('{stage="verified_on_host"} 300', text)
+
 
 class FailureMarkTests(TmpCase):
     def test_a_failure_writes_its_time_to_a_file_of_its_own(self) -> None:
@@ -1356,7 +1364,7 @@ class RoleContractTests(unittest.TestCase):
         self.assertIn(f'{program.SUCCESS_METRIC}{{host="ops1", stage="shipped_offsite"}}', rules)
         # The stage the failure rule clears on is one the program records, after the ship.
         source = Path(program.__file__).read_text()
-        self.assertIn('record_success(args.metrics_dir, "shipped_offsite")', source)
+        self.assertIn('record_success(args.metrics_dir, "shipped_offsite"', source)
 
     def test_the_stale_bound_leaves_days_before_copy_1_expires_the_last_object(self) -> None:
         rules = (
