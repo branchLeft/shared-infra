@@ -174,6 +174,11 @@ class ScenarioKeyTest(unittest.TestCase):
             with self.assertRaisesRegex(rt.RoundTripError, "is not an address of"):
                 self.load(f"address: {bad}\n")
 
+    def test_edget_container_holds_the_edge_stacks_private_address(self) -> None:
+        # edge-crowdsec-1 binds 10.20.1.210 (edget's own private address) inside the container,
+        # so the container must hold that address; the scenario's address key gives it.
+        self.assertEqual(rt.load_scenario("edget").address, "10.20.1.210")
+
     def test_micros1_is_unaffected(self) -> None:
         scenario = rt.load_scenario("micros1")
         self.assertEqual(scenario.nested_docker, "")
