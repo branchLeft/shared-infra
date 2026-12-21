@@ -73,6 +73,7 @@ on:
           - secret-file-mode
           - ssh-effective
           - status-uptime
+          - tenant-routers
           - unit-status
           - units
 

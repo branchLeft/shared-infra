@@ -1341,6 +1341,9 @@ class FieldSabotageTests(unittest.TestCase):
                     raw_text += hostile_runner((look.DOCKER, "ps", "--format", "{{.Names}}"), 1)[1]
                 elif isinstance(step, look.Fact):
                     raw_text += "".join(HostileFiles().fact(step.name).lines)
+                elif isinstance(step, look.TenantRouterUnits):
+                    unit = look.TENANT_ROUTER_UNIT.format(uid="30001")
+                    raw_text += hostile_runner(look._tenant_journal(unit), 1)[1]
             # host-age-key's fixture is a public key, not a planted value: not counted here.
             # secret-file-mode reads metadata only (SecretStat), so it has no planted text to find.
             # caddy-config prints only words, the image id and digests; its no-content property is
@@ -6823,3 +6826,128 @@ class TenantRouterLookTests(unittest.TestCase):
             ):
                 raw = look.Files().tenant_routers()
         self.assertEqual(raw.lines, ("bind-refused", "30001 40000 not-probed"))
+
+
+class TenantRouterUnitTests(unittest.TestCase):
+    """The `tenant-routers` check: per claimed tenant's router unit, by position, its systemd state,
+    restarts and exit status, and the closed reason its journal gives (an error class, and the
+    exception class name alone). Nothing of a uid, a unit name, a port, an address or a message is
+    printed, and a secret-like name prints as `redacted`."""
+
+    UID = "30001"
+    SHOW_UP = (
+        "ActiveState=activating\nSubState=auto-restart\nResult=exit-code\n"
+        "NRestarts=4\nExecMainStatus=1\n"
+    )
+    JOURNAL = (
+        "2026-12-21T11:00:00+0000 appt1 systemd[1]: branchleft-tenant-health@30001.service: "
+        "Main process exited, code=exited, status=1/FAILURE\n"
+        "2026-12-21T11:00:00+0000 appt1 python3[99]: OSError: [Errno 99] Can't assign requested "
+        "address 10.20.30.40:40002 tenant-alpha-customer\n"
+    )
+
+    class Units(look.Files):
+        def __init__(self, uids: tuple[str, ...]) -> None:
+            self.uids = uids
+
+        def tenant_router_uids(self) -> look.Raw:
+            return look.Raw(0, self.uids)
+
+    def _run(self, uids: tuple[str, ...], show: str, journal: str) -> str:
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if "show" in argv:
+                return 0, show
+            return 0, journal
+
+        return look.run_check("tenant-routers", runner, self.Units(uids))
+
+    def test_a_restarting_router_reports_its_state_and_the_closed_reason(self) -> None:
+        got = dict(
+            allowed_lines("tenant-routers", self._run((self.UID,), self.SHOW_UP, self.JOURNAL))
+        )
+        self.assertEqual(got["tenant_routers_units"], "1")
+        self.assertEqual(got["tenant_router_1_active"], "activating")
+        self.assertEqual(got["tenant_router_1_sub"], "auto-restart")
+        self.assertEqual(got["tenant_router_1_result"], "exit-code")
+        self.assertEqual(got["tenant_router_1_restarts"], "4")
+        self.assertEqual(got["tenant_router_1_exec_status"], "1")
+        self.assertEqual(got["tenant_router_1_error_class"], "exit-code")
+        self.assertEqual(got["tenant_router_1_exception"], "OSError")
+
+    def test_nothing_of_the_uid_name_port_address_or_message_is_printed(self) -> None:
+        text = self._run((self.UID,), self.SHOW_UP, self.JOURNAL)
+        for planted in (self.UID, "30001", "40002", "10.20.30.40", "tenant-alpha", "Can't assign"):
+            self.assertNotIn(planted, text)
+
+    def test_a_secret_like_exception_name_prints_as_redacted(self) -> None:
+        journal = "2026-12-21T11:00:00+0000 appt1 python3[9]: SecretAccessError: boom\n"
+        got = dict(allowed_lines("tenant-routers", self._run((self.UID,), self.SHOW_UP, journal)))
+        self.assertEqual(got["tenant_router_1_exception"], "redacted")
+        self.assertNotIn("SecretAccessError", self._run((self.UID,), self.SHOW_UP, journal))
+
+    def test_a_long_digit_bearing_run_in_the_name_is_redacted(self) -> None:
+        journal = "2026-12-21T11:00:00+0000 appt1 python3[9]: Err9f3a8c2d1b7e4a6f0c9d2e1bError: x\n"
+        self.assertNotIn(
+            "Err9f3a8c2d1b7e4a6f0c9d2e1b", self._run((self.UID,), self.SHOW_UP, journal)
+        )
+
+    def test_the_secret_like_check_is_what_redacts_the_name(self) -> None:
+        # Red without the redaction: with the marker list emptied, the same secret-like name prints.
+        journal = "2026-12-21T11:00:00+0000 appt1 python3[9]: SecretAccessError: boom\n"
+        with mock.patch.object(look, "SECRET_LIKE", re.compile(r"(?!)")):
+            text = self._run((self.UID,), self.SHOW_UP, journal)
+        self.assertIn("SecretAccessError", text)
+
+    def test_a_router_with_no_journal_reason_reads_none(self) -> None:
+        got = dict(
+            allowed_lines("tenant-routers", self._run((self.UID,), "ActiveState=active\n", ""))
+        )
+        self.assertEqual(got["tenant_router_1_error_class"], "none")
+        self.assertEqual(got["tenant_router_1_exception"], "none")
+        self.assertEqual(got["tenant_router_1_restarts"], "none")
+
+    def test_no_claim_means_no_unit_lines(self) -> None:
+        got = dict(allowed_lines("tenant-routers", self._run((), "", "")))
+        self.assertEqual(got["tenant_routers_units"], "0")
+        self.assertNotIn("tenant_router_1_active", got)
+
+    def test_only_the_router_unit_form_is_asked_of_systemd_and_the_journal(self) -> None:
+        unit = look.TENANT_ROUTER_UNIT.format(uid=self.UID)
+        look._assert_command(look._tenant_show(unit))
+        look._assert_command(look._tenant_journal(unit))
+        for bad in (
+            "branchleft-tenant-health@root.service",
+            "branchleft-tenant-health@1000.service",
+            "branchleft-tenant-health@300011.service",
+        ):
+            with self.subTest(unit=bad), self.assertRaises(look.NotReadOnly):
+                look._assert_command(look._tenant_journal(bad))
+            with self.subTest(unit=bad), self.assertRaises(look.NotReadOnly):
+                look._assert_command(look._tenant_show(bad))
+
+    def test_the_journal_read_is_bounded(self) -> None:
+        argv = look._tenant_journal(look.TENANT_ROUTER_UNIT.format(uid=self.UID))
+        self.assertLessEqual(int(argv[argv.index("-n") + 1]), look.JOURNAL_MAX_LINES)
+        self.assertNotIn("-f", argv)
+
+    def test_the_register_reader_keeps_only_well_formed_router_uids(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            register = Path(tmp) / "register"
+            register.mkdir()
+            (register / "tenant-alpha.json").write_text('{"uid": 30001, "port": 40000}')
+            (register / "tenant-beta.json").write_text('{"uid": 5, "port": 40000}')
+            unit = Path(tmp) / "unit"
+            unit.write_text("[Unit]\n")
+            with (
+                mock.patch.object(look, "TENANT_REGISTER_DIR", str(register)),
+                mock.patch.object(look, "TENANT_ROUTER_UNIT_FILE", str(unit)),
+            ):
+                raw = look.Files().tenant_router_uids()
+            self.assertEqual(raw.lines, ("30001",))
+            with mock.patch.object(look, "TENANT_ROUTER_UNIT_FILE", str(Path(tmp) / "absent")):
+                self.assertEqual(look.Files().tenant_router_uids().lines, ())
+
+    def test_the_check_is_registered_and_its_fields_are_the_schema(self) -> None:
+        self.assertIn("tenant-routers", look.CHECKS)
+        self.assertIn("tenant-routers", look.FORMATTERS)
+        self.assertIn("tenant-routers", look.SCHEMAS)
