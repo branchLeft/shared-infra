@@ -1,5 +1,6 @@
 ---
 - host_inputs
+- host_age_identity
 - deploy_verifier
 - deploy_tooling
 - db1_stack

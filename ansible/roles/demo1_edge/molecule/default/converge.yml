@@ -1,0 +1,78 @@
+---
+# The role's runs, in order: switch off; a run with no token (refused, nothing written); the token and
+# candidate arrive, a run with the image loaded (the unit is written, the edge is not started: no live Caddyfile).
+- name: Converge
+  hosts: all
+  gather_facts: false
+  vars:
+    pin: 'demo-edge@sha256:3333333333333333333333333333333333333333333333333333333333333333'
+  tasks:
+    - name: Apply the role with its switch off
+      ansible.builtin.include_role:
+        name: branchleft.demo1_edge
+
+    - name: Apply the role with the switch on and no DNS token placed
+      block:
+        - name: Apply the role with the switch on and no token
+          ansible.builtin.include_role:
+            name: branchleft.demo1_edge
+          vars:
+            demo1_edge_enabled: true
+            demo1_edge_image: '{{ pin }}'
+      rescue:
+        - name: Note that the run with no token was refused
+          ansible.builtin.debug:
+            msg: 'Refused as expected: no DNS token placed.'
+
+    # Test scaffolding, as demo1_build's plan scenario does it: these are real writes even in the
+    # check-fresh run, because the role's own token, image and candidate checks read the real host in
+    # check mode and would otherwise refuse the one run that must complete. Each write is idempotent.
+    - name: Place the token and the candidate
+      block:
+        - name: Make the secrets directory
+          ansible.builtin.file:
+            path: /etc/branchleft/secrets
+            state: directory
+            owner: root
+            group: root
+            mode: '0755'
+          check_mode: false
+        - name: Place a root-owned token file, group 65532, mode 0640 (content is a test marker)
+          ansible.builtin.copy:
+            content: 'test-marker-not-a-token'
+            dest: /etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard
+            owner: root
+            group: '65532'
+            mode: '0640'
+          check_mode: false
+        - name: Load the image on the stand-in (a fixed content, so a second run changes nothing)
+          ansible.builtin.copy:
+            content: 'loaded'
+            dest: /var/lib/fake-docker/image-loaded
+            owner: root
+            group: root
+            mode: '0644'
+          check_mode: false
+        - name: Make the candidate directory and a test candidate with a local CA (tls internal)
+          check_mode: false
+          ansible.builtin.copy:
+            content: |
+              {
+                admin off
+              }
+              *.example.test {
+                tls internal
+                respond "test" 200
+              }
+            dest: /var/lib/branchleft/demo-candidates/Caddyfile
+            owner: root
+            group: root
+            mode: '0600'
+          become: true
+
+    - name: Apply the role with the switch on, the token, the candidate and the image
+      ansible.builtin.include_role:
+        name: branchleft.demo1_edge
+      vars:
+        demo1_edge_enabled: true
+        demo1_edge_image: '{{ pin }}'

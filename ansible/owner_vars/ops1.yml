@@ -66,6 +66,11 @@ demo_lifecycle_broker_url: 'http://172.17.0.1:18090'
 # backup copy 1. A production apply: the owner's merge of this line starts the nightly copy.
 control_plane_backup_timer_enabled: true
 #
+# This host's age identity (host_age_identity role): made once on ops1, root-only, its public half published
+# for host-look's host-age-key check. A production apply: the owner's merge of this line makes the key pair.
+# Values sealed to it are listed in host_age_identity_sealed when the owner commits them (none yet).
+host_age_identity_enabled: true
+#
 # The step account's route (the ci_step_login role). ci_step_login_key is the public half of the
 # step key the owner's deployment environment holds the private half of; the host keeps it as the
 # one key of the step account, restricted to the trigger program in step mode. ci_step_login_from
@@ -93,10 +98,10 @@ ring_controller_host_bundle_url: ''
 # four host keys are set here; the two jump account names are not in this file. They are host inputs
 # (ops1's private inputs file, seeded by seed_host_inputs.py). The six route inputs, the names
 # included, are set all together or not at all.
-provisioning_controller_host_bundle_sha256: 'e63c663cf7c3b1ba6a95674bcb4fe0b796d1334925c6da69db6a10d0fb9c1d1d'
+provisioning_controller_host_bundle_sha256: 'dafe0e81cb42a5fa91025a4f30962984f8f2bda04b9c654328d3d22d7beca58b'
 provisioning_controller_host_bundle_url:
   "https://github.com/branchLeft/ghost-platform/releases/download/\
-  provisioning-controller-v0.1.2/provisioning-controller-bundle-0.1.2.tgz"
+  provisioning-controller-v0.1.4/provisioning-controller-bundle-0.1.4.tgz"
 provisioning_controller_host_edge1_host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIE1TuOBLF5S73X0aIm0kpnj+YYcc2tuuGckmkOPjnpbY'
 provisioning_controller_host_edget_host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIgjReiZTc5t23ewIP5/bRtv8RzE8tI+V4VbNA2v2Ro5'
 provisioning_controller_host_app_t1_host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGQahQopfKbFgJ7gHiuTIJXTbW/tAdZvTsTxg0BovtiQ'

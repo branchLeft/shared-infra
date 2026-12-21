@@ -19,7 +19,7 @@ ROUTE = "push"
 ARRIVAL_CHECK = "digest"
 
 # The count of host-side pull sites only falls. Lower it in the change that removes a site.
-PULL_SITE_CEILING = 23
+PULL_SITE_CEILING = 24
 
 PRUNED = frozenset(
     {

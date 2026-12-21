@@ -425,6 +425,7 @@ class RealTree(unittest.TestCase):
                 "ansible_runtime",
                 "pull_trigger",
                 LOADER,
+                "host_age_identity",
                 "host_baseline",
                 "host_look",
                 "owner_login_keys",

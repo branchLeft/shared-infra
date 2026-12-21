@@ -14,6 +14,7 @@
     verify_state: /var/lib/branchleft/control-plane-db
     verify_pat: /var/lib/branchleft/control-plane/zitadel-state/reconciler.pat
     verify_work: /var/lib/branchleft/control-plane/reconciler-work
+    verify_reconciler_config: /etc/branchleft/control-plane/reconciler/config.json
     verify_digest_one: '2222222222222222222222222222222222222222222222222222222222222222'
     verify_digest_two: '3333333333333333333333333333333333333333333333333333333333333333'
     verify_digest_three: '4444444444444444444444444444444444444444444444444444444444444444'
@@ -1392,8 +1393,8 @@
               - "'ZITADEL_URL=http://identity.example.invalid:8300' in control_plane_db_verify_identity_call.argv"
               - "'ZITADEL_TOKEN_FILE=/state/reconciler.pat' in control_plane_db_verify_identity_call.argv"
               - scenario_needles | select('in', control_plane_db_verify_identity_call.argv | join(' ')) | list | length == 0
-              - 'control_plane_db_verify_identity_call.config[verify_work] is search(''"identity": "identity.example.invalid"'')'
-              - "control_plane_db_verify_identity_call.config[verify_work] is search('\"tenants\": \\[\\]')"
+              - 'control_plane_db_verify_identity_call.config[verify_reconciler_config] is search(''"identity": "identity.example.invalid"'')'
+              - "control_plane_db_verify_identity_call.config[verify_reconciler_config] is search('\"tenants\": \\[\\]')"
               - control_plane_db_verify_identity_call.mounts[verify_work].mode == '0700'
               - control_plane_db_verify_identity_call.mounts[verify_work].uid == 1000
             quiet: true

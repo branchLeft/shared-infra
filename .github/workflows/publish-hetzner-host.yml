@@ -85,25 +85,17 @@ jobs:
       # keyring, which it has no reason to carry; `git cat-file` depends on
       # the checkout having fetched the tag object rather than the commit
       # under it. The API has neither problem.
-      - name: Assert the tag is annotated and signed
+      # A tag is accepted when its own signature verifies (git tag -s), or when it is the annotated
+      # tag the branchleft-release App cut on a verified commit on main, pushed by that App
+      # (scripts/check_release_tag.py, which the hetzner-host release workflow uses). A lightweight
+      # tag, and any other unsigned tag, is refused.
+      - name: Assert the tag is annotated and signed, or the release App's tag on main
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPOSITORY: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          type=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" -q '.object.type')
-          if [ "$type" != "tag" ]; then
-            echo "::error::$TAG is a lightweight tag. Cut it with 'git tag -s hetzner-host-vX.Y.Z -m ...'."
-            exit 1
-          fi
-
-          sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" -q '.object.sha')
-          verified=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" -q '.verification.verified')
-          if [ "$verified" != "true" ]; then
-            reason=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" -q '.verification.reason')
-            echo "::error::$TAG's own signature did not verify ($reason)."
-            exit 1
-          fi
+          SENDER: ${{ github.event.sender.login }}
+        run: python3 "$GITHUB_WORKSPACE/scripts/check_release_tag.py" --repo "$REPOSITORY" --tag "$TAG" --sender "$SENDER"
 
       # `pnpm publish` takes the version from package.json and ignores the tag,
       # so the two can disagree. A tag behind package.json fails closed on the

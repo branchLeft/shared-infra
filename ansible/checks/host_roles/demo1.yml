@@ -6,6 +6,10 @@
 - broker_deploy
 - demo1_build
 - demo1_egress_spool
+# demo1_gate installs nothing until its image digest is set (off by default).
+- demo1_gate
+# demo1_edge installs nothing until demo1_edge_enabled is set (off by default).
+- demo1_edge
 - spool_path_account
 - host_look
 - owner_login_keys

@@ -27,7 +27,7 @@ const STACK = path.join(__dirname, 'stack');
 const ESTATE_STACK = path.join(__dirname, '..', 'edge', 'stack');
 
 /** The files of the tenant stack that a person writes, so nothing renders them. */
-const HAND_WRITTEN = ['compose.yml', 'crowdsec/config.yaml.local'];
+const HAND_WRITTEN = ['compose.yml', 'compose.override.yml.j2', 'crowdsec/config.yaml.local'];
 
 /** See render.test.comments.md, block 1. */
 const ESTATE_HOSTNAMES: readonly string[] = [
