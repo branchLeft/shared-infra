@@ -247,10 +247,7 @@ hetzner/scripts/prove_spool_bridge_egress.py:
 hetzner/scripts/test_probe_edget_gateway.py:
   - hetzner/provision/branchleft_nat.sh
 mail/RUNBOOK-mx1-disaster-recovery.md:
-  - hetzner/provision/run-all.sh
   - mail/provision/30-deploy-stalwart.sh
-  - mail/provision/50-provision-mailboxes.sh
-  - mail/provision/run-all.sh
 mail/RUNBOOK-mx1-prometheus-metrics.md:
   - mail/provision/30-deploy-stalwart.sh
   - mail/provision/40-configure-stalwart.sh
