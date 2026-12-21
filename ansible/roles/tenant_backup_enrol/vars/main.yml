@@ -15,8 +15,10 @@ tenant_backup_enrol_sudoers_lines:
 # The spare store's environment, read by the enrolment program (its DEFAULT_SPARE_CONFIG).
 tenant_backup_enrol_env_file: /etc/branchleft/enrol-tenant-backup.env
 
-# The sealed credentials: encrypted to this host's public key, copied here, and opened here.
-tenant_backup_enrol_sealed_file: /etc/branchleft/tenant-backup-enrol/spare-store.env.age
+# The storage key's two values, written root-only by host_age_identity from its sealed entries (the
+# convention in host_age_identity's tasks/_sealed.yml). Named here, never valued.
+tenant_backup_enrol_spare_key_id_file: /etc/branchleft/host-age/sealed/tenant-backup-spare-access-key-id
+tenant_backup_enrol_spare_secret_file: /etc/branchleft/host-age/sealed/tenant-backup-spare-secret-access-key
 
 # This host's own identity, made by host_age_identity. It never leaves the host.
 tenant_backup_enrol_host_identity: /etc/branchleft/host-age/identity.txt

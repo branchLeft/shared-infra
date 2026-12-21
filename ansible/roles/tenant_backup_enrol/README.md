@@ -13,21 +13,21 @@ Lets the provisioning controller enrol a new tenant in backups on ops1 with no h
 
 ## Committed settings and the one sealed file
 
-| Setting                                                   | Where                                                          | Status                                                              |
-| --------------------------------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------- |
-| bucket `branchleft-backup-spare`, endpoint, region `hel1` | `defaults/main.yml`                                            | committed; the bucket is declared in `hetzner/backupSpareBucket.ts` |
-| wrapping key public line                                  | `defaults/main.yml` (`tenant_backup_enrol_wrapping_recipient`) | empty until the owner gives it; the role refuses while empty        |
-| sha256 of the public line                                 | computed by the template                                       | not typed                                                           |
-| access key ID and secret                                  | `files/spare-store.env.age`, encrypted to ops1's public key    | not committed until the owner seals it                              |
+| Setting                                                   | Where                                                                                                                                                                                                    | Status                                                                       |
+| --------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| bucket `branchleft-backup-spare`, endpoint, region `hel1` | `defaults/main.yml`                                                                                                                                                                                      | committed; the bucket is declared in `hetzner/backupSpareBucket.ts`          |
+| wrapping key public line                                  | `defaults/main.yml` (`tenant_backup_enrol_wrapping_recipient`)                                                                                                                                           | empty until the owner gives it; the role refuses while empty                 |
+| sha256 of the public line                                 | computed by the template                                                                                                                                                                                 | not typed                                                                    |
+| access key ID and secret                                  | two `host_age_identity_sealed` entries, written by host_age_identity to `/etc/branchleft/host-age/sealed/tenant-backup-spare-access-key-id` and `.../tenant-backup-spare-secret-access-key` (root, 0600) | not sealed yet (owner step); the role refuses by name while either is absent |
 
-The sealed file holds exactly two lines, `ENROL_BACKUP_SPARE_ACCESS_KEY_ID=...` and `ENROL_BACKUP_SPARE_SECRET_ACCESS_KEY=...`. The role checks the decrypted text has exactly those two lines before it uses them.
+Each value is one line; the role checks its shape before it writes the environment file, and never prints it.
 
 ## Owner steps (once each)
 
 1. Give the wrapping key's public `age1...` line. The private half stays with the owner in Proton Pass. Whether it was ever made is not recorded anywhere (see the PR).
-2. Create one storage key limited to `branchleft-backup-spare`, then encrypt its two values to ops1's public key from `/etc/branchleft/host-age.pub`, and commit `files/spare-store.env.age`.
+2. Create one storage key limited to `branchleft-backup-spare`, then seal its access key ID and its secret each to ops1's public key as a `host_age_identity_sealed` entry in `ansible/owner_vars/ops1.yml` (with `dest` set to the two paths above), and commit the sealed files. The route is the one in shared-infra#1668, stacked on #1659.
 
-The owner's values need no typing on ops1. The host's own identity (host_age_identity) opens the sealed file, and nothing is placed by hand.
+Nothing is typed on ops1. host_age_identity opens each sealed value with the host's identity and writes it root-only.
 
 ## What is missing on ops1 today
 
