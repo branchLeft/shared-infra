@@ -104,6 +104,79 @@
         quiet: true
         fail_msg: An owner-placed file has the wrong owner, group or mode.
 
+    # The role made the signing key on the host and published its public half. Check
+    # both: the key is the account-readable file, and the published half is the public
+    # key derived from it, an ed25519 line.
+    - name: Look at the manifest signing key and its public half
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        get_checksum: false
+      loop:
+        - /etc/branchleft/media-backup-manifest-signing-key
+        - /etc/branchleft/media-backup-manifest-signing-key.pub
+      register: media_backup_verify_key_stat
+
+    - name: Assert the key is root and the account group at 0640, and the public half is root 0644
+      ansible.builtin.assert:
+        that:
+          - media_backup_verify_key_stat.results[0].stat.isreg
+          - media_backup_verify_key_stat.results[0].stat.pw_name == 'root'
+          - media_backup_verify_key_stat.results[0].stat.gr_name == 'backup-worker'
+          - media_backup_verify_key_stat.results[0].stat.mode == '0640'
+          - media_backup_verify_key_stat.results[1].stat.isreg
+          - media_backup_verify_key_stat.results[1].stat.pw_name == 'root'
+          - media_backup_verify_key_stat.results[1].stat.mode == '0644'
+        quiet: true
+        fail_msg: The manifest signing key or its public half has the wrong type, owner, group or mode.
+
+    # ssh-keygen -y refuses the 0640 key, so the derivation runs on a root-only copy at 0600,
+    # which is then removed. The copy is test scaffolding; the role never makes one.
+    - name: Copy the signing key to a root-only file for the check
+      ansible.builtin.copy:
+        src: /etc/branchleft/media-backup-manifest-signing-key
+        dest: /run/media-backup-verify-key
+        remote_src: true
+        owner: root
+        group: root
+        mode: '0600'
+      no_log: true
+      diff: false
+
+    - name: Derive the public key from the copy
+      ansible.builtin.command:
+        argv:
+          - ssh-keygen
+          - -y
+          - -f
+          - /run/media-backup-verify-key
+      register: media_backup_verify_key_derived
+      changed_when: false
+      no_log: true
+      diff: false
+
+    - name: Remove the root-only copy
+      ansible.builtin.file:
+        path: /run/media-backup-verify-key
+        state: absent
+      no_log: true
+      diff: false
+
+    - name: Read the published public half
+      ansible.builtin.slurp:
+        src: /etc/branchleft/media-backup-manifest-signing-key.pub
+      register: media_backup_verify_key_published
+      no_log: true
+      diff: false
+
+    - name: Assert the published public half is the ed25519 key derived from the signing key
+      ansible.builtin.assert:
+        that:
+          - (media_backup_verify_key_published.content | b64decode | trim) == (media_backup_verify_key_derived.stdout | trim)
+          - (media_backup_verify_key_derived.stdout | trim).startswith('ssh-ed25519 ')
+        quiet: true
+        fail_msg: The published public half is not the ed25519 key of the manifest signing key.
+      no_log: true
+
     - name: Read the timer
       ansible.builtin.systemd_service:
         name: branchleft-media-backup.timer
