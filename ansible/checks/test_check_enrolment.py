@@ -20,6 +20,7 @@ from check_enrolment import (
     CONTROL_PLANE_PROVISIONING_KEY,
     DEMO_LIFECYCLE_BROKER_URL_KEY,
     HEALTH_COLLECTOR_HOSTS_KEY,
+    HOST_AGE_IDENTITY_KEY,
     HOST_TLS_HOSTS,
     HOST_TLS_KEY,
     JUMP_HOSTS,
@@ -1716,6 +1717,7 @@ class Sabotage(unittest.TestCase):
                     CONTROL_PLANE_BACKUP_TIMER_KEY,
                     CONTROL_PLANE_PROVISIONING_KEY,
                     DEMO_LIFECYCLE_BROKER_URL_KEY,
+                    HOST_AGE_IDENTITY_KEY,
                     HEALTH_COLLECTOR_HOSTS_KEY,
                     "pull_trigger_steps",
                     *RING_CONTROLLER_TEXT_KEYS,
@@ -1861,6 +1863,7 @@ class Sabotage(unittest.TestCase):
                         CONTROL_PLANE_BACKUP_TIMER_KEY,
                         CONTROL_PLANE_PROVISIONING_KEY,
                         HEALTH_COLLECTOR_HOSTS_KEY,
+                        HOST_AGE_IDENTITY_KEY,
                     )
                 )
                 | RING_CONTROLLER_OPTIONAL_TEXT_KEYS
