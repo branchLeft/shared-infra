@@ -427,6 +427,34 @@
       "name": "branchleft-demo-edge.service",
       "reason": "not started on demo1 until the owner's go-live places /etc/branchleft/demo-edge/Caddyfile: the demo1_edge role writes the unit with ConditionPathExists on that file, so systemd skips it while the file is absent; ls -l on that path settles it",
       "file": "ansible/roles/demo1_edge/templates/branchleft-demo-edge.service.j2"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-listed-image-push.service",
+      "reason": "off on ops1: ops1_image_push_command defaults to an empty list and no owner file sets it, so the role writes the service and holds the timer off; nothing else starts this service, and its ConditionPathExists is the key the role makes",
+      "file": "ansible/roles/ops1_image_push/defaults/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-listed-image-push.timer",
+      "reason": "off on ops1: ops1_image_push_command defaults to an empty list and no owner file sets it, so the role writes the timer and holds it off until a command is set",
+      "file": "ansible/roles/ops1_image_push/defaults/main.yml"
+    },
+    {
+      "host": "demo1",
+      "kind": "unit",
+      "name": "branchleft-image-settle.service",
+      "reason": "off on demo1: demo1_image_settle_enabled defaults to false and no owner file sets it, so the role writes the service and holds the timer off; nothing else starts this service",
+      "file": "ansible/roles/demo1_image_settle/defaults/main.yml"
+    },
+    {
+      "host": "demo1",
+      "kind": "unit",
+      "name": "branchleft-image-settle.timer",
+      "reason": "off on demo1: demo1_image_settle_enabled defaults to false and no owner file sets it, so the role writes the timer and holds it off until the owner switches it on",
+      "file": "ansible/roles/demo1_image_settle/defaults/main.yml"
     }
   ]
 }
