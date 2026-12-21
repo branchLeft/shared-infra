@@ -217,9 +217,13 @@ class BothSwitchesTests(unittest.TestCase):
 
         document = merge(controller, approval)
         services = cast("Task", document["services"])
-        self.assertIn(SOCKET_MOUNT, services["db"]["volumes"])
-        self.assertEqual([f"{KEY}:{MOUNT_TARGET}:ro"], services["provisioning"]["volumes"])
-        self.assertEqual("on", services["provisioning"]["environment"]["APPROVAL_SIGNING_ENABLED"])
+        db = cast("Task", services["db"])
+        provisioning = cast("Task", services["provisioning"])
+        self.assertIn(SOCKET_MOUNT, cast("list[str]", db["volumes"]))
+        self.assertEqual([f"{KEY}:{MOUNT_TARGET}:ro"], provisioning["volumes"])
+        self.assertEqual(
+            "on", cast("Task", provisioning["environment"])["APPROVAL_SIGNING_ENABLED"]
+        )
 
 
 if __name__ == "__main__":
