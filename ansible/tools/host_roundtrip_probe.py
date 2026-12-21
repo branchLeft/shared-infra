@@ -58,6 +58,9 @@ CONFIG_HASH_LENGTH: Final = 12
 # A volume Docker named itself: 64 hex digits.
 ANONYMOUS_VOLUME: Final = re.compile(r"[0-9a-f]{64}\Z")
 ANONYMOUS_LABEL: Final = "com.docker.volume.anonymous"
+# The rootfs Docker mounts for a container is named by the container's id, which is random per
+# container. The compared key names it by what the container is instead.
+ROOTFS_ID: Final = re.compile(r"/var/lib/docker/rootfs/overlayfs/(?P<id>[0-9a-f]{64})(?=/|\Z)")
 JOINED_CONTAINER: Final = "container:"
 JOINED_ID_PREFIX: Final = re.compile(r"[0-9a-f]{12,}\Z")
 NAME_KEY: Final = "name:"
@@ -354,19 +357,46 @@ def unreadable(error: OSError) -> None:
     raise CaptureError(f"cannot list {error.filename}: {error.strerror}")
 
 
-def walk(roots: Iterable[str], policy: Policy | None = None) -> dict[str, str]:
+def left_out_file(path: str, policy: Policy) -> bool:
+    """Return True for an excluded path that is a file (or link): the capture holds nothing for it.
+    An excluded directory is still listed, as its own entry, and what is under it is pruned."""
+    return path in policy.excluded and not os.path.isdir(path)
+
+
+def compared(path: str, container_keys: Mapping[str, str]) -> str:
+    """Return the path as it is compared: a container's rootfs named by what the container is, when
+    the capture knows the container. An id it does not know stays as it is, so a rootfs left
+    behind by a removed container still differs."""
+    match = ROOTFS_ID.search(path)
+    if match is None or match.group("id") not in container_keys:
+        return path
+    start, end = match.span("id")
+    return path[:start] + container_keys[match.group("id")] + path[end:]
+
+
+def walk(
+    roots: Iterable[str],
+    policy: Policy | None = None,
+    container_keys: Mapping[str, str] | None = None,
+) -> dict[str, str]:
     """Return `file:PATH` for every path under the roots, as the policy captures it."""
     policy = make_policy() if policy is None else policy
+    keys: Mapping[str, str] = {} if container_keys is None else container_keys
     found: dict[str, str] = {}
     for root in roots:
         for current, dirs, files in os.walk(root, followlinks=False, onerror=unreadable):
             for name in [*dirs, *files]:
                 path = os.path.join(current, name)
+                if left_out_file(path, policy):
+                    continue
                 how = treatment(path, policy)
                 described = describe(path, content=how == "full")
                 if described is None or (how == "dirs" and not described.startswith("dir ")):
                     continue
-                found[f"file:{path}"] = described
+                key = f"file:{compared(path, keys)}"
+                if key in found:
+                    raise CaptureError(f"two paths are compared as {key}")
+                found[key] = described
             dirs[:] = [d for d in dirs if not pruned(os.path.join(current, d), policy)]
     return found
 
@@ -866,23 +896,29 @@ def image_entries(records: Sequence[object]) -> dict[str, str]:
     return numbered(pairs)
 
 
-def volume_line(path: str) -> tuple[str, int] | None:
+def volume_line(path: str, policy: Policy | None = None) -> tuple[str, int] | None:
     """Describe one path under a volume and give the bytes it will read, or None when it goes
-    while it is read. A regular file's bytes are hashed in blocks, never held."""
+    while it is read or the policy leaves it out. A regular file's bytes are hashed in blocks,
+    never held; a names-only file is named with mode and owner and its bytes are not read."""
+    policy = make_policy() if policy is None else policy
+    if left_out_file(path, policy):
+        return None
     try:
         info = os.lstat(path)
-        size = info.st_size if stat.S_ISREG(info.st_mode) else 0
-        return describe_now(path, content=True), size
+        full = treatment(path, policy) == "full"
+        size = info.st_size if full and stat.S_ISREG(info.st_mode) else 0
+        return describe_now(path, content=full), size
     except (FileNotFoundError, VanishedError):
         return None
     except OSError as error:
         raise CaptureError(f"cannot read {path}: {error.strerror}") from error
 
 
-def volume_listing(root: str) -> str:
+def volume_listing(root: str, policy: Policy | None = None) -> str:
     """Return a fingerprint of everything under a volume: a hash of every path with its type, mode,
     owner and size and the sha256 of each regular file, and the number of entries. A volume with
     more than VOLUME_MAX_ENTRIES entries or VOLUME_MAX_BYTES of files is refused, not sized."""
+    policy = make_policy() if policy is None else policy
     sha = hashlib.sha256()
     count = 0
     total = 0
@@ -890,7 +926,7 @@ def volume_listing(root: str) -> str:
         dirs.sort()
         for name in sorted([*dirs, *files]):
             path = os.path.join(current, name)
-            described = volume_line(path)
+            described = volume_line(path, policy)
             if described is None:
                 continue
             line, size = described
@@ -930,6 +966,7 @@ def volume_entries(
     records: Sequence[object],
     containers: Sequence[object] = (),
     targets: Mapping[str, str] | None = None,
+    policy: Policy | None = None,
 ) -> dict[str, str]:
     """Return `volume:NAME` with its driver, compose project, the names of all its labels and a
     hash of their values, a fingerprint of its files and a hash of its driver options. A volume
@@ -943,7 +980,7 @@ def volume_entries(
         name = must(record, "volume", "Name")
         driver = token(must(record, "volume", "Driver"))
         listing = (
-            volume_listing(must(record, "volume", "Mountpoint"))
+            volume_listing(must(record, "volume", "Mountpoint"), policy)
             if driver == "local"
             else "not-read"
         )
@@ -1015,7 +1052,10 @@ def compose_entries(
 
 
 def docker_layer(
-    mode: str, named: Collection[str] = (), group_generated: bool = True
+    mode: str,
+    named: Collection[str] = (),
+    group_generated: bool = True,
+    policy: Policy | None = None,
 ) -> dict[str, str]:
     """Return the Docker layer: `docker:layer` and, where there is a daemon, one entry for each
     container, image, volume, network and compose project.
@@ -1050,21 +1090,38 @@ def docker_layer(
         LAYER_KEY: LAYER_PRESENT,
         **container_entries(containers, named, group_generated, volume_kinds(volumes)),
         **image_entries(images),
-        **volume_entries(volumes, containers, targets),
+        **volume_entries(volumes, containers, targets, policy),
         **network_entries(networks, targets),
         **compose_entries(containers, volumes, networks),
     }
 
 
+def rootfs_keys(policy: Policy) -> dict[str, str]:
+    """Return, for each container this host has, its rootfs id (the id Docker names its rootfs
+    directory by, which is the container's own id) and what the capture calls that container."""
+    wait_for_daemon()
+    targets = container_targets(
+        read_containers(), policy.docker_named, policy.docker_group_generated
+    )
+    return {key: what for key, what in targets.items() if not key.startswith(NAME_KEY)}
+
+
 def capture(policy: Policy) -> dict[str, str]:
     """Return the whole state."""
+    expects_daemon = policy.docker_layer != MODE_STAND_IN and docker_installed()
+    keys = rootfs_keys(policy) if expects_daemon else {}
     return {
-        **require(walk(["/"], policy), "files"),
+        **require(walk(["/"], policy, keys), "files"),
         **units(),
         **packages(),
         **accounts("/etc/passwd", "user"),
         **accounts("/etc/group", "group"),
-        **docker_layer(policy.docker_layer, policy.docker_named, policy.docker_group_generated),
+        **docker_layer(
+            policy.docker_layer,
+            policy.docker_named,
+            policy.docker_group_generated,
+            policy,
+        ),
     }
 
 

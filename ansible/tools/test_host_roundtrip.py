@@ -640,7 +640,10 @@ class ProbeTest(unittest.TestCase):
         # The file walk is stood in for: unpatched it hashes every file of the machine the test
         # runs on, which on a CI runner takes minutes and has nothing to do with the failure.
         with (
-            mock.patch.object(probe, "walk", lambda roots, policy=None: {"file:/x": "file"}),
+            mock.patch.object(
+                probe, "walk", lambda roots, policy=None, keys=None: {"file:/x": "file"}
+            ),
+            mock.patch.object(probe, "rootfs_keys", lambda policy: {}),
             mock.patch.object(subprocess, "run", commands(files=(1, ""))),
             mock.patch.object(sys, "stderr", err),
             mock.patch.object(sys, "stdout", out),
@@ -1445,6 +1448,114 @@ class MainTest(unittest.TestCase):
         self.assertEqual(code, 3)
         data = json.loads((directory / "result.json").read_text(encoding="utf-8"))
         self.assertEqual((data["verdict"], data["reason"]), ("not proven", "the capture is empty"))
+
+
+class RuntimeFilesTest(unittest.TestCase):
+    """The round trip's volume and rootfs listings: a file the container writes at runtime may
+    differ in content, its rootfs may be named by what the container is, and a real leftover is
+    still seen in both."""
+
+    ID_A = "a" * 64
+    ID_B = "b" * 64
+    ID_C = "c" * 64
+
+    def tree(self, files: Mapping[str, str]) -> Path:
+        root = Path(tempfile.mkdtemp())
+        for rel, text in files.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(text, encoding="utf-8")
+        return root
+
+    def volume(self, runtime: str, leftover: bool = False) -> tuple[str, probe.Policy]:
+        files = {"caddy/instance.uuid": runtime, "caddy/Caddyfile": "site"}
+        if leftover:
+            files["caddy/leftover.conf"] = "a real leftover"
+        root = self.tree(files)
+        policy = probe.make_policy({"names_only_trees": [f"{root}/caddy/instance.uuid"]})
+        return str(root), policy
+
+    def test_a_runtime_file_that_differs_in_content_is_green_without_a_leftover(self) -> None:
+        one, one_policy = self.volume("id-one")
+        two, two_policy = self.volume("id-two")
+        self.assertEqual(
+            probe.volume_listing(one, one_policy), probe.volume_listing(two, two_policy)
+        )
+
+    def test_a_real_leftover_in_a_volume_is_red_even_with_the_runtime_rule(self) -> None:
+        one, one_policy = self.volume("id-one")
+        two, two_policy = self.volume("id-two", leftover=True)
+        self.assertNotEqual(
+            probe.volume_listing(one, one_policy), probe.volume_listing(two, two_policy)
+        )
+
+    def test_a_names_only_file_is_named_and_its_bytes_are_not_read(self) -> None:
+        root, policy = self.volume("id-one")
+        line = probe.volume_line(f"{root}/caddy/instance.uuid", policy)
+        self.assertIsNotNone(line)
+        assert line is not None
+        self.assertRegex(line[0], r"^file 0\d+ \d+:\d+$")
+        self.assertEqual(line[1], 0)
+
+    def test_an_excluded_file_is_left_out_and_a_sibling_database_is_not(self) -> None:
+        root = self.tree({"volumes/metadata.db": "one", "volumes/other.db": "one"})
+        policy = probe.make_policy({"excluded_trees": [f"{root}/volumes/metadata.db"]})
+        found = probe.walk([str(root)], policy)
+        self.assertNotIn(f"file:{root}/volumes/metadata.db", found)
+        self.assertIn(f"file:{root}/volumes/other.db", found)
+
+    def rootfs(self, container: str, extra: str = "") -> Path:
+        files = {f"var/lib/docker/rootfs/overlayfs/{container}/usr/share/zoneinfo/UTC": "utc"}
+        if extra:
+            files[f"var/lib/docker/rootfs/overlayfs/{container}/{extra}"] = "leftover"
+        return self.tree(files)
+
+    def snapshot(self, root: Path, keys: Mapping[str, str] | None) -> dict[str, str]:
+        found = probe.walk([str(root)], None, keys)
+        return {key.replace(str(root), "ROOT"): value for key, value in found.items()}
+
+    def test_a_rootfs_is_named_by_its_container_so_a_new_id_is_green(self) -> None:
+        control = self.rootfs(self.ID_A)
+        returned = self.rootfs(self.ID_B)
+        self.assertEqual(
+            self.snapshot(control, {self.ID_A: "edge-crowdsec-1"}),
+            self.snapshot(returned, {self.ID_B: "edge-crowdsec-1"}),
+        )
+        self.assertTrue(
+            any(
+                key.startswith("file:ROOT/var/lib/docker/rootfs/overlayfs/edge-crowdsec-1/")
+                for key in self.snapshot(control, {self.ID_A: "edge-crowdsec-1"})
+            )
+        )
+
+    def test_a_real_leftover_in_a_rootfs_is_red(self) -> None:
+        control = self.rootfs(self.ID_A)
+        returned = self.rootfs(self.ID_B, extra="etc/leftover.conf")
+        self.assertNotEqual(
+            self.snapshot(control, {self.ID_A: "edge-crowdsec-1"}),
+            self.snapshot(returned, {self.ID_B: "edge-crowdsec-1"}),
+        )
+
+    def test_a_rootfs_of_an_id_no_container_has_stays_by_id_and_is_red(self) -> None:
+        control = self.rootfs(self.ID_A)
+        returned = self.rootfs(self.ID_C)
+        # The returned host's container is not one the capture knows, so its id stays in the key.
+        self.assertNotEqual(
+            self.snapshot(control, {self.ID_A: "edge-crowdsec-1"}),
+            self.snapshot(returned, {}),
+        )
+        self.assertTrue(
+            any(f"/overlayfs/{self.ID_C}/" in key for key in self.snapshot(returned, {}))
+        )
+
+    def test_two_paths_that_compare_as_one_key_refuse_the_capture(self) -> None:
+        root = self.tree(
+            {
+                f"var/lib/docker/rootfs/overlayfs/{self.ID_A}/x": "one",
+                f"var/lib/docker/rootfs/overlayfs/{self.ID_B}/x": "two",
+            }
+        )
+        with self.assertRaisesRegex(probe.CaptureError, "compared as"):
+            probe.walk([str(root)], None, {self.ID_A: "same", self.ID_B: "same"})
 
 
 if __name__ == "__main__":
