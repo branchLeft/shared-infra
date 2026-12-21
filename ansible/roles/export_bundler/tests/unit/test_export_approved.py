@@ -1,4 +1,4 @@
-"""The approved-export verb: the approval document, its checks, the replay record, the gate's argv.
+"""The approved-export verb: attempt first, slot record, approval document, gate.
 
 The bundler is not run: a stand-in runner records what it was given. The document arrives on stdin,
 as the forced command receives it from the controller's pinned connection.
@@ -10,17 +10,20 @@ import datetime
 import json
 import os
 import stat
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 
 import export_entry as entry
 from export_entry import RefusalError
 from test_export_entry import RECIPIENT, Recorder, Scratch
 
+UTC = datetime.timezone.utc  # noqa: UP017 - the host Python is 3.9, where datetime.UTC does not exist
 SLOT = "demo-3"
-UTC = datetime.timezone.utc  # noqa: UP017 - the host Python is 3.9
+DEMO_ID = "demo-uuid-3"
+PORT = 18123
+ATTEMPT = "attempt-0001"
 NOW = datetime.datetime(2026, 12, 20, 12, 0, 0, tzinfo=UTC)
-COMMAND = f"export-approved {SLOT} 2027-03-01 18123"
+COMMAND = f"export-approved {SLOT} {ATTEMPT} 2027-03-01"
 OTHER_RECIPIENT = "age1" + "p" * 58
 
 
@@ -29,10 +32,12 @@ def stamp(moment: datetime.datetime) -> str:
 
 
 def document(**changes: object) -> dict[str, object]:
-    """A valid approval document for SLOT, with any field replaced by `changes`."""
+    """A valid approval document for SLOT and ATTEMPT, with any field replaced by `changes`."""
     doc: dict[str, object] = {
         "slug": SLOT,
+        "demo_id": DEMO_ID,
         "promotion_id": "promo-2026-12-20a",
+        "attempt_id": ATTEMPT,
         "consent_record_id": "consent/2026-12-19#4",
         "consent_recorded_at": stamp(NOW - datetime.timedelta(hours=3)),
         "approval_id": "approval-88",
@@ -49,17 +54,46 @@ def raw_of(doc: Mapping[str, object] | bytes) -> bytes:
 
 
 class Approved(Scratch):
-    """The approved verb served on the scratch tree, with the verb switched on."""
+    """The approved verb on the scratch tree, switched on, with the slot's own record in place."""
 
     def setUp(self) -> None:
         super().setUp()
         self.paths = replace(self.paths, approved_enabled=True)
         self.runner = Recorder(status=0)
+        self.reads: list[int] = []
+        self.write_record({SLOT: {"demo_id": DEMO_ID, "port": PORT}})
 
-    def send(self, doc: Mapping[str, object] | bytes, command: str = COMMAND) -> int:
+    def write_record(self, records: object, mode: int = 0o600) -> None:
+        path = os.path.join(self.paths.state_dir, entry.SLOT_RECORDS_NAME)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(records if isinstance(records, str) else json.dumps(records))
+        os.chmod(path, mode)
+
+    def reader(self, doc: Mapping[str, object] | bytes) -> Callable[[int], bytes]:
+        def read(limit: int) -> bytes:
+            self.reads.append(limit)
+            return raw_of(doc)[:limit]
+
+        return read
+
+    def next_attempt(self) -> str:
+        self.attempts = getattr(self, "attempts", 0) + 1
+        return f"attempt-{self.attempts:04d}"
+
+    def send(
+        self,
+        doc: Mapping[str, object] | bytes,
+        attempt: str | None = None,
+        command: str | None = None,
+    ) -> int:
+        attempt = attempt or self.next_attempt()
+        if isinstance(doc, Mapping) and doc.get("attempt_id") == ATTEMPT:
+            doc = {**doc, "attempt_id": attempt}
+        if command is None:
+            command = f"export-approved {SLOT} {attempt} 2027-03-01"
         return entry.serve_approved(
             {"SSH_ORIGINAL_COMMAND": command},
-            lambda limit: raw_of(doc)[:limit],
+            self.reader(doc),
             self.paths,
             self.runner,
             self.log.append,
@@ -67,36 +101,35 @@ class Approved(Scratch):
         )
 
     def refused(
-        self, reason: str, doc: Mapping[str, object] | bytes, command: str = COMMAND
+        self,
+        reason: str,
+        doc: Mapping[str, object] | bytes,
+        attempt: str | None = None,
+        command: str | None = None,
     ) -> None:
         calls_before = len(self.runner.calls)
         with self.assertRaises(RefusalError) as caught:
-            self.send(doc, command)
+            self.send(doc, attempt, command)
         self.assertEqual(caught.exception.reason, reason)
         self.assertEqual(len(self.runner.calls), calls_before)
 
 
 class SwitchedOff(Approved):
-    def test_off_by_default_and_refuses_before_reading(self) -> None:
+    def test_off_by_default_and_refuses_before_anything(self) -> None:
         self.assertFalse(entry.Paths().approved_enabled)
         paths = replace(self.paths, approved_enabled=False)
-        reads: list[int] = []
-
-        def reader(limit: int) -> bytes:
-            reads.append(limit)
-            return b"{}"
-
         with self.assertRaises(RefusalError) as caught:
             entry.serve_approved(
                 {"SSH_ORIGINAL_COMMAND": COMMAND},
-                reader,
+                self.reader(document()),
                 paths,
                 self.runner,
                 self.log.append,
                 lambda: NOW,
             )
         self.assertEqual(caught.exception.reason, "not-enabled")
-        self.assertEqual(reads, [])
+        self.assertEqual(self.reads, [])
+        self.assertFalse(os.path.exists(os.path.join(self.paths.state_dir, entry.ATTEMPTS_DIR)))
 
 
 class GoodDocument(Approved):
@@ -110,39 +143,84 @@ class GoodDocument(Approved):
             return argv[argv.index(flag) + 1]
 
         self.assertEqual(value("--approval-slug"), SLOT)
+        self.assertEqual(value("--approval-demo-id"), DEMO_ID)
+        self.assertEqual(value("--approval-attempt"), ATTEMPT)
         self.assertEqual(value("--approval-promotion"), "promo-2026-12-20a")
         self.assertEqual(value("--approval-recipient"), RECIPIENT)
         self.assertEqual(value("--age-recipient"), RECIPIENT)
         self.assertEqual(value("--grant-reference"), "consent/2026-12-19#4")
 
-    def test_the_document_is_recorded_root_only_under_the_promotion(self) -> None:
+    def test_the_port_comes_from_the_slot_record_not_the_request(self) -> None:
         self.send(document())
-        record = os.path.join(self.paths.state_dir, "approvals", "promo-2026-12-20a.json")
+        argv = self.runner.calls[0][0]
+        self.assertEqual(argv[argv.index("--loopback-port") + 1], str(PORT))
+
+    def test_the_attempt_is_recorded_root_only_and_synced_with_the_slot(self) -> None:
+        self.send(document())
+        record = os.path.join(self.paths.state_dir, entry.ATTEMPTS_DIR, ATTEMPT)
         self.assertEqual(stat.S_IMODE(os.stat(record).st_mode), 0o600)
-        with open(record, "rb") as handle:
-            self.assertEqual(json.loads(handle.read()), document())
+        with open(record, encoding="utf-8") as handle:
+            self.assertIn(f"slot={SLOT}", handle.read())
 
 
-class Replay(Approved):
-    def test_a_promotion_used_before_is_refused_and_nothing_runs(self) -> None:
-        self.send(document())
-        self.assertEqual(len(self.runner.calls), 1)
-        self.refused("replayed", document())
-        self.assertEqual(len(self.runner.calls), 1)
+class Attempts(Approved):
+    def test_an_attempt_used_before_is_refused_before_anything_is_read(self) -> None:
+        self.send(document(), attempt=ATTEMPT)
+        self.reads.clear()
+        self.refused("replayed", document(), attempt=ATTEMPT)
+        self.assertEqual(self.reads, [])
 
-    def test_a_run_that_fails_still_uses_the_promotion(self) -> None:
+    def test_a_retry_is_a_new_attempt_under_the_same_approval(self) -> None:
+        self.send(document(), attempt=ATTEMPT)
+        self.assertEqual(self.send(document(), attempt="attempt-0002"), 0)
+        self.assertEqual(len(self.runner.calls), 2)
+
+    def test_a_refused_document_still_uses_its_attempt(self) -> None:
+        self.refused("wrong-demo", document(slug="demo-4"), attempt=ATTEMPT)
+        self.refused("replayed", document(), attempt=ATTEMPT)
+
+    def test_a_run_that_fails_still_uses_the_attempt(self) -> None:
         self.runner = Recorder(status=1)
-        self.assertEqual(self.send(document()), 1)
+        self.assertEqual(self.send(document(), attempt=ATTEMPT), 1)
         self.runner = Recorder(status=0)
-        self.refused("replayed", document())
+        self.refused("replayed", document(), attempt=ATTEMPT)
+
+
+class SlotRecord(Approved):
+    def test_a_missing_slot_record_refuses_before_the_attempt_is_recorded(self) -> None:
+        os.remove(os.path.join(self.paths.state_dir, entry.SLOT_RECORDS_NAME))
+        self.refused("no-slot-record", document())
+        self.assertFalse(os.path.exists(os.path.join(self.paths.state_dir, entry.ATTEMPTS_DIR)))
+
+    def test_a_record_for_another_slot_is_no_record_for_this_one(self) -> None:
+        self.write_record({"demo-4": {"demo_id": DEMO_ID, "port": PORT}})
+        self.refused("no-slot-record", document())
+
+    def test_a_record_that_is_not_root_only_is_refused(self) -> None:
+        self.write_record({SLOT: {"demo_id": DEMO_ID, "port": PORT}}, mode=0o644)
+        self.refused("no-slot-record", document())
+
+    def test_a_port_out_of_range_or_a_duplicate_key_is_refused(self) -> None:
+        self.write_record({SLOT: {"demo_id": DEMO_ID, "port": 80}})
+        self.refused("no-slot-record", document())
+        self.write_record('{"demo-3": {"demo_id": "a", "demo_id": "b", "port": 18123}}')
+        self.refused("no-slot-record", document())
+
+    def test_a_request_cannot_carry_a_port(self) -> None:
+        self.refused(
+            "bad-command", document(), command=f"export-approved {SLOT} {ATTEMPT} 2027-03-01 {PORT}"
+        )
 
 
 class WrongDemo(Approved):
     def test_a_document_for_another_demo_is_refused(self) -> None:
         self.refused("wrong-demo", document(slug="demo-4"))
 
-    def test_a_slug_with_a_space_is_refused(self) -> None:
-        self.refused("wrong-demo", document(slug="demo-3 "))
+    def test_a_document_with_another_demo_id_is_refused(self) -> None:
+        self.refused("wrong-demo", document(demo_id="demo-uuid-9"))
+
+    def test_a_document_for_another_attempt_is_refused(self) -> None:
+        self.refused("wrong-attempt", {**document(), "attempt_id": "attempt-0009"}, attempt=ATTEMPT)
 
 
 class Expiry(Approved):
@@ -169,7 +247,7 @@ class Expiry(Approved):
 
 class Keys(Approved):
     def test_another_well_formed_key_is_accepted_by_shape(self) -> None:
-        # Shape only: the approval record is what names the key, and the gate checks it there.
+        # Shape only: the approval names the key, and the gate checks it there.
         self.assertEqual(self.send(document(recipient=OTHER_RECIPIENT)), 0)
         self.assertIn(OTHER_RECIPIENT, self.runner.calls[0][0])
 
@@ -194,7 +272,7 @@ class Keys(Approved):
 class Shape(Approved):
     def test_a_missing_field_is_refused(self) -> None:
         doc = document()
-        del doc["approval_id"]
+        del doc["demo_id"]
         self.refused("bad-document", doc)
 
     def test_an_extra_field_is_refused(self) -> None:
@@ -209,15 +287,16 @@ class Shape(Approved):
     def test_an_oversized_document_is_refused(self) -> None:
         self.refused("document-too-long", b" " * (entry.MAX_DOCUMENT_BYTES + 1))
 
-    def test_a_bad_command_is_refused_before_the_document_is_read(self) -> None:
-        self.refused("bad-command", document(), command=f"export-approved {SLOT} 2027-03-01 80")
+    def test_a_bad_command_or_attempt_is_refused(self) -> None:
         self.refused("no-command", document(), command="")
+        self.refused("bad-command", document(), command=f"export-approved {SLOT} x 2027-03-01")
+        self.refused("bad-date", document(), command=f"export-approved {SLOT} {ATTEMPT} 2027-02-30")
 
 
 class Ready(Approved):
-    def test_no_bundler_means_nothing_is_recorded(self) -> None:
+    def test_no_bundler_means_nothing_runs(self) -> None:
         os.remove(os.path.join(self.root, "bundler", "dist", "cli.js"))
         with self.assertRaises(RefusalError) as caught:
             self.send(document())
         self.assertEqual(caught.exception.reason, "no-bundler")
-        self.assertFalse(os.path.exists(os.path.join(self.paths.state_dir, "approvals")))
+        self.assertEqual(self.runner.calls, [])
