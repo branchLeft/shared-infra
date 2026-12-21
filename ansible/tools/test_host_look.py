@@ -2119,6 +2119,9 @@ ROLE_UNIT_INSTALLED_AS = {
     # node_exporter's unit file is named for the package; the role's `node_exporter_unit_path`
     # installs it as node_exporter.service.
     "node-exporter.service": "node_exporter.service",
+    # The export bundler's sweep templates are installed as branchleft-export-sweep.*.
+    "export-sweep.service": "branchleft-export-sweep.service",
+    "export-sweep.timer": "branchleft-export-sweep.timer",
 }
 
 
