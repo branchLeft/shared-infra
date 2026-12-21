@@ -170,5 +170,65 @@ class OverrideRenderTests(unittest.TestCase):
         self.assertEqual([f"{KEY}:{MOUNT_TARGET}:ro"], service["volumes"])
 
 
+SOCKET_OVERRIDE = (
+    ROLE.parents[2] / "hetzner" / "control-plane" / "stack" / "controller" / "compose.override.yml"
+)
+SOCKET_MOUNT = "/var/lib/branchleft/control-plane-db-socket:/run/controller-socket"
+
+
+class BothSwitchesTests(unittest.TestCase):
+    """Both switches on at once: the one compose override Compose reads must keep both mounts.
+
+    The controller's socket override and the approval-signing override are delivered to the same
+    path (Compose merges only compose.override.yml when no -f is given), so the approval write must
+    carry the socket mount too, or the database never mounts the socket directory.
+    """
+
+    def test_the_approval_write_is_built_from_the_controllers_override_when_its_switch_is_on(
+        self,
+    ) -> None:
+        tasks = _load(TASKS)
+        built = [
+            t
+            for t in tasks
+            if "control_plane_override_document" in str(t)
+            and "control_plane_controller_override_source" in str(t)
+            and "combine" in str(t)
+        ]
+        self.assertEqual(1, len(built), "one task builds the merged override from both features")
+        self.assertIn("control_plane_controller_socket_enabled", str(built[0]))
+
+    def test_the_approval_remove_keeps_the_controllers_override_when_its_switch_is_on(self) -> None:
+        tasks = _load(TASKS)
+        remove = [t for t in tasks if _module(t)[1].get("state") == "absent"]
+        self.assertEqual(1, len(remove))
+        self.assertIn("control_plane_controller_socket_enabled", str(remove[0].get("when")))
+
+    def test_merged_document_keeps_both_mounts_and_the_switch(self) -> None:
+        controller = cast(
+            "Task", YAML(typ="safe").load(SOCKET_OVERRIDE.read_text(encoding="utf-8"))
+        )
+        approval = OverrideRenderTests().render()
+
+        def merge(base: Task, extra: Task) -> Task:
+            out = dict(base)
+            for key, value in extra.items():
+                if isinstance(value, dict) and isinstance(out.get(key), dict):
+                    out[key] = merge(cast("Task", out[key]), cast("Task", value))
+                else:
+                    out[key] = value
+            return out
+
+        document = merge(controller, approval)
+        services = cast("Task", document["services"])
+        db = cast("Task", services["db"])
+        provisioning = cast("Task", services["provisioning"])
+        self.assertIn(SOCKET_MOUNT, cast("list[str]", db["volumes"]))
+        self.assertEqual([f"{KEY}:{MOUNT_TARGET}:ro"], provisioning["volumes"])
+        self.assertEqual(
+            "on", cast("Task", provisioning["environment"])["APPROVAL_SIGNING_ENABLED"]
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
