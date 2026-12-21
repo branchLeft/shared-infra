@@ -5,8 +5,9 @@ argument_specs:
     description: >-
       When the owner has turned it on for the host, makes the host's age identity once, root-only,
       with age-keygen, and never over an existing one. The identity is never printed, read back or
-      copied. Only the public half is published, at the fixed path host-look reads. With the switch
-      false the role includes no task. Runs under --check: the key tasks are skipped there.
+      copied. It is read only by age, to open values sealed to it, which are written root-only. Only the
+      public half is published, at the fixed path host-look reads. With the switch false the role
+      includes no task. Runs under --check: the key tasks are skipped there.
     author: branchLeft
     options:
       host_age_identity_enabled:
@@ -34,6 +35,16 @@ argument_specs:
         required: false
         default: age
         description: The Debian package that provides age-keygen.
+      host_age_identity_work_dir:
+        type: str
+        required: false
+        default: /run/branchleft-sealed-work
+        description: Root-only folder in memory where sealed values are decrypted; removed before the role ends.
+      host_age_identity_stage_dir:
+        type: str
+        required: false
+        default: /etc/branchleft/sealed/.staging
+        description: Root-only folder beside the destinations where a value is made with its final attributes and renamed into place.
       host_age_identity_owner:
         type: str
         required: false
@@ -44,3 +55,11 @@ argument_specs:
         required: false
         default: root
         description: Group of the identity and its published public half.
+      host_age_identity_sealed:
+        type: list
+        required: false
+        default: []
+        description: >-
+          Values sealed to this host, one entry each with name, src (age ciphertext under the role's
+          files/), dest (/etc/branchleft/sealed/<name>), owner, group and mode from the closed list. The
+          file's own first line states an access word that must equal the entry's group.

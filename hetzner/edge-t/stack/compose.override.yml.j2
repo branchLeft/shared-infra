@@ -1,0 +1,39 @@
+# A partial override: it adds the certificate check (odask) to the edge stack's Compose project and
+# changes no service of compose.yml. The edge_stack role renders this template to compose.override.yml
+# beside compose.yml only while its switch edge_stack_odask_enabled is true (ansible/roles/edge_stack/
+# vars/main.yml); off, the file is not placed and Compose never reads it. Compose merges a file of this
+# name by itself, so the image is pinned by digest here as in compose.yml: the odask image ghost-platform's
+# odask-image workflow published and attested on main (run 47441970002, 4 Dec 2026), whose source has not
+# changed since.
+#
+# The service sits on its own internal network, at a fixed address, and publishes no port. Caddy joins
+# that network too, so Caddy reaches odask:9000 (the Caddyfile's on_demand_tls ask line) and nothing else
+# does. The configuration comes from the same values the program and the zone file use:
+# edge_stack_entry_zones (platformZone, ownedDomains), so the names are stated once.
+services:
+  odask:
+    image: ghcr.io/branchleft/odask@sha256:92ed49da64fe3d3664ea77d47e43440058ac46e30d3091d22d8ff0dfac599840
+    restart: unless-stopped
+    mem_limit: 128m
+    cpu_shares: 64
+    environment:
+      BIND_HOST: '{{ edge_stack_odask_address }}'
+      PORT: '9000'
+      DESCRIPTOR_DIR: /descriptors
+      BASE_DOMAIN: '{{ edge_stack_entry_zones.platformZone }}'
+      OWNED_DOMAINS: '{{ edge_stack_entry_zones.ownedDomains | join(",") }}'
+    volumes:
+      - /var/lib/branchleft/edge-descriptors:/descriptors:ro
+    networks:
+      odask:
+        ipv4_address: '{{ edge_stack_odask_address }}'
+  caddy:
+    networks:
+      default: {}
+      odask: {}
+networks:
+  odask:
+    internal: true
+    ipam:
+      config:
+        - subnet: '{{ edge_stack_odask_subnet }}'

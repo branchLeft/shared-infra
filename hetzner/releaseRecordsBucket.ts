@@ -190,14 +190,17 @@ export function renderReleaseRecordsPolicy(bucket: string, keys: ReleaseRecordKe
   );
 }
 
-/** See releaseRecordsBucket.comments.md, block 4. */
+/**
+ * See releaseRecordsBucket.comments.md, block 4. Bucket-form rules, passed as the bucket's
+ * own `lifecycleRules` (see releaseRecordsBucketResources.ts for why not a separate resource).
+ */
 export function releaseRecordsLifecycleRules() {
   return [
     {
       id: LIFECYCLE_RULE_ID,
-      status: 'Enabled' as const,
-      filter: { prefix: '' },
-      abortIncompleteMultipartUpload: { daysAfterInitiation: INCOMPLETE_UPLOAD_DAYS },
+      enabled: true,
+      prefix: '',
+      abortIncompleteMultipartUploadDays: INCOMPLETE_UPLOAD_DAYS,
     },
   ];
 }

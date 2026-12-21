@@ -11,6 +11,12 @@
 # a slot reset, run the go-live step, write the live edge, or start or enable a
 # unit. The one service it touches is sshd, reloaded when the broker tunnel's
 # drop-in or key changes.
+# Exported for later roles in the play (demo1_edge reads it to run the pinned go-live program).
+# Set here, before any task that could refuse, so it is a plain path, not a result.
+- name: Export the release's provision directory to the play
+  ansible.builtin.set_fact:
+    demo1_build_release_provision_dir: '{{ demo1_build_provision_dir }}'
+
 - name: Check the inputs
   ansible.builtin.include_tasks: _inputs.yml
 

@@ -22,6 +22,7 @@ VENDORED = Path("files/ghost-platform")
 ROLES = (
     "demo1_build",
     "demo1_egress_spool",
+    "demo1_gate",
     "health_collector_host",
     "provisioning_controller_host",
 )

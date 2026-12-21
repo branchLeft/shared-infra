@@ -1,0 +1,60 @@
+---
+# Each router is named by its tenant's uid, and its env file holds that uid. A router whose uid
+# is not in the keep list is stopped, disabled and its env file removed: a tenant that has left,
+# or every router at once when the switch is off (the keep list is then empty). The keep list is
+# built from the switch, not from a fact an earlier run in this play left behind.
+- name: List the router env files this host holds, one per instance
+  ansible.builtin.find:
+    paths: '{{ tenant_health_router_env_dir }}'
+    patterns: '*.env'
+    file_type: file
+  register: tenant_health_router_envs
+  no_log: true
+
+- name: Hold the uids the switch keeps running
+  ansible.builtin.set_fact:
+    tenant_health_router_keep_uids: >-
+      {{ (tenant_health_router_claims | default([]) | map(attribute='uid') | map('string') | list)
+         if (tenant_health_router_enabled | bool) else [] }}
+  no_log: true
+
+- name: Hold the uids whose router is to be stopped
+  ansible.builtin.set_fact:
+    tenant_health_router_retire_uids: >-
+      {{ tenant_health_router_envs.files | map(attribute='path') | map('basename')
+         | map('regex_replace', '\.env\Z', '') | reject('in', tenant_health_router_keep_uids) | list }}
+  no_log: true
+
+- name: Stop and disable each router that is to go
+  ansible.builtin.systemd_service:
+    name: 'branchleft-tenant-health@{{ item }}.service'
+    state: stopped
+    enabled: false
+  loop: '{{ tenant_health_router_retire_uids }}'
+  loop_control:
+    label: instance
+  when: not ansible_check_mode
+  no_log: true
+
+- name: Remove the env file of each router that is to go
+  ansible.builtin.file:
+    path: '{{ tenant_health_router_env_dir }}/{{ item }}.env'
+    state: absent
+  loop: '{{ tenant_health_router_retire_uids }}'
+  loop_control:
+    label: instance
+  no_log: true
+
+# With the switch off nothing of the role is kept: the unit file and the program go too.
+- name: Remove the router unit file when the switch is off
+  ansible.builtin.file:
+    path: '/etc/systemd/system/{{ tenant_health_router_unit_name }}'
+    state: absent
+  when: not (tenant_health_router_enabled | bool)
+  notify: Reload systemd manager
+
+- name: Remove the router program when the switch is off
+  ansible.builtin.file:
+    path: '{{ tenant_health_router_program_dir }}'
+    state: absent
+  when: not (tenant_health_router_enabled | bool)

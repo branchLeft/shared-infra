@@ -93,11 +93,13 @@ def case_blocks() -> dict[str, dict[object, object]]:
 
 
 def scenario_dirs() -> list[str]:
-    """Return the scenario directories: every directory under molecule/ with a molecule.yml."""
+    """Return the scenarios that run verify: a directory under molecule/ with a molecule.yml
+    and a verify.yml. A scenario that leaves out verify (the tenant scenario) needs no
+    verify.yml and holds no case, as ansible/README.md says."""
     return sorted(
         path.name
         for path in MOLECULE.iterdir()
-        if path.is_dir() and (path / "molecule.yml").exists()
+        if path.is_dir() and (path / "molecule.yml").exists() and (path / "verify.yml").exists()
     )
 
 

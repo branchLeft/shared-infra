@@ -130,7 +130,7 @@
         quiet: true
 
     # --- The owner address is unset, so the stack file is delivered and the secrets file, which
-    # would carry that address, is not.
+    # would carry that address, is not. Both are root's, readable by the account's group.
     - name: Look at the two input files
       ansible.builtin.stat:
         path: '{{ item }}'
@@ -144,11 +144,12 @@
       ansible.builtin.assert:
         that:
           - provisioning_controller_host_v_input_files.results[0].stat.exists
-          - provisioning_controller_host_v_input_files.results[0].stat.mode == '0600'
-          - provisioning_controller_host_v_input_files.results[0].stat.pw_name == scenario_account
+          - provisioning_controller_host_v_input_files.results[0].stat.mode == '0640'
+          - provisioning_controller_host_v_input_files.results[0].stat.pw_name == 'root'
+          - provisioning_controller_host_v_input_files.results[0].stat.gr_name == scenario_account
           - not provisioning_controller_host_v_input_files.results[1].stat.exists
         quiet: true
-        fail_msg: The stack file is missing or open, or a secrets file exists with no owner address to put in it.
+        fail_msg: The stack file is missing or not root's and readable by the account, or a secrets file exists with no owner address to put in it.
 
     # --- Inert: no digest means no link, no release, and units held off.
     - name: Look for the current link and any release

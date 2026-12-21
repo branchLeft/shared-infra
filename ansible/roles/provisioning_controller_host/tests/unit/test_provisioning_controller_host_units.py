@@ -58,6 +58,7 @@ TOP_KEYS = {
     "hosts",
     "sshEntry",
     "dbEntry",
+    "edgeEntry",
     "retry",
     "reportTimeoutMs",
 }
@@ -151,7 +152,7 @@ def module_of(task: dict[str, object]) -> str:
     """Return the short name of the module a task calls."""
     reserved = {"name", "when", "register", "notify", "loop", "loop_control", "no_log", "diff",
                 "failed_when", "changed_when", "vars", "check_mode", "tags",
-                "delegate_to", "become"}  # fmt: skip
+                "delegate_to", "become", "until", "retries", "delay", "ignore_errors"}  # fmt: skip
     (name,) = [k for k in task if k not in reserved]
     return name.rsplit(".", 1)[-1]
 
@@ -512,6 +513,28 @@ class ConfigTests(unittest.TestCase):
         for key in set(off) - {"approvalsFile", "registerFile"}:
             with self.subTest(key=key):
                 self.assertEqual(on[key], off[key])
+
+    def test_the_edge_entry_is_off_and_absent_from_the_config(self) -> None:
+        self.assertIs(False, role_vars()[PREFIX + "edge_entry_enabled"])
+        self.assertNotIn("edgeEntry", self.rendered())
+
+    def test_switched_on_the_edge_entry_is_reached_through_edge1_only(self) -> None:
+        values = role_vars()
+        config = self.rendered({PREFIX + "edge_entry_enabled": True})
+        self.assertEqual(
+            config["edgeEntry"],
+            {
+                "target": {"user": "edge-entry", "host": values[PREFIX + "edget_address"]},
+                "jumpHops": [{"user": "jumpone", "host": values[PREFIX + "edge1_address"]}],
+                "platformZone": values[PREFIX + "platform_zone"],
+            },
+        )
+        self.assertTrue(set(config) <= TOP_KEYS)
+
+    def test_the_edge_zone_is_the_one_edge_t_holds(self) -> None:
+        stack = cast(dict[str, object], load_yaml(ROOT / "roles/edge_stack/vars/main.yml"))
+        zones = cast(dict[str, object], stack["edge_stack_entry_zones"])
+        self.assertEqual(zones["platformZone"], role_vars()[PREFIX + "platform_zone"])
 
     def test_it_is_json_with_only_keys_the_controller_accepts(self) -> None:
         config = self.rendered()

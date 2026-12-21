@@ -34,6 +34,7 @@
     owner: '{{ control_plane_db_input_owner }}'
     group: '{{ control_plane_db_input_gid }}'
     mode: '{{ control_plane_db_input_dir_mode }}'
+    follow: false
   when: control_plane_db_config_dir_stat.stat.exists
 
 # The one thing a plain apply does beyond the directory: migrate the image this apply deploys, before
@@ -63,6 +64,20 @@
   when:
     - control_plane_db_plain_apply | ansible.builtin.bool
     - control_plane_db_delivery_image | length > 0
+
+# While the look login's flag is off, the three direct grants a failed look login run leaves are revoked
+# before the migrations are delivered: the portal's migration check refuses a login it does not know that
+# holds any grant. The module changes only those three, only when the login exists, and never drops it.
+# Nothing here runs when the flag is on.
+- name: Revoke the look login's leftover grants while its flag is off
+  control_plane_db_look_revoke:
+    container: '{{ control_plane_db_hba_container }}'
+  when:
+    - control_plane_db_plain_apply | ansible.builtin.bool
+    - not (control_plane_db_look_enabled | ansible.builtin.bool)
+    # Without the configuration directory the stack is not on this host: the delivery refuses by name, and
+    # no container is touched before that refusal.
+    - control_plane_db_config_dir_stat.stat.exists
 
 - name: Deliver the migrations of the image this apply deploys
   ansible.builtin.import_tasks: _deliver.yml

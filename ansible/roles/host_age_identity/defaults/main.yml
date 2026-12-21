@@ -10,7 +10,17 @@ host_age_identity_file: /etc/branchleft/host-age/identity.txt
 # check host-age-key). It is a public key, not a secret.
 host_age_identity_public_file: /etc/branchleft/host-age.pub
 host_age_identity_package: age
+# Where sealed values are decrypted while the role runs: root-only, in memory (/run), and removed
+# before the role ends, whether it passed or failed.
+host_age_identity_work_dir: /run/branchleft-sealed-work
+# Where a value is made before it is renamed to its destination: root-only, on the destinations' own
+# filesystem, so the rename is one step. Removed before and after every run.
+host_age_identity_stage_dir: /etc/branchleft/sealed/.staging
 # The owner and group are constants of the role; a test that runs it as an ordinary account
 # overrides them with its own, and nothing else.
 host_age_identity_owner: root
 host_age_identity_group: root
+# Values sealed to this host's public key, one entry each: name, src (a file under the role's files/,
+# age ciphertext), dest (/etc/branchleft/sealed/<name>), owner, group and mode from the closed list in
+# tasks/_sealed.yml (README, "Sealed values"). Empty, the default, means nothing is copied or decrypted.
+host_age_identity_sealed: []

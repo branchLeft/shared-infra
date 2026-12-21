@@ -58,6 +58,7 @@ def files_of(stack: Path) -> list[str]:
 def tenant_classes() -> tuple[set[str], str]:
     """The files the tenant profile names one by one, and the directory it takes whole."""
     named = {str(VARS["edge_stack_caddy_file"]), str(VARS["edge_stack_compose_file"])}
+    named.add(str(VARS["edge_stack_odask_template"]))
     named |= set(names(VARS["edge_stack_tenant_crowdsec_files"]))
     return named, f"{VARS['edge_stack_acquis_dir']}/"
 

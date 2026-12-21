@@ -34,3 +34,12 @@ control_plane_identity_check_supported: false
 demo_lifecycle_broker_url: '' # noqa: var-naming[no-role-prefix]
 demo_lifecycle_owner_email: '' # noqa: var-naming[no-role-prefix]
 demo_lifecycle_estate: {} # noqa: var-naming[no-role-prefix]
+
+# Approval signing. Off unless the owner sets it for ops1. On, the role makes one
+# ed25519 key on the host, once, mounts it read-only into the provisioning service, and publishes its
+# public half at a fixed path for host-look. Off, the role writes no override file and removes one
+# left by an earlier run, so the stack renders as it does on main. The key and the public half are
+# given as literals in tasks/_approval_signing.yml, which a test pins to the portal's names.
+control_plane_approval_signing_enabled: false
+control_plane_approval_signing_key_file: /etc/branchleft/control-plane/approval-signing/key
+control_plane_approval_signing_public_file: /etc/branchleft/approval-signing.pub

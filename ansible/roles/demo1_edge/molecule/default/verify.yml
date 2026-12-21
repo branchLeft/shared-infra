@@ -1,0 +1,86 @@
+---
+# Reads the host and the scenario's log back. 1: the switch-off run and the refused run wrote nothing.
+# 2: the passing run wrote the unit with the pinned image and the fixed flags, and no pull.
+# 3: the candidate was checked with no network in a scratch copy that is gone, and the live Caddyfile
+#    was never written by the role.
+- name: Verify
+  hosts: all
+  gather_facts: false
+  vars:
+    pin: 'demo-edge@sha256:3333333333333333333333333333333333333333333333333333333333333333'
+  tasks:
+    - name: Read the scenario's log so far
+      ansible.builtin.set_fact:
+        demo1_edge_log: "{{ lookup('ansible.builtin.file', lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') ~ '/ansible.log') }}"
+      no_log: true
+
+    - name: Assert the log holds the switch-off stated skip
+      ansible.builtin.assert:
+        that:
+          - "'Demo edge NOT installed' in demo1_edge_log"
+        quiet: true
+        fail_msg: The scenario's log does not hold the switch-off run.
+
+    - name: Assert the refused run said so and named the token
+      ansible.builtin.assert:
+        that:
+          - "'The DNS token is not placed' in demo1_edge_log"
+        quiet: true
+        fail_msg: The run with no token was not refused with its own message.
+
+    - name: Read the unit the passing run wrote
+      ansible.builtin.slurp:
+        src: /etc/systemd/system/branchleft-demo-edge.service
+      register: demo1_edge_unit_raw
+      no_log: true
+
+    - name: Read the stand-in docker's calls
+      ansible.builtin.slurp:
+        src: /var/lib/fake-docker/calls
+      register: demo1_edge_calls_raw
+      no_log: true
+
+    - name: Assert the unit runs the pinned image with the fixed flags and never pulls
+      ansible.builtin.assert:
+        that:
+          - (demo1_edge_unit_raw.content | b64decode) is search(pin ~ ' caddy run')
+          - "'--pull never' in (demo1_edge_unit_raw.content | b64decode)"
+          - "'--cap-add NET_BIND_SERVICE' in (demo1_edge_unit_raw.content | b64decode)"
+          - "'--privileged' not in (demo1_edge_unit_raw.content | b64decode)"
+          - "'no-new-privileges' not in (demo1_edge_unit_raw.content | b64decode)"
+          - "'ConditionPathExists=/etc/branchleft/demo-edge/Caddyfile' in (demo1_edge_unit_raw.content | b64decode)"
+          - not ((demo1_edge_calls_raw.content | b64decode) is search('(^| )pull( |$)'))
+        quiet: true
+        fail_msg: The unit does not carry the pinned image and its fixed flags, or a pull was attempted.
+
+    - name: Assert the candidate was validated with no network, in a copy that is gone
+      ansible.builtin.assert:
+        that:
+          - "'--network none' in (demo1_edge_calls_raw.content | b64decode)"
+          - "' caddy validate ' in (demo1_edge_calls_raw.content | b64decode)"
+        quiet: true
+        fail_msg: The candidate check did not run with no network.
+
+    - name: Look for the scratch directory, which must be gone
+      ansible.builtin.stat:
+        path: /var/lib/branchleft/demo-edge.check
+      register: demo1_edge_check_dir
+
+    - name: Assert the scratch directory was removed
+      ansible.builtin.assert:
+        that: not demo1_edge_check_dir.stat.exists
+        quiet: true
+        fail_msg: The scratch copy of the candidate was left behind.
+
+    - name: Look for the live Caddyfile, which the role must never write
+      ansible.builtin.stat:
+        path: /etc/branchleft/demo-edge/Caddyfile
+      register: demo1_edge_live
+
+    - name: Assert the role did not write the live Caddyfile and did not start the edge
+      ansible.builtin.assert:
+        that:
+          - not demo1_edge_live.stat.exists
+          - "'Demo edge NOT started' in demo1_edge_log"
+        quiet: true
+        fail_msg: The role wrote the live Caddyfile, or started the edge with none placed.

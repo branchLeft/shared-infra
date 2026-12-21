@@ -49,3 +49,55 @@
       loop:
         - 30001
         - 30002
+
+    - name: Read the private bind address the routers listen on
+      ansible.builtin.slurp:
+        src: /etc/branchleft/tenant-entry/bind-address
+      register: tenant_health_router_verify_bind
+
+    # The router answers /healthz on the claim's health port (app port + 2). Naming colour a
+    # (the app port) with a live stand-in Ghost must give 200 'ok'. The probe runs on the bind
+    # address, so a stand-in on loopback only would give 503 here (the sabotage in the PR body).
+    - name: Each claim's /healthz answers 200 when its colour a Ghost is up
+      ansible.builtin.uri:
+        url: 'http://{{ tenant_health_router_verify_bind.content | b64decode | trim }}:{{ item.port + 2 }}/healthz'
+        headers:
+          X-Colour-Upstream: '{{ tenant_health_router_verify_bind.content | b64decode | trim }}:{{ item.port }}'
+        return_content: true
+        status_code: 200
+      register: tenant_health_router_verify_ok
+      failed_when: false
+      until: tenant_health_router_verify_ok.status is defined and tenant_health_router_verify_ok.status == 200
+      retries: 10
+      delay: 1
+      loop:
+        - { port: 40000 }
+        - { port: 40004 }
+      loop_control:
+        label: claim
+
+    - name: The healthy claims answered 200 ok
+      ansible.builtin.assert:
+        that:
+          - item.status == 200
+          - item.content == 'ok'
+        fail_msg: 'tenant_health_router verify: /healthz did not answer 200 ok (got {{ item.status | default("no status") }}).'
+        quiet: true
+      loop: '{{ tenant_health_router_verify_ok.results }}'
+      loop_control:
+        label: claim
+
+    # Colour b has no Ghost in the container, so naming it must give 503 (never 200).
+    - name: Each claim's /healthz answers 503 when its colour b Ghost is down
+      ansible.builtin.uri:
+        url: 'http://{{ tenant_health_router_verify_bind.content | b64decode | trim }}:{{ item.port + 2 }}/healthz'
+        headers:
+          X-Colour-Upstream: '{{ tenant_health_router_verify_bind.content | b64decode | trim }}:{{ item.port + 1 }}'
+        return_content: true
+        status_code: 503
+      register: tenant_health_router_verify_down
+      loop:
+        - { port: 40000 }
+        - { port: 40004 }
+      loop_control:
+        label: claim

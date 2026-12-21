@@ -1,5 +1,6 @@
 ---
 - host_inputs
+- host_age_identity
 - deploy_tooling
 - deploy_slot_keys
 - promote_host

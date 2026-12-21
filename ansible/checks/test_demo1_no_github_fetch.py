@@ -56,6 +56,9 @@ BANNED_COMMANDS = (
     re.compile(DOCKER_PROGRAM + r".*\b(?:pull|login)\b"),
     re.compile(r"\bcompose\b.*\bpull\b"),
 )
+# `--pull never` (or `--pull=never`) forbids a pull: it is not a fetch, so it is taken out first.
+# argument_text keeps a list item's dash, so `--pull` and `never` may be split by "- ".
+PULL_NEVER = re.compile(r"--pull(?:\s*=\s*|\s+(?:-\s+)?)never\b")
 LOOPBACK_URL = re.compile(r"^https?://(?:127\.0\.0\.1|localhost|\[::1\])(?:[:/]|$)")
 MODULE_LINE = re.compile(r"^(?P<indent>\s*)(?:-\s+)?(?P<name>[A-Za-z_][\w.]*)\s*:(?P<rest>.*)$")
 COMMENT = re.compile(r"(^|\s)#.*$")
@@ -159,7 +162,7 @@ def file_findings(path: Path, label: str) -> list[str]:
             findings.extend(
                 f"{label}:{number}: runs a command that pulls or logs in"
                 for pattern in BANNED_COMMANDS
-                if pattern.search(text)
+                if pattern.search(PULL_NEVER.sub(" ", text))
             )
     return findings
 
@@ -549,6 +552,8 @@ class NoGithubFetchTest(unittest.TestCase):
                 "broker_deploy",
                 "demo1_build",
                 "demo1_egress_spool",
+                "demo1_gate",
+                "demo1_edge",
                 "spool_path_account",
                 "host_look",
                 "owner_login_keys",
@@ -599,6 +604,16 @@ class NoGithubFetchTest(unittest.TestCase):
                 "- ansible.builtin.shell:", "    cmd: docker compose -f x pull --quiet"
             ),
             "docker login": doc("- ansible.builtin.command:", "    cmd: docker login a.example"),
+            "docker run pull always": doc(
+                "- ansible.builtin.command:", "    argv: [docker, run, --pull, always, x]"
+            ),
+            "docker run pull=missing": doc(
+                "- ansible.builtin.command:", "    cmd: docker run --pull=missing x"
+            ),
+            "docker run pull never then a pull": doc(
+                "- ansible.builtin.command:",
+                "    cmd: docker run --pull never x && docker pull x",
+            ),
             "unarchive from github": doc(
                 "- ansible.builtin.unarchive:",
                 "    src: https://github.com/x/y/releases/download/v1/z.tar.gz",
@@ -628,6 +643,18 @@ class NoGithubFetchTest(unittest.TestCase):
             "loopback uri": doc("- ansible.builtin.uri:", "    url: 'http://127.0.0.1:{{ p }}/x'"),
             "docker inspect": doc(
                 "- ansible.builtin.command:", "    argv: ['{{ docker }}', image, inspect, x]"
+            ),
+            "docker run pull never, listed": doc(
+                "- ansible.builtin.command:",
+                "    argv:",
+                "      - docker",
+                "      - run",
+                "      - --pull",
+                "      - never",
+                "      - x",
+            ),
+            "docker run pull=never": doc(
+                "- ansible.builtin.command:", "    cmd: docker run --pull=never x"
             ),
             "docker volume": doc(
                 "- ansible.builtin.command:", "    argv: [docker, volume, create, x]"

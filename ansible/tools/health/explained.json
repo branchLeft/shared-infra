@@ -401,6 +401,13 @@
       "file": "ansible/roles/node_exporter/files/node-exporter.service"
     },
     {
+      "host": "appt1",
+      "kind": "unit",
+      "name": "branchleft-tenant-health@.service",
+      "reason": "a template unit: one instance per claimed tenant, named by the tenant's uid (branchleft-tenant-health@<uid>.service), so no instance is named here; the host look reads units, compose instances and tenant slugs, not these instances",
+      "file": "ansible/roles/tenant_health_router/templates/branchleft-tenant-health@.service.j2"
+    },
+    {
       "host": "ops1",
       "kind": "unit",
       "name": "branchleft-control-plane-backup.service",
@@ -434,6 +441,20 @@
       "name": "branchleft-demo-lifecycle.timer",
       "reason": "off on ops1 until the owner's demo-lifecycle inputs and the files it reads exist: control_plane_lifecycle_ready in control_plane/vars/main.yml is false, so the timer is stopped and disabled",
       "file": "ansible/roles/control_plane/files/branchleft-demo-lifecycle.timer"
+    },
+    {
+      "host": "demo1",
+      "kind": "unit",
+      "name": "branchleft-demo-gate.service",
+      "reason": "off on demo1: the demo1_gate role installs and starts the gate only when demo1_gate_image_digest is set, and the repository sets it to empty, so the unit is not delivered; the role's own debug line says 'Demo gate NOT installed' in the plan",
+      "file": "ansible/roles/demo1_gate/tasks/main.yml"
+    },
+    {
+      "host": "demo1",
+      "kind": "unit",
+      "name": "branchleft-demo-edge.service",
+      "reason": "not started on demo1 until the owner's go-live places /etc/branchleft/demo-edge/Caddyfile: the demo1_edge role writes the unit with ConditionPathExists on that file, so systemd skips it while the file is absent; ls -l on that path settles it",
+      "file": "ansible/roles/demo1_edge/templates/branchleft-demo-edge.service.j2"
     }
   ]
 }

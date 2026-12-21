@@ -23,8 +23,11 @@ claim's health port, and the collector's header).
   uid is used. The router needs no filesystem access, and the unit adds `NoNewPrivileges`,
   `PrivateTmp`, `ProtectSystem=strict` and `ProtectHome`.
 
-It does not remove the unit of a tenant that has departed (see `tenant_depart_entry`), and it does
-not switch itself on. The switch is set by the owner in the playbook or an owner-merged vars file.
+Every apply also stops and disables the router of each tenant that is no longer claimed, and removes its
+env file. With the switch off, every router is stopped and disabled, and the unit file, the program and the
+env files are removed. So a customer who leaves loses their listener on the next apply, and switching off
+leaves nothing running. The role does not switch itself on; the switch is set by the owner in the playbook
+or an owner-merged vars file.
 
 ## How to see it
 
