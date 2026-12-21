@@ -24,9 +24,9 @@ import json
 import os
 import pwd
 import re
-import stat
 import select
 import signal
+import stat
 import subprocess
 import sys
 import syslog
@@ -490,7 +490,7 @@ class ApprovedRequest:
 
 @dataclass(frozen=True)
 class SlotRecord:
-    """The host's own record of a slot: the demo it holds, the live colour's port and the live colour."""
+    """The host's own record of a slot: the demo it holds, its live port, colour and hostname."""
 
     demo_id: str
     port: int
@@ -606,7 +606,7 @@ def read_slot_record(paths: Paths, slot: str) -> SlotRecord:
     try:
         records = json.loads(data.decode("utf-8"), object_pairs_hook=_reject_duplicate_keys)
         if not isinstance(records, dict) or records.get("version") != SLOT_RECORDS_VERSION:
-            raise RefusalError("no-slot-record", EXIT_NOT_READY)
+            raise RefusalError("no-slot-record", EXIT_NOT_READY)  # noqa: TRY301 - caught below, by design
         entry = records[slot]
         port = entry["port"]
         demo_id = entry.get("demo_id")
