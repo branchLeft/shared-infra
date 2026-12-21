@@ -19,7 +19,7 @@ from test_export_entry import Scratch
 PROMOTION = "promo-0001"
 ATTEMPT = "attempt-0001"
 SLOT = "demo-3"
-NOW = datetime.datetime(2026, 12, 20, 11, 0, tzinfo=datetime.timezone.utc)
+NOW = datetime.datetime(2026, 12, 20, 11, 0, tzinfo=datetime.UTC)
 EXPIRES = "2026-12-21T10:00:00Z"
 FINISHED = "2026-12-20T10:30:00Z"
 PAYLOAD = b"age-encryption.org/v1\n" + b"ciphertext" * 90
@@ -27,9 +27,7 @@ DEMO_ID = "11111111-2222-4333-8444-555555555555"
 
 
 def _at(text: str) -> datetime.datetime:
-    return datetime.datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(
-        tzinfo=datetime.timezone.utc
-    )
+    return datetime.datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.UTC)
 
 
 class SendFixture(Scratch):
@@ -43,8 +41,13 @@ class SendFixture(Scratch):
         os.chmod(slots, 0o600)
 
     def make_bundle(
-        self, *, attempt: str = ATTEMPT, promotion: str = PROMOTION, expires: str = EXPIRES,
-        finished: str = FINISHED, data: bytes = PAYLOAD,
+        self,
+        *,
+        attempt: str = ATTEMPT,
+        promotion: str = PROMOTION,
+        expires: str = EXPIRES,
+        finished: str = FINISHED,
+        data: bytes = PAYLOAD,
     ) -> str:
         """A finished bundle in out/, and the record the approved export leaves beside it."""
         bundle = f"{self.paths.state_dir}/out/{SLOT}-export-{attempt}.tar.age"
@@ -69,13 +72,19 @@ class SendFixture(Scratch):
         )
         return bundle
 
-    def send(self, command: str, *, now: datetime.datetime = NOW, reader_open: bool = True) -> tuple[int, bytes]:
+    def send(
+        self, command: str, *, now: datetime.datetime = NOW, reader_open: bool = True
+    ) -> tuple[int, bytes]:
         read_end, write_end = os.pipe()
         if not reader_open:
             os.close(read_end)
         try:
             status = entry.serve_send(
-                {"SSH_ORIGINAL_COMMAND": command}, self.paths, write_end, self.log.append, lambda: now
+                {"SSH_ORIGINAL_COMMAND": command},
+                self.paths,
+                write_end,
+                self.log.append,
+                lambda: now,
             )
         finally:
             os.close(write_end)
@@ -103,7 +112,10 @@ class OffByDefault(Scratch):
             with self.assertRaises(RefusalError) as caught:
                 entry.serve_send(
                     {"SSH_ORIGINAL_COMMAND": f"send-bundle {SLOT} {PROMOTION} {ATTEMPT}"},
-                    self.paths, w, self.log.append, lambda: NOW,
+                    self.paths,
+                    w,
+                    self.log.append,
+                    lambda: NOW,
                 )
         finally:
             os.close(r)
@@ -133,7 +145,9 @@ class SendTheBundle(SendFixture):
         self.make_bundle(expires="2026-12-20T10:45:00Z")
         self.refused(self.send_command(), "expired")
 
-    def test_a_reader_that_closes_early_ends_the_send_and_keeps_the_bundle_for_a_retry(self) -> None:
+    def test_a_reader_that_closes_early_ends_the_send_and_keeps_the_bundle_for_a_retry(
+        self,
+    ) -> None:
         bundle = self.make_bundle()
         with self.assertRaises(RefusalError) as caught:
             self.send(self.send_command(), reader_open=False)
@@ -152,7 +166,9 @@ class SendTheBundle(SendFixture):
         self.make_bundle()
         slots = f"{self.paths.state_dir}/{entry.SLOT_RECORDS_NAME}"
         with open(slots, "w", encoding="utf-8") as handle:
-            json.dump({SLOT: {"demo_id": "99999999-2222-4333-8444-555555555555", "port": 18123}}, handle)
+            json.dump(
+                {SLOT: {"demo_id": "99999999-2222-4333-8444-555555555555", "port": 18123}}, handle
+            )
         self.refused(self.send_command(), "demo-changed")
 
     def test_a_transfer_that_takes_no_bytes_for_the_idle_limit_ends(self) -> None:
@@ -163,7 +179,10 @@ class SendTheBundle(SendFixture):
                 with self.assertRaises(RefusalError) as caught:
                     entry.serve_send(
                         {"SSH_ORIGINAL_COMMAND": self.send_command()},
-                        self.paths, write_end, self.log.append, lambda: NOW,
+                        self.paths,
+                        write_end,
+                        self.log.append,
+                        lambda: NOW,
                     )
         finally:
             os.close(read_end)
@@ -178,7 +197,10 @@ class SendTheBundle(SendFixture):
                 with self.assertRaises(RefusalError) as caught:
                     entry.serve_send(
                         {"SSH_ORIGINAL_COMMAND": self.send_command()},
-                        self.paths, write_end, self.log.append, lambda: NOW,
+                        self.paths,
+                        write_end,
+                        self.log.append,
+                        lambda: NOW,
                     )
         finally:
             os.close(read_end)
@@ -198,10 +220,14 @@ class CleanUp(SendFixture):
     def discard(self, promotion: str = PROMOTION, attempt: str = ATTEMPT) -> int:
         return entry.discard_bundle(
             {"SSH_ORIGINAL_COMMAND": f"discard-bundle {SLOT} {promotion} {attempt}"},
-            self.paths, self.log.append, lambda: NOW,
+            self.paths,
+            self.log.append,
+            lambda: NOW,
         )
 
-    def test_discarding_after_promoted_deletes_the_bundle_and_the_send_is_refused_after(self) -> None:
+    def test_discarding_after_promoted_deletes_the_bundle_and_the_send_is_refused_after(
+        self,
+    ) -> None:
         bundle = self.make_bundle()
         self.assertEqual(entry.EXIT_EXPORTED, self.discard())
         self.assertFalse(os.path.exists(bundle))
@@ -230,7 +256,6 @@ class CleanUp(SendFixture):
         self.assertFalse(os.path.exists(bundle))
 
 
-
 class AnswerAndExpiry(SendFixture):
     def test_the_send_answer_line_is_golden_and_comes_before_the_first_byte(self) -> None:
         import hashlib
@@ -241,7 +266,11 @@ class AnswerAndExpiry(SendFixture):
         try:
             entry.serve_send(
                 {"SSH_ORIGINAL_COMMAND": self.send_command()},
-                self.paths, write_end, self.log.append, lambda: NOW, answers.append,
+                self.paths,
+                write_end,
+                self.log.append,
+                lambda: NOW,
+                answers.append,
             )
         finally:
             os.close(write_end)
@@ -249,7 +278,10 @@ class AnswerAndExpiry(SendFixture):
         os.close(read_end)
         digest = hashlib.sha256(PAYLOAD).hexdigest()
         self.assertEqual(
-            [f"send-bundle slot={SLOT} attempt={ATTEMPT} bundle_size={len(PAYLOAD)} bundle_sha256={digest}"],
+            [
+                f"send-bundle slot={SLOT} attempt={ATTEMPT} "
+                f"bundle_size={len(PAYLOAD)} bundle_sha256={digest}"
+            ],
             answers,
         )
         self.assertEqual(PAYLOAD, received)

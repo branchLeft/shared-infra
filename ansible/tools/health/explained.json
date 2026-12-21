@@ -441,6 +441,34 @@
       "name": "branchleft-demo-edge.service",
       "reason": "not started on demo1 until the owner's go-live places /etc/branchleft/demo-edge/Caddyfile: the demo1_edge role writes the unit with ConditionPathExists on that file, so systemd skips it while the file is absent; ls -l on that path settles it",
       "file": "ansible/roles/demo1_edge/templates/branchleft-demo-edge.service.j2"
+    },
+    {
+      "host": "demo1",
+      "kind": "unit",
+      "name": "export-sweep.service",
+      "reason": "the role installs this template under the destination name branchleft-export-sweep.service, which the list names; installed only while the send verb is on",
+      "file": "ansible/roles/export_bundler/templates/export-sweep.service.j2"
+    },
+    {
+      "host": "demo1",
+      "kind": "unit",
+      "name": "export-sweep.timer",
+      "reason": "the role installs this template under the destination name branchleft-export-sweep.timer, which the list names; installed only while the send verb is on",
+      "file": "ansible/roles/export_bundler/templates/export-sweep.timer.j2"
+    },
+    {
+      "host": "app1",
+      "kind": "unit",
+      "name": "export-sweep.service",
+      "reason": "the role installs this template under the destination name branchleft-export-sweep.service, which the list names; installed only while the send verb is on",
+      "file": "ansible/roles/export_bundler/templates/export-sweep.service.j2"
+    },
+    {
+      "host": "app1",
+      "kind": "unit",
+      "name": "export-sweep.timer",
+      "reason": "the role installs this template under the destination name branchleft-export-sweep.timer, which the list names; installed only while the send verb is on",
+      "file": "ansible/roles/export_bundler/templates/export-sweep.timer.j2"
     }
   ]
 }

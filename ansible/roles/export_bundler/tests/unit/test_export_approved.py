@@ -11,7 +11,7 @@ import json
 import os
 import stat
 import unittest.mock
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 
 import export_entry as entry
@@ -388,10 +388,11 @@ class AnswerLine(Approved):
 
         payload = b"ciphertext-for-the-answer"
 
-        def run(argv: list[str], env: Mapping[str, str]) -> int:
+        def run(argv: Sequence[str], env: Mapping[str, str]) -> int:
             del argv, env
             os.makedirs(os.path.join(self.paths.state_dir, "out"), exist_ok=True)
-            with open(os.path.join(self.paths.state_dir, "out", "tenant-export-1.tar.age"), "wb") as f:
+            out = os.path.join(self.paths.state_dir, "out", "tenant-export-1.tar.age")
+            with open(out, "wb") as f:
                 f.write(payload)
             return 0
 

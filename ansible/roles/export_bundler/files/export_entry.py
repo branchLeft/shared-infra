@@ -91,7 +91,7 @@ CHILD_ENVIRONMENT: Final[Mapping[str, str]] = {
 # The approved-export verb stays off until the bundler that carries the approval gate is released an
 # pinned. Off, it refuses before it reads the document.
 APPROVED_ENABLED: Final = False
-# The send and discard verbs for the finished bundle are off unless a test (or a later release) turns them on.
+# The send and discard verbs for the finished bundle are off unless a test turns them on.
 SEND_ENABLED: Final = False
 APPROVED_COMMAND_WORD: Final = "export-approved"
 MAX_DOCUMENT_BYTES: Final = 4096
@@ -759,7 +759,7 @@ def read_stdin(limit: int) -> bytes:
 SEND_COMMAND_WORD: Final = "send-bundle"
 DISCARD_COMMAND_WORD: Final = "discard-bundle"
 FINISHED_DIR: Final = "finished"
-# A finished bundle is kept at most this long, then deleted by the program, whatever the controller says.
+# The program deletes a finished bundle after this long, whatever the controller says.
 BUNDLE_KEEP: Final = datetime.timedelta(days=7)
 SEND_PATTERN: Final = re.compile(
     rf"\Asend-bundle (?P<slot>{SLOT_PATTERN}) (?P<promotion>{PROMOTION_PATTERN})"
@@ -807,7 +807,11 @@ def _finished_path(paths: Paths, attempt: str) -> str:
 
 
 def _write_record(path: str, record: Mapping[str, object], *, create: bool) -> None:
-    """Write the record atomically, root-only, and sync it. `create` refuses an existing record."""
+    """Write the record atomically, root-only, and sync it. `create` refuses an existing record.
+
+    Raises:
+        FileExistsError: `create` is set and a record already exists at `path`.
+    """
     if create and os.path.lexists(path):
         raise FileExistsError(path)
     directory = os.path.dirname(path)
@@ -886,7 +890,8 @@ def _archives(paths: Paths) -> set[str]:
     return {
         name
         for name in os.listdir(directory)
-        if name.endswith(".tar.age") and _plain_file(f"{directory}/{name}", paths.owner_uid, private=False)
+        if name.endswith(".tar.age")
+        and _plain_file(f"{directory}/{name}", paths.owner_uid, private=False)
     }
 
 
@@ -908,7 +913,9 @@ def record_finished(
 ) -> tuple[int, str] | None:
     """Record the finished bundle the export just made: its path, size, sha256 and the approval's
     expiry. Exactly one new archive must exist; with none or several, no record is made and the
-    send verb has nothing to send for this attempt. Returns the size and sha256 recorded, or None."""
+    send verb has nothing to send for this attempt.
+
+    Returns the size and sha256 recorded, or None."""
     new = sorted(_archives(paths) - before)
     if len(new) != 1:
         log(f"no finished record slot={slot} attempt={attempt} archives={len(new)}")
@@ -944,7 +951,11 @@ def figures_line(verb: str, slot: str, attempt: str, size: int, sha256: str) -> 
 
 
 def parse_send(original: str | None) -> SendRequest:
-    """The send verb's command line, or a refusal."""
+    """The send verb's command line, or a refusal.
+
+    Raises:
+        RefusalError: the command line is not exactly the send verb with no argument.
+    """
     if original is None or original == "":
         raise RefusalError("no-command", EXIT_REFUSED)
     if len(original) > MAX_REQUEST_LENGTH:
@@ -961,7 +972,11 @@ def parse_send(original: str | None) -> SendRequest:
 
 def _write_all(fd: int, data: bytes, end: float) -> None:
     """Write every byte before `end` (a monotonic instant), refusing when the reader has gone or
-    takes no bytes for IDLE_SECONDS."""
+    takes no bytes for IDLE_SECONDS.
+
+    Raises:
+        RefusalError: the deadline passes, the reader is idle too long, or the reader has gone.
+    """
     view = memoryview(data)
     while view:
         remaining = end - time.monotonic()
@@ -1018,7 +1033,7 @@ def serve_send(
     if size != record.get("bundle_size") or sha256 != record.get("bundle_sha256"):
         raise RefusalError("bundle-changed", EXIT_REFUSED)
     if answer is not None:
-        # Before the first byte, so the controller has the size and sha256 recorded before the transfer.
+        # Before the first byte: the controller has the size and sha256 before the transfer.
         answer(figures_line("send-bundle", request.slot, request.attempt, size, sha256))
     end = time.monotonic() + TRANSFER_SECONDS
     with open(bundle, "rb") as handle:
