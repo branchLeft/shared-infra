@@ -52,9 +52,10 @@ ci_jump_keys:
       - '10.20.1.200'
 # The edge_entry role (roles/edge_entry): the account and forced-command key line the provisioning
 # controller publishes and withdraws a tenant's hostname through. false holds the role back: its
-# tasks are skipped. Turn it on (true) in the same change as edge_stack_enabled or after it; the
-# role refuses by name, changing nothing, while the entry program edge_stack installs is absent.
-edge_entry_enabled: false
+# tasks are skipped. true turns it on: the role refuses by name, changing nothing, while the entry
+# program edge_stack installs is absent. Switching back to false skips the tasks; it does not
+# remove the entry account.
+edge_entry_enabled: true
 # The controller's public key, the same line as its ci_jump_keys entry above (test_edge_entry_wiring.py
 # holds the two equal). It is public text, so it is in this file and no hand step places it. The
 # role puts it in one authorized_keys line limited to the entry program's publish and withdraw.
