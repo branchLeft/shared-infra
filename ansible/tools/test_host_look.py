@@ -86,7 +86,7 @@ class TableTests(unittest.TestCase):
                     for word in step.argv[1:]:
                         self.assertNotIn(word, look._FORBIDDEN_WORDS)
 
-    def test_only_six_programs_are_ever_started(self) -> None:
+    def test_only_seven_programs_are_ever_started(self) -> None:
         programs = {
             step.argv[0]
             for steps in look.CHECKS.values()
@@ -95,7 +95,15 @@ class TableTests(unittest.TestCase):
         }
         self.assertEqual(
             programs,
-            {look.SYSTEMCTL, look.DOCKER, look.JOURNALCTL, look.SS, look.SSHD, look.IPTABLES},
+            {
+                look.SYSTEMCTL,
+                look.DOCKER,
+                look.JOURNALCTL,
+                look.SS,
+                look.SSHD,
+                look.IPTABLES,
+                look.IP6TABLES,
+            },
         )
 
     def test_a_journal_read_is_bounded_and_not_a_follow(self) -> None:
@@ -5931,6 +5939,185 @@ class DockerUserChainTests(unittest.TestCase):
                 "docker_user_variant",
                 "docker_user_policy_rules",
                 "docker_user_foreign_rules",
+            },
+        )
+
+
+class DemoEgressChainTests(unittest.TestCase):
+    """The demo-egress-chain check: eight fixed listings, one per chain per family. Green is the
+    fence the role's verify.yml asserts; a host without the fence is not-installed, exit 0. Words
+    and counts only: no rule text is ever printed."""
+
+    ROLE_VERIFY = (
+        Path(__file__).resolve().parents[1] / "roles/demo1_egress_spool/molecule/default/verify.yml"
+    )
+    # The rule text `iptables -S` prints for each chain, the same shapes verify.yml asserts.
+    # These are the IPv4 listings, with the default reject type `iptables -S` prints after REJECT.
+    CHAIN_TEXT = {
+        look.DEMO_EGRESS_CHAIN: (
+            f"-N {look.DEMO_EGRESS_CHAIN}\n"
+            f"-A {look.DEMO_EGRESS_CHAIN} -i docker0 ! -o docker0 -j REJECT"
+            " --reject-with icmp-port-unreachable\n"
+            f"-A {look.DEMO_EGRESS_CHAIN} -i br-+ ! -o br-+ -j REJECT"
+            " --reject-with icmp-port-unreachable\n"
+        ),
+        look.DEMO_INPUT_CHAIN: (
+            f"-N {look.DEMO_INPUT_CHAIN}\n"
+            f"-A {look.DEMO_INPUT_CHAIN} -j REJECT --reject-with icmp-port-unreachable\n"
+        ),
+        "DOCKER-USER": (
+            f"-N DOCKER-USER\n-A DOCKER-USER -j {look.DEMO_EGRESS_CHAIN}\n"
+            "-A DOCKER-USER -j RETURN\n"
+        ),
+        "INPUT": (
+            "-P INPUT ACCEPT\n"
+            f"-A INPUT -i docker0 -j {look.DEMO_INPUT_CHAIN}\n"
+            f"-A INPUT -i br-+ -j {look.DEMO_INPUT_CHAIN}\n"
+        ),
+    }
+    MISSING = (1, "No chain/target/match by that name.\n")
+
+    def _text(self, argv: tuple[str, ...]) -> str:
+        """One listing's text as `iptables -S` prints it: IPv6 names its reject type icmp6."""
+        text = self.CHAIN_TEXT[argv[-1]]
+        if argv[0] == look.IP6TABLES:
+            return text.replace("icmp-port-unreachable", "icmp6-port-unreachable")
+        return text
+
+    def _good(self) -> dict[tuple[str, ...], tuple[int, str]]:
+        """The fence as installed, in both families: every listing present and in order."""
+        return {argv: (0, self._text(argv)) for argv in look.DEMO_EGRESS_ARGVS}
+
+    def _verdict(self, outputs: dict[tuple[str, ...], tuple[int, str]]) -> dict[str, str]:
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            self.assertIn(tuple(argv), look.DEMO_EGRESS_ARGVS)
+            code, text = outputs[tuple(argv)]
+            return code, text
+
+        text = look.run_check("demo-egress-chain", runner)
+        return dict(line.split(": ", 1) for line in text.splitlines() if ": " in line)
+
+    def _with(
+        self, tool: str, chain: str, code: int, text: str
+    ) -> dict[tuple[str, ...], tuple[int, str]]:
+        """The installed fence with one family's one chain listing replaced."""
+        outputs = self._good()
+        outputs[(tool, "-t", "filter", "-S", chain)] = (code, text)
+        return outputs
+
+    def test_the_check_is_registered_and_its_argvs_are_the_closed_listing_set(self) -> None:
+        self.assertIn("demo-egress-chain", look.CHECKS)
+        self.assertEqual(len(look.DEMO_EGRESS_ARGVS), 8)
+        self.assertTrue(set(look.DEMO_EGRESS_ARGVS) <= look.FIREWALL_LISTING_ARGVS)
+
+    def test_the_names_are_the_role_verify_names(self) -> None:
+        # The constants are the role's own names, as its verify.yml spells them.
+        text = self.ROLE_VERIFY.read_text(encoding="utf-8")
+        self.assertIn(look.DEMO_EGRESS_CHAIN, text)
+        self.assertIn(look.DEMO_INPUT_CHAIN, text)
+        self.assertIn("DOCKER-USER, -j, BRANCHLEFT-DEMO-EGRESS", text)
+        self.assertEqual(look.DEMO_JUMP_FIRST, "-A DOCKER-USER -j BRANCHLEFT-DEMO-EGRESS")
+
+    def test_an_installed_fence_in_both_families_is_installed(self) -> None:
+        got = self._verdict(self._good())
+        self.assertEqual(got["demo_egress_fence"], "installed")
+        for word in look.DEMO_FAMILY_WORDS:
+            self.assertEqual(got[f"demo_egress_{word}_jump_first"], "yes")
+            self.assertEqual(got[f"demo_egress_{word}_deny_last"], "yes")
+            self.assertEqual(got[f"demo_input_{word}_deny_last"], "yes")
+            self.assertEqual(got[f"demo_input_{word}_jumps"], "2")
+            self.assertEqual(got[f"demo_egress_{word}_rules"], "2")
+            self.assertEqual(got[f"demo_input_{word}_rules"], "1")
+
+    def test_the_real_suffixed_listings_say_installed_in_each_family(self) -> None:
+        # Each family's deny-last text carries the reject type iptables prints by default.
+        v4 = self._text((look.IPTABLES, "-t", "filter", "-S", look.DEMO_EGRESS_CHAIN))
+        v6 = self._text((look.IP6TABLES, "-t", "filter", "-S", look.DEMO_EGRESS_CHAIN))
+        self.assertIn("-j REJECT --reject-with icmp-port-unreachable", v4)
+        self.assertIn("-j REJECT --reject-with icmp6-port-unreachable", v6)
+        got = self._verdict(self._good())
+        self.assertEqual(got["demo_egress_fence"], "installed")
+        self.assertEqual(got["demo_egress_v4_deny_last"], "yes")
+        self.assertEqual(got["demo_egress_v6_deny_last"], "yes")
+        self.assertEqual(got["demo_input_v4_deny_last"], "yes")
+        self.assertEqual(got["demo_input_v6_deny_last"], "yes")
+
+    def test_a_v6_egress_chain_with_no_deny_rule_is_not_yes(self) -> None:
+        # The IPv6 egress chain has no deny rule at all: deny-last reads `no` and the fence is
+        # incomplete, while the IPv4 family on the same host still reads `yes`.
+        text = f"-N {look.DEMO_EGRESS_CHAIN}\n-A {look.DEMO_EGRESS_CHAIN} -j RETURN\n"
+        got = self._verdict(self._with(look.IP6TABLES, look.DEMO_EGRESS_CHAIN, 0, text))
+        self.assertEqual(got["demo_egress_fence"], "incomplete")
+        self.assertEqual(got["demo_egress_v6_deny_last"], "no")
+        self.assertEqual(got["demo_egress_v4_deny_last"], "yes")
+
+    def test_a_host_without_the_fence_is_not_installed(self) -> None:
+        outputs = {
+            argv: (
+                self.MISSING
+                if argv[-1] in (look.DEMO_EGRESS_CHAIN, look.DEMO_INPUT_CHAIN)
+                else (0, self._text(argv))
+            )
+            for argv in look.DEMO_EGRESS_ARGVS
+        }
+        got = self._verdict(outputs)
+        self.assertEqual(got["demo_egress_fence"], "not-installed")
+        self.assertEqual(got["demo_egress_v4_chain"], "absent")
+        self.assertEqual(got["demo_egress_v6_chain"], "absent")
+        self.assertNotIn("demo_egress_v4_listing_exit", got)
+
+    def test_a_jump_that_is_not_first_is_incomplete(self) -> None:
+        jump = f"-A DOCKER-USER -j {look.DEMO_EGRESS_CHAIN}\n"
+        text = f"-N DOCKER-USER\n-A DOCKER-USER -j RETURN\n{jump}"
+        got = self._verdict(self._with(look.IPTABLES, "DOCKER-USER", 0, text))
+        self.assertEqual(got["demo_egress_fence"], "incomplete")
+        self.assertEqual(got["demo_egress_v4_jump_first"], "no")
+        self.assertEqual(got["demo_egress_v6_jump_first"], "yes")
+
+    def test_a_deny_that_is_not_last_is_incomplete(self) -> None:
+        text = (
+            f"-N {look.DEMO_EGRESS_CHAIN}\n"
+            f"-A {look.DEMO_EGRESS_CHAIN} -i br-+ ! -o br-+ -j REJECT"
+            " --reject-with icmp6-port-unreachable\n"
+            f"-A {look.DEMO_EGRESS_CHAIN} -i docker0 ! -o docker0 -j REJECT"
+            " --reject-with icmp6-port-unreachable\n"
+            f"-A {look.DEMO_EGRESS_CHAIN} -j RETURN\n"
+        )
+        got = self._verdict(self._with(look.IP6TABLES, look.DEMO_EGRESS_CHAIN, 0, text))
+        self.assertEqual(got["demo_egress_fence"], "incomplete")
+        self.assertEqual(got["demo_egress_v6_deny_last"], "no")
+        self.assertEqual(got["demo_egress_v4_deny_last"], "yes")
+
+    def test_sabotage_a_missing_input_jump_is_incomplete(self) -> None:
+        text = f"-P INPUT ACCEPT\n-A INPUT -i docker0 -j {look.DEMO_INPUT_CHAIN}\n"
+        got = self._verdict(self._with(look.IPTABLES, "INPUT", 0, text))
+        self.assertEqual(got["demo_egress_fence"], "incomplete")
+        self.assertEqual(got["demo_input_v4_jumps"], "1")
+
+    def test_a_listing_that_cannot_be_read_is_cannot_check(self) -> None:
+        got = self._verdict(
+            self._with(look.IPTABLES, look.DEMO_EGRESS_CHAIN, 4, "some other failure\n")
+        )
+        self.assertEqual(got["demo_egress_fence"], "cannot-check")
+        self.assertEqual(got["demo_egress_v4_listing_exit"], "4")
+
+    def test_no_rule_text_or_interface_name_is_printed(self) -> None:
+        got = self._verdict(self._good())
+        printed = "\n".join(got.values())
+        for secret in ("-A ", "docker0", "br-+", "REJECT", "RETURN", "BRANCHLEFT"):
+            self.assertNotIn(secret, printed)
+        self.assertEqual(
+            set(got),
+            {
+                "demo_egress_fence",
+                *(f"demo_egress_{w}_chain" for w in look.DEMO_FAMILY_WORDS),
+                *(f"demo_input_{w}_chain" for w in look.DEMO_FAMILY_WORDS),
+                *(f"demo_egress_{w}_jump_first" for w in look.DEMO_FAMILY_WORDS),
+                *(f"demo_input_{w}_jumps" for w in look.DEMO_FAMILY_WORDS),
+                *(f"demo_egress_{w}_rules" for w in look.DEMO_FAMILY_WORDS),
+                *(f"demo_input_{w}_rules" for w in look.DEMO_FAMILY_WORDS),
+                *(f"demo_egress_{w}_deny_last" for w in look.DEMO_FAMILY_WORDS),
+                *(f"demo_input_{w}_deny_last" for w in look.DEMO_FAMILY_WORDS),
             },
         )
 
