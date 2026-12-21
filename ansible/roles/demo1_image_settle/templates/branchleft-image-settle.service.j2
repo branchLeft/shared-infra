@@ -4,4 +4,4 @@ After=docker.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/python3 -I {{ demo1_image_settle_dir }}/settle/carry_image.py settle-all
+ExecStart=/usr/bin/python3 -I {{ demo1_image_settle_dir }}/tools/carry_image.py settle-all

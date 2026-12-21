@@ -24,6 +24,5 @@
 - node_runtime
 - ring_controller_host
 - provisioning_controller_host
-- ops1_image_push
 - health_collector_host
 - broker_tunnel_client

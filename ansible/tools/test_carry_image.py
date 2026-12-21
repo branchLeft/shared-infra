@@ -121,6 +121,27 @@ class Settle(unittest.TestCase):
         self.assertEqual(docker.calls, [])
 
 
+class SettleAll(unittest.TestCase):
+    def test_a_loaded_listed_image_is_named_and_reported(self) -> None:
+        docker = Docker()
+        self.assertEqual(tool.settle_all([image()], docker), [("demo-edge", "named")])
+
+    def test_an_image_not_loaded_yet_is_a_wait_not_a_failure(self) -> None:
+        docker = Docker(loaded_id=None)
+        self.assertEqual(tool.settle_all([image()], docker), [("demo-edge", "not_loaded")])
+        self.assertFalse(docker.ran("docker tag"))
+
+    def test_a_refused_check_is_reported_with_its_reason(self) -> None:
+        docker = Docker(tag_rc=1)
+        self.assertEqual(tool.settle_all([image()], docker), [("demo-edge", "tag_failed")])
+
+    def test_the_command_exits_nonzero_only_on_a_refusal(self) -> None:
+        self.assertEqual(tool.exit_code([("demo-edge", "named")]), 0)
+        self.assertEqual(tool.exit_code([("demo-edge", "not_loaded")]), 0)
+        self.assertEqual(tool.exit_code([("demo-edge", "tag_failed")]), 1)
+        self.assertEqual(tool.exit_code([]), 0)
+
+
 class TheList(unittest.TestCase):
     def test_the_shipped_list_lists_nothing(self) -> None:
         self.assertEqual(tool.listed(tool.load_images(LIST)), ())

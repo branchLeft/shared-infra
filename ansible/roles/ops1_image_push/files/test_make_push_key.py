@@ -37,15 +37,29 @@ class MakeKey(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(self.private.stat().st_mode), 0o600)
         self.assertEqual(self.public.read_text().strip(), tool.public_key(seed).hex())
 
-    def test_an_existing_key_is_never_replaced(self) -> None:
+    def test_an_existing_key_with_its_public_half_is_never_replaced(self) -> None:
         self.private.write_bytes(RFC_SEED)
+        self.public.write_text(RFC_PUBLIC + "\n")
         with self.assertRaisesRegex(tool.KeyRefusedError, "private_key_exists"):
             tool.make(self.private, self.public)
         self.assertEqual(self.private.read_bytes(), RFC_SEED)
+        self.assertEqual(self.public.read_text(), RFC_PUBLIC + "\n")
+
+    def test_a_key_with_no_public_half_gets_it_again_and_keeps_its_seed(self) -> None:
+        self.private.write_bytes(RFC_SEED)
+        tool.make(self.private, self.public)
+        self.assertEqual(self.private.read_bytes(), RFC_SEED)
+        self.assertEqual(self.public.read_text().strip(), RFC_PUBLIC)
+
+    def test_a_key_of_the_wrong_length_is_refused_not_derived(self) -> None:
+        self.private.write_bytes(b"short")
+        with self.assertRaisesRegex(tool.KeyRefusedError, "seed_length"):
+            tool.make(self.private, self.public)
         self.assertFalse(self.public.exists())
 
     def test_the_command_line_refuses_an_existing_key(self) -> None:
         self.private.write_bytes(RFC_SEED)
+        self.public.write_text(RFC_PUBLIC + "\n")
         result = subprocess.run(  # noqa: S603 - fixed argv, the script under test, no shell
             [
                 sys.executable,

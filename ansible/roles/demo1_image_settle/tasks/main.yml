@@ -2,7 +2,6 @@
 # step. A load that has not happened yet is a wait, so the timer is quiet until it has.
 
 - name: Off until switched on
-  when: demo1_image_settle_enabled | bool
   block:
     - name: Make the tool and list directories
       ansible.builtin.file:
@@ -12,13 +11,13 @@
         group: root
         mode: '0755'
       loop:
-        - '{{ demo1_image_settle_dir }}/settle'
+        - '{{ demo1_image_settle_dir }}/tools'
         - '{{ demo1_image_settle_dir }}/images'
 
     - name: Copy the settle tool
       ansible.builtin.copy:
-        src: '{{ role_path }}/files/carry_image.py'
-        dest: '{{ demo1_image_settle_dir }}/settle/carry_image.py'
+        src: '{{ role_path }}/../../tools/carry_image.py'
+        dest: '{{ demo1_image_settle_dir }}/tools/carry_image.py'
         owner: root
         group: root
         mode: '0755'
@@ -49,3 +48,4 @@
         enabled: '{{ demo1_image_settle_enabled | bool }}'
         state: "{{ 'started' if demo1_image_settle_enabled | bool else 'stopped' }}"
         daemon_reload: true
+  when: demo1_image_settle_enabled | bool

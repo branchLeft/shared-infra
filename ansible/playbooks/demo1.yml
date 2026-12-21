@@ -83,3 +83,5 @@
     - role: ../roles/host_tls_identity # noqa: role-name[path]
     - role: ../roles/node_exporter_public # noqa: role-name[path]
     - role: ../roles/export_bundler # noqa: role-name[path]
+    # Off until demo1_image_settle_enabled is true: the role's tasks are one block gated on it.
+    - role: ../roles/demo1_image_settle # noqa: role-name[path]
