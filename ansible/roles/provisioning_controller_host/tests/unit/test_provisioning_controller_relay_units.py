@@ -155,10 +155,34 @@ class RoleWiringTests(unittest.TestCase):
 class OwnersWiringTests(unittest.TestCase):
     """The ownersFile key is named only behind its gate, and no task handles the file loose."""
 
-    def test_the_gate_is_fixed_in_vars_and_off(self) -> None:
-        """Code, not an owner input: in vars, and false until the bundle reads the key."""
+    def test_the_gate_is_fixed_in_vars_and_on_with_the_bundle_that_reads_the_key(self) -> None:
+        """Code, not an owner input: in vars, and on.
+
+        Its merge follows the owner's bundle pin (owner_vars/ops1.yml).
+        """
         values = role_values()
-        self.assertIs(values["provisioning_controller_host_owners_key_enabled"], False)
+        self.assertIs(values["provisioning_controller_host_owners_key_enabled"], True)
+
+    def test_the_owners_copy_runs_only_when_the_gate_is_on_and_not_in_check_mode(self) -> None:
+        """The copy task's when-clause names the gate.
+
+        Off, the copy is skipped (sabotage: drop the gate).
+        """
+        tasks = cast(
+            list[dict[str, object]],
+            YAML(typ="safe").load(TASKS.read_text(encoding="utf-8")),
+        )
+        copies = [
+            t
+            for t in tasks
+            if t.get("name")
+            == "Copy the owners file into the controller's inputs before the key names it"
+        ]
+        self.assertEqual(len(copies), 1)
+        when = copies[0].get("when")
+        self.assertEqual(
+            when, ["provisioning_controller_host_owners_key_enabled", "not ansible_check_mode"]
+        )
 
     def test_the_config_names_the_owners_file_only_behind_the_gate(self) -> None:
         text = (ROLE / "templates" / "config.json.j2").read_text(encoding="utf-8")

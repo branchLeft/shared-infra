@@ -541,7 +541,11 @@ class ConfigTests(unittest.TestCase):
         self.assertTrue(set(config) <= TOP_KEYS)
         ssh = cast(dict[str, object], config["sshEntry"])
         self.assertTrue(set(ssh) <= SSH_KEYS)
-        self.assertEqual(set(cast(dict[str, object], ssh["inputs"])), SSH_INPUT_KEYS)
+        # ownersFile is named only while its gate is on (vars/main.yml),
+        # so the expected set follows it.
+        gate_on = role_vars()[PREFIX + "owners_key_enabled"] is True
+        expected = SSH_INPUT_KEYS | ({"ownersFile"} if gate_on else set())
+        self.assertEqual(set(cast(dict[str, object], ssh["inputs"])), expected)
         for spec in cast(dict[str, dict[str, object]], config["hosts"]).values():
             self.assertTrue(set(spec) <= HOST_KEYS)
 

@@ -170,15 +170,19 @@ controller then stops at the secrets step for a paying tenant with no entry, nam
   address on the success path and on each refusal.
 - **Idempotent.** A run with the same file leaves the copy's inode and bytes alone.
 
-**The `ownersFile` key is gated.** `sshEntry.inputs.ownersFile` is written to `config.json` only when
-`provisioning_controller_host_owners_key_enabled` is true (`vars/main.yml`, false). The controller
+**The `ownersFile` key is on.** `sshEntry.inputs.ownersFile` is written to `config.json` only when
+`provisioning_controller_host_owners_key_enabled` is true (`vars/main.yml`, true). The controller
 refuses the whole run configuration on an unknown key in `sshEntry.inputs` (its parser names
-`sshEntry.inputs has unknown keys: ownersFile`), and the bundle pinned on ops1 (`provisioning-controller-v0.1.2`,
-tag at 44a244dd, 29 Nov) predates the key: on that bundle the key would stop every pass, including the
-demo tenant's. The flag is flipped in the same change that moves the bundle digest to a release that
-reads the key. When it is true the role runs the relay service once before the controller is pointed at
-the file, because the path unit copies only when the API changes its file (`no_log`, so the one run
-prints nothing of it). Until then the relay still copies the file, which the pinned controller ignores.
+`sshEntry.inputs has unknown keys: ownersFile`), so the key goes on only with a bundle that reads it. The
+bundle pinned in `owner_vars/ops1.yml` is `provisioning-controller-v0.1.3` (sha256 `15c90ee1…`, its
+parser reads `ownersFile`); the previous pin, v0.1.2, predates the key and would refuse every run. The
+flag and the digest move in one change. The role runs the relay service once before the controller is
+pointed at the file, because the path unit copies only when the API changes its file (`no_log`, so the
+one run prints nothing of it). With the key off, the relay still copies the file, which the controller ignores.
+
+**Turning it back off.** Set `provisioning_controller_host_owners_key_enabled` to false in `vars/main.yml`
+and re-pin `owner_vars/ops1.yml` to the bundle that predates the key (v0.1.2, digest `e63c663c…`), in one
+change. The config drops the key on the next apply; the copy stays on disk, mode 0600, and nothing reads it.
 
 ## The approval trigger
 
