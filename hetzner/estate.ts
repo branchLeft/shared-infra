@@ -1,4 +1,5 @@
 import { ESTATE_LOCATION, Host, HOST_IPS } from '@branchleft/hetzner-host';
+import * as hcloud from '@pulumi/hcloud';
 import * as pulumi from '@pulumi/pulumi';
 
 import { verifyEstateProject } from './projectGuard';
@@ -66,6 +67,26 @@ export const edge1 = new Host(
 );
 
 export const edge1PublicIpv4 = edge1.publicIpv4;
+
+/** The PTR name for edge1's public IPv4 address. Receivers check that it matches
+ * the forward name; the same name the zone publishes for edge1. */
+export const EDGE1_PTR_NAME = 'edge1.publicpress.co.uk';
+
+const edge1Ipv4 = edge1.publicIpv4;
+if (edge1Ipv4 === undefined) {
+  throw new Error('edge1 has public networking, so it has a primary IPv4 address');
+}
+
+/** Reverse DNS for edge1's public IPv4 address, as hcloud's own resource keyed by
+ * server and address (mx1 does the same in mail/server.ts). Gated: the address
+ * and server are read through `verified`, because this resource is declared
+ * outside the Host and the transformation cannot reach it. IPv6 is not set here:
+ * the address Hetzner expects for an IPv6 PTR is not read from state. */
+export const edge1Rdns = new hcloud.Rdns('edge1-ptr', {
+  serverId: verified(edge1.server.id.apply((id) => Number(id))),
+  ipAddress: verified(edge1Ipv4),
+  dnsPtr: EDGE1_PTR_NAME,
+});
 
 /** Restated from the address plan as a stack output so a later stack reads it
  * from state rather than importing this program. */
