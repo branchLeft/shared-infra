@@ -394,6 +394,19 @@ jobs:
         if: steps.skip.outputs.run != 'false'
         run: python3 -m unittest discover -s probe -p 'test_*.py' -v
 
+      # The copy-two job (ovh/copy2/copy_job): the encrypted-only copy, the freshness check and the
+      # restore drill's round trip, against an in-memory store with made-up data. The drill needs
+      # pyrage, installed from the hashed lock.
+      - name: Install the copy job's age library from the hashed lock
+        if: steps.skip.outputs.run != 'false'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/copy-venv"
+          "$RUNNER_TEMP/copy-venv/bin/pip" install --require-hashes --only-binary=:all: -r copy_job/requirements.txt
+
+      - name: Copy job unit tests
+        if: steps.skip.outputs.run != 'false'
+        run: '"$RUNNER_TEMP/copy-venv/bin/python" -m unittest discover -s copy_job -p ''test_*.py'' -v'
+
   edge-widget-pins:
     name: Edge widget files match ghost-platform pins
     runs-on: ubuntu-latest

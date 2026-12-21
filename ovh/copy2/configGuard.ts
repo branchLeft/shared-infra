@@ -2,6 +2,15 @@
 
 export const PROBE_PREFIX = 'zz-probe-';
 export const PROBE_MAX_RETENTION_DAYS = 1;
+/** The production copy-two bucket: named for no tenant, locked in Compliance mode for the ruled 14 days. */
+export const COPY2_BUCKET = 'branchleft-backup-copy2';
+export const COPY2_RETENTION_DAYS = 14;
+/**
+ * Set to true only in the change that records a passing lock probe (the run's link goes in that
+ * commit). Until then the copy-two bucket cannot be declared Compliance-locked, so the production
+ * stack is refused by the guard and nothing can be applied.
+ */
+export const COPY2_PROBE_PASSED = false;
 
 export type LockMode = 'COMPLIANCE' | 'GOVERNANCE';
 export type VersioningStatus = 'ENABLED' | 'DISABLED' | 'SUSPENDED';
@@ -49,7 +58,10 @@ const MODES: readonly string[] = ['COMPLIANCE', 'GOVERNANCE'];
 export const isProbe = (name: string): boolean => name.startsWith(PROBE_PREFIX);
 
 /** Every violation in `buckets`, one string each. Empty when the list is acceptable. */
-export function bucketViolations(buckets: readonly BucketConfig[]): string[] {
+export function bucketViolations(
+  buckets: readonly BucketConfig[],
+  probePassed: boolean = COPY2_PROBE_PASSED
+): string[] {
   const problems: string[] = [];
   const seen = new Set<string>();
   for (const bucket of buckets) {
@@ -79,12 +91,31 @@ export function bucketViolations(buckets: readonly BucketConfig[]): string[] {
           `${label}: retention of ${lock.retentionDays} days exceeds the probe limit of ${PROBE_MAX_RETENTION_DAYS} day`
         );
       }
-      if (lock.mode === 'COMPLIANCE' && !isProbe(bucket.name)) {
-        problems.push(`${label}: COMPLIANCE is allowed only on buckets named ${PROBE_PREFIX}*`);
+      if (lock.mode === 'COMPLIANCE' && !isProbe(bucket.name) && bucket.name !== COPY2_BUCKET) {
+        problems.push(
+          `${label}: COMPLIANCE is allowed only on buckets named ${PROBE_PREFIX}* and on ${COPY2_BUCKET}`
+        );
+      }
+      if (bucket.name === COPY2_BUCKET && lock.mode === 'COMPLIANCE' && !probePassed) {
+        problems.push(
+          `${label}: the copy-two bucket cannot be Compliance-locked: no passing lock probe is on record`
+        );
+      }
+      if (
+        bucket.name === COPY2_BUCKET &&
+        (lock.mode !== 'COMPLIANCE' || lock.retentionDays !== COPY2_RETENTION_DAYS)
+      ) {
+        problems.push(
+          `${label}: the copy-two bucket must lock in COMPLIANCE mode for ${COPY2_RETENTION_DAYS} days`
+        );
       }
       if (bucket.versioning !== 'ENABLED') {
         problems.push(`${label}: object lock needs versioning ENABLED`);
       }
+    }
+
+    if (bucket.name === COPY2_BUCKET && lock === undefined) {
+      problems.push(`${label}: the copy-two bucket must carry its object lock`);
     }
 
     if (!isProbe(bucket.name) && bucket.protect !== true) {
@@ -95,8 +126,11 @@ export function bucketViolations(buckets: readonly BucketConfig[]): string[] {
 }
 
 /** Throws one error listing every violation, or returns when there is none. */
-export function assertBuckets(buckets: readonly BucketConfig[]): void {
-  const problems = bucketViolations(buckets);
+export function assertBuckets(
+  buckets: readonly BucketConfig[],
+  probePassed: boolean = COPY2_PROBE_PASSED
+): void {
+  const problems = bucketViolations(buckets, probePassed);
   if (problems.length > 0) {
     throw new Error(`bucket configuration refused:\n- ${problems.join('\n- ')}`);
   }
