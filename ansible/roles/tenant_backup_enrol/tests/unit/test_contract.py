@@ -12,6 +12,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from collections.abc import Callable
 
 import branchleft_enrol_tenant_backup_entry as entry
 
@@ -28,15 +29,26 @@ class Contract(unittest.TestCase):
         with open(GOLDEN, "rb") as handle:
             self.assertEqual(hashlib.sha256(handle.read()).hexdigest(), GOLDEN_SHA256)
 
-    def test_the_root_program_writes_the_golden_enrolled_result_for_the_golden_request(self) -> None:
+    def test_the_root_program_writes_the_golden_enrolled_result_for_golden_request(self) -> None:
         tree = Tree()
         self.addCleanup(tree.close)
         request = self.golden["request"]
-        with open(os.path.join(tree.paths.requests, "demo-tenant.json"), "w", encoding="utf-8") as handle:
+        with open(
+            os.path.join(tree.paths.requests, "demo-tenant.json"), "w", encoding="utf-8"
+        ) as handle:
             json.dump(request, handle)
         enrolled = self.golden["results"]["enrolled"]
-        receipt = {"tenant": "demo-tenant", "status": "enrolled", "recipient": enrolled["recipient"], "dump": enrolled["dump"]}
-        tree.run(lambda argv: subprocess.CompletedProcess(argv, 0, "enrol_tenant_backup: receipt " + json.dumps(receipt) + "\n", ""))
+        receipt = {
+            "tenant": "demo-tenant",
+            "status": "enrolled",
+            "recipient": enrolled["recipient"],
+            "dump": enrolled["dump"],
+        }
+        tree.run(
+            lambda argv: subprocess.CompletedProcess(
+                argv, 0, "enrol_tenant_backup: receipt " + json.dumps(receipt) + "\n", ""
+            )
+        )
         with open(os.path.join(tree.paths.results, "demo-tenant.json"), encoding="utf-8") as handle:
             written = json.load(handle)
         self.assertEqual(written, enrolled)
@@ -56,21 +68,31 @@ class Tree:
             results=p("var/lib/branchleft/backup-enrol/results"),
             stack=p("var/lib/branchleft/provisioning-controller/inputs/stack.json"),
             candidate_dir=p("run/branchleft-enrol-tenant-backup"),
-            script=p("opt/branchleft/backup-worker/current/infra/provisioning/scripts/enrol_tenant_backup.py"),
+            script=p(
+                "opt/branchleft/backup-worker/current/infra/provisioning/scripts/"
+                "enrol_tenant_backup.py"
+            ),
             python="/usr/bin/python3",
             anchor=self.root,
             root_uid=self.uid,
         )
-        for d in (self.paths.base, self.paths.requests, self.paths.results, os.path.dirname(self.paths.stack), os.path.dirname(self.paths.candidate_dir), os.path.dirname(self.paths.script)):
+        for d in (
+            self.paths.base,
+            self.paths.requests,
+            self.paths.results,
+            os.path.dirname(self.paths.stack),
+            os.path.dirname(self.paths.candidate_dir),
+            os.path.dirname(self.paths.script),
+        ):
             os.makedirs(d, exist_ok=True)
             os.chmod(d, 0o700 if d == self.paths.requests else 0o755)
         with open(self.paths.stack, "w", encoding="utf-8") as handle:
             handle.write('{"slots": {}}')
         with open(self.paths.script, "w", encoding="utf-8") as handle:
             handle.write("# fake\n")
-        os.chmod(self.paths.script, 0o755)
+        os.chmod(self.paths.script, 0o755)  # noqa: S103 - a test tree's script, not a secret file
 
-    def run(self, respond) -> None:  # noqa: ANN001
+    def run(self, respond: Callable[[list[str]], subprocess.CompletedProcess[str]]) -> None:
         entry.process(
             self.paths,
             euid=self.uid,

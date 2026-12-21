@@ -1,8 +1,10 @@
 import * as pulumi from '@pulumi/pulumi';
 import { mediaProvider } from './mediaBucketResources';
 import { RELEASE_RECORDS_PREFIX, makeReleaseRecordKeys } from './releaseRecordsBucket';
-import { createReleaseRecordsBucket } from './releaseRecordsBucketResources';
-import { createBackupSpareBucket } from './backupSpareBucket';
+import {
+  createBackupSpareBucket,
+  createReleaseRecordsBucket,
+} from './releaseRecordsBucketResources';
 
 /** See releaseRecords.comments.md, block 1. */
 const config = new pulumi.Config('releaseRecords');

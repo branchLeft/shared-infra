@@ -3,7 +3,7 @@
 # request watcher, the program and the environment file are all absent.
 tenant_backup_enrol_enabled: false
 
-# The spare store. The bucket is ours and is declared in hetzner/backupSpareBucket.ts; its name,
+# The spare store. The bucket is ours and is declared in hetzner/releaseRecordsBucketResources.ts; its name,
 # endpoint and region are committed here. Nothing in this file is secret.
 tenant_backup_enrol_spare_bucket: branchleft-backup-spare
 tenant_backup_enrol_spare_endpoint: hel1.your-objectstorage.com

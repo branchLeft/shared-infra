@@ -7,3 +7,7 @@ tenant_backup_enrol_spare_bucket: spare-bucket
 tenant_backup_enrol_spare_endpoint: s3.example.invalid
 tenant_backup_enrol_spare_region: example-region
 tenant_backup_enrol_wrapping_recipient: age1cfk89hk8arltc6ds8326pmvdrwv73sxqyg2capj4tzwj3c4fcuhqd2nzt4
+# The commit of branchLeft/ghost-platform whose files the scenario runs, and where it fetches them
+# (branchLeft/ghost-platform#1536). Moves with the sha256 pins in inputs/release.json.
+tenant_backup_enrol_scenario_source_base_url: https://raw.githubusercontent.com/branchLeft/ghost-platform
+tenant_backup_enrol_scenario_source_sha: 1aa8e6f3cde68bc1a9c375f7c9c3e36ff1133ff3
