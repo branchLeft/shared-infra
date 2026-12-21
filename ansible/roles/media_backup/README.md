@@ -27,7 +27,15 @@ the order the standard sets for a role README (ANS-14).
    owner, group and mode on every run: `/etc/branchleft/media-backup.env`
    (`root:root` `0600`) and `/etc/branchleft/backup-worker-media-folders`
    (`root:backup-worker` `0640`).
-4. **Holds the timer to a variable.** `media_backup_timer_enabled` is false by
+4. **Makes the manifest signing key on the host, once.** It installs
+   `openssh-client` (for `ssh-keygen`), then makes
+   `/etc/branchleft/media-backup-manifest-signing-key` (ed25519, no passphrase)
+   only while that file is absent, so an existing key is never replaced. It sets
+   the key to `root:backup-worker` `0640`. `ssh-keygen` writes the public half beside
+   the key when it makes it; the role publishes that file at
+   `/etc/branchleft/media-backup-manifest-signing-key.pub` (`root:root` `0644`) and
+   refuses a key with no public half beside it. The private key never leaves the host.
+5. **Holds the timer to a variable.** `media_backup_timer_enabled` is false by
    default. True enables and starts the timer, and is refused until the settings
    file, the folders file, the recipients file and the manifest signing key are
    all in place. False leaves the timer as it is on the host, unless
@@ -35,8 +43,8 @@ the order the standard sets for a role README (ANS-14).
 
 It does not make the service account, the recipients file or the age keys (the
 `backup_worker` role does the first two and the owner the keys), create a bucket
-or a key, make the manifest signing key, start a run, or read the content of any
-file the owner places. It never writes a value.
+or an access key, copy the public half to a host that restores, start a run, or
+read the content of any file the owner places. It never writes a value.
 
 ### Owner steps the role does not do
 
@@ -53,11 +61,16 @@ timer until each is done.
    tenant: `slug bucket folder`, where the bucket and folder are the ones the
    storage gateway holds for that tenant. Add `no-media` as a fourth word only
    for a tenant known to have no media.
-3. Make the manifest signing key: `ssh-keygen -t ed25519 -N '' -f
-/etc/branchleft/media-backup-manifest-signing-key`, then `chown root:backup-worker`
-   and `chmod 0640` on the private file. The public half goes to whatever host
-   restores. Where this key is kept is the owner's decision: it sits on the same
-   host as the put key, so it authenticates the worker, not a separate custodian.
+3. **Copy the public half to each host that restores, by hand.** The restore
+   program needs `/etc/branchleft/media-backup-manifest-signing-key.pub` (the role
+   publishes it; see step 4 above) as its `manifest_public_key_path`. Nothing
+   copies it off this host. The owner does it once, after the role's first apply
+   and before any restore is attempted, and again after any change to the key. This
+   stays by hand because there is no pattern for an off-host transfer here: the
+   other published public halves are read in place by host-look, which is not
+   changed for this key. Where the key is kept is still the owner's decision: it
+   sits on the same host as the put key, so it authenticates the worker, not a
+   separate custodian.
 
 ### Not in this role
 
@@ -77,7 +90,8 @@ accident.
 
 ## Requirements
 
-Debian 13 with `python3` 3.12 or later, `age` and `ssh-keygen` on the host, and
+Debian 13 with `python3` 3.12 or later and `age` on the host (the role installs
+`openssh-client` for `ssh-keygen`), and
 the `backup-worker` account and the recipients file the `backup_worker` role makes
 (apply that role first in the same play). Ansible 2.21.6 or later on the machine
 that applies it.
@@ -88,6 +102,8 @@ that applies it.
 - `/etc/systemd/system/branchleft-media-backup.service` and `.timer`.
 - `/etc/branchleft/media-backup.env` and `/etc/branchleft/backup-worker-media-folders`,
   created empty if absent, and their attributes.
+- `/etc/branchleft/media-backup-manifest-signing-key` (made once, kept) and its
+  `.pub` (published every run), and the `openssh-client` package.
 - The timer's enabled and active state, only as the two variables ask.
 
 It makes no network call except the download of the five files.

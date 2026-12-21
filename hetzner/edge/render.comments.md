@@ -740,3 +740,20 @@ every log scenario, on our Nextcloud hostnames only. A request whose path has
 a dot segment, encoded or not, is never dropped. Why: `render.md`,
 "Nextcloud profile".
 ```
+
+## Block 73 (above `const GHOST_THEME_INSTALL_METHODS = ['POST'];`)
+
+```text
+The two routes that put a theme on disk in Ghost v6.85.0: upload and install.
+Both are POST, so the matcher has one method and no GET or PUT. Every other
+theme route (list, active, download, activate, delete, custom settings) stays
+open. Why, and why these two only: `render.md`.
+```
+
+## Block 74 (above `export function ghostThemeInstallRefusal(): string {`)
+
+```text
+Answers the theme matcher with a refusal and nothing else, after the protection
+chain, as the setup refusal is. A prober of the upload is throttled and seen by
+CrowdSec before it is answered. Why: `render.md`.
+```

@@ -28,6 +28,9 @@ TIMER = (ROLE / "templates" / "branchleft-media-backup.timer.j2").read_text()
 TASKS = (ROLE / "tasks" / "main.yml").read_text()
 
 
+PUBLISH_TASK = "Publish the public half of the manifest signing key, root-owned and world-readable"
+
+
 class PinTests(unittest.TestCase):
     def test_the_commit_is_a_full_sha(self) -> None:
         self.assertRegex(str(DEFAULTS["media_backup_source_sha"]), r"\A[0-9a-f]{40}\Z")
@@ -122,6 +125,80 @@ class GateTests(unittest.TestCase):
         folders = by_path["{{ media_backup_folders_file }}"]
         self.assertEqual((env["owner"], env["group"], env["mode"]), ("root", "root", "0600"))
         self.assertEqual((folders["owner"], folders["mode"]), ("root", "0640"))
+
+
+class SigningKeyTests(unittest.TestCase):
+    def _task(self, name: str) -> str:
+        return TASKS.split("- name: " + name)[1].split("\n- name: ")[0]
+
+    def test_the_key_is_made_on_the_host_by_argument_list_never_a_shell(self) -> None:
+        block = self._task("Make the manifest signing key on the host when it is absent")
+        self.assertIn("ansible.builtin.command:", block)
+        self.assertIn("argv:", block)
+        self.assertIn("- ssh-keygen", block)
+        self.assertIn("creates: '{{ media_backup_signing_key_file }}'", block)
+        self.assertNotIn("shell", block)
+
+    def test_the_key_is_not_an_owner_placed_file(self) -> None:
+        paths = [str(f["path"]) for f in VARS["media_backup_private_files"]]
+        self.assertNotIn("{{ media_backup_signing_key_file }}", paths)
+
+    def test_the_key_is_root_owned_readable_by_the_account_group_only(self) -> None:
+        block = self._task("Set the owner, group and mode of the manifest signing key")
+        self.assertIn("path: '{{ media_backup_signing_key_file }}'", block)
+        self.assertIn("owner: root", block)
+        self.assertIn("group: '{{ media_backup_account }}'", block)
+        self.assertIn("mode: '0640'", block)
+
+    def test_the_key_is_made_after_the_directory_and_the_account_exist(self) -> None:
+        self.assertLess(
+            TASKS.index("Refuse a host with no service account"),
+            TASKS.index("Make the manifest signing key on the host when it is absent"),
+        )
+        self.assertLess(
+            TASKS.index("Create each owner-placed file empty when absent"),
+            TASKS.index("Make the manifest signing key on the host when it is absent"),
+        )
+
+    def test_the_key_tool_package_is_installed_before_the_key_is_made(self) -> None:
+        # The Molecule image has no ssh-keygen, so the role must provide the package itself.
+        block = self._task("Install ssh-keygen, the key tool")
+        self.assertIn("ansible.builtin.apt:", block)
+        self.assertIn("name: '{{ media_backup_ssh_package }}'", block)
+        self.assertEqual(VARS["media_backup_ssh_package"], "openssh-client")
+        self.assertLess(
+            TASKS.index("Install ssh-keygen, the key tool"),
+            TASKS.index("Make the manifest signing key on the host when it is absent"),
+        )
+
+    def test_the_public_half_is_published_root_0644_not_derived(self) -> None:
+        # ssh-keygen -y refuses the 0640 key, so the public half is never derived after it is set.
+        self.assertNotIn("- -y", TASKS)
+        self.assertNotIn("Read the public half of the manifest signing key", TASKS)
+        refuse = self._task("Refuse a signing key with no public half beside it")
+        self.assertIn("media_backup_signing_public_stat.stat.exists", refuse)
+        publish = self._task(PUBLISH_TASK)
+        self.assertIn("path: '{{ media_backup_signing_public_file }}'", publish)
+        self.assertIn("owner: root", publish)
+        self.assertIn("mode: '0644'", publish)
+        self.assertLess(
+            TASKS.index("Set the owner, group and mode of the manifest signing key"),
+            TASKS.index(PUBLISH_TASK),
+        )
+
+    def test_the_public_path_is_not_the_private_key(self) -> None:
+        self.assertEqual(
+            VARS["media_backup_signing_public_file"],
+            str(VARS["media_backup_signing_key_file"]) + ".pub",
+        )
+
+    def test_the_converge_never_removes_or_places_the_signing_key(self) -> None:
+        # Idempotence must measure the role: a converge that deletes the key, or writes a stand-in
+        # over it, would hide a regenerated key.
+        converge = (ROLE / "molecule" / "default" / "converge.yml").read_text()
+        self.assertNotIn("state: absent", converge)
+        self.assertNotIn("media-backup-manifest-signing-key\n", converge)
+        self.assertNotIn("media-backup-manifest-signing-key'", converge)
 
 
 if __name__ == "__main__":

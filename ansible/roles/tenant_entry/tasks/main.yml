@@ -13,6 +13,9 @@
 - name: Install the owner script and the node it runs under
   ansible.builtin.import_tasks: _owner_program.yml
 
+- name: Set the offline attestation switch of prefetch
+  ansible.builtin.import_tasks: _attestation.yml
+
 - name: Make sure the entry account exists, locked, with a real shell
   ansible.builtin.import_tasks: _account.yml
 

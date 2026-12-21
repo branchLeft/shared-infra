@@ -729,13 +729,33 @@
 # runs once here first, when the owner has turned the key on. It also copies the approvals, the same
 # copy the service makes at boot. no_log: it runs the copy of a file that holds addresses, and
 # its result is read by the systemd state alone.
+- name: Look at the owners file before the first copy
+  ansible.builtin.stat:
+    path: '{{ provisioning_controller_host_owners_file }}'
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: provisioning_controller_host_owners_stat
+  when:
+    - provisioning_controller_host_owners_key_enabled
+    - not ansible_check_mode
+  no_log: true
+  diff: false
+
+# The copy runs only while the file is absent: the path unit keeps it current after that.
+# changed_when: false, because the start reports a change on every run and the role cannot see
+# whether the relay wrote anything. The API has no owners file until its first approval with an
+# address, and the relay then writes nothing, so the file stays absent and this start repeats every
+# apply. A stat guard alone did not hold for that case. The start is not reported as a change.
 - name: Copy the owners file into the controller's inputs before the key names it
   ansible.builtin.systemd_service:
     name: '{{ provisioning_controller_host_relay_service_unit }}'
     state: started
+  changed_when: false
   when:
     - provisioning_controller_host_owners_key_enabled
     - not ansible_check_mode
+    - not provisioning_controller_host_owners_stat.stat.exists | default(false)
   no_log: true
   diff: false
 

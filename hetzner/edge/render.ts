@@ -63,6 +63,27 @@ const GHOST_SETUP_METHODS = ['POST', 'PUT'];
 
 const GHOST_SETUP_REFUSAL_STATUS = 403;
 
+/**
+ * Ghost's theme upload and install routes, the only two admin routes that put
+ * a theme on disk (Ghost v6.85.0, `web/api/endpoints/admin/routes.js`). Same
+ * shapes as GHOST_SETUP_PATHS, trailing slash and versioned forms included;
+ * there is no `/*` suffix because Ghost has no sub-route under either path.
+ * See render.comments.md, block 73.
+ */
+const GHOST_THEME_INSTALL_PATHS = [
+  '/ghost/api/admin/themes/upload',
+  '/ghost/api/admin/themes/upload/',
+  '/ghost/api/admin/themes/install',
+  '/ghost/api/admin/themes/install/',
+  '/ghost/api/*/admin/themes/upload',
+  '/ghost/api/*/admin/themes/upload/',
+  '/ghost/api/*/admin/themes/install',
+  '/ghost/api/*/admin/themes/install/',
+];
+
+/** See render.comments.md, block 73. */
+const GHOST_THEME_INSTALL_METHODS = ['POST'];
+
 /** See render.comments.md, block 3. */
 const UPLOAD_PATH_PREFIXES = ['/content/files/', '/content/images/', '/content/media/'];
 const ACTIVE_CONTENT_EXTENSIONS = [
@@ -387,6 +408,21 @@ export function ghostSetupMatcher(): string[] {
 /** See render.comments.md, block 31. */
 export function ghostSetupRefusal(): string {
   return `respond @ghost_setup ${GHOST_SETUP_REFUSAL_STATUS}`;
+}
+
+/** Named matcher for Ghost's theme upload and install, at site-block scope. See render.comments.md, block 73. */
+export function ghostThemeInstallMatcher(): string[] {
+  return [
+    '@ghost_theme_install {',
+    `\tmethod ${GHOST_THEME_INSTALL_METHODS.join(' ')}`,
+    `\tpath ${GHOST_THEME_INSTALL_PATHS.join(' ')}`,
+    '}',
+  ];
+}
+
+/** See render.comments.md, block 74. */
+export function ghostThemeInstallRefusal(): string {
+  return `respond @ghost_theme_install ${GHOST_SETUP_REFUSAL_STATUS}`;
 }
 
 /** See render.comments.md, block 32. */
@@ -1063,6 +1099,7 @@ function siteBlock(site: EdgeSite, hostnames: string[], posture: EdgePosture): B
   // Unconditional, unlike the throttle matcher: it is a refusal, not a
   // posture, so no posture setting may switch it off.
   body.push(...ghostSetupMatcher());
+  body.push(...ghostThemeInstallMatcher());
   body.push(...breakGlassStripMatcher());
   const isGhost = site.backend === 'ghost';
   body.push(
@@ -1088,6 +1125,7 @@ function siteBlock(site: EdgeSite, hostnames: string[], posture: EdgePosture): B
       ...(verification === undefined ? {} : { verification }),
     }).map((line) => `\t${line}`),
     `\t${ghostSetupRefusal()}`,
+    `\t${ghostThemeInstallRefusal()}`,
     ...(isGhost ? uploadGuard().map((line) => `\t${line}`) : []),
     ...(isGhost ? widgetAssets().map((line) => `\t${line}`) : []),
     ...(isGhost && site.media !== undefined
@@ -1230,6 +1268,7 @@ export function probeBlock(
   // Same refusal as a real site, so a loopback `curl` can prove it before any
   // hostname serves the path for real.
   body.push(...ghostSetupMatcher());
+  body.push(...ghostThemeInstallMatcher());
   body.push(...breakGlassStripMatcher());
   body.push(
     'route {',
@@ -1239,6 +1278,7 @@ export function probeBlock(
       membersMagicLink: true,
     }).map((line) => `\t${line}`),
     `\t${ghostSetupRefusal()}`,
+    `\t${ghostThemeInstallRefusal()}`,
     // See render.comments.md, block 55.
     `\theader ${PROBE_MARKER_HEADER} ${marker}`,
     '\trespond 204',

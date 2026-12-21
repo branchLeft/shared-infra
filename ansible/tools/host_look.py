@@ -107,6 +107,9 @@ UNITS: Final[tuple[str, ...]] = (
     # back (a transient unit: `inactive` means no apply is waiting to be confirmed).
     "branchleft-demo-egress.service",
     "branchleft-demo-egress-revert.timer",
+    # demo1: the demo edge's unit (written by demo1_edge; it starts only once the owner's go-live
+    # has placed the live Caddyfile, so it reads inactive until then).
+    "branchleft-demo-edge.service",
     # Private-only hosts: the host-egress reconciler (default route and resolver) and its timer.
     "branchleft-host-egress.service",
     "branchleft-host-egress.timer",
@@ -285,6 +288,9 @@ DIGEST_FIELDS: Final[Mapping[str, str]] = {
     # `hetzner/provision/branchleft_deploy.py` (its `program:`), so the digest equals the sha256 of
     # that file on the commit applied.
     "/usr/local/sbin/branchleft-deploy": "branchleft_deploy",
+    # The tenant entry program (tenant_entry role), whose restack refuses a change to the
+    # break-glass sign-in settings: its digest equals the sha256 of the same file on main.
+    "/usr/local/sbin/branchleft-tenant-entry": "tenant_entry_program",
     "/etc/pull-trigger/config.json": "pull_trigger_config",
     "/etc/sudoers.d/ansible-ci": "sudoers_ansible_ci",
     "/etc/sudoers.d/ansible-look": "sudoers_ansible_look",
@@ -479,6 +485,9 @@ STATUS_UPTIME_REPORT_FILE: Final = "/var/lib/branchleft/status-uptime/report.jso
 # The age public key the `host_age_identity` role publishes (ansible/roles/host_age_identity). It is
 # public by design; the role's defaults hold the same path, and a test pins the two together.
 HOST_AGE_PUBLIC_FILE: Final = "/etc/branchleft/host-age.pub"
+# The approval-signing public key the control_plane role publishes (ansible/roles/control_plane).
+# Public by design; the role's defaults and the check's test pin the same path.
+APPROVAL_SIGNING_PUBLIC_FILE: Final = "/etc/branchleft/approval-signing.pub"
 # The live colour of each tenant name on edge-t, written beside routes.map by branchleft-edge-entry
 # (hetzner/edge-t/entry). One exact path; a test pins it to the entry program's directory and name.
 EDGE_ROUTES_DIR: Final = "/etc/branchleft/edge-tenants"
@@ -543,6 +552,9 @@ FACT_FILES: Final[Mapping[str, tuple[str, ...]]] = {
     # Every host: the age public key the `host_age_identity` role publishes. Only the key is
     # printed, and only when the file holds exactly one well-formed age public key.
     "host-age-public": (HOST_AGE_PUBLIC_FILE,),
+    # ops1: the approval-signing public key the control_plane role publishes. Only the key is
+    # printed, and only when the file holds exactly one well-formed ed25519 public key line.
+    "approval-signing-public": (APPROVAL_SIGNING_PUBLIC_FILE,),
     # edge-t: the live colour, routed port and live colour's port of each tenant name, one line
     # each. Read for the agreement of the two ports; only hashes, colours and ports are printed.
     "edge-live-colours": (EDGE_LIVE_COLOURS_FILE,),
@@ -1145,6 +1157,7 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     "portal-db-look": (Run(PORTAL_DB_LOOK_ARGV),),
     "resources": (Fact("resources"),),
     "host-age-key": (Fact("host-age-public"),),
+    "approval-signing-key": (Fact("approval-signing-public"),),
     # The app host's DOCKER-USER chain read back against the isolation policy: one verdict word, the
     # variant that matched, and the counts of the policy's rules and of the other rules. No rule and
     # no error text is printed.
@@ -1499,6 +1512,8 @@ ENTRY_REASON_WORDS: Final = (
     "restart", "secrets", "secrets-file", "secrets-first", "slot", "slot-exists", "slot-register",
     "stack-read", "slug-in-use", "slug-shape", "stack-exists", "stack-first", "timeout",
     "unknown-verb", "volumes", "write",
+    "proof-digest", "proof-encoding", "proof-missing", "proof-unknown-image", "proof-verify",
+    "stage-proof", "verifier-missing",
 )  # fmt: skip
 STOP_REASON: Final = ("step-failed", "input-changed", "none")
 # The events of the controller's run history (`STEP_EVENTS` and `RUN_EVENTS` in its
@@ -2010,6 +2025,14 @@ _STATUS_UPTIME_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
 _MIB_OR_ABSENT: Final = re.compile(r"\d{1,9}|absent")
 # An age X25519 public key: `age1` and 58 characters of bech32.
 _AGE_PUBLIC_KEY: Final = re.compile(r"age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}")
+# An OpenSSH ed25519 public key line: the type and the 68-character base64 blob, nothing after it.
+_SSH_ED25519_PUBLIC_KEY: Final = re.compile(r"ssh-ed25519 [A-Za-z0-9+/]{68}")
+_APPROVAL_SIGNING_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "approval_signing_public_status": _enum(
+        "ok", "absent", "unreadable", "not-regular", "too-large", "malformed"
+    ),
+    "approval_signing_public_key": _SSH_ED25519_PUBLIC_KEY,
+}
 _HOST_AGE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "host_age_public_status": _enum(
         "ok", "absent", "unreadable", "not-regular", "too-large", "malformed"
@@ -2114,6 +2137,11 @@ DEPLOY_REFUSAL_WORDS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
     ("slot_empty", re.compile(r"no image reference on stdin")),
     ("slot_lines", re.compile(r"expected exactly one line on stdin")),
     ("third_party_row", re.compile(r"refusing a third-party image")),
+    ("reference_not_canonical", re.compile(r"reference-not-canonical:")),
+    ("no_record", re.compile(r"no-record:")),
+    ("record_unreadable", re.compile(r"record-unreadable:")),
+    ("record_other_digest", re.compile(r"record-other-digest:")),
+    ("record_failed", re.compile(r"record-failed:")),
 )
 DEPLOY_REFUSAL_CLASSES: Final[tuple[str, ...]] = tuple(word for word, _ in DEPLOY_REFUSAL_WORDS)
 # The stack a refusal names: a valid stack name (the wrapper's own rule), else `other`.
@@ -2412,6 +2440,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     "portal-db-look": _schema(_PORTAL_DB_LOOK_SCHEMA),
     "resources": _schema(_RESOURCES_SCHEMA),
     "host-age-key": _schema(_HOST_AGE_SCHEMA),
+    "approval-signing-key": _schema(_APPROVAL_SIGNING_SCHEMA),
     "secret-file-mode": _schema(_SECRET_STAT_SCHEMA),
     "edge-live-colour": _schema(_EDGE_LIVE_SCHEMA),
     "demo-export-manifest": _schema(_EXPORT_MANIFEST_SCHEMA),
@@ -4101,16 +4130,38 @@ def _last_run_places(out: Out, run: Mapping[str, object]) -> None:
         out.put(f"controller_last_run_step_{_slug(step)}", place)
 
 
-def _controller(out: Out, raw: Raw) -> None:
+def _recorded_run_events(raw: Raw) -> list[str] | None:
+    """The run-level events (`run-complete`, `run-halted`) of the run history; None if unreadable.
+
+    The history is the whole of `run-state.jsonl`, not a journal window, so a run recorded days ago
+    still counts. A line of another shape is skipped, as `_run_state` skips it.
+    """
+    status, text = raw.lines
+    if status != "ok":
+        return None
+    lines = text.split("\n")
+    lines.pop()  # the last piece is a write that never finished, or nothing
+    parsed = (_state_line(line) for line in lines)
+    events = (record.event for record in parsed if record is not None)
+    return [event for event in events if event in RUN_STATE_RUN_EVENTS]
+
+
+def _controller(out: Out, raw: Raw, run_state: Raw) -> None:
     records = _controller_records(raw)
     _readable_approvals(out, records)
     runs = [record for record in records if record.get("status") in RUN_STATUS]
     if runs:
         _last_run_places(out, runs[-1])
     errors = [record for record in records if "error" in record and "status" not in record]
-    out.put("controller_runs", len(runs))
-    for status in RUN_STATUS:
-        out.put(f"controller_runs_{status}", sum(1 for run in runs if run["status"] == status))
+    recorded = _recorded_run_events(run_state)
+    if recorded is None:
+        out.put("controller_runs", len(runs))
+        for status in RUN_STATUS:
+            out.put(f"controller_runs_{status}", sum(1 for run in runs if run["status"] == status))
+    else:
+        out.put("controller_runs", len(recorded))
+        out.put("controller_runs_complete", recorded.count("run-complete"))
+        out.put("controller_runs_stopped", recorded.count("run-halted"))
     for index, run in enumerate(runs[-MAX_RUNS:], start=1):
         stopped = run.get("stoppedAt")
         reason = stopped.get("reason") if isinstance(stopped, dict) else None
@@ -4490,6 +4541,19 @@ def fmt_host_age_key(out: Out, results: Sequence[Raw]) -> None:
     out.put("host_age_public_status", "malformed" if state == "ok" else state)
 
 
+def fmt_approval_signing_key(out: Out, results: Sequence[Raw]) -> None:
+    """The approval-signing public key when the file holds exactly one ed25519 key line; otherwise a
+    word for why not. The file's text is never printed."""
+    (raw,) = results
+    state = raw.lines[0] if raw.lines else "absent"
+    text = raw.lines[1].strip() if len(raw.lines) > 1 else ""
+    if state == "ok" and _SSH_ED25519_PUBLIC_KEY.fullmatch(text):
+        out.put("approval_signing_public_status", "ok")
+        out.put("approval_signing_public_key", text)
+        return
+    out.put("approval_signing_public_status", "malformed" if state == "ok" else state)
+
+
 def fmt_secret_file_mode(out: Out, results: Sequence[Raw]) -> None:
     """Each listed secret file's state, mode, owner and group ids, and age in whole days, from its
     metadata. No file is opened and no name or text is printed."""
@@ -4709,7 +4773,7 @@ def fmt_controller_pass(out: Out, results: Sequence[Raw]) -> None:
     unit, relay, entry, db_entry, ssh, tenant_ids, run_state, portal_db = results
     _tenant_ids(out, tenant_ids)
     _run_state(out, run_state, Raw(0, tenant_ids.lines[:2]))
-    _controller(out, unit)
+    _controller(out, unit, run_state)
     _relay_results(out, relay)
     _entry_results(out, entry)
     _owner_lines(out, entry)
@@ -5059,6 +5123,7 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "portal-db-look": fmt_portal_db_look,
     "resources": fmt_resources,
     "host-age-key": fmt_host_age_key,
+    "approval-signing-key": fmt_approval_signing_key,
     "secret-file-mode": fmt_secret_file_mode,
     "edge-live-colour": fmt_edge_live_colour,
     "demo-export-manifest": fmt_demo_export_manifest,

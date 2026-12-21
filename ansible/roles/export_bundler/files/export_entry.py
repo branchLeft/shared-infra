@@ -1,6 +1,10 @@
 #!/usr/bin/python3
 """The forced command of the demo host's export route: run one promotion export, and nothing else.
 
+Two verbs, both reached only through the controller's pinned key and this forced command: the
+existing `export-demo` (unchanged) and `export-approved`, which takes an approval document on stdin
+and is switched off until the bundler image carrying the approval gate is released.
+
 sshd runs this as root through `sudo -n` for the ops1 controller's key and leaves the client's
 request in SSH_ORIGINAL_COMMAND, which is untrusted. It is accepted in one shape only,
 `export-demo SLOT RECIPIENT ERASURE_DATE PORT REFERENCE`; anything else is refused before a file is
@@ -15,8 +19,10 @@ from __future__ import annotations
 
 import datetime
 import fcntl
+import json
 import os
 import re
+import select
 import signal
 import subprocess
 import sys
@@ -79,6 +85,45 @@ CHILD_ENVIRONMENT: Final[Mapping[str, str]] = {
     "LANG": "C.UTF-8",
 }
 
+# The approved-export verb stays off until the bundler that carries the approval gate is released an
+# pinned. Off, it refuses before it reads the document.
+APPROVED_ENABLED: Final = False
+APPROVED_COMMAND_WORD: Final = "export-approved"
+MAX_DOCUMENT_BYTES: Final = 4096
+# An approval is good for this long after the owner gave it, at most.
+MAX_APPROVAL_WINDOW: Final = datetime.timedelta(hours=24)
+DOCUMENT_KEYS: Final = frozenset(
+    {
+        "slug",
+        "demo_id",
+        "promotion_id",
+        "attempt_id",
+        "consent_record_id",
+        "consent_recorded_at",
+        "approval_id",
+        "approved_at",
+        "recipient",
+        "expires_at",
+    }
+)
+PROMOTION_PATTERN: Final = r"[A-Za-z0-9][A-Za-z0-9-]{7,63}"
+ID_PATTERN: Final = r"[A-Za-z0-9][A-Za-z0-9._#/:-]{0,127}"
+INSTANT_PATTERN: Final = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"
+ATTEMPT_PATTERN: Final = r"[A-Za-z0-9][A-Za-z0-9-]{7,63}"
+APPROVED_REQUEST_PATTERN: Final = re.compile(
+    rf"\Aexport-approved (?P<slot>{SLOT_PATTERN})"
+    rf" (?P<attempt>{ATTEMPT_PATTERN})\Z"
+)
+# How long the approved verb waits for the document after the attempt is recorded.
+DOCUMENT_WAIT_SECONDS: Final = 30.0
+# One file per attempt under the state directory: the file's existence is the record it was used.
+ATTEMPTS_DIR: Final = "attempts"
+# The host's own slot records, root-only: each slot's demo id and loopback port.
+SLOT_RECORDS_NAME: Final = "slot-records.json"
+
+# datetime.UTC is 3.11 and later; the host's Python is 3.9, so the zone is named here once.
+UTC: Final = datetime.timezone.utc  # noqa: UP017 - 3.9 host, datetime.UTC is 3.11
+
 LOCK_PATH: Final = "/run/lock/branchleft-export-entry.lock"
 SYSLOG_IDENT: Final = "branchleft-export-entry"
 
@@ -89,6 +134,16 @@ EXIT_NOT_READY: Final = 3
 EXIT_BUSY: Final = 4
 # The bundler's own code for an export that finished while a teardown step did not.
 EXIT_CLEANUP_FAILED: Final = 70
+
+
+def unread_is_not_drained(slot: str) -> bool:
+    """The default reader: no reader is wired yet, so nothing is drained and no export runs.
+
+    The drain state is the drain sidecar's `drain_sidecar_drained` (portal/data reading.ts) on the
+    slot's colour. Until that reader is wired here, every slot counts as not drained.
+    """
+    del slot
+    return False
 
 
 class RefusalError(Exception):
@@ -110,6 +165,10 @@ class Paths:
     lock: str = LOCK_PATH
     # Only root may own what the program runs or reads. A test owns its scratch tree itself.
     owner_uid: int = 0
+    # The approved-export verb is off unless a test (or a later release) turns it on.
+    approved_enabled: bool = APPROVED_ENABLED
+    # Whether a slot's demo is drained, read from the demo host. A failure to read is "not drained".
+    drained_check: Callable[[str], bool] = unread_is_not_drained
 
 
 @dataclass(frozen=True)
@@ -309,6 +368,9 @@ def serve(
     Raises:
         RefusalError: the request is refused, or the host is not ready, or an export is running.
     """
+    if paths.approved_enabled:
+        # With the approved verb on, the old verb is refused: nothing exports without an approval.
+        raise RefusalError("superseded-by-approval", EXIT_REFUSED)
     request = parse_request(environment.get("SSH_ORIGINAL_COMMAND"))
     check_ready(paths, request)
     descriptor = take_lock(paths.lock)
@@ -324,11 +386,336 @@ def serve(
 def main() -> int:
     """The program's entry point: serve the request in this process's environment."""
     try:
+        original = os.environ.get("SSH_ORIGINAL_COMMAND") or ""
+        if original.startswith(f"{APPROVED_COMMAND_WORD} "):
+            return serve_approved(
+                os.environ,
+                read_stdin,
+                Paths(),
+                run_child,
+                syslog_line,
+                lambda: datetime.datetime.now(UTC),
+            )
         return serve(os.environ, Paths(), run_child, syslog_line)
     except RefusalError as refusal:
         syslog_line(f"refused reason={refusal.reason}")
         print(f"{SYSLOG_IDENT}: refused reason={refusal.reason}", file=sys.stderr)
         return refusal.status
+
+
+# ----- The approved export: the attempt, the slot record and the approval document -----
+
+
+@dataclass(frozen=True)
+class ApprovalDocument:
+    """An approval that passed every check: what the controller says the owner approved."""
+
+    slug: str
+    demo_id: str
+    promotion_id: str
+    attempt_id: str
+    consent_record_id: str
+    consent_recorded_at: datetime.datetime
+    approval_id: str
+    approved_at: datetime.datetime
+    recipient: str
+    expires_at: datetime.datetime
+
+
+@dataclass(frozen=True)
+class ApprovedRequest:
+    """The approved verb's command line after the parse: the slot and the attempt."""
+
+    slot: str
+    attempt: str
+
+
+@dataclass(frozen=True)
+class SlotRecord:
+    """The host's own record of a slot: the demo it holds and the loopback port it uses."""
+
+    demo_id: str
+    port: int
+
+
+def parse_approved_request(original: str | None) -> ApprovedRequest:
+    """The approved verb's command line, or a refusal.
+
+    Raises:
+        RefusalError: the command is not the approved verb in its one shape, or the attempt or
+            the date is not valid.
+    """
+    if original is None or original == "":
+        raise RefusalError("no-command", EXIT_REFUSED)
+    if len(original) > MAX_REQUEST_LENGTH:
+        raise RefusalError("request-too-long", EXIT_REFUSED)
+    match = APPROVED_REQUEST_PATTERN.match(original)
+    if match is None:
+        raise RefusalError("bad-command", EXIT_REFUSED)
+    return ApprovedRequest(slot=match.group("slot"), attempt=match.group("attempt"))
+
+
+# The erasure date is worked out here, never passed in: seven days from the attempt, in UTC.
+ERASURE_DAYS: Final = 7
+
+
+def erasure_date_for(now: datetime.datetime) -> str:
+    """The date the demo's public addresses stop working: ERASURE_DAYS after now, YYYY-MM-DD."""
+    return (now + datetime.timedelta(days=ERASURE_DAYS)).strftime("%Y-%m-%d")
+
+
+def read_slot_record(paths: Paths, slot: str) -> SlotRecord:
+    """The slot's record from the host's own file, root-only. The port comes from here, never from
+    the request, so a request cannot point at another demo's port.
+
+    Raises:
+        RefusalError: the record is missing, is not the owner's root-only file, or does not name
+            this slot with a demo id and a port in range.
+    """
+    path = f"{paths.state_dir}/{SLOT_RECORDS_NAME}"
+    if not _plain_file(path, paths.owner_uid, private=True):
+        raise RefusalError("no-slot-record", EXIT_NOT_READY)
+    try:
+        with open(path, encoding="utf-8") as handle:
+            records = json.load(handle, object_pairs_hook=_reject_duplicate_keys)
+        entry = records[slot]
+        demo_id = entry["demo_id"]
+        port = entry["port"]
+    except (OSError, ValueError, KeyError, TypeError, RefusalError):
+        raise RefusalError("no-slot-record", EXIT_NOT_READY) from None
+    if not isinstance(demo_id, str) or re.fullmatch(ID_PATTERN, demo_id) is None:
+        raise RefusalError("no-slot-record", EXIT_NOT_READY)
+    if not isinstance(port, int) or isinstance(port, bool) or not MIN_PORT <= port <= MAX_PORT:
+        raise RefusalError("no-slot-record", EXIT_NOT_READY)
+    return SlotRecord(demo_id=demo_id, port=port)
+
+
+def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """The object as a dict.
+
+    Raises:
+        RefusalError: a key is given twice.
+    """
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise RefusalError("bad-document", EXIT_REFUSED)
+        result[key] = value
+    return result
+
+
+def _instant(value: object) -> datetime.datetime:
+    """An instant written as `YYYY-MM-DDTHH:MM:SSZ`, in UTC.
+
+    Raises:
+        RefusalError: the value is not that shape or not a real instant.
+    """
+    if not isinstance(value, str) or re.fullmatch(INSTANT_PATTERN, value) is None:
+        raise RefusalError("bad-document", EXIT_REFUSED)
+    try:
+        return datetime.datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+    except ValueError:
+        raise RefusalError("bad-document", EXIT_REFUSED) from None
+
+
+def parse_document(
+    raw: bytes, request: ApprovedRequest, record: SlotRecord, now: datetime.datetime
+) -> ApprovalDocument:
+    """The approval document, checked whole. Called only after the attempt is recorded.
+
+    Raises:
+        RefusalError: the document is too long, not one JSON object with exactly the ten fields,
+            names another demo or another attempt (`wrong-demo`, `wrong-attempt`), was approved
+            after `now`, has expired, or holds a recipient that is not one well-formed age key.
+    """
+    if len(raw) > MAX_DOCUMENT_BYTES:
+        raise RefusalError("document-too-long", EXIT_REFUSED)
+    try:
+        decoded = json.loads(raw.decode("utf-8"), object_pairs_hook=_reject_duplicate_keys)
+    except (UnicodeDecodeError, ValueError):
+        raise RefusalError("bad-document", EXIT_REFUSED) from None
+    if not isinstance(decoded, dict) or set(decoded) != DOCUMENT_KEYS:
+        raise RefusalError("bad-document", EXIT_REFUSED)
+    if decoded["slug"] != request.slot or decoded["demo_id"] != record.demo_id:
+        raise RefusalError("wrong-demo", EXIT_REFUSED)
+    if decoded["attempt_id"] != request.attempt:
+        raise RefusalError("wrong-attempt", EXIT_REFUSED)
+    recipient = decoded["recipient"]
+    if not isinstance(recipient, str) or re.fullmatch(RECIPIENT_PATTERN, recipient) is None:
+        raise RefusalError("bad-key", EXIT_REFUSED)
+    for name, pattern in (
+        ("promotion_id", PROMOTION_PATTERN),
+        ("consent_record_id", ID_PATTERN),
+        ("approval_id", ID_PATTERN),
+    ):
+        value = decoded[name]
+        if not isinstance(value, str) or re.fullmatch(pattern, value) is None:
+            raise RefusalError("bad-document", EXIT_REFUSED)
+    consent_at = _instant(decoded["consent_recorded_at"])
+    approved_at = _instant(decoded["approved_at"])
+    expires_at = _instant(decoded["expires_at"])
+    if approved_at > now:
+        raise RefusalError("not-yet-approved", EXIT_REFUSED)
+    if consent_at > approved_at:
+        raise RefusalError("bad-document", EXIT_REFUSED)
+    if expires_at <= now or expires_at - approved_at > MAX_APPROVAL_WINDOW:
+        raise RefusalError("expired", EXIT_REFUSED)
+    return ApprovalDocument(
+        slug=decoded["slug"],
+        demo_id=decoded["demo_id"],
+        promotion_id=decoded["promotion_id"],
+        attempt_id=decoded["attempt_id"],
+        consent_record_id=decoded["consent_record_id"],
+        consent_recorded_at=consent_at,
+        approval_id=decoded["approval_id"],
+        approved_at=approved_at,
+        recipient=recipient,
+        expires_at=expires_at,
+    )
+
+
+def record_attempt(paths: Paths, attempt: str, slot: str) -> None:
+    """Record the attempt durably (written and synced) before anything is read. An attempt is used
+    once: a second use is refused as a replay, and nothing else runs.
+
+    Raises:
+        RefusalError: the attempt was used before, or the record cannot be made.
+    """
+    directory = f"{paths.state_dir}/{ATTEMPTS_DIR}"
+    try:
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        # The directory's name lives in its parent: sync that too, so the first record is durable.
+        _sync_directory(paths.state_dir)
+        descriptor = os.open(
+            f"{directory}/{attempt}",
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+            0o600,
+        )
+    except FileExistsError:
+        raise RefusalError("replayed", EXIT_REFUSED) from None
+    except OSError:
+        raise RefusalError("no-record", EXIT_NOT_READY) from None
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as record:
+            record.write(f"slot={slot}\n")
+            record.flush()
+            os.fsync(record.fileno())
+        _sync_directory(directory)
+    except OSError:
+        # The name exists, so the attempt counts as used; nothing runs.
+        raise RefusalError("no-record", EXIT_NOT_READY) from None
+
+
+def _sync_directory(path: str) -> None:
+    """Make the new name durable too: sync the directory that holds the attempt record."""
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def build_approved_argv(paths: Paths, request: Request, document: ApprovalDocument) -> list[str]:
+    """The bundler's argument list for an approved export: the existing list, plus the values the
+    approval gate checks (demo, demo id, attempt, promotion, recipient). Nothing else is added."""
+    return [
+        *build_argv(paths, request),
+        "--approval-slug",
+        document.slug,
+        "--approval-demo-id",
+        document.demo_id,
+        "--approval-attempt",
+        document.attempt_id,
+        "--approval-promotion",
+        document.promotion_id,
+        "--approval-recipient",
+        document.recipient,
+    ]
+
+
+def serve_approved(
+    environment: Mapping[str, str],
+    stdin: Callable[[int], bytes],
+    paths: Paths,
+    runner: Runner,
+    log: Log,
+    now: Callable[[], datetime.datetime],
+) -> int:
+    """Serve one approved export and return the exit status.
+
+    Order: the command, the slot's own record, the attempt recorded durably, then the document is
+    read and checked, then the host's readiness, then the lock and the run.
+
+    Raises:
+        RefusalError: the verb is off, the command or document is refused, the host is not ready,
+            the attempt was used, or an export is running.
+    """
+    if not paths.approved_enabled:
+        raise RefusalError("not-enabled", EXIT_NOT_READY)
+    approved = parse_approved_request(environment.get("SSH_ORIGINAL_COMMAND"))
+    record = read_slot_record(paths, approved.slot)
+    record_attempt(paths, approved.attempt, approved.slot)
+    raw = stdin(MAX_DOCUMENT_BYTES + 1)
+    # The clock is read once the document has arrived: a document that expired in the wait fails.
+    current = now()
+    document = parse_document(raw, approved, record, current)
+    request = Request(
+        slot=approved.slot,
+        recipient=document.recipient,
+        erasure_date=erasure_date_for(current),
+        port=record.port,
+        reference=document.consent_record_id,
+    )
+    check_ready(paths, request)
+    if not _drained(paths, approved.slot):
+        raise RefusalError("not-drained", EXIT_REFUSED)
+    descriptor = take_lock(paths.lock)
+    try:
+        argv = build_approved_argv(paths, request, document)
+        log(f"started approved slot={request.slot} attempt={approved.attempt}")
+        status = exit_status_of(runner(argv, CHILD_ENVIRONMENT))
+        log(f"finished approved slot={request.slot} attempt={approved.attempt} status={status}")
+        return status
+    finally:
+        os.close(descriptor)
+
+
+def _drained(paths: Paths, slot: str) -> bool:
+    """Whether the slot is drained. A reader that fails, or says nothing clear, is "not drained"."""
+    try:
+        return paths.drained_check(slot) is True
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
+def read_document(fd: int, limit: int, timeout_seconds: float = DOCUMENT_WAIT_SECONDS) -> bytes:
+    """Up to `limit` bytes from `fd`, waiting at most `timeout_seconds` in all; the caller refuses a
+    longer document. A document that never arrives is refused `document-timeout`.
+
+    Raises:
+        RefusalError: nothing arrives in time.
+    """
+    chunks: list[bytes] = []
+    received = 0
+    deadline = datetime.datetime.now(UTC).timestamp() + timeout_seconds
+    while received <= limit:
+        remaining = deadline - datetime.datetime.now(UTC).timestamp()
+        if remaining <= 0:
+            raise RefusalError("document-timeout", EXIT_REFUSED)
+        ready, _, _ = select.select([fd], [], [], remaining)
+        if not ready:
+            raise RefusalError("document-timeout", EXIT_REFUSED)
+        chunk = os.read(fd, limit + 1 - received)
+        if chunk == b"":
+            break
+        chunks.append(chunk)
+        received += len(chunk)
+    return b"".join(chunks)
+
+
+def read_stdin(limit: int) -> bytes:
+    """The approval document from standard input, bounded in time and size."""
+    return read_document(sys.stdin.fileno(), limit)
 
 
 if __name__ == "__main__":

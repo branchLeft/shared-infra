@@ -215,6 +215,29 @@
                                                     {
                                                       "handle": [
                                                         {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST"],
+                                                          "path": [
+                                                            "/ghost/api/admin/themes/upload",
+                                                            "/ghost/api/admin/themes/upload/",
+                                                            "/ghost/api/admin/themes/install",
+                                                            "/ghost/api/admin/themes/install/",
+                                                            "/ghost/api/*/admin/themes/upload",
+                                                            "/ghost/api/*/admin/themes/upload/",
+                                                            "/ghost/api/*/admin/themes/install",
+                                                            "/ghost/api/*/admin/themes/install/"
+                                                          ]
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
                                                           "handler": "subroute",
                                                           "routes": [
                                                             {
@@ -522,6 +545,29 @@
                                                             "name": "membersImportByPattern",
                                                             "pattern": "(?i)^/ghost/api/(?:(?:v[0-9]+|canary)/)?admin/members/upload/?$"
                                                           }
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST"],
+                                                          "path": [
+                                                            "/ghost/api/admin/themes/upload",
+                                                            "/ghost/api/admin/themes/upload/",
+                                                            "/ghost/api/admin/themes/install",
+                                                            "/ghost/api/admin/themes/install/",
+                                                            "/ghost/api/*/admin/themes/upload",
+                                                            "/ghost/api/*/admin/themes/upload/",
+                                                            "/ghost/api/*/admin/themes/install",
+                                                            "/ghost/api/*/admin/themes/install/"
+                                                          ]
                                                         }
                                                       ]
                                                     },

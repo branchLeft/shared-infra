@@ -1630,6 +1630,10 @@ const BLOG_BLOCK = `
 		method POST PUT
 		path /ghost/api/admin/authentication/setup /ghost/api/admin/authentication/setup/* /ghost/api/*/admin/authentication/setup /ghost/api/*/admin/authentication/setup/*
 	}
+	@ghost_theme_install {
+		method POST
+		path /ghost/api/admin/themes/upload /ghost/api/admin/themes/upload/ /ghost/api/admin/themes/install /ghost/api/admin/themes/install/ /ghost/api/*/admin/themes/upload /ghost/api/*/admin/themes/upload/ /ghost/api/*/admin/themes/install /ghost/api/*/admin/themes/install/
+	}
 	@break_glass_strip expression \`${TOKEN_STRIP_MATCHER}\`
 	route {
 		header Strict-Transport-Security "max-age=31536000; includeSubDomains"
@@ -1682,7 +1686,8 @@ const BLOG_BLOCK = `
 		}
 		crowdsec @edge_untrusted
 		appsec @edge_untrusted
-		respond @ghost_setup 403${UPLOAD_GUARD_ROUTE_LINES}${WIDGET_ASSET_ROUTE_LINES}${TENANT_MEDIA_ROUTE_LINES}
+		respond @ghost_setup 403
+		respond @ghost_theme_install 403${UPLOAD_GUARD_ROUTE_LINES}${WIDGET_ASSET_ROUTE_LINES}${TENANT_MEDIA_ROUTE_LINES}
 		reverse_proxy 10.20.1.100:8101
 	}
 ${GHOST_ERROR_BLOCK}`;
