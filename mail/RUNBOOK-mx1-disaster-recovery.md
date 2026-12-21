@@ -284,11 +284,15 @@ first-time provisioning — is called out explicitly below.
    `/root/mail-provision`, in this order. Each command is the body of the wrapper
    of the same step number in `mail/provision/` (`mail_reconcilers` runs the same
    programs; these are the commands it would run). Its preconditions are the
-   role's (`mail_reconcilers` README, "The guard"): `/root/.stalwart-admin-credentials`
-   must exist, made by the owner's one-time bootstrap.
+   role's (`mail_reconcilers` README, "The guard") for the Ansible route only. The hand
+   programs below carry no such guard: on a rebuilt host
+   `/root/.stalwart-admin-credentials` does not exist, and step 40 creates it.
 
-   1. Step 40, Stalwart settings: `python3 configure_stalwart.py`. It refuses
-      while Stalwart is in bootstrap mode; that refusal names the owner's step.
+   1. Step 40, Stalwart settings: `python3 configure_stalwart.py`. On a rebuilt host the
+      credentials file is absent, so `main()` completes Stalwart's bootstrap itself
+      (`_complete_bootstrap`, reading the bootstrap password from `docker logs stalwart`)
+      and writes `/root/.stalwart-admin-credentials` before reconciling anything. The
+      refusal on bootstrap mode is the Ansible role's check, not this program's.
    2. Step 50, mailboxes: `python3 provision_mailboxes.py`.
    3. Steps 60–66, submission credentials, in this order: 60 `python3 provision_website_submission_credential.py`; 61 `SEND_AS_LOCAL=blog CREDENTIAL_LABEL=blog-ghost-smtp APP_PASSWORD_DESCRIPTION=blog-ghost-transactional-submission python3 provision_website_submission_credential.py`; 62 `SEND_AS_LOCAL=blog CREDENTIAL_LABEL=blog-shim-bulk-submission APP_PASSWORD_DESCRIPTION=mailgun-shim-bulk-submission python3 provision_website_submission_credential.py`; 64 `SEND_AS_LOCAL=alerts CREDENTIAL_LABEL=alerting-submission APP_PASSWORD_DESCRIPTION=monitoring-alert-relay python3 provision_website_submission_credential.py`; 66 `SEND_AS_LOCAL=noreply CREDENTIAL_LABEL=nextcloud-smtp APP_PASSWORD_DESCRIPTION=nextcloud-transactional-submission python3 provision_website_submission_credential.py`.
    4. Steps 68 and 69 are not in the full-run order and are needed only if their consumer is being restored: 68 `CREDENTIAL_LABEL=zitadel-smtp python3 provision_zitadel_submission_credential.py`; 69 `SEND_AS_LOCAL=sales CREDENTIAL_LABEL=portal-support-smtp APP_PASSWORD_DESCRIPTION=portal-support-transactional-submission python3 provision_website_submission_credential.py`. Whether a rebuild needs them is **not verified** here.
