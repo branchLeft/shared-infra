@@ -1,0 +1,5 @@
+---
+# Off for every host. On: `prefetch` takes each image's proof with the request and refuses a digest
+# without a passing offline check (see tasks/_attestation.yml). It needs the deploy verifier's trusted
+# root on the host, which deploy_verifier_offline installs.
+tenant_entry_offline_attestation: false

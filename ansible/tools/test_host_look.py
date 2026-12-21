@@ -6379,10 +6379,11 @@ class DeployRefusalTests(unittest.TestCase):
         return dict(allowed_lines("journal-deploy", look.run_check("journal-deploy", runner)))
 
     def test_every_message_the_wrapper_raises_has_a_word_other_than_other(self) -> None:
-        # Fifty messages today: a new DeployError in the wrapper changes this count on purpose, so
+        # Fifty-five messages today: a new DeployError in the wrapper changes this count on
+        # purpose, so
         # that its word is added with it.
         texts = [t for t in _deploy_raise_texts() if not DEPLOY_PREFIX_ONLY.fullmatch(t)]
-        self.assertEqual(len(texts), 50)
+        self.assertEqual(len(texts), 55)
         for text in texts:
             with self.subTest(text=text[:70]):
                 self.assertNotEqual(look.deploy_refusal_word(text), look.OTHER)

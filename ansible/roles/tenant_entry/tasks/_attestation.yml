@@ -1,0 +1,20 @@
+---
+# The offline attestation switch for `prefetch`. Off by default: with the switch off the request is
+# the one image line, as before. With it on, `prefetch` takes the image's proof with the request,
+# checks it offline with the deploy verifier and refuses a digest without a passing proof. The
+# file's presence is the switch. Its folder is root's and closed to everyone else.
+- name: Make the folder of the offline attestation switch and its records
+  ansible.builtin.file:
+    path: '{{ tenant_entry_attestation_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: Turn the offline attestation switch on or off
+  ansible.builtin.file:
+    path: '{{ tenant_entry_attestation_switch }}'
+    state: "{{ 'touch' if tenant_entry_offline_attestation | bool else 'absent' }}"
+    owner: root
+    group: root
+    mode: '0600'

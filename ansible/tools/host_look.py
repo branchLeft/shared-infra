@@ -1512,6 +1512,8 @@ ENTRY_REASON_WORDS: Final = (
     "restart", "secrets", "secrets-file", "secrets-first", "slot", "slot-exists", "slot-register",
     "stack-read", "slug-in-use", "slug-shape", "stack-exists", "stack-first", "timeout",
     "unknown-verb", "volumes", "write",
+    "proof-digest", "proof-encoding", "proof-missing", "proof-unknown-image", "proof-verify",
+    "stage-proof", "verifier-missing",
 )  # fmt: skip
 STOP_REASON: Final = ("step-failed", "input-changed", "none")
 # The events of the controller's run history (`STEP_EVENTS` and `RUN_EVENTS` in its
@@ -2135,6 +2137,11 @@ DEPLOY_REFUSAL_WORDS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
     ("slot_empty", re.compile(r"no image reference on stdin")),
     ("slot_lines", re.compile(r"expected exactly one line on stdin")),
     ("third_party_row", re.compile(r"refusing a third-party image")),
+    ("reference_not_canonical", re.compile(r"reference-not-canonical:")),
+    ("no_record", re.compile(r"no-record:")),
+    ("record_unreadable", re.compile(r"record-unreadable:")),
+    ("record_other_digest", re.compile(r"record-other-digest:")),
+    ("record_failed", re.compile(r"record-failed:")),
 )
 DEPLOY_REFUSAL_CLASSES: Final[tuple[str, ...]] = tuple(word for word, _ in DEPLOY_REFUSAL_WORDS)
 # The stack a refusal names: a valid stack name (the wrapper's own rule), else `other`.

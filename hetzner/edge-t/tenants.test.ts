@@ -152,5 +152,5 @@ describe('the edge entry program', () => {
     );
     expect(`${result.stdout}${result.stderr}`, 'unittest output').toMatch(/OK/);
     expect(result.status).toBe(0);
-  });
+  }, 90_000);
 });

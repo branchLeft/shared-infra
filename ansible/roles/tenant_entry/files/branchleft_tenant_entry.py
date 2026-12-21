@@ -8,12 +8,16 @@ which step may run, for which slug, and in what order. The README ("What the pro
 holds the verbs, the order and the exit codes.
 """
 
+import base64
+import binascii
 import contextlib
 import fcntl
+import hashlib
 import importlib.util
 import json
 import os
 import re
+import shutil
 import signal
 import stat
 import subprocess
@@ -22,7 +26,7 @@ import syslog
 import tempfile
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from types import FrameType
+from types import FrameType, ModuleType
 from typing import IO, Final, NoReturn, Protocol, cast
 
 SERVE_FLAG: Final = "--from-ssh"
@@ -338,6 +342,12 @@ class Paths:
     registry_config: str = "/etc/branchleft/registry/docker"
     node: str = "/usr/local/lib/branchleft-tenant-entry/node/bin/node"
     root_uid: int = 0
+    # The offline proof: where the staged bundle goes, the pinned trust root, the pinned gh and the
+    # deploy wrapper whose offline verifier checks it. Defaults are the host's own paths.
+    staging_dir: str = "/var/lib/branchleft/attestations"
+    trusted_root: str = "/etc/branchleft/attestation/trusted_root.jsonl"
+    gh_bin: str = "/usr/local/libexec/branchleft-verifier/gh"
+    deploy_wrapper: str = "/usr/local/sbin/branchleft-deploy"
 
 
 @dataclass(frozen=True)
@@ -1423,11 +1433,18 @@ def step_prefetch(host: Host, slug: str) -> list[str]:
     """Pull one tenant image by digest into the local store, with the registry read key.
 
     It changes no site, no pin and no stack: the image is only held, so a later `first-deploy`
-    finds it on the host. The slug is checked by the request's shape alone.
+    finds it on the host. The slug is checked by the request's shape alone. With the offline
+    switch on, the request carries the image's proof, and the proof is checked before the pull.
     """
+    if offline_switch_on(host):
+        return prefetch_with_proof(host)
     reference = read_image_reference(host)
     if reference is None:
         refuse("image-reference")
+    return pull_image(host, reference)
+
+
+def pull_image(host: Host, reference: str) -> list[str]:
     pulled = host.runner(
         [
             host.paths.env,
@@ -1443,6 +1460,169 @@ def step_prefetch(host: Host, slug: str) -> list[str]:
     if pulled.returncode != 0:
         fail("pull", detail_of(pulled))
     return ["prefetch=done"]
+
+
+# ----- the offline attestation proof, held by prefetch when the switch is on -----
+
+# The switch is a file the role writes when `tenant_entry_offline_attestation` is true; its
+# presence turns the proof on. Off by default: the request is then the one image line, as before.
+OFFLINE_SWITCH_NAME: Final = "tenant-attestation/enabled"
+RECORD_DIR_NAME: Final = "tenant-attestation"
+PROOF_KEYS: Final = frozenset({"image", "manifest", "bundle"})
+
+
+def offline_switch_on(host: Host) -> bool:
+    return os.path.lexists(os.path.join(host.paths.etc_dir, OFFLINE_SWITCH_NAME))
+
+
+def record_dir(host: Host) -> str:
+    return os.path.join(host.paths.etc_dir, RECORD_DIR_NAME)
+
+
+def decode_proof_part(value: object) -> bytes:
+    """One base64 part of the proof, strictly decoded and never empty."""
+    if not isinstance(value, str):
+        refuse("proof-encoding")
+    try:
+        data = base64.b64decode(value, validate=True)
+    except (binascii.Error, ValueError):
+        refuse("proof-encoding")
+    if not data:
+        refuse("proof-missing")
+    return data
+
+
+def write_new_file(path: str, data: bytes) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(data)
+
+
+def make_scratch(host: Host) -> str:
+    """A scratch folder for one proof, inside the staging folder, cleared whatever happens."""
+    os.makedirs(host.paths.staging_dir, mode=0o755, exist_ok=True)
+    return tempfile.mkdtemp(prefix=".proof-", dir=host.paths.staging_dir)
+
+
+def write_proof(folder: str, manifest: bytes, bundle: bytes) -> None:
+    os.makedirs(folder, mode=0o755)
+    try:
+        write_new_file(os.path.join(folder, "manifest.json"), manifest)
+        write_new_file(os.path.join(folder, "bundle.jsonl"), bundle)
+    except OSError:
+        fail("stage-proof")
+    os.chmod(folder, 0o755)  # noqa: S103  # the verifier reads it as root; others only read.
+
+
+def promote_proof(host: Host, scratch_root: str, digest: str) -> None:
+    """Move a verified proof into the verifier's folder: the one step that replaces a held proof."""
+    final = os.path.join(host.paths.staging_dir, digest)
+    try:
+        if os.path.lexists(final):
+            shutil.rmtree(final)
+        os.rename(os.path.join(scratch_root, digest), final)
+    except OSError:
+        fail("stage-proof")
+
+
+def passing_record_held(host: Host, digest: str) -> bool:
+    try:
+        with open(os.path.join(record_dir(host), f"{digest}.json"), encoding="ascii") as handle:
+            record = json.load(handle)
+    except (OSError, ValueError):
+        return False
+    return isinstance(record, dict) and record.get("verdict") == "pass"
+
+
+def write_record(host: Host, digest: str, verdict: str, reason: str) -> None:
+    """Record pass or fail for one digest, atomically, in the root-only record folder."""
+    folder = record_dir(host)
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    final = os.path.join(folder, f"{digest}.json")
+    scratch = final + ".tmp"
+    body = json.dumps(
+        {"digest": f"sha256:{digest}", "verdict": verdict, "reason": reason}, sort_keys=True
+    )
+    if os.path.lexists(scratch):
+        os.unlink(scratch)
+    write_new_file(scratch, (body + "\n").encode("ascii"))
+    os.replace(scratch, final)
+
+
+def load_deploy_wrapper(host: Host, staging_dir: str) -> ModuleType:
+    """The deploy wrapper, the one home of the offline verifier, loaded from its installed file.
+
+    Its module constants are pointed at the folder this step verifies from, so the verifier reads
+    what this step staged and no other place.
+    """
+    spec = importlib.util.spec_from_file_location("branchleft_deploy", host.paths.deploy_wrapper)
+    if spec is None or spec.loader is None:
+        fail("verifier-missing")
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+    except OSError:
+        fail("verifier-missing")
+    setattr(module, "OFFLINE_STAGING_DIR", staging_dir)  # noqa: B010
+    setattr(module, "OFFLINE_TRUSTED_ROOT", host.paths.trusted_root)  # noqa: B010
+    setattr(module, "OFFLINE_OWNER_UID", host.paths.root_uid)  # noqa: B010
+    setattr(module, "GH_BIN", host.paths.gh_bin)  # noqa: B010
+    return module
+
+
+def verify_proof(host: Host, image: str, staging_dir: str) -> None:
+    """Verify the proof staged in `staging_dir` offline with the deploy verifier."""
+    module = load_deploy_wrapper(host, staging_dir)
+    signer = module.ATTESTED_IMAGES.get(image.partition("@")[0])
+    if signer is None:
+        refuse("proof-unknown-image")
+    verify = module.verify_attestation_offline
+    deploy_error: type[Exception] = module.DeployError
+    try:
+        verify(image, signer)
+    except deploy_error:
+        # The verifier's own message can name the artifact; the reason stays the fixed word.
+        refuse("proof-verify")
+
+
+def prefetch_with_proof(host: Host) -> list[str]:
+    """`prefetch` with the proof: verify it in scratch, promote it only if it passed, then pull.
+
+    A failing proof never replaces the proof or the pass record already held for its digest.
+
+    Raises:
+        RefusedError: the proof or the request is refused.
+        FailedError: staging the proof failed.
+    """
+    payload = read_object(host)
+    if "image" not in payload or "manifest" not in payload or "bundle" not in payload:
+        refuse("proof-missing")
+    if set(payload) != PROOF_KEYS:
+        refuse("payload-keys")
+    image = payload["image"]
+    if not isinstance(image, str) or IMAGE_REFERENCE_PATTERN.fullmatch(image) is None:
+        refuse("image-reference")
+    digest = image.partition("@sha256:")[2]
+    scratch_root: str | None = None
+    try:
+        try:
+            manifest = decode_proof_part(payload["manifest"])
+            bundle = decode_proof_part(payload["bundle"])
+            if hashlib.sha256(manifest).hexdigest() != digest:
+                refuse("proof-digest")
+            scratch_root = make_scratch(host)
+            write_proof(os.path.join(scratch_root, digest), manifest, bundle)
+            verify_proof(host, image, scratch_root)
+            promote_proof(host, scratch_root, digest)
+        except RefusedError as error:
+            if not passing_record_held(host, digest):
+                write_record(host, digest, "fail", error.reason)
+            raise
+    finally:
+        if scratch_root is not None:
+            shutil.rmtree(scratch_root, ignore_errors=True)
+    write_record(host, digest, "pass", "verified offline")
+    return [f"attestation=pass digest=sha256:{digest}", *pull_image(host, image)]
 
 
 def claim_status_lines(host: Host, slug: str) -> list[str]:
