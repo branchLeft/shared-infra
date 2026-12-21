@@ -124,5 +124,39 @@ class GateTests(unittest.TestCase):
         self.assertEqual((folders["owner"], folders["mode"]), ("root", "0640"))
 
 
+class SigningKeyTests(unittest.TestCase):
+    def _task(self, name: str) -> str:
+        return TASKS.split("- name: " + name)[1].split("\n- name: ")[0]
+
+    def test_the_key_is_made_on_the_host_by_argument_list_never_a_shell(self) -> None:
+        block = self._task("Make the manifest signing key on the host when it is absent")
+        self.assertIn("ansible.builtin.command:", block)
+        self.assertIn("argv:", block)
+        self.assertIn("- ssh-keygen", block)
+        self.assertIn("creates: '{{ media_backup_signing_key_file }}'", block)
+        self.assertNotIn("shell", block)
+
+    def test_the_key_is_not_an_owner_placed_file(self) -> None:
+        paths = [str(f["path"]) for f in VARS["media_backup_private_files"]]
+        self.assertNotIn("{{ media_backup_signing_key_file }}", paths)
+
+    def test_the_key_is_root_owned_readable_by_the_account_group_only(self) -> None:
+        block = self._task("Set the owner, group and mode of the manifest signing key")
+        self.assertIn("path: '{{ media_backup_signing_key_file }}'", block)
+        self.assertIn("owner: root", block)
+        self.assertIn("group: '{{ media_backup_account }}'", block)
+        self.assertIn("mode: '0640'", block)
+
+    def test_the_key_is_made_after_the_directory_and_the_account_exist(self) -> None:
+        self.assertLess(
+            TASKS.index("Refuse a host with no service account"),
+            TASKS.index("Make the manifest signing key on the host when it is absent"),
+        )
+        self.assertLess(
+            TASKS.index("Create each owner-placed file empty when absent"),
+            TASKS.index("Make the manifest signing key on the host when it is absent"),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

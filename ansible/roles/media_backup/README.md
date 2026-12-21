@@ -53,11 +53,12 @@ timer until each is done.
    tenant: `slug bucket folder`, where the bucket and folder are the ones the
    storage gateway holds for that tenant. Add `no-media` as a fourth word only
    for a tenant known to have no media.
-3. Make the manifest signing key: `ssh-keygen -t ed25519 -N '' -f
-/etc/branchleft/media-backup-manifest-signing-key`, then `chown root:backup-worker`
-   and `chmod 0640` on the private file. The public half goes to whatever host
-   restores. Where this key is kept is the owner's decision: it sits on the same
-   host as the put key, so it authenticates the worker, not a separate custodian.
+3. Not a step any more. The role makes the manifest signing key on the host
+   (`/etc/branchleft/media-backup-manifest-signing-key`, ed25519, never leaving the
+   host) and sets it to `root:backup-worker` `0640`. The public half goes to
+   whatever host restores. Where the key is kept is still the owner's decision: it
+   sits on the same host as the put key, so it authenticates the worker, not a
+   separate custodian.
 
 ### Not in this role
 
