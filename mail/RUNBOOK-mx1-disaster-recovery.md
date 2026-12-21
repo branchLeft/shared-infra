@@ -247,25 +247,17 @@ first-time provisioning — is called out explicitly below.
    band, before that runbook was ever written. Match `mail/server.ts`'s
    declared shape (server type, image, location) so the later Pulumi import
    is a clean diff rather than fighting a mismatch.
-2. **Run the full provisioning sequence.** **[transcribed]** — this invokes
-   `run-all.sh`, which runs the entire `00` through `70` sequence in one
-   pass, not just `00`–`40`. `run-all.sh`'s own header documents a
-   deliberate reordering within that sequence — `64` (the alerting
-   credential) runs before `63` (the shim deploy), specifically so a
-   rebuilt host has `alerts@` and a working Alertmanager credential even if
-   the shim's own deploy step fails partway through. See step 5 below.
-
-   ```bash
-   MX1_IPV4=$(hcloud server ip mx1)
-   scp -r -i ~/.ssh/id_ed25519_hetzner mail/provision/. root@"$MX1_IPV4":/root/mail-provision
-   ssh -i ~/.ssh/id_ed25519_hetzner root@"$MX1_IPV4" 'chmod +x /root/mail-provision/*.sh /root/mail-provision/*.py && /root/mail-provision/run-all.sh'
-   ```
-
-   The trailing `/.` on the `scp` source is load-bearing exactly as
-   `mail/RUNBOOK-mx1-provision.md` says — a fresh host has no
-   `/root/mail-provision` yet, so this particular failure mode (nesting under
-   a stale copy) cannot bite on a genuinely new host, but keep the form
-   anyway since the same command is what a partial-recovery re-run would use.
+2. **Bring the host under the gated pull.** **[inferred]** — `run-all.sh` is
+   no longer a route to mx1 and no command in this runbook runs it. The one
+   route for a rebuild is the gated pull of `ansible/playbooks/mx1.yml`
+   (see `ansible/roles/mx1_stack/README.md`, "How it is delivered"): the
+   host's pull trigger applies that playbook from the signed commit on
+   `main`, after a plan job and the owner's approval of the protected
+   environment. The steps `run-all.sh` used to run are owned by roles:
+   `host_baseline` (`00`, `10`, `20`), `mx1_stack` (`30`, `63`, `65`, `70`),
+   and `mail_reconcilers` (the credential and DKIM steps). mx1 is on the
+   never-list, so the first converged apply is the owner's, after they read
+   its plan. See step 5 below for the submission-credential order.
 
 3. **The firewall.** `mail/RUNBOOK-import-mail-host.md`'s two-step import
    (import against the pre-mail-rules baseline, then apply the real rule set)
