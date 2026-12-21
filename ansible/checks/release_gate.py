@@ -1,9 +1,9 @@
 """Decide which hosts a release may reach with nobody asked, and which wait. It applies nothing.
 
-``split`` names, for a target commit that is main's tip, the hosts to release now (``routine``),
-those left for the day run (``later``, night only) and those that wait for the owner (``held``),
-with one reason per host. ``recheck`` runs after a wait. Every answer that cannot be read holds
-the host. The rules, and what each one protects, are in ansible/checks/release_gate.md. Nothing
+``split`` names, for a target commit on main (its tip, or an ancestor of it), the hosts to release
+now (``routine``), those left for the day run (``later``, night only) and those that wait for the
+owner (``held``), with one reason per host. ``recheck`` runs after a wait. Every answer that cannot
+be read holds the host. The rules, and what each one protects, are in ansible/checks/release_gate.md. Nothing
 here writes to GitHub or a host, and nothing is wired into a workflow.
 """
 
@@ -483,20 +483,17 @@ class MergeReader:
 
 
 def check_target(root: Path, target: str, ref: str) -> None:
-    """Refuse unless the ref is main and the target is main's tip.
+    """Refuse unless the ref is main and the target is a commit on main (the tip or an ancestor).
 
     Raises:
-        GateRefused: the ref is not main, the target is not a commit, or it is not the tip.
+        GateRefused: the ref is not main, the target is not a commit, or it is not on main.
     """
     check_ref(ref)
     try:
         release_cut._check_commit(root, target)  # noqa: SLF001 - the one reading of "a commit"
-        tip = release_cut._rev_parse(root, f"{release_cut.MAIN_TIP_REF}^{{commit}}")  # noqa: SLF001
+        release_cut._check_on_main(root, target)  # noqa: SLF001 - the one reading of "on main"
     except release_cut.CutRefused as error:
         raise GateRefused(str(error)) from error
-    if target != tip:
-        message = f"{target[:12]} is not the tip of main ({tip[:12]})"
-        raise GateRefused(message)
 
 
 def check_ref(ref: str) -> None:
@@ -688,7 +685,7 @@ def split(  # noqa: PLR0913 - the whole request, each part read from its own pla
     """Return where each delivered host goes for a release of ``target``.
 
     Raises:
-        GateRefused: the window is unknown, the ref is not main, the target is not main's tip, a
+        GateRefused: the window is unknown, the ref is not main, the target is not on main, a
             host that can never be named is in the list, or the history cannot be read.
     """
     if window not in WINDOWS:
