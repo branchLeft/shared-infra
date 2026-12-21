@@ -1,4 +1,4 @@
-"""The two signatures on an approved export (workspace#5359, "Who signs what").
+"""The two signatures on an approved export.
 
 The portal signs the approval (approval, demo, slug, request, expiry). The tenant host signs its
 import-key answer (approval, attempt, expiry, request, recipient, slug). The demo host checks both,
@@ -10,8 +10,8 @@ was deleted; only its public line and signature are committed.
 from __future__ import annotations
 
 import base64
-import hashlib
 import datetime
+import hashlib
 import json
 import os
 import subprocess
@@ -68,6 +68,11 @@ class Keys:
 
 class Signed(Approved):
     """The approved verb with both signature checks on, and a portal key and a tenant key."""
+
+    keys_dir: tempfile.TemporaryDirectory[str]
+    portal: Keys
+    tenant: Keys
+    other: Keys
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -155,9 +160,7 @@ class Valid(Signed):
     def test_the_golden_portal_output_is_the_one_the_signer_made(self) -> None:
         # The golden file is the real portal signer's output (ghost-platform, the same bytes its
         # test checks by this hash). A change to the file, or to what the signer signs, fails here.
-        self.assertEqual(
-            hashlib.sha256(FIXTURE.read_bytes()).hexdigest(), PORTAL_GOLDEN_SHA256
-        )
+        self.assertEqual(hashlib.sha256(FIXTURE.read_bytes()).hexdigest(), PORTAL_GOLDEN_SHA256)
 
     def test_both_signatures_export(self) -> None:
         self.assertEqual(self.send_doc(self.signed_doc()), 0)
@@ -223,9 +226,7 @@ class EveryPortalField(Signed):
             with self.subTest(field=field):
                 doc = self.signed_doc(attempt=self.next_attempt())
                 doc[field] = value
-                self.refused_doc(
-                    ("bad-signature", "wrong-demo", "bad-document", "expired"), doc
-                )
+                self.refused_doc(("bad-signature", "wrong-demo", "bad-document", "expired"), doc)
 
 
 class EveryTenantField(Signed):

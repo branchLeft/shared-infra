@@ -125,7 +125,7 @@ ATTEMPTS_DIR: Final = "attempts"
 # The host's own slot records, root-only: each slot's demo id and loopback port.
 SLOT_RECORDS_NAME: Final = "slot-records.json"
 
-# The two signatures (workspace#5359, "Who signs what"). Off until both signers are live.
+# The two signatures. Off until both signers are live.
 # The portal signs the approval; the tenant host signs its import-key answer. Each has its own
 # namespace, in one signing format (OpenSSH SSHSIG, checked with `ssh-keygen -Y verify`).
 APPROVAL_SIGNATURE_ENABLED: Final = False
@@ -795,14 +795,19 @@ def _verifies(
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             handle.write(signature)
         try:
-            result = subprocess.run(
+            result = subprocess.run(  # noqa: S603 - fixed argv from the host's own paths, input on stdin
                 [
                     paths.ssh_keygen,
-                    "-Y", "verify",
-                    "-f", signers,
-                    "-I", principal,
-                    "-n", namespace,
-                    "-s", signature_path,
+                    "-Y",
+                    "verify",
+                    "-f",
+                    signers,
+                    "-I",
+                    principal,
+                    "-n",
+                    namespace,
+                    "-s",
+                    signature_path,
                 ],
                 input=payload,
                 capture_output=True,
@@ -872,13 +877,16 @@ def record_approval(paths: Paths, document: ApprovalDocument) -> None:
     newest = _stamp(document.approved_at)
     try:
         os.makedirs(directory, mode=0o700, exist_ok=True)
-        if os.path.exists(path):
-            with open(path, encoding="utf-8") as handle:
-                held_at, _, held_id = handle.read().strip().partition(" ")
-            if held_at > newest or (held_at == newest and held_id != document.approval_id):
-                raise RefusalError("replaced", EXIT_REFUSED)
-            if held_at == newest:
-                return
+        held = _held_approval(path)
+    except OSError:
+        raise RefusalError("no-record", EXIT_NOT_READY) from None
+    if held is not None:
+        held_at, held_id = held
+        if held_at > newest or (held_at == newest and held_id != document.approval_id):
+            raise RefusalError("replaced", EXIT_REFUSED)
+        if held_at == newest:
+            return
+    try:
         temporary = f"{path}.tmp"
         descriptor = os.open(
             temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600
@@ -889,10 +897,17 @@ def record_approval(paths: Paths, document: ApprovalDocument) -> None:
             os.fsync(handle.fileno())
         os.replace(temporary, path)
         _sync_directory(directory)
-    except RefusalError:
-        raise
     except OSError:
         raise RefusalError("no-record", EXIT_NOT_READY) from None
+
+
+def _held_approval(path: str) -> tuple[str, str] | None:
+    """The stamp and approval id the host holds for this promotion, or None if it holds none."""
+    if not os.path.exists(path):
+        return None
+    with open(path, encoding="utf-8") as handle:
+        held_at, _, held_id = handle.read().strip().partition(" ")
+    return held_at, held_id
 
 
 def _drained(paths: Paths, slot: str) -> bool:
