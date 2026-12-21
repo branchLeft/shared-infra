@@ -5,3 +5,9 @@
 - name: Make the host's age identity and publish its public half
   ansible.builtin.include_tasks: _identity.yml
   when: host_age_identity_enabled | bool
+
+- name: Decrypt the values sealed to this host, when there are any
+  ansible.builtin.include_tasks: _sealed.yml
+  when:
+    - host_age_identity_enabled | bool
+    - host_age_identity_sealed | length > 0

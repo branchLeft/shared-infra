@@ -43,6 +43,7 @@ on:
         required: true
         type: choice
         options:
+          - approval-signing-key
           - backup-status
           - caddy-config
           - container-health
@@ -71,6 +72,7 @@ on:
           - resources
           - secret-file-mode
           - ssh-effective
+          - status-uptime
           - unit-status
           - units
 

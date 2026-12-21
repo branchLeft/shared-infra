@@ -62,19 +62,22 @@ describe('the release-records bucket, as the provider is asked to create it', ()
     expect(versioning?.inputs.versioningConfiguration).toEqual({ status: 'Enabled' });
   });
 
-  it('sets only the multipart clean-up, expiring no record and no version', async () => {
-    const [lifecycle] = await ofType(
-      'aws:s3/bucketLifecycleConfiguration:BucketLifecycleConfiguration',
-      1
-    );
-    expect(lifecycle?.inputs.rules).toEqual([
+  it('sets only the multipart clean-up on the bucket itself, expiring no record and no version', async () => {
+    const [bucket] = await ofType('aws:s3/bucket:Bucket', 1);
+    expect(bucket?.inputs.lifecycleRules).toEqual([
       {
         id: 'release-records-housekeeping',
-        status: 'Enabled',
-        filter: { prefix: '' },
-        abortIncompleteMultipartUpload: { daysAfterInitiation: 7 },
+        enabled: true,
+        prefix: '',
+        abortIncompleteMultipartUploadDays: 7,
       },
     ]);
+  });
+
+  it('refuses the separate lifecycle resource, which never completes against Hetzner', () => {
+    expect(
+      created.filter((r) => r.type.startsWith('aws:s3/bucketLifecycleConfiguration:'))
+    ).toEqual([]);
   });
 
   it('attaches the policy, carrying the writer Allow for put under the folder alone', async () => {

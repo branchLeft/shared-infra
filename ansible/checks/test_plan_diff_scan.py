@@ -281,6 +281,46 @@ def _source_files(role: Path, module: str, text: str) -> list[Path]:
     return []
 
 
+SOURCE_VARIABLE = re.compile(r"\A\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}\Z")
+
+
+def reported_in_plan(role: Path, src: str) -> bool:
+    """Whether the role prints the copied file's size and sha256 in the plan, so a copy with
+    diff: false of a file with no secret-looking line hides nothing.
+
+    The report is three things, all on the copy's own source variable: a stat of that variable's
+    path, registered and run in check mode (no `check_mode: false`, no report), and a debug task
+    with no `when` (a report skipped in check mode is no report) whose message names the variable,
+    the registered size and a sha256. Anything else is "hidden for nothing".
+    """
+    match = SOURCE_VARIABLE.match(src)
+    if match is None:
+        return False
+    variable = match.group(1)
+    registered: set[str] = set()
+    tasks = [task for _path, task, _off in tasks_of(role)]
+    for task in tasks:
+        used = _module_args(task, frozenset(("stat",)))
+        if used is None or not isinstance(used[1], dict):
+            continue
+        if used[1].get("path") == src and task.get("check_mode") is False:
+            name = task.get("register")
+            if isinstance(name, str):
+                registered.add(name)
+    for task in tasks:
+        if task.get("when") is not None:
+            continue
+        used = _module_args(task, frozenset(("debug",)))
+        if used is None or not isinstance(used[1], dict):
+            continue
+        message = str(used[1].get("msg", ""))
+        names_source = "{{ " + variable + " }}" in message
+        names_size = any("{{ " + name + ".stat.size }}" in message for name in registered)
+        if names_source and names_size and "sha256" in message:
+            return True
+    return False
+
+
 def findings_for(
     root: Path, retired: dict[str, str] | None = None
 ) -> tuple[list[Finding], list[str]]:
@@ -353,6 +393,7 @@ def findings_for(
                             and not carries_secret
                             and not old_text
                             and not shown.as_posix().startswith(DIGEST_ONLY_TREES)
+                            and not reported_in_plan(role, src)
                         ):
                             message = (
                                 f"sets diff: false but copies {shown}, which has no matching "
@@ -869,6 +910,77 @@ class FailureMessageCase(unittest.TestCase):
     def test_control_a_message_with_an_assignment_is_found(self) -> None:
         message = "holds no SHIM_DRAIN_TOKEN= line with a value"
         self.assertTrue(CREDENTIAL_ASSIGNMENT.search(message))
+
+
+class ReportedCopyCase(unittest.TestCase):
+    """A copy with diff: false of a file with no secret-looking line is allowed only where the
+    same role prints the file's size and sha256 in the plan. Each red case below is one way to
+    lose it."""
+
+    COPY = (
+        "- name: Install it\n  ansible.builtin.copy:\n    src: '{{ r_src }}'\n    dest: /x\n"
+        "  diff: false\n"
+    )
+    STAT = (
+        "- name: Look at it\n  ansible.builtin.stat:\n    path: '{{ r_src }}'\n"
+        "  check_mode: false\n  register: r_local\n"
+    )
+    REPORT = (
+        "- name: Report it\n  ansible.builtin.debug:\n    msg: 'file {{ r_src }} size "
+        "{{ r_local.stat.size }} sha256 {{ r_pin }}'\n"
+    )
+
+    def tree(self, tasks: str, extra_defaults: str = "") -> Path:
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: shutil.rmtree(root, ignore_errors=True))
+        (root / "ansible" / "playbooks").mkdir(parents=True)
+        (root / "ansible" / "playbooks" / "p.yml").write_text(
+            "- hosts: all\n  roles:\n    - r\n", encoding="utf-8"
+        )
+        role = root / "ansible" / "roles" / "r"
+        (role / "defaults").mkdir(parents=True)
+        (role / "defaults" / "main.yml").write_text(
+            "r_src: '{{ role_path }}/files/data.jsonl'\nr_pin: 'abc'\n" + extra_defaults,
+            encoding="utf-8",
+        )
+        (role / "files").mkdir()
+        (role / "files" / "data.jsonl").write_text("plain data\n", encoding="utf-8")
+        (role / "tasks").mkdir()
+        (role / "tasks" / "main.yml").write_text(tasks, encoding="utf-8")
+        return root
+
+    def hidden(self, root: Path) -> list[str]:
+        findings, _scanned = findings_for(root)
+        return [message for _f, _n, message in findings if "hidden for nothing" in message]
+
+    def test_a_report_of_the_same_file_in_the_same_role_is_allowed(self) -> None:
+        self.assertEqual([], self.hidden(self.tree(self.STAT + self.COPY + self.REPORT)))
+
+    def test_no_report_is_refused(self) -> None:
+        self.assertEqual(1, len(self.hidden(self.tree(self.STAT + self.COPY))))
+
+    def test_a_report_of_another_file_is_refused(self) -> None:
+        other = self.REPORT.replace("{{ r_src }}", "{{ r_other }}")
+        root = self.tree(self.STAT + self.COPY + other, "r_other: '{{ role_path }}/files/x'\n")
+        self.assertEqual(1, len(self.hidden(root)))
+
+    def test_a_report_skipped_in_check_mode_is_refused(self) -> None:
+        skipped = self.REPORT.replace(
+            "  ansible.builtin.debug:", "  when: not ansible_check_mode\n  ansible.builtin.debug:"
+        )
+        self.assertEqual(1, len(self.hidden(self.tree(self.STAT + self.COPY + skipped))))
+
+    def test_a_stat_that_check_mode_skips_is_no_report(self) -> None:
+        skipping = self.STAT.replace("  check_mode: false\n", "")
+        self.assertEqual(1, len(self.hidden(self.tree(skipping + self.COPY + self.REPORT))))
+
+    def test_a_second_file_beside_it_is_still_refused(self) -> None:
+        second = self.COPY.replace("{{ r_src }}", "{{ r_second }}")
+        root = self.tree(
+            self.STAT + self.COPY + self.REPORT + second,
+            "r_second: '{{ role_path }}/files/data.jsonl'\n",
+        )
+        self.assertEqual(1, len(self.hidden(root)))
 
 
 if __name__ == "__main__":

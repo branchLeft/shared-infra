@@ -1,0 +1,15 @@
+---
+# The default scenario's fixtures (register, claims, stand-in Ghosts), then the routers switched
+# on, so the converge below turns on routers that are running. The converge is the switch off alone.
+- name: Prepare the fixtures
+  ansible.builtin.import_playbook: ../default/prepare.yml
+
+- name: Switch the routers on before the test
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Apply the role with the switch on
+      ansible.builtin.include_role:
+        name: branchleft.tenant_health_router
+      vars:
+        tenant_health_router_enabled: true

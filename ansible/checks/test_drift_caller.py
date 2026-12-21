@@ -39,11 +39,44 @@ PLAN_SECRETS = (
     "ssh_jump2_hosts",
 )
 # An exact tag (CI-5, and check_delivery.py), never a branch, a commit id or a major version.
-REUSABLE = re.compile(
-    r"branchLeft/github-workflows/\.github/workflows/ansible-drift-check\.yml"
-    r"@v(\d+)\.(\d+)\.(\d+)",
-    re.ASCII,
-)
+CALLER_PREFIX = "branchLeft/github-workflows/.github/workflows/ansible-drift-check.yml@"
+# CI-5 (standards): an exact tag vX.Y.Z, or a full 40-character commit with '# vX.Y.Z' beside it.
+# A branch, a short commit, a major tag or a commit with no version comment is refused.
+TAG_PIN = re.compile(r"v(\d+)\.(\d+)\.(\d+)", re.ASCII)
+SHA_PIN = re.compile(r"[0-9a-f]{40}", re.ASCII)
+VERSION_COMMENT = re.compile(r"\s+#\s*v(\d+)\.(\d+)\.(\d+)\s*", re.ASCII)
+
+
+def accepted_pin(line: str) -> tuple[int, int, int] | None:
+    """The release a `uses:` line pins the drift caller to, or None when CI-5 refuses the pin."""
+    prefix = "uses: " + CALLER_PREFIX
+    if not line.startswith(prefix):
+        return None
+    ref, _, rest = line[len(prefix) :].partition(" ")
+    tag = TAG_PIN.fullmatch(ref)
+    if tag is not None:
+        return (int(tag.group(1)), int(tag.group(2)), int(tag.group(3)))
+    if SHA_PIN.fullmatch(ref) is not None:
+        comment = VERSION_COMMENT.fullmatch(" " + rest)
+        if comment is not None:
+            return (int(comment.group(1)), int(comment.group(2)), int(comment.group(3)))
+    return None
+
+
+def committed_pin() -> tuple[str, str]:
+    """The committed caller's ref and the rest of its `uses:` line after the ref (its comment).
+
+    Raises:
+        AssertionError: the committed caller has no `uses:` line for the drift check.
+    """
+    for line in (REPO_ROOT / CALLER).read_text(encoding="utf-8").splitlines():
+        if line.lstrip().startswith("uses: " + CALLER_PREFIX):
+            ref, _, rest = line.split(CALLER_PREFIX, 1)[1].partition(" ")
+            return ref, (" " + rest if rest else "")
+    message = f"{CALLER} has no uses: line for the drift check"
+    raise AssertionError(message)
+
+
 TOP_KEYS = frozenset({"name", "on", "permissions", "jobs"})
 JOB_KEYS = frozenset({"uses", "with", "secrets"})
 FLOOR = max(MIN_RELEASE, PLAN_ENVIRONMENT_RELEASE)
@@ -92,12 +125,18 @@ def caller_findings(workflow: object) -> list[str]:
         if key not in JOB_KEYS
     ]
     uses = job.get("uses")
-    pinned = REUSABLE.fullmatch(uses) if isinstance(uses, str) else None
+    pinned = None
+    if isinstance(uses, str) and uses.startswith(CALLER_PREFIX):
+        ref, comment = committed_pin()
+        # The version comment is only the committed one when the ref is the committed ref.
+        suffix = comment if uses == CALLER_PREFIX + ref else ""
+        pinned = accepted_pin(f"uses: {uses}{suffix}")
     if pinned is None:
         findings.append(
-            f"job {JOB} must call ansible-drift-check.yml at an exact tag, got {uses!r}"
+            f"job {JOB} must call ansible-drift-check.yml at an exact tag vX.Y.Z, or a full "
+            f"commit with '# vX.Y.Z' beside it, got {uses!r}"
         )
-    elif tuple(int(part) for part in pinned.groups()) < FLOOR:
+    elif pinned < FLOOR:
         findings.append(
             f"job {JOB} calls {uses!r}, older than the first release that declares the "
             "environment input of the drift check, so the call would fail"
@@ -241,6 +280,35 @@ class DriftCallerTests(unittest.TestCase):
 
                 findings = self.weakened(point_at)
                 self.assertTrue(any("exact tag" in f for f in findings), findings)
+
+    def test_a_pin_is_an_exact_tag_or_a_commit_with_its_version_beside_it(self) -> None:
+        sha = "0454f27d2b6b1a30f11890487d3e518afdcb95bc"
+        base = "uses: " + CALLER_PREFIX
+        green = {
+            base + "v2.3.1": (2, 3, 1),
+            base + sha + " # v2.3.1": (2, 3, 1),
+        }
+        for line, release in green.items():
+            with self.subTest(line=line):
+                self.assertEqual(release, accepted_pin(line))
+        red = (
+            base + "main",
+            base + "v2",
+            base + "v2.3",
+            base + sha[:7],
+            base + sha[:7] + " # v2.3.1",
+            base + sha,
+            base + sha + " # main",
+        )
+        for line in red:
+            with self.subTest(line=line):
+                self.assertIsNone(accepted_pin(line))
+
+    def test_the_committed_caller_pin_is_accepted_at_or_above_the_floor(self) -> None:
+        ref, rest = committed_pin()
+        release = accepted_pin("uses: " + CALLER_PREFIX + ref + rest)
+        self.assertIsNotNone(release, (ref, rest))
+        self.assertGreaterEqual(cast("tuple[int, int, int]", release), FLOOR)
 
     def test_a_pin_below_the_environment_release_is_named(self) -> None:
         # v1.3.3 and v1.2.2 declare no environment input: a call that passes one fails on GitHub,

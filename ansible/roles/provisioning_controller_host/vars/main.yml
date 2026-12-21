@@ -36,8 +36,15 @@ provisioning_controller_host_run_state_file: /var/lib/branchleft/provisioning-co
 # deploy keys are not here: the controller makes them itself, in a directory of its own beside its
 # run state (slot-keys), and the role makes nothing for them.
 provisioning_controller_host_inputs_dir: /var/lib/branchleft/provisioning-controller/inputs
-provisioning_controller_host_secrets_file: /var/lib/branchleft/provisioning-controller/inputs/secrets.json
-provisioning_controller_host_stack_file: /var/lib/branchleft/provisioning-controller/inputs/stack.json
+# Both files are root's, in the root-owned configuration folder: the account reads them through its
+# group and cannot change them. The controller reads them by these paths, from config.json.
+provisioning_controller_host_secrets_file: /etc/branchleft/provisioning-controller/secrets.json
+provisioning_controller_host_stack_file: /etc/branchleft/provisioning-controller/stack.json
+# The copies these two files replaced in the account's inputs folder. The role removes them once the
+# controller runs on the new paths.
+provisioning_controller_host_inputs_old_files:
+  - '{{ provisioning_controller_host_inputs_dir }}/secrets.json'
+  - '{{ provisioning_controller_host_inputs_dir }}/stack.json'
 # The controller's copy of the provisioning API's owners file: each approved Essentials tenant's owner
 # address, in the shape the controller reads (sshEntry.inputs.ownersFile). The relay program writes it,
 # as the controller's account, mode 0600 (files/provisioning_controller_relay.py --owners); this role
@@ -139,6 +146,15 @@ provisioning_controller_host_app_t1_address: 10.20.1.201
 provisioning_controller_host_db_t1_address: 10.20.1.200
 provisioning_controller_host_app_entry_user: tenant-entry
 provisioning_controller_host_db_entry_user: tenantdb
+
+# The controller's `edgeEntry` section (config.json.j2): the tenant edge's forced-command account on
+# edge-t (the edge_entry role's, shared-infra#1648), reached through edge1 only, and the platform zone
+# a tenant's name sits under. Code, not an owner input, like the owners key: false until that account
+# exists on edge-t, because a publish sent to an account that is not there is refused at every
+# approval. The zone is the one edge-t's zone file holds (roles/edge_stack, edge_stack_entry_zones).
+provisioning_controller_host_edge_entry_enabled: false
+provisioning_controller_host_edge_entry_user: edge-entry
+provisioning_controller_host_platform_zone: sites.publicpress.co.uk
 
 provisioning_controller_host_unit_dir: /etc/systemd/system
 # The PATH of the service unit, fixed in files/provisioning-controller.service and held equal to it
