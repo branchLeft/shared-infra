@@ -39,6 +39,7 @@
     - name: Apply the role and note whether it accepted
       vars:
         scenario_case_vars: '{{ provisioning_controller_host_refusals_case.vars | default({}) }}'
+        scenario_offline_switch: '{{ scenario_case_vars.provisioning_controller_host_offline_attestation_enabled | default(false) }}'
       block:
         # The inputs of a case are one mapping of role variables, empty for a case that sets none.
         - name: Apply the role
@@ -54,7 +55,7 @@
             provisioning_controller_host_edget_host_key: "{{ scenario_case_vars.provisioning_controller_host_edget_host_key | default('') }}"
             provisioning_controller_host_app_t1_host_key: "{{ scenario_case_vars.provisioning_controller_host_app_t1_host_key | default('') }}"
             provisioning_controller_host_db_t1_host_key: "{{ scenario_case_vars.provisioning_controller_host_db_t1_host_key | default('') }}"
-            provisioning_controller_host_offline_attestation_enabled: '{{ scenario_case_vars.provisioning_controller_host_offline_attestation_enabled | default(false) }}'
+            provisioning_controller_host_offline_attestation_enabled: '{{ scenario_offline_switch }}'
 
         - name: Note that the role accepted
           ansible.builtin.set_fact:

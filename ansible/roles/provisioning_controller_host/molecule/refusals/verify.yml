@@ -254,11 +254,9 @@
             content: "placeholder, not a key\n"
             mode: '0400'
         restore:
-          - [
-              rm,
-              -f,
-              /var/lib/branchleft/provisioning-controller/inputs/release-records-reader.credentials,
-            ]
+          - - rm
+            - -f
+            - /var/lib/branchleft/provisioning-controller/inputs/release-records-reader.credentials
 
       # The last control: well-formed inputs and no digest are accepted, and this one writes the
       # configuration and the pinned host keys, so it is the one case that may change a path.
