@@ -12,7 +12,7 @@
 # tooling (deploy_tooling, class internal: only edge1 names class gateway), then the edge stack
 # (edge_stack, with edge_stack_profile tenant, so it delivers hetzner/edge-t/stack, which names no
 # hostname), then the entry account (edge_entry, held back by the owner's switch edge_entry_enabled,
-# which owner_vars/edget.yml ships false; it needs the entry program the edge stack installs). The
+# which owner_vars/edget.yml sets true; it needs the entry program the edge stack installs). The
 # gateway follows the baseline because its reconciler needs Docker and iptables from
 # it. The edge stack is held back by the owner's switch edge_stack_enabled, which owner_vars/edget.yml
 # ships false: while it is false every task of the role is skipped and nothing about the stack is
