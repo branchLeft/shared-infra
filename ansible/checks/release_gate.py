@@ -3,8 +3,9 @@
 ``split`` names, for a target commit on main (its tip, or an ancestor of it), the hosts to release
 now (``routine``), those left for the day run (``later``, night only) and those that wait for the
 owner (``held``), with one reason per host. ``recheck`` runs after a wait. Every answer that cannot
-be read holds the host. The rules, and what each one protects, are in ansible/checks/release_gate.md. Nothing
-here writes to GitHub or a host, and nothing is wired into a workflow.
+be read holds the host. The rules, and what each one protects, are in
+ansible/checks/release_gate.md. Nothing here writes to GitHub or a host, and nothing is wired into
+a workflow.
 """
 
 from __future__ import annotations
