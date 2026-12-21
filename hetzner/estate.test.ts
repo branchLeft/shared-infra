@@ -215,3 +215,11 @@ describe('the ops1 rename, as the engine will be asked to plan it', () => {
     }
   });
 });
+
+describe('edge1 reverse DNS', () => {
+  it('sets the PTR of edge1 public IPv4 to its public name, as one hcloud Rdns resource', () => {
+    const rdns = registered('hcloud:index/rdns:Rdns', 'edge1-ptr');
+    expect(rdns.inputs.dnsPtr).toBe('edge1.publicpress.co.uk');
+    expect(rdns.inputs.dnsPtr).toBe(estate.EDGE1_PTR_NAME);
+  });
+});
