@@ -44,9 +44,7 @@
                                   "response": {
                                     "deferred": true,
                                     "set": {
-                                      "Content-Security-Policy": [
-                                        "default-src 'self'"
-                                      ],
+                                      "Content-Security-Policy": ["default-src 'self'"],
                                       "X-Content-Type-Options": ["nosniff"],
                                       "X-Robots-Tag": ["noindex, nofollow"]
                                     }
@@ -98,9 +96,7 @@
                                                   "handler": "headers",
                                                   "response": {
                                                     "set": {
-                                                      "Content-Type": [
-                                                        "text/html; charset=utf-8"
-                                                      ]
+                                                      "Content-Type": ["text/html; charset=utf-8"]
                                                     }
                                                   }
                                                 },
@@ -131,9 +127,7 @@
                                               "handle": [
                                                 {
                                                   "handler": "reverse_proxy",
-                                                  "upstreams": [
-                                                    { "dial": "127.0.0.1:8080" }
-                                                  ]
+                                                  "upstreams": [{ "dial": "127.0.0.1:8080" }]
                                                 }
                                               ]
                                             }
@@ -142,10 +136,7 @@
                                       ],
                                       "match": [
                                         {
-                                          "path": [
-                                            "/__gate/login",
-                                            "/__gate/enter"
-                                          ]
+                                          "path": ["/__gate/login", "/__gate/enter"]
                                         }
                                       ]
                                     },
@@ -166,9 +157,7 @@
                                                           "handle_response": [
                                                             {
                                                               "match": {
-                                                                "status_code": [
-                                                                  2
-                                                                ]
+                                                                "status_code": [2]
                                                               },
                                                               "routes": [
                                                                 {
@@ -391,9 +380,7 @@
                                   "response": {
                                     "deferred": true,
                                     "set": {
-                                      "Content-Security-Policy": [
-                                        "default-src 'self'"
-                                      ],
+                                      "Content-Security-Policy": ["default-src 'self'"],
                                       "X-Content-Type-Options": ["nosniff"],
                                       "X-Robots-Tag": ["noindex, nofollow"]
                                     }
@@ -445,9 +432,7 @@
                                                   "handler": "headers",
                                                   "response": {
                                                     "set": {
-                                                      "Content-Type": [
-                                                        "text/html; charset=utf-8"
-                                                      ]
+                                                      "Content-Type": ["text/html; charset=utf-8"]
                                                     }
                                                   }
                                                 },
@@ -478,9 +463,7 @@
                                               "handle": [
                                                 {
                                                   "handler": "reverse_proxy",
-                                                  "upstreams": [
-                                                    { "dial": "127.0.0.1:8080" }
-                                                  ]
+                                                  "upstreams": [{ "dial": "127.0.0.1:8080" }]
                                                 }
                                               ]
                                             }
@@ -489,10 +472,7 @@
                                       ],
                                       "match": [
                                         {
-                                          "path": [
-                                            "/__gate/login",
-                                            "/__gate/enter"
-                                          ]
+                                          "path": ["/__gate/login", "/__gate/enter"]
                                         }
                                       ]
                                     },
@@ -513,9 +493,7 @@
                                                           "handle_response": [
                                                             {
                                                               "match": {
-                                                                "status_code": [
-                                                                  2
-                                                                ]
+                                                                "status_code": [2]
                                                               },
                                                               "routes": [
                                                                 {
@@ -732,9 +710,7 @@
                           "handler": "subroute",
                           "routes": [
                             {
-                              "handle": [
-                                { "abort": true, "handler": "static_response" }
-                              ]
+                              "handle": [{ "abort": true, "handler": "static_response" }]
                             }
                           ]
                         }
