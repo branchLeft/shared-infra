@@ -92,6 +92,34 @@
         - /opt/branchleft
         - /var/lib/branchleft
 
+    # The owner places each state-copy access key in the secrets directory, then applies backup_restore,
+    # which writes /etc/branchleft/state-copy.env from them. The stand-in places made-up text in the same
+    # three files, so backup_restore writes the environment file as it does on the host. The role creates
+    # the directory itself; it is made here first so the files can be placed before the role runs.
+    - name: Make the directory the owner places the access keys in, root's only
+      ansible.builtin.file:
+        path: /etc/branchleft/secrets
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+
+    - name: Put made-up text where the owner's state-copy access keys would be, root-only
+      ansible.builtin.copy:
+        content: "{{ item.content }}\n"
+        dest: '/etc/branchleft/secrets/{{ item.file }}'
+        owner: root
+        group: root
+        mode: '0600'
+      loop:
+        - file: state-copy-dest-secret-access-key
+          content: FIXTURESTATECOPYDEST0001
+        - file: state-copy-estate-secret-access-key
+          content: FIXTURESTATECOPYESTATE0001
+        - file: state-copy-tenant-secret-access-key
+          content: FIXTURESTATECOPYTENANT0001
+      no_log: true
+
     - name: Make the directory of the break-glass signing key, root's only
       ansible.builtin.file:
         path: /etc/branchleft/break-glass

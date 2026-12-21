@@ -369,6 +369,7 @@
     owner: '{{ mail_collector_account }}'
     group: '{{ mail_collector_account }}'
     mode: '0700'
+    follow: false
   when: mail_collector_account_present
 
 # The pins live in a directory of their own inside the state directory. The collector would make
@@ -381,6 +382,8 @@
     owner: '{{ mail_collector_account }}'
     group: '{{ mail_collector_account }}'
     mode: '0700'
+    # A link at this path is refused rather than followed.
+    follow: false
   when: mail_collector_account_present
 
 # --- The environment files. Public values only, written whole.

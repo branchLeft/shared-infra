@@ -1,0 +1,206 @@
+name: Hetzner host release
+
+# Keeps one "Version Packages" pull request open for hetzner-host/, built from its pending
+# changesets (hetzner-host/.changeset/). Merging that pull request consumes the changesets and
+# bumps hetzner-host/package.json. The merge commit then gets the annotated tag
+# hetzner-host-vX.Y.Z, cut by the cut-tag job with the branchleft-release App's token. An
+# App-token tag starts publish-hetzner-host.yml; a GITHUB_TOKEN tag would start nothing. No
+# person pushes the tag.
+#
+# Plain shell steps, not changesets/action. The release branch is committed locally and pushed
+# with the App token: this repository has no branch or tag ruleset, so the commit need not be
+# signed by GitHub.
+#
+# Both jobs hold the `release-pr` environment, limited to `main` with no reviewer. The owner
+# creates that environment, places RELEASE_APP_ID (variable) and RELEASE_APP_PRIVATE_KEY (secret)
+# and installs the App on this repository. Until RELEASE_APP_ID is set, both jobs skip with a
+# notice and do not fail.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'hetzner-host/**'
+      - '.github/workflows/hetzner-host-release.yml'
+      - 'scripts/check_release_tag.py'
+      - 'scripts/hetzner_host_release_tag.py'
+
+permissions:
+  contents: read
+
+# Every run has its own group and nothing cancels a run, so a queued cut is never replaced by a
+# later push's run. The jobs below set their own literal groups.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  release-pr:
+    name: Open or update the hetzner-host release pull request
+    runs-on: ubuntu-latest
+    # Nothing here writes with GITHUB_TOKEN; every write uses the App token.
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    environment: release-pr
+    concurrency:
+      group: hetzner-host-release-pr
+      cancel-in-progress: false
+
+    env:
+      RELEASE_BRANCH: changeset-release/hetzner-host
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: hetzner-host/.nvmrc
+
+      # Stops here, with no release branch touched, when no changeset is pending.
+      - name: Check for pending changesets
+        id: pending
+        run: |
+          count=$(find hetzner-host/.changeset -maxdepth 1 -name '*.md' ! -name README.md | wc -l | tr -d ' ')
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+
+      - name: Check the release-pr environment is set up
+        id: ready
+        env:
+          APP_ID: ${{ vars.RELEASE_APP_ID }}
+        run: |
+          if [ -z "$APP_ID" ]; then
+            echo "::notice::hetzner-host release skipped: the release-pr environment has no RELEASE_APP_ID yet (owner step)."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The changesets CLI is not a dependency of hetzner-host (adding it would change its
+      # lockfile), so it runs at the version the changeset README names.
+      - name: Consume pending changesets into the package version
+        if: steps.ready.outputs.ready == 'true' && steps.pending.outputs.count != '0'
+        working-directory: hetzner-host
+        run: npx --yes @changesets/cli@3.2.0 version
+
+      - name: Mint the release token
+        if: steps.ready.outputs.ready == 'true' && steps.pending.outputs.count != '0'
+        id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      # Rebuilds the release branch from main every run, so it carries exactly one commit on top of
+      # main. The token is passed as an HTTP header for this one push and is not stored in the
+      # checkout's git config.
+      - name: Commit the version bump and push the release branch
+        if: steps.ready.outputs.ready == 'true' && steps.pending.outputs.count != '0'
+        id: commit
+        env:
+          APP_TOKEN: ${{ steps.token.outputs.token }}
+          APP_ID: ${{ vars.RELEASE_APP_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "$(git status --porcelain -- hetzner-host)" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git config user.name 'branchleft-release[bot]'
+          git config user.email "${APP_ID}+branchleft-release[bot]@users.noreply.github.com"
+          git checkout -B "$RELEASE_BRANCH"
+          git add -A hetzner-host
+          git commit -m "chore(hetzner-host): version packages"
+          auth=$(printf 'x-access-token:%s' "$APP_TOKEN" | base64 -w0)
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
+            push --force origin "HEAD:refs/heads/$RELEASE_BRANCH"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Open or update the release pull request
+        if: steps.ready.outputs.ready == 'true' && steps.pending.outputs.count != '0' && steps.commit.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+        run: |
+          body='Opened by the hetzner-host release workflow from the pending changesets under hetzner-host/.changeset. Merging it consumes them and bumps the hetzner-host version. Its merge cuts the tag hetzner-host-vX.Y.Z, which starts the publish workflow.'
+          existing=$(gh pr list --head "$RELEASE_BRANCH" --base main --state open --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh pr edit "$existing" --title 'chore(hetzner-host): version packages' --body "$body"
+          else
+            gh pr create --base main --head "$RELEASE_BRANCH" --title 'chore(hetzner-host): version packages' --body "$body"
+          fi
+
+  # Its own job, so it never runs version-packages. It runs on every push to main that touches the
+  # package; it cuts only when the commit is the merge of the release pull request.
+  cut-tag:
+    name: Cut the hetzner-host tag on a merged release pull request
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    timeout-minutes: 10
+    environment: release-pr
+    # No job-level group. The workflow's top-level group is keyed on the run id, so each run,
+    # including each cut-tag run, is its own group and nothing queues behind or replaces another.
+    # A job group must be a literal here (scripts/test_workflow_concurrency.py), so a per-sha key
+    # is not possible; a per-run top-level key is the per-run key.
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the release-pr environment is set up
+        id: ready
+        env:
+          APP_ID: ${{ vars.RELEASE_APP_ID }}
+        run: |
+          if [ -z "$APP_ID" ]; then
+            echo "::notice::hetzner-host tag cut skipped: the release-pr environment has no RELEASE_APP_ID yet (owner step)."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Reads with GITHUB_TOKEN only. cut=true only when this commit is the merge of the release
+      # pull request into main, and it stops if any changeset is still pending or the tag exists.
+      - name: Detect a merged release pull request
+        id: released
+        if: steps.ready.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPOSITORY: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: python3 scripts/hetzner_host_release_tag.py detect --repo "$REPOSITORY" --sha "$SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Mint the release token
+        if: steps.ready.outputs.ready == 'true' && steps.released.outputs.cut == 'true'
+        id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      # Cuts hetzner-host-vX.Y.Z on this merge commit, annotated, through the App token. Refuses
+      # unless HEAD is this commit, the commit is the release merge into main, and the tag is the
+      # one package.json names.
+      - name: Cut the release tag
+        if: steps.ready.outputs.ready == 'true' && steps.released.outputs.cut == 'true'
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          REPOSITORY: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          TAG: ${{ steps.released.outputs.tag }}
+        run: python3 scripts/hetzner_host_release_tag.py cut --repo "$REPOSITORY" --sha "$SHA" --tag "$TAG"

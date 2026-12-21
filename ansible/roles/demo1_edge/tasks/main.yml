@@ -1,0 +1,13 @@
+---
+# Off unless the switch is on. With it off the role says so and every other task is skipped, so
+# demo1 is left exactly as it is.
+- name: Say that the demo edge is NOT installed while its switch is off
+  ansible.builtin.debug:
+    msg: >-
+      Demo edge NOT installed: demo1_edge_enabled is false. Nothing was written to this host.
+      This is a stated skip, not a pass.
+  when: not (demo1_edge_enabled | bool)
+
+- name: Install the demo edge
+  ansible.builtin.include_tasks: _install.yml
+  when: demo1_edge_enabled | bool

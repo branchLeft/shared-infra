@@ -127,6 +127,10 @@ for i, letter in enumerate("abcdef"):
     server = Server(("0.0.0.0", 40000 + i), Handler)
     server.letter = letter
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    # Colour b of each name: the port the descriptor's ports.b names, 100 above ports.a.
+    other = Server(("0.0.0.0", 40100 + i), Handler)
+    other.letter = letter + "-b"
+    threading.Thread(target=other.serve_forever, daemon=True).start()
 while True:
     time.sleep(3600)
 `;
@@ -235,7 +239,7 @@ describe.skipIf(!engine.up)(
     };
     const setTargets = (hosts: unknown) =>
       writeData(join(etc, 'edge-targets.json'), JSON.stringify({ appHostIps: hosts }));
-    const descriptor = (letter: string, ip = BACKEND_IP) =>
+    const descriptor = (letter: string, ip = BACKEND_IP, live?: 'a' | 'b') =>
       JSON.stringify({
         version: 1,
         kind: 'tenant',
@@ -244,6 +248,7 @@ describe.skipIf(!engine.up)(
         hostname: { kind: 'theirs', fqdn: host(letter) },
         appHostIp: ip,
         ports: { a: portOf(letter), b: portOf(letter) + 100, health: portOf(letter) + 200 },
+        ...(live ? { live } : {}),
       });
 
     /** The program as the host runs it: as root, its files at their real paths, no network. */
@@ -279,14 +284,19 @@ describe.skipIf(!engine.up)(
         ],
         input
       );
-    const publish = (letter: string, ip = BACKEND_IP) =>
-      entry(['publish', letter], descriptor(letter, ip));
+    const publish = (letter: string, ip = BACKEND_IP, live?: 'a' | 'b') =>
+      entry(['publish', letter], descriptor(letter, ip, live));
     const withdraw = (letter: string) => entry(['withdraw', letter]);
     const served = async (letter: string) => get(port, host(letter), host(letter));
     const backend = (letter: string) => ({
       kind: 'answer',
       status: 200,
       body: `backend-${letter}`,
+    });
+    const backendB = (letter: string) => ({
+      kind: 'answer',
+      status: 200,
+      body: `backend-${letter}-b`,
     });
 
     const startCaddy = async () => {
@@ -435,6 +445,23 @@ describe.skipIf(!engine.up)(
         expect(await publish('b')).toMatchObject({ status: 0 });
         expect(await served('b')).toEqual(backend('b'));
         expect(await served('a')).toEqual(backend('a'));
+      },
+      T
+    );
+
+    it(
+      'serves colour b on its own port when the descriptor names b as live, and colour a no longer',
+      async () => {
+        expect(await publish('c')).toMatchObject({ status: 0 });
+        expect(await served('c')).toEqual(backend('c'));
+        expect(await publish('c', BACKEND_IP, 'b')).toMatchObject({ status: 0 });
+        expect(await served('c')).toEqual(backendB('c'));
+        const lines = routesFile().split('\n');
+        expect(lines).toContain(`${host('c')} ${BACKEND_IP}:${portOf('c') + 100}`);
+        expect(lines).not.toContain(`${host('c')} ${BACKEND_IP}:${portOf('c')}`);
+        expect(await served('a')).toEqual(backend('a'));
+        expect(await withdraw('c')).toMatchObject({ status: 0 });
+        expect(await served('c')).toMatchObject({ kind: 'answer', status: 503 });
       },
       T
     );

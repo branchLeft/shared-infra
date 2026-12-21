@@ -18,9 +18,11 @@ import json
 import os
 import re
 import tempfile
+import threading
 import unittest
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
@@ -33,6 +35,8 @@ WORKFLOW = ROOT / ".github" / "workflows" / "host-look.yml"
 ROLE_DEFAULTS = ROOT / "ansible" / "roles" / "host_age_identity" / "defaults" / "main.yml"
 # A well-formed age public key shape (58 bech32 characters after age1), public by design.
 AGE_PUBLIC_KEY = "age1" + "q" * 58
+SSH_PUBLIC_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + "A" * 43
+CONTROL_PLANE_DEFAULTS = ROOT / "ansible" / "roles" / "control_plane" / "defaults" / "main.yml"
 
 # Planted in the input of every check. None may ever reach an output.
 TENANT = "tnt-9f3a2c71e5"
@@ -329,7 +333,9 @@ DELIVERED_FILES = {
     "/opt/branchleft/db/provision/bounded_snapshot.py": "sha256_db_bounded_snapshot",
     "/opt/branchleft/db/provision/rewrite_media_links.py": "sha256_db_rewrite_media_links",
     "/opt/branchleft/website/compose.yml": "sha256_website_compose",
+    "/opt/branchleft/edge/compose.yml": "sha256_edge_t_compose",
     "/usr/local/sbin/branchleft-deploy": "sha256_branchleft_deploy",
+    "/usr/local/sbin/branchleft-tenant-entry": "sha256_tenant_entry_program",
     "/opt/branchleft/monitoring/alertmanager/alertmanager.yml.tmpl": (
         "sha256_edge1_alertmanager_template"
     ),
@@ -785,7 +791,9 @@ class HostileFiles(look.Files):
             "owners": OWNER_LINES,
             "jump-keys": ("ok", JUMP_KEY_FILE_TEXT),
             "backup-status": ("ok", BACKUP_METRICS, "ok", BACKUP_FAILURE),
+            "status-uptime": ("ok", STATUS_UPTIME_TEXT),
             "host-age-public": ("ok", AGE_PUBLIC_KEY + "\n"),
+            "approval-signing-public": ("ok", SSH_PUBLIC_KEY + "\n"),
             "edge-live-colours": ("ok", f"{TENANT}.sites.example.test b 40000 40001\n"),
             "resources": (
                 "ok",
@@ -832,6 +840,21 @@ class HostileFiles(look.Files):
 
     def export_manifest(self) -> look.Raw:
         return look.Raw(1)
+
+
+def _manifest_body(tenant: str, *, tree: int, carried: int, unreferenced: int = 0) -> str:
+    """A sidecar manifest's media section with the counts the bundler writes."""
+    media = {
+        "treeFileCount": tree,
+        "carried": carried,
+        "carriedBytes": 0,
+        "oversized": 0,
+        "notSent": 0,
+        "unreferenced": unreferenced,
+        "unrepresentable": 0,
+        "danglingReferences": 0,
+    }
+    return json.dumps({"tenantId": tenant, "mediaFiles": media})
 
 
 def allowed_lines(check: str, text: str) -> list[tuple[str, str]]:
@@ -1331,6 +1354,7 @@ class FieldSabotageTests(unittest.TestCase):
                 "etc-branchleft",
                 "file-stat",
                 "host-age-key",
+                "approval-signing-key",
                 "secret-file-mode",
                 "caddy-config",
             ):
@@ -2087,6 +2111,116 @@ def _missing(check: str) -> list[str]:
     return sorted(set(NEW_FIELDS[check]) - printed)
 
 
+# Every unit a role installs (a unit file under a role's files/ or templates/, never a molecule
+# scenario's) must be on the closed list `look.UNITS`, so a failed one is named and not `other`.
+# A role that adds a unit and forgets the list turns this test red. A unit whose installed name
+# differs from its file's name is aliased here.
+ROLE_UNIT_INSTALLED_AS = {
+    # node_exporter's unit file is named for the package; the role's `node_exporter_unit_path`
+    # installs it as node_exporter.service.
+    "node-exporter.service": "node_exporter.service",
+}
+
+
+def _role_unit_names() -> set[str]:
+    roles = ROOT / "ansible" / "roles"
+    names: set[str] = set()
+    for path in roles.rglob("*"):
+        parts = set(path.relative_to(roles).parts)
+        if not path.is_file() or "molecule" in parts or not parts & {"files", "templates"}:
+            continue
+        name = path.name.removesuffix(".j2")
+        if re.fullmatch(r"[a-z][a-z0-9-]*\.(service|timer|path)", name):
+            names.add(name)
+    return names
+
+
+class RoleUnitTests(unittest.TestCase):
+    def test_every_unit_a_role_installs_is_on_the_closed_list(self) -> None:
+        roles = _role_unit_names()
+        self.assertGreater(len(roles), 60, "the scan must find the roles' unit files")
+        for unit in sorted(roles):
+            installed = ROLE_UNIT_INSTALLED_AS.get(unit, unit)
+            self.assertIn(installed, look.UNITS, f"{unit} is installed by a role, not on UNITS")
+
+
+def _units_text(failed_lines: str) -> str:
+    def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+        if argv[0] == look.SYSTEMCTL and tuple(argv[1:2]) == ("list-units",):
+            return 0, failed_lines
+        return hostile_runner(argv, timeout)
+
+    return _look("units", runner=runner)
+
+
+class FailedUnitNameTests(unittest.TestCase):
+    def test_a_failed_unit_on_the_list_is_named(self) -> None:
+        text = _units_text(f"● docker.service loaded failed failed Docker {SECRET_PATH}\n")
+        got = dict(allowed_lines("units", text))
+        self.assertEqual(got["failed_units"], "1")
+        self.assertEqual(got["failed_unit_1"], "docker.service")
+        self.assertNotIn(SECRET_PATH, text, "the description of a unit is never printed")
+
+    def test_a_unit_off_the_list_is_other_and_its_name_is_never_printed(self) -> None:
+        name = "branchleft-tenant-zz9.service"
+        text = _units_text(f"● {name} loaded failed failed {SECRET_PATH}\n")
+        got = dict(allowed_lines("units", text))
+        self.assertEqual(got["failed_units"], "1")
+        self.assertEqual(got["failed_unit_1"], "other")
+        self.assertNotIn(name, text)
+        self.assertNotIn("zz9", text)
+
+    def test_no_failed_unit_prints_no_name_and_a_count_of_zero(self) -> None:
+        got = dict(allowed_lines("units", _units_text("")))
+        self.assertEqual(got["failed_units"], "0")
+        self.assertEqual([key for key in got if key.startswith("failed_unit_")], [])
+
+
+def _show_runner(finish: str) -> look.Runner:
+    """Answers `systemctl show` of a unit with its finish time as given, the rest as hostile."""
+
+    def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+        if argv[0] == look.SYSTEMCTL and look.SHOW_PROPERTY_FLAG in argv:
+            return 0, SHOW_OUT + f"ExecMainExitTimestamp={finish}\n"
+        return hostile_runner(argv, timeout)
+
+    return runner
+
+
+def _timers_runner(timers: str) -> look.Runner:
+    def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+        if argv[0] == look.SYSTEMCTL and tuple(argv[1:2]) == ("list-timers",):
+            return 0, timers
+        return hostile_runner(argv, timeout)
+
+    return runner
+
+
+class DbDumpRunTests(unittest.TestCase):
+    def test_a_unit_prints_when_its_last_run_finished(self) -> None:
+        got = _fields("unit-status", runner=_show_runner("Wed 2026-12-02 10:20:00 UTC"))
+        self.assertEqual(got["unit_branchleft_db_dump_service_finished"], "2026-12-02T10:20:00Z")
+
+    def test_a_unit_with_no_finish_time_prints_none(self) -> None:
+        got = _fields("unit-status", runner=_show_runner("n/a"))
+        self.assertEqual(got["unit_branchleft_db_dump_service_finished"], "none")
+
+    def test_a_timers_next_run_is_printed_in_utc(self) -> None:
+        timers = (
+            "Sun 2026-12-20 03:00:00 UTC 5h left Sat 2026-12-19 03:00:00 UTC 19h ago "
+            "branchleft-db-dump.timer branchleft-db-dump.service\n"
+        )
+        got = _fields("units", runner=_timers_runner(timers))
+        self.assertEqual(got["unit_branchleft_db_dump_timer_next"], "2026-12-20T03:00:00Z")
+
+    def test_a_timer_not_listed_or_with_no_next_run_prints_none(self) -> None:
+        timers = "n/a n/a n/a n/a branchleft-db-dump.timer branchleft-db-dump.service\n"
+        got = _fields("units", runner=_timers_runner(timers))
+        self.assertEqual(got["unit_branchleft_db_dump_timer_next"], "none")
+        got = _fields("units", runner=_timers_runner(""))
+        self.assertEqual(got["unit_branchleft_db_dump_timer_next"], "none")
+
+
 class NewFieldTests(unittest.TestCase):
     """The fields the named reads and the new steps add, and the values they must show."""
 
@@ -2486,7 +2620,9 @@ class NamedReadGuardTests(unittest.TestCase):
             "/var/lib/branchleft/backup-worker-exporter/control_plane_backup_failed.prom",
         ),
         "resources": ("/proc/meminfo", "/", "/var/backups", "/var/lib/docker"),
+        "status-uptime": ("/var/lib/branchleft/status-uptime/report.json",),
         "host-age-public": ("/etc/branchleft/host-age.pub",),
+        "approval-signing-public": ("/etc/branchleft/approval-signing.pub",),
         "edge-live-colours": ("/etc/branchleft/edge-tenants/live-colours.txt",),
     }
 
@@ -3434,7 +3570,7 @@ class BatchTwoTests(unittest.TestCase):
             self._manifest(
                 out,
                 "b.manifest.json",
-                '{"tenantId": "demo-2", "mediaFiles": {"treeFileCount": 2, "carried": 2}}',
+                _manifest_body("demo-2", tree=2, carried=2),
                 2.0,
             )
             data = volumes / "ghost-demo-2-content" / "_data"
@@ -3453,6 +3589,58 @@ class BatchTwoTests(unittest.TestCase):
         self.assertEqual(values["export_manifest_served_files"], "2")
         self.assertEqual(values["export_manifest_agree"], "yes")
         self.assertNotIn("demo-2", dict(fields).values())
+
+    def _served_export(self, root: Path, body: str, files: tuple[str, ...]) -> dict[str, str]:
+        out, volumes = self._export_root(root)
+        self._manifest(out, "d.manifest.json", body, 1.0)
+        data = volumes / "ghost-demo-2-content" / "_data"
+        for rel in files:
+            (data / rel).parent.mkdir(parents=True, exist_ok=True)
+            (data / rel).write_bytes(b"x")
+        with (
+            mock.patch.object(look, "EXPORT_OUT_DIR", out),
+            mock.patch.object(look, "DOCKER_VOLUME_ROOT", volumes),
+        ):
+            return dict(_fields("demo-export-manifest", files=look.Files()))
+
+    def test_a_carried_count_one_short_of_the_tree_fails_the_check(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as root:
+            values = self._served_export(
+                Path(root),
+                _manifest_body("demo-2", tree=2, carried=1),
+                ("images/a.jpg", "images/b.jpg"),
+            )
+        self.assertEqual(values["export_manifest_status"], "ok")
+        self.assertEqual(values["export_manifest_served_files"], "2")
+        self.assertEqual(values["export_manifest_carried_agree"], "no")
+        self.assertEqual(values["export_manifest_agree"], "no")
+
+    def test_a_file_deliberately_left_out_is_not_a_shortfall(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as root:
+            values = self._served_export(
+                Path(root),
+                _manifest_body("demo-2", tree=3, carried=2, unreferenced=1),
+                ("images/a.jpg", "images/b.jpg", "media/m.mp4"),
+            )
+        self.assertEqual(values["export_manifest_left_out"], "1")
+        self.assertEqual(values["export_manifest_carried_agree"], "yes")
+        self.assertEqual(values["export_manifest_agree"], "yes")
+
+    def test_a_manifest_without_the_left_out_counts_says_so(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as root:
+            values = self._served_export(
+                Path(root),
+                '{"tenantId": "demo-2", "mediaFiles": {"treeFileCount": 2, "carried": 2}}',
+                ("images/a.jpg", "images/b.jpg"),
+            )
+        self.assertEqual(values["export_manifest_status"], "no-breakdown")
+        self.assertNotIn("export_manifest_agree", values)
 
     def test_a_manifest_link_or_an_oversized_one_is_refused_and_nothing_is_read(self) -> None:
         import tempfile
@@ -5247,6 +5435,67 @@ def _stamp(seconds: int) -> str:
     return datetime.fromtimestamp(seconds, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+STATUS_UPTIME_TEXT = json.dumps(
+    {
+        "window_days": 90,
+        "generated_at": "2026-12-20T02:00:30Z",
+        "endpoints": [
+            {
+                "endpoint_key": f"sites_{TENANT}",
+                "samples": 129_600,
+                "successes": 129_500,
+                "uptime_percent": 99.9229,
+                "expected_samples": 129_600,
+                "coverage_percent": 100.0,
+                "first_sample": "2026-09-21T02:00:00Z",
+            },
+            {
+                "endpoint_key": "test_test",
+                "samples": 1_000,
+                "successes": 1_000,
+                "uptime_percent": 100.0,
+                "expected_samples": 129_600,
+                "coverage_percent": 0.77,
+                "first_sample": "2026-12-19T02:00:00Z",
+            },
+        ],
+    }
+)
+
+
+class StatusUptimeTests(unittest.TestCase):
+    """The 90-day report's fixed numbers only: no endpoint name, no path. Red before the check,
+    green after."""
+
+    def _fields(self, text: str) -> dict[str, str]:
+        out = look.Out(look.SCHEMAS["status-uptime"])
+        look.fmt_status_uptime(out, [look.Raw(0, ("ok", text))])
+        return dict(allowed_lines("status-uptime", out.text()))
+
+    def test_prints_the_bounds_and_counts_and_never_a_name(self) -> None:
+        fields = self._fields(STATUS_UPTIME_TEXT)
+        self.assertEqual(fields["status_uptime_state"], "ok")
+        self.assertEqual(fields["status_uptime_endpoints"], "2")
+        self.assertEqual(fields["status_uptime_window_days"], "90")
+        self.assertEqual(fields["status_uptime_min_samples"], "1000")
+        self.assertEqual(fields["status_uptime_min_uptime_percent"], "99.9229")
+        self.assertEqual(fields["status_uptime_max_uptime_percent"], "100.0000")
+        self.assertEqual(fields["status_uptime_min_coverage_percent"], "0.77")
+        self.assertNotIn(TENANT, str(fields))
+        self.assertNotIn("test_test", str(fields))
+
+    def test_a_report_of_another_shape_prints_malformed_and_nothing_else(self) -> None:
+        fields = self._fields('{"endpoints": 3}')
+        self.assertEqual(fields, {"status_uptime_state": "malformed"})
+
+    def test_an_absent_report_prints_its_state_word(self) -> None:
+        out = look.Out(look.SCHEMAS["status-uptime"])
+        look.fmt_status_uptime(out, [look.Raw(0, ("absent", ""))])
+        self.assertEqual(
+            dict(allowed_lines("status-uptime", out.text())), {"status_uptime_state": "absent"}
+        )
+
+
 def _backup_fields(metrics: tuple[str, str], now: float) -> dict[str, str]:
     out = look.Out(look.SCHEMAS["backup-status"])
     look._backup_status(out, look.Raw(0, ("ok", metrics[0], "ok", metrics[1])), now)
@@ -5907,6 +6156,57 @@ class HostAgeKeyTests(unittest.TestCase):
         self.assertIn(f"host_age_identity_public_file: {look.HOST_AGE_PUBLIC_FILE}", text)
 
 
+class ApprovalSigningKeyTests(unittest.TestCase):
+    """The approval-signing-key check prints the ed25519 public key only, and only when the file
+    holds exactly one well-formed public key line. Nothing else of the file is printed."""
+
+    class OneFile(look.Files):
+        """A Files whose one named read is the given state and text, and nothing else."""
+
+        def __init__(self, state: str, text: str) -> None:
+            self.state = state
+            self.text = text
+
+        def fact(self, name: str) -> look.Raw:
+            return look.Raw(0, (self.state, self.text))
+
+    def run_with(self, state: str, text: str) -> dict[str, str]:
+        text_out = look.run_check("approval-signing-key", hostile_runner, self.OneFile(state, text))
+        return dict(allowed_lines("approval-signing-key", text_out))
+
+    def test_a_well_formed_public_key_line_is_printed(self) -> None:
+        got = self.run_with("ok", SSH_PUBLIC_KEY + "\n")
+        expected = {
+            "approval_signing_public_status": "ok",
+            "approval_signing_public_key": SSH_PUBLIC_KEY,
+        }
+        self.assertEqual(expected, got)
+
+    def test_a_missing_file_prints_a_word_and_no_key(self) -> None:
+        self.assertEqual({"approval_signing_public_status": "absent"}, self.run_with("absent", ""))
+
+    def test_a_private_key_or_any_other_text_prints_malformed_and_never_its_text(self) -> None:
+        # A planted stand-in shaped like a private key, never a real one.
+        planted = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAAPLANTED\n"
+        text_out = look.run_check(
+            "approval-signing-key", hostile_runner, self.OneFile("ok", planted)
+        )
+        self.assertNotIn("PRIVATE", text_out)
+        self.assertNotIn("PLANTED", text_out)
+        got = dict(allowed_lines("approval-signing-key", text_out))
+        self.assertEqual({"approval_signing_public_status": "malformed"}, got)
+
+    def test_two_key_lines_are_malformed(self) -> None:
+        got = self.run_with("ok", SSH_PUBLIC_KEY + "\n" + SSH_PUBLIC_KEY + "\n")
+        self.assertEqual({"approval_signing_public_status": "malformed"}, got)
+
+    def test_the_published_path_is_the_control_plane_default(self) -> None:
+        text = CONTROL_PLANE_DEFAULTS.read_text(encoding="utf-8")
+        self.assertIn(
+            f"control_plane_approval_signing_public_file: {look.APPROVAL_SIGNING_PUBLIC_FILE}", text
+        )
+
+
 class EdgeLiveColourTests(unittest.TestCase):
     """The edge-live-colour check prints, per tenant name, a short hash of the name, the live
     colour, the port routes.map sends it to, the live colour's port and whether they agree; then the
@@ -6365,3 +6665,131 @@ class FileStatTests(unittest.TestCase):
         ):
             with self.subTest(path=path), self.assertRaises(look.NotReadOnly):
                 look.assert_read_only(look.Stat(path))
+
+
+class TenantRouterLookTests(unittest.TestCase):
+    """The look's tenant-router counts: whether the router unit is installed, and for each claimed
+    tenant whether its unit is active and its /healthz answers 200. Counts and fixed words only: a
+    tenant's name, uid, port and the bind address are never printed."""
+
+    CLAIM_NAME = "tenant-alpha-customer"
+    BIND = "10.20.30.40"
+    STATES_UP = (
+        "branchleft-tenant-health@30001.service loaded active running -\n"
+        "branchleft-tenant-health@30002.service loaded active running -\n"
+    )
+
+    class Probe(look.Files):
+        def __init__(self, lines: tuple[str, ...]) -> None:
+            self.lines = lines
+
+        def tenant_routers(self) -> look.Raw:
+            return look.Raw(0, self.lines)
+
+    def _fields_for(self, lines: tuple[str, ...], states: str) -> dict[str, str]:
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if look.SYSTEMCTL in argv and "list-units" in argv and "--all" in argv:
+                return 0, states
+            return hostile_runner(argv, timeout)
+
+        return _fields("unit-status", files=self.Probe(lines), runner=runner)
+
+    def test_a_host_not_running_the_routers_says_not_wired_and_is_not_red(self) -> None:
+        got = self._fields_for(("not-wired",), "")
+        self.assertEqual(got["tenant_routers_wired"], "no")
+        self.assertEqual(got["tenant_routers_state"], "not-wired")
+        self.assertEqual(got["tenant_routers_claims"], "0")
+        self.assertEqual(got["tenant_routers_red"], "0")
+
+    def test_claims_with_an_active_unit_and_a_200_are_green(self) -> None:
+        got = self._fields_for(("ok", "30001 40000 200", "30002 40004 200"), self.STATES_UP)
+        self.assertEqual(got["tenant_routers_wired"], "yes")
+        self.assertEqual(got["tenant_routers_state"], "ok")
+        self.assertEqual(got["tenant_routers_claims"], "2")
+        self.assertEqual(got["tenant_routers_active"], "2")
+        self.assertEqual(got["tenant_routers_absent"], "0")
+        self.assertEqual(got["tenant_routers_healthy"], "2")
+        self.assertEqual(got["tenant_routers_red"], "0")
+
+    def test_a_claimed_tenant_with_no_router_unit_is_red_and_counted_absent(self) -> None:
+        one_up = "branchleft-tenant-health@30001.service loaded active running -\n"
+        got = self._fields_for(("ok", "30001 40000 200", "30002 40004 refused"), one_up)
+        self.assertEqual(got["tenant_routers_absent"], "1")
+        self.assertEqual(got["tenant_routers_healthy"], "1")
+        self.assertEqual(got["tenant_routers_red"], "1")
+
+    def test_an_active_router_whose_healthz_is_not_200_is_red(self) -> None:
+        got = self._fields_for(("ok", "30001 40000 200", "30002 40004 503"), self.STATES_UP)
+        self.assertEqual(got["tenant_routers_active"], "2")
+        self.assertEqual(got["tenant_routers_healthy"], "1")
+        self.assertEqual(got["tenant_routers_red"], "1")
+
+    def test_a_claim_whose_bind_address_is_refused_is_red_not_hidden(self) -> None:
+        got = self._fields_for(("bind-refused", "30001 40000 not-probed"), "")
+        self.assertEqual(got["tenant_routers_state"], "bind-refused")
+        self.assertEqual(got["tenant_routers_claims"], "1")
+        self.assertEqual(got["tenant_routers_red"], "1")
+
+    def test_the_look_prints_no_name_uid_port_or_address(self) -> None:
+        text = _look("unit-status", files=self.Probe(("ok", "30001 40000 200")), runner=None)
+        for planted in (self.CLAIM_NAME, self.BIND, "30001", "40000"):
+            self.assertNotIn(planted, text)
+
+    def test_the_real_reader_finds_a_live_router_on_the_bind_address_and_prints_nothing_of_it(
+        self,
+    ) -> None:
+        class Answer(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802 - http.server's naming
+                self.send_response(200 if self.path == "/healthz" else 404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                return
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Answer)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            health_port = server.server_address[1]
+            claim_port = health_port - look.TENANT_HEALTH_OFFSET
+            with tempfile.TemporaryDirectory() as tmp:
+                register = Path(tmp) / "register"
+                register.mkdir()
+                (register / f"{self.CLAIM_NAME}.json").write_text(
+                    f'{{"uid": 30001, "port": {claim_port}}}', encoding="utf-8"
+                )
+                bind = Path(tmp) / "bind-address"
+                bind.write_text("127.0.0.1\n", encoding="utf-8")
+                unit = Path(tmp) / "unit"
+                unit.write_text("[Unit]\n", encoding="utf-8")
+                with (
+                    mock.patch.object(look, "TENANT_REGISTER_DIR", str(register)),
+                    mock.patch.object(look, "TENANT_BIND_FILE", str(bind)),
+                    mock.patch.object(look, "TENANT_ROUTER_UNIT_FILE", str(unit)),
+                ):
+                    raw = look.Files().tenant_routers()
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(raw.lines, ("ok", "30001 " + str(claim_port) + " 200"))
+        self.assertNotIn(self.CLAIM_NAME, "\n".join(raw.lines))
+
+    def test_the_real_reader_refuses_a_public_bind_address_and_probes_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            register = Path(tmp) / "register"
+            register.mkdir()
+            (register / f"{self.CLAIM_NAME}.json").write_text(
+                '{"uid": 30001, "port": 40000}', encoding="utf-8"
+            )
+            bind = Path(tmp) / "bind-address"
+            bind.write_text("8.8.8.8\n", encoding="utf-8")
+            unit = Path(tmp) / "unit"
+            unit.write_text("[Unit]\n", encoding="utf-8")
+            with (
+                mock.patch.object(look, "TENANT_REGISTER_DIR", str(register)),
+                mock.patch.object(look, "TENANT_BIND_FILE", str(bind)),
+                mock.patch.object(look, "TENANT_ROUTER_UNIT_FILE", str(unit)),
+            ):
+                raw = look.Files().tenant_routers()
+        self.assertEqual(raw.lines, ("bind-refused", "30001 40000 not-probed"))

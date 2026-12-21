@@ -1,0 +1,19 @@
+---
+# Nothing here is private. Every value below is a repository value, set by a pull request.
+
+# The role's own switch. False writes nothing to demo1; true runs the checks and writes the unit.
+demo1_edge_enabled: false
+
+# The demo edge image, as name@sha256:<64 lower-case hex digits>. It takes the first signed digest
+# that demo-edge-image.yml on main publishes (its attested push, pinned in one change). Empty means
+# off: the role refuses the switch while this is empty, and writes nothing.
+demo1_edge_image: ''
+
+# The owner's switch for the edge. False (the default) writes nothing. When a pull request sets it
+# true, the role runs the pinned demo_go_live.py after the candidate has been checked. That program
+# still refuses while any test stand-in is loaded; that refusal is not bypassed here.
+demo1_edge_open: false
+
+# The broker that go-live asks about each slot's stand-ins, on demo1's loopback (the tunnel's
+# destination, demo1_build's demo1_build_tunnel_broker_open).
+demo1_edge_broker_url: http://127.0.0.1:8090

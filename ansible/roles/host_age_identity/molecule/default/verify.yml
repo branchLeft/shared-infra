@@ -67,3 +67,76 @@
         quiet: true
         fail_msg: An age secret key reached the log.
       no_log: true
+
+    # The end-to-end case (converge.yml): the values the sealing program sealed are installed as sealed.
+    - name: Read the installed made-up values
+      ansible.builtin.slurp:
+        src: '/etc/branchleft/sealed/{{ item }}'
+      loop:
+        - e2e-root
+        - e2e-ctl
+      register: host_age_identity_verify_values
+      no_log: true
+
+    - name: Check each installed value is the sealed value, byte for byte
+      ansible.builtin.assert:
+        that:
+          - (item.content | b64decode) == host_age_identity_e2e_value
+        quiet: true
+        fail_msg: An installed sealed value differs from the value that was sealed.
+      loop: '{{ host_age_identity_verify_values.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+      no_log: true
+
+    - name: Read the sealed folder and the installed files
+      ansible.builtin.stat:
+        path: '{{ item }}'
+      loop:
+        - /etc/branchleft/sealed
+        - /etc/branchleft/sealed/e2e-root
+        - /etc/branchleft/sealed/e2e-ctl
+        - /etc/branchleft/sealed/e2e-mismatch
+        - /run/branchleft-sealed-work
+      register: host_age_identity_verify_sealed_stats
+
+    - name: Check owners, groups and modes, and that nothing was left or installed by a refusal
+      ansible.builtin.assert:
+        that:
+          - host_age_identity_verify_sealed_stats.results[0].stat.mode == '0711'
+          - host_age_identity_verify_sealed_stats.results[0].stat.pw_name == 'root'
+          - host_age_identity_verify_sealed_stats.results[1].stat.mode == '0600'
+          - host_age_identity_verify_sealed_stats.results[1].stat.gr_name == 'root'
+          - host_age_identity_verify_sealed_stats.results[2].stat.mode == '0640'
+          - host_age_identity_verify_sealed_stats.results[2].stat.gr_name == 'provisioning-controller'
+          - not host_age_identity_verify_sealed_stats.results[3].stat.exists
+          - not host_age_identity_verify_sealed_stats.results[4].stat.exists
+        quiet: true
+        fail_msg: A sealed value has the wrong attributes, a refused entry was installed, or the working folder was left.
+
+    - name: Find any working file left anywhere the role writes
+      ansible.builtin.find:
+        paths:
+          - /etc/branchleft
+          - /run
+          - /root
+        patterns:
+          - '*.plain'
+          - '*.env'
+        recurse: true
+      register: host_age_identity_verify_leftovers
+
+    - name: Check no plaintext working file was left
+      ansible.builtin.assert:
+        that:
+          - host_age_identity_verify_leftovers.files | length == 0
+        quiet: true
+        fail_msg: A plaintext working file was left on the host.
+
+    - name: Assert the made-up value never reached the log
+      ansible.builtin.assert:
+        that:
+          - host_age_identity_e2e_marker not in host_age_identity_verify_log
+        quiet: true
+        fail_msg: A sealed value reached the log.
+      no_log: true
