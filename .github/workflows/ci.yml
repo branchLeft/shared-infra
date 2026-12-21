@@ -4014,6 +4014,34 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: python3 scripts/hetzner_host_changeset_gate.py --base "origin/$BASE_REF"
 
+  release-changeset-gate:
+    # Pull requests only. It refuses a change to a released surface that adds no valid
+    # release fragment (.release/, see .release/README.md), and a malformed fragment in
+    # any pull request. The same gate shape as the hetzner-host gate above.
+    name: release changeset gate
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Test the gate script
+        run: |
+          python3 -m unittest scripts/test_release_changeset_gate.py
+          python3 scripts/release_changeset_gate.py --self-test
+
+      - name: Require a release fragment for released-surface changes
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: python3 scripts/release_changeset_gate.py --base "origin/$BASE_REF"
+
   hetzner-promotion-ledger-values:
     # Says whether the owner's values for the promotion-ledger stack are set. It reads
     # each one for presence only and never prints a value; the names it cannot find go
