@@ -1234,7 +1234,6 @@
 - name: Run the identity reconciler
   ansible.builtin.import_tasks: _identity.yml
 
-
 # ----- Nextcloud after the deploy -----
 # Last of all, so that everything the role did is inside the comparison. It fails the run when a
 # container, a volume or the Compose project of Nextcloud's differs from the record taken first.

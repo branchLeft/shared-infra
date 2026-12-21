@@ -420,6 +420,20 @@
       "name": "branchleft-control-plane-backup-failed.service",
       "reason": "a oneshot with no timer: started by OnFailure= of branchleft-control-plane-backup.service when a nightly run fails",
       "file": "ansible/roles/control_plane_backup/tasks/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-demo-lifecycle.service",
+      "reason": "off on ops1 until the owner's demo-lifecycle inputs and the files it reads exist: control_plane_lifecycle_ready in control_plane/vars/main.yml is false, so the timer is stopped and disabled and nothing else starts this one-pass service",
+      "file": "ansible/roles/control_plane/files/branchleft-demo-lifecycle.service"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-demo-lifecycle.timer",
+      "reason": "off on ops1 until the owner's demo-lifecycle inputs and the files it reads exist: control_plane_lifecycle_ready in control_plane/vars/main.yml is false, so the timer is stopped and disabled",
+      "file": "ansible/roles/control_plane/files/branchleft-demo-lifecycle.timer"
     }
   ]
 }
