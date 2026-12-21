@@ -5542,6 +5542,18 @@ class BackupStatusTests(unittest.TestCase):
         self.assertEqual(got["backup_failure_last"], _stamp(FAILED_AT))
         self.assertEqual(got["backup_failed_after_last_ship"], "false")
 
+    def test_the_shipped_copy_digest_is_printed_when_the_program_recorded_it(self) -> None:
+        digest = "ab" * 32
+        metrics = BACKUP_METRICS + (
+            f'control_plane_backup_last_shipped_sha256{{sha256="{digest}"}} 1\n'
+        )
+        got = _backup_fields((metrics, BACKUP_FAILURE), SHIPPED_AT + 3600)
+        self.assertEqual(got["backup_shipped_offsite_sha256"], digest)
+
+    def test_no_recorded_digest_prints_none(self) -> None:
+        got = _backup_fields((BACKUP_METRICS, BACKUP_FAILURE), SHIPPED_AT + 3600)
+        self.assertEqual(got["backup_shipped_offsite_sha256"], "none")
+
     def test_a_failure_after_the_last_copy_is_flagged(self) -> None:
         later = f"control_plane_backup_last_failure_timestamp_seconds {SHIPPED_AT + 60}\n"
         got = _backup_fields((BACKUP_METRICS, later), SHIPPED_AT + 3600)

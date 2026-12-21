@@ -126,7 +126,8 @@ its custody (the owner's password manager) as well as the database.
   not in either yet. The program needs `backup_worker` and `backup_restore` applied
   first, so it goes after them.
 - **The alert rules.** The program writes
-  `control_plane_backup_last_success_timestamp_seconds{stage=...}` and, from the
+  `control_plane_backup_last_success_timestamp_seconds{stage=...}`, with the sha256 of the object
+  last shipped as `control_plane_backup_last_shipped_sha256{sha256=...} 1` (read by host-look), and, from the
   failure unit, `control_plane_backup_last_failure_timestamp_seconds` to the backup
   worker's textfile directory. The rules that read them, `ControlPlaneBackupStale`
   (a stage not succeeded for 36 hours) and `ControlPlaneBackupRunFailed`, live in the
