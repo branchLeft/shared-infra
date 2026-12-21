@@ -6,15 +6,20 @@ import unittest
 from pathlib import Path
 
 ROLE = Path(__file__).resolve().parents[2]
-SPEC = importlib.util.spec_from_file_location("check_backup_metrics", ROLE / "files" / "check_backup_metrics.py")
-assert SPEC is not None and SPEC.loader is not None
+SPEC = importlib.util.spec_from_file_location(
+    "check_backup_metrics", ROLE / "files" / "check_backup_metrics.py"
+)
+if SPEC is None or SPEC.loader is None:
+    raise ImportError("files/check_backup_metrics.py cannot be loaded")
 checker = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(checker)
 
 NOW = 1_800_000_000.0
 
 
-def prom(success: float = NOW - 60, wait: float = 0.01, hold: float = 0.2, aborts: float = 0) -> str:
+def prom(
+    success: float = NOW - 60, wait: float = 0.01, hold: float = 0.2, aborts: float = 0
+) -> str:
     return (
         f'backup_worker_last_success_timestamp_seconds{{tenant="blog"}} {success}\n'
         f'backup_worker_lock_wait_seconds{{tenant="blog"}} {wait}\n'
@@ -25,7 +30,8 @@ def prom(success: float = NOW - 60, wait: float = 0.01, hold: float = 0.2, abort
 
 class EvaluateTests(unittest.TestCase):
     def run_check(self, text: str) -> list[str]:
-        return checker.evaluate(checker.parse_series(text), NOW)
+        problems: list[str] = checker.evaluate(checker.parse_series(text), NOW)
+        return problems
 
     def test_fresh_run_within_every_bound_passes(self) -> None:
         self.assertEqual(self.run_check(prom()), [])
@@ -40,6 +46,11 @@ class EvaluateTests(unittest.TestCase):
         problems = self.run_check(prom(success=NOW - checker.MAX_SUCCESS_AGE_SECONDS - 1))
         self.assertEqual(len(problems), 1)
         self.assertIn("success age", problems[0])
+
+    def test_success_an_hour_old_passes_because_an_apply_does_not_start_a_run(self) -> None:
+        # The timer runs nightly, so an apply can come hours after a good run. Judging the
+        # age against a few minutes would fail every such apply.
+        self.assertEqual(self.run_check(prom(success=NOW - 3600)), [])
 
     def test_success_exactly_at_bound_passes(self) -> None:
         self.assertEqual(self.run_check(prom(success=NOW - checker.MAX_SUCCESS_AGE_SECONDS)), [])
@@ -62,7 +73,10 @@ class EvaluateTests(unittest.TestCase):
             self.assertEqual(problems, [f"missing series: {name}"])
 
     def test_a_bad_value_line_is_skipped_so_its_series_counts_as_missing(self) -> None:
-        text = prom().replace(f"{checker.LOCK_HOLD}{{tenant=\"blog\"}} 0.2", f"{checker.LOCK_HOLD}{{tenant=\"blog\"}} nope")
+        text = prom().replace(
+            f'{checker.LOCK_HOLD}{{tenant="blog"}} 0.2',
+            f'{checker.LOCK_HOLD}{{tenant="blog"}} nope',
+        )
         self.assertEqual(self.run_check(text), [f"missing series: {checker.LOCK_HOLD}"])
 
 

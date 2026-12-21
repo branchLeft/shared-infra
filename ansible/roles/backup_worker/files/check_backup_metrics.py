@@ -3,8 +3,10 @@
 Reads every ``*.prom`` file in a Prometheus textfile directory and checks the four
 ``backup_worker_*`` series written by the nightly loop: the success time, the
 table-lock wait, the lock hold and the abort count. Exit 0 when every bound holds,
-1 when a bound is exceeded or a series is missing. The bounds are the ones in
-ghost-platform-docs' backup-worker install runbook, part 6.4.
+1 when a bound is exceeded or a series is missing. The bounds are the ones in the
+private backup-worker install runbook, part 6.4, except the success age, which is
+the 36-hour bound of the TenantBackupAgeHigh alarm: an apply can come hours after
+the nightly run, so a few minutes would fail it.
 """
 
 from __future__ import annotations
@@ -26,9 +28,9 @@ REQUIRED = (SUCCESS, LOCK_WAIT, LOCK_HOLD, LOCK_ABORTS)
 MAX_LOCK_WAIT_SECONDS = 1.0
 # The lock is held under 0.6 s by design; the runbook's bound is strict.
 MAX_LOCK_HOLD_SECONDS = 0.6
-# The runbook says a few minutes at most after a successful run; 15 minutes is the
-# chosen reading of that, so a run that is any later is treated as a failed one.
-MAX_SUCCESS_AGE_SECONDS = 15 * 60
+# The alarm for a stale backup fires after 36 hours. An apply runs whenever it runs, so
+# this bound must not be the few minutes the runbook gives for reading right after a run.
+MAX_SUCCESS_AGE_SECONDS = 36 * 60 * 60
 
 _SERIES = re.compile(r"^([A-Za-z_:][A-Za-z0-9_:]*)(\{[^}]*\})?\s+(\S+)\s*$")
 

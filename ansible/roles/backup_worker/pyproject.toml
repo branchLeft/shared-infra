@@ -1,0 +1,26 @@
+[project]
+name = "backup-worker-role"
+version = "0.0.0"
+# The oldest interpreter any machine that runs these tests provides: the repository's floor.
+requires-python = ">=3.12"
+
+[tool.mypy]
+strict = true
+disallow_any_explicit = true
+python_version = "3.12"
+# The program the role installs, checked with its tests (ansible.yml, "Check each role's own program").
+mypy_path = "./files"
+
+# PyYAML ships no type information in the pinned toolchain, and role_tasks is the shared test
+# helper under ansible/tests/support. These name the two modules; they are not blanket ignores.
+[[tool.mypy.overrides]]
+module = ["yaml", "role_tasks"]
+ignore_missing_imports = true
+
+[tool.ruff]
+# The repository's ruff policy (ansible/pyproject.toml), with this role's Python floor.
+extend = "../../pyproject.toml"
+
+# The tests raise AssertionError from their own helpers to fail a test, as unittest expects.
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["TRY003", "TRY004", "DOC501"]

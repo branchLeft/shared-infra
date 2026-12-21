@@ -383,7 +383,12 @@
 - name: Find the backup worker's metric files
   ansible.builtin.find:
     paths: '{{ backup_worker_metrics_dir }}'
-    patterns: '*.prom'
+    # The worker's own three files only: the directory is shared with another role's
+    # textfile on the same host, which must not start a check of this worker's metrics.
+    patterns:
+      - backup_worker.prom
+      - backup_worker_lock_wait.prom
+      - backup_worker_lock_bound.prom
   register: backup_worker_metric_files
   when: backup_worker_timer_enabled | bool
 
