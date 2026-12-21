@@ -55,8 +55,10 @@ class EdgeEntryWiring(unittest.TestCase):
         defaults = _mapping(_load(ROLE / "defaults" / "main.yml"))
         self.assertIs(defaults.get(SWITCH), False)
 
-    def test_the_owner_file_ships_the_switch_off(self) -> None:
-        self.assertIs(_owner_vars().get(SWITCH), False)
+    def test_the_owner_file_turns_the_switch_on(self) -> None:
+        # Turned on after edge_stack_enabled, which owner_vars/edget.yml already holds true; the
+        # controller's own edge section is switched on separately, after this applies.
+        self.assertIs(_owner_vars().get(SWITCH), True)
 
     def test_edget_lists_the_role_right_after_the_edge_stack(self) -> None:
         listed = _sequence(_load(ANSIBLE / "checks" / "host_roles" / "edget.yml"))
