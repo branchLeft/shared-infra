@@ -11,7 +11,7 @@ import re
 import unittest
 
 import jinja2
-import yaml
+import yaml  # type: ignore[import-untyped]
 
 ROLE = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
@@ -19,7 +19,8 @@ ROLE = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 def role_vars() -> dict[str, object]:
     with open(os.path.join(ROLE, "vars", "main.yml"), encoding="utf-8") as handle:
         loaded = yaml.safe_load(handle)
-    assert isinstance(loaded, dict)
+    if not isinstance(loaded, dict):
+        raise TypeError
     return loaded
 
 
@@ -93,10 +94,12 @@ class Layout(unittest.TestCase):
 def flat_tasks(items: list[object]) -> list[dict[str, object]]:
     out: list[dict[str, object]] = []
     for item in items:
-        assert isinstance(item, dict)
+        if not isinstance(item, dict):
+            raise TypeError
         if "block" in item:
             block = item["block"]
-            assert isinstance(block, list)
+            if not isinstance(block, list):
+                raise TypeError
             out.extend(flat_tasks(block))
         else:
             out.append(item)

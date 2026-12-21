@@ -97,7 +97,7 @@ class Tree:
             self.paths,
             euid=self.uid,
             uid_of_controller=lambda: self.uid,
-            runner=lambda argv, **kwargs: respond(argv),
+            runner=lambda args, **kwargs: respond(args),
             clock=lambda: 0.0,
         )
 

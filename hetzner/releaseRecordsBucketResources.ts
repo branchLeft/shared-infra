@@ -40,10 +40,10 @@ export function createReleaseRecordsBucket(
   return bucket;
 }
 
-// ---- The backup enrolment's spare store (branchLeft/workspace#1803). It is made by this stack, from
+// ---- The backup enrolment's spare store. It is made by this stack, from
 // this file, so the stack's change filter already covers it and no further file joins its import graph.
 /**
- * The spare store for the backup enrolment (branchLeft/workspace#1803): one bucket that holds each
+ * The spare store for the backup enrolment: one bucket that holds each
  * tenant's identity, encrypted to the estate's wrapping key. It is ours, declared here, and its
  * name is committed in ansible/roles/tenant_backup_enrol/defaults/main.yml.
  *
@@ -52,7 +52,7 @@ export function createReleaseRecordsBucket(
  * the clean-up of multipart uploads that were never finished.
  *
  * The rule is on the bucket itself, through the bucket's own lifecycle argument, not in a separate
- * lifecycle resource (branchLeft/shared-infra#1665: the separate resource waits for a header the
+ * lifecycle resource (the separate resource waits for a header the
  * store never returns, so the apply can hang).
  */
 export const BACKUP_SPARE_BUCKET = 'branchleft-backup-spare';
