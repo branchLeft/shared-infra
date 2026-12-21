@@ -1721,7 +1721,6 @@ class Sabotage(unittest.TestCase):
                     DEMO_LIFECYCLE_BROKER_URL_KEY,
                     HOST_AGE_IDENTITY_KEY,
                     HEALTH_COLLECTOR_HOSTS_KEY,
-                    HOST_AGE_IDENTITY_KEY,
                     "pull_trigger_steps",
                     *RING_CONTROLLER_TEXT_KEYS,
                     *PROVISIONING_CONTROLLER_TEXT_KEYS,
