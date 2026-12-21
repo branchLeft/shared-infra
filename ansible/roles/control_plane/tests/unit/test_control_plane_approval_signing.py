@@ -170,7 +170,9 @@ class OverrideRenderTests(unittest.TestCase):
         self.assertEqual([f"{KEY}:{MOUNT_TARGET}:ro"], service["volumes"])
 
 
-SOCKET_OVERRIDE = ROLE.parents[2] / "hetzner" / "control-plane" / "stack" / "controller" / "compose.override.yml"
+SOCKET_OVERRIDE = (
+    ROLE.parents[2] / "hetzner" / "control-plane" / "stack" / "controller" / "compose.override.yml"
+)
 SOCKET_MOUNT = "/var/lib/branchleft/control-plane-db-socket:/run/controller-socket"
 
 
@@ -203,7 +205,9 @@ class BothSwitchesTests(unittest.TestCase):
         self.assertIn("control_plane_controller_socket_enabled", str(remove[0].get("when")))
 
     def test_merged_document_keeps_both_mounts_and_the_switch(self) -> None:
-        controller = cast("Task", YAML(typ="safe").load(SOCKET_OVERRIDE.read_text(encoding="utf-8")))
+        controller = cast(
+            "Task", YAML(typ="safe").load(SOCKET_OVERRIDE.read_text(encoding="utf-8"))
+        )
         approval = OverrideRenderTests().render()
 
         def merge(base: Task, extra: Task) -> Task:
