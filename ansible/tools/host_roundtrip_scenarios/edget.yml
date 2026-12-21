@@ -1,10 +1,14 @@
 ---
 # edget is the tenants network's base and gateway host. The scenario applies eleven of its twelve
 # roles in a container; the one it skips is named below with its reason. The edge stack role is
-# applied, and is inert here as it is in production: the owner's switch in owner_vars/edget.yml
-# holds every one of its tasks back, so a round trip proves that the held-back state returns, not
-# that the edge stack runs. A round trip of this scenario describes the playbook applied in a
-# container, not the machine.
+# applied with its switch forced off here (extra_vars below), so its tasks are held back as they
+# were before the owner turned the switch on for the host (owner_vars/edget.yml). With the switch on,
+# the stack's Compose project ran inside this container's own Docker daemon, and the media-cache
+# container failed to start there (bind-mount of its network namespace: permission denied) in every
+# run from 20 Dec 2026 (host-roundtrip runs 50674174649, 50691251028, 50691823022, 50694604406,
+# 50714345246). Until the harness can start a stack in its nested daemon, a round trip proves the
+# held-back state returns, not that the edge stack runs. A round trip of this scenario describes the
+# playbook applied in a container, not the machine.
 host: edget
 skip_roles:
   egress_nat: its reconciler sets a kernel switch with sysctl; a nested-Docker container shares the machine's kernel, so the harness refuses it
@@ -26,6 +30,9 @@ docker_expected: the host runs a Docker daemon (installed by host_baseline); the
 nested_docker: the container runs its own dockerd; the host baseline installs Docker and the roles need a daemon that answers
 extra_vars:
   node_exporter_disk_stop_percent: 100
+  # Held off for this container only (see the header). The owner's value stays true in
+  # owner_vars/edget.yml; the pinned test in test_host_roundtrip.py refuses this line's removal.
+  edge_stack_enabled: 'false'
 excludes:
   'file:/etc/hostname': Docker writes it per container; no edget role manages the host name
   'file:/etc/hosts': Docker writes it per container; no edget role manages it

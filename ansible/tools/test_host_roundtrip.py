@@ -1447,5 +1447,16 @@ class MainTest(unittest.TestCase):
         self.assertEqual((data["verdict"], data["reason"]), ("not proven", "the capture is empty"))
 
 
+class EdgetScenarioHoldsEdgeStackTest(unittest.TestCase):
+    """The edget round trip holds the edge stack off in its container (run 50714345246 reading).
+
+    With the owner's switch on, the stack's media-cache container failed to start inside the
+    container's nested Docker daemon, so the edget scenario must keep the switch off there."""
+
+    def test_the_edget_scenario_holds_the_edge_stack_switch_off(self) -> None:
+        scenario = rt.load_scenario("edget", rt.SCENARIO_DIR)
+        self.assertEqual(scenario.extra_vars.get("edge_stack_enabled"), "false")
+
+
 if __name__ == "__main__":
     unittest.main()
