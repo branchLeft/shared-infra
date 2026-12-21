@@ -34,7 +34,7 @@ follows the order the standard sets for a role README (ANS-14).
    timer enabled by hand is not stopped by a run with the defaults.
 7. **Checks the first run's metrics** (runbook 6.4, as a task). Only when the timer is
    on, and only once the loop has written its own three `.prom` files (not another role's
-textfile in the same directory), it copies
+   textfile in the same directory), it copies
    `files/check_backup_metrics.py` beside the release and runs it. The script fails
    the apply when the success time is over 36 hours old (the `TenantBackupAgeHigh`
    bound), the lock wait is over
