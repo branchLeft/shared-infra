@@ -25,7 +25,9 @@
                                   "response": {
                                     "deferred": true,
                                     "set": {
-                                      "Content-Security-Policy": ["default-src 'self'"],
+                                      "Content-Security-Policy": [
+                                        "default-src 'self'"
+                                      ],
                                       "X-Content-Type-Options": ["nosniff"],
                                       "X-Robots-Tag": ["noindex, nofollow"]
                                     }
@@ -77,7 +79,9 @@
                                                   "handler": "headers",
                                                   "response": {
                                                     "set": {
-                                                      "Content-Type": ["text/html; charset=utf-8"]
+                                                      "Content-Type": [
+                                                        "text/html; charset=utf-8"
+                                                      ]
                                                     }
                                                   }
                                                 },
@@ -108,7 +112,9 @@
                                               "handle": [
                                                 {
                                                   "handler": "reverse_proxy",
-                                                  "upstreams": [{ "dial": "127.0.0.1:8080" }]
+                                                  "upstreams": [
+                                                    { "dial": "127.0.0.1:8080" }
+                                                  ]
                                                 }
                                               ]
                                             }
@@ -117,7 +123,10 @@
                                       ],
                                       "match": [
                                         {
-                                          "path": ["/__gate/login", "/__gate/enter"]
+                                          "path": [
+                                            "/__gate/login",
+                                            "/__gate/enter"
+                                          ]
                                         }
                                       ]
                                     },
@@ -138,7 +147,9 @@
                                                           "handle_response": [
                                                             {
                                                               "match": {
-                                                                "status_code": [2]
+                                                                "status_code": [
+                                                                  2
+                                                                ]
                                                               },
                                                               "routes": [
                                                                 {
@@ -209,6 +220,29 @@
                                                             "name": "membersImportByPattern",
                                                             "pattern": "(?i)^/ghost/api/(?:(?:v[0-9]+|canary)/)?admin/members/upload/?$"
                                                           }
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST"],
+                                                          "path": [
+                                                            "/ghost/api/admin/themes/upload",
+                                                            "/ghost/api/admin/themes/upload/",
+                                                            "/ghost/api/admin/themes/install",
+                                                            "/ghost/api/admin/themes/install/",
+                                                            "/ghost/api/*/admin/themes/upload",
+                                                            "/ghost/api/*/admin/themes/upload/",
+                                                            "/ghost/api/*/admin/themes/install",
+                                                            "/ghost/api/*/admin/themes/install/"
+                                                          ]
                                                         }
                                                       ]
                                                     },
@@ -338,7 +372,9 @@
                                   "response": {
                                     "deferred": true,
                                     "set": {
-                                      "Content-Security-Policy": ["default-src 'self'"],
+                                      "Content-Security-Policy": [
+                                        "default-src 'self'"
+                                      ],
                                       "X-Content-Type-Options": ["nosniff"],
                                       "X-Robots-Tag": ["noindex, nofollow"]
                                     }
@@ -390,7 +426,9 @@
                                                   "handler": "headers",
                                                   "response": {
                                                     "set": {
-                                                      "Content-Type": ["text/html; charset=utf-8"]
+                                                      "Content-Type": [
+                                                        "text/html; charset=utf-8"
+                                                      ]
                                                     }
                                                   }
                                                 },
@@ -421,7 +459,9 @@
                                               "handle": [
                                                 {
                                                   "handler": "reverse_proxy",
-                                                  "upstreams": [{ "dial": "127.0.0.1:8080" }]
+                                                  "upstreams": [
+                                                    { "dial": "127.0.0.1:8080" }
+                                                  ]
                                                 }
                                               ]
                                             }
@@ -430,7 +470,10 @@
                                       ],
                                       "match": [
                                         {
-                                          "path": ["/__gate/login", "/__gate/enter"]
+                                          "path": [
+                                            "/__gate/login",
+                                            "/__gate/enter"
+                                          ]
                                         }
                                       ]
                                     },
@@ -451,7 +494,9 @@
                                                           "handle_response": [
                                                             {
                                                               "match": {
-                                                                "status_code": [2]
+                                                                "status_code": [
+                                                                  2
+                                                                ]
                                                               },
                                                               "routes": [
                                                                 {
@@ -522,6 +567,29 @@
                                                             "name": "membersImportByPattern",
                                                             "pattern": "(?i)^/ghost/api/(?:(?:v[0-9]+|canary)/)?admin/members/upload/?$"
                                                           }
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST"],
+                                                          "path": [
+                                                            "/ghost/api/admin/themes/upload",
+                                                            "/ghost/api/admin/themes/upload/",
+                                                            "/ghost/api/admin/themes/install",
+                                                            "/ghost/api/admin/themes/install/",
+                                                            "/ghost/api/*/admin/themes/upload",
+                                                            "/ghost/api/*/admin/themes/upload/",
+                                                            "/ghost/api/*/admin/themes/install",
+                                                            "/ghost/api/*/admin/themes/install/"
+                                                          ]
                                                         }
                                                       ]
                                                     },
@@ -645,7 +713,9 @@
                           "handler": "subroute",
                           "routes": [
                             {
-                              "handle": [{ "abort": true, "handler": "static_response" }]
+                              "handle": [
+                                { "abort": true, "handler": "static_response" }
+                              ]
                             }
                           ]
                         }
@@ -672,7 +742,9 @@
                             "routes": [
                               {
                                 "group": "group18",
-                                "handle": [{ "handler": "rewrite", "uri": "/x" }]
+                                "handle": [
+                                  { "handler": "rewrite", "uri": "/x" }
+                                ]
                               }
                             ]
                           }
