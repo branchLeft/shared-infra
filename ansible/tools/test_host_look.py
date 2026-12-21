@@ -4315,6 +4315,35 @@ def _registered(tenant: str, slot: str) -> tuple[str, str]:
     return "ok", json.dumps({"entries": [{"tenantId": tenant, "appHostSlot": slot}]})
 
 
+class RecordedRunsTests(unittest.TestCase):
+    """controller_runs counts the runs the controller recorded, not the journal's last 200 lines."""
+
+    def test_a_run_older_than_the_journal_window_is_still_counted(self) -> None:
+        recorded = (
+            "\n".join(
+                (
+                    _state(APPROVAL_A, "run-complete", at="2026-12-04T14:52:55.500Z"),
+                    _state(APPROVAL_B, "run-complete", at="2026-12-04T16:10:00.000Z"),
+                    _state(APPROVAL_C, "run-halted", at="2026-12-04T16:20:00.000Z"),
+                )
+            )
+            + "\n"
+        )
+
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if "provisioning-controller.service" in argv:
+                # The window holds only no-op passes, as it does on ops1 a day later.
+                return 0, _journal_text(
+                    "provisioning-controller.service", ("pass: 0 approval(s) pending",)
+                )
+            return hostile_runner(argv, timeout)
+
+        got = _fields("controller-pass", StateFiles(("ok", recorded)), runner)
+        self.assertEqual(got["controller_runs"], "3")
+        self.assertEqual(got["controller_runs_complete"], "2")
+        self.assertEqual(got["controller_runs_stopped"], "1")
+
+
 class RunStateTests(unittest.TestCase):
     """The controller's run history, read for each approval's final event and step counts."""
 
