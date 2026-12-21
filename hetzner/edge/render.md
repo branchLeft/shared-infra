@@ -1290,3 +1290,38 @@ the `discard` receiver rather than the phone.
 Turning it on is one commit that sets both to `true` and re-renders. The simulated
 decisions of a watch-only scenario are not classified, so they never page; the
 replay asserts that the gauge leaves them out.
+
+## `siteBlock`: Ghost theme upload and install refusal
+
+Ghost lets an admin put a theme on disk two ways: `POST /ghost/api/admin/themes/upload`
+(a zip) and `POST /ghost/api/admin/themes/install` (from GitHub or a zip). Those are the
+only two admin routes that write a theme, at Ghost v6.85.0. The edge answers both with 403
+on every site block and on the probe listeners, so no theme reaches Ghost except by a route
+this platform runs.
+
+Why now: theme upload moves to the PublicPress portal. The portal screens a theme and
+installs it through Ghost's Admin API. Ghost stays as shipped; the platform's own
+replacement of Ghost's `theme-storage.js` is removed. Until the portal upload ships, nobody
+can upload a theme through the admin. The Admin API route is not blocked, so the portal's
+server-side installs are not affected. Who may use portal upload is a product decision and
+is not stated here.
+
+The routes left open, on purpose: list (`GET /themes/`), active (`GET /themes/active`),
+download (`GET /themes/:name/download`), activate (`PUT /themes/:name/activate`), delete
+(`DELETE /themes/:name`) and custom theme settings. Also open: the `/db` import, the YAML
+routes import, redirects and file and image uploads, which carry no theme, and the apps
+installation routes, which are new in v6.85.0 and carry no theme either.
+
+Eight path patterns and one method: the exact forms with and without the trailing slash,
+unversioned and under `/ghost/api/*/admin/` for a versioned API. There is no `/*` suffix
+because Ghost has no sub-route under either path. The matcher is a sibling of the setup
+refusal and not part of it: setup refuses POST and PUT, and a wildcard suffix on a PUT-capable
+matcher would also refuse `PUT /themes/<name>/activate` for a theme named `upload` or `install`.
+
+Same placement as the setup refusal: unconditional on every site block and on the probe
+listeners, inert on a non-Ghost site, after the protection chain and before `reverse_proxy`.
+The refusal status is 403, as for setup. The live Caddy test in `edge/ghostSetup.test.ts`
+proves the matcher with the renderer's own lines.
+
+The demo edge is not rendered by this file. Its half (the demo host's own Caddy config) is
+a ghost-platform change and is named on the ticket, not done here.

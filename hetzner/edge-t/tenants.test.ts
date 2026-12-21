@@ -61,11 +61,20 @@ describe('the tenant site is one block that names no host', () => {
   });
 
   it('keeps the estate’s protections: the throttle, the bouncer, AppSec and the setup refusal', () => {
-    for (const needle of ['zone tenant_per_ip', 'crowdsec', 'appsec', 'respond @ghost_setup 403']) {
+    for (const needle of [
+      'zone tenant_per_ip',
+      'crowdsec',
+      'appsec',
+      'respond @ghost_setup 403',
+      'respond @ghost_theme_install 403',
+    ]) {
       expect(block, needle).toContain(needle);
     }
     expect(block.indexOf('crowdsec')).toBeLessThan(block.indexOf('reverse_proxy'));
     expect(block.indexOf('respond @ghost_setup 403')).toBeLessThan(block.indexOf('reverse_proxy'));
+    expect(block.indexOf('respond @ghost_theme_install 403')).toBeLessThan(
+      block.indexOf('reverse_proxy')
+    );
   });
 
   it('is the block the renderer writes, in every posture', () => {

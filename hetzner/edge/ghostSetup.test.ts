@@ -130,6 +130,78 @@ describe('the Ghost first-run setup refusal in a rendered site block', () => {
   });
 });
 
+// Theme upload and install: see render.md section "siteBlock: Ghost theme upload
+// and install refusal". Same placement rules as the setup refusal above.
+const THEME_MATCHER = '@ghost_theme_install {';
+const THEME_REFUSAL = 'respond @ghost_theme_install 403';
+
+describe('the Ghost theme upload and install refusal in a rendered site block', () => {
+  it.each([
+    ['detect-only', DETECT_ONLY],
+    ['enforcing', ENFORCING],
+    ['the committed posture', POSTURE],
+  ])('is present under %s', (_name, posture) => {
+    const block = blockOf(render(posture), 'tenant-one.test');
+    expect(block).toContain(THEME_MATCHER);
+    expect(block).toContain(THEME_REFUSAL);
+  });
+
+  it('matches exactly the upload and install paths, POST only', () => {
+    const block = blockOf(render(ENFORCING), 'tenant-one.test');
+    const from = block.indexOf(THEME_MATCHER);
+    const lines = block.slice(from).split('\n');
+    expect(lines[1]?.trim()).toBe('method POST');
+    expect(lines[2]?.trim().split(/\s+/)).toEqual([
+      'path',
+      '/ghost/api/admin/themes/upload',
+      '/ghost/api/admin/themes/upload/',
+      '/ghost/api/admin/themes/install',
+      '/ghost/api/admin/themes/install/',
+      '/ghost/api/*/admin/themes/upload',
+      '/ghost/api/*/admin/themes/upload/',
+      '/ghost/api/*/admin/themes/install',
+      '/ghost/api/*/admin/themes/install/',
+    ]);
+  });
+
+  it('refuses after the protection chain and before the upstream', () => {
+    const block = blockOf(render(ENFORCING), 'tenant-one.test');
+    const route = block.slice(block.indexOf('route {'));
+    const chain = route.indexOf('appsec @inspected');
+    const refusal = route.indexOf(THEME_REFUSAL);
+    const upstream = route.indexOf('reverse_proxy');
+    expect(chain).toBeGreaterThanOrEqual(0);
+    expect(refusal).toBeGreaterThan(chain);
+    expect(upstream).toBeGreaterThan(refusal);
+  });
+
+  it('is on every served registry site', () => {
+    const rendered = renderCaddyfile(sites, hostRedirects, ENFORCING, staticSites);
+    for (const s of sites.filter((x) => x.privateUpstream !== undefined)) {
+      expect(blockOf(rendered, s.hostnames[0]!), s.name).toContain(THEME_REFUSAL);
+    }
+  });
+
+  it('is on the loopback probe listeners too', () => {
+    const rendered = render(ENFORCING);
+    expect(blockOf(rendered, ':8080')).toContain(THEME_REFUSAL);
+    expect(blockOf(rendered, 'http://edge-probe.invalid:8080')).toContain(THEME_REFUSAL);
+  });
+
+  it('is absent from redirect and static blocks, which are not Ghost', () => {
+    const rendered = renderCaddyfile(
+      [tenant({ hostnames: ['apex.test', 'www.apex.test'] })],
+      [{ from: 'www.apex.test', to: 'apex.test' }],
+      ENFORCING,
+      staticSites
+    );
+    expect(blockOf(rendered, 'www.apex.test')).not.toContain('ghost_theme_install');
+    for (const s of staticSites) {
+      expect(blockOf(rendered, s.hostname)).not.toContain('ghost_theme_install');
+    }
+  });
+});
+
 // A real Caddy, built from the public pinned image, loading the renderer's
 // own matcher and refusal lines. The full edge image needs two modules this
 // check has no use for; the matcher and `respond` are core Caddy.
@@ -151,14 +223,25 @@ if (!dockerUp) {
   );
 }
 
-/** Extract the matcher and refusal exactly as the renderer emits them. */
-function setupSnippet(rendered: string): string {
+/** Extract a named matcher and its refusal exactly as the renderer emits them. */
+function refusalSnippet(rendered: string, name: string): string {
   const block = blockOf(rendered, 'tenant-one.test');
-  const from = block.indexOf(MATCHER);
+  const from = block.indexOf(`@${name} {`);
+  expect(from, `the site block must carry @${name}`).toBeGreaterThanOrEqual(0);
   const matcher = block.slice(from, block.indexOf('}', from) + 1);
-  const refusal = block.split('\n').find((line) => line.trim().startsWith('respond @ghost_setup'));
+  const refusal = block.split('\n').find((line) => line.trim().startsWith(`respond @${name} `));
   expect(refusal, 'the site block must carry the refusal line').toBeDefined();
   return `${matcher}\n\t${refusal!.trim()}`;
+}
+
+/** The setup refusal alone, for the sabotage run that keeps setup and drops themes. */
+function setupSnippet(rendered: string): string {
+  return refusalSnippet(rendered, 'ghost_setup');
+}
+
+/** Both refusals, as the renderer emits them. */
+function allSnippet(rendered: string): string {
+  return `${setupSnippet(rendered)}\n\t${refusalSnippet(rendered, 'ghost_theme_install')}`;
 }
 
 function get(
@@ -269,7 +352,7 @@ describe.skipIf(!dockerUp)(caddyTitle, { timeout: 180_000 }, () => {
   beforeAll(async () => {
     slot = await takeSlot({ waitMs: SLOT_WAIT_MS, label: 'edge-ghost-setup-test' });
     await ensureImage(CADDY_IMAGE);
-    await start(setupSnippet(render(ENFORCING)));
+    await start(allSnippet(render(ENFORCING)));
     await waitUp();
   }, setupBudgetMs);
 
@@ -323,5 +406,63 @@ describe.skipIf(!dockerUp)(caddyTitle, { timeout: 180_000 }, () => {
     await waitUp();
     expect(await get(port, '/ghost/api/admin/authentication/setup/', 'POST')).toBe(200);
     expect(await get(port, '/ghost/api/admin/authentication/setup/', 'PUT')).toBe(200);
+  });
+
+  // The setup sabotage above leaves a container with no rules. Put the full
+  // rule set back before the theme cases below read it.
+  it('restores the full rule set after the sabotage run', async () => {
+    await stop();
+    await start(allSnippet(render(ENFORCING)));
+    await waitUp();
+    expect(await get(port, '/ghost/api/admin/authentication/setup/', 'POST')).toBe(403);
+  });
+
+  // Theme upload and install: the POST variants never reach Ghost.
+  const THEME_REFUSED = [
+    '/ghost/api/admin/themes/upload',
+    '/ghost/api/admin/themes/upload/',
+    '/ghost/api/admin/themes/install',
+    '/ghost/api/admin/themes/install/',
+    '/ghost/api/v5/admin/themes/upload/',
+    '/ghost/api/canary/admin/themes/install/',
+    '/GHOST/API/ADMIN/THEMES/UPLOAD/',
+    '//ghost/api/admin/themes/upload/',
+    '/ghost/api/admin/themes/upload/../upload/',
+    '/ghost/api/admin/themes/%75pload/',
+    '/ghost/api/admin/themes/install/?x=1',
+  ];
+  it.each(THEME_REFUSED)('refuses a POST to %s', async (path) => {
+    expect(await get(port, path, 'POST')).toBe(403);
+  });
+
+  // Every other theme route, and the refused paths' other methods, stay open:
+  // reading and activating a theme still work.
+  it.each([
+    ['GET', '/ghost/api/admin/themes/'],
+    ['GET', '/ghost/api/admin/themes/active/'],
+    ['GET', '/ghost/api/admin/themes/x/download/'],
+    ['PUT', '/ghost/api/admin/themes/x/activate/'],
+    ['PUT', '/ghost/api/admin/themes/install/activate'],
+    ['DELETE', '/ghost/api/admin/themes/x'],
+    ['GET', '/ghost/api/admin/themes/upload/'],
+    ['GET', '/ghost/api/admin/themes/install'],
+    ['PUT', '/ghost/api/admin/custom_theme_settings/'],
+  ])('lets %s %s through', async (method, path) => {
+    expect(await get(port, path, method)).toBe(200);
+  });
+
+  // The theme sabotage: with only the setup rule in place, the theme POST
+  // reaches the upstream. Shows the theme refusal is what answers it.
+  it('SABOTAGE: with the theme rule removed, a theme upload reaches the upstream', async () => {
+    await stop();
+    const rendered = render(ENFORCING);
+    await start(setupSnippet(rendered));
+    await waitUp();
+    expect(await get(port, '/ghost/api/admin/themes/upload/', 'POST')).toBe(200);
+    expect(await get(port, '/ghost/api/admin/themes/install/', 'POST')).toBe(200);
+    await stop();
+    await start(allSnippet(rendered));
+    await waitUp();
+    expect(await get(port, '/ghost/api/admin/themes/upload/', 'POST')).toBe(403);
   });
 });
