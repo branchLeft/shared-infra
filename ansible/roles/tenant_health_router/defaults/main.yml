@@ -1,6 +1,6 @@
 ---
 # Off by default. The host's variables turn the router on; until then the role installs and
-# starts nothing. Turning it off again later does not stop a running router (see README).
+# starts nothing. Turning it off later stops and removes every router (see README).
 tenant_health_router_enabled: false
 
 # The ghost-platform commit the vendored router is from: the one with the tenant probe fix

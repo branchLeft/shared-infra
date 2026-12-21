@@ -20,9 +20,10 @@ standard sets for a role README (ANS-14).
 6. Derives the public half with `age-keygen -y` and publishes it at `/etc/branchleft/host-age.pub`
    (root, mode 0644). Only that file is world-readable.
 
-It does not read, copy, fetch or print the identity, does not decrypt anything, does not reach any
-other host, and does not turn itself on for any host. Each host's playbook must set the switch, which
-the owner does per host.
+It does not copy, fetch or print the identity, does not reach any other host, and does not turn itself on
+for any host. Its one read of the identity is `age -d -i` on the values sealed to it (section "Sealed
+values"), whose output is written root-only, in memory, removed before the role ends, and never printed.
+Each host's playbook must set the switch, which the owner does per host.
 
 ## Files, per host
 
@@ -48,3 +49,58 @@ the owner does per host.
 depends on: the switch is off by default, the identity is made only when absent with `creates:`, no
 task writes the identity's content, the key tasks are `no_log` and `diff: false`, and only the public
 file is world-readable.
+
+## Sealed values
+
+A value a host must receive is sealed on the owner's machine to the host's public key, committed as
+`files/sealed/ops1/<name>.age`, and listed in `host_age_identity_sealed`. Each entry states `name`, `src`
+(the file under `files/`), `dest` (always `/etc/branchleft/sealed/<name>`), `owner`, `group` and `mode`,
+and only one of these pairs is allowed, read by one group at most:
+
+| access (owner, group, mode)         | who can read it                 |
+| ----------------------------------- | ------------------------------- |
+| root, root, 0600                    | root only                       |
+| root, provisioning-controller, 0640 | root and the controller's group |
+
+The first task refuses any entry outside this list before anything is copied.
+
+**Sealing (the owner's one command).** `ansible/tools/seal_host_value.py` is given the name and the
+access and nothing else; it never takes a typed or pasted key. It takes the recipient from the newest
+successful `host-look.yml` dispatch on `main` whose log has the line for host `ops1` and check
+`host-age-key`. If that one run holds no single well-formed key it refuses, and never tries an older run.
+It shows the host, the run's link and time, and the key with its sha256, and reads the value only after
+the owner types `yes`. The value is read with echo off up to Ctrl-D, every byte kept, and goes to `age` on
+a pipe: no file on the owner's machine holds it, and it is in no argument, log or message. It refuses an
+empty value and an existing `.age` file. To replace a value on purpose the owner adds `--replace`, which
+says which file and which previous ciphertext it replaced (rotate the credential at its source first;
+the old file stays in git history). The card is one line:
+
+    python3 ansible/tools/seal_host_value.py NAME ACCESS
+
+where ACCESS is `root` or `provisioning-controller`. Then the owner commits the new `.age` file under
+`files/sealed/ops1/` and adds its entry to `host_age_identity_sealed`.
+
+**The access word.** What is sealed is one line, `branchleft-sealed-v1 access=<word>`, then the value. The
+word is the entry's group, so a file sealed as `root` and listed with the controller's group (or the other
+way round) is refused by name before anything is installed.
+
+**Decrypting (on the host).** When an entry names the controller's group the role makes that system group first (`provisioning_controller_host` makes the same group later, with the same arguments), and any owner or group an entry names that the host does not have is refused by name before anything is opened. The role makes `/etc/branchleft/sealed/` (root, mode 0711: traverse only; each
+value carries its own owner, group and mode). It copies each file, decrypts it with the identity into a
+root-only folder under `/run` (memory), checks the access word, drops that line, refuses an empty value,
+makes the value in a root-only staging folder (`/etc/branchleft/sealed/.staging`, 0700) with its entry's final owner, group and mode, and renames it to `dest` (one step on one filesystem), so no account can read a value at any moment and a stop between the write and the rename leaves nothing at `dest`; and removes the folder in an `always` section, so a refusal or a failure for
+one entry leaves no plaintext. A file this identity does not open is refused by name, and nothing is
+installed for it. Nothing here runs in check mode. No task prints or logs a value (`no_log`, `diff:
+false`). Values are bytes: a trailing newline or a non-text byte is kept.
+
+**Tested end to end.** The Molecule scenario seals a made-up value with the real sealing program (against
+a fixture cut from a real look log, key made up) to the key the role just made, has the role decrypt it,
+and checks the bytes, the owners and modes, the folder mode, a mismatched access word, that no working file
+is left and that the value is not in the log.
+
+**What is public for good.** A sealed file is public once committed: it is ciphertext for this host's
+key, and anyone with the repository can read it. If ops1's private identity ever leaked, every value ever
+sealed to that key could be opened from the repository. Then each of those values must be replaced at its
+source (the service that issues it), not only resealed: a new key pair is made for the host (the owner removes the
+identity file and the published public half together, since the role refuses to make a new identity beside an
+old public half; the next apply makes and publishes a new pair), every sealed file is
+resealed to the new key with the same card, and the old values are revoked where they are used.

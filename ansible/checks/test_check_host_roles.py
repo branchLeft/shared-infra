@@ -105,6 +105,7 @@ TRIGGER_ENTRY = "    - role: ../roles/pull_trigger # noqa: role-name[path]\n"
 APPLIED_ON_MAIN = {
     "edge1": [
         "host_inputs",
+        "host_age_identity",
         "host_baseline",
         "host_look",
         "owner_login_keys",
@@ -126,6 +127,7 @@ APPLIED_ON_MAIN = {
     ],
     "ops1": [
         "host_inputs",
+        "host_age_identity",
         "host_baseline",
         "ci_step_login",
         "egress_nat",
@@ -155,6 +157,7 @@ APPLIED_ON_MAIN = {
     ],
     "app1": [
         "host_inputs",
+        "host_age_identity",
         "host_baseline",
         "host_look",
         "owner_login_keys",
@@ -172,6 +175,7 @@ APPLIED_ON_MAIN = {
     ],
     "db1": [
         "host_inputs",
+        "host_age_identity",
         "host_baseline",
         "egress_nat",
         "host_look",
@@ -188,6 +192,8 @@ APPLIED_ON_MAIN = {
         "broker_deploy",
         "demo1_build",
         "demo1_egress_spool",
+        "demo1_gate",
+        "demo1_edge",
         "spool_path_account",
         "host_look",
         "owner_login_keys",
@@ -463,6 +469,7 @@ class HostRoleLists(unittest.TestCase):
                 "ansible_runtime",
                 "pull_trigger",
                 "host_inputs",
+                "host_age_identity",
                 "host_baseline",
                 "egress_nat",
                 "host_look",
@@ -498,6 +505,7 @@ class HostRoleLists(unittest.TestCase):
                 "ansible_runtime",
                 "pull_trigger",
                 "host_inputs",
+                "host_age_identity",
                 "host_baseline",
                 "host_look",
                 "owner_login_keys",
@@ -563,6 +571,7 @@ class HostRoleLists(unittest.TestCase):
                 "deploy_verifier",
                 "deploy_tooling",
                 "edge_stack",
+                "edge_entry",
                 "tenant_scrape_tunnel",
                 "node_exporter",
             ],
@@ -570,7 +579,8 @@ class HostRoleLists(unittest.TestCase):
         self.assertLess(names.index("host_baseline"), names.index("edge_stack"))
         self.assertLess(names.index("deploy_verifier"), names.index("deploy_tooling"))
         self.assertLess(names.index("deploy_tooling"), names.index("edge_stack"))
-        self.assertLess(names.index("edge_stack"), names.index("tenant_scrape_tunnel"))
+        self.assertLess(names.index("edge_stack"), names.index("edge_entry"))
+        self.assertLess(names.index("edge_entry"), names.index("tenant_scrape_tunnel"))
         self.assertEqual(names[-1], "node_exporter")
         self.assertEqual(check(ROOT), [])
 
@@ -592,6 +602,7 @@ class HostRoleLists(unittest.TestCase):
                 "ansible_runtime",
                 "pull_trigger",
                 "host_inputs",
+                "host_age_identity",
                 "host_baseline",
                 "ci_step_login",
                 "egress_nat",
@@ -721,6 +732,7 @@ class HostRoleLists(unittest.TestCase):
                 "ansible_runtime",
                 "pull_trigger",
                 "host_inputs",
+                "host_age_identity",
                 "host_baseline",
                 "host_look",
                 "owner_login_keys",
@@ -776,6 +788,8 @@ class HostRoleLists(unittest.TestCase):
                 "broker_deploy",
                 "demo1_build",
                 "demo1_egress_spool",
+                "demo1_gate",
+                "demo1_edge",
                 "spool_path_account",
                 "host_look",
                 "owner_login_keys",
