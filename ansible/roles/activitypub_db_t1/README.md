@@ -1,43 +1,68 @@
 # activitypub_db_t1
 
-This role holds the statements that make the ActivityPub database on the tenant database host
-(`db-t1`) and its two accounts. It is the first part of the ActivityPub database story.
+This role makes the ActivityPub database on the tenant database host (`db-t1`) and its two
+accounts, once. It is the second part of the ActivityPub database story; wiring it into a play is
+the next part.
 
-## What is here
+## What it does, in order
 
-`files/activitypub_db_grants.py` builds the ordered SQL text and nothing else:
+1. Makes the program directory, root's and not writable by anyone else.
+2. Installs `files/activitypub_db_grants.py` (the ordered SQL) and `files/activitypub_db_executor.py`
+   (the program that runs it), both root's, mode `0600`.
+3. Runs the executor once. It is skipped in check mode, since it changes the database.
 
-1. `CREATE DATABASE IF NOT EXISTS activitypub` with the contract's character set and collation.
-2. The migration account `activitypub_migrate`, from one private address, with the ten privileges
-   the migrate image needs on that database only.
-3. The service account `activitypub_service`, from the same address, with `SELECT`, `INSERT`,
-   `UPDATE`, `DELETE` on that database only.
+The executor runs the statements that `activitypub_db_grants.py` builds, in their order, through the
+database container's own client, and nothing else. It does not rebuild the SQL.
 
-Each account is created, then re-set with `ALTER USER` (password and connection cap), so a re-run
-converges instead of failing. No statement grants on another database, grants `GRANT OPTION`, or
-grants a global privilege.
+- It first asks the database whether the database `activitypub` and either account exists.
+- When none exists it generates the two passwords on the host, runs each statement on its own, and
+  stops at the first one the client refuses. Every statement runs with the root value taken from the
+  container's environment, never from the host or a command line.
+- Each account's password is printed once, on standard output, as `user=NAME@HOST` and
+  `password=VALUE`. The role registers that output under `no_log`, so no task output, log or diff
+  holds it, and no file does.
 
-The privilege sets and the connection needs come from the ActivityPub contract
-(`scripts/activitypub-contract/CONTRACT.md` in `branchLeft/ghost-platform`). The service cap is 3
-(measured peak with the pool capped at 3); the migration cap of 2 is a choice, since the contract
-does not measure migrate.
+## What it refuses, and changes nothing on
 
-Passwords are run-time values, never committed. They are restricted to letters, digits, `.`, `_`
-and `-`, with a length of 24 to 128, so no quoting is needed; anything else is refused and the
-refusal names the input, not its value.
+- A run when the database or either account already exists (exit 3). A repeat run of this role
+  reaches that refusal and the play treats it as done. No password is printed and nothing is
+  changed, so a password the application holds is never reset.
+- A state where some but not all of the database and accounts exist (exit 6). The play fails. This
+  is a half-made state from an earlier stopped run; it is fixed by a person, not by this role.
+- A run while another holds the lock (exit 4), a missing or ambiguous database container, a failed
+  statement (exit 5), or an argument (exit 2). A failed statement stops the run, and no password
+  is printed after it. Standard error carries one line of fixed text and never a value.
 
-## What is not here yet
+## The hand-back
 
-- The executor that sends these statements to the database container, and its `no_log` tasks.
-- Wiring into `ansible/playbooks/dbt1.yml` and enrolment in `ansible/checks/host_roles/dbt1.yml`.
-  Both are owner-merged (CODEOWNERS, `ansible/checks/`), so this role is in no host's play and
-  merging it changes no host.
-- The Molecule scenario against a real database. Seen on the host waits on db-t1 being enrolled.
+The passwords leave the executor on standard output and nowhere else. Carrying them to the
+application host's secrets, or to an owner's channel, is not built here: that is the wiring part.
+Until that part exists, the role's run holds the two passwords only in the registered variable of
+its own run, and nothing reads them. A run whose output is lost, or whose passwords are not carried
+on, leaves the accounts in place with no known password; the role refuses a re-run for that reason
+(exit 3), and recovery is a step for the owner.
+
+## What it does not do
+
+- It does not wire into `ansible/playbooks/dbt1.yml` and it is not in any host's play. Both are owner
+  paths (`CODEOWNERS`, `ansible/checks/`), so merging this role changes no host.
+- It does not run the statements against a real server. That is the container test on a scratch
+  database, which is a separate ticket.
+- It does not create or change any tenant database, make a backup, open a port, or touch a firewall.
+
+## Inputs
+
+None. The application host's private address is fixed in the executor, a copy of the value
+`db_t1_tenant_entry` holds (the two copies are named in comments). The role reads no secret file.
 
 ## Tests
 
-From this directory:
+From this directory, one test file at a time:
 
 ```text
-PYTHONPATH=files python3 -m unittest discover -b -s tests/unit -p "test_*.py"
+PYTHONPATH=files python3 -m unittest discover -b -s tests/unit -p "test_activitypub_db_executor.py"
+PYTHONPATH=files python3 -m unittest discover -b -s tests/unit -p "test_activitypub_db_grants.py"
 ```
+
+The executor's tests use a stand-in container runtime; the real server is the Molecule scenario's,
+which this role does not yet have.
