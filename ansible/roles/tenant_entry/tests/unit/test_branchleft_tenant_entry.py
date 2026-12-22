@@ -282,7 +282,10 @@ class FakeHost:
         self.site_out = "private\n"
         self.site_rc = 0
         self.state_out = (
-            json.dumps({"counts": {"posts": 2, "pages": 2, "members": 2}, "newest": None}) + "\n"
+            json.dumps(
+                {"counts": {"posts": 2, "pages": 2, "members": 2}, "newest": None, "hashes": {}}
+            )
+            + "\n"
         )
         self.state_rc = 0
         # The import directory as the program was started: what was on disk during the run.
@@ -3503,7 +3506,11 @@ class ImportResetTests(EntryTestCase):
         # did not move: the newest change time is the only thing that says so.
         passed_second = json.loads(self.record_file.read_text())["passed_at"][:19] + "Z"
         self.host.state_out = json.dumps(
-            {"counts": {"posts": 2, "pages": 2, "members": 2}, "newest": passed_second}
+            {
+                "counts": {"posts": 2, "pages": 2, "members": 2},
+                "newest": passed_second,
+                "hashes": {},
+            }
         )
         self.assert_nothing_changed(self.reset(), "site-used")
 
@@ -3514,7 +3521,7 @@ class ImportResetTests(EntryTestCase):
         self.host.reset_rc = 7
         self.assertEqual(self.reset()[0], entry.EXIT_FAILED)
         self.host.state_out = json.dumps(
-            {"counts": {"posts": 0, "pages": 0, "members": 0}, "newest": None}
+            {"counts": {"posts": 0, "pages": 0, "members": 0}, "newest": None, "hashes": {}}
         )
         self.host.reset_rc = 0
         code, out, err = self.reset()
@@ -3581,7 +3588,7 @@ class ImportResetTests(EntryTestCase):
         self.host.reset_rc = 7
         self.assertEqual(self.reset()[0], entry.EXIT_FAILED)
         self.host.state_out = json.dumps(
-            {"counts": {"posts": 3, "pages": 2, "members": 2}, "newest": None}
+            {"counts": {"posts": 3, "pages": 2, "members": 2}, "newest": None, "hashes": {}}
         )
         self.host.reset_rc = 0
         self.host.reset_argv.clear()
@@ -3616,11 +3623,11 @@ class ImportResetTests(EntryTestCase):
         record["site_newest"] = before
         self.record_file.write_text(json.dumps(record))
         self.host.state_out = json.dumps(
-            {"counts": {"posts": 2, "pages": 2, "members": 2}, "newest": before}
+            {"counts": {"posts": 2, "pages": 2, "members": 2}, "newest": before, "hashes": {}}
         )
         self.host.reset_rc = 7
         self.assertEqual(self.reset()[0], entry.EXIT_FAILED)
-        self.host.state_out = json.dumps({"counts": counts, "newest": newest})
+        self.host.state_out = json.dumps({"counts": counts, "newest": newest, "hashes": {}})
         self.host.reset_rc = 0
         self.host.reset_argv.clear()
 
@@ -3799,7 +3806,10 @@ class ImportResetTests(EntryTestCase):
 
     def test_a_site_whose_counts_differ_from_the_import_is_used_and_refused(self) -> None:
         self.host.state_out = (
-            json.dumps({"counts": {"posts": 3, "pages": 2, "members": 2}, "newest": None}) + "\n"
+            json.dumps(
+                {"counts": {"posts": 3, "pages": 2, "members": 2}, "newest": None, "hashes": {}}
+            )
+            + "\n"
         )
         self.assert_nothing_changed(self.reset(), "site-used")
 
@@ -3807,7 +3817,10 @@ class ImportResetTests(EntryTestCase):
         passed = datetime.fromisoformat(str(self.record()["passed_at"]))
         newer = (passed + timedelta(minutes=1)).isoformat()
         self.host.state_out = (
-            json.dumps({"counts": {"posts": 2, "pages": 2, "members": 2}, "newest": newer}) + "\n"
+            json.dumps(
+                {"counts": {"posts": 2, "pages": 2, "members": 2}, "newest": newer, "hashes": {}}
+            )
+            + "\n"
         )
         self.assert_nothing_changed(self.reset(), "site-used")
 
@@ -3820,7 +3833,10 @@ class ImportResetTests(EntryTestCase):
         record["site_newest"] = older
         self.write_record(record)
         self.host.state_out = (
-            json.dumps({"counts": {"posts": 2, "pages": 2, "members": 2}, "newest": older}) + "\n"
+            json.dumps(
+                {"counts": {"posts": 2, "pages": 2, "members": 2}, "newest": older, "hashes": {}}
+            )
+            + "\n"
         )
         self.assertEqual(self.reset()[0], entry.EXIT_DONE)
 
@@ -3829,6 +3845,48 @@ class ImportResetTests(EntryTestCase):
         self.assert_nothing_changed(self.reset(), "site-unreadable")
         self.host.state_rc = 0
         self.host.state_out = "not json\n"
+        self.assert_nothing_changed(self.reset(), "site-unreadable")
+
+    def test_the_runners_real_state_shape_with_its_hashes_is_read(self) -> None:
+        # The exact keys the site runner's --site-state prints on main: counts, newest and hashes.
+        digest = hashlib.sha256(b"posts").hexdigest()
+        self.host.state_out = (
+            json.dumps(
+                {
+                    "counts": {"posts": 2, "pages": 2, "members": 2},
+                    "newest": None,
+                    "hashes": {"posts": digest},
+                }
+            )
+            + "\n"
+        )
+        self.assertEqual(self.reset()[0], entry.EXIT_DONE)
+
+    def test_a_site_state_whose_hashes_are_not_an_object_is_refused(self) -> None:
+        digest = hashlib.sha256(b"posts").hexdigest()
+        self.host.state_out = (
+            json.dumps(
+                {
+                    "counts": {"posts": 2, "pages": 2, "members": 2},
+                    "newest": None,
+                    "hashes": [digest],
+                }
+            )
+            + "\n"
+        )
+        self.assert_nothing_changed(self.reset(), "site-unreadable")
+
+    def test_a_site_state_whose_hash_values_are_not_sha256_hex_is_refused(self) -> None:
+        self.host.state_out = (
+            json.dumps(
+                {
+                    "counts": {"posts": 2, "pages": 2, "members": 2},
+                    "newest": None,
+                    "hashes": {"posts": 12345},
+                }
+            )
+            + "\n"
+        )
         self.assert_nothing_changed(self.reset(), "site-unreadable")
 
     def test_a_passed_record_without_its_pass_time_is_unreadable(self) -> None:
@@ -4058,11 +4116,17 @@ class TranscriptTests(unittest.TestCase):
         host.site_rc = 0
         self.setting(steps, "the site reports counts that differ from the import")
         host.state_out = (
-            json.dumps({"counts": {"posts": 3, "pages": 2, "members": 2}, "newest": None}) + "\n"
+            json.dumps(
+                {"counts": {"posts": 3, "pages": 2, "members": 2}, "newest": None, "hashes": {}}
+            )
+            + "\n"
         )
         self.call(host, steps, "reset used site", f"import-reset {SLUG}", _reset_payload())
         host.state_out = (
-            json.dumps({"counts": {"posts": 2, "pages": 2, "members": 2}, "newest": None}) + "\n"
+            json.dumps(
+                {"counts": {"posts": 2, "pages": 2, "members": 2}, "newest": None, "hashes": {}}
+            )
+            + "\n"
         )
         self.call(
             host,
@@ -4360,7 +4424,7 @@ const path = require('path');
 const argv = process.argv.slice(2);
 const at = (name) => argv[argv.indexOf(name) + 1];
 if (argv.includes('--site-state')) {
-  const empty = { counts: { posts: 0, pages: 0, members: 0 }, newest: null };
+  const empty = { counts: { posts: 0, pages: 0, members: 0 }, newest: null, hashes: {} };
   process.stdout.write(JSON.stringify(empty) + '\\n');
   process.exit(0);
 }

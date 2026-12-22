@@ -2359,12 +2359,18 @@ def site_state(host: Host, container: str, user: str) -> tuple[dict[str, int], d
         parsed: object = json.loads(seen.stdout)
     except ValueError:
         refuse("site-unreadable")
-    if not isinstance(parsed, dict) or set(parsed) != {"counts", "newest"}:
+    if not isinstance(parsed, dict) or set(parsed) != {"counts", "newest", "hashes"}:
         refuse("site-unreadable")
     counts = parsed["counts"]
     if not isinstance(counts, dict) or set(counts) != set(COUNT_NAMES):
         refuse("site-unreadable")
     if not all(isinstance(counts[name], int) and counts[name] >= 0 for name in COUNT_NAMES):
+        refuse("site-unreadable")
+    hashes = parsed["hashes"]
+    if not isinstance(hashes, dict) or not all(
+        isinstance(table, str) and isinstance(digest, str) and SHA256_HEX.fullmatch(digest)
+        for table, digest in hashes.items()
+    ):
         refuse("site-unreadable")
     newest_raw = parsed["newest"]
     if newest_raw is None:
@@ -2381,6 +2387,8 @@ def site_state(host: Host, container: str, user: str) -> tuple[dict[str, int], d
 
 
 RECORDED_COUNTS: Final = re.compile(r"counts posts=(\d+) pages=(\d+) members=(\d+)\Z")
+# One table's content hash as the site runner writes it: a SHA-256 in lower-case hex.
+SHA256_HEX: Final = re.compile(r"[0-9a-f]{64}")
 COUNT_NAMES: Final = ("posts", "pages", "members")
 
 
