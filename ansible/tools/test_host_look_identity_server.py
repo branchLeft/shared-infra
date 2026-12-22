@@ -2,10 +2,10 @@
 """Runs the `identity-counts` statements on a real PostgreSQL at the stack's pinned image.
 
 The unit tests stand a fake in for the server, and a fake cannot tell whether a statement is valid
-SQL. This starts the database image the stack pins, makes a small table of our own with the name and
-the three columns the check reads (the service's event log has more), writes a few rows, and runs the
-check's two statements with the same query text the look runs. It needs a local Docker and the image;
-without one it fails, because a skipped server test is a check that does not run.
+SQL. This starts the database image the stack pins, makes a small table of our own with the name
+and the three columns the check reads (the service's event log has more), writes a few rows, and
+runs the check's two statements with the same query text the look runs. It needs a local Docker and
+the image; without one it fails, because a skipped server test is a check that does not run.
 """
 
 # The programs are docker and the check's own SQL on a throwaway container: nothing is untrusted.
@@ -29,7 +29,7 @@ IMAGE_PIN = re.compile(r"^\s*image:\s*(\S*postgres\S*@sha256:[0-9a-f]{64})\s*$",
 TEST_RUN_LABEL = "branchleft.test-run"
 START_TIMEOUT_SECONDS = 90
 COMMAND_TIMEOUT_SECONDS = 60
-# A name that must never reach the check's output. It sits in a row's payload, which no statement reads.
+# A name that must never reach the check's output. It sits in a payload, which no statement reads.
 PLANTED = "PLANTED-name-0123456789"
 PAYLOAD = '{"userName": "' + PLANTED + '"}'
 EVENTS_TABLE = (
@@ -181,7 +181,7 @@ class IdentityCountsAgainstARealServerTests(unittest.TestCase):
 
     @classmethod
     def answer(cls, database: str, query: str) -> tuple[int, str]:
-        """Run one query in a read-only session, as the look runs it. Returns (exit code, stdout)."""
+        """Run one query in a read-only session, as the look does. Returns (exit code, stdout)."""
         result = subprocess.run(  # noqa: S603, S607 (fixed argument list, local engine)
             [
                 "docker", "exec", "--env", "PGOPTIONS=-c default_transaction_read_only=on",
