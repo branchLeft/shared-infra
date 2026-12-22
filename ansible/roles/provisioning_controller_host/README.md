@@ -80,8 +80,8 @@ then app-t1 (`10.20.1.201`) or db-t1 (`10.20.1.200`), which edge-t's controller 
 `checks/test_ci_jump_hosts.py` fails if any hop is not in the previous hop's permitted destinations.
 Each input has its own check, and the patterns are in `vars/main.yml`. The paths, names, modes and
 route addresses (edge1, edge-t, app-t1 and db-t1) are constants in `vars/main.yml`, not inputs.
-The customer stack's database host is the one address that is a default rather than a constant: it
-is `customer_database_host`, which takes db-t1's constant, and a caller that passes a value overrides it.
+The customer stack's own addresses are defaults, which a caller can override: its database host,
+`customer_database_host`, takes db-t1's constant, and the others are empty until set.
 
 ## Requirements
 
