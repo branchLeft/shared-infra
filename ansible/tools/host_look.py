@@ -429,6 +429,10 @@ DOCUMENT_PATHS: Final[tuple[str, ...]] = (DEMO_REGISTER_PATH, PENDING_STORE_PATH
 # names trip `SECRET_FILE_NAME` by design; this list is the one exemption from that rule, and only
 # for these exact paths. A host without a file prints `absent` for it.
 SECRET_STAT_FILES: Final[tuple[tuple[str, str], ...]] = (
+    ("demo1_broker_env", "/etc/branchleft/broker.env"),  # demo1: the broker's environment
+    ("demo1_mail_spool_env", "/etc/branchleft/mail-spool.env"),  # demo1: the drain secret
+    ("demo1_node_exporter_key", "/etc/branchleft/node-exporter-tls/server.key"),  # demo1
+    ("demo1_dns_zone_token", "/etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard"),  # demo1
     ("control_plane_env", "/etc/branchleft/control-plane.env"),  # ops1
     ("control_plane_masterkey", "/etc/branchleft/control-plane/zitadel-masterkey"),  # ops1
     ("channel_key", "/etc/branchleft/content-safety/channel-signing.key"),  # ops1
@@ -437,10 +441,6 @@ SECRET_STAT_FILES: Final[tuple[tuple[str, str], ...]] = (
     ("dbt1_env", "/etc/branchleft/dbt1.env"),  # dbt1: owner-placed; the db_t1 role only stats it
     ("edge_env", "/etc/branchleft/edge.env"),  # edge1
     ("broker_tunnel_key", "/etc/branchleft/broker-tunnel/id_ed25519"),  # ops1
-    ("demo1_broker_env", "/etc/branchleft/broker.env"),  # demo1: the broker's environment
-    ("demo1_mail_spool_env", "/etc/branchleft/mail-spool.env"),  # demo1: the drain secret
-    ("demo1_node_exporter_key", "/etc/branchleft/node-exporter-tls/server.key"),  # demo1
-    ("demo1_dns_zone_token", "/etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard"),  # demo1
 )
 SECRET_STAT_PATHS: Final[frozenset[str]] = frozenset(path for _slug, path in SECRET_STAT_FILES)
 # The only directories a digested file may sit in, and the file names never digested whatever the
