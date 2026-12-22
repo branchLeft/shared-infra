@@ -22,6 +22,8 @@ import {
   ghostBodyCapDirectives,
   ghostBodyCapMatchers,
   signUpBoxReadsOnly,
+  webmentionsMatcher,
+  webmentionsRefusal,
 } from './ghostRequests';
 import { POSTURE } from './posture';
 import { renderCaddyfile } from './render';
@@ -59,6 +61,10 @@ describe('the Content API rule and the smaller body caps in a rendered site bloc
     expect(rule).toBeGreaterThan(blog.indexOf('\tappsec @'));
     expect(rule).toBeLessThan(blog.indexOf('@widget_assets {'));
     expect(blog.indexOf('\tappsec @')).toBeGreaterThan(0);
+    expect(blog).toContain(`\n\t${webmentionsMatcher()}\n`);
+    const webmentions = blog.indexOf(`\n\t\t${webmentionsRefusal()}\n`);
+    expect(webmentions).toBeGreaterThan(rule);
+    expect(webmentions).toBeLessThan(blog.indexOf('@widget_assets {'));
   });
 
   it('caps the blog’s JSON routes after its site-wide cap', () => {
@@ -71,12 +77,15 @@ describe('the Content API rule and the smaller body caps in a rendered site bloc
   it('is absent from a ghost site that does not ask for it, which still has the caps', () => {
     const block = blockOf(renderCaddyfile([ghost()], [], POSTURE), 'tenant-one.test');
     expect(block).not.toContain('content_api');
+    expect(block).not.toContain('webmentions');
     expect(block).toContain(indent(ghostBodyCapDirectives(), 2));
   });
 
   it('refuses to render on a site that is not ghost', () => {
     const site = ghost({ backend: 'other', contentApi: 'sign-up-box-only' });
-    expect(() => renderCaddyfile([site], [], POSTURE)).toThrow(/only a ghost site/);
+    expect(() => renderCaddyfile([site], [], POSTURE)).toThrow(/contentApi, which only a ghost/);
+    const other = ghost({ backend: 'other', webmentions: 'refused' });
+    expect(() => renderCaddyfile([other], [], POSTURE)).toThrow(/webmentions, which only a ghost/);
   });
 });
 
@@ -95,10 +104,12 @@ const CADDYFILE = [
   'http://ruled.test:8081 {',
   indent(ghostBodyCapMatchers(), 1),
   indent(contentApiMatchers(), 1),
+  indent([webmentionsMatcher()], 1),
   '\troute {',
   '\t\trequest_body {\n\t\t\tmax_size 64MiB\n\t\t}',
   indent(ghostBodyCapDirectives(), 2),
   indent(signUpBoxReadsOnly(), 2),
+  indent([webmentionsRefusal()], 2),
   PROXY,
   '\t}',
   '}',
@@ -249,6 +260,23 @@ describe.skipIf(!engine.up)(title, { timeout: 180_000 }, () => {
     expect((await send(port, path, { host: 'open.test' })).status).toBe(200);
   });
 
+  // The second half of each case is the SABOTAGE: with no rule the same POST reaches the site.
+  it.each([
+    '/webmentions',
+    '/webmentions/',
+    '/webmentions/receive',
+    '/webmentions/receive/',
+    '/webmentions/receive/?a=b',
+    '//webmentions//receive/',
+    '/WebMentions/Receive/',
+    '/%77ebmentions/receive/',
+    '/webmentions%2freceive/',
+    '/a/../webmentions/receive/',
+  ])('refuses a POST to %s, which reaches the site with no rule', async (path) => {
+    expect((await send(port, path, { method: 'POST' })).status).toBe(403);
+    expect((await send(port, path, { method: 'POST', host: 'open.test' })).status).toBe(200);
+  });
+
   const TIERS =
     '/ghost/api/content/tiers/?limit=100&include=monthly_price,yearly_price,benefits&key=';
   it.each([
@@ -285,7 +313,8 @@ describe.skipIf(!engine.up)(title, { timeout: 180_000 }, () => {
     ['GET', '/members/api/member/'],
     ['POST', '/members/api/send-magic-link/'],
     ['GET', '/members/api/comments/counts/?ids=1'],
-    ['POST', '/webmentions/receive/'],
+    ['GET', '/webmentions-explained/'],
+    ['GET', '/tag/webmentions/'],
   ])('passes %s %s on unchanged', async (method, path) => {
     expect(await send(port, path, { method })).toEqual({ status: 200, body: `${method} ${path}` });
   });

@@ -86,3 +86,8 @@ export function signUpBoxReadsOnly(): string[] {
     ),
   ];
 }
+
+/** Ghost's address for notices from other sites, in any spelling. See render.md, "Webmentions". */
+export const webmentionsMatcher = () => '@webmentions path_regexp (?i)^/+webmentions(?:/|$)';
+
+export const webmentionsRefusal = () => 'respond @webmentions 403';

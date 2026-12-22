@@ -32,6 +32,8 @@ import {
   ghostBodyCapDirectives,
   ghostBodyCapMatchers,
   signUpBoxReadsOnly,
+  webmentionsMatcher,
+  webmentionsRefusal,
 } from './ghostRequests';
 import { SHARED_TENANT_FILES, type StaticTextFile } from './sharedTenantFiles';
 
@@ -1112,8 +1114,13 @@ function siteBlock(site: EdgeSite, hostnames: string[], posture: EdgePosture): B
   if (readsOnly && !isGhost) {
     throw new Error(`site ${site.name} sets contentApi, which only a ghost site has`);
   }
+  const noWebmentions = site.webmentions === 'refused';
+  if (noWebmentions && !isGhost) {
+    throw new Error(`site ${site.name} sets webmentions, which only a ghost site has`);
+  }
   body.push(...(isGhost ? ghostBodyCapMatchers() : []));
   body.push(...(readsOnly ? contentApiMatchers() : []));
+  body.push(...(noWebmentions ? [webmentionsMatcher()] : []));
   body.push(
     'route {',
     // Ahead of everything else, including request_body -- see hstsDirective's
@@ -1141,6 +1148,7 @@ function siteBlock(site: EdgeSite, hostnames: string[], posture: EdgePosture): B
     `\t${ghostSetupRefusal()}`,
     `\t${ghostThemeInstallRefusal()}`,
     ...(readsOnly ? signUpBoxReadsOnly().map((line) => `\t${line}`) : []),
+    ...(noWebmentions ? [`\t${webmentionsRefusal()}`] : []),
     ...(isGhost ? uploadGuard().map((line) => `\t${line}`) : []),
     ...(isGhost ? widgetAssets().map((line) => `\t${line}`) : []),
     ...(isGhost && site.media !== undefined

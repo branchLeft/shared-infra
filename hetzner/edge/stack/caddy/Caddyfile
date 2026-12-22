@@ -237,6 +237,7 @@ blog.branchleft.co.uk {
 	@content_api_settings path /ghost/api/content/settings /ghost/api/content/settings/
 	@content_api_newsletters path /ghost/api/content/newsletters /ghost/api/content/newsletters/
 	@content_api_tiers path /ghost/api/content/tiers /ghost/api/content/tiers/
+	@webmentions path_regexp (?i)^/+webmentions(?:/|$)
 	route {
 		header Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		header >X-Content-Type-Options "nosniff"
@@ -301,6 +302,7 @@ blog.branchleft.co.uk {
 		rewrite @content_api_settings /ghost/api/content/settings/?key={http.request.uri.query.key}
 		rewrite @content_api_newsletters /ghost/api/content/newsletters/?limit=100&key={http.request.uri.query.key}
 		rewrite @content_api_tiers /ghost/api/content/tiers/?limit=100&include=monthly_price,yearly_price,benefits&key={http.request.uri.query.key}
+		respond @webmentions 403
 		@uploads_by_path {
 			path /content/files/* /content/images/* /content/media/*
 		}

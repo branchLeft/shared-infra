@@ -1342,5 +1342,14 @@ nothing while this is set.
 - **After the protection chain**, as the setup refusal is, so a prober is throttled and seen by
   CrowdSec before it is answered.
 
+## `siteBlock`: Webmentions
+
+A site with `webmentions: 'refused'` answers 403 at `/webmentions` and everything under it, in any
+spelling, after the protection chain. Ghost takes notices there from other sites that link to it or
+recommend it. No page of a site calls it, so readers see no difference; the publisher no longer sees
+such notices in Ghost Admin.
+
+## `siteBlock`: Ghost body caps
+
 A Ghost site also takes the tenant edge's two smaller request-body caps
 (`edge-t/render.md`, "Request body caps"); both edges use `ghostRequests.ts`.

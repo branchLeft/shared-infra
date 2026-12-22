@@ -53,6 +53,8 @@ export const sites: EdgeSite[] = [
     trustedSession: 'ghost-staff',
     // No page of this site reads anything else from it: hetzner/edge/render.md, "Content API".
     contentApi: 'sign-up-box-only',
+    // No page of this site uses them: hetzner/edge/render.md, "Webmentions".
+    webmentions: 'refused',
   },
 
   {
