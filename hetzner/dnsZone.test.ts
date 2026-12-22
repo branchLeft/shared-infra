@@ -129,6 +129,58 @@ describe('validateZone', () => {
   });
 });
 
+describe('a wildcard address record', () => {
+  const wildcard = rr('*.sites', 'A', ['192.0.2.70']);
+  const sitesHost = rr('sites', 'A', ['192.0.2.60']);
+  const dmarc = '"v=DMARC1; p=none"';
+
+  it('is refused when a record sits below a customer name it covers, naming that record', () => {
+    expect(() =>
+      validateZone(zoneWith(wildcard, sitesHost, rr('_dmarc.example.sites', 'TXT', [dmarc])))
+    ).toThrow(/_dmarc\.example\.sites TXT: .*hides the wildcard \*\.sites A/);
+  });
+
+  it('is refused for a record at the customer name itself when that name has no address record', () => {
+    expect(() =>
+      validateZone(zoneWith(wildcard, sitesHost, rr('example.sites', 'TXT', ['"x"'])))
+    ).toThrow(/example\.sites TXT: .*hides the wildcard \*\.sites A/);
+  });
+
+  it('is refused for a name at any depth below the wildcard, not only one label down', () => {
+    expect(() =>
+      validateZone(
+        zoneWith(wildcard, sitesHost, rr('y.sites', 'A', ['192.0.2.81']), rr('_dmarc.x.y.sites', 'TXT', [dmarc]))
+      )
+    ).toThrow(/_dmarc\.x\.y\.sites TXT: .*hides the wildcard \*\.sites A/);
+  });
+
+  it('passes once the customer name holds an address record of its own', () => {
+    expect(() =>
+      validateZone(
+        zoneWith(wildcard, sitesHost, rr('example.sites', 'A', ['192.0.2.80']), rr('_dmarc.example.sites', 'TXT', [dmarc]))
+      )
+    ).not.toThrow();
+  });
+
+  it('passes once the customer name holds a CNAME', () => {
+    expect(() =>
+      validateZone(
+        zoneWith(wildcard, sitesHost, rr('example.sites', 'CNAME', ['target.example.test.']), rr('_dmarc.example.sites', 'TXT', [dmarc]))
+      )
+    ).not.toThrow();
+  });
+
+  it('passes a record at an underscore name under sites, which the wildcard never covers', () => {
+    expect(() => validateZone(zoneWith(wildcard, sitesHost, rr('_dmarc.sites', 'TXT', [dmarc])))).not.toThrow();
+  });
+
+  it('passes with no wildcard, since nothing is then hidden', () => {
+    expect(() =>
+      validateZone(zoneWith(sitesHost, rr('_dmarc.example.sites', 'TXT', [dmarc])))
+    ).not.toThrow();
+  });
+});
+
 describe('rrsetResourceName', () => {
   it('is stable in owner and type and independent of values', () => {
     expect(rrsetResourceName({ name: '@', type: 'MX' })).toBe('apex-mx');
@@ -257,8 +309,9 @@ const PUBLICPRESS_CARRIED: RrsetSpec[] = [
   { name: 's1-ionos._domainkey', type: 'CNAME', ttl: 3600, values: ['s1.dkim.ionos.com.'] },
   { name: 's2-ionos._domainkey', type: 'CNAME', ttl: 3600, values: ['s2.dkim.ionos.com.'] },
   { name: 'sites', type: 'A', ttl: 3600, values: ['46.225.95.167'] },
-  // Declared for Hetzner only (`hetzner_only` in the zone file): IONOS never held it.
+  // Declared for Hetzner only (`hetzner_only` in the zone file): IONOS never held them.
   { name: 'start', type: 'A', ttl: 3600, values: ['46.225.95.167'] },
+  { name: '*.sites', type: 'A', ttl: 3600, values: ['94.130.108.53'] },
 ];
 
 describe('the publicpress.co.uk zone holds exactly the records IONOS holds', () => {

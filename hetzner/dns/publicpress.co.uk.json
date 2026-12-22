@@ -9,7 +9,8 @@
     "transfers. A record is only here if its name is in probe_names, so a new name",
     "must be added there before it can be captured or compared. Absent names are",
     "compared too: every probe name that holds no record must be NXDOMAIN at both",
-    "providers.",
+    "providers, unless the wildcard *.sites answers it on the Hetzner side (see",
+    "zonecheck.md, Wildcards). The registrar's side expects NXDOMAIN there.",
     "",
     "The apex NS and SOA are absent on purpose: each provider serves its own.",
     "Values are in zone-file presentation form, which is also what the Hetzner",
@@ -17,13 +18,18 @@
     "at most 255 characters each.",
     "",
     "hetzner_only lists rrsets declared here and applied at Hetzner that were never",
-    "made at the registrar's servers. check-capture and the registrar side of",
-    "compare expect them absent there; the Hetzner side expects them present.",
+    "made at the registrar's servers (start, and the wildcard *.sites). check-capture",
+    "and the registrar side of compare expect them absent there; the Hetzner side",
+    "expects them present.",
     "Drop an entry once the registrar serves it and the capture shows it."
   ],
   "hetzner_only": [
     {
       "name": "start",
+      "type": "A"
+    },
+    {
+      "name": "*.sites",
       "type": "A"
     }
   ],
@@ -116,6 +122,14 @@
       "ttl": 3600,
       "values": [
         "s2.dkim.ionos.com."
+      ]
+    },
+    {
+      "name": "*.sites",
+      "type": "A",
+      "ttl": 3600,
+      "values": [
+        "94.130.108.53"
       ]
     },
     {

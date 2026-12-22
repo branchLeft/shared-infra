@@ -92,8 +92,43 @@ export function validateZone(input: unknown): ZoneSpec {
     if (types.has('CNAME') && name === '@') errors.push('@: a CNAME cannot sit at the zone apex');
   }
 
+  errors.push(...wildcardProblems(rrsets));
+
   if (errors.length > 0) throw new Error(`invalid zone ${data.zone}:\n  ${errors.join('\n  ')}`);
   return { zone: data.zone, rrsets };
+}
+
+/** The wildcard address types: the ones a customer's browser asks for. */
+const WILDCARD_ADDRESS_TYPES = new Set(['A', 'AAAA']);
+
+/**
+ * A name that exists stops the wildcard answering for it (RFC 4592), so a record at or below a
+ * customer's name must come with an address there. Underscore labels and `*` are service names,
+ * never customer addresses, so the wildcard is not expected to answer them.
+ */
+function wildcardProblems(rrsets: RrsetSpec[]): string[] {
+  const problems: string[] = [];
+  const answersAt = (name: string, type: string) =>
+    rrsets.some((r) => r.name === name && (r.type === type || r.type === 'CNAME'));
+  for (const wildcard of rrsets) {
+    if (!wildcard.name.startsWith('*.') || !WILDCARD_ADDRESS_TYPES.has(wildcard.type)) continue;
+    const parent = wildcard.name.slice(2);
+    for (const hidden of rrsets) {
+      if (hidden === wildcard || !hidden.name.endsWith(`.${parent}`)) continue;
+      const labels = hidden.name.slice(0, -(parent.length + 1)).split('.');
+      labels.forEach((label, index) => {
+        if (label.startsWith('_') || label === '*') return;
+        const node = `${labels.slice(index).join('.')}.${parent}`;
+        if (!answersAt(node, wildcard.type)) {
+          problems.push(
+            `${hidden.name} ${hidden.type}: hides the wildcard ${wildcard.name} ${wildcard.type}, ` +
+              `because ${node} holds no ${wildcard.type} record or CNAME`
+          );
+        }
+      });
+    }
+  }
+  return problems;
 }
 
 function valueProblems(where: string, type: string, value: string): string[] {

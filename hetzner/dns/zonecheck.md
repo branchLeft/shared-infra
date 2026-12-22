@@ -37,6 +37,17 @@ applied at Hetzner, never made at the registrar. `check-capture` and the left
 them present. The entry goes stale, and fails the check, once the registrar's
 transcript shows it. Each must be declared in `rrsets` and its name probed.
 
+Wildcards. A zone file may declare a wildcard such as `*.sites` (type A or
+AAAA). A probed name under it that exists nowhere, with no record at it or
+below it and none between it and `sites`, is answered from the wildcard
+(RFC 4592): NOERROR, with the wildcard's own values and TTL for the types it
+has, and nothing for the others. A name with a record at or below it is not
+covered and is expected as its own records say. The registrar's side is
+compared with the wildcard hidden, because it does not serve one, so the same
+names are expected NXDOMAIN there. `validateZone` in `hetzner/dnsZone.ts`
+refuses a zone where a record would make a wildcard stop answering for a
+customer name.
+
 Needs `dig` on PATH and nothing outside the standard library.
 
 Exit codes: 0 no differences, 1 differences, 2 a server did not answer
