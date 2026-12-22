@@ -1524,17 +1524,10 @@ def assert_read_only(step: Step) -> None:
     elif isinstance(step, Answer):
         if step.slot not in SLOT_NAMES or step.colour not in COLOURS:
             raise NotReadOnly("answer-not-a-slot-and-colour-of-the-table")
-    elif isinstance(
-        step,
-        MediaTrees
-        | ExportManifest
-        | TenantRouters
-        | TenantColours
-        | NodeEnv
-        | EdgeUpstreams
-        | UptimeSamples,
-    ):
+    elif isinstance(step, MediaTrees | ExportManifest | TenantRouters | TenantColours | NodeEnv):
         # No input: the one format of `NodeEnv` is the constant `NODE_ENV_FORMAT`.
+        return
+    elif isinstance(step, EdgeUpstreams | UptimeSamples):
         return
     elif isinstance(step, CaddyConfig):
         # Fixed argument lists only (see `_assert_docker`); nothing is read from the input.
@@ -3724,14 +3717,14 @@ def run_step(step: Step, runner: Runner, files: Files) -> Raw:
         return files.tenant_colours()
     if isinstance(step, NodeEnv):
         return _each_container(NODE_ENV_FORMAT, runner)
-    if isinstance(step, EdgeUpstreams):
-        return files.edge_upstreams()
-    if isinstance(step, UptimeSamples):
-        return files.uptime_samples()
     if isinstance(step, MediaTrees):
         return files.media_trees()
     if isinstance(step, ExportManifest):
         return files.export_manifest()
+    if isinstance(step, EdgeUpstreams):
+        return files.edge_upstreams()
+    if isinstance(step, UptimeSamples):
+        return files.uptime_samples()
     return files.names(step.directory)
 
 
