@@ -14,6 +14,16 @@
     "tls": {{ ({"caFile": provisioning_controller_host_database_tls_ca_file} if provisioning_controller_host_database_tls_ca_file | length > 0 else {}) | to_json }}
 {% endif %}
   },
+  "customerStack": {
+    "size": {{ provisioning_controller_host_customer_size | to_json }},
+    "databaseHost": {{ provisioning_controller_host_customer_database_host | to_json }},
+    "databasePort": {{ provisioning_controller_host_customer_database_port | int }},
+    "s3Region": {{ provisioning_controller_host_customer_s3_region | to_json }},
+    "s3Endpoint": {{ provisioning_controller_host_customer_s3_endpoint | to_json }}{% if provisioning_controller_host_customer_gateway_address | length > 0 %},
+    "gatewayAddress": {{ provisioning_controller_host_customer_gateway_address | to_json }}{% endif %}{% if provisioning_controller_host_customer_gateway_region | length > 0 %},
+    "gatewayRegion": {{ provisioning_controller_host_customer_gateway_region | to_json }}{% endif %}{% if provisioning_controller_host_customer_media_address | length > 0 %},
+    "mediaAddress": {{ provisioning_controller_host_customer_media_address | to_json }}{% endif %}
+  },
 {% else %}
   "approvalsFile": {{ provisioning_controller_host_approvals_file | to_json }},
   "registerFile": {{ provisioning_controller_host_register_file | to_json }},
