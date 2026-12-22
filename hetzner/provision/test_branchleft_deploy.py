@@ -869,6 +869,9 @@ PERCONA_SIGNER = "branchLeft/ghost-platform/.github/workflows/percona-image.yml"
 WEBSITE = f"ghcr.io/branchleft/website@sha256:{'c' * 64}"
 WEBSITE_SIGNER = "branchLeft/website/.github/workflows/ci.yml"
 MYSQLD_EXPORTER_SIGNER = "branchLeft/ghost-platform/.github/workflows/mysqld-exporter-image.yml"
+ACTIVITYPUB_SIGNER = "branchLeft/ghost-platform/.github/workflows/activitypub-image.yml"
+ACTIVITYPUB = f"ghcr.io/branchleft/activitypub@sha256:{'a' * 64}"
+ACTIVITYPUB_MIGRATE = f"ghcr.io/branchleft/activitypub-migrate@sha256:{'f' * 64}"
 # The digest the Percona image workflow pushed, scanned (blocking=0) and attested on
 # ghost-platform main, run 43331723453 at commit 1289eb507b95. The db_t1 role pins the same one.
 PERCONA_DIGEST = "20e400e5558480067f8d72610b27064efa97d260d51f9e86af60afb69fd93696"
@@ -956,8 +959,53 @@ class AttestationTests(unittest.TestCase):
                 "ghcr.io/branchleft/percona-server": PERCONA_SIGNER,
                 "ghcr.io/branchleft/website": WEBSITE_SIGNER,
                 "ghcr.io/branchleft/mysqld-exporter": MYSQLD_EXPORTER_SIGNER,
+                "ghcr.io/branchleft/activitypub": ACTIVITYPUB_SIGNER,
+                "ghcr.io/branchleft/activitypub-migrate": ACTIVITYPUB_SIGNER,
             },
         )
+
+    def test_the_activitypub_image_is_verified_against_its_registered_workflow(self):
+        run = FakeRun([0, 0])
+        self.deploy(ACTIVITYPUB, run)
+        self.assertEqual(
+            run.calls[0],
+            [bd.VERIFIER, ACTIVITYPUB, bd.ATTESTED_REPO, ACTIVITYPUB_SIGNER, "--bundle-from-oci"],
+        )
+        self.assertEqual(bd.read_current_image(self.env_path()), ACTIVITYPUB)
+
+    def test_the_activitypub_migrate_image_is_verified_against_its_registered_workflow(self):
+        run = FakeRun([0, 0])
+        self.deploy(ACTIVITYPUB_MIGRATE, run)
+        self.assertEqual(
+            run.calls[0],
+            [
+                bd.VERIFIER,
+                ACTIVITYPUB_MIGRATE,
+                bd.ATTESTED_REPO,
+                ACTIVITYPUB_SIGNER,
+                "--bundle-from-oci",
+            ],
+        )
+
+    def test_an_activitypub_image_with_a_different_signer_is_refused_before_any_host_change(self):
+        # The verifier is always asked for the registered signer, so an image signed by
+        # any other workflow fails that check and nothing on the host changes.
+        run = FakeRun([1])
+        with self.assertRaises(bd.DeployError):
+            self.deploy(ACTIVITYPUB, run)
+        self.assertEqual(
+            run.calls[0],
+            [bd.VERIFIER, ACTIVITYPUB, bd.ATTESTED_REPO, ACTIVITYPUB_SIGNER, "--bundle-from-oci"],
+        )
+        self.assert_refused_before_any_host_change(run)
+
+    def test_an_unlisted_activitypub_name_is_refused_before_any_host_change(self):
+        for image in (
+            f"ghcr.io/branchleft/activitypub-scheduler@sha256:{'d' * 64}",
+            f"ghcr.io/branchleft/activitypub-proxy:v1@sha256:{'d' * 64}",
+        ):
+            with self.subTest(image=image):
+                self.assert_refused_with_nothing_run("edge", image)
 
     def test_the_website_image_is_verified_against_its_own_repository_and_workflow(self):
         # The register's signer names the repository, so the verifier is asked about
