@@ -19,6 +19,7 @@ import io
 import json
 import os
 import re
+import socket
 import tempfile
 import threading
 import unittest
@@ -716,6 +717,24 @@ SSHD_T_OUT = (
     f"macs hmac-sha2-256\nauthorizedkeysfile {SECRET_PATH}\n"
 )
 SSHD_V_OUT = f"OpenSSH_10.0p1 Debian-7, OpenSSL 3.5.1 1 Jul 2025 {TENANT} {IP}\n"
+
+
+def _call_arguments(query: str, name: str) -> list[str]:
+    """The argument text of each call of `name(` in a SQL text, matched by balanced parentheses."""
+    found: list[str] = []
+    start = query.find(name + "(")
+    while start != -1:
+        depth, begin = 0, start + len(name)
+        for index in range(begin, len(query)):
+            if query[index] == "(":
+                depth += 1
+            elif query[index] == ")":
+                depth -= 1
+                if depth == 0:
+                    found.append(query[begin + 1 : index])
+                    break
+        start = query.find(name + "(", begin + 1)
+    return found
 
 
 def hostile_runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
@@ -1497,6 +1516,10 @@ class FieldSabotageTests(unittest.TestCase):
                 "approval-signing-key",
                 "secret-file-mode",
                 "caddy-config",
+                # Both read files whose text is not a planted fixture: the Caddyfile's own hashes
+                # and TCP words, and sample counts. Their no-content tests are in NewCheckTests.
+                "edget-caddy-upstreams",
+                "uptime-independent-count",
             ):
                 self.assertTrue(any(plant in raw_text for plant in PLANTS), check)
 
@@ -6586,8 +6609,417 @@ class PortalSettingsTests(unittest.TestCase):
             look.assert_read_only(look.Run(write))
 
 
+CADDY_SAMPLE = """{
+\tadmin off
+}
+
+(snippet) {
+\theader X-Snippet 1
+}
+
+tenant-one.example, www.tenant-one.example {
+\treverse_proxy 10.20.1.5:8080
+}
+
+tenant-two.example {
+\treverse_proxy @media 10.20.1.6:9000 {
+\t\theader_up Host {upstream_hostport}
+\t}
+\treverse_proxy https://media.example {
+\t\theader_up -Cookie
+\t}
+}
+"""
+
+
+class NewCheckTests(unittest.TestCase):
+    """The two checks added to the host look: the edge's Caddy upstreams and the independent uptime
+    collector's sample count. Both are read-only file reads: no command, no write, nothing printed
+    but hashes, counts, ports, TCP words and times."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_neither_check_runs_a_command(self) -> None:
+        for check in ("edget-caddy-upstreams", "uptime-independent-count"):
+            with self.subTest(check=check):
+                self.assertTrue(all(not isinstance(s, look.Run) for s in look.CHECKS[check]))
+                look.validate_table()
+
+    def test_the_site_blocks_and_their_upstreams_are_parsed_without_matchers_or_snippets(
+        self,
+    ) -> None:
+        sites = look._caddy_sites(CADDY_SAMPLE)
+        self.assertEqual(
+            sites,
+            [
+                ("tenant-one.example, www.tenant-one.example", ["10.20.1.5:8080"]),
+                ("tenant-two.example", ["10.20.1.6:9000", "https://media.example"]),
+            ],
+        )
+
+    def test_a_split_upstream_is_host_and_port_and_a_bad_one_is_none(self) -> None:
+        self.assertEqual(look._split_upstream("10.20.1.5:8080"), ("10.20.1.5", 8080))
+        # Red on main: `isdigit` takes superscript digits, and `int()` then raises.
+        for token in (
+            "10.20.1.5",
+            "10.20.1.5:0",
+            "10.20.1.5:99999",
+            "{$UPSTREAM}",
+            "host:x",
+            "10.20.1.5:\u00b2",
+            "10.20.1.5:\u0663",
+            "10.20.1.5:1\u00b2",
+            "10.20.1.5:",
+        ):
+            with self.subTest(token=token):
+                self.assertIsNone(look._split_upstream(token))
+
+    def test_the_probe_connects_only_to_private_ipv4_and_budgets_the_connects(self) -> None:
+        with mock.patch.object(socket, "create_connection") as connect:
+            self.assertEqual(look._tcp_word("198.51.100.77", 443, [5]), "not-private")
+            self.assertEqual(look._tcp_word("media.example", 443, [5]), "not-ipv4")
+            self.assertEqual(look._tcp_word("10.20.1.5", 443, [0]), "skipped")
+        connect.assert_not_called()
+
+    def test_the_file_is_read_and_printed_as_counts_positions_and_words_only(self) -> None:
+        caddyfile = Path(self.tmp.name) / "Caddyfile"
+        caddyfile.write_text(CADDY_SAMPLE, encoding="utf-8")
+        refused = mock.Mock(side_effect=ConnectionRefusedError)
+        with (
+            mock.patch.object(look, "EDGE_CADDYFILE", str(caddyfile)),
+            mock.patch.object(socket, "create_connection", refused),
+        ):
+            text = look.run_check("edget-caddy-upstreams", hostile_runner, look.Files())
+        fields = allowed_lines("edget-caddy-upstreams", text)
+        self.assertIn(("edget_caddy_state", "read"), fields)
+        self.assertIn(("edget_caddy_sites", "2"), fields)
+        self.assertIn(("edget_caddy_upstreams", "3"), fields)
+        self.assertIn(("edget_caddy_upstreams_reachable", "0"), fields)
+        self.assertIn(("edget_caddy_upstreams_unreachable", "2"), fields)
+        self.assertIn(("edget_caddy_upstreams_unparsed", "1"), fields)
+        self.assertIn(("edget_caddy_upstream_1_reachable", "no"), fields)
+        self.assertIn(("edget_caddy_upstream_1_tcp", "refused"), fields)
+        self.assertIn(("edget_caddy_upstream_3_tcp", "unparsed"), fields)
+        self.assertEqual(refused.call_count, 2)
+        # No hash, address, site label, host or port is printed: the header rules allow none.
+        self.assertFalse([name for name, _ in fields if "hash" in name or "port" in name])
+        for private in (
+            "tenant-one",
+            "tenant-two",
+            "media.example",
+            "10.20.1.5",
+            "10.20.1.6",
+            "8080",
+            "9000",
+        ):
+            self.assertNotIn(private, text)
+
+    def test_a_listening_upstream_is_open_and_a_closed_one_is_refused(self) -> None:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
+            server.bind(("127.0.0.1", 0))
+            server.listen(1)
+            open_port = server.getsockname()[1]
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                probe.bind(("127.0.0.1", 0))
+                closed_port = probe.getsockname()[1]
+            budget = [4]
+            self.assertEqual(look._tcp_word("127.0.0.1", open_port, budget), "open")
+            self.assertEqual(look._tcp_word("127.0.0.1", closed_port, budget), "refused")
+
+    def test_an_upstream_past_the_listing_limit_is_counted_not_listed(self) -> None:
+        many = (
+            "a.example {\n"
+            + "".join(f"\treverse_proxy 10.20.1.{n % 250 + 1}:8080\n" for n in range(205))
+            + "}\n"
+        )
+        caddyfile = Path(self.tmp.name) / "Caddyfile"
+        caddyfile.write_text(many, encoding="utf-8")
+        refused = mock.Mock(side_effect=ConnectionRefusedError)
+        with (
+            mock.patch.object(look, "EDGE_CADDYFILE", str(caddyfile)),
+            mock.patch.object(socket, "create_connection", refused),
+        ):
+            text = look.run_check("edget-caddy-upstreams", hostile_runner, look.Files())
+        fields = allowed_lines("edget-caddy-upstreams", text)
+        self.assertIn(("edget_caddy_upstreams", "205"), fields)
+        self.assertIn(("edget_caddy_upstreams_unlisted", "5"), fields)
+        self.assertIn(("edget_caddy_upstream_200_tcp", "skipped"), fields)
+        self.assertNotIn("edget_caddy_upstream_201_tcp", [name for name, _ in fields])
+        self.assertEqual(refused.call_count, look.EDGE_PROBE_LIMIT)
+
+    def test_a_missing_caddyfile_prints_its_state_word_only(self) -> None:
+        missing = Path(self.tmp.name) / "absent" / "Caddyfile"
+        with mock.patch.object(look, "EDGE_CADDYFILE", str(missing)):
+            text = look.run_check("edget-caddy-upstreams", hostile_runner, look.Files())
+        self.assertEqual(text, "edget_caddy_state: absent\n")
+
+    def test_the_uptime_count_is_the_samples_of_the_last_day_and_the_newest_time(self) -> None:
+        now = int(datetime.now(UTC).timestamp())
+        samples = Path(self.tmp.name)
+        (samples / "alpha.tsv").write_text(f"{now - 100}\t1\n{now - 90000}\t1\n", encoding="ascii")
+        (samples / "beta.tsv").write_text(f"{now - 3600}\t0\n", encoding="ascii")
+        (samples / "notes.txt").write_text("ignored\n", encoding="ascii")
+        with mock.patch.object(look, "UPTIME_SAMPLES_DIR", str(samples)):
+            text = look.run_check("uptime-independent-count", hostile_runner, look.Files())
+        fields = dict(allowed_lines("uptime-independent-count", text))
+        self.assertEqual(fields["uptime_independent_state"], "read")
+        self.assertEqual(fields["uptime_independent_samples_24h"], "2")
+        self.assertEqual(fields["uptime_independent_endpoints"], "2")
+        self.assertEqual(
+            fields["uptime_independent_newest"],
+            datetime.fromtimestamp(now - 100, UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        )
+        self.assertNotIn("alpha", text)
+        self.assertNotIn("beta", text)
+
+    def test_an_absent_or_malformed_sample_store_prints_only_its_state(self) -> None:
+        with mock.patch.object(look, "UPTIME_SAMPLES_DIR", str(Path(self.tmp.name) / "none")):
+            text = look.run_check("uptime-independent-count", hostile_runner, look.Files())
+        self.assertEqual(text, "uptime_independent_state: absent\n")
+        samples = Path(self.tmp.name)
+        (samples / "gamma.tsv").write_text("not a sample line\n", encoding="ascii")
+        with mock.patch.object(look, "UPTIME_SAMPLES_DIR", str(samples)):
+            text = look.run_check("uptime-independent-count", hostile_runner, look.Files())
+        self.assertEqual(text, "uptime_independent_state: unreadable\n")
+        self.assertNotIn("gamma", text)
+
+    def test_the_demo1_secret_files_are_listed_and_each_is_a_demo1_holder_row(self) -> None:
+        paths = {path for _slug, path in look.SECRET_STAT_FILES}
+        demo1 = {
+            "/etc/branchleft/broker.env",
+            "/etc/branchleft/mail-spool.env",
+            "/etc/branchleft/node-exporter-tls/server.key",
+            "/etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard",
+        }
+        self.assertLessEqual(demo1, paths)
+        broker = yaml.safe_load(
+            (ROOT / "ansible/roles/demo1_build/vars/main.yml").read_text(encoding="utf-8")
+        )["demo1_build_broker_env_file"]
+        self.assertEqual(broker, "/etc/branchleft/broker.env")
+        holders = yaml.safe_load(
+            (ROOT / "ansible/roles/demo1_build/vars/main.yml").read_text(encoding="utf-8")
+        )["demo1_build_secret_holders"]
+        regexes = [row["path_regex"] for row in holders if "path_regex" in row]
+        for path in sorted(demo1 - {"/etc/branchleft/broker.env"}):
+            with self.subTest(path=path):
+                self.assertTrue(any(re.fullmatch(rx, path) for rx in regexes), path)
+                look.assert_read_only(look.SecretStat(path))
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+NEW_PORTAL_CHECKS = (
+    "portal-billing",
+    "portal-documents",
+    "portal-controller-grants",
+    "portal-placement",
+)
+
+
+def assert_single_select(test: unittest.TestCase, query: str) -> None:
+    """Hold a query to one read-only SELECT: no `;`, no write or DDL word outside its literals."""
+    bare = re.sub(r"'[^']*'", "''", query)
+    test.assertNotIn(";", bare)
+    test.assertRegex(bare.lstrip(), r"(?i)\ASELECT\b")
+    test.assertIsNone(
+        re.search(
+            r"(?i)\b(insert|update|delete|alter|drop|grant|revoke|truncate|create|copy|call|do)\b",
+            bare,
+        )
+    )
+
+
+class PortalNewReadsTests(unittest.TestCase):
+    """The four portal reads added for the host look: billing, documents, the controller role's
+    grants on the approval tables, and placement. Each is one fixed read of the database container
+    (the settings read's shape), prints counts, booleans or fixed identifiers, and names nothing."""
+
+    ARGVS: Sequence[tuple[str, ...]] = (
+        look.PORTAL_BILLING_ARGV,
+        look.PORTAL_DOCUMENTS_ARGV,
+        look.PORTAL_CONTROLLER_GRANTS_ARGV,
+        look.PORTAL_PLACEMENT_ARGV,
+    )
+    QUERIES: Sequence[str] = (
+        look.PORTAL_BILLING_QUERY,
+        look.PORTAL_DOCUMENTS_QUERY,
+        look.PORTAL_CONTROLLER_GRANTS_QUERY,
+        look.PORTAL_PLACEMENT_QUERY,
+    )
+
+    def run_answer(self, check: str, answer: str, code: int = 0) -> str:
+        argv_for = dict(zip(NEW_PORTAL_CHECKS, self.ARGVS, strict=True))[check]
+
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if tuple(argv) == argv_for:
+                return code, answer + "\n"
+            return hostile_runner(argv, timeout)
+
+        return look.run_check(check, runner, HostileFiles())
+
+    def test_each_argument_list_is_the_fixed_read_in_the_database_container(self) -> None:
+        for argv in self.ARGVS:
+            with self.subTest(argv=argv[-1][-60:]):
+                self.assertEqual(argv[:5], (look.DOCKER, "exec", "control-plane-db-1", "sh", "-c"))
+                self.assertIn("default_transaction_read_only=on", argv[5])
+                self.assertIn(argv, look.PORTAL_DB_ARGVS)
+                look.assert_read_only(look.Run(argv))
+
+    def test_each_query_is_one_read_only_select_and_the_guard_refuses_a_write(self) -> None:
+        for query in self.QUERIES:
+            with self.subTest(query=query[:40]):
+                assert_single_select(self, query)
+        # Red: a query that deletes is refused by the same test.
+        with self.assertRaises(AssertionError):
+            assert_single_select(self, "SELECT 1; delete portal.tenant_billing")
+
+    def test_each_new_check_is_registered_in_the_table_the_schema_and_the_formatter(self) -> None:
+        for check in NEW_PORTAL_CHECKS:
+            with self.subTest(check=check):
+                self.assertIn(check, look.CHECKS)
+                self.assertIn(check, look.SCHEMAS)
+                self.assertIn(check, look.CHECKS)
+                self.assertIsNotNone(self.run_answer(check, "garbage"))
+
+    def test_billing_prints_the_migration_flag_and_the_row_count(self) -> None:
+        text = self.run_answer("portal-billing", "1|3")
+        self.assertEqual(
+            text,
+            "portal_billing_status: read\n"
+            "portal_billing_migration_recorded: true\n"
+            "portal_billing_rows: 3\n",
+        )
+
+    def test_billing_an_unrecorded_migration_and_an_odd_answer(self) -> None:
+        self.assertIn(
+            "portal_billing_migration_recorded: false", self.run_answer("portal-billing", "0|0")
+        )
+        for answer in ("1|3|Jane Example", "ERROR: x", "1"):
+            with self.subTest(answer=answer):
+                text = self.run_answer("portal-billing", answer)
+                self.assertEqual(text, "portal_billing_status: unreadable\n")
+                self.assertNotIn("Jane", text)
+
+    def test_documents_prints_the_published_versions_and_the_accepting_tenants(self) -> None:
+        text = self.run_answer("portal-documents", "4|2")
+        self.assertIn("portal_document_versions_published: 4\n", text)
+        self.assertIn("portal_documents_tenants_accepted: 2\n", text)
+
+    def test_documents_an_odd_answer_is_unreadable(self) -> None:
+        for answer in ("4|2|Jane", "ERROR: x", "4"):
+            with self.subTest(answer=answer):
+                text = self.run_answer("portal-documents", answer)
+                self.assertEqual(text, "portal_documents_status: unreadable\n")
+
+    def test_grants_the_pinned_set_is_within_expected(self) -> None:
+        answer = (
+            "approval.SELECT,controller_fact.INSERT,controller_fact.SELECT,"
+            "move_approval.SELECT|10|0"
+        )
+        text = self.run_answer("portal-controller-grants", answer)
+        self.assertIn("portal_controller_grant_1: approval.SELECT\n", text)
+        self.assertIn("portal_controller_grant_4: move_approval.SELECT\n", text)
+        self.assertIn("portal_controller_grants_count: 4\n", text)
+        self.assertIn("portal_controller_grants_within_expected: true\n", text)
+
+    def test_the_expected_grants_are_the_ones_the_pinned_image_grants(self) -> None:
+        # The list is the one ghost-platform ed6bedd6 grants (migrations 0031-0032, manifest.ts).
+        # The digest beside it must be the one the ops1 portal image is pinned to, so a pin that
+        # moves without this list (or this list without its pin) fails here, not silently.
+        ops1 = yaml.safe_load((ROOT / "ansible/owner_vars/ops1.yml").read_text())
+        pinned = ops1["control_plane_app_image"].rsplit("sha256:", 1)[1]
+        self.assertEqual(pinned, look.PORTAL_IMAGE_DIGEST)
+        self.assertEqual(len(look.MOVE_APPROVAL_READ_COLUMNS), 10)
+
+    def test_grants_an_extra_privilege_is_not_within_expected(self) -> None:
+        # Red: the same read with one extra write grant on the approvals is reported, not passed.
+        answer = (
+            "approval.DELETE,approval.SELECT,controller_fact.INSERT,"
+            "controller_fact.SELECT,move_approval.SELECT|10|0"
+        )
+        text = self.run_answer("portal-controller-grants", answer)
+        self.assertIn("portal_controller_grants_within_expected: false\n", text)
+
+    def test_grants_an_unexpected_column_is_not_within_expected(self) -> None:
+        answer = "approval.SELECT,controller_fact.INSERT,move_approval.SELECT|9|1"
+        text = self.run_answer("portal-controller-grants", answer)
+        self.assertIn("portal_controller_grants_within_expected: false\n", text)
+
+    def test_grants_no_grant_prints_none_and_is_not_within_expected(self) -> None:
+        text = self.run_answer("portal-controller-grants", "none|0|0")
+        self.assertIn("portal_controller_grants_count: 0\n", text)
+        self.assertIn("portal_controller_grants_within_expected: false\n", text)
+        self.assertNotIn("portal_controller_grant_1", text)
+
+    def test_has_any_column_privilege_only_ever_gets_a_column_privilege(self) -> None:
+        # Red on main: `has_any_column_privilege` accepts only SELECT, INSERT, UPDATE and
+        # REFERENCES, so PostgreSQL raises on DELETE, TRUNCATE and TRIGGER. Every call is read
+        # with its argument text; a quoted privilege in it must be a column privilege, and a call
+        # whose privilege comes from a row must sit in a CASE that routes the rest to the table.
+        for query in (look.PORTAL_CONTROLLER_GRANTS_QUERY, look.PORTAL_SETTINGS_QUERY):
+            with self.subTest(query=query[:40]):
+                for argument in _call_arguments(query, "has_any_column_privilege"):
+                    for word in re.findall(r"'([A-Z]+)'", argument):
+                        if word in look.PG_PRIVILEGE_NAMES:
+                            self.assertIn(word, look.COLUMN_PRIVILEGES)
+                    if "v.p" in argument:
+                        self.assertIn(
+                            f"WHEN v.p IN ({look.COLUMN_PRIVILEGE_LIST_SQL})",
+                            query,
+                        )
+                        self.assertIn("ELSE has_table_privilege(", query)
+
+    def test_the_new_portal_reads_carry_a_five_second_statement_timeout(self) -> None:
+        for argv in (
+            look.PORTAL_BILLING_ARGV,
+            look.PORTAL_DOCUMENTS_ARGV,
+            look.PORTAL_CONTROLLER_GRANTS_ARGV,
+            look.PORTAL_PLACEMENT_ARGV,
+        ):
+            with self.subTest(argv=argv[-1][-40:]):
+                self.assertIn("statement_timeout=5000", argv[5])
+                self.assertIn("default_transaction_read_only=on", argv[5])
+
+    def test_grants_a_name_outside_the_fixed_pairs_is_unreadable_and_not_printed(self) -> None:
+        text = self.run_answer("portal-controller-grants", "jane.SELECT|8|0")
+        self.assertEqual(text, "portal_controller_grants_status: unreadable\n")
+        self.assertNotIn("jane", text)
+
+    def test_placement_prints_counts_and_the_complete_flag(self) -> None:
+        text = self.run_answer("portal-placement", "5|4|3|9|2|1|1|1")
+        self.assertIn("portal_placement_tenants_allocated: 5\n", text)
+        self.assertIn("portal_placement_allocated_complete: false\n", text)
+        self.assertIn("portal_placement_history_rows: 9\n", text)
+        self.assertIn("portal_placement_ring_slot0: 2\n", text)
+        same = self.run_answer("portal-placement", "4|4|3|9|2|1|1|0")
+        self.assertIn("portal_placement_allocated_complete: true\n", same)
+
+    def test_placement_an_odd_answer_is_unreadable_and_names_nothing(self) -> None:
+        for answer in ("5|4|3|9|2|1|1|1|Jane", "ERROR: x", "5|4"):
+            with self.subTest(answer=answer):
+                text = self.run_answer("portal-placement", answer)
+                self.assertEqual(text, "portal_placement_status: unreadable\n")
+                self.assertNotIn("Jane", text)
+
+    def test_every_new_check_prints_only_its_allowed_fields(self) -> None:
+        answers = {
+            "portal-billing": "1|3",
+            "portal-documents": "4|2",
+            "portal-controller-grants": "approval.SELECT,controller_fact.INSERT,"
+            "move_approval.SELECT|8|0",
+            "portal-placement": "5|4|3|9|2|1|1|1",
+        }
+        for check, answer in answers.items():
+            with self.subTest(check=check):
+                text = self.run_answer(check, answer)
+                self.assertNotIn("fields_rejected", text)
+                for word in PLANTS:
+                    self.assertNotIn(word, text)
+                allowed_lines(check, text)
 
 
 class HostAgeKeyTests(unittest.TestCase):

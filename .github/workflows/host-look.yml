@@ -54,6 +54,7 @@ on:
           - demo-export-manifest
           - docker-user-chain
           - edge-live-colour
+          - edget-caddy-upstreams
           - etc-branchleft
           - file-stat
           - files-sha256
@@ -68,7 +69,11 @@ on:
           - journal-ssh
           - journal-ssh-keys
           - listeners
+          - portal-billing
+          - portal-controller-grants
           - portal-db-look
+          - portal-documents
+          - portal-placement
           - portal-settings
           - resources
           - secret-file-mode
@@ -77,6 +82,7 @@ on:
           - tenant-routers
           - unit-status
           - units
+          - uptime-independent-count
 
 permissions:
   contents: read
