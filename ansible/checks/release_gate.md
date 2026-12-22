@@ -89,8 +89,20 @@ constant to add if the owner accepts it.
 ## The target
 
 `split` refuses (exit 1, a message on standard error, nothing on standard output) unless the ref is
-`refs/heads/main` and the target is the full id of `refs/remotes/origin/main`, main's tip. The ref
-and tip rules are `release_cut`'s own (`_check_ref`, `_check_commit`, `_rev_parse`).
+`refs/heads/main` and the target is a full commit id on main: either the tip of
+`refs/remotes/origin/main`, or an ancestor of it (`_check_on_main`). A commit off main is refused.
+The ref, commit and on-main rules are `release_cut`'s own (`_check_ref`, `_check_commit`,
+`_check_on_main`).
+
+Why an ancestor is safe. A run is started on a commit that was main's tip when it began; main can
+move on before `decide` reads it, and refusing then (the old tip-only rule) dropped the merge
+until the next start. Accepting an ancestor delivers the run's own commit, which is still on main,
+and the follow-on starts a run of the newer tip. Nothing downstream can apply a commit that is off
+main or older than a host's floor: a pull host refuses a commit that is not an ancestor of main it
+fetched, and one older than its last applied commit (`pull_trigger.py`, `require_ancestor_of_main`,
+`RollbackError`); the gated apply applies only the commit it planned; `demo1` takes the run's
+checkout's main, which contains the target. So a target behind the tip can at worst make a host
+refuse with a red run, never a wrong commit reaching it.
 
 ## recheck
 
@@ -141,7 +153,7 @@ owner's merge not counted as the approval, a missing approval accepted, an appro
 accepted, a dismissal ignored, an owner's standing change request ignored, an unknown review state
 let through, actors matched by login, a commit with no pull request accepted, an untagged host
 routine, an unreadable answer let through, an unprovable host routine at night, `mx1` or `micros1`
-added, a target that is not main's tip accepted by `split`, and, for `recheck`: a changed tag
+added, a target off main accepted by `split`, a ref that is not main accepted by `split`, and, for `recheck`: a changed tag
 ignored, main moving on refused, a target off main accepted, an unreadable remote let through, a
 `none` that hides held hosts accepted, and a ref that is not main accepted. `RealClassifier` runs
 the real `risk_class` over a small tree with a locked role. The suite runs in the checks leg of

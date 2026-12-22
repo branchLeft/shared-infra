@@ -46,6 +46,10 @@ LINT_ONLY = (
     "ansible/trust/",
 )
 
+# The carried-image lists: a file a role copies from ansible/images/ (see image_readers).
+IMAGES = "ansible/images/"
+PLAYBOOKS = "ansible/playbooks"
+
 # The repository directories a role test reads outside ansible/.
 OUTSIDE = r"(?:hetzner-host|hetzner|mail)"
 # A literal path in a file, such as '{{ verify_repo }}/hetzner/provision/x.service' or
@@ -706,6 +710,43 @@ def owner_readers(root: Path, host: str) -> set[str]:
     }
 
 
+def unit_code(unit: Path) -> str:
+    """Return the text of every file of a role or pattern that is not Markdown, comments cut.
+
+    Its tests under ``tests/unit`` are included: a test that reads a list is a reader too.
+    """
+    chunks: list[str] = []
+    for path in sorted(unit.rglob("*")):
+        if not path.is_file() or path.is_symlink() or path.suffix in (".md",):
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        chunks.append(without_comments_for_links(text))
+    return "\n".join(chunks)
+
+
+def image_readers(root: Path, path: str) -> set[str] | None:
+    """Return the roles and patterns that read the carried-image list ``path``, or None.
+
+    A role reads a list from ``{{ role_path }}/../../images/``, so the list is named by its file
+    name alone. None (every shard) when the path is deeper than the folder, when no role or pattern
+    names the file, or when a playbook names it: a playbook's reads are not mapped to a unit here.
+    See ci_select.comments.md, block 20.
+    """
+    name = path.removeprefix(IMAGES)
+    if not name or "/" in name:
+        return None
+    needle = re.compile(r"(?<![\w.-])" + re.escape(name) + r"(?![\w.-])")
+    playbooks = root / PLAYBOOKS
+    if playbooks.is_dir():
+        for file in playbooks.rglob("*"):
+            if file.is_file() and needle.search(
+                without_comments_for_links(file.read_text(encoding="utf-8", errors="ignore"))
+            ):
+                return None
+    readers = {unit_path(unit, root) for unit in units(root) if needle.search(unit_code(unit))}
+    return readers or None
+
+
 def needed_units(changed: Sequence[str], root: Path) -> set[str] | None:
     """Return the roles and patterns (and the skeleton) the changed files call for.
 
@@ -724,6 +765,11 @@ def needed_units(changed: Sequence[str], root: Path) -> set[str] | None:
             wanted |= owner_readers(root, owner.group(1))
         elif path.startswith("ansible/role_skeleton/"):
             wanted.add(SKELETON)
+        elif path.startswith(IMAGES):
+            readers = image_readers(root, path)
+            if readers is None:
+                return None
+            wanted |= readers
         elif path.startswith("ansible/"):
             if not inside(path, LINT_ONLY):
                 return None

@@ -65,6 +65,7 @@
     content: |
       DB_BACKUP_BUCKET=example-bucket
       MYSQL_ROOT_PASSWORD={{ db1_grants_scenario_admin_password }}
+      DB_DUMP_MYSQL_PWD={{ db1_grants_scenario_dump_password }}
       DB_BACKUP_REGION=example-region
     dest: /etc/branchleft/db.env
     owner: root
