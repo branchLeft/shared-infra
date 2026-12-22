@@ -388,16 +388,22 @@ class CheckPlanTests(unittest.TestCase):
     """A plan runs the reconciler's read-only --check on a supported image, reading its config on
     stdin, and writes nothing to the host. Without the switch a plan runs nothing."""
 
-    def test_the_check_switch_is_off_by_default_and_documented(self) -> None:
+    def test_the_check_is_on_by_default_exactly_while_the_reconciler_is_off(self) -> None:
         defaults = _load(ROLE / "defaults" / "main.yml")
         assert isinstance(defaults, Mapping)  # noqa: S101
-        self.assertIs(defaults["control_plane_identity_check_supported"], False)
+        default = str(defaults["control_plane_identity_check_supported"])
+        self.assertEqual(
+            default, "{{ not (control_plane_identity_enabled | ansible.builtin.bool) }}"
+        )
+        for enabled in (True, False):
+            context = {"control_plane_identity_enabled": enabled}
+            self.assertIs(_holds(default.strip("{} "), context), not enabled)
         specs = _load(ROLE / "meta" / "argument_specs.yml")
         assert isinstance(specs, Mapping)  # noqa: S101
         options = specs["argument_specs"]["main"]["options"]
         option = options["control_plane_identity_check_supported"]
         self.assertEqual(option["type"], "bool")
-        self.assertIs(option["default"], False)
+        self.assertNotIn("default", option)
 
     def test_the_check_block_runs_only_in_a_plan_on_a_supported_image(self) -> None:
         block = next(task for task in _flat(_tasks(IDENTITY)) if task.get("name") == CHECK_BLOCK)

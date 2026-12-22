@@ -266,21 +266,19 @@ variables, so the two cannot disagree, and this role adds no second home for the
   journey test user was removed from production identity. A user left on the live instance by an earlier
   run is not removed by this role.
 - **A scratch directory a killed run left behind** is removed at the next run; it is never reused.
-- **What a plan shows.** Without `control_plane_identity_check_supported`, a plan starts nothing and writes
-  nothing; it prints one line saying the reconciler would run (a debug line, not a change). With it (the pin
-  that has `--check`), a plan runs the reconciler's read-only `--check`: the configuration goes on stdin, so no
-  file is written to the host, the token is mounted read-only, and each object prints as `as-wanted`,
-  `would-create` or `differs` with its kind and name, then the summary, then one line `identity check exit N:`
-  with what N means (0 all as wanted; 3 something would be created or differs; 4 the sign-in service could not
-  be read; 2 the configuration is unusable; anything else `unexpected`).
-  - With `control_plane_identity_enabled` **unset**, nothing in the plan fails it or sets
-    `control_plane_identity_problem`: not drift, not a refused token file, not a missing hostname, not an image
-    that is absent. If a task of the check fails, the plan prints one plain line that the identity list could not
-    be read and names the failed task, and goes on. The failed task's own message is never printed.
-  - With `control_plane_identity_enabled` **set**, exit 3 fails the plan, and any other non-zero exit fails it
-    too, as the apply does.
-  - A plan with no hostname check, in the enabled case, refuses missing hostnames as before.
-  - Nothing changes in an apply for the unset case: with the switch off, the apply runs nothing from this file.
+- **What a plan shows.** With `control_plane_identity_check_supported`, a plan runs the reconciler's read-only
+  `--check`: the configuration goes on stdin, so no file is written to the host, the token is mounted
+  read-only, and each object prints as `as-wanted`, `would-create` or `differs` with its kind and name, then a
+  summary. That variable is on by default exactly while `control_plane_identity_enabled` is off, so the list
+  can be read before the reconciler is first run.
+  - With the reconciler **off**, a last line gives the check's exit code and its meaning: 0 all as wanted; 3
+    something would be created or differs; 4 the sign-in service could not be read; 2 the configuration is
+    unusable, or the image has no `--check`; anything else is `unexpected`. Nothing there fails the plan or
+    records a problem. If a task fails (a token file open to others, for example), one line names it and the
+    plan goes on. An apply runs nothing from this step.
+  - With the reconciler **on**, a plan by default runs nothing, says that the reconciler would run, and still
+    refuses missing hostnames. With both variables on, exit 3 fails the plan, and so does any other non-zero
+    exit: an object still to create then keeps the apply from starting.
 - **The scratch directory** (`/var/lib/branchleft/control-plane/identity-work`, `1000:1000`, `0700`) is made
   and removed inside one run and reports no change, because it is not state of the host: a second apply
   would otherwise never report none. It holds the configuration and the outputs.
@@ -767,7 +765,8 @@ with `control_plane_db`.
 - **The restart is not exercised against a real engine.** The scenario's stand-in records the call. That
   `docker restart` picks up a replaced single file is Docker's documented behaviour for a bind mount, and
   the first live apply that changes the file is the proof.
-- **A plan cannot show the reconciler's changes.** It has no dry run.
+- **A plan does not show the reconciler's changes once it is on.** By default the list is printed only while
+  the reconciler is off ("What a plan shows").
 - **The identity step of `control_plane_db` still exists** and duplicates this file's logic, because a
   role imports no role. A test holds the constants they share equal. Retiring the step is its own change.
 - **The group is the reader's.** Any process on the host that runs as `mailsink` or as the reader's

@@ -28,12 +28,12 @@
 #   set, exit 3 (drift or an object to create) fails the plan. With it unset, the plan only shows the check's
 #   lines and an exit-code line; nothing in that plan fails it or records a problem, and a task that fails
 #   there prints one plain line that the list could not be read (README, "What a plan shows").
-# - Without either switch a plan says that it would run, with a debug line that is not a change.
+#   With the reconciler on and the check off, a plan says that it would run, with a debug line that is
+#   not a change.
 #
 # The hostnames and the tenant list are the play's own variables in the
 # owner's file for the host (the names the control_plane_db role takes), so the two roles read one
-# value and cannot disagree. Off unless control_plane_identity_enabled is set, or
-# control_plane_identity_check_supported is set for a plan.
+# value and cannot disagree. An apply runs nothing here unless control_plane_identity_enabled is set.
 
 - name: Run the identity reconciler when the host enables it, or check it in a plan on a supported image
   when: >-

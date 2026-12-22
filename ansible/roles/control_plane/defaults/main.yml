@@ -21,12 +21,12 @@ control_plane_allow_unhealthy_nextcloud: false
 # (control_plane_db_identity_hostnames) the reconciler is configured with.
 control_plane_identity_enabled: false
 
-# Whether the image the stack runs has the reconciler's --check (ghost-platform services/identity). Off, a
-# plan says the reconciler would run and runs nothing. On, a plan runs the read-only check, and with
-# control_plane_identity_enabled unset it only shows the check's lines and exit code: it never fails the
-# plan or records a problem. With control_plane_identity_enabled set, drift fails the plan. Set only with
-# the image pin that has --check.
-control_plane_identity_check_supported: false
+# Whether a plan runs the reconciler's read-only --check and prints what differs in the sign-in service.
+# On exactly while control_plane_identity_enabled is off, so the list can be read before the reconciler is
+# first run; it then never fails the plan and records no problem. With the reconciler on, the default is a
+# plan that runs nothing: with both on, a plan that finds an object to create is refused, so the apply
+# that would create it could never start. An image that lacks --check refuses the flag and reads nothing.
+control_plane_identity_check_supported: '{{ not (control_plane_identity_enabled | ansible.builtin.bool) }}'
 
 # Approval signing. Off unless the owner sets it for ops1. On, the role makes one
 # ed25519 key on the host, once, mounts it read-only into the provisioning service, and publishes its
