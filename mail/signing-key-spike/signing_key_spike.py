@@ -26,6 +26,7 @@ import smtplib
 import ssl
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 import uuid
@@ -307,14 +308,17 @@ def _signed_input(headers: Sequence[tuple[str, str]], sig_index: int, signed_nam
 
 def pem_public_key(private_pem: bytes, openssl: str = "openssl") -> tuple[int, int]:
     """The RSA public key of a PEM private key, read through openssl (the key never leaves memory)."""
-    result = subprocess.run(
-        [openssl, "pkey", "-in", "-", "-pubout", "-outform", "DER"],
-        input=private_pem,
-        capture_output=True,
-        check=False,
-    )
+    with tempfile.TemporaryDirectory(prefix="signspike-") as scratch:
+        key_path = Path(scratch) / "key.pem"
+        key_path.write_bytes(private_pem)
+        key_path.chmod(0o600)
+        result = subprocess.run(
+            [openssl, "pkey", "-in", str(key_path), "-pubout", "-outform", "DER"],
+            capture_output=True,
+            check=False,
+        )
     if result.returncode != 0:
-        message = "openssl could not read the public key"
+        message = f"openssl could not read the public key: {result.stderr.decode('utf-8', 'replace').strip()[-200:]}"
         raise RefusedError(message)
     return parse_rsa_spki(result.stdout)
 
