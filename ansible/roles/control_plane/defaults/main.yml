@@ -25,7 +25,7 @@ control_plane_identity_enabled: false
 # plan says the reconciler would run and runs nothing. On, a plan runs the read-only check, and with
 # control_plane_identity_enabled unset it only shows the check's lines and exit code: it never fails the
 # plan or records a problem. With control_plane_identity_enabled set, drift fails the plan. Set only with
-# the pin that has --check (shared-infra#1515).
+# the image pin that has --check.
 control_plane_identity_check_supported: false
 
 # Approval signing. Off unless the owner sets it for ops1. On, the role makes one
