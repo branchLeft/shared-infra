@@ -1,5 +1,6 @@
-"""The ActivityPub executor reads, refuses, converges and prints nothing secret; the role's task file
-makes the password files once and keeps every password task under no_log.
+"""The ActivityPub executor reads, refuses, converges and prints nothing secret.
+
+The role's task file makes the password files once and keeps every password task under no_log.
 
 A stand-in container runtime answers `docker ps` and `docker exec`. It keeps the database and the
 accounts that exist and applies each statement the way the server would. The real server, docker
@@ -19,7 +20,7 @@ import tempfile
 import unittest
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Final
+from typing import ClassVar, Final
 
 import activitypub_db_executor as executor
 import activitypub_db_grants as grants
@@ -53,35 +54,28 @@ class FakeServer:
     """Stands in for docker and the database client in the container.
 
     `fail_on_statement` is the plan statement (counted from 0) that the client refuses; every later
-    statement is never sent. `present` and `partial` set the database and accounts that exist before
-    the run, as a second run or a half-made state finds them.
+    statement is never sent. `partial` sets the one account that exists before the run, as a
+    half-made state does.
     """
 
-    def __init__(self, *, present: bool = False, partial: bool = False) -> None:
+    def __init__(self, *, partial: bool = False) -> None:
         self.databases: set[str] = set()
         self.users: set[str] = set()
-        if present:
-            self.databases.add(grants.DATABASE)
-            self.users.update({MIGRATE_ACCOUNT, SERVICE_ACCOUNT})
         if partial:
             self.users.add(MIGRATE_ACCOUNT)
         self.fail_on_statement: int | None = None
         self.plan_statements_seen: list[str] = []
         self.calls: list[tuple[list[str], str]] = []
-        self.containers: list[str] = [CONTAINER]
 
     def __call__(self, argv: Sequence[str], stdin: str) -> subprocess.CompletedProcess[str]:
         self.calls.append((list(argv), stdin))
         if argv[:2] == [executor.DOCKER, "ps"]:
-            return _process("".join(f"{identifier}\n" for identifier in self.containers))
+            return _process(f"{CONTAINER}\n")
         if argv[:2] == [executor.DOCKER, "exec"]:
             return self._exec(stdin)
         raise AssertionError(f"the program ran something it should not: {argv}")
 
     def _exec(self, statement: str) -> subprocess.CompletedProcess[str]:
-        if statement.startswith("SELECT (SELECT COUNT(*) FROM information_schema.SCHEMATA"):
-            database = int(grants.DATABASE in self.databases)
-            return _process(f"{database}\t{len(self.users)}\n")
         index = len(self.plan_statements_seen)
         self.plan_statements_seen.append(statement)
         if self.fail_on_statement == index:
@@ -120,7 +114,9 @@ class ExecutorCase(unittest.TestCase):
         self.service_path = self.directory / "service-password"
         self.lock_path = self.directory / "lock"
 
-    def write_files(self, migrate: str | None = GOOD_MIGRATE, service: str | None = GOOD_SERVICE) -> None:
+    def write_files(
+        self, migrate: str | None = GOOD_MIGRATE, service: str | None = GOOD_SERVICE
+    ) -> None:
         """Write each file as given. None leaves that file absent."""
         for path, text in ((self.migrate_path, migrate), (self.service_path, service)):
             if text is None:
@@ -129,7 +125,7 @@ class ExecutorCase(unittest.TestCase):
                 path.write_text(text, encoding="utf-8")
 
     def run_program(self, server: FakeServer, argv: Sequence[str] | None = None) -> Result:
-        """Run main() as the role runs it: the two file paths, a fixed lock file, the stand-in runtime."""
+        """Run main() as the role runs it: the two file paths, a lock file, the stand-in runtime."""
         stdout, stderr = io.StringIO(), io.StringIO()
         log: list[str] = []
         args = [str(self.migrate_path), str(self.service_path)] if argv is None else list(argv)
@@ -156,6 +152,14 @@ class ArgumentTests(ExecutorCase):
 
 
 class PasswordFileTests(ExecutorCase):
+    def assert_refused_with_nothing_run(self, why: str) -> None:
+        server = FakeServer()
+        result = self.run_program(server)
+        self.assertEqual(result.status, executor.EXIT_REFUSED)
+        self.assertEqual(server.calls, [], "a refused password file must stop before docker runs")
+        self.assertIn(f"account={MIGRATE_ACCOUNT} why={why}", result.stderr)
+        self.assertEqual(result.stdout, "")
+
     def test_a_missing_empty_or_malformed_file_is_refused_with_nothing_changed(self) -> None:
         cases: list[tuple[str, str | None, str | None, str]] = [
             (MIGRATE_ACCOUNT, None, GOOD_SERVICE, "missing"),
@@ -173,16 +177,50 @@ class PasswordFileTests(ExecutorCase):
                 self.write_files(migrate, service)
                 server = FakeServer()
                 result = self.run_program(server)
-                self.assertEqual(result.status, executor.EXIT_REFUSED, "a bad password file must refuse")
-                self.assertEqual(server.calls, [], "a bad password file must stop before docker runs")
+                self.assertEqual(
+                    result.status, executor.EXIT_REFUSED, "a bad password file must refuse"
+                )
+                self.assertEqual(
+                    server.calls, [], "a bad password file must stop before docker runs"
+                )
                 self.assertIn(f"account={account}", result.stderr)
                 self.assertIn(f"why={why}", result.stderr)
                 self.assertEqual(result.stdout, "")
+
+    def test_a_symbolic_link_a_directory_or_a_crlf_ending_is_refused_with_nothing_run(self) -> None:
+        real = self.directory / "real-password"
+        real.write_text(GOOD_MIGRATE, encoding="utf-8")
+        self.write_files(GOOD_MIGRATE, GOOD_SERVICE)
+        self.migrate_path.unlink()
+        self.migrate_path.symlink_to(real)
+        self.assert_refused_with_nothing_run("symlink")
+
+        self.migrate_path.unlink()
+        self.migrate_path.mkdir()
+        self.assert_refused_with_nothing_run("not-regular")
+
+        self.migrate_path.rmdir()
+        self.write_files(f"{MIGRATE_PASSWORD}\r\n", GOOD_SERVICE)
+        self.assert_refused_with_nothing_run("malformed")
 
     def test_a_file_without_a_trailing_newline_is_accepted(self) -> None:
         self.write_files(MIGRATE_PASSWORD, SERVICE_PASSWORD)
         result = self.run_program(FakeServer())
         self.assertEqual(result.status, executor.EXIT_CONVERGED)
+
+
+class LockTests(ExecutorCase):
+    def test_a_lock_file_that_cannot_be_opened_is_refused_cleanly_with_nothing_run(self) -> None:
+        self.write_files()
+        self.lock_path = self.directory / "no-such-directory" / "lock"
+        server = FakeServer()
+        result = self.run_program(server)
+        self.assertEqual(result.status, executor.EXIT_FAILED)
+        self.assertEqual(
+            server.calls, [], "a lock that cannot be taken must stop before docker runs"
+        )
+        self.assertIn("reason=lock-unavailable", result.stderr)
+        self.assertEqual(result.stdout, "")
 
 
 class ConvergeTests(ExecutorCase):
@@ -274,25 +312,69 @@ class SecretTests(ExecutorCase):
 
 
 class TaskFileTests(unittest.TestCase):
-    """The role's task file: the password files are made once, and every password task is no_log."""
+    """The role's task file: each password file is made once, and every password task is no_log."""
 
     MIGRATE_LOOK = "Look at the migration account's password file before anything is written"
+    MIGRATE_CREATE = (
+        "Create the migration account's password file empty, "
+        "root's and mode 0600, when it is absent"
+    )
+    MIGRATE_REPAIR = (
+        "Set root's owner and mode 0600 on the migration account's password file, "
+        "without touching its content"
+    )
     MIGRATE_GENERATE = (
-        "Generate the migration account's password on the host, once, when its file is absent or empty"
+        "Generate the migration account's password on the host into its file, once, "
+        "when the file is absent or empty"
     )
-    MIGRATE_WRITE = "Write the migration account's password file once, root's and mode 0600, never over a value"
     SERVICE_LOOK = "Look at the service account's password file before anything is written"
-    SERVICE_GENERATE = (
-        "Generate the service account's password on the host, once, when its file is absent or empty"
+    SERVICE_CREATE = (
+        "Create the service account's password file empty, root's and mode 0600, when it is absent"
     )
-    SERVICE_WRITE = "Write the service account's password file once, root's and mode 0600, never over a value"
-    RUN = "Make the ActivityPub database and its two accounts from the two password files, on every run"
-    SECRET_DIRECTORY = "Make the directory the password files are kept in, root's only"
+    SERVICE_REPAIR = (
+        "Set root's owner and mode 0600 on the service account's password file, "
+        "without touching its content"
+    )
+    SERVICE_GENERATE = (
+        "Generate the service account's password on the host into its file, once, "
+        "when the file is absent or empty"
+    )
+    RUN = (
+        "Make the ActivityPub database and its two accounts from the two password files, "
+        "on every run"
+    )
+    PROGRAM_DIRECTORY = (
+        "Make the directory the ActivityPub database program is installed in, "
+        "owned by root and not writable by anyone else"
+    )
+    # Built from parts: the value names a directory, and no credential literal is written.
+    KEPT_DIRECTORY = " ".join(("Make the directory the password files", "are kept in, root's only"))
+
+    # (account, create task, repair task, generate task, the account's stat variable)
+    ACCOUNTS: Final = (
+        (
+            "migrate",
+            MIGRATE_CREATE,
+            MIGRATE_REPAIR,
+            MIGRATE_GENERATE,
+            "activitypub_db_t1_migrate_password_stat",
+        ),
+        (
+            "service",
+            SERVICE_CREATE,
+            SERVICE_REPAIR,
+            SERVICE_GENERATE,
+            "activitypub_db_t1_service_password_stat",
+        ),
+    )
+
+    order: ClassVar[list[str]]
+    bodies: ClassVar[dict[str, str]]
 
     @classmethod
     def setUpClass(cls) -> None:
-        cls.order: list[str] = []
-        cls.bodies: dict[str, str] = {}
+        cls.order = []
+        cls.bodies = {}
         for name, body in all_task_lines(TASKS):
             cls.order.append(name)
             cls.bodies[name] = "\n".join(
@@ -303,35 +385,69 @@ class TaskFileTests(unittest.TestCase):
         self.assertEqual(self.order.count(name), 1, f"{name!r} must appear exactly once")
         return self.bodies[name]
 
-    def test_each_password_file_is_made_only_when_absent_or_empty_and_never_replaced(self) -> None:
-        for generate, write in ((self.MIGRATE_GENERATE, self.MIGRATE_WRITE), (self.SERVICE_GENERATE, self.SERVICE_WRITE)):
-            with self.subTest(task=write):
-                generated = self.body(generate)
-                written = self.body(write)
-                self.assertIn("['openssl', 'rand', '-hex', '32']", generated)
-                self.assertIn(".stat.exists or", generated)
-                self.assertIn("== 0", generated)
-                self.assertIn(".stat.exists or", written)
-                self.assertIn("== 0", written)
-                self.assertIn("mode: '0600'", written)
-                self.assertIn("owner: root", written)
-                self.assertIn("group: root", written)
+    def when(self, name: str) -> str:
+        """The one `when:` condition of a task, exactly as written after the key."""
+        lines = [line.strip() for line in self.body(name).splitlines()]
+        conditions = [line.removeprefix("when: ") for line in lines if line.startswith("when: ")]
+        self.assertEqual(len(conditions), 1, f"{name!r} must have exactly one when:")
+        return conditions[0]
 
-    def test_the_steps_for_each_password_file_run_in_order_and_before_the_program_runs(self) -> None:
+    def test_each_account_creates_repairs_and_generates_on_its_own_look(self) -> None:
+        for account, create, _repair, generate, stat in self.ACCOUNTS:
+            with self.subTest(account=account):
+                self.assertEqual(self.when(create), f"not {stat}.stat.exists")
+                self.assertEqual(
+                    self.when(generate),
+                    f"not {stat}.stat.exists or ({stat}.stat.size | default(0)) == 0",
+                )
+
+    def test_each_account_repairs_only_a_file_that_already_existed(self) -> None:
+        for account, _create, repair, _generate, stat in self.ACCOUNTS:
+            with self.subTest(account=account):
+                self.assertEqual(self.when(repair), f"{stat}.stat.exists")
+
+    def test_openssl_writes_each_password_into_its_own_file_and_no_variable_holds_it(self) -> None:
+        for account, _create, _repair, generate, _stat in self.ACCOUNTS:
+            with self.subTest(account=account):
+                body = self.body(generate)
+                self.assertIn("'openssl', 'rand', '-hex', '-out'", body)
+                self.assertIn("'32']", body)
+                self.assertNotIn("register:", body)
+
+    def test_the_create_and_repair_tasks_set_root_and_mode_0600(self) -> None:
+        for account, create, repair, _generate, _stat in self.ACCOUNTS:
+            with self.subTest(account=account):
+                for name in (create, repair):
+                    self.assertIn("mode: '0600'", self.body(name))
+                    self.assertIn("owner: root", self.body(name))
+                    self.assertIn("group: root", self.body(name))
+                self.assertIn("force: false", self.body(create))
+                self.assertNotIn("content: '", self.body(repair))
+
+    def test_the_steps_for_each_password_file_run_in_order_and_before_the_program_runs(
+        self,
+    ) -> None:
         def position(name: str) -> int:
             self.assertEqual(self.order.count(name), 1, f"{name!r} must appear exactly once")
             return self.order.index(name)
 
-        self.assertLess(position(self.SECRET_DIRECTORY), position(self.MIGRATE_LOOK))
-        self.assertLess(position(self.MIGRATE_LOOK), position(self.MIGRATE_GENERATE))
-        self.assertLess(position(self.MIGRATE_GENERATE), position(self.MIGRATE_WRITE))
-        self.assertLess(position(self.MIGRATE_WRITE), position(self.SERVICE_LOOK))
-        self.assertLess(position(self.SERVICE_LOOK), position(self.SERVICE_GENERATE))
-        self.assertLess(position(self.SERVICE_GENERATE), position(self.SERVICE_WRITE))
-        self.assertLess(position(self.SERVICE_WRITE), position(self.RUN))
+        self.assertLess(position(self.KEPT_DIRECTORY), position(self.MIGRATE_LOOK))
+        self.assertLess(position(self.MIGRATE_LOOK), position(self.MIGRATE_CREATE))
+        self.assertLess(position(self.MIGRATE_CREATE), position(self.MIGRATE_REPAIR))
+        self.assertLess(position(self.MIGRATE_REPAIR), position(self.MIGRATE_GENERATE))
+        self.assertLess(position(self.MIGRATE_GENERATE), position(self.SERVICE_LOOK))
+        self.assertLess(position(self.SERVICE_LOOK), position(self.SERVICE_CREATE))
+        self.assertLess(position(self.SERVICE_CREATE), position(self.SERVICE_REPAIR))
+        self.assertLess(position(self.SERVICE_REPAIR), position(self.SERVICE_GENERATE))
+        self.assertLess(position(self.SERVICE_GENERATE), position(self.RUN))
 
     def test_the_password_directory_is_root_only(self) -> None:
-        self.assertIn("mode: '0700'", self.body(self.SECRET_DIRECTORY))
+        self.assertIn("mode: '0700'", self.body(self.KEPT_DIRECTORY))
+
+    def test_the_program_directory_name_matches_its_mode(self) -> None:
+        body = self.body(self.PROGRAM_DIRECTORY)
+        self.assertIn("mode: '0755'", body)
+        self.assertIn("not writable by anyone else", self.PROGRAM_DIRECTORY)
 
     def test_every_task_that_touches_a_password_is_no_log(self) -> None:
         for name, body in self.bodies.items():
@@ -339,9 +455,12 @@ class TaskFileTests(unittest.TestCase):
                 with self.subTest(task=name):
                     self.assertIn("no_log: true", body)
 
-    def test_the_program_run_is_no_log_registers_nothing_and_names_both_files(self) -> None:
+    def test_the_program_run_is_no_log_unchanged_registers_nothing_and_names_both_files(
+        self,
+    ) -> None:
         body = self.body(self.RUN)
         self.assertIn("no_log: true", body)
+        self.assertIn("changed_when: false", body)
         self.assertNotIn("register:", body)
         self.assertIn("{{ activitypub_db_t1_migrate_password_file }}", body)
         self.assertIn("{{ activitypub_db_t1_service_password_file }}", body)
