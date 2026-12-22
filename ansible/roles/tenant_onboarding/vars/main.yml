@@ -33,7 +33,7 @@ tenant_onboarding_register_sha256: a214a4242883f32e4e9868995174f096ffc0ac54aaa4a
 # TENANT_UID_MIN to TENANT_UID_MAX), so no tenant holds it. The volume name is the renderer's
 # (render-core VERDICT_HOP_VOLUME) and is pinned by a test in tests/unit/test_verdict_hop.py.
 tenant_onboarding_hop_group: branchleft-verdict-hop
-tenant_onboarding_hop_gid: 31100
+tenant_onboarding_hop_gid: 31200
 tenant_onboarding_hop_volume: verdict-hop
 # Setgid, so a socket a sidecar makes in its directory takes the hop group. Owner root, group
 # the hop group, no access for others: the sidecar reaches it as a member of that group.
