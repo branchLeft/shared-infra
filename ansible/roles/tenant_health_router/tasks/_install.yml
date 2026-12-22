@@ -28,6 +28,30 @@
     file_type: file
   register: tenant_health_router_markers
 
+# find leaves hidden names out, which are the entry program's own lock and temporary files; so this
+# lists only the names the program writes plainly. No name is printed: tenant names are private.
+- name: List every name in the register that is not the bind address
+  ansible.builtin.find:
+    paths: '{{ tenant_health_router_register_dir }}'
+    file_type: any
+    excludes:
+      - '{{ tenant_health_router_bind_address_name }}'
+  register: tenant_health_router_register_names
+  no_log: true
+
+# A name this role does not know means the entry program changed how it names its markers, and the
+# marker search above would miss tenants. Stopping here keeps every running router up.
+- name: Refuse a register that holds a name this role does not recognise
+  ansible.builtin.assert:
+    that:
+      - >-
+        tenant_health_router_register_names.files | map(attribute='path') | map('basename')
+        | reject('match', tenant_health_router_marker_name_pattern) | list | length == 0
+      - tenant_health_router_register_names.files | rejectattr('isreg') | list | length == 0
+    fail_msg: 'tenant_health_router refused: the register holds a file this role does not recognise (rule: register-names).'
+    quiet: true
+  no_log: true
+
 - name: Read each claim's uid and app port
   ansible.builtin.slurp:
     src: '{{ item.path }}'
