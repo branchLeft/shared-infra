@@ -75,7 +75,7 @@
     # it by path and never finds itself.
     - name: Find the docker binary the proof calls
       when: not ansible_check_mode
-      ansible.builtin.shell: command -v docker
+      ansible.builtin.command: which docker
       register: backup_restore_docker_path
       changed_when: false
 
