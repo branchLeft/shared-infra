@@ -82,6 +82,8 @@ def reusable_version(
     if pins is not None and COMMIT_REUSABLE.fullmatch(uses) is not None:
         return pins.get(uses)
     return None
+
+
 # See check_delivery.comments.md, block 2.
 MIN_RELEASE = (1, 0, 23)
 # The first release whose plan job runs in the plan-environment input and whose drift check runs in
