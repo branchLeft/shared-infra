@@ -119,12 +119,9 @@ hetzner/README.md:
 hetzner/RUNBOOK-monitoring.md:
   - hetzner/provision/app-host-isolation.sh
   - hetzner/provision/branchleft_docker_user_policy.sh
-  - hetzner/provision/run-all.sh
   - mail/provision/30-deploy-stalwart.sh
-  - mail/provision/50-provision-mailboxes.sh
   - mail/provision/61-provision-blog-submission-credential.sh
   - mail/provision/64-provision-alerting-submission-credential.sh
-  - mail/provision/run-all.sh
 hetzner/RUNBOOK-nextcloud.md:
   - hetzner/provision/app-host-isolation.sh
 hetzner/RUNBOOK-provision-host.md:
