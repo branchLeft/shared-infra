@@ -896,7 +896,9 @@ describe('findLiveEntriesWithoutPageRule', () => {
       (entry) => entry.alertName
     );
     expect(exempt).toEqual(['TenantFailedUnsafe', 'ReadersCannotRead']);
-    expect(PAGE_REGISTER.find((entry) => entry.id === 'tier2-safety-match')?.ruleExemption).toBeUndefined();
+    expect(
+      PAGE_REGISTER.find((entry) => entry.id === 'tier2-safety-match')?.ruleExemption
+    ).toBeUndefined();
     for (const entry of PAGE_REGISTER) {
       expect(entry.ruleExemption ?? 'none').not.toMatch(/#\d|workspace/i);
     }
