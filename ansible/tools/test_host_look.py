@@ -6556,6 +6556,161 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class IdentityCountsTests(unittest.TestCase):
+    """The `identity-counts` check: how many organisations and people the sign-in service holds,
+    when they were made, and how many came through its own sign-up forms, as counts and dates.
+
+    Two fixed statements run in the database container, against the `zitadel` database's event log
+    (`eventstore.events2`). They select counts and dates only, so no name, login, id, domain or
+    payload can reach the output. A failed read, a missing table or an odd answer prints
+    `identity_counts_status: unreadable` and nothing else.
+    """
+
+    COUNTS_OUT = "2|1|2026-12-01T10:00:00Z|4|1|2026-12-10T09:00:00Z|1|1|2|2026-12-10T09:00:00Z"
+    DAYS_OUT = (
+        "2026-12-10 orgs=0 people=1 form=1\n"
+        "2026-12-03 orgs=1 people=0 form=1\n"
+        "2026-11-22 orgs=1 people=1 form=0"
+    )
+
+    def test_the_two_reads_are_fixed_argument_lists_into_the_zitadel_database(self) -> None:
+        for argv in (look.IDENTITY_COUNTS_ARGV, look.IDENTITY_DAYS_ARGV):
+            with self.subTest(argv=argv[-1][-40:]):
+                self.assertEqual(argv[:5], (look.DOCKER, "exec", "control-plane-db-1", "sh", "-c"))
+                self.assertIn("--dbname=zitadel", argv[5])
+                self.assertIn("default_transaction_read_only=on", argv[5])
+                self.assertIn('"$POSTGRES_PASSWORD"', argv[5])
+                self.assertIn("ON_ERROR_STOP=1", argv[5])
+                self.assertIn(argv, look.IDENTITY_DB_ARGVS)
+
+    def test_the_database_is_one_of_a_closed_set_of_two(self) -> None:
+        self.assertEqual(look.IDENTITY_DATABASES, frozenset({"portal", "zitadel"}))
+        for database in ("postgres", "template1", "", "zitadel; drop table x"):
+            with self.subTest(database=database), self.assertRaises(ValueError):
+                look._identity_db_argv("select 1", database)
+        self.assertIn("--dbname=portal", look._identity_db_argv("select 1", "portal")[5])
+
+    def test_the_queries_name_no_write_statement(self) -> None:
+        for query in (look.IDENTITY_COUNTS_QUERY, look.IDENTITY_DAYS_QUERY):
+            with self.subTest(query=query[:30]):
+                bare = re.sub(r"'[^']*'", "''", query)
+                writes = r"\b(insert|update|delete|alter|drop|grant|truncate|create)\b"
+                self.assertIsNone(re.search(writes, bare, re.I))
+
+    def test_the_queries_count_exactly_the_made_and_removed_events(self) -> None:
+        for event in (
+            "'org.added'",
+            "'org.removed'",
+            "'user.human.added'",
+            "'user.human.selfregistered'",
+            "'user.machine.added'",
+            "'user.removed'",
+        ):
+            with self.subTest(event=event):
+                self.assertIn(event, look.IDENTITY_COUNTS_QUERY)
+        self.assertIn("creator = 'LOGIN'", look.IDENTITY_COUNTS_QUERY)
+        self.assertIn("FROM eventstore.events2", look.IDENTITY_COUNTS_QUERY)
+        self.assertIn("interval '60 days'", look.IDENTITY_DAYS_QUERY)
+        self.assertIn("LIMIT 60", look.IDENTITY_DAYS_QUERY)
+
+    def test_the_answer_prints_counts_and_dates_only(self) -> None:
+        out = look.Out(look.SCHEMAS["identity-counts"])
+        look.fmt_identity_counts(
+            out,
+            (look.Raw(0, (self.COUNTS_OUT,)), look.Raw(0, tuple(self.DAYS_OUT.splitlines()))),
+        )
+        got = dict(allowed_lines("identity-counts", out.text()))
+        self.assertEqual(got["identity_counts_status"], "read")
+        self.assertEqual(got["identity_orgs_made"], "2")
+        self.assertEqual(got["identity_orgs_removed"], "1")
+        self.assertEqual(got["identity_orgs_last_made"], "2026-12-01T10:00:00Z")
+        self.assertEqual(got["identity_people_made"], "4")
+        self.assertEqual(got["identity_people_and_machines_removed"], "1")
+        self.assertEqual(got["identity_people_last_made"], "2026-12-10T09:00:00Z")
+        self.assertEqual(got["identity_machines_made"], "1")
+        self.assertEqual(got["identity_orgs_made_by_form"], "1")
+        self.assertEqual(got["identity_people_made_by_form"], "2")
+        self.assertEqual(got["identity_form_last_made"], "2026-12-10T09:00:00Z")
+        self.assertEqual(got["identity_day_01"], "2026-12-10 orgs=0 people=1 form=1")
+        self.assertEqual(got["identity_day_03"], "2026-11-22 orgs=1 people=1 form=0")
+        self.assertEqual(len(got), 11 + 3)
+
+    def test_no_made_event_prints_none_and_no_day_line(self) -> None:
+        out = look.Out(look.SCHEMAS["identity-counts"])
+        look.fmt_identity_counts(
+            out, (look.Raw(0, ("0|0|none|0|0|none|0|0|0|none",)), look.Raw(0, ()))
+        )
+        got = dict(allowed_lines("identity-counts", out.text()))
+        self.assertEqual(got["identity_orgs_made"], "0")
+        self.assertEqual(got["identity_orgs_last_made"], "none")
+        self.assertEqual(got["identity_form_last_made"], "none")
+        self.assertFalse(any(name.startswith("identity_day_") for name in got))
+
+    def test_a_failed_read_or_an_odd_answer_prints_unreadable_and_nothing_else(self) -> None:
+        cases = (
+            (look.Raw(1), look.Raw(0, ())),
+            (look.Raw(0, ('ERROR:  relation "eventstore.events2" does not exist',)), look.Raw(0, ())),
+            (look.Raw(0, ("2|1|2026-12-01|4",)), look.Raw(0, ())),
+            (look.Raw(0, (self.COUNTS_OUT,)), look.Raw(1)),
+            (look.Raw(0, (self.COUNTS_OUT,)), look.Raw(0, ("2026-12-10 orgs=x people=1 form=1",))),
+            (look.Raw(0, (self.COUNTS_OUT,)), look.Raw(0, ("2026-12-10 orgs=0 people=1",))),
+        )
+        for flags, days in cases:
+            with self.subTest(flags=flags.lines[:1], days=days.lines[:1]):
+                out = look.Out(look.SCHEMAS["identity-counts"])
+                look.fmt_identity_counts(out, (flags, days))
+                self.assertEqual(out.text(), "identity_counts_status: unreadable\n")
+
+    def test_more_than_sixty_day_lines_is_unreadable(self) -> None:
+        days = tuple(f"2026-12-{(d % 28) + 1:02d} orgs=1 people=0 form=0" for d in range(61))
+        out = look.Out(look.SCHEMAS["identity-counts"])
+        look.fmt_identity_counts(out, (look.Raw(0, (self.COUNTS_OUT,)), look.Raw(0, days)))
+        self.assertEqual(out.text(), "identity_counts_status: unreadable\n")
+
+    def test_sixty_day_lines_are_numbered_to_sixty(self) -> None:
+        days = tuple(f"2026-12-{(d % 28) + 1:02d} orgs=1 people=0 form=0" for d in range(60))
+        out = look.Out(look.SCHEMAS["identity-counts"])
+        look.fmt_identity_counts(out, (look.Raw(0, (self.COUNTS_OUT,)), look.Raw(0, days)))
+        got = dict(allowed_lines("identity-counts", out.text()))
+        self.assertIn("identity_day_60", got)
+        self.assertNotIn("identity_day_61", got)
+
+    def test_the_check_prints_only_allowed_fields_under_a_hostile_runner(self) -> None:
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if tuple(argv) == look.IDENTITY_COUNTS_ARGV:
+                return 0, self.COUNTS_OUT
+            if tuple(argv) == look.IDENTITY_DAYS_ARGV:
+                return 0, self.DAYS_OUT
+            return hostile_runner(argv, timeout)
+
+        text = look.run_check("identity-counts", runner, HostileFiles())
+        for word in PLANTS:
+            self.assertNotIn(word, text)
+        self.assertNotIn("fields_rejected", text)
+        self.assertEqual(len(allowed_lines("identity-counts", text)), 11 + 3)
+
+    def test_red_then_green_an_allowlist_that_takes_a_write_lets_it_through(self) -> None:
+        write = (
+            look.DOCKER,
+            "exec",
+            look.CONTROL_PLANE_DB_CONTAINER,
+            "sh",
+            "-c",
+            "psql -c 'delete from eventstore.events2'",
+        )
+        # Red: with the write in the allowlist, the write is accepted.
+        with mock.patch.object(look, "IDENTITY_DB_ARGVS", look.IDENTITY_DB_ARGVS | {write}):
+            look.assert_read_only(look.Run(write))
+        # Green: the real allowlist refuses it.
+        with self.assertRaises(look.NotReadOnly):
+            look.assert_read_only(look.Run(write))
+
+    def test_the_check_is_in_the_menu_table_the_schema_and_the_formatter_table(self) -> None:
+        self.assertIn("identity-counts", look.CHECKS)
+        self.assertIn("identity-counts", look.SCHEMAS)
+        self.assertIn("identity-counts", look.FORMATTERS)
+
+
 class HostAgeKeyTests(unittest.TestCase):
     """The host-age-key check prints the age public key only, and only when it is well formed."""
 
