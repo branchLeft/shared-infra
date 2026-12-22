@@ -1998,6 +1998,20 @@ class FrozenSettingTests(EntryTestCase):
         self.assertEqual(self.restack_with(env, size="small")[0], entry.EXIT_DONE)
         self.assertEqual(self.installed_env()["hostSettings__limits__members__max"], "25")
 
+    def test_the_federation_key_is_accepted_by_restack_and_its_sibling_is_refused(self) -> None:
+        # Guard: the federation key is restackable, so a restack may add it; a sibling switch
+        # that is not on the short list is still refused by name.
+        key = "hostSettings__limits__limitSocialWeb__disabled"
+        sibling = "hostSettings__limits__limitStripeConnect__disabled"
+        code, _out, _err = self.restack_with({**self.env, key: True})
+        self.assertEqual(code, entry.EXIT_DONE)
+        self.assertEqual(self.installed_env()[key], "true")
+        code, _out, err = self.restack_with({**self.env, key: True, sibling: True})
+        self.assertEqual(
+            (code, err),
+            (entry.EXIT_REFUSED, f"refused: frozen-setting\nsettings: {sibling}\n"),
+        )
+
     def test_equal_values_pass(self) -> None:
         self.assertEqual(self.restack_with(self.env)[0], entry.EXIT_DONE)
 
