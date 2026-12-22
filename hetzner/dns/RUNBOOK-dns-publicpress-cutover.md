@@ -45,8 +45,8 @@ takes it off the air.
 address (`<slug>.sites.publicpress.co.uk`). It is Hetzner only for the same
 reason, and the same rules apply to it. A name under `sites` with no record of
 its own is answered from it; a name with a record at or below it is not (see
-`zonecheck.md`, Wildcards). The table above, and every count below, is for the
-zone file as it is after this merge, with both Hetzner-only records in it.
+`zonecheck.md`, Wildcards). The table above and every count below include
+both Hetzner-only records.
 
 The apex SOA and NS are IONOS's own and are recorded in the transcript but not
 declared: Hetzner serves its own. That is the only difference in what resolves.
@@ -133,8 +133,7 @@ step 2 and this approval.
 
 Creating the zone and its records changes no resolution: the registry still
 points at IONOS until step 8. Expected in the apply job log: `Resources: 15
-created`. (Before `*.sites` was added this read 13 against a plan of 14; the
-apply line counts the same resources as the plan, so it is 15 now.) Then, from a network that does not intercept port 53 (see above),
+created`. Then, from a network that does not intercept port 53 (see above),
 read the nameservers Hetzner assigned (read only):
 
 ```bash
@@ -169,8 +168,6 @@ its defaults (found at the branchleft.co.uk cutover). Expected, and nothing else
 no differences: 14 rrsets, 145 names, 12 types, 7 servers; both controls caught
 ```
 
-(14 is the zone file's record sets, `start` and `*.sites` included; before `*.sites` it was 13. The 145 names do not change: `*.sites` is already probed.)
-
 and an empty line for the DS query (the zone is unsigned; a signed zone moved
 this way would fail validation everywhere). Any `DIFF`, `ERROR` or `CONTROL
 FAILED` is a stop.
@@ -178,7 +175,7 @@ FAILED` is a stop.
 ### 6. Count the records against the registrar's own listing
 
 In the IONOS panel, open **Domains & SSL → publicpress.co.uk → DNS** and check
-it lists exactly the 13 records in the table at the top that are not marked Hetzner only (the MX counts twice; `start` and `\*.sites` are not in the IONOS list, before or after this merge),
+it lists exactly the 13 records in the table at the top that are not marked Hetzner only (the MX counts twice),
 besides the NS records. **Any extra record is a stop**: add its name to
 `probe_names` in `hetzner/dns/publicpress.co.uk.json`, re-run the capture from a network that does not intercept port 53, which writes
 the verbose transcript to a temporary file and then the minimal form to the
@@ -274,7 +271,7 @@ stop: switch back under Rollback.
 
 ## Rollback
 
-1. Check the IONOS copy still holds all 12 registrar rrsets (every one but `start` and `\*.sites`, before or after this merge), from a network that does not
+1. Check the IONOS copy still holds all 12 registrar rrsets (every one but `start` and `\*.sites`), from a network that does not
    intercept port 53 (as in step 5). Every server is compared against the
    committed zone file, in step 5's shape: the four IONOS servers on the left,
    the three Hetzner servers on the right. The comparison needs two different
