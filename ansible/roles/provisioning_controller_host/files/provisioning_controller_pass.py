@@ -12,17 +12,13 @@ It holds no secret and reads none: the ledger and the state file hold identifier
 It prints identifiers, counts and exit codes, never the executor's output (the executor's streams
 go to the journal as they are). A refusal is a fixed code and a path.
 
-A run that exits 1 is not necessarily a failure: the executor exits 1 both when a step failed for
-good and when a step is only waiting for something outside the controller, such as an owner's
-first backup. The pass tells them apart from the state file the executor wrote during that run.
-The last record of the approval is `attempt-failed` and the step has waited no more than
-WAITING_LIMIT (36 hours), so the run is waiting. Any other last record, no new record at all, or a
-state file refused after the run, is stopped.
+The executor exits 1 both when a step failed for good and when one is only waiting, for up to
+WAITING_LIMIT, for something outside the controller. The state file tells them apart: see
+`_verdict`, and the role's README.
 
-Exit status: 0 when every pending approval's run completed, is only waiting, or there was none (or
-the ledger does not exist yet). 1 when a run has stopped (the next pass takes it up again), 3 when
-an input file is refused, 4 when the executor could not be started. An executor exit other than 0
-or 1 is a stopped run.
+Exit status: 0 when every pending run completed or is only waiting, or none is pending; 1 when a
+run has stopped (the next pass takes it up again); 3 when an input file is refused; 4 when the
+executor could not be started.
 """
 
 import argparse
