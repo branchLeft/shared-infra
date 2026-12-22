@@ -95,6 +95,38 @@ class ReturnPathMainTests(unittest.TestCase):
         create.assert_not_called()
         record.assert_not_called()
 
+    def test_from_scratch_an_absent_return_path_domain_skips_it_and_the_run_goes_on(self):
+        # A rebuilt host: trypublicpress.co.uk has no Domain object yet. The main-domain mailboxes
+        # and every role forward still run, nothing is created on the absent domain, and the run exits 0.
+        sieve_locals = []
+
+        def domain_id(auth, name):
+            if name == pm.MAIL_DOMAIN:
+                return self.MAIN_ID
+            raise pm.DomainAbsent(name)
+
+        def sieve(auth, local, account_id, domain=None):
+            sieve_locals.append(local)
+            return False
+
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out, \
+             mock.patch.object(pm, "_load_admin_credentials", return_value=("admin", "s")), \
+             mock.patch.object(pm, "_get_domain_id", side_effect=domain_id), \
+             mock.patch.object(pm, "_get_existing_account_names", return_value={}), \
+             mock.patch.object(pm, "_load_recorded_secrets", return_value={}), \
+             mock.patch.object(pm, "_record_mailbox_secret") as record, \
+             mock.patch.object(pm, "_create_account", return_value="new-id") as create, \
+             mock.patch.object(pm, "_reconcile_role_sieve_script", side_effect=sieve):
+            result = pm.main()
+
+        self.assertEqual(result, 0)
+        created = [c.args[1] for c in create.call_args_list]
+        self.assertEqual(sorted(created), sorted(MAILBOXES))
+        self.assertNotIn("outcomes", created)
+        self.assertFalse(any("outcomes" in c.args[0] for c in record.call_args_list))
+        self.assertEqual(sieve_locals, list(ROLE_ADDRESSES))
+        self.assertIn("skipped outcomes@trypublicpress.co.uk", out.getvalue())
+
     def test_dmarc_is_a_mailbox_and_not_a_role_address(self):
         # The owner's ruling on DMARC reports: they are kept apart from
         # people's mail, and rob@ is not on the path. A role address gets a
@@ -853,7 +885,12 @@ class CommandLineTests(unittest.TestCase):
         import sys
 
         # Not -I: the script imports its sibling modules, which -I would hide from sys.path.
-        env = {"PATH": os.environ.get("PATH", ""), "STALWART_CREDENTIALS_PATH": "/nonexistent/creds"}
+        # No bytecode next to the sources: the sibling import would write __pycache__ into this tree.
+        env = {
+            "PATH": os.environ.get("PATH", ""),
+            "STALWART_CREDENTIALS_PATH": "/nonexistent/creds",
+            "PYTHONDONTWRITEBYTECODE": "1",
+        }
         return subprocess.run(
             [sys.executable, self.SCRIPT, *args],
             capture_output=True, text=True, env=env, timeout=30,

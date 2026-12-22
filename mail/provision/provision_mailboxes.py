@@ -205,12 +205,16 @@ def _record_mailbox_secret(local: str, secret: str) -> None:
     os.chmod(MAILBOX_CREDENTIALS_PATH, 0o600)
 
 
+class DomainAbsent(RuntimeError):
+    """The named domain has no Domain object on the server yet."""
+
+
 def _get_domain_id(auth: tuple[str, str], domain_name: str) -> str:
     domains = _jmap_call(auth, "x:Domain/get", {})["list"]
     for domain in domains:
         if domain["name"] == domain_name:
             return domain["id"]
-    raise RuntimeError(
+    raise DomainAbsent(
         f"no Domain object named {domain_name!r} -- expected configure_stalwart.py's "
         "bootstrap/reconciliation to have already created it"
     )
@@ -375,8 +379,18 @@ def main(target: tuple[str, str] | None = None) -> int:
 
     account_ids = _reconcile_accounts(auth, domain_id)
 
-    return_path_domain_id = _get_domain_id(auth, RETURN_PATH_DOMAIN)
-    _reconcile_accounts(auth, return_path_domain_id, (RETURN_PATH_MAILBOX,), RETURN_PATH_DOMAIN)
+    # The return path's domain is created by provision_sending_domain.py, which is run by hand.
+    # On a from-scratch host it is absent here: say so, create nothing there, and go on, so the
+    # forwards and the later steps still run. Run this step again once the domain exists.
+    try:
+        return_path_domain_id = _get_domain_id(auth, RETURN_PATH_DOMAIN)
+    except DomainAbsent:
+        print(
+            f"provision_mailboxes: skipped {RETURN_PATH_MAILBOX}@{RETURN_PATH_DOMAIN}: the domain "
+            "does not exist yet (provision_sending_domain.py creates it); run this step again after it"
+        )
+    else:
+        _reconcile_accounts(auth, return_path_domain_id, (RETURN_PATH_MAILBOX,), RETURN_PATH_DOMAIN)
 
     changed = False
     for local in ROLE_ADDRESSES:
