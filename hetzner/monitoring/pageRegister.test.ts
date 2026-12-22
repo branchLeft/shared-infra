@@ -891,11 +891,12 @@ describe('findLiveEntriesWithoutPageRule', () => {
     expect(findLiveEntriesWithoutPageRule(renderAlertRules(), PAGE_REGISTER)).toEqual([]);
   });
 
-  it('gives each of the three live Alertmanager entries a named exemption today, since no rule raises them', () => {
+  it('gives the two live entries with no rule a named exemption, and the tier-two entry none', () => {
     const exempt = PAGE_REGISTER.filter((entry) => entry.ruleExemption !== undefined).map(
       (entry) => entry.alertName
     );
-    expect(exempt).toEqual(['TierTwoSafetyMatch', 'TenantFailedUnsafe', 'ReadersCannotRead']);
+    expect(exempt).toEqual(['TenantFailedUnsafe', 'ReadersCannotRead']);
+    expect(PAGE_REGISTER.find((entry) => entry.id === 'tier2-safety-match')?.ruleExemption).toBeUndefined();
     for (const entry of PAGE_REGISTER) {
       expect(entry.ruleExemption ?? 'none').not.toMatch(/#\d|workspace/i);
     }
