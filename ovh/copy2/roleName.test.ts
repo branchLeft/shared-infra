@@ -1,33 +1,37 @@
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-
 import { describe, expect, it } from 'vitest';
 
 import { OBJECT_STORE_ROLE } from './stack';
 
 /**
- * The provider rejects a role name it does not list: the ovh provider's User resource
- * resolves roleNames against the project's roles and fails the create when one is unknown.
- * The lock probe's run of 22 Nov failed on exactly that. Read the valid names from the
- * provider's own documentation, the copy in the installed package, so a typo cannot pass.
+ * Role names copied from the provider's own docs, `role_names` in
+ * https://github.com/ovh/terraform-provider-ovh/blob/v2.22.0/docs/resources/cloud_project_user.md
+ * The generated Pulumi `user.d.ts` is not the source: it camel-cases these names, and the
+ * provider refuses the camel-cased form.
  */
-const PROVIDER_DOC = join(
-  __dirname,
-  'node_modules',
-  '@ovhcloud',
-  'pulumi-ovh',
-  'cloudproject',
-  'user.d.ts'
-);
+const PROVIDER_ROLES: readonly string[] = [
+  'administrator',
+  'ai_training_operator',
+  'ai_training_read',
+  'authentication',
+  'backup_operator',
+  'compute_operator',
+  'image_operator',
+  'infrastructure_supervisor',
+  'key-manager_operator',
+  'key-manager_read',
+  'load-balancer_operator',
+  'network_operator',
+  'network_security_operator',
+  'objectstore_operator',
+  'volume_operator',
+];
 
 describe('OBJECT_STORE_ROLE', () => {
-  it('is one of the role names the provider lists for a user', () => {
-    const doc = readFileSync(PROVIDER_DOC, 'utf8');
-    const listed = doc
-      .split('\n')
-      .map((line) => line.match(/^\s*\*\s+-\s+(\S+)\s*$/)?.[1])
-      .filter((name): name is string => name !== undefined);
-    expect(listed.length).toBeGreaterThan(5);
-    expect(listed).toContain(OBJECT_STORE_ROLE);
+  it('is one of the role names the provider lists', () => {
+    expect(PROVIDER_ROLES).toContain(OBJECT_STORE_ROLE);
+  });
+
+  it('is written as the provider writes it: lower-case with underscores', () => {
+    expect(OBJECT_STORE_ROLE).toMatch(/^[a-z]+(_[a-z]+)+$/);
   });
 });

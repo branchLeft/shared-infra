@@ -44,10 +44,11 @@ def urn(kind: str, name: str) -> str:
 def ok_send(
     method: str, url: str, headers: Mapping[str, str], body: bytes | None
 ) -> tuple[int, str]:
-    """The OVH token and role read both succeed: no network in the tests."""
+    """The OVH token and role read both succeed, and the project lists the stack's role:
+    no network in the tests."""
     if method == "POST":
         return 200, json.dumps({"access_token": "token-value-0001"})
-    return 200, "[]"
+    return 200, json.dumps(["objectstore_operator"])
 
 
 class FakePulumi:

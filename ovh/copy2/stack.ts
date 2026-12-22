@@ -12,9 +12,13 @@ import { assertProject, PROJECT_ENV } from './projectGuard';
 
 /**
  * The role OVHcloud documents for a user that works with Object Storage. The
- * user's actual reach is the S3 policy attached to it, not this role.
+ * user's actual reach is the S3 policy attached to it, not this role. The name
+ * is the provider's own value, lower snake case, as listed in the provider's
+ * docs at v2.22.0 (https://github.com/ovh/terraform-provider-ovh/blob/v2.22.0/docs/resources/cloud_project_user.md,
+ * `role_names`). The generated Pulumi `user.d.ts` cannot be used as the source:
+ * its doc generator camel-cases the names, which the provider then refuses.
  */
-export const OBJECT_STORE_ROLE = 'objectstoreOperator';
+export const OBJECT_STORE_ROLE = 'objectstore_operator';
 
 const SUFFIX = /^[a-z0-9][a-z0-9-]{0,19}$/;
 
