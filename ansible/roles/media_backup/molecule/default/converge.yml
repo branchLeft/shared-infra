@@ -26,12 +26,6 @@
       changed_when: false
       when: not ansible_check_mode
 
-    - name: Remove the manifest signing key, as it is before the owner acts
-      ansible.builtin.file:
-        path: /etc/branchleft/media-backup-manifest-signing-key
-        state: absent
-      changed_when: false
-
     # Molecule links the role under its namespace and name, the namespace from
     # galaxy_info in meta/main.yml. The include carries no no_log: the role's own
     # tasks must be the ones that keep the values out of the log.
@@ -85,7 +79,9 @@
     - name: Place each file the owner places, then enable the timer
       when: not ansible_check_mode
       block:
-        - name: Place stand-in settings, folders and signing key
+        # The signing key is not placed here: the role makes it on the host, so the
+        # enable below runs against the key the role itself made.
+        - name: Place stand-in settings and folders
           ansible.builtin.copy:
             content: '{{ media_backup_test_placeholder }}'
             dest: '{{ item.path }}'
@@ -97,9 +93,6 @@
               group: root
               mode: '0600'
             - path: /etc/branchleft/backup-worker-media-folders
-              group: backup-worker
-              mode: '0640'
-            - path: /etc/branchleft/media-backup-manifest-signing-key
               group: backup-worker
               mode: '0640'
           loop_control:

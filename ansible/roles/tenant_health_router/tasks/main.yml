@@ -17,3 +17,7 @@
 # every router is stopped and its files removed.
 - name: Stop the routers that are no longer wanted
   ansible.builtin.include_tasks: _retire.yml
+
+# Last in the role: a router not active after its start stops the play here, after this role's own work.
+- name: Refuse a tenant router that is not active after its start
+  ansible.builtin.include_tasks: _refuse.yml

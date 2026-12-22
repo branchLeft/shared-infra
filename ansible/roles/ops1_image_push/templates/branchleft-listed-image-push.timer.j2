@@ -1,0 +1,9 @@
+[Unit]
+Description=Send the listed images to demo1 hourly (off while the list is empty)
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+
+[Install]
+WantedBy=timers.target

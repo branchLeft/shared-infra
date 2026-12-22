@@ -150,6 +150,77 @@
   no_log: true
   diff: false
 
+# The manifest signing key is made on the host, once, and never leaves it (IAC-4), so
+# the owner no longer runs ssh-keygen by hand. The package that provides ssh-keygen is
+# installed first: the role does not assume a host or test image already has it.
+- name: Install ssh-keygen, the key tool
+  ansible.builtin.apt:
+    name: '{{ media_backup_ssh_package }}'
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+  when: not ansible_check_mode
+
+# The arguments are a list, not a shell line, and the command runs only while the key
+# is absent, so an existing key is never replaced. The private half is root-owned; the
+# next task sets its group.
+- name: Make the manifest signing key on the host when it is absent
+  ansible.builtin.command:
+    argv:
+      - ssh-keygen
+      - -q
+      - -t
+      - ed25519
+      - -N
+      - ''
+      - -C
+      - branchleft media-backup manifest
+      - -f
+      - '{{ media_backup_signing_key_file }}'
+    creates: '{{ media_backup_signing_key_file }}'
+
+# The service account reads the key through its group and no one else may, set on
+# every run. Check mode makes no key, so the file is skipped there.
+- name: Set the owner, group and mode of the manifest signing key
+  ansible.builtin.file:
+    path: '{{ media_backup_signing_key_file }}'
+    state: file
+    owner: root
+    group: '{{ media_backup_account }}'
+    mode: '0640'
+  when: not ansible_check_mode
+
+# The public half is the file ssh-keygen writes beside the key when it makes it, at the
+# fixed path. It is not derived again: ssh-keygen -y refuses a private key the service
+# account can read (mode 0640, "bad permissions"), so it cannot run after the key is
+# set up. The role only refuses a key with no public half, and sets that file root 0644.
+# The private half is never printed or copied.
+- name: Look for the public half beside the manifest signing key
+  ansible.builtin.stat:
+    path: '{{ media_backup_signing_public_file }}'
+    get_checksum: false
+  register: media_backup_signing_public_stat
+
+- name: Refuse a signing key with no public half beside it
+  ansible.builtin.assert:
+    that:
+      - media_backup_signing_public_stat.stat.exists
+    quiet: true
+    fail_msg: >-
+      The manifest signing key has no public half at {{ media_backup_signing_public_file }}.
+      Nothing was changed. Restore that file from the backup; do not remove the key, because a
+      new key would orphan every manifest signed by the old one.
+  when: not ansible_check_mode
+
+- name: Publish the public half of the manifest signing key, root-owned and world-readable
+  ansible.builtin.file:
+    path: '{{ media_backup_signing_public_file }}'
+    state: file
+    owner: root
+    group: root
+    mode: '0644'
+  when: not ansible_check_mode
+
 # The stat comes first because check mode creates nothing, so a file still
 # absent there is skipped.
 - name: Look at each owner-placed file before its attributes are set

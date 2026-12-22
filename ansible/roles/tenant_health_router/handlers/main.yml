@@ -5,6 +5,10 @@
 
 # A running router keeps the code and env it started with, so a changed program or env file
 # restarts each tenant's router. Skipped in check mode only, which writes nothing to restart.
+# failed_when is off: a router that will not restart is named by the read after the start, and the refusal
+# (tasks/_refuse.yml, rule: router-active) stops the play at the end of this role. A failure here would
+# stop the play before that. This handler is flushed by any later role's flush_handlers too, and it never
+# fails, so that flush cannot stop anything.
 - name: Restart the tenant health routers
   ansible.builtin.systemd_service:
     name: 'branchleft-tenant-health@{{ item.uid }}.service'
@@ -12,4 +16,6 @@
   loop: '{{ tenant_health_router_claims | default([]) }}'
   loop_control:
     label: claim
+  failed_when: false
   when: not ansible_check_mode
+  no_log: true

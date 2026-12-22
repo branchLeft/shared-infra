@@ -36,13 +36,15 @@ HOST_INPUT_NAMES = (
     PREFIX + "demo_tenant_owner_email",
 )
 
-# The database source's inputs, as the owner sets them with the switch on. The password file is the
-# role's default path, so it is not repeated here.
+# The database source's values with the switch on, as a play that read them would hold them. The
+# host is a network name here so that the verified-TLS branch of the template is tested too; the
+# socket directory's own case has its own test.
 DATABASE_ON: dict[str, object] = {
     PREFIX + "database_enabled": True,
     PREFIX + "database_host": "db.internal.example",
     PREFIX + "database_name": "portal",
     PREFIX + "database_user": "portal_controller",
+    PREFIX + "database_password_file": "/made/up/login-password",
 }
 
 # The keys the controller's run configuration accepts, copied from `runConfig.ts` and
@@ -59,6 +61,7 @@ TOP_KEYS = {
     "sshEntry",
     "dbEntry",
     "edgeEntry",
+    "backupEnrolDir",
     "retry",
     "reportTimeoutMs",
 }
@@ -105,14 +108,27 @@ def _resolve(env: jinja2.Environment, value: object, scope: dict[str, object]) -
     return value
 
 
-def role_vars() -> dict[str, object]:
-    """Return the role's fixed variables with every reference to another resolved."""
+def role_vars(outside: dict[str, object] | None = None) -> dict[str, object]:
+    """Return the role's fixed variables with every reference to another resolved.
+
+    `outside` is what the roles that ran earlier in the play hold (the database switch, the socket
+    directory and the login's password file are theirs), so a test can play the switch on.
+    """
     raw = cast(dict[str, object], load_yaml(ROLE / "vars" / "main.yml"))
     defaults = cast(dict[str, object], load_yaml(ROLE / "defaults" / "main.yml"))
     env = jinja2.Environment(undefined=jinja2.StrictUndefined)  # noqa: S701 - the output is text, never HTML
-    merged: dict[str, object] = {**defaults, **raw}
+    # Ansible's own filter, as the role's switch reads it. Rendered text, so "False" is false.
+    env.filters["ansible.builtin.bool"] = lambda v: str(v).strip().lower() in ("true", "yes", "1")
+    templates: dict[str, object] = {**(outside or {}), **defaults, **raw}
+    merged: dict[str, object] = dict(templates)
+    # Each pass renders the variable's own text against the last pass's values, so a value that
+    # follows another one that follows a third settles in as many passes as the chain is long.
     for _ in range(5):
-        merged = {k: _resolve(env, v, merged) for k, v in merged.items()}
+        merged = {k: _resolve(env, templates[k], merged) for k in templates}
+    # The switch is read from another role's name and rendered to text above; the role's tests
+    # want the boolean the play would hold.
+    switch = PREFIX + "database_enabled"
+    merged[switch] = str(merged[switch]).strip().lower() == "true"
     return merged
 
 
@@ -481,6 +497,18 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config["approvalsFile"], values[PREFIX + "approvals_file"])
         self.assertEqual(config["registerFile"], values[PREFIX + "register_file"])
 
+    def test_the_backup_enrolment_is_off_in_the_config_unless_the_one_switch_is_on(self) -> None:
+        self.assertNotIn("backupEnrolDir", self.rendered())
+        self.assertNotIn("backupEnrolDir", self.rendered({"tenant_backup_enrol_enabled": False}))
+        on = self.rendered({"tenant_backup_enrol_enabled": True})
+        self.assertEqual(on["backupEnrolDir"], "/var/lib/branchleft/backup-enrol")
+        self.assertTrue(set(on) <= TOP_KEYS)
+
+    def test_the_unit_may_write_only_the_requests_directory_of_the_exchange(self) -> None:
+        text = SERVICE.read_text(encoding="utf-8")
+        self.assertIn("ReadWritePaths=-/var/lib/branchleft/backup-enrol/requests\n", text)
+        self.assertNotRegex(text, r"ReadWritePaths=-?/var/lib/branchleft/backup-enrol(/results)?\n")
+
     def test_switched_on_the_config_names_the_database_and_neither_file(self) -> None:
         values = role_vars()
         config = self.rendered(DATABASE_ON)
@@ -493,7 +521,7 @@ class ConfigTests(unittest.TestCase):
                 "port": values[PREFIX + "database_port"],
                 "name": DATABASE_ON[PREFIX + "database_name"],
                 "user": DATABASE_ON[PREFIX + "database_user"],
-                "passwordFile": values[PREFIX + "database_password_file"],
+                "passwordFile": values[PREFIX + "database_password_runtime_path"],
                 "tls": {},
             },
         )
@@ -541,7 +569,11 @@ class ConfigTests(unittest.TestCase):
         self.assertTrue(set(config) <= TOP_KEYS)
         ssh = cast(dict[str, object], config["sshEntry"])
         self.assertTrue(set(ssh) <= SSH_KEYS)
-        self.assertEqual(set(cast(dict[str, object], ssh["inputs"])), SSH_INPUT_KEYS)
+        # ownersFile is named only while its gate is on (vars/main.yml),
+        # so the expected set follows it.
+        gate_on = role_vars()[PREFIX + "owners_key_enabled"] is True
+        expected = SSH_INPUT_KEYS | ({"ownersFile"} if gate_on else set())
+        self.assertEqual(set(cast(dict[str, object], ssh["inputs"])), expected)
         for spec in cast(dict[str, dict[str, object]], config["hosts"]).values():
             self.assertTrue(set(spec) <= HOST_KEYS)
 
@@ -679,6 +711,119 @@ def refuses(task: dict[str, object], scope: dict[str, object]) -> bool:
         [str(that)] if isinstance(that, str) else [str(s) for s in cast(list[object], that)]
     )
     return not all(bool(env.compile_expression(s)(**scope)) for s in statements)
+
+
+# What control_plane_db and control_plane hold when the one switch is on: read by this role by name.
+SWITCH_ON_OUTSIDE: dict[str, object] = {
+    "control_plane_db_controller_enabled": True,
+    "control_plane_controller_socket_dir": "/var/lib/example/socket-dir",
+    "control_plane_db_controller_credential_file": "/etc/example/login-password",
+}
+RUNTIME_DIR = "/run/credentials/provisioning-controller.service/"
+
+
+class OneSwitchTests(unittest.TestCase):
+    """The database switch is the one in control_plane_db, and off it renders nothing new."""
+
+    def test_the_roles_own_switch_is_off_with_no_other_role_in_the_play(self) -> None:
+        values = role_vars()
+        self.assertIs(False, values[PREFIX + "database_enabled"])
+        for name in ("host", "name", "user", "password_file"):
+            self.assertEqual("", values[PREFIX + "database_" + name], name)
+
+    def test_with_the_one_switch_on_every_connection_value_follows_it(self) -> None:
+        values = role_vars(SWITCH_ON_OUTSIDE)
+        self.assertIs(True, values[PREFIX + "database_enabled"])
+        self.assertEqual(values[PREFIX + "database_host"], "/var/lib/example/socket-dir")
+        self.assertEqual(values[PREFIX + "database_name"], "portal")
+        self.assertEqual(values[PREFIX + "database_user"], "portal_controller_login")
+        self.assertEqual(values[PREFIX + "database_password_file"], "/etc/example/login-password")
+
+    def test_the_switch_on_with_a_maker_missing_leaves_a_value_empty_and_the_role_refuses(
+        self,
+    ) -> None:
+        values = role_vars({"control_plane_db_controller_enabled": True})
+        self.assertEqual("", values[PREFIX + "database_host"])
+        self.assertEqual("", values[PREFIX + "database_password_file"])
+        scope = {
+            **values,
+            "provisioning_controller_host_database_secret_stat": {
+                "stat": {"exists": True, "isreg": True}
+            },
+        }
+        refusing = [task for task in database_refusals() if refuses(task, scope)]
+        self.assertEqual(2, len(refusing))
+
+    def test_a_socket_directory_names_tls_off_and_the_credential_copy_the_unit_hands_it(
+        self,
+    ) -> None:
+        values = role_vars(SWITCH_ON_OUTSIDE)
+        config = ConfigTests.rendered(
+            {
+                PREFIX + "database_enabled": True,
+                PREFIX + "database_host": values[PREFIX + "database_host"],
+                PREFIX + "database_name": values[PREFIX + "database_name"],
+                PREFIX + "database_user": values[PREFIX + "database_user"],
+            }
+        )
+        database = cast(dict[str, object], config["database"])
+        self.assertEqual("off", database["tls"])
+        self.assertEqual(
+            RUNTIME_DIR + str(values[PREFIX + "database_credential_id"]), database["passwordFile"]
+        )
+        self.assertEqual(
+            values[PREFIX + "database_password_runtime_path"], database["passwordFile"]
+        )
+        self.assertTrue(set(config) <= TOP_KEYS)
+
+    def test_a_network_host_keeps_verified_tls(self) -> None:
+        database = cast(dict[str, object], ConfigTests.rendered(DATABASE_ON)["database"])
+        self.assertEqual({}, database["tls"])
+
+    def test_the_service_unit_itself_knows_nothing_of_the_database(self) -> None:
+        text = SERVICE.read_text(encoding="utf-8")
+        for word in ("database", "LoadCredential=database", "control-plane"):
+            self.assertNotIn(word, text)
+        # The ssh key's own credential line is the only LoadCredential, as before.
+        self.assertEqual(1, text.count("LoadCredential="))
+
+    def test_the_drop_in_is_installed_only_while_on_and_removed_while_off(self) -> None:
+        by_name = {str(t["name"]): t for t in tasks()}
+        install = by_name[
+            "Install the drop-in that hands the controller its database login's password file"
+        ]
+        remove = by_name["Remove the drop-in on a host where the database switch is off"]
+        copy = cast(dict[str, object], install["ansible.builtin.copy"])
+        self.assertEqual(install["when"], "provisioning_controller_host_database_enabled")
+        self.assertIs(False, install["diff"])
+        self.assertEqual(remove["when"], "not provisioning_controller_host_database_enabled")
+        self.assertEqual(
+            cast(dict[str, object], remove["ansible.builtin.file"]),
+            {"path": "{{ provisioning_controller_host_database_dropin }}", "state": "absent"},
+        )
+        content = str(copy["content"])
+        self.assertEqual(
+            content,
+            "[Service]\nLoadCredential={{ provisioning_controller_host_database_credential_id }}"
+            ":{{ provisioning_controller_host_database_password_file }}\n",
+        )
+        self.assertEqual((copy["owner"], copy["group"], copy["mode"]), ("root", "root", "0644"))
+
+    def test_the_drop_in_and_the_runtime_path_agree_with_the_unit_the_drop_in_extends(self) -> None:
+        values = role_vars(SWITCH_ON_OUTSIDE)
+        unit = str(values[PREFIX + "service_unit"])
+        self.assertEqual(
+            values[PREFIX + "database_dropin"],
+            f"{values[PREFIX + 'unit_dir']}/{unit}.d/database.conf",
+        )
+        self.assertEqual(
+            values[PREFIX + "database_password_runtime_path"],
+            f"/run/credentials/{unit}/{values[PREFIX + 'database_credential_id']}",
+        )
+        # The credential's id is not the ssh key's, so the two never share a copy.
+        self.assertNotEqual(
+            values[PREFIX + "database_credential_id"], values[PREFIX + "ssh_key_id"]
+        )
 
 
 class DatabaseSwitchTests(unittest.TestCase):

@@ -39,11 +39,38 @@
 # unit, the directories and the sudoers read. Only class app gets the policy program and
 # the watch (a timer that reads the firewall chains between runs); its files are checked
 # here with the rest.
+# Refused in these words before any write: a host of class app on the standard variant reaches the
+# database, so its one accept is for the host it was told; a host that was told none, or one that is
+# not an IPv4 address, would have the program accept a host the plan did not name. The protected_no_db
+# variant has no database accept, so it is told none (the effective value below is empty).
+- name: Refuse a standard app host whose policy database host is not one IPv4 address
+  ansible.builtin.assert:
+    that:
+      - >-
+        deploy_tooling_host_class != 'app' or deploy_tooling_policy_variant != 'standard'
+        or (deploy_tooling_policy_db_host | default('')) is
+        match('^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$')
+    fail_msg: >-
+      A host of class app on the standard variant must name its policy database host:
+      deploy_tooling_policy_db_host is one IPv4 address, and is not set or is not one here.
+    quiet: true
+
+# The database host the program, its settings file, the watch and the read-back use: the input on the
+# standard variant of class app, and empty otherwise (no database accept; the program takes empty
+# as no exception).
+- name: Work out the database host this host's policy accepts
+  ansible.builtin.set_fact:
+    deploy_tooling_policy_db_host_effective: >-
+      {{ deploy_tooling_policy_db_host | default('')
+         if deploy_tooling_host_class == 'app' and deploy_tooling_policy_variant == 'standard'
+         else '' }}
+
 - name: Work out which files this host class gets
   ansible.builtin.set_fact:
     deploy_tooling_file_targets: >-
       {{ deploy_tooling_common_file_targets + deploy_tooling_rendered_file_targets
          + (deploy_tooling_app_file_targets + deploy_tooling_watch_file_targets
+            + deploy_tooling_app_rendered_targets
             if deploy_tooling_host_class == 'app' else []) }}
 
 # ----- The third-party image rows -----
@@ -236,6 +263,23 @@
   notify:
     - Reload systemd manager
     - Restart the watch timer
+  when: deploy_tooling_host_class == 'app'
+
+# The database host settings file the policy program reads: class app only, written from the input
+# the playbook gives. A change restarts the policy unit, which runs the program with the new host.
+- name: Write the policy database host settings file
+  ansible.builtin.template:
+    src: '{{ item.template }}'
+    dest: '{{ item.path }}'
+    owner: root
+    group: root
+    mode: '{{ item.mode }}'
+  loop: '{{ deploy_tooling_app_rendered_targets }}'
+  loop_control:
+    label: '{{ item.path }}'
+  register: deploy_tooling_policy_db_host_written
+  notify:
+    - Restart the policy unit
   when: deploy_tooling_host_class == 'app'
 
 # ----- What the targets are now -----

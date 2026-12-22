@@ -11,6 +11,15 @@ tenant_entry_program: /usr/local/sbin/branchleft-tenant-entry
 tenant_entry_serve_flag: --from-ssh
 # The register of tenants this entry point has claimed: root-owned, mode 0700.
 tenant_entry_register_dir: /etc/branchleft/tenant-entry
+# The one-time import keys (the program's Paths.import_dir, held equal by a test), and the age
+# programs the program runs for them. age is not installed on app hosts by this role yet: the
+# program refuses `age-missing` until it is (see the README, "Named limits").
+tenant_entry_import_dir: /var/lib/branchleft/tenant-entry/import
+# The awaiting-import records (the program's Paths.awaiting_dir): one per slug, root-only, never removed.
+# Outside the register, whose contents the scenario checks after hostile requests.
+tenant_entry_awaiting_dir: /var/lib/branchleft/tenant-entry/awaiting
+tenant_entry_age: /usr/bin/age
+tenant_entry_age_keygen: /usr/bin/age-keygen
 # The app host's private address, kept for the stack verb in a file beside the register (the
 # program's own BIND_ADDRESS_FILE, held equal by a test). A private IPv4 address and no other:
 # a stack never publishes a tenant's ports on a public or a wildcard address.
@@ -95,3 +104,8 @@ tenant_entry_node_arch_by_machine:
 tenant_entry_node_checksums:
   x64: 'sha256:9f619528f1db5ddc41dccf54211066fb42228d69a156733c69cb9d6cc92e358c'
   arm64: 'sha256:036df0b49662ebb350eb56f1cac603699b1e9ed1e2603ee129fefda473479030'
+
+# The offline attestation switch of `prefetch` (see tasks/_attestation.yml). Off by default: a host
+# turns it on only after its deploy verifier holds the trusted root (deploy_verifier_offline).
+tenant_entry_attestation_dir: '{{ tenant_entry_register_dir | dirname }}/tenant-attestation'
+tenant_entry_attestation_switch: '{{ tenant_entry_attestation_dir }}/enabled'

@@ -41,6 +41,7 @@ class RoleReadTests(unittest.TestCase):
         self.assertEqual(ROLE_URL, send.calls[1][1])
         self.assertEqual("Bearer token-value-0001", send.calls[1][2]["Authorization"])
         self.assertIn(b"grant_type=client_credentials", send.calls[0][3] or b"")
+        self.assertIn(b"scope=all", send.calls[0][3] or b"")
 
     def test_a_403_on_the_role_read_is_named_with_its_status(self) -> None:
         with self.assertRaises(PreflightError) as caught:
@@ -59,6 +60,17 @@ class RoleReadTests(unittest.TestCase):
             check_role_read(send, ENV)
         self.assertIn("cannot get an access token: 401", str(caught.exception))
         self.assertEqual(["POST"], [c[0] for c in send.calls])
+
+    def test_a_refused_token_names_the_oauth_error_code(self) -> None:
+        with self.assertRaises(PreflightError) as caught:
+            check_role_read(FakeSend(token=400, token_body='{"error":"invalid_client"}'), ENV)
+        self.assertIn("cannot get an access token: 400 (invalid_client)", str(caught.exception))
+
+    def test_an_error_that_is_not_a_plain_code_is_not_repeated(self) -> None:
+        for body in ('{"error":"Bad client-secret-value"}', "client-secret-value", "[]"):
+            with self.assertRaises(PreflightError) as caught:
+                check_role_read(FakeSend(token=400, token_body=body), ENV)
+            self.assertEqual("this credential cannot get an access token: 400", str(caught.exception))
 
     def test_a_token_answer_without_a_token_is_refused(self) -> None:
         with self.assertRaises(PreflightError):

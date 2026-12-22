@@ -1,0 +1,37 @@
+# Added to the stack's compose.yml, and delivered as compose.override.yml (which Compose reads beside
+# compose.yml with no flag) only while the controller's database switch is on. It is absent otherwise,
+# so a host with the switch off runs exactly compose.yml.
+#
+# The one reach it adds: a second Unix socket for the database, in a directory the host shares with the
+# container. PostgreSQL still listens on the stack's network and on its own in-container socket as before,
+# and still publishes no port. The directory on the host is owned by the database's user and closed to
+# every account but the provisioning controller's group (mode 0710), so only that account, and root, can
+# open the socket; the pg_hba.conf delivered with this file lets exactly one login in over it. The
+# controller's unit connects to it as a host program, which is why no port and no address is added.
+#
+# `command` is the base file's, with the one added setting. Compose replaces a command whole, so it is
+# written out in full here; a test holds it equal to compose.yml's command plus the one setting.
+services:
+  db:
+    command:
+      [
+        'postgres',
+        '-c',
+        'shared_buffers=96MB',
+        '-c',
+        'max_connections=60',
+        '-c',
+        'hba_file=/etc/postgresql-hba/pg_hba.conf',
+        '-c',
+        'unix_socket_directories=/var/run/postgresql,/run/controller-socket',
+      ]
+    volumes:
+      - /var/lib/branchleft/control-plane-db-socket:/run/controller-socket
+    # The base file's runtime lock-down, said again so that this file, read on its own, is as locked
+    # down as the service it adds to. A test holds each value equal to compose.yml's.
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    mem_limit: 512m
+    pids_limit: 256
+    cpus: 2

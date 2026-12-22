@@ -84,16 +84,127 @@ class CopyTests(Case):
         self.assertEqual(self.ledger.stat().st_ino, before)
         self.assertEqual(self.ledger.read_text(encoding="utf-8"), text)
 
-    def test_an_approval_already_in_the_ledger_is_never_removed(self) -> None:
-        self.write(self.ledger, {"approvals": [approval("a-1"), approval("a-2")]})
-        self.write(self.source, {"approvals": [approval("a-2")]})
-        self.run_relay()
-        self.assertEqual(self.ledger_ids(), ["a-1", "a-2"])
-
     def test_the_ledger_is_created_when_it_does_not_exist(self) -> None:
         self.write(self.source, {"approvals": [approval("a-1")]})
         self.assertEqual(self.run_relay().added, 1)
         self.assertEqual(self.ledger_ids(), ["a-1"])
+
+
+class RemovalTests(Case):
+    """The ledger follows the API's file: an approval the file no longer lists is removed."""
+
+    def test_an_approval_the_source_no_longer_lists_is_removed_and_the_rest_kept_in_order(
+        self,
+    ) -> None:
+        self.write(
+            self.ledger,
+            {"approvals": [approval("a-1", "t-1"), approval("a-2", "t-2"), approval("a-3", "t-3")]},
+        )
+        self.write(self.source, {"approvals": [approval("a-3", "t-3"), approval("a-1", "t-1")]})
+        outcome = self.run_relay()
+        self.assertEqual((outcome.added, outcome.held, outcome.removed), (0, 2, 1))
+        self.assertEqual(self.ledger_ids(), ["a-1", "a-3"])
+
+    def test_a_removal_and_an_addition_in_one_run(self) -> None:
+        self.write(self.ledger, {"approvals": [approval("old", "t-9"), approval("kept", "t-4")]})
+        self.write(
+            self.source,
+            {"approvals": [approval("kept", "t-4"), approval("new-1", "t-5"), approval("new-2")]},
+        )
+        outcome = self.run_relay()
+        self.assertEqual((outcome.added, outcome.held, outcome.removed), (2, 1, 1))
+        self.assertEqual(self.ledger_ids(), ["kept", "new-1", "new-2"])
+
+    def test_a_source_that_lists_nothing_empties_a_ledger_that_held_approvals(self) -> None:
+        self.write(self.ledger, {"approvals": [approval("a-1"), approval("a-2", "t-2")]})
+        self.write(self.source, {"approvals": []})
+        outcome = self.run_relay()
+        self.assertEqual((outcome.added, outcome.held, outcome.removed), (0, 0, 2))
+        self.assertEqual(self.ledger_ids(), [])
+
+    def test_an_absent_source_leaves_the_ledger_bytes_untouched(self) -> None:
+        self.write(self.ledger, {"approvals": [approval("a-1"), approval("a-2", "t-2")]})
+        text = self.ledger.read_text(encoding="utf-8")
+        self.assertEqual(self.run_relay(), relay.Outcome(added=0, held=0))
+        self.assertEqual(self.ledger.read_text(encoding="utf-8"), text)
+
+    def test_a_refused_source_leaves_the_ledger_bytes_untouched(self) -> None:
+        self.write(self.ledger, {"approvals": [approval("a-1"), approval("a-2", "t-2")]})
+        text = self.ledger.read_text(encoding="utf-8")
+        self.write(self.source, {"approvals": [{**approval("a-1"), "scopes": "setup"}]})
+        with self.assertRaises(relay.RefusalError) as caught:
+            self.run_relay()
+        self.assertEqual(caught.exception.code, "E-ENTRY")
+        self.assertEqual(self.ledger.read_text(encoding="utf-8"), text)
+
+    def test_a_changed_id_is_refused_and_nothing_is_removed_even_when_another_is_gone(self) -> None:
+        self.write(
+            self.ledger,
+            {"approvals": [approval("gone", "t-1"), approval("changed", "t-2")]},
+        )
+        text = self.ledger.read_text(encoding="utf-8")
+        self.write(self.source, {"approvals": [approval("changed", "t-7")]})
+        with self.assertRaises(relay.RefusalError) as caught:
+            self.run_relay()
+        self.assertEqual(caught.exception.code, "E-CHANGED")
+        self.assertEqual(self.ledger.read_text(encoding="utf-8"), text)
+
+    def test_nothing_added_or_removed_keeps_the_ledger_inode(self) -> None:
+        """Same ids in another order: nothing changes, so nothing is written."""
+        self.write(self.ledger, {"approvals": [approval("a-1"), approval("a-2", "t-2")]})
+        self.write(self.source, {"approvals": [approval("a-2", "t-2"), approval("a-1")]})
+        inode = self.ledger.stat().st_ino
+        outcome = self.run_relay()
+        self.assertEqual((outcome.added, outcome.held, outcome.removed), (0, 2, 0))
+        self.assertEqual(self.ledger.stat().st_ino, inode)
+        self.assertEqual(self.ledger_ids(), ["a-1", "a-2"])
+
+    def test_main_prints_the_removed_line_after_the_count_line(self) -> None:
+        self.write(self.ledger, {"approvals": [approval("a-1"), approval("a-2", "t-2")]})
+        self.write(self.source, {"approvals": [approval("a-2", "t-2")]})
+        out = io.StringIO()
+        with (
+            mock.patch.object(relay, "account_ids", return_value=(self.uid, self.gid)),
+            contextlib.redirect_stdout(out),
+        ):
+            code = relay.main(
+                [
+                    "--source",
+                    str(self.source),
+                    "--ledger",
+                    str(self.ledger),
+                    "--source-uid",
+                    str(self.uid),
+                ]
+            )
+        self.assertEqual(code, relay.EXIT_OK)
+        self.assertEqual(
+            out.getvalue().splitlines(),
+            [
+                "relay: 0 new approval(s) added, 1 already held",
+                "relay: 1 approval(s) no longer listed removed from the ledger",
+            ],
+        )
+
+    def test_main_keeps_the_up_to_date_line_when_nothing_changes(self) -> None:
+        self.write(self.ledger, {"approvals": [approval("a-1")]})
+        self.write(self.source, {"approvals": [approval("a-1")]})
+        out = io.StringIO()
+        with (
+            mock.patch.object(relay, "account_ids", return_value=(self.uid, self.gid)),
+            contextlib.redirect_stdout(out),
+        ):
+            relay.main(
+                [
+                    "--source",
+                    str(self.source),
+                    "--ledger",
+                    str(self.ledger),
+                    "--source-uid",
+                    str(self.uid),
+                ]
+            )
+        self.assertEqual(out.getvalue(), "relay: ledger up to date, 1 approval(s) held\n")
 
 
 def departure(

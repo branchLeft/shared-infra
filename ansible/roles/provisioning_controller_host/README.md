@@ -140,14 +140,18 @@ The provisioning API writes its recorded approvals into its own state directory
 changes, and the service also runs once at boot. The service runs the relay program as root, which
 reads the API's file without following a link, refuses a file another uid owns or a malformed entry,
 and adds the entries the controller's ledger does not yet hold. The ledger is replaced by a temporary
-file renamed into place, owned by `provisioning-controller` with mode 0644. The ledger only gains
-entries; an id held with different content is refused and nothing is written. The API records a
+file renamed into place, owned by `provisioning-controller` with mode 0644. The ledger follows
+the API's file: an approval the file no longer lists is removed from the ledger (the API clears an
+approval when its run fails), and an approval the file lists that the ledger lacks is added. An id
+held with different content is refused and nothing is written. An absent file removes nothing,
+because only a file the API wrote can remove an approval. When no entry is added or removed, nothing
+is written at all, so the controller's own path unit does not fire for nothing. The API records a
 departure approval (the one scope `departure`, alone) in the same file. The ledger is the onboarding
 queue, so the relay checks a departure as it checks every entry, counts it in its log line
 (`N departure(s) left out of the ledger`, never which), and does not copy it: the other approvals
 still relay, and a departure alone writes nothing. Departures have their own route, which is not this
 program. A departure found in the ledger itself is refused as an entry of the wrong shape. The relay is on whatever
-the controller's digest says, because it only copies; the controller's pass stays held until the digest
+the controller's digest says, because it only keeps the ledger in step with the API's file; the controller's pass stays held until the digest
 is set. Its tests are `tests/unit/test_provisioning_controller_relay.py` and
 `test_provisioning_controller_relay_units.py`.
 
@@ -170,15 +174,19 @@ controller then stops at the secrets step for a paying tenant with no entry, nam
   address on the success path and on each refusal.
 - **Idempotent.** A run with the same file leaves the copy's inode and bytes alone.
 
-**The `ownersFile` key is gated.** `sshEntry.inputs.ownersFile` is written to `config.json` only when
-`provisioning_controller_host_owners_key_enabled` is true (`vars/main.yml`, false). The controller
+**The `ownersFile` key is on.** `sshEntry.inputs.ownersFile` is written to `config.json` only when
+`provisioning_controller_host_owners_key_enabled` is true (`vars/main.yml`, true). The controller
 refuses the whole run configuration on an unknown key in `sshEntry.inputs` (its parser names
-`sshEntry.inputs has unknown keys: ownersFile`), and the bundle pinned on ops1 (`provisioning-controller-v0.1.2`,
-tag at 44a244dd, 29 Nov) predates the key: on that bundle the key would stop every pass, including the
-demo tenant's. The flag is flipped in the same change that moves the bundle digest to a release that
-reads the key. When it is true the role runs the relay service once before the controller is pointed at
-the file, because the path unit copies only when the API changes its file (`no_log`, so the one run
-prints nothing of it). Until then the relay still copies the file, which the pinned controller ignores.
+`sshEntry.inputs has unknown keys: ownersFile`), so the key goes on only with a bundle that reads it. The
+bundle pinned in `owner_vars/ops1.yml` is `provisioning-controller-v0.1.4` (sha256 `dafe0e81…`, its
+parser reads `ownersFile`); the previous pin, v0.1.2, predates the key and would refuse every run. The
+flag and the digest move in one change. The role runs the relay service once before the controller is
+pointed at the file, because the path unit copies only when the API changes its file (`no_log`, so the
+one run prints nothing of it). With the key off, the relay still copies the file, which the controller ignores.
+
+**Turning it back off.** Set `provisioning_controller_host_owners_key_enabled` to false in `vars/main.yml`
+in one change. No re-pin: `ownersFile` is optional in later bundles, and v0.1.2 would drop every release since.
+The config drops the key on the next apply; the copy stays on disk, mode 0600, and nothing reads it.
 
 ## The approval trigger
 
@@ -356,3 +364,14 @@ only after the program is checked, so a rollback is a digest change.
 ANS-2 and ANS-9 (typed modules, no shell), ANS-7 (defaults mirror the spec), ANS-10 (check mode),
 ANS-11 (idempotence), ANS-12 (no role imports another), ANS-14 (this README), ANS-15 (a container
 test), ANS-16 (`no_log` and `diff: false` where a key passes) and ANS-17 (the gated pull).
+
+## The database switch
+
+The controller's source is the portal database when `control_plane_db_controller_enabled` is on (the one switch,
+defined in `control_plane_db`; this role reads it and defines none). Every connection value then follows it and
+none is an owner input: host is the socket directory `control_plane` makes, user `portal_controller_login`, name
+`portal`, TLS `"off"` (a Unix socket has no TLS; the controller accepts `"off"` for a socket directory). The password
+is the login's file as `control_plane_db` keeps it (root's, 0600); a drop-in
+(`provisioning-controller.service.d/database.conf`, delivered only while on, removed when off) gives it to the unit
+with `LoadCredential`, and the configuration names the copy under `/run/credentials`. The unit file itself is
+unchanged. Needs a controller bundle whose `dbConfig` accepts `tls: "off"` for a socket directory.

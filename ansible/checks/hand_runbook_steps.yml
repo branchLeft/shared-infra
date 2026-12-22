@@ -24,10 +24,6 @@ hetzner/tenants/RUNBOOK-adopt-console-servers.md:
   steps: 2
   reason: pending-role
   role: host_baseline
-mail/RUNBOOK-mx1-disaster-recovery.md:
-  steps: 1
-  reason: pending-role
-  role: mx1_stack
 mail/RUNBOOK-mx1-prometheus-metrics.md:
   steps: 6
   reason: pending-role

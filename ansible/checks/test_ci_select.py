@@ -435,6 +435,71 @@ class TreeFixtureTest(unittest.TestCase):
         self.assertEqual([], self.names("ansible/roles/gone/tasks/main.yml"))
 
 
+class ImageListFixtureTest(unittest.TestCase):
+    """A list under ansible/images/ runs the roles and tests that read it, else every shard."""
+
+    def setUp(self) -> None:
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+        self.write(
+            "ansible/roles/copier/tasks/main.yml",
+            "src: '{{ role_path }}/../../images/lists.json'\n",
+        )
+        self.write("ansible/roles/other/tasks/main.yml", "name: nothing\n")
+        self.write("ansible/roles/tester/tests/unit/test_list.py", "LIST = 'lists.json'\n")
+        self.write("ansible/images/lists.json", "[]\n")
+        self.write("ansible/images/unread.json", "[]\n")
+        self.shards = [
+            {
+                "name": "copier",
+                "path": "ansible/roles/copier",
+                "scenario": "default",
+                "kind": "role",
+            },
+            {"name": "other", "path": "ansible/roles/other", "scenario": "default", "kind": "role"},
+            {
+                "name": "tester",
+                "path": "ansible/roles/tester",
+                "scenario": "default",
+                "kind": "role",
+            },
+        ]
+
+    def write(self, name: str, text: str) -> None:
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def names(self, *changed: str) -> list[str]:
+        chosen = ci_select.select("pull_request", list(changed), self.shards, self.root)
+        return [shard["name"] for shard in chosen]
+
+    def test_a_list_runs_the_role_that_reads_it_and_the_unit_test_that_reads_it(self) -> None:
+        self.assertEqual(["copier", "tester"], self.names("ansible/images/lists.json"))
+
+    def test_a_list_no_unit_reads_runs_every_shard(self) -> None:
+        self.assertEqual(["copier", "other", "tester"], self.names("ansible/images/unread.json"))
+
+    def test_a_list_in_a_subfolder_runs_every_shard(self) -> None:
+        self.write("ansible/images/sub/lists.json", "[]\n")
+        self.assertEqual(["copier", "other", "tester"], self.names("ansible/images/sub/lists.json"))
+
+    def test_a_comment_that_names_the_list_is_no_read(self) -> None:
+        self.write("ansible/roles/other/tasks/main.yml", "name: x  # lists.json\n")
+        self.assertEqual(["copier", "tester"], self.names("ansible/images/lists.json"))
+
+    def test_a_list_a_playbook_names_runs_every_shard(self) -> None:
+        self.write("ansible/playbooks/app.yml", "src: ../images/lists.json\n")
+        self.assertEqual(["copier", "other", "tester"], self.names("ansible/images/lists.json"))
+
+    def test_a_list_beside_a_role_change_still_runs_the_role_alone_with_its_readers(self) -> None:
+        self.assertEqual(
+            ["copier", "tester"],
+            self.names("ansible/roles/copier/tasks/main.yml", "ansible/images/lists.json"),
+        )
+
+
 class OwnerValuesFixtureTest(unittest.TestCase):
     """A change to a host's owner values runs the roles whose scenario names that file, only."""
 

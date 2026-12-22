@@ -247,25 +247,57 @@ first-time provisioning — is called out explicitly below.
    band, before that runbook was ever written. Match `mail/server.ts`'s
    declared shape (server type, image, location) so the later Pulumi import
    is a clean diff rather than fighting a mismatch.
-2. **Run the full provisioning sequence.** **[transcribed]** — this invokes
-   `run-all.sh`, which runs the entire `00` through `70` sequence in one
-   pass, not just `00`–`40`. `run-all.sh`'s own header documents a
-   deliberate reordering within that sequence — `64` (the alerting
-   credential) runs before `63` (the shim deploy), specifically so a
-   rebuilt host has `alerts@` and a working Alertmanager credential even if
-   the shim's own deploy step fails partway through. See step 5 below.
+2. **Bring the host under the gated pull.** The one route for the host's
+   configuration is the gated pull of `ansible/playbooks/mx1.yml` (see
+   `ansible/roles/mx1_stack/README.md`, "How it is delivered"): the host's pull
+   trigger applies that playbook from the signed commit on `main`, after a plan
+   job and the owner's approval. The playbook's roles, in order: `ansible_runtime`,
+   `pull_trigger`, `host_inputs`, `host_baseline` (`00`, `10`, `20`),
+   `owner_login_keys`, `mx1_stack` (`30`, `63`, `65`, `70`), `mail_reconcilers`,
+   `mx1_abuse_page`. mx1 has no `owner_vars` file, so **no program step can be
+   requested through the pull**: `mail_reconcilers` on this route is a plain
+   apply that only places its programs in `/root/mail-provision` and runs none
+   of them. The program steps are therefore run by hand, in 2c below, after that
+   apply. mx1 is on the never-list, so the first converged apply is the owner's,
+   after they read its plan.
 
-   ```bash
-   MX1_IPV4=$(hcloud server ip mx1)
-   scp -r -i ~/.ssh/id_ed25519_hetzner mail/provision/. root@"$MX1_IPV4":/root/mail-provision
-   ssh -i ~/.ssh/id_ed25519_hetzner root@"$MX1_IPV4" 'chmod +x /root/mail-provision/*.sh /root/mail-provision/*.py && /root/mail-provision/run-all.sh'
-   ```
+   **2a. Bootstrap the pull on the new server — named gap.** `mx1.yml` installs
+   the pull trigger, so a new server has no trigger until something installs it.
+   On `main` there is no `ansible/playbooks/bootstrap/mx1.yml`; the owner's
+   bootstrap playbooks exist only for `dbt1`, `appt1` and `micros1`. The record
+   `ansible/tools/pull_bootstrap.py generate --repo DIR --out FILE` builds
+   (`verify` checks it) is not consumed for mx1 by anything on `main`. How the
+   trigger reaches a new mx1 is **not verified from the repository**: write and
+   review the mx1 bootstrap before relying on this path.
 
-   The trailing `/.` on the `scp` source is load-bearing exactly as
-   `mail/RUNBOOK-mx1-provision.md` says — a fresh host has no
-   `/root/mail-provision` yet, so this particular failure mode (nesting under
-   a stale copy) cannot bite on a genuinely new host, but keep the form
-   anyway since the same command is what a partial-recovery re-run would use.
+   **2b. Seed the host inputs file — before the first apply.** A run stops at
+   `host_inputs[file-missing]` until `/etc/branchleft/host-inputs.json` exists
+   (root:root, mode 0600). The owner writes it once, on the host, as root, with
+   the tool from a checkout of `main`: `python3 -I seed_host_inputs.py --host mx1`
+   (`ansible/tools/seed_host_inputs.py`; after a first apply of a commit that
+   holds it, the copy is `/var/lib/pull-trigger/current/ansible/tools/seed_host_inputs.py`).
+   mx1's one key is `mx1_abuse_page_token`, typed at a hidden prompt. The file
+   must exist; without the key the abuse-report page stays off, and nothing else
+   depends on it. Never paste the token into a command, runbook or PR.
+
+   **2c. Program steps, by hand, after the plain apply.** Run as root, from
+   `/root/mail-provision`, in this order. Each command is the body of the wrapper
+   of the same step number in `mail/provision/` (`mail_reconcilers` runs the same
+   programs; these are the commands it would run). Its preconditions are the
+   role's (`mail_reconcilers` README, "The guard") for the Ansible route only. The hand
+   programs below carry no such guard: on a rebuilt host
+   `/root/.stalwart-admin-credentials` does not exist, and step 40 creates it.
+
+   1. Step 40, Stalwart settings: `python3 configure_stalwart.py`. On a rebuilt host the
+      credentials file is absent, so `main()` completes Stalwart's bootstrap itself
+      (`_complete_bootstrap`, reading the bootstrap password from `docker logs stalwart`)
+      and writes `/root/.stalwart-admin-credentials` before reconciling anything. The
+      refusal on bootstrap mode is the Ansible role's check, not this program's.
+   2. Step 50, mailboxes: `python3 provision_mailboxes.py`.
+   3. Steps 60–66, submission credentials, in this order: 60 `python3 provision_website_submission_credential.py`; 61 `SEND_AS_LOCAL=blog CREDENTIAL_LABEL=blog-ghost-smtp APP_PASSWORD_DESCRIPTION=blog-ghost-transactional-submission python3 provision_website_submission_credential.py`; 62 `SEND_AS_LOCAL=blog CREDENTIAL_LABEL=blog-shim-bulk-submission APP_PASSWORD_DESCRIPTION=mailgun-shim-bulk-submission python3 provision_website_submission_credential.py`; 64 `SEND_AS_LOCAL=alerts CREDENTIAL_LABEL=alerting-submission APP_PASSWORD_DESCRIPTION=monitoring-alert-relay python3 provision_website_submission_credential.py`; 66 `SEND_AS_LOCAL=noreply CREDENTIAL_LABEL=nextcloud-smtp APP_PASSWORD_DESCRIPTION=nextcloud-transactional-submission python3 provision_website_submission_credential.py`.
+   4. Steps 68 and 69 are not in the full-run order and are needed only if their consumer is being restored: 68 `CREDENTIAL_LABEL=zitadel-smtp python3 provision_zitadel_submission_credential.py`; 69 `SEND_AS_LOCAL=sales CREDENTIAL_LABEL=portal-support-smtp APP_PASSWORD_DESCRIPTION=portal-support-transactional-submission python3 provision_website_submission_credential.py`. Whether a rebuild needs them is **not verified** here.
+   5. Step 67, the collector credential, needs its sending domains first (`provision_sending_domain.py`), which no step here runs. **Named gap**; not part of this path.
+   6. The mailgun shim, resolver and DNSBL check (steps 63, 65, 70) are `mx1_stack`'s project in the pull, not hand steps. [inferred] The shim's env is rendered from the secret step 62 creates, so a second gated apply of `mx1.yml` after step 3 should bring the shim up; whether the first apply on a fresh host copes with the secret missing is **not verified**. Read its plan.
 
 3. **The firewall.** `mail/RUNBOOK-import-mail-host.md`'s two-step import
    (import against the pre-mail-rules baseline, then apply the real rule set)
@@ -275,7 +307,7 @@ first-time provisioning — is called out explicitly below.
    firewall state to diff against cleanly, is not settled by anything in this
    repo. Treat the two-step approach as the safer default until proven
    unnecessary.
-4. **Mailboxes.** `50-provision-mailboxes.sh` creates the same
+4. **Mailboxes.** Step 2c.2 (`python3 provision_mailboxes.py`) creates the same
    `MAILBOXES`/`ROLE_ADDRESSES` set (`mail/provision/provision_mailboxes.py`)
    — **[transcribed]** idempotent, proven live per that runbook's "Live
    validation" table. **This creates empty mailboxes.** There is no mail in
@@ -285,11 +317,11 @@ first-time provisioning — is called out explicitly below.
    each is independently revocable and none can be recovered from the old
    host, so all must be regenerated and redistributed to their consumers
    (website, blog, shim, Alertmanager) per the credentials table above.
-   **`run-all.sh` runs `64` before `63`, not in numeric order** — the
-   alerting credential is provisioned before the shim deploy specifically so
-   a shim-deploy failure never leaves a rebuilt host unable to alert that it
-   failed. If ever provisioning these by hand rather than through
-   `run-all.sh`, keep that order: `60`, `61`, `62`, `64`, then `63`.
+   **Order matters: `64` (alerting) comes before the shim project, not in
+   numeric order** — the alerting credential is provisioned before the shim
+   deploy so a shim-deploy failure never leaves a rebuilt host unable to alert
+   that it failed. Keep that order: `60`, `61`, `62`, `64`, `66`, then the shim
+   project (step 2c.6).
 6. **DKIM.** New keys are generated the moment Stalwart bootstraps. Retrieve
    and publish them per `mail/RUNBOOK-mx1-provision.md`'s "DKIM records to
    publish" section **before** resuming any outbound send (see "Ordering and

@@ -8,7 +8,7 @@
 # stack follows both. edge_stack applies only when the owner's edge_stack_enabled is true; it
 # ships false, and the role's tasks are then skipped. edge_entry (the entry account, its sudoers file
 # and the controller's forced-command key) follows it, because it needs the entry program edge_stack
-# installs; it applies only when the owner's edge_entry_enabled is true and ships false. tenant_scrape_tunnel is edge-t's half of the
+# installs; it applies only when the owner's edge_entry_enabled is true, which owner_vars/edget.yml sets. tenant_scrape_tunnel is edge-t's half of the
 # restricted tunnel that edge1's Prometheus scrapes the tenant node exporters through.
 - host_inputs
 - host_baseline

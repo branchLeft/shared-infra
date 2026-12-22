@@ -432,12 +432,16 @@ def tenant_upstreams(app_port: int, bind_addr: str) -> dict[str, str]:
     return {f"{bind_addr}:{app_port + offset}": colour for colour, offset in TENANT_COLOUR_OFFSETS.items()}
 
 
-def probe_ghost(port: int) -> int:
-    """The status Ghost answers on `GET TENANT_PROBE_URI` at loopback `port`.
-    Any failure to ask or to read the status line is an exception, never a status."""
-    conn = http.client.HTTPConnection(EDGE_ADDR, port, timeout=BACKEND_TIMEOUT_SECONDS)
+def probe_ghost(host: str, port: int) -> int:
+    """The status Ghost answers on `GET TENANT_PROBE_URI` at `host:port`. Ghost is
+    published on the host's private address only (tenant_entry binds it there), so
+    `host` is the tenant bind address, never loopback. The request carries the
+    header the tenant's own container healthcheck sends: Ghost redirects plain
+    HTTP to HTTPS. Any failure to ask or to read the status line is an exception,
+    never a status."""
+    conn = http.client.HTTPConnection(host, port, timeout=BACKEND_TIMEOUT_SECONDS)
     try:
-        conn.request("GET", TENANT_PROBE_URI)
+        conn.request("GET", TENANT_PROBE_URI, headers={"X-Forwarded-Proto": "https"})
         return conn.getresponse().status
     finally:
         conn.close()
@@ -493,7 +497,7 @@ def make_tenant_server(
     health_port: int,
     bind_addr: str,
     *,
-    probe: Probe = probe_ghost,
+    probe: Probe | None = None,
     port: int | None = None,
     max_connections: int = MAX_CONNECTIONS,
 ) -> RouterServer:
@@ -503,7 +507,9 @@ def make_tenant_server(
         raise ValueError(f"health port {health_port} is not app port {app_port} + {TENANT_HEALTH_OFFSET}")
     bound = tenant_bind_address(bind_addr)
     bind_port = health_port if port is None else port
-    handler = make_tenant_handler(app_port, bound, probe)
+    # Ghost listens on the bind address only, so the default probe asks that address.
+    ask: Probe = probe if probe is not None else (lambda ghost_port: probe_ghost(bound, ghost_port))
+    handler = make_tenant_handler(app_port, bound, ask)
     return RouterServer((bound, bind_port), handler, max_connections=max_connections)
 
 

@@ -1,0 +1,16 @@
+# Managed by the tenant_backup_enrol role of branchLeft/shared-infra. Starts the root oneshot when the
+# provisioning controller writes or changes a request in its requests directory.
+#
+# TriggerLimitIntervalSec=0: systemd stops a path unit that triggers its service more than a few
+# times in a short while, and a burst of requests is exactly that. Without this the path unit is
+# killed by the eighth quick request and never answers again. The timer is the backstop either way.
+[Unit]
+Description=Start the backup enrolment when the provisioning controller asks for one
+
+[Path]
+PathChanged={{ tenant_backup_enrol_requests_dir }}
+Unit={{ tenant_backup_enrol_service_name }}
+TriggerLimitIntervalSec=0
+
+[Install]
+WantedBy=multi-user.target

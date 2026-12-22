@@ -145,6 +145,41 @@
   no_log: true
   diff: false
 
+# The dump account's password is the backup pipeline's key in the same file. The
+# role creates the account with it when the account is absent, so it is read under
+# the same rules as the admin password, and the value is held to the statement's set.
+- name: Find the dump password lines
+  ansible.builtin.set_fact:
+    db1_grants_dump_matches: >-
+      {{ db1_grants_db_env_slurp.content | b64decode | regex_findall('(?m)^' ~ db1_grants_dump_key ~ '=(.*)$') }}
+  no_log: true
+  diff: false
+
+- name: Find the rules the dump password line breaks
+  ansible.builtin.set_fact:
+    db1_grants_dump_problems:
+      count: '{{ db1_grants_dump_matches | length }}'
+      shape: '{{ (db1_grants_dump_matches | first | default("")) is match(db1_grants_password_pattern) }}'
+  no_log: true
+  diff: false
+
+- name: Refuse an admin environment file with no usable dump password line
+  ansible.builtin.assert:
+    that:
+      - db1_grants_dump_problems.count | int == 1
+      - db1_grants_dump_problems.shape
+    fail_msg: >-
+      db1_grants[dump-password]: {{ db1_grants_db_env_path }} must hold exactly one {{ db1_grants_dump_key }}=
+      line of at least 20 characters from A-Za-z0-9._~- (the dump account is created with it when it is absent).
+      The value is not shown.
+    quiet: true
+
+- name: Keep the dump password
+  ansible.builtin.set_fact:
+    db1_grants_dump_password: '{{ db1_grants_dump_matches | first }}'
+  no_log: true
+  diff: false
+
 # The one new secret. Read the same way: root's file, closed to everyone else.
 - name: Look at the ops1 password file
   ansible.builtin.stat:

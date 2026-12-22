@@ -1268,7 +1268,7 @@ class PrincipalsTests(unittest.TestCase):
         self.assertEqual([names.index(n) for n in order], sorted(names.index(n) for n in order))
         task = self._task(order[0])
         module = cast(dict[str, str], task["control_plane_db_new_login"])
-        self.assertEqual(task["loop"], "{{ control_plane_db_new_logins }}")
+        self.assertEqual(task["loop"], "{{ control_plane_db_principal_logins }}")
         self.assertEqual(task["no_log"], True)
         self.assertEqual(task["failed_when"], False)
         # The credential is root-only unless the login's entry names a group and mode, and the
@@ -1421,7 +1421,7 @@ class PrincipalsTests(unittest.TestCase):
         deliver = _text("_deliver.yml")
         cleanup = deliver.index("Remove the staged passwords of the logins")
         self.assertGreater(cleanup, deliver.index("always:"))
-        self.assertIn("loop: '{{ control_plane_db_new_logins }}'", deliver[cleanup:])
+        self.assertIn("loop: '{{ control_plane_db_principal_logins }}'", deliver[cleanup:])
 
     def test_the_program_runs_with_the_mode_flag_and_the_same_limits_as_every_container(
         self,
@@ -1630,3 +1630,18 @@ class LookLoginGateTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ControllerSwitchTests(unittest.TestCase):
+    """The controller's login is kept only while its one switch is on, and the switch is off."""
+
+    def test_the_switch_is_a_constant_and_off(self) -> None:
+        self.assertIs(False, _vars()["control_plane_db_controller_enabled"])
+        defaults = (ROLE / "defaults" / "main.yml").read_text(encoding="utf-8")
+        self.assertNotIn("control_plane_db_controller_enabled", defaults)
+
+    def test_the_logins_kept_are_the_three_unless_the_switch_is_on(self) -> None:
+        text = str(_vars()["control_plane_db_principal_logins"])
+        self.assertIn("control_plane_db_controller_logins if", text)
+        self.assertIn("control_plane_db_controller_enabled | ansible.builtin.bool) else []", text)
+        self.assertEqual(3, len(cast(list[object], _vars()["control_plane_db_new_logins"])))

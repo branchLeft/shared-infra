@@ -818,3 +818,25 @@ with `control_plane_db`.
 - **A memory refusal can stop every later role of the host.** Roles after this one in the play do
   not run when it fails. The running-stack floor is the margin for that, and the floors are
   constants in `vars/main.yml`, changed by a reviewed commit and not by a variable.
+
+## The controller's socket (off until the one switch is on)
+
+The switch is `control_plane_db_controller_enabled` in `control_plane_db` (read here as
+`control_plane_controller_socket_enabled`). On, this role: makes `/var/lib/branchleft/control-plane-db-socket`
+(owner uid 70, the database image's user; group `provisioning-controller`; mode 0710, so only that group can
+search it), delivers `stack/controller/compose.override.yml` as `compose.override.yml` (it mounts that directory
+into the database and adds it to `unix_socket_directories`), and delivers `stack/controller/postgres/pg_hba.conf`
+in place of the stack's own, which adds exactly one rule: `local portal portal_controller_login scram-sha-256`.
+The database still publishes no port and listens on no new address. Off, the stack's own files are delivered, a
+host that has the override this role delivered has it removed (only that file, by checksum), and nothing is made.
+
+Reach, compared: a loopback-published port would be reachable by every account on the host and, because the
+connection reaches the server from the network's gateway address, would also let the six portal logins and
+the administrator's rule (`samenet`) be tried from the host; running the program on the compose network would
+move a host program holding ssh keys into the stack. The socket is reachable by the one group, admits one login by
+rule, and adds no address. The `local` rules for `postgres` and `look` are the same ones the database already has
+and are open to that group's members as to anyone who can open the socket, each needing its own password.
+
+The first apply that turns it on recreates the database container (its command line changes): a few seconds'
+interruption of the portal and the console. The group must exist (the controller role makes the account), or the
+role refuses by name before it changes anything.

@@ -556,7 +556,9 @@ def decide(
     )
     done = run(command, env)
     if done.returncode != 0:
-        message = "the gate refused, so nothing is delivered"
+        message = (
+            f"the gate refused, so nothing is delivered: {one_line(done.stderr or done.stdout)}"
+        )
         raise StepRefused(message)
     answer = parse_split(done.stdout)
     waiting = None

@@ -80,7 +80,14 @@ class Edge1Class(unittest.TestCase):
         self.assertEqual(_play_vars(APP_HOST).get(VARIANT_KEY), "standard")
 
     def test_the_checker_table_says_app_and_standard_for_app1(self) -> None:
-        self.assertEqual(HOST_PLAY_VARS[APP_HOST], {CLASS_KEY: "app", VARIANT_KEY: "standard"})
+        self.assertEqual(
+            HOST_PLAY_VARS[APP_HOST],
+            {
+                CLASS_KEY: "app",
+                VARIANT_KEY: "standard",
+                "deploy_tooling_policy_db_host": "10.20.1.20",
+            },
+        )
 
     def test_the_role_is_applied_on_app1_in_the_bare_form(self) -> None:
         roles = _play(APP_HOST).get("roles")

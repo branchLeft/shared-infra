@@ -523,6 +523,29 @@ are in the pull_trigger README, "Step requests".
 - **A check-mode request shows the checks and none of the effect.** A container run is
   skipped in check mode, and the gated pull refuses a step in check mode anyway.
 
+## The provisioning controller's login (off until its switch is on)
+
+`control_plane_db_controller_enabled` (vars/main.yml, `false`) is the one switch for the controller's reach
+into the portal database. It is read by three roles in this order on ops1: this one, `control_plane`, then
+`provisioning_controller_host`; the later two read this name with `default(false)` and define no switch of
+their own. Off, none of the three renders a byte of what follows.
+
+On, the delivery's principals step keeps one more login, `portal_controller_login`, like the others it keeps:
+absent from the server, it is given a password the delivery makes, staged for the portal image's
+`--add-principals` (`PORTAL_CONTROLLER_PASSWORD_FILE`); the image creates it as a member of `portal_controller`
+and grants nothing this role adds. Its credential is a bare password (`credential_format: password`, one line,
+root:root 0600, `controller-password` in the configuration directory), because the controller reads a password
+and not a URL. The controller's unit hands its account a private copy for each run (systemd `LoadCredential`);
+the account never reads the file itself. A login that exists with no such file is given a new password and the
+file (`reissue_without_file`), as the prospect login is.
+
+The controller reaches the database over a Unix socket in a directory only its own group can open
+(`control_plane`'s README, "The controller's socket"), not over the network.
+
+Before switching on: the portal image the stack runs must be one that carries the controller's tables and
+whose manifest names the login (else the login is not created), and the controller bundle must be one that
+accepts `tls: "off"` for a socket directory.
+
 ## The look login
 
 On every plain apply the role makes `look`, the read-only login the host look's portal database check

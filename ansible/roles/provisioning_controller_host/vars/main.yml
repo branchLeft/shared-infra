@@ -54,21 +54,43 @@ provisioning_controller_host_owners_file: /var/lib/branchleft/provisioning-contr
 # controller refuses the whole run configuration on an unknown key in sshEntry.inputs (its parser's
 # "sshEntry.inputs has unknown keys"), so the key goes on only with a bundle that reads it. This is
 # code, not an owner input: it is flipped in the same change that moves the bundle digest to a release
-# that reads the key. False until then.
-provisioning_controller_host_owners_key_enabled: false
+# that reads the key. True with provisioning-controller-v0.1.4 (owner_vars/ops1.yml), a release whose parser
+# accepts sshEntry.inputs.ownersFile.
+provisioning_controller_host_owners_key_enabled: true
 # Where the controller reads its tenants and approvals: the two files above (off, the default), or the
 # portal database (on). On, the config names source "database" and neither file; the controller refuses
-# a configuration that names both. The login's secret is a file the owner places beside the state
-# directory; the role only checks it exists and never reads it. Off, nothing below is used.
-provisioning_controller_host_database_enabled: false
-# The connection the controller makes as the portal_controller role's login (no secret here). They stay
-# empty until the owner sets them, before the switch is turned on; the role refuses an empty one.
-provisioning_controller_host_database_host: ''
+# a configuration that names both. Off, nothing below is used and nothing it names is delivered.
+#
+# The switch is not this role's: it is control_plane_db_controller_enabled (roles/control_plane_db), the one
+# home, which also makes the login and the database's socket. This role runs later on ops1 and reads it with
+# default(false), because a role imports no role (ANS-12); test_controller_switch.py holds the three roles to
+# that one name. The connection is fixed by the design, so every value below follows the switch and none is an
+# owner input: the controller is a program on this host, and reaches the database through a Unix socket in a
+# directory only its own group can open (control_plane's controller_socket_dir), which is why TLS is off for
+# it (a socket has no TLS; the config names "off", which the controller accepts for a socket directory).
+provisioning_controller_host_database_enabled: '{{ control_plane_db_controller_enabled | default(false) | ansible.builtin.bool }}'
+# A socket directory in place of a host name: libpq and the controller's driver read a host that begins with a
+# slash as the directory the socket is in, and add the socket's own name and the port.
+# Both paths are the makers' own constants, read by name and never copied: the socket directory is
+# control_plane's (control_plane_controller_socket_dir) and the password file is control_plane_db's
+# (control_plane_db_controller_credential_file). Absent, they read empty and the role refuses the switch.
+provisioning_controller_host_database_host: >-
+  {{ (control_plane_controller_socket_dir | default(''))
+     if provisioning_controller_host_database_enabled | ansible.builtin.bool else '' }}
 provisioning_controller_host_database_port: 5432
-provisioning_controller_host_database_name: ''
-provisioning_controller_host_database_user: ''
-provisioning_controller_host_database_password_file: /var/lib/branchleft/provisioning-controller/database-password
-# A CA file for verified TLS; empty means the system's authorities.
+provisioning_controller_host_database_name: "{{ 'portal' if provisioning_controller_host_database_enabled | ansible.builtin.bool else '' }}"
+provisioning_controller_host_database_user: "{{ 'portal_controller_login' if provisioning_controller_host_database_enabled | ansible.builtin.bool else '' }}"
+# The login's password as control_plane_db keeps it: a bare password, root:root 0600, in root's directory. The
+# role only checks it exists and never reads it. The unit's drop-in hands the account a private copy for each
+# run (systemd's LoadCredential, as for the ssh key), and the configuration names that copy, below.
+provisioning_controller_host_database_password_file: "{{ control_plane_db_controller_credential_file | default('') }}"
+provisioning_controller_host_database_credential_id: database-login
+provisioning_controller_host_database_password_runtime_path: /run/credentials/provisioning-controller.service/database-login
+# The drop-in that carries that one line. A drop-in, not the unit file, so a host with the switch off has the
+# unit it has today, byte for byte.
+provisioning_controller_host_database_dropin_dir: /etc/systemd/system/provisioning-controller.service.d
+provisioning_controller_host_database_dropin: /etc/systemd/system/provisioning-controller.service.d/database.conf
+# A CA file for verified TLS; empty means the system's authorities. Unused for a socket directory.
 provisioning_controller_host_database_tls_ca_file: ''
 # Where the stack passphrase of each tenant waits, one file each, for the escrow bucket's step.
 provisioning_controller_host_escrow_dir: /var/lib/branchleft/provisioning-controller/escrow
@@ -212,3 +234,11 @@ provisioning_controller_host_source_sha: 5c2519bf785d670f753ba131af674c3fc5da8a5
 provisioning_controller_host_recorder_source: ghost-platform/portal/host/branchleft-placement-record.py
 provisioning_controller_host_recorder_program: /usr/local/sbin/branchleft-placement-record
 provisioning_controller_host_recorder_sha256: e0c4df429d25da61ce361dabe66700015fb7370e2a9bae52f40b27fd7d5a97c9
+
+# The offline attestation check's reader key. Off: the role holds no storage key and
+# checks nothing. On: the key must already be on the host at the path below, placed by the sealed
+# route (host_age_identity: the owner seals the key to ops1's public key, commits it, and lists it in
+# host_age_identity_sealed with this dest). The role refuses by name while it is absent. Its value is
+# never read or shown here.
+provisioning_controller_host_offline_attestation_enabled: false
+provisioning_controller_host_release_records_reader_file: '{{ provisioning_controller_host_inputs_dir }}/release-records-reader.credentials'

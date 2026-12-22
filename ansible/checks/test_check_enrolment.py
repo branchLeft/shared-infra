@@ -1934,7 +1934,7 @@ class Sabotage(unittest.TestCase):
 
     def test_r10_edget_must_hold_the_edge_entry_switch_and_key(self) -> None:
         for line in (
-            "edge_entry_enabled: false\n",
+            "edge_entry_enabled: true\n",
             f"edge_entry_key: '{self.EDGE_ENTRY_KEY_TEXT}'\n",
         ):
             with self.subTest(line=line[:20]):
@@ -1943,7 +1943,7 @@ class Sabotage(unittest.TestCase):
                 self._reset()
 
     def test_r10_edget_edge_entry_switch_is_a_bool(self) -> None:
-        self._edit("owner_vars/edget.yml", "edge_entry_enabled: false", "edge_entry_enabled: 'no'")
+        self._edit("owner_vars/edget.yml", "edge_entry_enabled: true", "edge_entry_enabled: 'no'")
         self._assert_one("R10 owner_vars/edget.yml: edge_entry_enabled must be a bool")
 
     def test_r10_edget_edge_entry_key_is_text(self) -> None:

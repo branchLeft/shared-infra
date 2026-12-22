@@ -95,6 +95,14 @@ options:
     description: The staged file's mode.
     type: str
     required: true
+  credential_format:
+    description:
+      - What the credential file holds. V(url) is the connection URL the applications read.
+        V(password) is the bare password and one line break, for a program that reads a password.
+      - The format changes the file's content and nothing else.
+    type: str
+    choices: [url, password]
+    default: url
   reissue_without_file:
     description:
       - Give a login that exists, and has no credential file, a new password and that file.
@@ -148,6 +156,8 @@ actions:
   elements: str
 """
 
+FORMAT_URL: Final = "url"
+FORMAT_PASSWORD: Final = "password"  # noqa: S105 (the name of a file's shape, not a secret)
 IDENTIFIER: Final = re.compile(r"[a-z_][a-z0-9_]{0,62}\Z")
 HOST_NAME: Final = re.compile(
     r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*\Z"
@@ -200,6 +210,13 @@ def credential_url(login: str, password: str, host: str, database: str) -> str:
     return (
         f"postgres://{quote(login, safe='')}:{quote(password, safe='')}@{host}:{PORT}/{database}\n"
     )
+
+
+def credential_text(params: dict[str, str], password: str) -> str:
+    """The credential file's content for the login's password, in the format asked for."""
+    if params.get("credential_format", FORMAT_URL) == FORMAT_PASSWORD:
+        return password + "\n"
+    return credential_url(params["login"], password, params["host"], params["database"])
 
 
 def password_in_url(text: str, login: str, host: str, database: str) -> str | None:
@@ -260,12 +277,17 @@ def set_password(docker: str, container: str, login: str, verifier: str, run: Ru
         raise NewLoginError("database", f"refused or could not be reached: {reason}")
 
 
-def kept_password(path: Path, login: str, host: str, database: str) -> str | None:
+def kept_password(
+    path: Path, login: str, host: str, database: str, credential_format: str = FORMAT_URL
+) -> str | None:
     """The password the login's own credential file holds, or None when it is absent or not its."""
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return None
+    if credential_format == FORMAT_PASSWORD:
+        password = text[:-1] if text.endswith("\n") else text
+        return password if PASSWORD.match(password) else None
     return password_in_url(text, login, host, database)
 
 
@@ -313,15 +335,18 @@ def prepare(  # noqa: PLR0913
             return Outcome(absent=False, actions=[])
         return reissue_password(params, docker, run, check_mode=check_mode, credential=credential)
     actions: list[str] = []
-    password = kept_password(credential, params["login"], params["host"], params["database"])
+    password = kept_password(
+        credential,
+        params["login"],
+        params["host"],
+        params["database"],
+        params.get("credential_format", FORMAT_URL),
+    )
     if password is None:
         password = secrets.token_urlsafe(PASSWORD_BYTES)
         actions.append(f"made the credential of {params['login']}")
         if not check_mode:
-            write_private(
-                credential,
-                credential_url(params["login"], password, params["host"], params["database"]),
-            )
+            write_private(credential, credential_text(params, password))
     actions.append(f"staged the password of {params['login']} for the program")
     if not check_mode:
         write_private(staged, password + "\n")
@@ -355,9 +380,7 @@ def reissue_password(
     verifier = scram_verifier(password, secrets.token_bytes(SALT_BYTES))
     set_password(docker, params["container"], login, verifier, run)
     try:
-        write_private(
-            credential, credential_url(login, password, params["host"], params["database"])
-        )
+        write_private(credential, credential_text(params, password))
     except OSError as error:
         reason = os.strerror(error.errno) if error.errno else "the file was refused"
         message = f"the password was set and its file could not be written ({reason})"
@@ -374,6 +397,8 @@ def check_params(params: dict[str, str]) -> None:
     for name in ("database", "login"):
         if not IDENTIFIER.match(params[name]):
             raise NewLoginError("parameter", f"{name} must be a lower-case identifier")
+    if params.get("credential_format", FORMAT_URL) not in (FORMAT_URL, FORMAT_PASSWORD):
+        raise NewLoginError("parameter", "credential_format must be url or password")
     if not HOST_NAME.match(params["host"]):
         raise NewLoginError("parameter", "host must be a host name")
     container = params["container"]
@@ -417,6 +442,11 @@ def main() -> None:
             "staged_owner": {"type": "str", "required": True},
             "staged_group": {"type": "str", "required": True},
             "staged_mode": {"type": "str", "required": True},
+            "credential_format": {
+                "type": "str",
+                "default": FORMAT_URL,
+                "choices": [FORMAT_URL, FORMAT_PASSWORD],
+            },
             "reissue_without_file": {"type": "bool", "default": False},
             "docker": {"type": "path", "default": "docker"},
         },
@@ -424,7 +454,15 @@ def main() -> None:
         supports_check_mode=True,
     )
     p = module.params
-    names = ("container", "database", "login", "host", "credential_file", "staged_file")
+    names = (
+        "container",
+        "database",
+        "login",
+        "host",
+        "credential_file",
+        "staged_file",
+        "credential_format",
+    )
     params = {k: str(p[k]) for k in names}
     try:
         check_params(params)

@@ -286,6 +286,11 @@ release. This tool makes that one commit's content from a release tarball the ow
 It runs on a workstation with the system `/usr/bin/python3` and the standard library only (no
 PyYAML, no virtualenv, no pip), never on a host, and reads no network.
 
+CI now does steps 1 to 3 for the newest `broker-v` tag: `.github/workflows/broker-carry.yml` runs the
+attestation through `check_broker_attestation.py`, the dry run, then the write, and opens a pull request.
+It refuses (and opens nothing) unless the attestation names the release workflow and the tag. The
+owner still signs the tag. The steps below remain the manual route, for a release CI cannot carry.
+
 Order of the owner's steps (the broker runbook's section "Release artifact and how to verify it"
 holds the download and the attestation commands):
 
@@ -407,7 +412,9 @@ which is the owner's decision.
 host's entry point, `entry_verb_<verb>_<done|failed|refused>` for each of its eight verbs; for the
 database host's, `db_entry_created`, `db_entry_created_undelivered` and `db_entry_refused`; for the
 approvals relay, `relay_runs_added`, `relay_approvals_added`, `relay_runs_unchanged` and
-`relay_runs_refused`. A line of another verb or result is counted nowhere.
+`relay_runs_refused`, plus `relay_runs_removed` (runs that removed at least one approval the source no
+longer lists) and `relay_approvals_removed` (the approvals removed). A line of another verb or result is
+counted nowhere.
 
 **The controller's run history.** `controller-pass` also reads one file on ops1, the controller's
 `/var/lib/branchleft/provisioning-controller/run-state.jsonl` (the named read `run-state`), for what
@@ -573,6 +580,8 @@ and nothing else.
 files the control-plane backup program writes in `/var/lib/branchleft/backup-worker-exporter`. It
 prints the metric file states, the UTC times of the last `shipped_offsite` and `verified_on_host`
 stages, the age of the newest stored copy in whole hours (`backup_shipped_offsite_age_hours`), the
+sha256 of that stored copy as the program recorded it (`backup_shipped_offsite_sha256`, `none` when
+not recorded: the ciphertext's digest, not a secret), the
 last failure time, and `backup_failed_after_last_ship`. A file that is not `ok` prints its state word
 and no time. The program records no restore or offsite-check result on the host, so none is printed.
 
@@ -615,6 +624,18 @@ a promotion (an operator's `--dest-dir`, not a fixed path), and a growing or kil
   entries of that volume's data by kind. Never a name or a content. A slot reset is seen as the
   counts before and after it. The one `docker volume` command is the listing of names (`VOLUME_LS_ARGV`),
   allowed by exact match; every other use of the word stays refused.
+- `container-health` prints `containers_node_env_checked` (containers that carry a `NODE_ENV`
+  entry; a container with none, a sidecar say, is not counted), `containers_node_env_production`
+  and `containers_node_env_production_all` (true only when at least one is checked and every
+  checked one is `NODE_ENV=production`). It reads through `NODE_ENV_FORMAT` alone: the range over
+  `.Config.Env` prints only the fixed words `env-key` and `env-production`, never an entry, a name
+  or a value. `INSPECT_FORMATS` is not widened; `{{.Config.Env}}` stays refused.
+- `unit-status` prints `tenant_routers_colour_a_answering` and `tenant_routers_colour_b_answering`
+  (counts of claims whose router answers 200 when each colour is named) and
+  `tenant_routers_no_colour_refused` (true only when there is a claim and every claim's router
+  answers 503 to a GET that names no colour; false with no claim or an unreadable one). Counts and
+  booleans only. The colour probe is `TenantColours`, which reads the same register as
+  `TenantRouters` (`_read_register`) and sends only GETs.
 - `container-health` also prints, for ops1's portal stack, `portal_stack_<service>_running` and
   `portal_stack_<service>_digest` for the four fixed containers `control-plane-<service>-1` (`portal`,
   `console`, `provisioning`, `zitadel`; `NamedContainers`, one `docker inspect` of the reference each was
@@ -1668,7 +1689,9 @@ and cannot run: it is a skipped, listed role.
 
 - `journal-relay` (ops1) is the `journalctl -u provisioning-controller-relay.service -n 200` read, like
   the other journal checks, and prints the usual `journal_relay_*` counts. From the relay's own lines it
-  also prints `relay_runs_added`, `relay_approvals_added`, `relay_runs_unchanged` and `relay_runs_refused`
-  (as `controller-pass` does), and `relay_runs_departures_left_out` and `relay_departures_left_out`, the
+  also prints `relay_runs_added`, `relay_approvals_added`, `relay_runs_removed`, `relay_approvals_removed`,
+  `relay_runs_unchanged` and `relay_runs_refused` (as `controller-pass` does; the removed pair counts runs
+  that removed at least one approval the source no longer lists, and the approvals removed), and
+  `relay_runs_departures_left_out` and `relay_departures_left_out`, the
   count of `relay: N departure(s) left out of the ledger` lines and their total. Counts only: no approval,
   slug or address is read out.

@@ -71,7 +71,7 @@
           - provisioning_controller_host_v_config.hosts.controller.argv[0] == scenario_steps_program
           - provisioning_controller_host_v_config.hosts.controller.argv[2] == scenario_register
           - provisioning_controller_host_v_config.hosts.controller.argv[4] == scenario_escrow_dir
-          - provisioning_controller_host_v_config.sshEntry.inputs | list | sort == ['secretsFile', 'stackFile']
+          - provisioning_controller_host_v_config.sshEntry.inputs | list | sort == ['ownersFile', 'secretsFile', 'stackFile']
         quiet: true
       no_log: true
 
