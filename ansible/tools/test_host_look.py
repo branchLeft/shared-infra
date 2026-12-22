@@ -6510,7 +6510,7 @@ class IdentityCountsTests(unittest.TestCase):
     def test_a_failed_read_or_an_odd_answer_prints_unreadable_and_nothing_else(self) -> None:
         cases = (
             (look.Raw(1), look.Raw(0, ())),
-            (look.Raw(0, ('ERROR:  relation "eventstore.events2" does not exist',)), look.Raw(0, ())),
+            (look.Raw(0, ('ERROR:  relation "events2" does not exist',)), look.Raw(0, ())),
             (look.Raw(0, ("2|1|2026-12-01|4",)), look.Raw(0, ())),
             (look.Raw(0, (self.COUNTS_OUT,)), look.Raw(1)),
             (look.Raw(0, (self.COUNTS_OUT,)), look.Raw(0, ("2026-12-10 orgs=x people=1 form=1",))),
