@@ -16,8 +16,8 @@ import unittest
 
 import jinja2
 import yaml
-from ansible.plugins.filter.core import FilterModule as CoreFilters
-from ansible.plugins.test.core import TestModule as CoreTests
+from ansible.plugins.filter.core import FilterModule as CoreFilters  # type: ignore[import-untyped]
+from ansible.plugins.test.core import TestModule as CoreTests  # type: ignore[import-untyped]
 
 ROLE = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 RECIPIENT = "age1" + "q" * 58
@@ -30,23 +30,29 @@ HOST_TENANTS = [
 
 def _env() -> jinja2.Environment:
     """Jinja2 with Ansible's own core filters and tests: the ones the role's expressions use."""
-    env = jinja2.Environment(undefined=jinja2.StrictUndefined, keep_trailing_newline=True)
+    env = jinja2.Environment(  # noqa: S701 - plain text files, not HTML
+        undefined=jinja2.StrictUndefined, keep_trailing_newline=True
+    )
     env.filters.update(CoreFilters().filters())
     env.tests.update(CoreTests().tests())
     return env
 
 
-def _evaluate(expression: str, variables: dict) -> object:
+def _evaluate(expression: str, variables: dict[str, object]) -> object:
     """A folded `{{ ... }}` set_fact value, evaluated to the Python object it names."""
     match = re.fullmatch(r"\s*\{\{(.*)\}\}\s*", expression, re.DOTALL)
     if match is None:
         raise AssertionError(f"not a single expression: {expression!r}")
-    return _env().compile_expression(match.group(1).strip(), undefined_to_none=False)(**variables)
+    value: object = _env().compile_expression(match.group(1).strip(), undefined_to_none=False)(
+        **variables
+    )
+    return value
 
 
-def _tasks() -> list[dict]:
+def _tasks() -> list[dict[str, object]]:
     with open(os.path.join(ROLE, "tasks", "main.yml"), encoding="utf-8") as handle:
-        return yaml.safe_load(handle)
+        tasks: list[dict[str, object]] = yaml.safe_load(handle)
+    return tasks
 
 
 def _templates_dir() -> str:
@@ -55,7 +61,7 @@ def _templates_dir() -> str:
 
 def render_apply(listed_text: str) -> tuple[str, str]:
     """Runs the role's merge: the set_fact that reads the listed file, then both templates."""
-    variables: dict = {
+    variables: dict[str, object] = {
         "backup_worker_tenants": HOST_TENANTS,
         "backup_worker_listed_stat": {"stat": {"exists": True}},
         "backup_worker_listed_raw": {"content": base64.b64encode(listed_text.encode()).decode()},
