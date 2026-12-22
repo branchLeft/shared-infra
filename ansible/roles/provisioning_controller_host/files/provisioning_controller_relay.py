@@ -9,9 +9,12 @@ ledger lacks. The ledger is replaced by a rename, owned by the controller's acco
 A departure approval (the one scope `departure`, alone) is not an onboarding: it is read, checked
 and counted, and not copied, so the other approvals still relay. Departures have their own route.
 
-The ledger only gains entries. An approval already in the ledger is never removed, and an approval
-id that comes back with different content is refused with nothing written. When no entry is new,
-nothing is written at all, so the controller's own path unit does not fire for nothing.
+The ledger follows the API's file. An approval the file no longer lists is removed from the ledger
+(the API clears an approval when its run fails), and an approval the file lists that the ledger
+lacks is added. An approval id that comes back with different content is refused with nothing
+written. An absent file removes nothing, because only a file the API wrote can remove an approval.
+When no entry is added or removed, nothing is written at all, so the controller's own path unit
+does not fire for nothing.
 
 It holds no secret. It prints fixed codes and counts, never a file's content.
 
@@ -78,11 +81,24 @@ class RefusalError(Exception):
 
 @dataclass(frozen=True)
 class Outcome:
-    """What one relay did: entries added, entries the ledger already held, departures left out."""
+    """What one relay did: entries added, entries the ledger kept, removed, and departures left out.
+
+    `held` counts the entries the ledger held before the run that are still in it after.
+    """
 
     added: int
     held: int
     departures: int = 0
+    removed: int = 0
+
+
+@dataclass(frozen=True)
+class Merged:
+    """The ledger after a merge, with the number of entries added and removed."""
+
+    entries: list[dict[str, object]]
+    added: int
+    removed: int
 
 
 def account_ids(account: str) -> tuple[int, int]:
@@ -194,21 +210,32 @@ def same_record(held: dict[str, object], incoming: dict[str, object]) -> bool:
 
 def merge(
     existing: list[dict[str, object]], incoming: list[dict[str, object]], ledger: str
-) -> list[dict[str, object]]:
-    """Return the ledger's entries followed by the incoming entries it does not hold.
+) -> Merged:
+    """Return the ledger after the API's file: the held entries the file still lists, in their
+    order, then the file's entries the ledger lacks, in the file's order.
+
+    An entry the file no longer lists is dropped. An entry the file lists with different content
+    refuses the whole merge, and nothing is dropped or added.
 
     Raises:
-        RefusalError: E-CHANGED when an incoming id is held with different content.
+        RefusalError: E-CHANGED when an id held in the ledger comes back with different content.
     """
-    held = {str(entry["approvalId"]): entry for entry in existing}
-    added: list[dict[str, object]] = []
-    for entry in incoming:
-        known = held.get(str(entry["approvalId"]))
-        if known is None:
-            added.append(entry)
-        elif not same_record(known, entry):
+    listed = {str(entry["approvalId"]): entry for entry in incoming}
+    kept: list[dict[str, object]] = []
+    for entry in existing:
+        current = listed.get(str(entry["approvalId"]))
+        if current is None:
+            continue
+        if not same_record(entry, current):
             raise RefusalError("E-CHANGED", ledger)
-    return [*existing, *added]
+        kept.append(entry)
+    held = {str(entry["approvalId"]) for entry in existing}
+    added = [entry for entry in incoming if str(entry["approvalId"]) not in held]
+    return Merged(
+        entries=[*kept, *added],
+        added=len(added),
+        removed=len(existing) - len(kept),
+    )
 
 
 def write_ledger(path: str, entries: list[dict[str, object]], uid: int, gid: int) -> None:
@@ -251,7 +278,10 @@ def write_file(path: str, body: bytes, uid: int, gid: int, mode: int) -> None:
 
 
 def relay(source: str, ledger: str, account: str, source_uid: int) -> Outcome:
-    """Copy the API's approvals the ledger does not hold into the ledger, owned by the account.
+    """Make the ledger hold the API's onboarding approvals: add the new ones, remove the ones the
+    API's file no longer lists, owned by the account. An absent source changes nothing.
+
+    The ledger is written only when an entry was added or removed.
 
     Raises:
         RefusalError: for any refused input or a ledger that cannot be written.
@@ -265,10 +295,14 @@ def relay(source: str, ledger: str, account: str, source_uid: int) -> Outcome:
     existing_document = read_document(ledger, uid)
     existing = [] if existing_document is None else parse_entries(existing_document, ledger)
     merged = merge(existing, incoming, ledger)
-    added = len(merged) - len(existing)
-    if added:
-        write_ledger(ledger, merged, uid, gid)
-    return Outcome(added=added, held=len(existing), departures=len(departures))
+    if merged.added or merged.removed:
+        write_ledger(ledger, merged.entries, uid, gid)
+    return Outcome(
+        added=merged.added,
+        held=len(existing) - merged.removed,
+        departures=len(departures),
+        removed=merged.removed,
+    )
 
 
 def parse_owners(document: object, path: str) -> list[dict[str, str]]:
@@ -374,10 +408,12 @@ def main(argv: Sequence[str]) -> int:
     except RefusalError as error:
         print(f"relay refused: {error}", file=sys.stderr)
         return EXIT_WRITE_FAILED if error.code == "E-WRITE" else EXIT_REFUSED
-    if outcome.added == 0:
+    if outcome.added == 0 and outcome.removed == 0:
         print(f"relay: ledger up to date, {outcome.held} approval(s) held")
     else:
         print(f"relay: {outcome.added} new approval(s) added, {outcome.held} already held")
+    if outcome.removed:
+        print(f"relay: {outcome.removed} approval(s) no longer listed removed from the ledger")
     if outcome.departures:
         print(f"relay: {outcome.departures} departure(s) left out of the ledger")
     return EXIT_OK
