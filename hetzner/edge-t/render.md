@@ -70,6 +70,9 @@ A request is admitted, and routed, in this order:
    read yet: the content policy and its script hashes, the passphrase gate, the request body limit
    (`TENANT_REQUEST_BODY_MAX`, one value for every tenant until then) and the path exemptions.
    Until the first of those lands no tenant name is to be published.
+   Request body caps: the site-wide 64MiB cap is followed, in the same route, by `/members/*` at
+   1MiB and `/ghost/api/*` at 8MiB, which excludes the Admin upload routes and `/ghost/api/admin/db*`
+   (`tenantBodyCapMatchers`, `tenantBodyCapDirectives` in `tenants.ts`).
 
 ### What the program refuses
 
