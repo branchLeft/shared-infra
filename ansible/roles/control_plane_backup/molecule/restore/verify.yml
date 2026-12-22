@@ -96,7 +96,16 @@
 
     - name: Wait for the database to answer over TCP, after its first-start server
       ansible.builtin.command:
-        argv: [docker, exec, '{{ control_plane_backup_restore_db_container }}', pg_isready, -h, 127.0.0.1, -q]
+        argv:
+          [
+            docker,
+            exec,
+            '{{ control_plane_backup_restore_db_container }}',
+            pg_isready,
+            -h,
+            127.0.0.1,
+            -q,
+          ]
       register: control_plane_backup_restore_ready
       until: control_plane_backup_restore_ready.rc == 0
       retries: 60
@@ -401,7 +410,8 @@
 
     - name: List the throwaway containers left on the nested daemon
       ansible.builtin.command:
-        argv: [docker, ps, -aq, --filter, 'label={{ control_plane_backup_restore_throwaway_label }}']
+        argv:
+          [docker, ps, -aq, --filter, 'label={{ control_plane_backup_restore_throwaway_label }}']
       register: control_plane_backup_restore_left
       changed_when: false
 
