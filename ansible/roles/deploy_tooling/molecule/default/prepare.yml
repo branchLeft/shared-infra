@@ -121,6 +121,17 @@
         - /opt/branchleft
         - /opt/branchleft/Molecule-Probe
 
+    # The policy unit's drop-in directory is on the path to db-host.conf, so the path check
+    # refuses a run where it is missing: the check runs before the role creates it. The host
+    # has it in place, as /etc/branchleft is, and so does this prepare.
+    - name: Make the policy unit drop-in directory the path check needs
+      ansible.builtin.file:
+        path: /etc/systemd/system/branchleft-docker-user-policy.service.d
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
     - name: Put the probe instance's image pin in place
       ansible.builtin.copy:
         content: "IMAGE=example.invalid/probe:1\n"
