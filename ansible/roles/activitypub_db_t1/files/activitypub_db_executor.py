@@ -11,13 +11,7 @@ Each file must be a regular file that holds exactly 64 lower-case hex characters
 trailing newline. A missing, linked, non-regular, empty, unreadable or malformed file is refused
 before the database is contacted, and nothing is changed.
 
-Every run converges: the database and both accounts are made to match the files, and each grant in
-the plan is made, whether it already exists or not. A grant that is missing is added; nothing is
-taken away, so a grant someone adds by hand stays. A repeat run with the same files changes nothing
-in effect, and a run that stopped part way is completed by the next one.
-
-The application host's private address is fixed in this file, the same address the tenant pattern
-uses for its application host (copied, see APP_HOST below). The root value is not read here: the
+Every run converges; the role's README says what that means. The root value is not read here: the
 container's client takes it from the container's environment.
 
 Standard output: one line, `converged database=NAME`, and nothing else. Standard error carries one

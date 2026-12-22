@@ -86,7 +86,9 @@ class FakeServer:
     def _apply(self, statement: str) -> None:
         if statement.startswith("CREATE DATABASE "):
             self.databases.add(grants.DATABASE)
+        # standards-allow-next-line DB-1 the fake recognises the statement by its text, runs no SQL
         elif statement.startswith("CREATE USER "):
+            # standards-allow-next-line DB-1 the fake reads the account's name, runs no SQL
             match = re.match(r"CREATE USER IF NOT EXISTS '([a-z_]+)'", statement)
             if match is not None:
                 self.users.add(match.group(1))
