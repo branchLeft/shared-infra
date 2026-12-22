@@ -1,9 +1,10 @@
 ---
 # Test scaffolding, not role tasks. The host as it is before the playbook runs. Unlike the other scenarios
 # of this role, it does not stand in for broker_deploy: the converge applies that role for real, as the
-# playbook does. This prepare installs no package. xz-utils and sudo are what the first build needs, and
-# broker_deploy installs both before anything uses them (its tasks/_packages.yml), so the converge proves
-# that install and not this file.
+# playbook does. This prepare removes xz-utils, so that broker_deploy's install (its tasks/_packages.yml)
+# has work to do and the converge proves it. The image ships xz-utils. sudo is not removed here: the
+# harness may need it to become. Molecule does not prove the sudo install, because the image ships sudo;
+# the role's presence assert in a real apply and the first-build runbook step it replaces prove it.
 #
 # The broker's unit and the health routers' unit ask systemd for mount namespaces, a cgroup filter and
 # (the routers) system call filters, which an unprivileged test container cannot give a service that
@@ -14,6 +15,15 @@
   hosts: all
   gather_facts: false
   tasks:
+    - name: Remove xz-utils, so the first build must install it
+      ansible.builtin.apt:
+        name: xz-utils
+        state: absent
+
+    - name: Refresh the apt index, so the role's install reads a current index
+      ansible.builtin.apt:
+        update_cache: true
+
     - name: Make the directory of the test-only drop-in for the broker unit
       ansible.builtin.file:
         path: /etc/systemd/system/branchleft-broker.service.d

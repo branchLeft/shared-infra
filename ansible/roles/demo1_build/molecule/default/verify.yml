@@ -632,6 +632,23 @@
         quiet: true
         fail_msg: sudo is not installed after the role ran.
 
+    # The package runs, not only listed: the grant check above is what visudo is for.
+    - name: Run visudo
+      ansible.builtin.command:
+        argv:
+          - /usr/sbin/visudo
+          - -V
+      register: demo1_build_verify_visudo_version
+      changed_when: false
+
+    - name: Assert visudo runs and names itself
+      ansible.builtin.assert:
+        that:
+          - demo1_build_verify_visudo_version.rc == 0
+          - "'visudo version' in demo1_build_verify_visudo_version.stdout"
+        quiet: true
+        fail_msg: visudo does not run after the role ran.
+
     # The sudoers grant is broker_deploy's: still root's mode 0440.
     - name: Look at the sudoers grant
       ansible.builtin.stat:
