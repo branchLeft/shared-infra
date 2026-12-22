@@ -496,8 +496,9 @@ hour) and `ComposeUnitFailed` (a compose unit `failed` for ten minutes, which is
 what `start-limit-hit` is) are warnings, so they go to email and never page. They
 read `node_systemd_unit_state` and `node_systemd_service_restart_total` from the
 node exporter's systemd collector, which `node-exporter.service` limits to
-`branchleft-compose@*` units and, for `ProvisioningRunStopped`, the provisioning controller,
-its relay and the tenant backup enrolment unit. That covers app1, db1 and ops1, whose exporters are
+`branchleft-compose@*` units and, for `ProvisioningRunStopped` and
+`ProvisioningRelayStopped`, the provisioning controller, its relay and the tenant backup
+enrolment unit. That covers app1, db1 and ops1, whose exporters are
 the native one; edge1's exporter is the Compose container, which has no systemd
 bus, so an edge1 stack in the loop is not seen by these alerts. A rollback
 restart after `start-limit-hit` is refused as repeated too quickly until

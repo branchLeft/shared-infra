@@ -3455,50 +3455,92 @@ tests:
           - labels: 'ALERTS{alertname="ComposeUnitFailed", alertstate="firing", severity="warning", job="node", instance="10.20.1.100:9100", host="app1", expected_up="true", name="branchleft-compose@tenant-a.service", state="failed", type="oneshot"}'
             value: 1
 
-  # ProvisioningRunStopped: a provisioning pass or a first backup that stopped leaves its unit
-  # failed. A timer starts the next run ten minutes after the last one ended, and while a run is
-  # going the unit is activating, so the failed state has short gaps. The rule reads the maximum
-  # over 20 minutes, so a gap does not reset the 30 minute wait. A unit that failed once and then
-  # succeeded clears its window and never fires. A timer, a path and a unit that is not expected
-  # up are outside the rule.
+  # ProvisioningRunStopped and ProvisioningRelayStopped. A run that stopped leaves its unit failed;
+  # the timer starts the next run ten minutes later, and while a run goes the unit is activating
+  # (not failed) and then inactive at a clean end. The rules fire when a unit failed within three
+  # hours and has had no clean end in the last 40 minutes, for 15 minutes. Cases: a unit that
+  # keeps failing with activating gaps fires (ten failed then thirty activating, for 60 and 130
+  # minutes); one failure of eleven minutes that ends cleanly stays silent, checked at nine minutes
+  # too, where a five-minute hold would already have fired; a healthy unit that runs every ten
+  # minutes stays silent; the relay failed and left alone fires ProvisioningRelayStopped only.
   - interval: 1m
     input_series:
       - series: 'node_systemd_unit_state{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="provisioning-controller.service", state="failed", type="oneshot"}'
-        values: '1x9 0x1 1x9 0x1 1x9 0x1 1x9 0x1 1x9 0x1 1x9 0x1 1x9 0x1'
-      - series: 'node_systemd_unit_state{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="provisioning-controller-relay.service", state="failed", type="oneshot"}'
-        values: '1x5 0x65'
-      - series: 'node_systemd_unit_state{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="branchleft-enrol-tenant-backup.service", state="failed", type="oneshot"}'
-        values: '1x9 0x1 1x9 0x1 1x9 0x1 1x9 0x1 1x9 0x1 1x9 0x1 1x9 0x1'
-      - series: 'node_systemd_unit_state{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="provisioning-controller.timer", state="failed", type="oneshot"}'
-        values: '1x70'
-      - series: 'node_systemd_unit_state{job="node", instance="10.20.1.31:9100", host="app2", expected_up="false", name="provisioning-controller.service", state="failed", type="oneshot"}'
-        values: '1x70'
+        values: '1x10 0x30 1x10 0x30 1x10 0x30 1x10 0x30'
+      - series: 'node_systemd_unit_state{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="provisioning-controller.service", state="activating", type="oneshot"}'
+        values: '0x10 1x30 0x10 1x30 0x10 1x30 0x10 1x30'
+      - series: 'node_systemd_unit_state{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="provisioning-controller.service", state="inactive", type="oneshot"}'
+        values: '0x160'
     promql_expr_test:
-      - expr: ALERTS{alertname="ProvisioningRunStopped", alertstate="pending"}
-        eval_time: 20m
-        exp_samples:
-          - labels: 'ALERTS{alertname="ProvisioningRunStopped", alertstate="pending", severity="warning", job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="provisioning-controller.service", state="failed", type="oneshot"}'
-            value: 1
-          - labels: 'ALERTS{alertname="ProvisioningRunStopped", alertstate="pending", severity="warning", job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="provisioning-controller-relay.service", state="failed", type="oneshot"}'
-            value: 1
-          - labels: 'ALERTS{alertname="ProvisioningRunStopped", alertstate="pending", severity="warning", job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="branchleft-enrol-tenant-backup.service", state="failed", type="oneshot"}'
-            value: 1
-      # The relay failed once and cleared at minute 25, so at 40 minutes only the two that keep
-      # failing have fired: the gaps do not reset their wait, and the single failure stays silent.
       - expr: ALERTS{alertname="ProvisioningRunStopped", alertstate="firing"}
-        eval_time: 40m
-        exp_samples:
-          - labels: 'ALERTS{alertname="ProvisioningRunStopped", alertstate="firing", severity="warning", job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="provisioning-controller.service", state="failed", type="oneshot"}'
-            value: 1
-          - labels: 'ALERTS{alertname="ProvisioningRunStopped", alertstate="firing", severity="warning", job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="branchleft-enrol-tenant-backup.service", state="failed", type="oneshot"}'
-            value: 1
-      - expr: ALERTS{alertname="ProvisioningRunStopped"}
         eval_time: 60m
         exp_samples:
           - labels: 'ALERTS{alertname="ProvisioningRunStopped", alertstate="firing", severity="warning", job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="provisioning-controller.service", state="failed", type="oneshot"}'
             value: 1
+  - interval: 1m
+    input_series:
+      - series: 'node_systemd_unit_state{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="branchleft-enrol-tenant-backup.service", state="failed", type="oneshot"}'
+        values: '1x10 0x30 1x10 0x30 1x10 0x30 1x10'
+      - series: 'node_systemd_unit_state{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="branchleft-enrol-tenant-backup.service", state="activating", type="oneshot"}'
+        values: '0x10 1x30 0x10 1x30 0x10 1x30 0x10'
+      - series: 'node_systemd_unit_state{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="branchleft-enrol-tenant-backup.service", state="inactive", type="oneshot"}'
+        values: '0x130'
+    promql_expr_test:
+      - expr: ALERTS{alertname="ProvisioningRunStopped", alertstate="firing"}
+        eval_time: 125m
+        exp_samples:
           - labels: 'ALERTS{alertname="ProvisioningRunStopped", alertstate="firing", severity="warning", job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="branchleft-enrol-tenant-backup.service", state="failed", type="oneshot"}'
             value: 1
+  - interval: 1m
+    input_series:
+      - series: 'node_systemd_unit_state{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="provisioning-controller.service", state="failed", type="oneshot"}'
+        values: '1x11 0x89'
+      - series: 'node_systemd_unit_state{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="provisioning-controller.service", state="activating", type="oneshot"}'
+        values: '0x11 0x89'
+      - series: 'node_systemd_unit_state{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="provisioning-controller.service", state="inactive", type="oneshot"}'
+        values: '0x11 1x89'
+    promql_expr_test:
+      - expr: ALERTS{alertname="ProvisioningRunStopped", alertstate="firing"}
+        eval_time: 9m
+        exp_samples: []
+      - expr: ALERTS{alertname="ProvisioningRunStopped", alertstate="firing"}
+        eval_time: 30m
+        exp_samples: []
+      - expr: ALERTS{alertname="ProvisioningRunStopped", alertstate="firing"}
+        eval_time: 60m
+        exp_samples: []
+      - expr: ALERTS{alertname="ProvisioningRunStopped", alertstate="firing"}
+        eval_time: 90m
+        exp_samples: []
+  - interval: 1m
+    input_series:
+      - series: 'node_systemd_unit_state{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="provisioning-controller.service", state="failed", type="oneshot"}'
+        values: '0x100'
+      - series: 'node_systemd_unit_state{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="provisioning-controller.service", state="activating", type="oneshot"}'
+        values: '1x2 0x8 1x2 0x8 1x2 0x8 1x2 0x8 1x2 0x8 1x2 0x8 1x2 0x8 1x2 0x8 1x2 0x8 1x2 0x8'
+      - series: 'node_systemd_unit_state{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="provisioning-controller.service", state="inactive", type="oneshot"}'
+        values: '0x2 1x8 0x2 1x8 0x2 1x8 0x2 1x8 0x2 1x8 0x2 1x8 0x2 1x8 0x2 1x8 0x2 1x8 0x2 1x8'
+    promql_expr_test:
+      - expr: ALERTS{alertname="ProvisioningRunStopped", alertstate="firing"}
+        eval_time: 90m
+        exp_samples: []
+  - interval: 1m
+    input_series:
+      - series: 'node_systemd_unit_state{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="provisioning-controller-relay.service", state="failed", type="oneshot"}'
+        values: '1x90'
+      - series: 'node_systemd_unit_state{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="provisioning-controller-relay.service", state="activating", type="oneshot"}'
+        values: '0x90'
+      - series: 'node_systemd_unit_state{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="provisioning-controller-relay.service", state="inactive", type="oneshot"}'
+        values: '0x90'
+    promql_expr_test:
+      - expr: ALERTS{alertname="ProvisioningRelayStopped", alertstate="firing"}
+        eval_time: 60m
+        exp_samples:
+          - labels: 'ALERTS{alertname="ProvisioningRelayStopped", alertstate="firing", severity="warning", job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="provisioning-controller-relay.service", state="failed", type="oneshot"}'
+            value: 1
+      - expr: ALERTS{alertname="ProvisioningRunStopped", alertstate="firing"}
+        eval_time: 60m
+        exp_samples: []
 
   # RingControllerHoldOpen: any open hold on ops1 fires the warning, with no for: a hold is recorded
   # once and stays until it is resolved. A gauge at zero, the cleared state, never fires.
