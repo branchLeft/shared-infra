@@ -616,6 +616,16 @@ INSPECT_FORMAT: Final = (
     '{{range .Mounts}}{{if eq .Type "volume"}} volume={{.Name}} dest={{.Destination}}{{end}}{{end}}'
 )
 INSPECT_FORMATS: Final[frozenset[str]] = frozenset({INSPECT_FORMAT})
+# The read-only root filesystem of a running container, and its compose service name. The one label
+# it reads is the compose service label; the name printed is one of `EDGE_SERVICES` or `other`, and
+# the container's own name, id and every other label are never read.
+ROOTFS_FORMAT: Final = (
+    "readonly={{.HostConfig.ReadonlyRootfs}} "
+    'service={{index .Config.Labels "com.docker.compose.service"}}'
+)
+ROOTFS_FORMATS: Final[frozenset[str]] = frozenset({ROOTFS_FORMAT})
+# The services of the tenant edge's compose file (hetzner/edge-t/stack/compose.yml).
+EDGE_SERVICES: Final[tuple[str, ...]] = ("caddy", "crowdsec", "media-cache")
 # The one more `docker inspect` text: each container's environment, printed as fixed words only. The
 # range prints `env-key` for an entry whose first nine characters are `NODE_ENV=` and
 # `env-production` for the entry `NODE_ENV=production`; no entry, name or value is ever printed.
@@ -662,6 +672,12 @@ class EachContainer:
     """`docker inspect --format F NAME` for each running container name that `docker ps` lists."""
 
     format: str
+
+
+@dataclass(frozen=True)
+class EachContainerRootfs:
+    """`docker inspect --format ROOTFS_FORMAT NAME` for each running container. A failed inspect, or
+    an answer of another shape, is `unreadable`: it never reads as a boolean."""
 
 
 @dataclass(frozen=True)
@@ -806,6 +822,7 @@ Step = (
     | SpoolQueue
     | Run
     | EachContainer
+    | EachContainerRootfs
     | NamedContainers
     | Tail
     | Digest
@@ -1281,6 +1298,9 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # Eight fixed `-S` listings (`DEMO_EGRESS_ARGVS`); only words and counts are printed.
     "demo-egress-chain": tuple(Run(argv) for argv in DEMO_EGRESS_ARGVS),
     "edge-live-colour": (Fact("edge-live-colours"),),
+    # Each running container's compose service name (a closed list, else `other`) and whether its
+    # root filesystem is read-only; `unreadable` when its inspect did not answer.
+    "edge-rootfs-readonly": (EachContainerRootfs(),),
     # The mode, owner, group and age of each listed secret file, from its metadata alone.
     "secret-file-mode": tuple(SecretStat(path) for _slug, path in SECRET_STAT_FILES),
     "demo-export-manifest": (ExportManifest(),),
@@ -1358,6 +1378,8 @@ def assert_read_only(step: Step) -> None:
         if step.path not in STAT_PATHS:
             raise NotReadOnly("stat-path-not-allowed")
         assert_fact_path(step.path)
+    elif isinstance(step, EachContainerRootfs):
+        pass  # the format and the names are fixed in code; nothing from the step is read
     elif isinstance(step, EachContainer):
         if step.format not in INSPECT_FORMATS:
             raise NotReadOnly("inspect-format-not-allowed")
@@ -2147,6 +2169,14 @@ _BACKUP_STATUS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "backup_failed_after_last_ship": _BOOL,
 }
 
+_ROOTFS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "rootfs_state": _enum("read", "unreadable"),
+    "rootfs_containers": _INT,
+    "rootfs_omitted": _INT,
+    "rootfs_#_service": _enum(*EDGE_SERVICES, OTHER, "none"),
+    "rootfs_#_readonly": _enum("true", "false", "unreadable"),
+}
+
 _SPOOL_QUEUE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "mail_spool_state": _enum("ok", "absent", "unreadable", "not-regular"),
     "mail_spool_pending": _INT,
@@ -2606,6 +2636,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     "approval-signing-key": _schema(_APPROVAL_SIGNING_SCHEMA),
     "secret-file-mode": _schema(_SECRET_STAT_SCHEMA),
     "edge-live-colour": _schema(_EDGE_LIVE_SCHEMA),
+    "edge-rootfs-readonly": _schema(_ROOTFS_SCHEMA),
     "demo-export-manifest": _schema(_EXPORT_MANIFEST_SCHEMA),
 }
 
@@ -3323,6 +3354,20 @@ def _each_container(fmt: str, runner: Runner) -> Raw:
     return Raw(0, tuple(out), skipped)
 
 
+def _each_container_rootfs(runner: Runner) -> Raw:
+    code, listing = runner((DOCKER, "ps", "--format", "{{.Names}}"), STEP_SECONDS)
+    if code != 0:
+        return Raw(code)
+    lines: list[str] = []
+    for name in (line.strip() for line in listing.splitlines() if line.strip()):
+        if not CONTAINER_NAME.fullmatch(name):
+            lines.append("unreadable")
+            continue
+        code, text = runner((DOCKER, "inspect", "--format", ROOTFS_FORMAT, name), STEP_SECONDS)
+        lines.append(text.strip() if code == 0 else "unreadable")
+    return Raw(0, tuple(lines))
+
+
 def _each_image(fmt: str, runner: Runner) -> Raw:
     """One line per row of the image listing, in its order: that image's revision label text."""
     code, listing = runner(IMAGE_LS_ARGV, STEP_SECONDS)
@@ -3408,6 +3453,8 @@ def run_step(step: Step, runner: Runner, files: Files) -> Raw:
     if isinstance(step, Run):
         code, text = runner(step.argv, STEP_SECONDS)
         return Raw(code, tuple(text.splitlines()))
+    if isinstance(step, EachContainerRootfs):
+        return _each_container_rootfs(runner)
     if isinstance(step, EachContainer):
         return _each_container(step.format, runner)
     if isinstance(step, NamedContainers):
@@ -4933,6 +4980,33 @@ def fmt_portal_settings(out: Out, results: Sequence[Raw]) -> None:
 _EDGE_LIVE_LIMIT: Final = 999
 
 
+_ROOTFS_LINE: Final = re.compile(r"readonly=(true|false) service=([a-z0-9][a-z0-9_.-]{0,62})?")
+
+
+def fmt_edge_rootfs(out: Out, results: Sequence[Raw]) -> None:
+    """Per running container, by position: its compose service name (one of `EDGE_SERVICES`,
+    `other`, or `none` for no label), and whether its root filesystem is read-only: `true`, `false`,
+    or `unreadable` when its inspect did not answer in that shape. A failed listing prints its state
+    word alone, so a missing listing never reads as no containers."""
+    (raw,) = results
+    if raw.code != 0:
+        out.put("rootfs_state", "unreadable")
+        return
+    out.put("rootfs_state", "read")
+    out.put("rootfs_containers", len(raw.lines))
+    out.put("rootfs_omitted", max(0, len(raw.lines) - MAX_ITEMS))
+    for index, line in enumerate(raw.lines[:MAX_ITEMS], start=1):
+        match = _ROOTFS_LINE.fullmatch(line)
+        if match is None:
+            service, readonly = "none", "unreadable"
+        else:
+            label = match[2] or ""
+            service = "none" if not label else _pick(label, EDGE_SERVICES, OTHER)
+            readonly = match[1]
+        out.put(f"rootfs_{index}_service", service)
+        out.put(f"rootfs_{index}_readonly", readonly)
+
+
 def fmt_edge_live_colour(out: Out, results: Sequence[Raw]) -> None:
     """Each tenant name's route on the edge: a short hash of the name (never the name), the live
     colour, the port routes.map sends it to, the live colour's port, and whether those two agree.
@@ -5589,6 +5663,7 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "approval-signing-key": fmt_approval_signing_key,
     "secret-file-mode": fmt_secret_file_mode,
     "edge-live-colour": fmt_edge_live_colour,
+    "edge-rootfs-readonly": fmt_edge_rootfs,
     "demo-export-manifest": fmt_demo_export_manifest,
 }
 
