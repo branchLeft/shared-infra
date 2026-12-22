@@ -31,6 +31,7 @@ import json
 import os
 import pwd
 import re
+import socket
 import stat
 import subprocess  # noqa: S404 (the one place a command is started, argument list only)
 import sys
@@ -432,6 +433,10 @@ SECRET_STAT_FILES: Final[tuple[tuple[str, str], ...]] = (
     ("dbt1_env", "/etc/branchleft/dbt1.env"),  # dbt1: owner-placed; the db_t1 role only stats it
     ("edge_env", "/etc/branchleft/edge.env"),  # edge1
     ("broker_tunnel_key", "/etc/branchleft/broker-tunnel/id_ed25519"),  # ops1
+    ("demo1_broker_env", "/etc/branchleft/broker.env"),  # demo1: the broker's environment
+    ("demo1_mail_spool_env", "/etc/branchleft/mail-spool.env"),  # demo1: the drain secret
+    ("demo1_node_exporter_key", "/etc/branchleft/node-exporter-tls/server.key"),  # demo1
+    ("demo1_dns_zone_token", "/etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard"),  # demo1
 )
 SECRET_STAT_PATHS: Final[frozenset[str]] = frozenset(path for _slug, path in SECRET_STAT_FILES)
 # The only directories a digested file may sit in, and the file names never digested whatever the
@@ -751,8 +756,23 @@ class CaddyConfig:
     words, the image id and digests; the file is hashed and never opened for printing."""
 
 
+@dataclass(frozen=True)
+class EdgeUpstreams:
+    """The site blocks of the edge's Caddyfile on the host (`EDGE_CADDY_DIR`): for each block a
+    hash of its label, and for each `reverse_proxy` upstream a hash of its host, its port and one
+    TCP-connect word. Read by this program; the upstreams are probed, never requested."""
+
+
+@dataclass(frozen=True)
+class UptimeSamples:
+    """The independent uptime collector's sample files (`UPTIME_SAMPLES_DIR`): the count of samples
+    in the last day, the number of endpoint files and the newest sample's time. Read to count."""
+
+
 Step = (
     CaddyConfig
+    | EdgeUpstreams
+    | UptimeSamples
     | Run
     | EachContainer
     | NamedContainers
@@ -812,6 +832,19 @@ CADDY_INSPECT_ARGVS: Final[frozenset[tuple[str, ...]]] = frozenset(
 )
 CADDY_PS_ARGV: Final = (DOCKER, "ps", "--format", "{{.Names}}")
 CADDY_PID: Final = re.compile(r"[1-9][0-9]{0,9}")
+# The edge's Caddyfile on the host, read for its site blocks and `reverse_proxy` upstreams
+# (`edge-caddy-upstreams`). Upstreams are probed by a TCP connect only, and only at IPv4 addresses
+# in `TENANT_BIND_NETWORKS` (the private networks the tenant router probes already reach); a name
+# is never resolved and a public address is never connected. At most `EDGE_PROBE_LIMIT` connects
+# run, and each site and upstream listed is bounded by `EDGE_SITE_LIMIT`.
+EDGE_PROBE_LIMIT: Final = 40
+EDGE_SITE_LIMIT: Final = 200
+EDGE_CADDYFILE: Final = f"{EDGE_CADDY_DIR}/Caddyfile"
+# The independent uptime collector's sample directory on ops1 (`ansible/roles/status_page`, one
+# `<key>.tsv` per endpoint, a line `<unix time><TAB><1 or 0>` per probe). Read by count only.
+UPTIME_SAMPLES_DIR: Final = "/var/lib/branchleft/status-uptime/samples"
+UPTIME_WINDOW_SECONDS: Final = 24 * 60 * 60
+_SAMPLE_LINE: Final = re.compile(r"(\d{1,11})\t[01]")
 IPTABLES: Final = "/usr/sbin/iptables"
 # The one firewall listing the docker-user-chain check makes: the DOCKER-USER chain of the filter
 # table, read as root (the look runs under sudo), never with a rule printed.
@@ -1246,6 +1279,12 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # The edge's Caddy: its state, image and directory mount; the digest of the Caddyfile its
     # running process reads and of the host's; and whether the two agree.
     "caddy-config": (CaddyConfig(),),
+    # The edge's Caddyfile on the host: each site block's label hash, and each reverse_proxy
+    # upstream's host hash, port and TCP-connect word (`fmt_edge_upstreams`). Nothing is requested.
+    "edget-caddy-upstreams": (EdgeUpstreams(),),
+    # The independent uptime collector's samples in the last day, its endpoint files and the newest
+    # sample (`fmt_uptime_independent`). Counts and a time only.
+    "uptime-independent-count": (UptimeSamples(),),
     # The owner, group, mode and existence of each path of `STAT_PATHS`, and a digest of a file.
     "file-stat": tuple(Stat(path) for path in STAT_PATHS),
     # The listening sockets, and the host's way out: its default routes and its resolver.
@@ -1429,7 +1468,9 @@ def assert_read_only(step: Step) -> None:
     elif isinstance(step, Answer):
         if step.slot not in SLOT_NAMES or step.colour not in COLOURS:
             raise NotReadOnly("answer-not-a-slot-and-colour-of-the-table")
-    elif isinstance(step, MediaTrees | ExportManifest | TenantRouters):
+    elif isinstance(
+        step, MediaTrees | ExportManifest | TenantRouters | EdgeUpstreams | UptimeSamples
+    ):
         return
     elif isinstance(step, CaddyConfig):
         # Fixed argument lists only (see `_assert_docker`); nothing is read from the input.
@@ -2210,6 +2251,26 @@ _BACKUP_STATUS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "backup_failed_after_last_ship": _BOOL,
 }
 
+_EDGET_CADDY_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "edget_caddy_state": _enum("read", "absent", "not-regular", "unreadable", "too-large"),
+    "edget_caddy_sites": _INT,
+    "edget_caddy_sites_unlisted": _INT,
+    "edget_caddy_upstreams": _INT,
+    "edget_caddy_site_#_name_hash": re.compile(r"[0-9a-f]{12}"),
+    "edget_caddy_site_#_upstream_#_host_hash": re.compile(r"[0-9a-f]{12}|none"),
+    "edget_caddy_site_#_upstream_#_port": re.compile(r"\d{1,5}|none"),
+    "edget_caddy_site_#_upstream_#_tcp": _enum(
+        "open", "refused", "timeout", "error", "skipped", "not-ipv4", "not-private", "unparsed"
+    ),
+}
+
+_UPTIME_INDEPENDENT_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "uptime_independent_state": _enum("read", "absent", "unreadable"),
+    "uptime_independent_samples_24h": _INT,
+    "uptime_independent_endpoints": _INT,
+    "uptime_independent_newest": _TS,
+}
+
 _STATUS_UPTIME_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "status_uptime_state": _enum(*READ_STATUS, "malformed"),
     "status_uptime_generated": _TS,
@@ -2649,6 +2710,8 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     ),
     "backup-status": _schema(_BACKUP_STATUS_SCHEMA),
     "status-uptime": _schema(_STATUS_UPTIME_SCHEMA),
+    "edget-caddy-upstreams": _schema(_EDGET_CADDY_SCHEMA),
+    "uptime-independent-count": _schema(_UPTIME_INDEPENDENT_SCHEMA),
     "portal-settings": _schema(_PORTAL_SETTINGS_SCHEMA),
     "portal-db-look": _schema(_PORTAL_DB_LOOK_SCHEMA),
     "portal-billing": _schema(_PORTAL_BILLING_SCHEMA),
@@ -2918,8 +2981,139 @@ def _tenant_answer(bind: str, port: int) -> str:
     return str(status) if str(status) in ANSWER_WORDS else "other-status"
 
 
+def _short_hash(text: str) -> str:
+    """The first 12 hex digits of the SHA-256 of a text: what a check prints for a name or host."""
+    return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()[:12]
+
+
+def _caddy_sites(text: str) -> list[tuple[str, list[str]]]:
+    """Each top-level site block of a rendered Caddyfile: its label, and the upstream tokens of each
+    `reverse_proxy` line inside it (a `@matcher` and the options after `{` are not upstreams).
+    Blocks start at column 0 with a label and `{`; global options and `(snippet)` blocks are
+    skipped."""
+    sites: list[tuple[str, list[str]]] = []
+    current: list[str] | None = None
+    for line in text.splitlines():
+        if current is None:
+            label = line.rstrip()
+            if label.endswith("{") and label[:1] not in ("", " ", "\t", "{", "(", "#"):
+                current = []
+                sites.append((label[:-1].strip(), current))
+            continue
+        if line.rstrip() == "}":
+            current = None
+            continue
+        tokens = line.split()
+        if tokens[:1] != ["reverse_proxy"]:
+            continue
+        for item in tokens[1:]:
+            if item == "{":
+                break
+            if not item.startswith("@"):
+                current.append(item)
+    return sites
+
+
+def _split_upstream(token: str) -> tuple[str, int] | None:
+    """The host and port of one `host:port` upstream, or None when it is not that shape."""
+    host, sep, port = token.rpartition(":")
+    if not sep or not port.isdigit() or not 0 < int(port) <= 65535:
+        return None
+    return host, int(port)
+
+
+def _tcp_word(host: str, port: int, budget: list[int]) -> str:
+    """One TCP connect to a private IPv4 upstream, within `PROBE_SECONDS`; nothing is sent. Returns
+    a word: `open`, `refused`, `timeout`, `error`, `skipped` (the connect budget is spent), or why
+    no connect was made (`not-ipv4`, `not-private`)."""
+    try:
+        address = ipaddress.IPv4Address(host)
+    except ValueError:
+        return "not-ipv4"
+    if not any(address in net for net in TENANT_BIND_NETWORKS):
+        return "not-private"
+    if budget[0] <= 0:
+        return "skipped"
+    budget[0] -= 1
+    try:
+        with socket.create_connection((str(address), port), timeout=PROBE_SECONDS):
+            return "open"
+    except ConnectionRefusedError:
+        return "refused"
+    except TimeoutError:
+        return "timeout"
+    except OSError:
+        return "error"
+
+
 class Files:
     """The file-reading step kinds, on the real filesystem. A test supplies another."""
+
+    def edge_upstreams(self) -> Raw:
+        """The Caddyfile's state word (code 1 absent, 2 unreadable, 3 not a regular file, 4 too
+        large), then one line per site (`site <hash of its label>`) followed by one line per
+        upstream (`upstream <hash of host> <port> <tcp word>`, or `upstream none none unparsed`).
+        The file's text is read here and never printed."""
+        try:
+            info = Path(EDGE_CADDYFILE).lstat()
+        except FileNotFoundError:
+            return Raw(1)
+        except OSError:
+            return Raw(2)
+        if not stat.S_ISREG(info.st_mode):
+            return Raw(3)
+        if info.st_size > FILE_LIMIT:
+            return Raw(4)
+        try:
+            text = Path(EDGE_CADDYFILE).read_bytes().decode("utf-8", errors="replace")
+        except OSError:
+            return Raw(2)
+        budget = [EDGE_PROBE_LIMIT]
+        lines: list[str] = []
+        for label, tokens in _caddy_sites(text):
+            lines.append(f"site {_short_hash(label)}")
+            for token in tokens:
+                parsed = _split_upstream(token)
+                if parsed is None:
+                    lines.append("upstream none none unparsed")
+                    continue
+                host, port = parsed
+                word = _tcp_word(host, port, budget)
+                lines.append(f"upstream {_short_hash(host)} {port} {word}")
+        return Raw(0, tuple(lines))
+
+    def uptime_samples(self) -> Raw:
+        """`<samples in the last day>|<endpoint files>|<newest sample's unix time or none>`, from
+        the collector's sample files. Code 1 is absent, 2 unreadable or not the sample shape. Only
+        the count and the times are kept; no endpoint name is printed."""
+        try:
+            names = sorted(os.listdir(UPTIME_SAMPLES_DIR))
+        except FileNotFoundError:
+            return Raw(1)
+        except OSError:
+            return Raw(2)
+        now = datetime.now(UTC).timestamp()
+        recent, endpoints, newest = 0, 0, None
+        for name in names:
+            if not name.endswith(".tsv"):
+                continue
+            endpoints += 1
+            try:
+                with open(os.path.join(UPTIME_SAMPLES_DIR, name), "rb") as handle:  # noqa: PTH123
+                    data = handle.read(FILE_LIMIT + 1)
+            except OSError:
+                return Raw(2)
+            if len(data) > FILE_LIMIT:
+                return Raw(2)
+            for line in data.decode("ascii", errors="replace").splitlines():
+                match = _SAMPLE_LINE.fullmatch(line)
+                if match is None:
+                    return Raw(2)
+                when = int(match[1])
+                newest = when if newest is None or when > newest else newest
+                if now - UPTIME_WINDOW_SECONDS < when <= now:
+                    recent += 1
+        return Raw(0, (f"{recent}|{endpoints}|{'none' if newest is None else newest}",))
 
     def tail(self, path: str) -> Raw:
         """The last lines of one allowed file. Code 1 is absent, 2 is unreadable."""
@@ -3392,6 +3586,10 @@ def run_step(step: Step, runner: Runner, files: Files) -> Raw:
         return files.answer(step.slot, step.colour)
     if isinstance(step, TenantRouters):
         return files.tenant_routers()
+    if isinstance(step, EdgeUpstreams):
+        return files.edge_upstreams()
+    if isinstance(step, UptimeSamples):
+        return files.uptime_samples()
     if isinstance(step, MediaTrees):
         return files.media_trees()
     if isinstance(step, ExportManifest):
@@ -5512,6 +5710,75 @@ def fmt_file_stat(out: Out, results: Sequence[Raw]) -> None:
         out.put(f"{prefix}_sha256", digest)
 
 
+_EDGE_SITE_LINE: Final = re.compile(r"site ([0-9a-f]{12})")
+_EDGE_UPSTREAM_LINE: Final = re.compile(
+    r"upstream ([0-9a-f]{12}|none) (\d{1,5}|none) "
+    r"(open|refused|timeout|error|skipped|not-ipv4|not-private|unparsed)"
+)
+_EDGE_STATES: Final[Mapping[int, str]] = {1: "absent", 3: "not-regular", 4: "too-large"}
+_UPTIME_LINE: Final = re.compile(r"(\d{1,9})\|(\d{1,9})\|(\d{1,11}|none)")
+
+
+def fmt_edge_upstreams(out: Out, results: Sequence[Raw]) -> None:
+    """The edge's Caddyfile: its state, the number of site blocks, and for each listed site its
+    label's hash and each upstream's host hash, port and TCP word. Only the first
+    `EDGE_SITE_LIMIT` sites are listed; the rest are counted. A line the program did not write
+    prints nothing of itself."""
+    (raw,) = results
+    if raw.code != 0:
+        out.put("edget_caddy_state", _EDGE_STATES.get(raw.code, "unreadable"))
+        return
+    out.put("edget_caddy_state", "read")
+    sites = upstreams = 0
+    listing = False
+    upstream_index = 0
+    for line in raw.lines:
+        site = _EDGE_SITE_LINE.fullmatch(line)
+        if site is not None:
+            sites += 1
+            listing = sites <= EDGE_SITE_LIMIT
+            upstream_index = 0
+            if listing:
+                out.put(f"edget_caddy_site_{sites}_name_hash", site[1])
+            continue
+        match = _EDGE_UPSTREAM_LINE.fullmatch(line)
+        if match is None or not listing:
+            continue
+        upstreams += 1
+        upstream_index += 1
+        host, port, word = match.groups()
+        out.put(f"edget_caddy_site_{sites}_upstream_{upstream_index}_host_hash", host)
+        out.put(f"edget_caddy_site_{sites}_upstream_{upstream_index}_port", port)
+        out.put(f"edget_caddy_site_{sites}_upstream_{upstream_index}_tcp", word)
+    out.put("edget_caddy_sites", sites)
+    out.put("edget_caddy_sites_unlisted", max(0, sites - EDGE_SITE_LIMIT))
+    out.put("edget_caddy_upstreams", upstreams)
+
+
+def fmt_uptime_independent(out: Out, results: Sequence[Raw]) -> None:
+    """How many samples the independent collector recorded in the last day, how many endpoint
+    files it keeps, and the newest sample's time (UTC). A missing or odd store prints its state
+    word and nothing else. Endpoint names are read and never printed."""
+    raw = results[0]
+    if raw.code == 1:
+        out.put("uptime_independent_state", "absent")
+        return
+    match = _UPTIME_LINE.fullmatch(raw.lines[0]) if raw.code == 0 and len(raw.lines) == 1 else None
+    if match is None:
+        out.put("uptime_independent_state", "unreadable")
+        return
+    recent, endpoints, newest = match.groups()
+    out.put("uptime_independent_state", "read")
+    out.put("uptime_independent_samples_24h", recent)
+    out.put("uptime_independent_endpoints", endpoints)
+    stamp = (
+        "none"
+        if newest == "none"
+        else datetime.fromtimestamp(int(newest), UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    )
+    out.put("uptime_independent_newest", stamp)
+
+
 def fmt_status_uptime(out: Out, results: Sequence[Raw]) -> None:
     """The 90-day report's state, window and the lowest and highest figures across its endpoints.
 
@@ -5575,6 +5842,8 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "controller-pass": fmt_controller_pass,
     "backup-status": fmt_backup_status,
     "status-uptime": fmt_status_uptime,
+    "edget-caddy-upstreams": fmt_edge_upstreams,
+    "uptime-independent-count": fmt_uptime_independent,
     "portal-settings": fmt_portal_settings,
     "portal-db-look": fmt_portal_db_look,
     "portal-billing": fmt_portal_billing,

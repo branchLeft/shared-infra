@@ -17,6 +17,7 @@ import io
 import json
 import os
 import re
+import socket
 import tempfile
 import threading
 import unittest
@@ -1365,6 +1366,10 @@ class FieldSabotageTests(unittest.TestCase):
                 "approval-signing-key",
                 "secret-file-mode",
                 "caddy-config",
+                # Both read files whose text is not a planted fixture: the Caddyfile's own hashes
+                # and TCP words, and sample counts. Their no-content tests are in NewCheckTests.
+                "edget-caddy-upstreams",
+                "uptime-independent-count",
             ):
                 self.assertTrue(any(plant in raw_text for plant in PLANTS), check)
 
@@ -6339,6 +6344,160 @@ class PortalSettingsTests(unittest.TestCase):
         )
         with self.assertRaises(look.NotReadOnly):
             look.assert_read_only(look.Run(write))
+
+
+CADDY_SAMPLE = """{
+\tadmin off
+}
+
+(snippet) {
+\theader X-Snippet 1
+}
+
+tenant-one.example, www.tenant-one.example {
+\treverse_proxy 10.20.1.5:8080
+}
+
+tenant-two.example {
+\treverse_proxy @media 10.20.1.6:9000 {
+\t\theader_up Host {upstream_hostport}
+\t}
+\treverse_proxy https://media.example {
+\t\theader_up -Cookie
+\t}
+}
+"""
+
+
+class NewCheckTests(unittest.TestCase):
+    """The two checks added to the host look: the edge's Caddy upstreams and the independent uptime
+    collector's sample count. Both are read-only file reads: no command, no write, nothing printed
+    but hashes, counts, ports, TCP words and times."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_neither_check_runs_a_command(self) -> None:
+        for check in ("edget-caddy-upstreams", "uptime-independent-count"):
+            with self.subTest(check=check):
+                self.assertTrue(all(not isinstance(s, look.Run) for s in look.CHECKS[check]))
+                look.validate_table()
+
+    def test_the_site_blocks_and_their_upstreams_are_parsed_without_matchers_or_snippets(
+        self,
+    ) -> None:
+        sites = look._caddy_sites(CADDY_SAMPLE)
+        self.assertEqual(
+            sites,
+            [
+                ("tenant-one.example, www.tenant-one.example", ["10.20.1.5:8080"]),
+                ("tenant-two.example", ["10.20.1.6:9000", "https://media.example"]),
+            ],
+        )
+
+    def test_a_split_upstream_is_host_and_port_and_a_bad_one_is_none(self) -> None:
+        self.assertEqual(look._split_upstream("10.20.1.5:8080"), ("10.20.1.5", 8080))
+        for token in ("10.20.1.5", "10.20.1.5:0", "10.20.1.5:99999", "{$UPSTREAM}", "host:x"):
+            with self.subTest(token=token):
+                self.assertIsNone(look._split_upstream(token))
+
+    def test_the_probe_connects_only_to_private_ipv4_and_budgets_the_connects(self) -> None:
+        with mock.patch.object(socket, "create_connection") as connect:
+            self.assertEqual(look._tcp_word("198.51.100.77", 443, [5]), "not-private")
+            self.assertEqual(look._tcp_word("media.example", 443, [5]), "not-ipv4")
+            self.assertEqual(look._tcp_word("10.20.1.5", 443, [0]), "skipped")
+        connect.assert_not_called()
+
+    def test_the_file_is_read_and_printed_as_hashes_counts_and_words_only(self) -> None:
+        caddyfile = Path(self.tmp.name) / "Caddyfile"
+        caddyfile.write_text(CADDY_SAMPLE, encoding="utf-8")
+        refused = mock.Mock(side_effect=ConnectionRefusedError)
+        with (
+            mock.patch.object(look, "EDGE_CADDYFILE", str(caddyfile)),
+            mock.patch.object(socket, "create_connection", refused),
+        ):
+            text = look.run_check("edget-caddy-upstreams", hostile_runner, look.Files())
+        fields = allowed_lines("edget-caddy-upstreams", text)
+        self.assertIn(("edget_caddy_state", "read"), fields)
+        self.assertIn(("edget_caddy_sites", "2"), fields)
+        self.assertIn(("edget_caddy_upstreams", "3"), fields)
+        self.assertIn(("edget_caddy_site_1_upstream_1_port", "8080"), fields)
+        self.assertIn(("edget_caddy_site_1_upstream_1_tcp", "refused"), fields)
+        self.assertIn(("edget_caddy_site_2_upstream_2_tcp", "unparsed"), fields)
+        self.assertEqual(refused.call_count, 2)
+        for private in ("tenant-one", "tenant-two", "media.example", "10.20.1.5", "10.20.1.6"):
+            self.assertNotIn(private, text)
+
+    def test_a_listening_upstream_is_open_and_a_closed_one_is_refused(self) -> None:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
+            server.bind(("127.0.0.1", 0))
+            server.listen(1)
+            open_port = server.getsockname()[1]
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                probe.bind(("127.0.0.1", 0))
+                closed_port = probe.getsockname()[1]
+            budget = [4]
+            self.assertEqual(look._tcp_word("127.0.0.1", open_port, budget), "open")
+            self.assertEqual(look._tcp_word("127.0.0.1", closed_port, budget), "refused")
+
+    def test_a_missing_caddyfile_prints_its_state_word_only(self) -> None:
+        missing = Path(self.tmp.name) / "absent" / "Caddyfile"
+        with mock.patch.object(look, "EDGE_CADDYFILE", str(missing)):
+            text = look.run_check("edget-caddy-upstreams", hostile_runner, look.Files())
+        self.assertEqual(text, "edget_caddy_state: absent\n")
+
+    def test_the_uptime_count_is_the_samples_of_the_last_day_and_the_newest_time(self) -> None:
+        now = int(datetime.now(UTC).timestamp())
+        samples = Path(self.tmp.name)
+        (samples / "alpha.tsv").write_text(f"{now - 100}\t1\n{now - 90000}\t1\n", encoding="ascii")
+        (samples / "beta.tsv").write_text(f"{now - 3600}\t0\n", encoding="ascii")
+        (samples / "notes.txt").write_text("ignored\n", encoding="ascii")
+        with mock.patch.object(look, "UPTIME_SAMPLES_DIR", str(samples)):
+            text = look.run_check("uptime-independent-count", hostile_runner, look.Files())
+        fields = dict(allowed_lines("uptime-independent-count", text))
+        self.assertEqual(fields["uptime_independent_state"], "read")
+        self.assertEqual(fields["uptime_independent_samples_24h"], "2")
+        self.assertEqual(fields["uptime_independent_endpoints"], "2")
+        self.assertEqual(
+            fields["uptime_independent_newest"],
+            datetime.fromtimestamp(now - 100, UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        )
+        self.assertNotIn("alpha", text)
+        self.assertNotIn("beta", text)
+
+    def test_an_absent_or_malformed_sample_store_prints_only_its_state(self) -> None:
+        with mock.patch.object(look, "UPTIME_SAMPLES_DIR", str(Path(self.tmp.name) / "none")):
+            text = look.run_check("uptime-independent-count", hostile_runner, look.Files())
+        self.assertEqual(text, "uptime_independent_state: absent\n")
+        samples = Path(self.tmp.name)
+        (samples / "gamma.tsv").write_text("not a sample line\n", encoding="ascii")
+        with mock.patch.object(look, "UPTIME_SAMPLES_DIR", str(samples)):
+            text = look.run_check("uptime-independent-count", hostile_runner, look.Files())
+        self.assertEqual(text, "uptime_independent_state: unreadable\n")
+        self.assertNotIn("gamma", text)
+
+    def test_the_demo1_secret_files_are_listed_and_each_is_a_demo1_holder_row(self) -> None:
+        paths = {path for _slug, path in look.SECRET_STAT_FILES}
+        demo1 = {
+            "/etc/branchleft/broker.env",
+            "/etc/branchleft/mail-spool.env",
+            "/etc/branchleft/node-exporter-tls/server.key",
+            "/etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard",
+        }
+        self.assertLessEqual(demo1, paths)
+        broker = yaml.safe_load(
+            (ROOT / "ansible/roles/demo1_build/vars/main.yml").read_text(encoding="utf-8")
+        )["demo1_build_broker_env_file"]
+        self.assertEqual(broker, "/etc/branchleft/broker.env")
+        holders = yaml.safe_load(
+            (ROOT / "ansible/roles/demo1_build/vars/main.yml").read_text(encoding="utf-8")
+        )["demo1_build_secret_holders"]
+        regexes = [row["path_regex"] for row in holders if "path_regex" in row]
+        for path in sorted(demo1 - {"/etc/branchleft/broker.env"}):
+            with self.subTest(path=path):
+                self.assertTrue(any(re.fullmatch(rx, path) for rx in regexes), path)
+                look.assert_read_only(look.SecretStat(path))
 
 
 if __name__ == "__main__":

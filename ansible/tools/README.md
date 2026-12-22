@@ -505,6 +505,8 @@ Four more portal reads run as `portal-settings` runs (the database container, a 
 
 `portal-refusals` (sign-in refusals by class) is not built: no table or journal field on main records a refusal's class; the sign-in path answers `SIGN_IN_REFUSED` over HTTP and logs nothing.
 
+Two more reads, neither runs a command. **`edget-caddy-upstreams`** (host `edget`) reads the Caddyfile on the host (`/opt/branchleft/edge/caddy/Caddyfile`, the file the `caddy-config` check proves the running Caddy reads). For each site block it prints a 12-digit hash of the block's label (`edget_caddy_site_<n>_name_hash`), and for each `reverse_proxy` upstream a hash of its host, its port and one TCP-connect word. A connect is made only to an IPv4 address in the private networks the tenant router already probes; a name is never resolved and a public address is never connected. At most 40 connects run, each with a 2-second budget. Sites past 200 are counted (`edget_caddy_sites_unlisted`), not listed. **`uptime-independent-count`** (host `ops1`) reads the independent uptime collector's sample files (`/var/lib/branchleft/status-uptime/samples`) and prints the samples recorded in the last 24 hours, the endpoint file count and the newest sample's time (UTC). No endpoint name is printed. `secret-file-mode` also lists demo1's four fixed secret files (the broker environment, the mail spool environment, the node exporter's TLS key and the demo DNS-01 token).
+
 **`journal-ssh-keys`** is a check of its own (it is in the workflow's menu). It is one
 `journalctl -u ssh.service -n 5000 --no-pager -o short-iso --grep='Accepted \w+ for '`: the last 5000
 accepted logins, not the last 5000 lines, so the failed attempts a public host collects do not crowd
