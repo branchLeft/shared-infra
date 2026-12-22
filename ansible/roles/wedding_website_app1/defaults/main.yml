@@ -1,0 +1,24 @@
+---
+# None of these is a secret, and none is a default that carries one (ANS-16).
+# Off: the role does nothing at all on the host. The owner turns it on, in app1's
+# playbook, once the host's inputs file holds the inputs listed in vars/main.yml.
+wedding_website_app1_enabled: false
+wedding_website_app1_project_dir: /opt/branchleft/wedding-website
+wedding_website_app1_env_file: /etc/branchleft/wedding-website.env
+wedding_website_app1_env_dir: /etc/branchleft
+# The private address the stack's app port is bound to (files/compose.yml). The
+# smoke test reaches the app there, from the host itself.
+wedding_website_app1_private_address: 10.20.1.100
+# The site's public address, in sign-in links and in the check of a form's origin.
+wedding_website_app1_site_url: https://robertandadele2026.co.uk
+# The one address the site's mail credential may send as. It is also the login.
+wedding_website_app1_mail_from: info@robertandadele2026.co.uk
+# Where the pages and photos are (hetzner/weddingWebsiteBucket.ts).
+wedding_website_app1_s3_endpoint: https://nbg1.your-objectstorage.com
+wedding_website_app1_s3_region: nbg1
+wedding_website_app1_s3_bucket: branchleft-wedding-website
+# Empty: no deploy, no smoke test. A digest-pinned image runs the host's
+# branchleft-deploy program and the smoke test after it.
+wedding_website_app1_image: ''
+wedding_website_app1_smoke_paths:
+  - /api/health

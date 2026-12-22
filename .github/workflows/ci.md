@@ -115,6 +115,9 @@ guardrails above. What differs from the tenants pair, and why:
   the estate. The plan reads them from its own `release-records-plan` environment (main
   only, no reviewer). Only these two jobs name the secrets, pinned by
   `scripts/test_ci_apply_environments.py` (`release_records_violations`).
+- The stack also declares the wedding website's private bucket (`hetzner/weddingWebsiteBucket.ts`)
+  while the repository variable `WEDDING_WEBSITE_GATE_KEY` is set. The value is a key's
+  identifier, not a secret; with none the bucket is not declared.
 - Its stack has no committed config file. Both jobs set the five configuration keys the
   program reads from those secrets, each on standard input, after the salt is read from
   the state. The plan creates the stack when, and only when, the state lists none and an

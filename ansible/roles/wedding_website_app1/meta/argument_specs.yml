@@ -1,0 +1,96 @@
+---
+argument_specs:
+  main:
+    short_description: Deliver the wedding website stack to app1, enable its unit, deploy the pinned image and smoke test it
+    description: >-
+      Does nothing until wedding_website_app1_enabled is true. Then it writes the
+      environment file the stack's unit loads, copies the stack's compose file into
+      its project directory, enables the unit, and, when an image is given, runs the
+      host's deploy program with that digest and smoke tests the app over the private
+      address. The deploy runs only when the image or the compose file differs from
+      the content last deployed. The secrets are optional here because the role is
+      off until the host holds them; the role refuses by name when it is on and one
+      is absent.
+    author: branchLeft
+    options:
+      wedding_website_app1_enabled:
+        type: bool
+        description: Whether the role does anything. Set to true once the host's inputs file holds the inputs.
+        default: false
+      wedding_website_app1_project_dir:
+        type: str
+        description: Absolute path of the stack's project directory on the host.
+        default: /opt/branchleft/wedding-website
+      wedding_website_app1_env_file:
+        type: str
+        description: Absolute path of the environment file the unit loads.
+        default: /etc/branchleft/wedding-website.env
+      wedding_website_app1_env_dir:
+        type: str
+        description: Directory that holds the environment file. Created with mode 0755, root-owned.
+        default: /etc/branchleft
+      wedding_website_app1_private_address:
+        type: str
+        description: The private address the app port is bound to, for the smoke test.
+        default: 10.20.1.100
+      wedding_website_app1_site_url:
+        type: str
+        description: The site's public address, used in sign-in links and to check a form's origin.
+        default: https://robertandadele2026.co.uk
+      wedding_website_app1_mail_from:
+        type: str
+        description: The address the site sends as, which is also its SMTP login.
+        default: info@robertandadele2026.co.uk
+      wedding_website_app1_s3_endpoint:
+        type: str
+        description: The object storage endpoint that holds the pages and photos.
+        default: https://nbg1.your-objectstorage.com
+      wedding_website_app1_s3_region:
+        type: str
+        description: The region the storage requests are signed for.
+        default: nbg1
+      wedding_website_app1_s3_bucket:
+        type: str
+        description: The private bucket that holds the pages, the photos and the guest list.
+        default: branchleft-wedding-website
+      wedding_website_app1_image:
+        type: str
+        description: >-
+          The wedding website image pinned by digest, as
+          ghcr.io/branchleft/wedding-website@sha256: and 64 lower-case hex digits.
+          Empty means no deploy and no smoke test.
+        default: ''
+      wedding_website_app1_smoke_paths:
+        type: list
+        elements: str
+        description: Paths the smoke test requests from the app after a deploy.
+        default:
+          - /api/health
+      wedding_website_app1_contact_email:
+        type: str
+        description: >-
+          Who receives a guest's request to remove a photo. Set by the host_inputs loader from the
+          host's inputs file, because this repository is public.
+      wedding_website_app1_smtp_password:
+        type: str
+        no_log: true
+        description: The password of the site's own send-only mail credential. Set by the host_inputs loader.
+      wedding_website_app1_s3_access_key_id:
+        type: str
+        description: The id of the read-only storage key. Set by the host_inputs loader.
+      wedding_website_app1_s3_secret_access_key:
+        type: str
+        no_log: true
+        description: The secret of the read-only storage key. Set by the host_inputs loader.
+      wedding_website_app1_gate_secret:
+        type: str
+        no_log: true
+        description: >-
+          Signs sessions and sign-in links, 32 characters or more. Changing it signs everyone out.
+          Set by the host_inputs loader.
+      wedding_website_app1_legacy_auth_secret:
+        type: str
+        no_log: true
+        description: >-
+          The old site's signing secret, so that the one-click links it emailed keep working. Set by
+          the host_inputs loader; without it, those links lead to the sign-in form.

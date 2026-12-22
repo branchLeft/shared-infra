@@ -36,7 +36,7 @@ plane installs the DOCKER-USER drop for the page's port), then
 reads). `owner_vars/ops1.yml` holds ops1's step
 allow-list (`pull_trigger_steps`) and the values of its other roles that R10 allows. `playbooks/app1.yml` applies the two pull roles, then
 `roles/host_inputs` (the loader of the host's private inputs, which goes first),
-`roles/host_baseline`, `roles/breakglass_grant_host`, `roles/website_app1`, `roles/publicpress_website_app1`, then
+`roles/host_baseline`, `roles/breakglass_grant_host`, `roles/website_app1`, `roles/publicpress_website_app1`, `roles/wedding_website_app1` (off until it is given its inputs), then
 `roles/deploy_tooling` (as class app, standard variant) and `roles/deploy_slot_keys`, then
 `roles/export_bundler`, last.
 `playbooks/db1.yml` applies the two pull roles, then `roles/host_inputs`, the loader of

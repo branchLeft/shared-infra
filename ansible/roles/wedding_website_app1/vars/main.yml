@@ -1,0 +1,51 @@
+---
+# Constants of the stack, not inputs, so an inventory cannot loosen them.
+# An absolute path of plain characters.
+wedding_website_app1_path_pattern: '^/[A-Za-z0-9._/-]+\Z'
+
+# The one image this stack runs, pinned by digest. A tag alone can move.
+wedding_website_app1_image_pattern: '^ghcr\.io/branchleft/wedding-website@sha256:[0-9a-f]{64}\Z'
+
+# A value that goes on one line of the environment file. Stricter than printable ASCII:
+# a quote, a backslash, a dollar or a space could be read differently by systemd or by
+# Compose, so a value that holds one is refused instead of being changed on the way.
+wedding_website_app1_value_pattern: '^[A-Za-z0-9+/=_.@:-]+\Z'
+
+# The gate refuses a shorter signing secret, so the role does too, before it writes.
+wedding_website_app1_gate_secret_pattern: '^.{32,}\Z'
+
+# The mail server's address and port are the ones the branchleft.co.uk site already uses from this
+# host. The login is this site's own (wedding_website_app1_mail_from and its own password).
+wedding_website_app1_smtp_host: '{{ website_app1_smtp_host }}'
+wedding_website_app1_smtp_port: '{{ website_app1_smtp_port }}'
+
+# The inputs the host's inputs file supplies, each optional there until the role is turned on
+# (host_inputs_optional_by_host). The role refuses by name when it is on and one is absent.
+# Not here, because it is optional for good: wedding_website_app1_legacy_auth_secret, the old site's
+# signing secret, with which the one-click links it emailed still work. Without it they lead to the
+# sign-in form. The last one expires on 9 February 2027.
+wedding_website_app1_input_names:
+  - wedding_website_app1_contact_email
+  - wedding_website_app1_smtp_password
+  - wedding_website_app1_s3_access_key_id
+  - wedding_website_app1_s3_secret_access_key
+  - wedding_website_app1_gate_secret
+
+# The stack's name, which is the deploy program's first argument, the unit's instance and the
+# deploy slot's stack.
+wedding_website_app1_stack: wedding-website
+
+# The host's program that pins the digest and restarts the stack. It is
+# installed by the host provisioning in shared-infra, not by this role.
+wedding_website_app1_deploy_program: /usr/local/sbin/branchleft-deploy
+
+# The shared Compose unit template and the instance this stack runs as.
+wedding_website_app1_unit: branchleft-compose@wedding-website.service
+
+# The port the app listens on and binds on the private address: files/compose.yml, the one
+# place the role says it, and the smoke test. No other app1 stack uses it
+# (tests/unit/test_wedding_website_app1_contract.py).
+wedding_website_app1_port: 8082
+
+# Where the record of the last deployed content is kept, in the project directory.
+wedding_website_app1_stamp_name: .wedding_website_app1_stamp
