@@ -11,13 +11,12 @@ describe('the abuse contact on the shared tenant domain', () => {
     expect(SHARED_TENANT_ABUSE_CONTACT).toMatch(/^[a-z][a-z0-9._-]*@branchleft\.co\.uk$/);
   });
 
-  it('is the Contact line of the served security.txt, and appears nowhere else in the files', () => {
+  it('is the Contact line of the served security.txt, and is named once in each file, by the notice', () => {
     const files = SHARED_TENANT_FILES['sites-tenant-signals'] ?? [];
     const security = files.find((file) => file.path === '/.well-known/security.txt');
     expect(security?.body).toContain(`Contact: mailto:${SHARED_TENANT_ABUSE_CONTACT}\n`);
-    const others = files.filter((file) => file.path !== '/.well-known/security.txt');
-    for (const file of others) {
-      expect(file.body).not.toContain(SHARED_TENANT_ABUSE_CONTACT);
+    for (const file of files) {
+      expect(file.body.split(SHARED_TENANT_ABUSE_CONTACT).length - 1).toBe(1);
     }
   });
 });
