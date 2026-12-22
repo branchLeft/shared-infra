@@ -620,18 +620,17 @@
           something is written inside a slot directory, or the wrapper's lock directory exists. The role
           must do none of these.
 
-    # The packages the role installs (tasks/_packages.yml): sudo, which holds visudo, and xz-utils.
+    # The package the role installs (tasks/_packages.yml): sudo, which holds visudo.
     - name: Read the installed packages
       ansible.builtin.package_facts:
         manager: auto
 
-    - name: Assert sudo and xz-utils are installed
+    - name: Assert sudo is installed
       ansible.builtin.assert:
         that:
           - "'sudo' in ansible_facts.packages"
-          - "'xz-utils' in ansible_facts.packages"
         quiet: true
-        fail_msg: sudo or xz-utils is not installed after the role ran.
+        fail_msg: sudo is not installed after the role ran.
 
     # The sudoers grant is broker_deploy's: still root's mode 0440.
     - name: Look at the sudoers grant

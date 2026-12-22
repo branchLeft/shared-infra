@@ -1,21 +1,10 @@
 ---
-# Test scaffolding, not role tasks. The Node tarball is unpacked on the host
-# with xz, and the sudoers grant is checked by visudo and read back with sudo.
-# The host build installs all three (the runbook's A-2 step); the test
-# container is a bare base image, so the packages are installed here.
+# Test scaffolding, not role tasks. The packages the role unpacks and validates with (xz-utils, sudo)
+# are installed by the role itself (tasks/_packages.yml), not here, so the converge proves that install.
 - name: Prepare
   hosts: all
   gather_facts: false
   tasks:
-    - name: Install xz, which unpacks the Node tarball, and sudo, which holds visudo
-      ansible.builtin.apt:
-        name:
-          - xz-utils
-          - sudo
-        state: present
-        update_cache: true
-        cache_valid_time: 3600
-
     # The unit's sandboxing needs mount namespaces and a cgroup BPF filter, which an
     # unprivileged test container does not have, so the broker would fail to start with
     # status 226 before any of the role's code is exercised. This test-only drop-in sets
