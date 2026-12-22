@@ -6490,14 +6490,20 @@ class IdentityCountsTests(unittest.TestCase):
         self.assertEqual(got["identity_day_03"], "2026-11-22 orgs=1 people=1 form=0")
         self.assertEqual(len(got), 11 + 3)
 
-    def test_no_made_event_prints_none_and_no_day_line(self) -> None:
+    def test_an_empty_log_is_unreadable_and_never_a_zero(self) -> None:
         out = look.Out(look.SCHEMAS["identity-counts"])
         look.fmt_identity_counts(
             out, (look.Raw(0, ("0|0|none|0|0|none|0|0|0|none",)), look.Raw(0, ()))
         )
+        self.assertEqual(out.text(), "identity_counts_status: unreadable\n")
+
+    def test_nothing_made_by_a_form_or_lately_prints_zero_and_none(self) -> None:
+        out = look.Out(look.SCHEMAS["identity-counts"])
+        line = "1|0|2026-10-01T10:00:00Z|1|0|2026-10-01T10:00:00Z|1|0|0|none"
+        look.fmt_identity_counts(out, (look.Raw(0, (line,)), look.Raw(0, ())))
         got = dict(allowed_lines("identity-counts", out.text()))
-        self.assertEqual(got["identity_orgs_made"], "0")
-        self.assertEqual(got["identity_orgs_last_made"], "none")
+        self.assertEqual(got["identity_orgs_made_by_form"], "0")
+        self.assertEqual(got["identity_people_made_by_form"], "0")
         self.assertEqual(got["identity_form_last_made"], "none")
         self.assertFalse(any(name.startswith("identity_day_") for name in got))
 
@@ -6564,8 +6570,6 @@ class IdentityCountsTests(unittest.TestCase):
         self.assertIn("identity-counts", look.CHECKS)
         self.assertIn("identity-counts", look.SCHEMAS)
         self.assertIn("identity-counts", look.FORMATTERS)
-
-
 
 
 class PortalSettingsTests(unittest.TestCase):

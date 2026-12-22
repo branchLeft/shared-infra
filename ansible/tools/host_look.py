@@ -5177,8 +5177,9 @@ def fmt_identity_counts(out: Out, results: Sequence[Raw]) -> None:
     """The sign-in service's counts and dates: how many organisations and people it holds, when they
     were made, and how many came through its sign-up forms, with one line per recent day.
 
-    Both reads must exit 0 and be exactly the expected shape. Otherwise the check prints
-    `identity_counts_status: unreadable` and nothing else: no figure is printed that was not read.
+    Both reads must exit 0 and be exactly the expected shape, and the log must hold at least one
+    organisation: a running service always has its first, so none means the wrong place was read.
+    Otherwise the check prints `identity_counts_status: unreadable` and nothing else.
     """
     summary, days = results
     match = (
@@ -5189,6 +5190,7 @@ def fmt_identity_counts(out: Out, results: Sequence[Raw]) -> None:
     day_lines = tuple(line for line in days.lines if line) if days.code == 0 else None
     if (
         match is None
+        or int(match.group(1)) == 0
         or day_lines is None
         or len(day_lines) > MAX_ITEMS
         or not all(_IDENTITY_DAY.fullmatch(line) for line in day_lines)

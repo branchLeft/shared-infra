@@ -2,10 +2,9 @@
 """Runs the `identity-counts` statements on a real PostgreSQL at the stack's pinned image.
 
 The unit tests stand a fake in for the server, and a fake cannot tell whether a statement is valid
-SQL. This starts the database image the stack pins, creates the sign-in service's event log from
-its own table statement at the pinned version (`zitadel_events_table_v4_19_4.sql`, copied unchanged
-from cmd/initialise/sql/08_events_table.sql at that tag), writes a few rows, and runs the check's
-two statements with the same query text the look runs. It needs a local Docker and the image;
+SQL. This starts the database image the stack pins, makes a small table of our own with the name and
+the three columns the check reads (the service's event log has more), writes a few rows, and runs the
+check's two statements with the same query text the look runs. It needs a local Docker and the image;
 without one it fails, because a skipped server test is a check that does not run.
 """
 
@@ -25,7 +24,6 @@ from pathlib import Path
 import host_look as look
 
 TOOLS = Path(__file__).resolve().parent
-EVENTS_SQL = TOOLS / "zitadel_events_table_v4_19_4.sql"
 COMPOSE = TOOLS.parents[1] / "hetzner" / "control-plane" / "stack" / "compose.yml"
 IMAGE_PIN = re.compile(r"^\s*image:\s*(\S*postgres\S*@sha256:[0-9a-f]{64})\s*$", re.MULTILINE)
 TEST_RUN_LABEL = "branchleft.test-run"
@@ -34,6 +32,11 @@ COMMAND_TIMEOUT_SECONDS = 60
 # A name that must never reach the check's output. It sits in a row's payload, which no statement reads.
 PLANTED = "PLANTED-name-0123456789"
 PAYLOAD = '{"userName": "' + PLANTED + '"}'
+EVENTS_TABLE = (
+    "create schema eventstore;\n"
+    "create table eventstore.events2 (event_type text not null, creator text not null,"
+    " created_at timestamptz not null, payload jsonb);\n"
+)
 # (event type, creator, days ago). Day 0 is today; each row is at noon UTC on its day.
 ROWS: tuple[tuple[str, str, int], ...] = (
     ("org.added", "LOGIN", 3),
@@ -89,16 +92,14 @@ def _day(days_ago: int) -> str:
     return f"{today - datetime.timedelta(days=days_ago):%Y-%m-%d}"
 
 
-def _row_sql(index: int, event_type: str, creator: str, days_ago: int) -> str:
+def _row_sql(event_type: str, creator: str, days_ago: int) -> str:
     created = (
         "(date_trunc('day', now() at time zone 'UTC')"
         f" - interval '{days_ago} days' + interval '12 hours') at time zone 'UTC'"
     )
     return (
-        "insert into eventstore.events2 (instance_id, aggregate_type, aggregate_id, event_type,"
-        " sequence, revision, created_at, payload, creator, owner, position, in_tx_order)"
-        f" values ('instance', 'agg', 'id{index}', '{event_type}', 1, 1, {created},"
-        f" '{PAYLOAD}'::jsonb, '{creator}', 'owner', {index}, 1);\n"
+        "insert into eventstore.events2 (event_type, creator, created_at, payload)"
+        f" values ('{event_type}', '{creator}', {created}, '{PAYLOAD}'::jsonb);\n"
     )
 
 
@@ -143,10 +144,9 @@ class IdentityCountsAgainstARealServerTests(unittest.TestCase):
             message = "the database did not become ready in time"
             raise AssertionError(message)
         cls.load("postgres", "create database zitadel;")
-        cls.load("zitadel", "create schema eventstore;\n" + EVENTS_SQL.read_text(encoding="utf-8"))
+        cls.load("zitadel", EVENTS_TABLE)
         rows = "".join(
-            _row_sql(index, event_type, creator, days_ago)
-            for index, (event_type, creator, days_ago) in enumerate(ROWS, start=1)
+            _row_sql(event_type, creator, days_ago) for event_type, creator, days_ago in ROWS
         )
         cls.load("zitadel", rows)
 
