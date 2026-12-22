@@ -239,7 +239,8 @@ stack (the register holds `ghcr.io/branchleft/ghost-tenant`,
 `ghcr.io/branchleft/portal-apps`, `ghcr.io/branchleft/percona-server`, the
 database image of `db-t1`, signed by the Percona image workflow, and
 `ghcr.io/branchleft/mysqld-exporter`, the `db` stack's exporter sidecar, signed by
-`mysqld-exporter-image.yml`, and `ghcr.io/branchleft/website`, signed by `branchLeft/website`'s `ci.yml`).
+`mysqld-exporter-image.yml`, `ghcr.io/branchleft/website`, signed by `branchLeft/website`'s `ci.yml`, and
+`ghcr.io/branchleft/activitypub` and `ghcr.io/branchleft/activitypub-migrate`, both signed by `activitypub-image.yml`).
 Exempt images skip the verifier; adding an entry is a reviewed diff, and the way to remove one is to register the image
 in `ATTESTED_IMAGES`. A new stack or image is refused until one of the two tables
 names it. This holds for every image a stack's Compose files name, not only the pin
