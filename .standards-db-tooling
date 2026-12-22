@@ -31,3 +31,6 @@ ansible/tools/host_look.py
 ansible/tools/control_plane_restore_drill.py
 # The tests of that drill, which run its stages against a made-up source database in a throwaway container (database administration checks, not application code).
 ansible/tools/test_control_plane_restore_drill.py
+# The sabotage drivers of the two restore proofs: each drops a table or deletes a row in a throwaway restored database to show the restore check refuses it (test harness for backup and restore tooling, not application code).
+ansible/roles/backup_restore/molecule/restore/files/drill_one_row.py
+ansible/roles/control_plane_backup/molecule/restore/files/restore_sabotage.py
