@@ -1,0 +1,413 @@
+---
+# Start a seeded PostgreSQL in the control-plane stack's shape and a TLS S3 gateway, run
+# the installed unit (take, prove by restore, seal, ship), then check each result on the
+# host and in the bucket, read the ciphertext back, and run the four sabotage cases of the
+# program's own functions (G3 and G4). Every case is a red or a green that is asserted.
+- name: Verify the control-plane restore proof
+  hosts: all
+  gather_facts: false
+  vars_files:
+    - vars/restore.yml
+  tasks:
+    - name: Read the database image the control-plane stack runs
+      ansible.builtin.set_fact:
+        control_plane_backup_restore_stack_text: "{{ lookup('ansible.builtin.file', control_plane_backup_restore_compose_file) }}"
+
+    - name: Assert the database image of the test is the one the stack runs
+      ansible.builtin.assert:
+        that:
+          - control_plane_backup_restore_db_image in control_plane_backup_restore_stack_text
+        quiet: true
+        fail_msg: The database image of the restore proof is not the one hetzner/control-plane/stack/compose.yml runs.
+
+    - name: Pull the two pinned images on the nested daemon
+      ansible.builtin.command:
+        argv: [docker, pull, '{{ item }}']
+      loop:
+        - '{{ control_plane_backup_restore_db_image }}'
+        - '{{ control_plane_backup_restore_s3_image }}'
+      changed_when: false
+      loop_control:
+        label: '{{ item }}'
+
+    # The gateway is the posix backend over TLS, with a root key only this run holds. Its
+    # bucket is a directory of the host, so the test reads what was put without a client.
+    - name: Create the bucket directory the gateway serves
+      ansible.builtin.file:
+        path: '{{ control_plane_backup_restore_bucket_dir }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Start the TLS S3 gateway on localhost only
+      ansible.builtin.command:
+        argv:
+          - docker
+          - run
+          - -d
+          - --name
+          - '{{ control_plane_backup_restore_s3_container }}'
+          - -p
+          - '127.0.0.1:{{ control_plane_backup_restore_s3_port }}:7070'
+          - -v
+          - '{{ control_plane_backup_restore_cert_dir }}:/certs:ro'
+          - -v
+          - '{{ control_plane_backup_restore_s3_data }}:/data'
+          - -e
+          - 'ROOT_ACCESS_KEY_ID={{ control_plane_backup_restore_s3_key_id }}'
+          - -e
+          - 'ROOT_SECRET_ACCESS_KEY={{ control_plane_backup_restore_s3_secret }}'
+          - '{{ control_plane_backup_restore_s3_image }}'
+          - --cert
+          - /certs/s3.crt
+          - --key
+          - /certs/s3.key
+          - posix
+          - /data
+      changed_when: false
+      no_log: true
+
+    - name: Wait for the gateway to listen
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: '{{ control_plane_backup_restore_s3_port }}'
+        timeout: 120
+
+    # The database is named as the stack names its own: the project and service labels are
+    # what the program finds it by, and the image is the stack's own digest.
+    - name: Start the seeded database as the stack's db service
+      ansible.builtin.command:
+        argv:
+          - docker
+          - run
+          - -d
+          - --name
+          - '{{ control_plane_backup_restore_db_container }}'
+          - --label
+          - com.docker.compose.project=control-plane
+          - --label
+          - com.docker.compose.service=db
+          - -e
+          - 'POSTGRES_PASSWORD={{ control_plane_backup_restore_db_password }}'
+          - '{{ control_plane_backup_restore_db_image }}'
+      changed_when: false
+      no_log: true
+
+    - name: Wait for the database to answer over TCP, after its first-start server
+      ansible.builtin.command:
+        argv: [docker, exec, '{{ control_plane_backup_restore_db_container }}', pg_isready, -h, 127.0.0.1, -q]
+      register: control_plane_backup_restore_ready
+      until: control_plane_backup_restore_ready.rc == 0
+      retries: 60
+      delay: 2
+      changed_when: false
+
+    # Two databases in the shape of the stack's: a table with a row-level policy that names a
+    # role (the restore must create that role), a second table, and a sign-in database.
+    - name: Seed the databases the program takes
+      ansible.builtin.command:
+        argv:
+          - docker
+          - exec
+          - '{{ control_plane_backup_restore_db_container }}'
+          - psql
+          - -X
+          - -q
+          - -U
+          - postgres
+          - -d
+          - '{{ item.db }}'
+          - -v
+          - ON_ERROR_STOP=1
+          - -c
+          - '{{ item.sql }}'
+      loop:
+        - db: postgres
+          sql: 'CREATE DATABASE portal; CREATE DATABASE zitadel; CREATE ROLE app_reader NOLOGIN;'
+        - db: portal
+          sql: >-
+            CREATE TABLE members (id integer PRIMARY KEY, email text NOT NULL);
+            INSERT INTO members VALUES (1, 'one@example.test'), (2, 'two@example.test'), (3, 'three@example.test');
+            CREATE TABLE posts (id integer PRIMARY KEY, title text NOT NULL);
+            INSERT INTO posts VALUES (1, 'first'), (2, 'second');
+            ALTER TABLE members ENABLE ROW LEVEL SECURITY;
+            CREATE POLICY members_read ON members FOR SELECT TO app_reader USING (true);
+        - db: zitadel
+          sql: >-
+            CREATE TABLE projects (id integer PRIMARY KEY, name text);
+            INSERT INTO projects VALUES (1, 'control-plane');
+      changed_when: false
+      loop_control:
+        label: '{{ item.db }}'
+      no_log: true
+
+    # The installed unit, as systemd runs it. Its ExecStart is the program's run command.
+    - name: Run the installed backup unit, which takes, proves, seals and ships
+      ansible.builtin.command:
+        argv: [systemctl, start, branchleft-control-plane-backup.service]
+      register: control_plane_backup_restore_unit
+      failed_when: false
+      changed_when: false
+
+    - name: Read the journal of the unit when it did not succeed
+      ansible.builtin.command:
+        argv: [journalctl, -u, branchleft-control-plane-backup.service, --no-pager, -o, cat]
+      register: control_plane_backup_restore_journal_failed
+      when: control_plane_backup_restore_unit.rc != 0
+      changed_when: false
+
+    - name: Show the unit's output when it did not succeed
+      ansible.builtin.fail:
+        msg: 'The backup unit failed. Its journal: {{ control_plane_backup_restore_journal_failed.stdout }}'
+      when: control_plane_backup_restore_unit.rc != 0
+
+    - name: Read the result of the unit
+      ansible.builtin.command:
+        argv: [systemctl, show, --property=Result, --value, branchleft-control-plane-backup.service]
+      register: control_plane_backup_restore_result
+      changed_when: false
+
+    - name: Read the journal of the successful unit
+      ansible.builtin.command:
+        argv: [journalctl, -u, branchleft-control-plane-backup.service, --no-pager, -o, cat]
+      register: control_plane_backup_restore_journal
+      changed_when: false
+
+    - name: Assert the unit succeeded and each of its stages ran
+      ansible.builtin.assert:
+        that:
+          - control_plane_backup_restore_result.stdout | trim == 'success'
+          - "'took portal' in control_plane_backup_restore_journal.stdout"
+          - "'took zitadel' in control_plane_backup_restore_journal.stdout"
+          - "'verified portal' in control_plane_backup_restore_journal.stdout"
+          - "'verified zitadel' in control_plane_backup_restore_journal.stdout"
+          - "'proven ' in control_plane_backup_restore_journal.stdout"
+          - "'sealed ' in control_plane_backup_restore_journal.stdout"
+          - "'shipped state/ops1-control-plane/generations/' in control_plane_backup_restore_journal.stdout"
+        quiet: true
+        fail_msg: The backup unit did not take, prove, seal and ship each database.
+
+    - name: Find the backup directories the unit took
+      ansible.builtin.find:
+        paths: '{{ control_plane_backup_restore_backup_root }}'
+        file_type: directory
+        use_regex: true
+        patterns: '^[0-9]{8}T[0-9]{6}Z$'
+      register: control_plane_backup_restore_found
+
+    - name: Assert one backup directory is there and read its stamp
+      ansible.builtin.assert:
+        that:
+          - control_plane_backup_restore_found.files | length == 1
+        quiet: true
+        fail_msg: The unit left {{ control_plane_backup_restore_found.files | length }} backup directories, not one.
+
+    - name: Set the stamp of the backup the unit took
+      ansible.builtin.set_fact:
+        control_plane_backup_restore_stamp: '{{ control_plane_backup_restore_found.files[0].path | basename }}'
+
+    # Each on-host artefact of the run: the proof mark beside the directory, and the sealed
+    # file with its digest sidecar.
+    - name: Read the on-host artefacts of the run
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        get_checksum: false
+      loop:
+        - '{{ control_plane_backup_restore_backup_root }}/{{ control_plane_backup_restore_stamp }}/manifest.json'
+        - '{{ control_plane_backup_restore_backup_root }}/{{ control_plane_backup_restore_stamp }}.proven'
+        - '{{ control_plane_backup_restore_backup_root }}/{{ control_plane_backup_restore_stamp }}.tar.age'
+        - '{{ control_plane_backup_restore_backup_root }}/{{ control_plane_backup_restore_stamp }}.tar.age.sha256'
+      register: control_plane_backup_restore_artefacts
+
+    - name: Assert each on-host artefact is there
+      ansible.builtin.assert:
+        that:
+          - control_plane_backup_restore_artefacts.results | map(attribute='stat.exists') | list | unique == [true]
+        quiet: true
+        fail_msg: An on-host artefact of the backup run is missing.
+
+    - name: Read the sealed file's digest from its sidecar
+      ansible.builtin.slurp:
+        src: '{{ control_plane_backup_restore_backup_root }}/{{ control_plane_backup_restore_stamp }}.tar.age.sha256'
+      register: control_plane_backup_restore_sidecar
+
+    # The object as the gateway stored it: the bucket directory holds the key's path.
+    - name: Read the object the unit put to the bucket
+      ansible.builtin.stat:
+        path: >-
+          {{ control_plane_backup_restore_bucket_dir }}/state/ops1-control-plane/generations/{{ control_plane_backup_restore_stamp }}/control-plane.tar.age
+        get_checksum: true
+        checksum_algorithm: sha256
+      register: control_plane_backup_restore_object
+
+    - name: Assert the bucket holds the sealed file byte for byte
+      ansible.builtin.assert:
+        that:
+          - control_plane_backup_restore_object.stat.exists
+          - control_plane_backup_restore_object.stat.checksum == (control_plane_backup_restore_sidecar.content | b64decode).split()[0]
+        quiet: true
+        fail_msg: The bucket does not hold the sealed file the host recorded.
+
+    # The ciphertext opens with the throwaway identity, which only this run holds, and holds the
+    # dumps and manifest of the one backup.
+    - name: Decrypt the sealed file with the throwaway identity
+      ansible.builtin.command:
+        argv:
+          - age
+          - -d
+          - -i
+          - '{{ control_plane_backup_restore_identity }}'
+          - -o
+          - '{{ control_plane_backup_restore_state_dir }}/decrypted.tar'
+          - '{{ control_plane_backup_restore_backup_root }}/{{ control_plane_backup_restore_stamp }}.tar.age'
+      changed_when: false
+      no_log: true
+
+    - name: List the decrypted archive
+      ansible.builtin.command:
+        argv: [tar, -tf, '{{ control_plane_backup_restore_state_dir }}/decrypted.tar']
+      register: control_plane_backup_restore_listing
+      changed_when: false
+
+    - name: Remove the decrypted archive
+      ansible.builtin.file:
+        path: '{{ control_plane_backup_restore_state_dir }}/decrypted.tar'
+        state: absent
+
+    - name: Assert the archive holds the manifest and both dumps
+      ansible.builtin.assert:
+        that:
+          - control_plane_backup_restore_listing.stdout_lines | select('equalto', control_plane_backup_restore_stamp ~ '/manifest.json') | list | length == 1
+          - control_plane_backup_restore_listing.stdout_lines | select('equalto', control_plane_backup_restore_stamp ~ '/portal.sql.gz') | list | length == 1
+          - control_plane_backup_restore_listing.stdout_lines | select('equalto', control_plane_backup_restore_stamp ~ '/zitadel.sql.gz') | list | length == 1
+        quiet: true
+        fail_msg: The sealed file does not hold the manifest and the two dumps of the backup.
+
+    # The program's offsite check: a download with the read key and the sealed digest.
+    - name: Read the shipped object back with the read key
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -I
+          - '{{ control_plane_backup_restore_program }}'
+          - --read-env-file
+          - '{{ control_plane_backup_restore_read_env }}'
+          - offsite-check
+          - '{{ control_plane_backup_restore_backup_root }}/{{ control_plane_backup_restore_stamp }}.tar.age'
+      register: control_plane_backup_restore_offsite
+      changed_when: false
+
+    - name: Assert the offsite check found the object equal to the sealed copy
+      ansible.builtin.assert:
+        that:
+          - control_plane_backup_restore_offsite.rc == 0
+          - "'equals the sealed copy' in control_plane_backup_restore_offsite.stdout"
+        quiet: true
+        fail_msg: The offsite check did not find the shipped object equal to the sealed copy.
+
+    # The sabotage driver: four cases, each a red the control should refuse or a green it
+    # does. Each prints one JSON object of facts, which the assertions below read.
+    - name: Run the sabotage cases of the program's own functions
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -I
+          - '{{ control_plane_backup_restore_sabotage }}'
+          - '{{ item }}'
+          - --program
+          - '{{ control_plane_backup_restore_program }}'
+          - --scratch
+          - '{{ control_plane_backup_restore_scratch }}'
+          - --bucket-dir
+          - '{{ control_plane_backup_restore_bucket_dir }}'
+      loop:
+        - g3-red
+        - g3-green
+        - g4-red
+        - g4-green
+      register: control_plane_backup_restore_cases
+      changed_when: false
+      failed_when: false
+      loop_control:
+        label: '{{ item }}'
+
+    - name: Assert each sabotage case ran to its JSON result
+      ansible.builtin.assert:
+        that:
+          - item.rc == 0
+        quiet: true
+        fail_msg: 'The sabotage case {{ item.item }} did not finish: {{ item.stdout }} {{ item.stderr }}'
+      loop: '{{ control_plane_backup_restore_cases.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+
+    - name: Read the facts of each sabotage case
+      ansible.builtin.set_fact:
+        control_plane_backup_restore_facts: '{{ control_plane_backup_restore_facts | default({}) | combine({item.item: item.stdout | from_json}) }}'
+      loop: '{{ control_plane_backup_restore_cases.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+
+    # G3, red: the comparison stubbed, a dropped table passes and is marked proven. This shows
+    # the stub is what lets the copy through.
+    - name: Assert the stubbed comparison let the copy with a missing table pass and be marked (red)
+      ansible.builtin.assert:
+        that:
+          - control_plane_backup_restore_facts['g3-red'].verify_rc == 0
+          - control_plane_backup_restore_facts['g3-red'].proven
+        quiet: true
+        fail_msg: 'The red case did not pass a copy with a missing table: {{ control_plane_backup_restore_facts["g3-red"] }}'
+
+    # G3, green: unchanged, the same missing table is refused. No mark, no ciphertext, no new
+    # object in the bucket, and the program names the table set.
+    - name: Assert the unchanged comparison refused the copy with a missing table (green)
+      ansible.builtin.assert:
+        that:
+          - control_plane_backup_restore_facts['g3-green'].verify_rc == 1
+          - not control_plane_backup_restore_facts['g3-green'].proven
+          - not control_plane_backup_restore_facts['g3-green'].sealed
+          - control_plane_backup_restore_facts['g3-green'].bucket_before == control_plane_backup_restore_facts['g3-green'].bucket_after
+          - "'table set differs' in (control_plane_backup_restore_facts['g3-green'].messages | join(' '))"
+        quiet: true
+        fail_msg: 'The green case did not refuse the copy with a missing table: {{ control_plane_backup_restore_facts["g3-green"] }}'
+
+    # G4, red: with the comparison stubbed, copy B (one row deleted in the restore) is marked and
+    # pushes out the proven copy A, the wrong result the prune must not produce.
+    - name: Assert the stubbed comparison let copy B be marked and pushed copy A out (red)
+      ansible.builtin.assert:
+        that:
+          - control_plane_backup_restore_facts['g4-red'].verify_a_rc == 0
+          - control_plane_backup_restore_facts['g4-red'].verify_b_rc == 0
+          - control_plane_backup_restore_facts['g4-red'].b_proven
+          - not control_plane_backup_restore_facts['g4-red'].a_exists
+          - control_plane_backup_restore_facts['g4-red'].b_exists
+        quiet: true
+        fail_msg: 'The red case did not show the stubbed copy B pushing out copy A: {{ control_plane_backup_restore_facts["g4-red"] }}'
+
+    # G4, green: unchanged, B is refused with a count mismatch, has no mark, is swept by the prune,
+    # and the proven copy A stays.
+    - name: Assert the unchanged comparison refused copy B and the prune kept proven copy A (green)
+      ansible.builtin.assert:
+        that:
+          - control_plane_backup_restore_facts['g4-green'].verify_a_rc == 0
+          - control_plane_backup_restore_facts['g4-green'].verify_b_rc == 1
+          - not control_plane_backup_restore_facts['g4-green'].b_proven
+          - control_plane_backup_restore_facts['g4-green'].a_exists
+          - not control_plane_backup_restore_facts['g4-green'].b_exists
+          - "'count mismatch' in (control_plane_backup_restore_facts['g4-green'].messages_b | join(' '))"
+        quiet: true
+        fail_msg: 'The green case did not refuse copy B and keep proven copy A: {{ control_plane_backup_restore_facts["g4-green"] }}'
+
+    - name: List the throwaway containers left on the nested daemon
+      ansible.builtin.command:
+        argv: [docker, ps, -aq, --filter, 'label={{ control_plane_backup_restore_throwaway_label }}']
+      register: control_plane_backup_restore_left
+      changed_when: false
+
+    - name: Assert no throwaway database is left after the verifies and the sabotage cases
+      ansible.builtin.assert:
+        that:
+          - control_plane_backup_restore_left.stdout == ''
+        quiet: true
+        fail_msg: A throwaway database of the restore proof was left behind.

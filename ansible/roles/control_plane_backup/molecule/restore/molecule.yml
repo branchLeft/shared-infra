@@ -1,0 +1,38 @@
+---
+# The restore proof of the control-plane backup (workspace#5434, G3 and G4). Its
+# platform runs a Docker daemon of its own: the program takes and restores with
+# `docker exec` and `docker run`, and the S3 gateway it ships to is a container
+# too. The scenario is a second shard of this role, so the default scenario keeps
+# its unprivileged platform and its limits.
+dependency:
+  name: galaxy
+  # The harness installs the pinned collections before it starts Molecule.
+  enabled: false
+driver:
+  name: docker
+platforms:
+  - name: 'role-test-${ROLE_TEST_RUN_ID:-unset/use-the-harness}'
+    # The same third-party systemd base as the default scenario, pinned by digest.
+    image: geerlingguy/docker-debian13-ansible:latest@sha256:979c0d5e12b0035fff1c46bd4dfd00d67cd82fa48035194f14f32e01c8c02372
+    pre_build_image: true
+    # The nested daemon's /var/lib/docker is an anonymous volume; destroy removes it
+    # with the container, so no image, volume or container outlives the run.
+    keep_volumes: false
+    # ANS-15: the platform is privileged because a Docker daemon started inside it
+    # needs to create namespaces, mounts and cgroups. The engine socket of the host
+    # is not mounted, so nothing here reaches the host's daemon.
+    privileged: true
+    cgroupns_mode: host
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+      - /var/lib/docker
+    tmpfs:
+      - /run
+      - /run/lock
+    command: /lib/systemd/systemd
+    labels:
+      branchleft.role-test-run: '${ROLE_TEST_RUN_ID}'
+provisioner:
+  name: ansible
+verifier:
+  name: ansible
