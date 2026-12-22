@@ -279,7 +279,7 @@ class TestUnits(unittest.TestCase):
             "deploy_tooling_policy_variant": "standard",
             "deploy_tooling_reconciler_path": "/POLICY/program",
             "deploy_tooling_foreign_chain_allowlist": [],
-            "deploy_tooling_policy_db_host": TENANT_DB_HOST,
+            "deploy_tooling_policy_db_host_effective": TENANT_DB_HOST,
             **values,
         }
         return environment.from_string(template).render(context)
@@ -295,6 +295,15 @@ class TestUnits(unittest.TestCase):
             "ExecStart=/usr/bin/python3 -I /WATCH/program.py --variant standard "
             f"--reconciler /POLICY/program --db-host '{TENANT_DB_HOST}'",
         )
+
+    def test_the_protected_service_passes_an_empty_db_host(self) -> None:
+        # protected_no_db has no database accept: its effective host is empty, so the watch is
+        # told none, and the program's own empty value means no exception.
+        text = self.service(
+            deploy_tooling_policy_variant="protected_no_db",
+            deploy_tooling_policy_db_host_effective="",
+        )
+        self.assertTrue(self.exec_start(text).endswith("--db-host ''"), self.exec_start(text))
 
     def test_the_service_names_each_allowed_chain(self) -> None:
         text = self.service(deploy_tooling_foreign_chain_allowlist=["f2b-sshd", "other"])

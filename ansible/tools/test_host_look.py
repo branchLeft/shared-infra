@@ -5872,8 +5872,15 @@ class DockerUserChainTests(unittest.TestCase):
         Path(__file__).resolve().parents[1] / "roles/deploy_tooling/library/deploy_tooling_chain.py"
     )
 
-    def _listing(self, drop: int | None = None, variant: str = "standard") -> str:
-        """The DOCKER-USER listing the policy's own rules give, one rule optionally left out."""
+    def _listing(
+        self, drop: int | None = None, variant: str = "standard", db_host: str | None = None
+    ) -> str:
+        """The DOCKER-USER listing the policy's own rules give, one rule optionally left out.
+
+        db_host, when given, is the database host the chain's accept is written for (the one the
+        drop-in gives an app host); without it the program's own literal is used.
+        """
+        import dataclasses
         import importlib.util
 
         spec = importlib.util.spec_from_file_location("deploy_tooling_chain", self.CHECKS)
@@ -5885,6 +5892,8 @@ class DockerUserChainTests(unittest.TestCase):
         sys.modules["deploy_tooling_chain"] = checks
         spec.loader.exec_module(checks)
         literals = checks.read_literals(self.POLICY.read_text(encoding="utf-8"))
+        if db_host is not None:
+            literals = dataclasses.replace(literals, db_host=db_host)
         chain = next(
             item
             for item in checks.policies(literals, variant)
@@ -5896,14 +5905,19 @@ class DockerUserChainTests(unittest.TestCase):
                 lines.append(f"-A DOCKER-USER {checks.render(owned.rule)}")
         return "\n".join(lines) + "\n"
 
-    def _verdict(self, listing: str, code: int = 0) -> dict[str, str]:
+    def _verdict(self, listing: str, code: int = 0, drop_in: str | None = None) -> dict[str, str]:
         def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
             self.assertEqual(tuple(argv), look.DOCKER_USER_ARGV)
             return code, listing
 
+        # Without a drop-in named, the check looks at a path that does not exist, so the program's
+        # own literal stands; a test that names one writes it to a temporary file.
         with (
             mock.patch.object(look, "POLICY_PROGRAM_PATH", str(self.POLICY)),
             mock.patch.object(look, "CHAIN_MODULE_PATH", str(self.CHECKS)),
+            mock.patch.object(
+                look, "POLICY_DB_HOST_DROP_IN_PATH", drop_in or "/nonexistent/db-host.conf"
+            ),
         ):
             text = look.run_check("docker-user-chain", runner)
         return dict(line.split(": ", 1) for line in text.splitlines() if ": " in line)
@@ -5925,6 +5939,28 @@ class DockerUserChainTests(unittest.TestCase):
         listing = self._listing(drop=0)
         got = self._verdict(listing)
         self.assertNotEqual(got["docker_user_chain"], "intact")
+        self.assertEqual(got["docker_user_chain"], "reopened")
+
+    def test_an_appt1_shaped_host_is_intact_against_its_drop_in(self) -> None:
+        # appt1: the program's literal is the estate's database host, its drop-in gives the tenant
+        # ring's, and the chain carries the accept for the tenant host. Judged against the drop-in.
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as directory:
+            drop_in = Path(directory) / "db-host.conf"
+            drop_in.write_text(
+                "[Service]\nEnvironment=BRANCHLEFT_DOCKER_USER_POLICY_DB_HOST=10.20.1.200\n",
+                encoding="utf-8",
+            )
+            listing = self._listing(db_host="10.20.1.200")
+            got = self._verdict(listing, drop_in=str(drop_in))
+        self.assertEqual(got["docker_user_chain"], "intact")
+        self.assertEqual(got["docker_user_variant"], "standard")
+
+    def test_an_appt1_shaped_chain_with_no_drop_in_is_reopened(self) -> None:
+        # Without the drop-in the check expects the program's literal, so a tenant accept is a
+        # reopened chain: the host would be reported, not passed.
+        got = self._verdict(self._listing(db_host="10.20.1.200"))
         self.assertEqual(got["docker_user_chain"], "reopened")
 
     def test_a_failed_listing_is_cannot_check_and_no_rule_text_is_printed(self) -> None:

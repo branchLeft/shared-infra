@@ -3,4 +3,4 @@
 # value (deploy_tooling_policy_db_host): the program has no other way to learn it, because its
 # unit runs with no arguments. A host whose value is not set does not run the role at all.
 [Service]
-Environment=BRANCHLEFT_DOCKER_USER_POLICY_DB_HOST={{ deploy_tooling_policy_db_host }}
+Environment=BRANCHLEFT_DOCKER_USER_POLICY_DB_HOST={{ deploy_tooling_policy_db_host_effective }}

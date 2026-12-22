@@ -11,6 +11,7 @@ import hashlib
 import unittest
 from pathlib import Path
 
+import yaml  # type: ignore[import-untyped]
 from jinja2 import Environment, StrictUndefined
 
 ROLE = Path(__file__).resolve().parents[2]
@@ -47,13 +48,58 @@ class PolicyUnchangedTests(unittest.TestCase):
 
 class DropInTests(unittest.TestCase):
     def test_app1_gets_the_estate_host_appt1_gets_the_tenant_host(self) -> None:
-        for host, expected in ((ESTATE_DB_HOST, ESTATE_DB_HOST), (TENANT_DB_HOST, TENANT_DB_HOST)):
+        for host in (ESTATE_DB_HOST, TENANT_DB_HOST):
             with self.subTest(host=host):
-                text = render("branchleft-docker-user-policy-db-host.conf.j2",
-                              deploy_tooling_policy_db_host=host)
-                line = f"Environment=BRANCHLEFT_DOCKER_USER_POLICY_DB_HOST={expected}\n"
+                text = render(
+                    "branchleft-docker-user-policy-db-host.conf.j2",
+                    deploy_tooling_policy_db_host_effective=host,
+                )
+                line = f"Environment=BRANCHLEFT_DOCKER_USER_POLICY_DB_HOST={host}\n"
                 self.assertIn(line, text)
                 self.assertEqual(text.count("Environment="), 1)
+
+    def test_a_protected_host_gets_an_empty_value_and_no_accept_host(self) -> None:
+        text = render(
+            "branchleft-docker-user-policy-db-host.conf.j2",
+            deploy_tooling_policy_db_host_effective="",
+        )
+        self.assertIn("Environment=BRANCHLEFT_DOCKER_USER_POLICY_DB_HOST=\n", text)
+
+
+class EffectiveHostTests(unittest.TestCase):
+    """The effective host the role computes, rendered as Ansible renders it, for each case."""
+
+    def _effective(self, **values: object) -> str:
+        tasks = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text("utf-8"))
+        name = "Work out the database host this host's policy accepts"
+        task = next(t for t in tasks if t.get("name") == name)
+        expression = task["ansible.builtin.set_fact"]["deploy_tooling_policy_db_host_effective"]
+        expression = " ".join(expression.replace("{{", "").replace("}}", "").split())
+        environment = Environment(undefined=StrictUndefined)  # noqa: S701 - not HTML
+        return environment.from_string(f"{{{{ {expression} }}}}").render(values).strip()
+
+    def test_standard_app_host_gets_its_host(self) -> None:
+        got = self._effective(
+            deploy_tooling_host_class="app",
+            deploy_tooling_policy_variant="standard",
+            deploy_tooling_policy_db_host=TENANT_DB_HOST,
+        )
+        self.assertEqual(got, TENANT_DB_HOST)
+
+    def test_protected_app_host_gets_none_even_when_told_one(self) -> None:
+        got = self._effective(
+            deploy_tooling_host_class="app",
+            deploy_tooling_policy_variant="protected_no_db",
+            deploy_tooling_policy_db_host=TENANT_DB_HOST,
+        )
+        self.assertEqual(got, "")
+
+    def test_a_non_app_host_gets_none(self) -> None:
+        got = self._effective(
+            deploy_tooling_host_class="internal",
+            deploy_tooling_policy_variant="not_applicable",
+        )
+        self.assertEqual(got, "")
 
 
 if __name__ == "__main__":

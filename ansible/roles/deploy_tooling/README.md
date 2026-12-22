@@ -52,6 +52,7 @@ inputs when the role starts.
 | ------------------------------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | `deploy_tooling_host_class`     | none, required   | `app`, `gateway` or `internal`.                                                                                        |
 | `deploy_tooling_policy_variant` | `not_applicable` | `standard` or `protected_no_db`. Required for `app` (the role refuses `not_applicable` there); ignored for the others. |
+| `deploy_tooling_policy_db_host` | none | An IPv4 address the standard variant's one database accept is written for (the playbook gives it; the drop-in carries it to the program). Required for class `app` on `standard` (refused otherwise); empty for `protected_no_db`; ignored for the others. |
 
 The variant is the role's **expectation**, never an input to the policy program. The
 program decides for itself from the host's own address, and the read-back fails when the

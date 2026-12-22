@@ -39,16 +39,28 @@
 # unit, the directories and the sudoers read. Only class app gets the policy program and
 # the watch (a timer that reads the firewall chains between runs); its files are checked
 # here with the rest.
-# Refused in these words before any write: a host of class app whose database host is not one
-# IPv4 address would have the program accept a host the plan did not name, or none at all.
-- name: Refuse an app host whose policy database host is not one IPv4 address
+# Refused in these words before any write: a host of class app on the standard variant reaches the
+# database, so its one accept is for the host it was told; a host that was told none, or one that is
+# not an IPv4 address, would have the program accept a host the plan did not name. The protected_no_db
+# variant has no database accept, so it is told none (the effective value below is empty).
+- name: Refuse a standard app host whose policy database host is not one IPv4 address
   ansible.builtin.assert:
     that:
-      - deploy_tooling_host_class != 'app' or (deploy_tooling_policy_db_host | default('')) is match('^[0-9]{1,3}(\.[0-9]{1,3}){3}$')
+      - deploy_tooling_host_class != 'app' or deploy_tooling_policy_variant != 'standard' or (deploy_tooling_policy_db_host | default('')) is match('^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$')
     fail_msg: >-
-      A host of class app must name its policy database host: deploy_tooling_policy_db_host is
-      one IPv4 address, and is not set or is not one here.
+      A host of class app on the standard variant must name its policy database host:
+      deploy_tooling_policy_db_host is one IPv4 address, and is not set or is not one here.
     quiet: true
+
+# The database host the program, its drop-in, the watch and the read-back use: the input on the
+# standard variant of class app, and empty otherwise (no database accept; the program takes empty
+# as no exception).
+- name: Work out the database host this host's policy accepts
+  ansible.builtin.set_fact:
+    deploy_tooling_policy_db_host_effective: >-
+      {{ deploy_tooling_policy_db_host | default('')
+         if deploy_tooling_host_class == 'app' and deploy_tooling_policy_variant == 'standard'
+         else '' }}
 
 - name: Work out which files this host class gets
   ansible.builtin.set_fact:

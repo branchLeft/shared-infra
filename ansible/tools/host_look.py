@@ -859,6 +859,14 @@ DEMO_FAMILY_WORDS: Final[tuple[str, ...]] = ("v4", "v6")
 # The policy program the deploy_tooling role installs, and the checks module the watch installs
 # beside it. The verdict is that module's own check, so there is one definition of "in place".
 POLICY_PROGRAM_PATH: Final = "/usr/local/sbin/branchleft-docker-user-policy"
+# The drop-in that sets the program's database host on an app host (the role writes it on class app,
+# standard variant). Absent on a host that was never told one: the program then takes its literal.
+POLICY_DB_HOST_DROP_IN_PATH: Final = (
+    "/etc/systemd/system/branchleft-docker-user-policy.service.d/db-host.conf"
+)
+POLICY_DB_HOST_LINE: Final = re.compile(
+    r"^Environment=BRANCHLEFT_DOCKER_USER_POLICY_DB_HOST=([0-9.]+)$", re.MULTILINE
+)
 CHAIN_MODULE_PATH: Final = "/usr/local/lib/deploy_tooling_chain.py"
 CHAIN_MODULE_NAME: Final = "deploy_tooling_chain"
 POLICY_TEXT_LIMIT: Final = 65536
@@ -4808,6 +4816,23 @@ def _load_chain_checks() -> ModuleType | None:
     return module
 
 
+def _with_drop_in_db_host(literals: object, checks: ModuleType) -> object:
+    """The program's literals, with the database host its drop-in names, when it names one.
+
+    The program takes the drop-in's value over its own literal, so the chain must carry that value.
+    Absent, unreadable or naming none: the literal stands, as it does for the program.
+    """
+    text = _read_small(POLICY_DB_HOST_DROP_IN_PATH, POLICY_TEXT_LIMIT)
+    if isinstance(text, Raw):
+        return literals
+    found = POLICY_DB_HOST_LINE.search(text)
+    if found is None:
+        return literals
+    fields = dict(vars(literals))
+    fields["db_host"] = found.group(1)
+    return checks.Literals(**fields)
+
+
 def _docker_user_verdict(listing: Raw) -> tuple[str, str, int, int]:
     """The verdict word, the variant that matched, and the policy and foreign rule counts of
     the DOCKER-USER chain, by the checks module's own `check_chain`. Only words and counts leave."""
@@ -4818,7 +4843,7 @@ def _docker_user_verdict(listing: Raw) -> tuple[str, str, int, int]:
     if listing.code != 0 or checks is None:
         return "cannot-check", "none", 0, 0
     try:
-        literals = checks.read_literals(policy)
+        literals = _with_drop_in_db_host(checks.read_literals(policy), checks)
         table = checks.parse_listing("\n".join(listing.lines) + "\n")
     except Exception:  # noqa: BLE001 (a refusal of the read or the parse is "cannot check")
         return "cannot-check", "none", 0, 0

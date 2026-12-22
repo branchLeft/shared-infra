@@ -58,7 +58,7 @@
           | map(attribute='program') | first)) }}
     variant: '{{ deploy_tooling_policy_variant }}'
     foreign_chain_allowlist: '{{ deploy_tooling_foreign_chain_allowlist }}'
-    policy_db_host: '{{ deploy_tooling_policy_db_host }}'
+    policy_db_host: '{{ deploy_tooling_policy_db_host_effective }}'
   check_mode: false
   register: deploy_tooling_chain_summary
   when: deploy_tooling_apply_pending
@@ -88,7 +88,7 @@
         reconciler_path: '{{ deploy_tooling_reconciler_path }}'
         variant: '{{ deploy_tooling_policy_variant }}'
         foreign_chain_allowlist: '{{ deploy_tooling_foreign_chain_allowlist }}'
-        policy_db_host: '{{ deploy_tooling_policy_db_host }}'
+        policy_db_host: '{{ deploy_tooling_policy_db_host_effective }}'
       check_mode: false
   rescue:
     # Skipped in check mode with a stated reason (ANS-10): a restart cannot be
@@ -108,5 +108,5 @@
         reconciler_path: '{{ deploy_tooling_reconciler_path }}'
         variant: '{{ deploy_tooling_policy_variant }}'
         foreign_chain_allowlist: '{{ deploy_tooling_foreign_chain_allowlist }}'
-        policy_db_host: '{{ deploy_tooling_policy_db_host }}'
+        policy_db_host: '{{ deploy_tooling_policy_db_host_effective }}'
       check_mode: false
