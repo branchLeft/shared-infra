@@ -242,19 +242,10 @@ If the import has not run at all, 443 lands in the same `pulumi up` that opens
 518-531) corrects the live provider to that value on each run. The directory is
 Let's Encrypt production (`ACME_DIRECTORY`, line 124).
 
-**Not verified here:** the live server was not read. Whether mx1 currently runs
-TLS-ALPN-01 is not checked by main. The one read-only command the owner would
-run to find out is a JMAP `x:AcmeProvider/get` on mx1, through the admin tunnel
-in "How to SSH-tunnel to the admin interface". With the tunnel open, on the host:
-
-```bash
-curl -s -u "$(cat <the admin credentials file>)" -H 'Content-Type: application/json' \
-  -d '{"using":["urn:ietf:params:jmap:core"],"methodCalls":[["x:AcmeProvider/get",{},"0"]]}' \
-  http://127.0.0.1:18080/jmap
-```
-
-The reply should list a provider with `"challengeType": "TlsAlpn01"` and the
-production directory. Anything else means the live server differs from main.
+**Not verified here:** the live server was not read for this record. The
+reconcile step named above sets the provider to this value on every run, so the
+live server can differ from main only between a change made by hand and the next
+run.
 
 **`_acme-challenge.mx1`:** under the TLS-ALPN-01 configuration above, the
 challenge is answered on port 443 and reads no DNS record, so this name is not
