@@ -396,6 +396,8 @@ EDGE_BLOCKED_PAGE_EOF 403
 		}
 	}
 	route {
+		header >X-Content-Type-Options "nosniff"
+		header >Content-Security-Policy "default-src 'none'; sandbox"
 		rate_limit {
 			zone media_per_ip {
 				key {http.request.remote.host}
@@ -420,8 +422,6 @@ EDGE_BLOCKED_PAGE_EOF 403
 			}
 			@media_known expression `false`
 			handle @media_known {
-				header >X-Content-Type-Options "nosniff"
-				header >Content-Security-Policy "default-src 'none'; sandbox"
 				reverse_proxy 127.0.0.1:18081 {
 					header_up Host {media_shard}.media-shard.invalid
 					header_up -Cookie
@@ -430,6 +430,38 @@ EDGE_BLOCKED_PAGE_EOF 403
 					transport http {
 						dial_timeout 1s
 						response_header_timeout 25s
+					}
+					@media_inline_0 header Content-Type image/jpeg
+					handle_response @media_inline_0 {
+						copy_response
+					}
+					@media_inline_1 header Content-Type image/png
+					handle_response @media_inline_1 {
+						copy_response
+					}
+					@media_inline_2 header Content-Type image/gif
+					handle_response @media_inline_2 {
+						copy_response
+					}
+					@media_inline_3 header Content-Type image/webp
+					handle_response @media_inline_3 {
+						copy_response
+					}
+					@media_inline_4 header Content-Type image/avif
+					handle_response @media_inline_4 {
+						copy_response
+					}
+					@media_inline_5 header Content-Type image/x-icon
+					handle_response @media_inline_5 {
+						copy_response
+					}
+					@media_inline_6 header Content-Type image/vnd.microsoft.icon
+					handle_response @media_inline_6 {
+						copy_response
+					}
+					handle_response {
+						header >Content-Disposition "attachment"
+						copy_response
 					}
 				}
 			}

@@ -293,3 +293,50 @@ describe('the media cache in the tenant Compose file', () => {
     expect(compose).toContain('- /etc/branchleft/edge-media:/etc/caddy-media:ro');
   });
 });
+
+describe('every media answer is inert, whatever the file is', () => {
+  const lines = snippet.split('\n').map((line) => line.trim());
+  const hasLine = (wanted: string): boolean => lines.includes(wanted);
+
+  it('sends nosniff and the sandbox policy on every answer, before any refusal', () => {
+    const nosniff = 'header >X-Content-Type-Options "nosniff"';
+    const sandbox = `header >Content-Security-Policy "default-src 'none'; sandbox"`;
+    expect(hasLine(nosniff), 'nosniff header is in the route').toBe(true);
+    expect(hasLine(sandbox), 'sandbox policy is in the route').toBe(true);
+    const firstRefusal = at(snippet, 'respond @media_query 400');
+    expect(at(snippet, nosniff)).toBeLessThan(firstRefusal);
+    expect(at(snippet, sandbox)).toBeLessThan(firstRefusal);
+  });
+
+  it('marks every answer that is not an inline image as an attachment, as the last response rule', () => {
+    const attach = at(snippet, 'header >Content-Disposition "attachment"');
+    const lastRule = at(snippet, 'handle_response {\n');
+    expect(lastRule, 'the catch-all response rule exists').toBeGreaterThan(0);
+    expect(attach).toBeGreaterThan(lastRule);
+    expect(hasLine('handle_response {'), 'the catch-all has no matcher').toBe(true);
+    expect(snippet.match(/handle_response @media_inline_\d+ \{/g)).toHaveLength(
+      INLINE_IMAGE_TYPES_FOR_TEST.length
+    );
+  });
+
+  it('serves inline only the exact raster types, one matcher per type, and never an active or markup type', () => {
+    const types = lines
+      .filter((line) => /^@media_inline_\d+ header Content-Type /.test(line))
+      .map((line) => line.split(' ').at(-1) ?? '');
+    expect(types).toEqual(INLINE_IMAGE_TYPES_FOR_TEST);
+    for (const type of types) {
+      expect(type).toMatch(/^image\/[a-z0-9.+-]+$/);
+      expect(type).not.toMatch(/svg|html|xml|pdf/);
+    }
+  });
+});
+
+const INLINE_IMAGE_TYPES_FOR_TEST = [
+  'image/jpeg',
+  'image/png',
+  'image/gif',
+  'image/webp',
+  'image/avif',
+  'image/x-icon',
+  'image/vnd.microsoft.icon',
+];
