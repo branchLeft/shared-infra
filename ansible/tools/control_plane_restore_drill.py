@@ -1,33 +1,19 @@
 # ruff: noqa: TRY003, DOC501
+
 """Restore drill for the control plane's stored copy, run by the owner on the owner's Mac.
 
-It fetches the newest control-plane backup from backup copy 1, checks its sha256 against the
-digest the ops1 backup run printed, decrypts it with the estate identity, checks the dumps against
-their manifest, restores both databases into a throwaway PostgreSQL 17 and compares the row counts
-with the manifest. Three controls must each fail the comparison (a wrong file, a truncated file, an
-empty database); otherwise the drill is not proof. It always removes its server and its temporary
-folder.
+It fetches the newest backup from copy 1, checks its sha256 against the digest the ops1 backup run
+printed, decrypts it with the estate identity, checks the dumps against their manifest, restores
+both databases into a throwaway PostgreSQL 17 and compares row counts with the manifest. Three
+controls must each fail the comparison, otherwise the drill is not proof. It always removes its
+server and its temporary folder.
 
-The throwaway PostgreSQL is either a container (the default, Docker must work from the account) or
-a local cluster from the PostgreSQL 17 binaries in a folder given as `--pg-bin` (no Docker needed).
-Both backends run the same stages; only how a server is started, queried and stopped differs.
+The server is a container (Docker) or, with `--pg-bin`, a local cluster from the PostgreSQL 17
+binaries. Both run the same stages. Nothing secret is an argument or is printed; secrets are typed
+at hidden prompts. `--preflight` checks every assumption, prints one line per item, changes nothing.
 
-Nothing secret is an argument or is printed. Every secret is typed at a hidden prompt. Only result
-lines are printed: a stage name when the drill stops, never a command's output (an error can quote a
-row). It is run with `python3 -I` and needs `aws` and `age`, plus `docker` or `--pg-bin`.
-
-`--preflight` checks every assumption at once, prints one line per item (`ok ...` or
-`MISSING ...: <the fix>`), changes nothing and asks for no secret.
-
-Copy 1's bucket, endpoint and region are not secret but are not in this public repository either:
-they are passed as arguments, from ops-docs (`backup-worker-ops1-install-runbook.md`).
-
-The estate identity must be a classic X25519 key. age 1.4.0 makes post-quantum keys by default
-(`AGE-SECRET-KEY-PQ-1...`), and the backup program refuses their recipients, so any step that makes
-a key must run `age-keygen -pq=false`.
-
-The backup itself is the nightly timer's job (`control_plane_backup_timer_enabled` in ops1's owner
-variables); this drill never starts or changes anything on ops1.
+Copy 1's bucket, endpoint and region are passed as arguments, from ops-docs.
+Keys must be classic X25519 (`age-keygen -pq=false`).
 """
 
 from __future__ import annotations
@@ -763,6 +749,11 @@ def _free_bytes(path: str) -> int:
     return shutil.disk_usage(path).free
 
 
+def _readable_file(path: str) -> bool:
+    key = Path(path)
+    return os.access(key, os.R_OK) and key.is_file()
+
+
 def preflight_checks(
     args: argparse.Namespace,
     *,
@@ -771,8 +762,12 @@ def preflight_checks(
     user: Callable[[], str] = getpass.getuser,
     free_bytes: Callable[[str], int] = _free_bytes,
     python: tuple[int, ...] = tuple(sys.version_info[:3]),
+    pg_major: str = PG_MAJOR,
 ) -> list[str]:
-    """One line per item: `ok <item>: <detail>` or `MISSING <item>: <the fix>`. Changes nothing."""
+    """One line per item: `ok <item>: <detail>` or `MISSING <item>: <the fix>`. Changes nothing.
+
+    No item raises: a check that hits an OSError becomes that item's MISSING line.
+    """
     lines: list[str] = []
 
     def ok(item: str, detail: str) -> None:
@@ -781,16 +776,30 @@ def preflight_checks(
     def missing(item: str, fix: str) -> None:
         lines.append(f"MISSING {item}: {fix}")
 
-    if tuple(python[:2]) >= MIN_PYTHON:
-        ok("python", ".".join(str(part) for part in python))
-    else:
-        missing(
-            "python",
-            f"{'.'.join(str(part) for part in python)} is older than 3.9; "
-            "run the drill with python3 -I from a newer Python: brew install python@3.12",
-        )
+    def guarded(item: str, check: Callable[[], None]) -> None:
+        try:
+            check()
+        except OSError as exc:
+            missing(
+                item,
+                f"could not be checked ({type(exc).__name__}): make it readable by this "
+                "account, then run again",
+            )
 
-    if args.expect_account is not None:
+    def check_python() -> None:
+        version = ".".join(str(part) for part in python)
+        if tuple(python[:2]) >= MIN_PYTHON:
+            ok("python", version)
+        else:
+            missing(
+                "python",
+                f"{version} is older than 3.9; "
+                "run the drill with python3 -I from a newer Python: brew install python@3.12",
+            )
+
+    def check_account() -> None:
+        if args.expect_account is None:
+            return
         name = user()
         if name == args.expect_account:
             ok("account", f"running as {args.expect_account}")
@@ -801,69 +810,84 @@ def preflight_checks(
                 f"as {args.expect_account} and run the command there",
             )
 
-    if args.login_key is not None:
-        if Path(args.login_key).is_file():
-            ok("login key", "file present")
+    def check_login_key() -> None:
+        if args.login_key is None:
+            return
+        if _readable_file(args.login_key):
+            ok("login key", "file present and readable")
         else:
             missing(
                 "login key",
-                "no file at the --login-key path: copy the key there from its password manager",
+                "no readable file at the --login-key path: copy the key there from its "
+                "password manager",
             )
 
-    if args.pg_bin:
-        bin_dir = Path(args.pg_bin)
-        absent = [tool for tool in PG_TOOLS if not (bin_dir / tool).is_file()]
-        if absent:
-            missing(
-                "PostgreSQL",
-                f"not in the --pg-bin folder: {', '.join(absent)}; "
-                f"run: brew install postgresql@{args.pg_major}",
-            )
-        else:
+    def check_postgres() -> None:
+        if args.pg_bin:
+            bin_dir = Path(args.pg_bin)
+            absent = [tool for tool in PG_TOOLS if not (bin_dir / tool).is_file()]
+            if absent:
+                missing(
+                    "PostgreSQL",
+                    f"not in the --pg-bin folder: {', '.join(absent)}; "
+                    f"run: brew install postgresql@{pg_major}",
+                )
+                return
             code, out = probe([str(bin_dir / "postgres"), "--version"])
-            if code == 0 and pg_version_ok(out, args.pg_major):
-                ok("PostgreSQL", f"major {args.pg_major} binaries in the --pg-bin folder")
+            if code == 0 and pg_version_ok(out, pg_major):
+                ok("PostgreSQL", f"major {pg_major} binaries in the --pg-bin folder")
             else:
                 missing(
                     "PostgreSQL",
-                    f"the --pg-bin folder is not PostgreSQL {args.pg_major}; "
-                    f"run: brew install postgresql@{args.pg_major}",
+                    f"the --pg-bin folder is not PostgreSQL {pg_major}; "
+                    f"run: brew install postgresql@{pg_major}",
                 )
-    else:
-        code, _ = probe(["docker", "info"])
-        if code == 0:
-            ok("docker", "docker info works")
+        else:
+            code, _ = probe(["docker", "info"])
+            if code == 0:
+                ok("docker", "docker info works")
+            else:
+                missing(
+                    "docker",
+                    "docker info fails from this account; use --pg-bin instead: "
+                    f"brew install postgresql@{pg_major}",
+                )
+
+    def check_tools() -> None:
+        for tool, fix in (("age", "brew install age"), ("aws", "brew install awscli")):
+            if which(tool) is not None and probe([tool, "--version"])[0] == 0:
+                ok(tool, "runs")
+            else:
+                missing(tool, f"not runnable from this account; run: {fix}")
+
+    def check_disk() -> None:
+        free = free_bytes(tempfile.gettempdir())
+        if free > FREE_BYTES_NEEDED:
+            ok("temp folder space", f"{free // 1_000_000_000} GB free")
         else:
             missing(
-                "docker",
-                "docker info fails from this account; use --pg-bin instead: "
-                f"brew install postgresql@{args.pg_major}",
+                "temp folder space",
+                f"{free // 1_000_000} MB free, need 1 GB: empty the Trash, then run again",
             )
 
-    for tool, fix in (("age", "brew install age"), ("aws", "brew install awscli")):
-        if which(tool) is not None and probe([tool, "--version"])[0] == 0:
-            ok(tool, "runs")
+    def check_socket() -> None:
+        sample = os.path.join(SOCKET_ROOT, "pwbs-" + "x" * SOCKET_RANDOM_CHARS)
+        length = socket_path_length(sample)
+        if length < SOCKET_PATH_LIMIT:
+            ok("socket path", f"{length} bytes, under {SOCKET_PATH_LIMIT}")
         else:
-            missing(tool, f"not runnable from this account; run: {fix}")
+            missing(
+                "socket path",
+                f"{length} bytes, not under {SOCKET_PATH_LIMIT}: tell the lead",
+            )
 
-    free = free_bytes(tempfile.gettempdir())
-    if free > FREE_BYTES_NEEDED:
-        ok("temp folder space", f"{free // 1_000_000_000} GB free")
-    else:
-        missing(
-            "temp folder space",
-            f"{free // 1_000_000} MB free, need 1 GB: empty the Trash, then run again",
-        )
-
-    sample = os.path.join(SOCKET_ROOT, "pwbs-" + "x" * SOCKET_RANDOM_CHARS)
-    length = socket_path_length(sample)
-    if length < SOCKET_PATH_LIMIT:
-        ok("socket path", f"{length} bytes, under {SOCKET_PATH_LIMIT}")
-    else:
-        missing(
-            "socket path",
-            f"{length} bytes, not under {SOCKET_PATH_LIMIT}: tell the lead, the folder is fixed",
-        )
+    guarded("python", check_python)
+    guarded("account", check_account)
+    guarded("login key", check_login_key)
+    guarded("PostgreSQL", check_postgres)
+    guarded("tools", check_tools)
+    guarded("temp folder space", check_disk)
+    guarded("socket path", check_socket)
     return lines
 
 
@@ -886,8 +910,6 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="check every assumption, print one line each, change nothing and stop",
     )
-    # Test-only: a rehearsal on a Mac with another major. Not in the owner's help text.
-    parser.add_argument("--pg-major", default=PG_MAJOR, help=argparse.SUPPRESS)
     return parser
 
 
@@ -898,11 +920,14 @@ def main(
     ask: Callable[[str], str] = getpass.getpass,
     say: Callable[[str], None] = print,
     tools_present: Callable[[str], bool] = lambda name: shutil.which(name) is not None,
+    pg_major: str = PG_MAJOR,
 ) -> int:
+    """`pg_major` is for the tests only: the command line has no way to set it, so a real drill
+    passes only against PostgreSQL 17."""
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
     if args.preflight:
-        lines = preflight_checks(args)
+        lines = preflight_checks(args, pg_major=pg_major)
         for line in lines:
             say(line)
         return 0 if all(line.startswith("ok ") for line in lines) else 1
@@ -930,7 +955,7 @@ def main(
     signal.signal(signal.SIGHUP, _stop_on_signal)
     passed = False
     try:
-        passed = Drill(host, settings, work, say, server=server, pg_major=args.pg_major).run()
+        passed = Drill(host, settings, work, say, server=server, pg_major=pg_major).run()
     except Stop as stop:
         say(f"stopped at: {stop}")
     except KeyboardInterrupt:
@@ -953,14 +978,16 @@ def _stop_on_signal(_signum: int, _frame: FrameType | None) -> None:
 
 
 def clean_up(server: Server, work: Path, say: Callable[[str], None]) -> bool:
-    """Stop and remove the server, then remove the temp folder. Both are attempted. The server is
-    confirmed gone by its own check, not by an exit code alone. Says `clean up done` only when both
-    are gone."""
-    server_gone = server.stop()
+    """Stop and remove the server, then remove the temp folder, whatever the stop does. The server
+    is confirmed gone by its own check, not by an exit code alone. Says `clean up done` only when
+    the server is gone and the folder is removed; a stop that raises is a failed stop."""
+    server_gone = False
     try:
-        shutil.rmtree(work)
-    except OSError:
-        pass
+        server_gone = server.stop()
+    except Exception:  # noqa: BLE001 - a stop that raises is a stop that failed; the cause is not printed
+        server_gone = False
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
     done = server_gone and not work.exists()
     say("clean up done" if done else "clean up: FAIL")
     return done

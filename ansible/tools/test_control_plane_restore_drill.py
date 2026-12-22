@@ -597,9 +597,9 @@ class LocalBackendTests(unittest.TestCase):
         self,
         host: StandIn,
         *,
-        extra: Sequence[str] = (),
         hook: Callable[[Sequence[str]], drill.Result | None] | None = None,
         expected: str | None = None,
+        pg_major: str = drill.PG_MAJOR,
     ) -> tuple[int, list[str]]:
         said: list[str] = []
         answers = iter([SECRET_KEY_ID, SECRET_VALUE, IDENTITY, expected or host.digest()])
@@ -613,12 +613,12 @@ class LocalBackendTests(unittest.TestCase):
                 "region-x",
                 "--pg-bin",
                 "/fake/pg/bin",
-                *extra,
             ],
             host=Hooked(host, hook),
             ask=lambda _prompt: next(answers),
             say=said.append,
             tools_present=lambda _name: True,
+            pg_major=pg_major,
         )
         return code, said
 
@@ -689,7 +689,7 @@ class LocalBackendTests(unittest.TestCase):
 
     def test_a_server_of_another_major_stops_before_the_restore(self) -> None:
         host = StandIn(self.root, counts=GOOD_COUNTS)
-        code, said = self.run_local(host, extra=["--pg-major", "14"])
+        code, said = self.run_local(host, pg_major="14")
         self.assertEqual(code, 1, said)
         self.assertIn("stopped at: server version", said)
         self.assertFalse(any(_is_load(c) for c in host.calls))
@@ -963,13 +963,12 @@ class LocalPgTests(unittest.TestCase):
                 "r",
                 "--pg-bin",
                 str(self.bin),
-                "--pg-major",
-                self.major,
             ],
             host=Hybrid(stand, self.real, hook),
             ask=lambda _p: next(answers),
             say=said.append,
             tools_present=lambda _n: True,
+            pg_major=self.major,
         )
         return code, said
 
@@ -1015,6 +1014,76 @@ class LocalPgTests(unittest.TestCase):
             running.returncode, 0, "a postgres still runs on the drill's data folder"
         )
         self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
+
+
+class StopFails(drill.DockerServer):
+    """A server whose stop raises: the clean-up must still remove the folder."""
+
+    def stop(self) -> bool:
+        raise RuntimeError("stop failed")
+
+
+class CleanUpTests(unittest.TestCase):
+    def test_a_stop_that_raises_still_removes_the_work_folder(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        work = root / "work"
+        work.mkdir()
+        (work / "portal.sql").write_text("decrypted SQL")
+        said: list[str] = []
+        done = drill.clean_up(StopFails(drill.RealHost()), work, said.append)
+        self.assertFalse(done)
+        self.assertFalse(work.exists())
+        self.assertIn("clean up: FAIL", said)
+        self.assertNotIn("clean up done", said)
+
+
+class PreflightGuardTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._root = tempfile.TemporaryDirectory()
+        self.root = Path(self._root.name)
+
+    def tearDown(self) -> None:
+        for path in self.root.rglob("*"):
+            path.chmod(0o700)
+        self._root.cleanup()
+
+    def lines(self, argv: Sequence[str], **fakes: object) -> list[str]:
+        return PreflightTests.checks(self, argv, **fakes)  # type: ignore[arg-type]
+
+    def test_a_login_key_in_an_unreadable_folder_is_missing_not_raised(self) -> None:
+        locked = self.root / "locked"
+        locked.mkdir()
+        key = locked / "key"
+        key.write_text("")
+        locked.chmod(0o000)
+        lines = self.lines(["--login-key", str(key)])
+        self.assertTrue(any(line.startswith("MISSING login key") for line in lines), lines)
+
+    def test_a_login_key_without_read_permission_is_missing(self) -> None:
+        key = self.root / "key"
+        key.write_text("")
+        key.chmod(0o000)
+        lines = self.lines(["--login-key", str(key)])
+        self.assertTrue(any(line.startswith("MISSING login key") for line in lines), lines)
+
+    def test_a_probe_that_raises_becomes_missing_lines_not_an_exception(self) -> None:
+        def raising(_argv: Sequence[str]) -> tuple[int, str]:
+            raise PermissionError("denied")
+
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        for tool in drill.PG_TOOLS:
+            (bin_dir / tool).write_text("")
+        argv = ["--pg-bin", str(bin_dir)]
+        lines = self.lines(argv, probe=raising)
+        self.assertTrue(lines, lines)
+        self.assertTrue(all(line.startswith(("ok ", "MISSING ")) for line in lines), lines)
+        self.assertTrue(any(line.startswith("MISSING PostgreSQL") for line in lines), lines)
+
+    def test_the_cli_has_no_pg_major_option(self) -> None:
+        with self.assertRaises(SystemExit):
+            drill.build_parser().parse_args(["--pg-major", "14"])
 
 
 if __name__ == "__main__":
