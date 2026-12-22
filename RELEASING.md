@@ -2,10 +2,10 @@
 
 Two things in this repository are released. Each records its changes in a fragment that a pull request adds, and a CI gate refuses a pull request that changes the released thing without one.
 
-| Released thing | Fragment | Gate | Release |
-| --- | --- | --- | --- |
-| `hetzner-host` package | `hetzner-host/.changeset/*.md` (Changesets front matter) | `scripts/hetzner_host_changeset_gate.py`, job `hetzner-host-changeset-gate` | `hetzner-host-release.yml` opens a "Version Packages" pull request; merging it cuts `hetzner-host-vX.Y.Z`, which publishes |
-| Edge Caddy image (`hetzner/edge/Dockerfile`) | `.release/<slug>.md` (`bump:` and a summary) | `scripts/release_changeset_gate.py`, job `release-changeset-gate` | Started by hand from `main` (`publish-edge-caddy.yml`) with a revision; the tag is `caddy-<version>-<revision>` |
+| Released thing                               | Fragment                                                 | Gate                                                                        | Release                                                                                                                    |
+| -------------------------------------------- | -------------------------------------------------------- | --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `hetzner-host` package                       | `hetzner-host/.changeset/*.md` (Changesets front matter) | `scripts/hetzner_host_changeset_gate.py`, job `hetzner-host-changeset-gate` | `hetzner-host-release.yml` opens a "Version Packages" pull request; merging it cuts `hetzner-host-vX.Y.Z`, which publishes |
+| Edge Caddy image (`hetzner/edge/Dockerfile`) | `.release/<slug>.md` (`bump:` and a summary)             | `scripts/release_changeset_gate.py`, job `release-changeset-gate`           | Started by hand from `main` (`publish-edge-caddy.yml`) with a revision; the tag is `caddy-<version>-<revision>`            |
 
 ## Adding a change
 

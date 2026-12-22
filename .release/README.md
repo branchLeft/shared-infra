@@ -10,6 +10,7 @@ A released surface in this repository that has no npm package records each chang
 ---
 bump: patch
 ---
+
 One line saying what changes for the edge host.
 ```
 
