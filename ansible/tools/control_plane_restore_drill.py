@@ -5,12 +5,19 @@ It fetches the newest control-plane backup from backup copy 1, checks its sha256
 digest the ops1 backup run printed, decrypts it with the estate identity, checks the dumps against
 their manifest, restores both databases into a throwaway PostgreSQL 17 and compares the row counts
 with the manifest. Three controls must each fail the comparison (a wrong file, a truncated file, an
-empty database); otherwise the drill is not proof. It always removes its container and its temporary
+empty database); otherwise the drill is not proof. It always removes its server and its temporary
 folder.
+
+The throwaway PostgreSQL is either a container (the default, Docker must work from the account) or
+a local cluster from the PostgreSQL 17 binaries in a folder given as `--pg-bin` (no Docker needed).
+Both backends run the same stages; only how a server is started, queried and stopped differs.
 
 Nothing secret is an argument or is printed. Every secret is typed at a hidden prompt. Only result
 lines are printed: a stage name when the drill stops, never a command's output (an error can quote a
-row). It is run with `python3 -I` and needs `aws`, `age` and `docker` on the Mac.
+row). It is run with `python3 -I` and needs `aws` and `age`, plus `docker` or `--pg-bin`.
+
+`--preflight` checks every assumption at once, prints one line per item (`ok ...` or
+`MISSING ...: <the fix>`), changes nothing and asks for no secret.
 
 Copy 1's bucket, endpoint and region are not secret but are not in this public repository either:
 they are passed as arguments, from ops-docs (`backup-worker-ops1-install-runbook.md`).
@@ -61,6 +68,17 @@ CONTAINER: Final = "pwb-restore-drill"
 READY_LINE: Final = "ready to accept connections"
 READY_TRIES: Final = 60
 READY_WAIT_SECONDS: Final = 2.0
+PG_MAJOR: Final = "17"
+PG_TOOLS: Final = ("initdb", "pg_ctl", "postgres", "psql", "createdb")
+# A unix socket path must stay under 104 bytes, so the socket folder is short and fixed under /tmp.
+SOCKET_ROOT: Final = "/tmp"  # noqa: S108 -- short on purpose, see SOCKET_PATH_LIMIT
+SOCKET_NAME: Final = ".s.PGSQL.5432"
+SOCKET_PATH_LIMIT: Final = 104
+SOCKET_RANDOM_CHARS: Final = 8  # tempfile.mkdtemp adds this many random characters
+# The one local rule: unix socket only, and the socket folder is owner-only (0700).
+LOCAL_HBA: Final = "local all all trust\n"
+FREE_BYTES_NEEDED: Final = 1_000_000_000
+MIN_PYTHON: Final = (3, 9)
 COUNT_SQL: Final = (
     "SELECT n.nspname || '.' || c.relname || '|' || "
     "(xpath('/row/c/text()', query_to_xml(format("
@@ -74,6 +92,7 @@ STAMP_PATTERN: Final = re.compile(r"\A\d{8}T\d{6}Z\Z")
 TABLE_LINE: Final = re.compile(r"\A([^|]+)\|([0-9]+)\Z")
 DIGEST_PATTERN: Final = re.compile(r"\A[0-9a-f]{64}\Z")
 REQUIRED_TOOLS: Final = ("aws", "age", "docker")
+LOCAL_TOOLS: Final = ("aws", "age")
 CONTROL_NAMES: Final = {
     "A": "control A wrong file",
     "B": "control B truncated file",
@@ -243,6 +262,219 @@ def load_manifest(path: Path) -> dict[str, dict[str, object]]:
     return {name: dict(databases[name]) for name in DATABASES}
 
 
+def pg_env() -> dict[str, str]:
+    """The environment for the PostgreSQL tools: no PG* setting of the user's can redirect them."""
+    return {key: value for key, value in os.environ.items() if not key.startswith("PG")}
+
+
+def socket_path_length(sock_dir: str) -> int:
+    return len(os.path.join(sock_dir, SOCKET_NAME).encode())
+
+
+def pg_version_ok(version_line: str, major: str = PG_MAJOR) -> bool:
+    """True for a line such as 'postgres (PostgreSQL) 17.6 (Homebrew)' when major is 17."""
+    pattern = r"postgres \(PostgreSQL\) " + re.escape(major) + r"\.\d+"
+    return re.match(pattern, version_line.strip()) is not None
+
+
+def local_conf_lines(sock_dir: str) -> str:
+    """Settings appended to the throwaway cluster's config: a unix socket only, no TCP listener.
+
+    Raises:
+        Stop: the socket folder path holds a quote, which the config cannot carry.
+    """
+    if "'" in sock_dir:
+        raise Stop("socket folder")
+    return f"\nlisten_addresses = ''\nunix_socket_directories = '{sock_dir}'\nfsync = off\n"
+
+
+class Server(Protocol):
+    """The throwaway PostgreSQL 17. The stages call only these; the backend differs, not the stages.
+
+    `psql` runs as the superuser against one database; `options` are psql's own flags only.
+    """
+
+    def start(self) -> None: ...
+
+    def version(self) -> str: ...
+
+    def psql(
+        self, database: str, options: Sequence[str], *, stdin: Path | None = None
+    ) -> Result: ...
+
+    def createdb(self, database: str) -> Result: ...
+
+    def stop(self) -> bool:
+        """Stop and remove the server. True only when it is gone."""
+        ...
+
+
+class DockerServer:
+    """The pinned PostgreSQL 17 image in a container with no network. The default backend."""
+
+    def __init__(self, host: Host) -> None:
+        self.host = host
+
+    def _docker(self, *args: str, stdin: Path | None = None, merge: bool = False) -> Result:
+        return self.host.run(["docker", *args], stdin=stdin, merge_stderr=merge)
+
+    def start(self) -> None:
+        started = self._docker(
+            "run",
+            "-d",
+            "--name",
+            CONTAINER,
+            "--network",
+            "none",
+            "-e",
+            "POSTGRES_HOST_AUTH_METHOD=trust",
+            IMAGE,
+        )
+        if started.code != 0:
+            raise Stop("container start")
+        for _ in range(READY_TRIES):
+            logs = self._docker("logs", CONTAINER, merge=True)
+            if logs.out.count(READY_LINE) >= 2:
+                return
+            time.sleep(READY_WAIT_SECONDS)
+
+    def version(self) -> str:
+        shown = self.psql("postgres", ["-tAc", "show server_version"])
+        words = shown.out.split() if shown.code == 0 else []
+        return words[0] if words else ""
+
+    def psql(self, database: str, options: Sequence[str], *, stdin: Path | None = None) -> Result:
+        exec_flags = ["-i"] if stdin is not None else []
+        return self._docker(
+            "exec",
+            *exec_flags,
+            CONTAINER,
+            "psql",
+            "-U",
+            "postgres",
+            "-d",
+            database,
+            *options,
+            stdin=stdin,
+        )
+
+    def createdb(self, database: str) -> Result:
+        return self._docker("exec", CONTAINER, "createdb", "-U", "postgres", database)
+
+    def stop(self) -> bool:
+        self._docker("rm", "-f", "-v", CONTAINER)
+        listed = self._docker("ps", "-aq", "--filter", f"name=^{CONTAINER}$")
+        return listed.code == 0 and listed.out.strip() == ""
+
+
+@dataclass
+class LocalServer:
+    """A throwaway cluster started from the binaries in `bin_dir` (--pg-bin).
+
+    Its data folder is in the drill's temp folder; its socket folder is short and owner-only. It
+    listens on the unix socket only, and its one pg_hba rule is `LOCAL_HBA`.
+    """
+
+    host: Host
+    bin_dir: Path
+    data: Path
+    sock: Path
+    log: Path
+    started: bool = False
+
+    def tool(self, name: str) -> str:
+        return str(self.bin_dir / name)
+
+    def start(self) -> None:
+        if socket_path_length(str(self.sock)) >= SOCKET_PATH_LIMIT:
+            raise Stop("socket path")
+        self.data.mkdir(mode=0o700)
+        init = self.host.run(
+            [
+                self.tool("initdb"),
+                "-D",
+                str(self.data),
+                "-U",
+                "postgres",
+                "-A",
+                "trust",
+                "-E",
+                "UTF8",
+                "--no-sync",
+            ],
+            env=pg_env(),
+        )
+        if init.code != 0:
+            raise Stop("server init")
+        (self.data / "pg_hba.conf").write_text(LOCAL_HBA)
+        with (self.data / "postgresql.conf").open("a") as conf:
+            conf.write(local_conf_lines(str(self.sock)))
+        self.started = True  # set before the start, so a stop after a failed start still stops it
+        up = self.host.run(
+            [
+                self.tool("pg_ctl"),
+                "-D",
+                str(self.data),
+                "-l",
+                str(self.log),
+                "-w",
+                "-t",
+                "60",
+                "start",
+            ],
+            env=pg_env(),
+        )
+        if up.code != 0:
+            raise Stop("server start")
+
+    def version(self) -> str:
+        shown = self.psql("postgres", ["-tAc", "show server_version"])
+        words = shown.out.split() if shown.code == 0 else []
+        return words[0] if words else ""
+
+    def psql(self, database: str, options: Sequence[str], *, stdin: Path | None = None) -> Result:
+        return self.host.run(
+            [
+                self.tool("psql"),
+                "-h",
+                str(self.sock),
+                "-U",
+                "postgres",
+                "-d",
+                database,
+                *options,
+            ],
+            env=pg_env(),
+            stdin=stdin,
+        )
+
+    def createdb(self, database: str) -> Result:
+        return self.host.run(
+            [self.tool("createdb"), "-h", str(self.sock), "-U", "postgres", database],
+            env=pg_env(),
+        )
+
+    def stop(self) -> bool:
+        server_ok = True
+        if self.started:
+            down = self.host.run(
+                [self.tool("pg_ctl"), "-D", str(self.data), "-m", "immediate", "-w", "stop"],
+                env=pg_env(),
+            )
+            if down.code != 0:
+                status = self.host.run(
+                    [self.tool("pg_ctl"), "-D", str(self.data), "status"], env=pg_env()
+                )
+                server_ok = status.code == 3  # 3: no server is running
+        try:
+            shutil.rmtree(self.sock)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return False
+        return server_ok and not self.sock.exists()
+
+
 @dataclass(frozen=True)
 class Settings:
     bucket: str
@@ -257,16 +489,24 @@ class Settings:
 class Drill:
     """One drill. Its stages print result lines through `say`.
 
-    `run` returns True only on a full pass.
+    `run` returns True only on a full pass. The server is a `DockerServer` unless one is given.
     """
 
     def __init__(
-        self, host: Host, settings: Settings, work: Path, say: Callable[[str], None]
+        self,
+        host: Host,
+        settings: Settings,
+        work: Path,
+        say: Callable[[str], None],
+        server: Server | None = None,
+        pg_major: str = PG_MAJOR,
     ) -> None:
         self.host = host
         self.settings = settings
         self.work = work
         self.say = say
+        self.server: Server = server if server is not None else DockerServer(host)
+        self.pg_major = pg_major
         self.env = {
             "PATH": os.environ.get("PATH", ""),
             "HOME": os.environ.get("HOME", ""),
@@ -279,47 +519,17 @@ class Drill:
         self.stamp = ""
         self.manifest: dict[str, dict[str, object]] = {}
 
-    def _docker(self, *args: str, stdin: Path | None = None, merge: bool = False) -> Result:
-        return self.host.run(["docker", *args], stdin=stdin, merge_stderr=merge)
-
     def _psql_counts(self, database: str) -> dict[str, int]:
-        result = self._docker(
-            "exec",
-            CONTAINER,
-            "psql",
-            "-X",
-            "-q",
-            "-tA",
-            "-U",
-            "postgres",
-            "-d",
-            database,
-            "-c",
-            COUNT_SQL,
-        )
+        result = self.server.psql(database, ["-X", "-q", "-tA", "-c", COUNT_SQL])
         if result.code != 0:
             raise Stop("count query")
         return parse_counts(result.out)
 
     def _load(self, database: str, dump: Path) -> bool:
-        created = self._docker("exec", CONTAINER, "createdb", "-U", "postgres", database)
+        created = self.server.createdb(database)
         if created.code != 0:
             raise Stop(f"create {database}")
-        loaded = self._docker(
-            "exec",
-            "-i",
-            CONTAINER,
-            "psql",
-            "-X",
-            "-q",
-            "-v",
-            "ON_ERROR_STOP=1",
-            "-U",
-            "postgres",
-            "-d",
-            database,
-            stdin=dump,
-        )
+        loaded = self.server.psql(database, ["-X", "-q", "-v", "ON_ERROR_STOP=1"], stdin=dump)
         return loaded.code == 0
 
     def fetch_and_check(self, workdir: Path) -> Path:
@@ -423,37 +633,9 @@ class Drill:
         return plain
 
     def start_server(self) -> None:
-        started = self._docker(
-            "run",
-            "-d",
-            "--name",
-            CONTAINER,
-            "--network",
-            "none",
-            "-e",
-            "POSTGRES_HOST_AUTH_METHOD=trust",
-            IMAGE,
-        )
-        if started.code != 0:
-            raise Stop("container start")
-        for _ in range(READY_TRIES):
-            logs = self._docker("logs", CONTAINER, merge=True)
-            if logs.out.count(READY_LINE) >= 2:
-                break
-            time.sleep(READY_WAIT_SECONDS)
-        version = self._docker(
-            "exec",
-            CONTAINER,
-            "psql",
-            "-U",
-            "postgres",
-            "-d",
-            "postgres",
-            "-tAc",
-            "show server_version",
-        )
-        first = version.out.split()[0] if version.out.split() else ""
-        if version.code != 0 or not first.startswith("17."):
+        self.server.start()
+        first = self.server.version()
+        if not first.startswith(f"{self.pg_major}."):
             raise Stop("server version")
         self.say(f"server: {first}")
 
@@ -461,26 +643,22 @@ class Drill:
         """Create, without login or password, each role the dumps name in a policy.
 
         The names come from the dumps, not from a list here. A role that already exists is an error:
-        the container is new for each drill, so it holds none yet.
+        the server is new for each drill, so it holds none yet.
         """
         names: set[str] = set()
         for path in plain.values():
             names |= roles_named(path.read_text(encoding="utf-8", errors="strict"))
         for name in sorted(names):
-            made = self._docker(
-                "exec",
-                CONTAINER,
-                "psql",
-                "-X",
-                "-q",
-                "-v",
-                "ON_ERROR_STOP=1",
-                "-U",
+            made = self.server.psql(
                 "postgres",
-                "-d",
-                "postgres",
-                "-c",
-                f'CREATE ROLE "{name}" NOLOGIN NOINHERIT',
+                [
+                    "-X",
+                    "-q",
+                    "-v",
+                    "ON_ERROR_STOP=1",
+                    "-c",
+                    f'CREATE ROLE "{name}" NOLOGIN NOINHERIT',
+                ],
             )
             if made.code != 0:
                 raise Stop("create role")
@@ -518,7 +696,7 @@ class Drill:
             if dump is not None:
                 self._load(database, dump)
             else:
-                created = self._docker("exec", CONTAINER, "createdb", "-U", "postgres", database)
+                created = self.server.createdb(database)
                 if created.code != 0:
                     raise Stop(f"create {database}")
             restored = self._psql_counts(database)
@@ -569,6 +747,150 @@ def prompt_settings(args: argparse.Namespace, ask: Callable[[str], str]) -> Sett
     )
 
 
+def _probe(argv: Sequence[str]) -> tuple[int, str]:
+    """Runs one program for the preflight. A program that does not exist is code 127. The output is
+    returned to the caller and never printed."""
+    try:
+        done = subprocess.run(  # noqa: S603 -- argv is a list, no shell
+            list(argv), capture_output=True, check=False
+        )
+    except OSError:
+        return 127, ""
+    return done.returncode, done.stdout.decode(errors="replace")
+
+
+def _free_bytes(path: str) -> int:
+    return shutil.disk_usage(path).free
+
+
+def preflight_checks(
+    args: argparse.Namespace,
+    *,
+    which: Callable[[str], str | None] = shutil.which,
+    probe: Callable[[Sequence[str]], tuple[int, str]] = _probe,
+    user: Callable[[], str] = getpass.getuser,
+    free_bytes: Callable[[str], int] = _free_bytes,
+    python: tuple[int, ...] = tuple(sys.version_info[:3]),
+) -> list[str]:
+    """One line per item: `ok <item>: <detail>` or `MISSING <item>: <the fix>`. Changes nothing."""
+    lines: list[str] = []
+
+    def ok(item: str, detail: str) -> None:
+        lines.append(f"ok {item}: {detail}")
+
+    def missing(item: str, fix: str) -> None:
+        lines.append(f"MISSING {item}: {fix}")
+
+    if tuple(python[:2]) >= MIN_PYTHON:
+        ok("python", ".".join(str(part) for part in python))
+    else:
+        missing(
+            "python",
+            f"{'.'.join(str(part) for part in python)} is older than 3.9; "
+            "run the drill with python3 -I from a newer Python: brew install python@3.12",
+        )
+
+    if args.expect_account is not None:
+        name = user()
+        if name == args.expect_account:
+            ok("account", f"running as {args.expect_account}")
+        else:
+            missing(
+                "account",
+                f"this run is in account {name}, not {args.expect_account}: sign in to macOS "
+                f"as {args.expect_account} and run the command there",
+            )
+
+    if args.login_key is not None:
+        if Path(args.login_key).is_file():
+            ok("login key", "file present")
+        else:
+            missing(
+                "login key",
+                "no file at the --login-key path: copy the key there from its password manager",
+            )
+
+    if args.pg_bin:
+        bin_dir = Path(args.pg_bin)
+        absent = [tool for tool in PG_TOOLS if not (bin_dir / tool).is_file()]
+        if absent:
+            missing(
+                "PostgreSQL",
+                f"not in the --pg-bin folder: {', '.join(absent)}; "
+                f"run: brew install postgresql@{args.pg_major}",
+            )
+        else:
+            code, out = probe([str(bin_dir / "postgres"), "--version"])
+            if code == 0 and pg_version_ok(out, args.pg_major):
+                ok("PostgreSQL", f"major {args.pg_major} binaries in the --pg-bin folder")
+            else:
+                missing(
+                    "PostgreSQL",
+                    f"the --pg-bin folder is not PostgreSQL {args.pg_major}; "
+                    f"run: brew install postgresql@{args.pg_major}",
+                )
+    else:
+        code, _ = probe(["docker", "info"])
+        if code == 0:
+            ok("docker", "docker info works")
+        else:
+            missing(
+                "docker",
+                "docker info fails from this account; use --pg-bin instead: "
+                f"brew install postgresql@{args.pg_major}",
+            )
+
+    for tool, fix in (("age", "brew install age"), ("aws", "brew install awscli")):
+        if which(tool) is not None and probe([tool, "--version"])[0] == 0:
+            ok(tool, "runs")
+        else:
+            missing(tool, f"not runnable from this account; run: {fix}")
+
+    free = free_bytes(tempfile.gettempdir())
+    if free > FREE_BYTES_NEEDED:
+        ok("temp folder space", f"{free // 1_000_000_000} GB free")
+    else:
+        missing(
+            "temp folder space",
+            f"{free // 1_000_000} MB free, need 1 GB: empty the Trash, then run again",
+        )
+
+    sample = os.path.join(SOCKET_ROOT, "pwbs-" + "x" * SOCKET_RANDOM_CHARS)
+    length = socket_path_length(sample)
+    if length < SOCKET_PATH_LIMIT:
+        ok("socket path", f"{length} bytes, under {SOCKET_PATH_LIMIT}")
+    else:
+        missing(
+            "socket path",
+            f"{length} bytes, not under {SOCKET_PATH_LIMIT}: tell the lead, the folder is fixed",
+        )
+    return lines
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description=__doc__.split("\n", 1)[0] if __doc__ else "",
+    )
+    parser.add_argument("--bucket", help="copy 1 bucket name, from the card")
+    parser.add_argument("--endpoint", help="copy 1 endpoint URL, from the card")
+    parser.add_argument("--region", help="copy 1 region, from the card")
+    parser.add_argument(
+        "--pg-bin",
+        help="folder with the PostgreSQL 17 binaries (initdb, pg_ctl, postgres, psql, createdb); "
+        "without it the drill uses Docker",
+    )
+    parser.add_argument("--login-key", help="path of the login key, checked by --preflight")
+    parser.add_argument("--expect-account", help="the macOS account the run must be in")
+    parser.add_argument(
+        "--preflight",
+        action="store_true",
+        help="check every assumption, print one line each, change nothing and stop",
+    )
+    # Test-only: a rehearsal on a Mac with another major. Not in the owner's help text.
+    parser.add_argument("--pg-major", default=PG_MAJOR, help=argparse.SUPPRESS)
+    return parser
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -577,12 +899,16 @@ def main(
     say: Callable[[str], None] = print,
     tools_present: Callable[[str], bool] = lambda name: shutil.which(name) is not None,
 ) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0] if __doc__ else "")
-    parser.add_argument("--bucket", required=True)
-    parser.add_argument("--endpoint", required=True)
-    parser.add_argument("--region", required=True)
+    parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
-    for tool in REQUIRED_TOOLS:
+    if args.preflight:
+        lines = preflight_checks(args)
+        for line in lines:
+            say(line)
+        return 0 if all(line.startswith("ok ") for line in lines) else 1
+    if not (args.bucket and args.region and args.endpoint):
+        parser.error("--bucket, --endpoint and --region are required")
+    for tool in LOCAL_TOOLS if args.pg_bin else REQUIRED_TOOLS:
         if not tools_present(tool):
             say(f"stopped at: tool {tool} is missing")
             say("drill result: FAIL")
@@ -591,6 +917,12 @@ def main(
     work = Path(tempfile.mkdtemp(prefix="pwb-restore-drill."))
     os.chmod(work, 0o700)
     host = host or RealHost()
+    server: Server
+    if args.pg_bin:
+        sock = Path(tempfile.mkdtemp(prefix="pwbs-", dir=SOCKET_ROOT))
+        server = LocalServer(host, Path(args.pg_bin), work / "pgdata", sock, work / "postgres.log")
+    else:
+        server = DockerServer(host)
     # A termination or a closed window becomes a Stop, so the drill cleans up instead of dying.
     previous_term = signal.getsignal(signal.SIGTERM)
     previous_hup = signal.getsignal(signal.SIGHUP)
@@ -598,7 +930,7 @@ def main(
     signal.signal(signal.SIGHUP, _stop_on_signal)
     passed = False
     try:
-        passed = Drill(host, settings, work, say).run()
+        passed = Drill(host, settings, work, say, server=server, pg_major=args.pg_major).run()
     except Stop as stop:
         say(f"stopped at: {stop}")
     except KeyboardInterrupt:
@@ -608,7 +940,7 @@ def main(
     finally:
         for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(number, signal.SIG_IGN)  # clean-up runs to the end, whatever arrives
-        cleaned = clean_up(host, work, say)
+        cleaned = clean_up(server, work, say)
         signal.signal(signal.SIGTERM, previous_term)
         signal.signal(signal.SIGHUP, previous_hup)
     passed = passed and cleaned
@@ -620,18 +952,16 @@ def _stop_on_signal(_signum: int, _frame: FrameType | None) -> None:
     raise Stop("signal received")
 
 
-def clean_up(host: Host, work: Path, say: Callable[[str], None]) -> bool:
-    """Remove the decrypted folder, then the container. Both are attempted; the container is
-    confirmed gone by listing it, not by the exit code of `docker rm`. Says `clean up done` only
-    when both are gone."""
+def clean_up(server: Server, work: Path, say: Callable[[str], None]) -> bool:
+    """Stop and remove the server, then remove the temp folder. Both are attempted. The server is
+    confirmed gone by its own check, not by an exit code alone. Says `clean up done` only when both
+    are gone."""
+    server_gone = server.stop()
     try:
         shutil.rmtree(work)
     except OSError:
         pass
-    host.run(["docker", "rm", "-f", "-v", CONTAINER])
-    listed = host.run(["docker", "ps", "-aq", "--filter", f"name=^{CONTAINER}$"])
-    container_gone = listed.code == 0 and listed.out.strip() == ""
-    done = container_gone and not work.exists()
+    done = server_gone and not work.exists()
     say("clean up done" if done else "clean up: FAIL")
     return done
 
