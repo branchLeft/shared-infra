@@ -19,6 +19,7 @@ from check_enrolment import (
     CONTROL_PLANE_BACKUP_TIMER_KEY,
     CONTROL_PLANE_PROVISIONING_KEY,
     DEMO_LIFECYCLE_BROKER_URL_KEY,
+    DEMO_LIFECYCLE_ESTATE_KEY,
     HEALTH_COLLECTOR_HOSTS_KEY,
     HOST_AGE_IDENTITY_KEY,
     HOST_TLS_HOSTS,
@@ -1864,6 +1865,7 @@ class Sabotage(unittest.TestCase):
                         "control_plane_app_image",
                         CONTROL_PLANE_BACKUP_TIMER_KEY,
                         CONTROL_PLANE_PROVISIONING_KEY,
+                        DEMO_LIFECYCLE_ESTATE_KEY,
                         HEALTH_COLLECTOR_HOSTS_KEY,
                         HOST_AGE_IDENTITY_KEY,
                     )
