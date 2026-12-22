@@ -155,6 +155,30 @@ def contract_names() -> list[str]:
     return [str(name) for name in names]
 
 
+def contract_strings(key: str) -> list[str]:
+    """A list of strings the contract file states under `key`.
+
+    Raises:
+        TypeError: when the file is not the shape the contract states.
+    """
+    values = contract()[key]
+    if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
+        raise TypeError(values)
+    return [str(value) for value in values]
+
+
+def contract_exit_codes() -> dict[str, int]:
+    """The exit codes the contract names, by word.
+
+    Raises:
+        TypeError: when the file is not the shape the contract states.
+    """
+    codes = contract()["entryExitCodes"]
+    if not isinstance(codes, dict) or not all(isinstance(code, int) for code in codes.values()):
+        raise TypeError(codes)
+    return {str(word): int(code) for word, code in codes.items()}
+
+
 def make_key(number: int) -> str:
     """A well-formed ed25519 public key, `number` apart from the others."""
     blob = b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20" + bytes([number]) * 32
@@ -2545,6 +2569,39 @@ class PlatformContractTests(EntryTestCase):
         self.assertEqual(
             service["ulimits"], {"nofile": {"soft": theirs["nofile"], "hard": theirs["nofile"]}}
         )
+
+
+class EntryContractTests(EntryTestCase):
+    """The verbs, exit codes and status keys the platform's contract names are the program's own.
+
+    The contract file is vendored beside these tests, so a verb, code or key renamed on either
+    side fails here.
+    """
+
+    def test_every_verb_the_contract_names_is_one_the_program_accepts(self) -> None:
+        # Guard: the program may accept more verbs than the contract names, never fewer.
+        self.assertLessEqual(set(contract_strings("entryVerbs")), set(entry.VERBS))
+
+    def test_the_exit_codes_are_exactly_the_five_the_contract_names(self) -> None:
+        # Guard: both directions, each word at the program's own constant.
+        self.assertEqual(
+            contract_exit_codes(),
+            {
+                "done": entry.EXIT_DONE,
+                "refused": entry.EXIT_REFUSED,
+                "usage": entry.EXIT_USAGE,
+                "busy": entry.EXIT_BUSY,
+                "failed": entry.EXIT_FAILED,
+            },
+        )
+
+    def test_a_claimed_slug_prints_every_status_key_the_contract_names(self) -> None:
+        # The whole status step, as the program prints it for a claimed slug.
+        self.host.claim()
+        code, out, _err = self.host.request(f"status {SLUG}")
+        self.assertEqual(code, entry.EXIT_DONE)
+        printed = {line.split("=", 1)[0] for line in out.splitlines()}
+        self.assertLessEqual(set(contract_strings("entryStatusKeys")), printed)
 
 
 class RoleContractTests(unittest.TestCase):

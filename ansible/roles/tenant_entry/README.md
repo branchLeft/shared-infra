@@ -344,7 +344,9 @@ because they live in files a role change may not edit (`ansible/checks/`, `ansib
   `tests/unit/contract/tenant-entry.json` (this role may not import it, ANS-12). The unit tests hold
   `ENVIRONMENT_NAMES` and `SIZES` equal to that copy in both directions. When the platform's file
   changes, copy the new file over the old one and bring the program to it in the same change; never
-  edit the copy in place.
+  edit the copy in place. The file also names the controller's verbs (`entryVerbs`), the five exit
+  codes (`entryExitCodes`) and the status keys it reads (`entryStatusKeys`); the unit tests hold the
+  program to those too.
 - A bump of the ghost-platform pin moves the commit and the digest together, and the volume program
   at the new commit must still be the one `tenant_onboarding` pins, because the secrets program
   imports it.
