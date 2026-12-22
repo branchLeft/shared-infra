@@ -502,7 +502,8 @@ class ExistingListEntryTests(unittest.TestCase):
                 look.assert_read_only(look.SecretStat(path))
         for path in self.NEW_STATS:
             with self.subTest(path):
-                look.assert_read_only(look.Stat(path))
+                self.assertIn(path, look.FACT_FILES["owners"])
+                look.assert_fact_path(path, "owners")
         for directory in self.NEW_DIRECTORIES:
             with self.subTest(directory):
                 look.assert_read_only(look.Names(directory))
@@ -565,6 +566,17 @@ class ExistingListEntryTests(unittest.TestCase):
                 self.assertEqual(role_value(name, file, key), expected)
         edge_entry = (ROOT / "ansible/roles/edge_entry/README.md").read_text(encoding="utf-8")
         self.assertIn(self.NEW_STATS[1], edge_entry)
+
+    def test_no_sudoers_file_is_read_by_the_file_stat_digest(self) -> None:
+        # `file-stat` prints a SHA-256 for every path in STAT_PATHS, so no sudoers grant may be there.
+        for path in look.STAT_PATHS:
+            with self.subTest(path):
+                self.assertFalse(path.startswith("/etc/sudoers.d/"))
+        # The edge grant is an owner-facts path: lstat only, its digest is in no digest list.
+        self.assertNotIn(self.NEW_STATS[1], look.STAT_PATHS)
+        self.assertNotIn(self.NEW_STATS[1], look.DIGEST_FIELDS)
+        self.assertNotIn(self.NEW_STATS[1], look.EXPORT_DIGEST_FIELDS)
+        self.assertIn(self.NEW_STATS[1], look.FACT_FILES["owners"])
 
 
 def _journal_line(minute: int, ident: str, message: str) -> str:
@@ -832,6 +844,8 @@ OWNER_LINES = (
     "present dir 0755 1000 1000",
     "present file 0644 1000 1000",
     "present dir 0755 0 0",
+    "present dir 0755 0 0",
+    "present file 0440 0 0",
 )
 
 
@@ -2190,6 +2204,11 @@ NEW_FIELDS: dict[str, tuple[str, ...]] = {
         "counter_file_mode",
         "counter_file_owner_uid",
         "run_branchleft_dir_mode",
+        "state_root_state",
+        "state_root_owner_uid",
+        "sudoers_edge_entry_state",
+        "sudoers_edge_entry_mode",
+        "sudoers_edge_entry_owner_uid",
     ),
     "listeners": (
         "default_route_v4_status",
@@ -2641,7 +2660,7 @@ class NewFieldTests(unittest.TestCase):
             def fact(self, name: str) -> look.Raw:
                 if name != "owners":
                     return super().fact(name)
-                return look.Raw(0, (OWNER_LINES[0], "absent none none none none", OWNER_LINES[2]))
+                return look.Raw(0, (OWNER_LINES[0], "absent none none none none", *OWNER_LINES[2:]))
 
         got = _fields("etc-branchleft", Files())
         self.assertEqual(got["counter_file_state"], "absent")
@@ -2723,6 +2742,8 @@ class NamedReadGuardTests(unittest.TestCase):
             "/var/lib/docker/volumes/website_contact-metrics/_data",
             "/var/lib/docker/volumes/website_contact-metrics/_data/contact-send-failures.count",
             "/run/branchleft",
+            "/var/lib/branchleft",
+            "/etc/sudoers.d/edge-entry",
         ),
         "jump-keys": ("/etc/ssh/authorized_keys.d/branchleft-jump",),
         "backup-status": (
@@ -2972,7 +2993,7 @@ class NewFieldSabotageTests(unittest.TestCase):
                     "demo-edge": 2,
                     "routes": 4,
                     "resolver": 2,
-                    "owners": 3,
+                    "owners": 5,
                 }
                 return look.Raw(
                     0, ("ok", junk) * (counts[name] // 2) + (("ok",) * (counts[name] % 2))
@@ -6889,21 +6910,9 @@ class FileStatTests(unittest.TestCase):
 
     TARGETS = "/etc/branchleft/edge-targets.json"
     DESCRIPTORS = "/var/lib/branchleft/edge-descriptors"
-    STATE_ROOT = "/var/lib/branchleft"
-    SUDOERS_EDGE_ENTRY = "/etc/sudoers.d/edge-entry"
 
     def run_with(self, targets: str, descriptors: str) -> tuple[str, dict[str, str]]:
-        # The two later paths are absent in each of these tests; their own tests read them. The
-        # result keeps only the two edge keys these tests assert on.
-        absent = "absent none none none none none"
-        files = self.Lines(
-            {
-                self.TARGETS: targets,
-                self.DESCRIPTORS: descriptors,
-                self.STATE_ROOT: absent,
-                self.SUDOERS_EDGE_ENTRY: absent,
-            }
-        )
+        files = self.Lines({self.TARGETS: targets, self.DESCRIPTORS: descriptors})
         raw_out = look.run_check("file-stat", hostile_runner, files)
         return raw_out, {
             key: value
@@ -6912,10 +6921,7 @@ class FileStatTests(unittest.TestCase):
         }
 
     def test_the_check_reads_exactly_the_listed_paths(self) -> None:
-        self.assertEqual(
-            set(look.STAT_PATHS),
-            {self.TARGETS, self.DESCRIPTORS, self.STATE_ROOT, self.SUDOERS_EDGE_ENTRY},
-        )
+        self.assertEqual(set(look.STAT_PATHS), {self.TARGETS, self.DESCRIPTORS})
         self.assertEqual(
             tuple(look.CHECKS["file-stat"]), tuple(look.Stat(path) for path in look.STAT_PATHS)
         )

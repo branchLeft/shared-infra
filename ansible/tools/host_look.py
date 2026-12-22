@@ -531,14 +531,12 @@ EDGE_ROUTES_DIR: Final = "/etc/branchleft/edge-tenants"
 EDGE_LIVE_COLOURS_FILE: Final = f"{EDGE_ROUTES_DIR}/live-colours.txt"
 # The paths the file-stat check reads the existence, kind, mode, owner and group names of, and the
 # SHA-256 of a regular file's content (never printed). One exact path each, printed under its
-# prefix. The first two are the tenant edge's entry program's (hetzner/edge-t/entry); a test pins
-# them to it. The other two are named by the role that makes them: the broker's state root
-# (`broker_deploy`) and the edge's entry grant on edget (`edge_entry`, its sudoers file).
+# prefix. Both are the tenant edge's entry program's (hetzner/edge-t/entry); a test pins them to it.
+# A path whose digest must never print is not listed here: its owner and mode are read by `lstat`
+# under `FACT_FILES["owners"]` instead (the edge's entry grant, and the broker's state root).
 STAT_PATHS: Final[Mapping[str, str]] = {
     "/etc/branchleft/edge-targets.json": "edge_targets",
     "/var/lib/branchleft/edge-descriptors": "edge_descriptors",
-    "/var/lib/branchleft": "state_root",
-    "/etc/sudoers.d/edge-entry": "sudoers_edge_entry",
 }
 # The only owner and group names a stat prints. Any other name prints as `other`.
 STAT_OWNER_NAMES: Final[tuple[str, ...]] = ("root", "nobody")
@@ -567,13 +565,16 @@ FACT_FILES: Final[Mapping[str, tuple[str, ...]]] = {
     # and the kernel's route tables.
     "resolver": ("/etc/resolv.conf",),
     "routes": ("/proc/net/route", "/proc/net/ipv6_route"),
-    # The owner, group and mode of three paths, by `lstat`: never read. In this order: the website's
-    # failure counter volume directory, the counter file in it (app1), and the slot wrapper's lock
-    # directory (demo1).
+    # The owner, group and mode of five paths, by `lstat`: never read, never digested. In this order:
+    # the website's failure counter volume directory, the counter file in it (app1), the slot
+    # wrapper's lock directory (demo1), the broker's state root (`broker_deploy`), and the edge's
+    # entry grant on edget (`edge_entry`, its sudoers file).
     "owners": (
         "/var/lib/docker/volumes/website_contact-metrics/_data",
         "/var/lib/docker/volumes/website_contact-metrics/_data/contact-send-failures.count",
         "/run/branchleft",
+        "/var/lib/branchleft",
+        "/etc/sudoers.d/edge-entry",
     ),
     # The jump hosts' one key file (the ci_jump role's `ci_jump_key_file`): public key lines with
     # their forwarding options. Read for the controller's line alone, by key fingerprint, and only
@@ -1862,7 +1863,13 @@ def _dir_schema(prefix: str) -> dict[str, re.Pattern[str]]:
 _DIGEST_SCHEMA: Final = {f"sha256_{name}": _SHA256 for name in DIGEST_FIELDS.values()}
 _EXPORT_DIGEST_SCHEMA: Final = {f"sha256_{name}": _SHA256 for name in EXPORT_DIGEST_FIELDS.values()}
 _EXPORT_COMMIT_SCHEMA: Final = {EXPORT_COMMIT_FIELD: _COMMIT}
-_OWNER_PREFIXES: Final = ("counter_volume", "counter_file", "run_branchleft_dir")
+_OWNER_PREFIXES: Final = (
+    "counter_volume",
+    "counter_file",
+    "run_branchleft_dir",
+    "state_root",
+    "sudoers_edge_entry",
+)
 _OWNERS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     **{f"{prefix}_state": _enum(*DIR_STATE) for prefix in _OWNER_PREFIXES},
     **{f"{prefix}_kind": _enum(*PATH_KIND) for prefix in _OWNER_PREFIXES},
@@ -5119,7 +5126,7 @@ def _demo_edge(out: Out, raw: Raw) -> None:
 
 
 def _owners(out: Out, raw: Raw) -> None:
-    """Owner, group and mode of the counter volume, the counter file and the lock directory."""
+    """Owner, group and mode of each `FACT_FILES["owners"]` path, by `lstat`; never a digest."""
     for prefix, line in zip(_OWNER_PREFIXES, raw.lines, strict=True):
         state, kind, mode, uid, gid = line.split()
         out.put(f"{prefix}_state", state)
