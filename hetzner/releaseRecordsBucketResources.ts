@@ -65,7 +65,7 @@ export function backupSpareLifecycleRules() {
     {
       id: BACKUP_SPARE_LIFECYCLE_RULE_ID,
       enabled: true,
-      abortIncompleteMultipartUpload: { daysAfterInitiation: BACKUP_SPARE_INCOMPLETE_UPLOAD_DAYS },
+      abortIncompleteMultipartUploadDays: BACKUP_SPARE_INCOMPLETE_UPLOAD_DAYS,
     },
   ];
 }
