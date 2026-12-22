@@ -8,7 +8,7 @@
   hosts: all
   gather_facts: false
   vars_files:
-    - '{{ playbook_dir }}/../../../../backup_worker/defaults/main.yml'
+    - '{{ playbook_dir }}/../../../backup_worker/defaults/main.yml'
     - vars/restore.yml
   tasks:
     - name: Apply the role with its defaults
@@ -61,7 +61,10 @@
       loop_control:
         label: '{{ item }}'
 
+    # Skipped in check mode: check mode does not create the release tree above, and a download
+    # into a missing directory fails. The real apply creates the tree first.
     - name: Download the staged release files at their pinned checksums
+      when: not ansible_check_mode
       ansible.builtin.get_url:
         url: '{{ backup_worker_source_base_url }}/{{ item.path }}'
         dest: '{{ control_plane_backup_restore_release_root }}/{{ item.path }}'
@@ -73,7 +76,9 @@
       loop_control:
         label: '{{ item.path }}'
 
+    # Skipped in check mode: the state directory it writes into is created only by a real apply.
     - name: Place the sabotage driver the verify step runs
+      when: not ansible_check_mode
       ansible.builtin.copy:
         src: files/restore_sabotage.py
         dest: '{{ control_plane_backup_restore_sabotage }}'

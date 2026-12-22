@@ -36,7 +36,10 @@
     # Each file is held to the checksum that the backup_worker pins name. The
     # checksum fails the download, so a release file that differs from the pin is
     # never run.
+    # Skipped in check mode: check mode does not create the release tree above, and a download
+    # into a missing directory fails. The real apply creates the tree first.
     - name: Download every release file at its pinned checksum
+      when: not ansible_check_mode
       ansible.builtin.get_url:
         url: '{{ backup_worker_source_base_url }}/{{ item.path }}'
         dest: '{{ backup_restore_proof_tree }}/{{ item.path }}'
@@ -46,14 +49,18 @@
       loop_control:
         label: '{{ item.path }}'
 
+    # Skipped in check mode for the same reason as the release files above.
     - name: Download the restore proof script at its pinned checksum
+      when: not ansible_check_mode
       ansible.builtin.get_url:
         url: '{{ backup_restore_proof_script_url }}'
         dest: '{{ backup_restore_proof_tree }}/{{ backup_restore_proof_script_path }}'
         checksum: 'sha256:{{ backup_restore_proof_script_sha256 }}'
         mode: '0755'
 
+    # Skipped in check mode: the state directory it writes into is created only by a real apply.
     - name: Place the one-row wrapper the proof calls as its interpreter
+      when: not ansible_check_mode
       ansible.builtin.copy:
         src: files/drill_one_row.py
         dest: '{{ backup_restore_proof_state_dir }}/drill_one_row.py'
@@ -87,8 +94,11 @@
       ansible.builtin.fail:
         msg: 'The restore proof failed (exit {{ backup_restore_proof.rc }}). Tail of its log: {{ backup_restore_proof_tail.stdout }}'
 
+    # Only the run that passed in this converge marks it. A second converge skips the proof
+    # (creates), so the result is not "changed" and this touch must not run then either:
+    # file state=touch always reports a change, which would fail idempotence.
     - name: Mark the proof as passed, so a second converge skips it
-      when: not ansible_check_mode and backup_restore_proof.rc | default(0) == 0
+      when: not ansible_check_mode and backup_restore_proof is changed
       ansible.builtin.file:
         path: '{{ backup_restore_proof_passed }}'
         state: touch
