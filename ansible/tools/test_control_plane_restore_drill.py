@@ -37,6 +37,8 @@ SECRET_KEY_ID: Final = "KEYID-SECRET-TEST"  # noqa: S105 -- test fixture
 SECRET_VALUE: Final = "secret-value-for-test"  # noqa: S105 -- test fixture
 IDENTITY: Final = "AGE-SECRET-KEY-1TESTONLYNOTREAL"
 READY: Final = "database system is ready to accept connections\n" * 2
+COMPLETE_HEAD: Final = b"SET statement_timeout = 0;\n"
+COMPLETE_TAIL: Final = b"\n--\n-- PostgreSQL database dump complete\n--\n\n"
 
 
 def make_archive(
@@ -94,8 +96,16 @@ class StandIn:
         self.counts = dict(counts)
         self.blob = b"not-really-age-but-fixed-bytes" * 10
         if plain_tar is None:
-            portal = gzip.compress(b"CREATE TABLE a (id int);\n")
-            zitadel = gzip.compress(b"CREATE TABLE z (id int);\n")
+            portal = gzip.compress(
+                COMPLETE_HEAD
+                + b"CREATE TABLE a (id int);\nCOPY public.a (id) FROM stdin;\n1\n2\n\\.\n"
+                + COMPLETE_TAIL
+            )
+            zitadel = gzip.compress(
+                COMPLETE_HEAD
+                + b"CREATE TABLE z (id int);\nCOPY public.z (id) FROM stdin;\n1\n2\n3\n\\.\n"
+                + COMPLETE_TAIL
+            )
             plain_tar = make_archive(
                 root,
                 portal,
@@ -295,6 +305,82 @@ class FunctionTests(unittest.TestCase):
         drill.compare("portal", {"public.a": 2}, {"public.a": 2})
         with self.assertRaises(drill.Stop):
             drill.compare("portal", {"public.a": 2}, {"public.a": 1})
+
+    def test_truncated_loses_exactly_one_row_on_a_dump_shaped_like_pg_dump(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        source = root / "portal.sql"
+        source.write_bytes(shaped_dump())
+        cut = drill._truncated(source)
+        self.assertEqual(data_rows(cut.read_bytes()), data_rows(source.read_bytes()) - 1)
+
+    def test_truncated_with_no_rows_stops(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        source = root / "portal.sql"
+        source.write_bytes(
+            COMPLETE_HEAD
+            + b"CREATE TABLE a (id int);\nCOPY public.a (id) FROM stdin;\n\\.\n"
+            + COMPLETE_TAIL
+        )
+        with self.assertRaisesRegex(drill.Stop, "no rows to cut"):
+            drill._truncated(source)
+
+    def test_a_dump_without_its_completion_line_is_refused(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        folder = root / STAMP
+        folder.mkdir()
+        complete = shaped_dump()
+        cut_short = complete[: complete.rindex(b"-- PostgreSQL")]
+        zitadel = gzip.compress(complete)
+        portal = gzip.compress(cut_short)
+        (folder / "portal.sql.gz").write_bytes(portal)
+        (folder / "zitadel.sql.gz").write_bytes(zitadel)
+        manifest = {
+            "version": 1,
+            "databases": {
+                "portal": {"file": "portal.sql.gz", "sha256": hashlib.sha256(portal).hexdigest()},
+                "zitadel": {
+                    "file": "zitadel.sql.gz",
+                    "sha256": hashlib.sha256(zitadel).hexdigest(),
+                },
+            },
+        }
+        (folder / "manifest.json").write_text(json.dumps(manifest))
+        host = StandIn(root, counts=GOOD_COUNTS)
+        settings = drill.Settings("b", "e", "r", "id", "s", IDENTITY, "0" * 64)
+        work = drill.Drill(host, settings, root, lambda _line: None)
+        work.stamp = STAMP
+        with self.assertRaisesRegex(drill.Stop, "portal dump incomplete"):
+            work.check_dumps(root)
+
+
+def data_rows(dump: bytes) -> int:
+    """Rows of the COPY blocks in a plain dump."""
+    rows = 0
+    in_copy = False
+    for line in dump.splitlines(keepends=True):
+        if in_copy:
+            if line == b"\\.\n":
+                in_copy = False
+            else:
+                rows += 1
+        elif line.startswith(b"COPY ") and line.endswith(b" FROM stdin;\n"):
+            in_copy = True
+    return rows
+
+
+def shaped_dump() -> bytes:
+    """A made-up dump shaped like pg_dump's: a few tables with rows, then a longer tail."""
+    parts = [COMPLETE_HEAD]
+    for table in ("a", "b", "c"):
+        parts.append(f"CREATE TABLE public.{table} (id integer);\n".encode())
+        parts.append(f"COPY public.{table} (id) FROM stdin;\n1\n2\n\\.\n\n".encode())
+    for index in range(200):
+        parts.append(f"CREATE INDEX idx_made_up_{index} ON public.a USING btree (id);\n".encode())
+    parts.append(COMPLETE_TAIL)
+    return b"".join(parts)
 
 
 # ---- real Docker: the pinned PostgreSQL 17 image, a made-up portal, real pg_dump output ----
@@ -569,8 +655,12 @@ def _policy_archive(root: Path) -> Path:
     """An archive whose portal dump has a row-level policy naming a role."""
     return make_archive(
         root,
-        gzip.compress(POLICY_DUMP),
-        gzip.compress(b"CREATE TABLE z (id int);\n"),
+        gzip.compress(
+            POLICY_DUMP
+            + b"COPY portal.tenant_register (tenant_id) FROM stdin;\nmade-up-1\n\\.\n"
+            + COMPLETE_TAIL
+        ),
+        gzip.compress(b"CREATE TABLE z (id int);\n" + COMPLETE_TAIL),
         {"portal": {"public.a": 2}, "zitadel": {"public.z": 3}},
     )
 
