@@ -98,12 +98,13 @@ argument_specs:
           records the problem in control_plane_identity_problem for the end of the run (the other roles
           still run), refuses identifiers that would drop a tenant the installed ones name, installs
           /etc/branchleft/control-plane/identity-outputs.json (root, group 1000, 0640) and restarts the
-          portal and the console only when that file changed. A plan runs nothing and says so. Not a secret.
+          portal and the console only when that file changed. A plan does not run the reconciler. Not a secret.
       control_plane_identity_check_supported:
         type: bool
-        default: false
         description: >-
-          Whether the image the stack runs has the reconciler's --check. On, a plan runs the read-only check
+          Whether a plan runs the reconciler's --check. The default is on exactly while
+          control_plane_identity_enabled is off. On, a plan runs the read-only check
           on this host (the configuration on stdin, the token mounted read-only, no file written) and prints
-          the word and the kind and name of each object; drift or an object to create fails the plan. Off, a
-          plan runs nothing. Set only with the pin that has --check. Not a secret.
+          the word and the kind and name of each object, then the exit code and what it means. With
+          control_plane_identity_enabled on, drift or an object to create fails the plan; with it off, the
+          check never fails the plan and records nothing. Off, a plan runs nothing. Not a secret.

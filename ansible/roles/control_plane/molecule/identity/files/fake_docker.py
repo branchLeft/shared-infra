@@ -7,7 +7,9 @@ through the mounts it is given, prints one status line per object and writes the
 state of what it mounted at the moment of the call, and never the token. It starts no container and
 opens no network connection.
 
-It also answers the one other call the role makes, restart, by recording the names it was given.
+It answers the read-only check of a plan (`--check`, the configuration on stdin) with one line per
+object, a line that quotes the token, and exit 3, and it says that the image is on the host. It also
+answers restart, by recording the names it was given.
 
 The mode file picks a behaviour: ok (created on the first run, unchanged after), drift (reports
 drift on the portal application and exits 1, having written changed identifiers as the real
@@ -154,6 +156,8 @@ def run(args: list[str]) -> int:
         "token_read_only": mounts.get("/state/reconciler.pat", ("", False))[1],
         "work_mount": snapshot(str(work)) if work else {"exists": False},
     }
+    if command == ["node", "dist/cli.js", "--check", "/dev/stdin"] and token_host is not None:
+        return check(entry, token_host)
     if command[:1] != ["node"] or work is None or token_host is None:
         entry["refused"] = "not the reconciler's call"
         log(entry)
@@ -199,8 +203,23 @@ def run(args: list[str]) -> int:
     return 1 if drifted else 0
 
 
+def check(entry: dict[str, object], token_host: Path) -> int:
+    """Answer the read-only check: every object is still to create, and nothing is written."""
+    config = json.loads(sys.stdin.read())
+    found = objects(config)
+    log({**entry, "check": "run", "config": json.dumps(config)})
+    for kind, name in found:
+        print(f"would-create {kind} {name}")
+    print(f"debug: token={token_host.read_text(encoding='utf-8').strip()}")
+    print(f"summary 0 as-wanted, {len(found)} would-create, 0 differs")
+    return 3
+
+
 def main(argv: list[str]) -> int:
     """Run the stand-in."""
+    if argv[:2] == ["image", "inspect"]:
+        log({"argv": ["docker", *argv], "check": "image"})
+        return 0
     if argv[:1] == ["run"]:
         return run(argv[1:])
     if argv[:1] == ["restart"]:

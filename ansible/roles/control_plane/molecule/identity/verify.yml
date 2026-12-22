@@ -364,11 +364,74 @@
         quiet: true
         fail_msg: A plan did not say it would run the reconciler, or ran it, or wrote the identifiers file.
 
+    # ----- The list a plan prints while the reconciler is off -----
+    - name: Plan the role with the reconciler off
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - --check
+          - --diff
+          - --inventory
+          - '{{ lookup("ansible.builtin.env", "MOLECULE_INVENTORY_FILE") }}'
+          - --extra-vars
+          - '{"control_plane_identity_enabled": false}'
+          - '{{ playbook_dir }}/converge.yml'
+      register: control_plane_verify_list_plan
+      changed_when: false
+      delegate_to: localhost
+      no_log: true
+
+    - name: Read what the stand-in recorded and what is on the host after the listing plan
+      ansible.builtin.include_tasks: tasks/read_state.yml
+
+    - name: Assert the plan listed what the reconciler would create, did not fail and wrote nothing
+      ansible.builtin.assert:
+        that:
+          - control_plane_verify_list_plan.rc == 0
+          - "'would-create application frontdoor' in control_plane_verify_list_plan.stdout"
+          - "'identity check exit 3: something would be created or differs' in control_plane_verify_list_plan.stdout"
+          - control_plane_case_checks | length == 1
+          - control_plane_case_checks[0].token_read_only
+          - not control_plane_case_checks[0].work_mount.exists
+          - control_plane_case_runs | length == control_plane_verify_runs_before_plan | int
+          - not control_plane_case_stats.results[0].stat.exists
+          - not control_plane_case_stats.results[1].stat.exists
+        quiet: true
+        fail_msg: A plan with the reconciler off did not list what differs, or failed, or changed something.
+
     # ----- Refusals before anything runs -----
     - name: Open the token file to others
       ansible.builtin.file:
         path: '{{ control_plane_verify_pat }}'
         mode: '0644'
+
+    - name: Plan the role with the reconciler off and the token file open to others
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - --check
+          - --diff
+          - --inventory
+          - '{{ lookup("ansible.builtin.env", "MOLECULE_INVENTORY_FILE") }}'
+          - --extra-vars
+          - '{"control_plane_identity_enabled": false}'
+          - '{{ playbook_dir }}/converge.yml'
+      register: control_plane_verify_unread_plan
+      changed_when: false
+      delegate_to: localhost
+      no_log: true
+
+    - name: Read what the stand-in recorded after the plan that could not read the list
+      ansible.builtin.include_tasks: tasks/read_state.yml
+
+    - name: Assert the plan said the list could not be read, went on and ran no check
+      ansible.builtin.assert:
+        that:
+          - control_plane_verify_unread_plan.rc == 0
+          - "'list could not be read' in control_plane_verify_unread_plan.stdout"
+          - control_plane_case_checks | length == 1
+        quiet: true
+        fail_msg: A plan with the reconciler off failed on the token file, or read the list with it open to others.
 
     - name: Apply the role with a token file open to others
       ansible.builtin.include_tasks: tasks/run_role.yml

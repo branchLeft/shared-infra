@@ -14,6 +14,7 @@ import unittest
 from collections.abc import Mapping
 from pathlib import Path
 
+import jinja2
 from ruamel.yaml import YAML
 
 ROLE = Path(__file__).resolve().parents[2]
@@ -29,6 +30,16 @@ RESTART = "Restart the portal and the console on the identifiers, only when the 
 TENANTS = "Refuse identifiers that would drop a tenant the installed identifiers name"
 RECORD = "Record that the identity step did not complete, so the run ends red after the other roles"
 INCLUDE = "Run the identity reconciler"
+ENABLED = "control_plane_identity_enabled | ansible.builtin.bool"
+OUTER_WHEN = (
+    "control_plane_identity_enabled | ansible.builtin.bool"
+    " or (ansible_check_mode and control_plane_identity_check_supported | ansible.builtin.bool)"
+)
+HOST_REFUSAL = "Refuse the identity configuration when a hostname is empty or not a hostname"
+SAY_PLAN = "Say that a plan does not run the identity reconciler"
+STAT = "Look at the service account's token and its directory"
+CHECK_CODE = "Show the identity check's exit code and what it means, when the switch is off"
+UNREAD = "Say that the identity list could not be read, in a plan that does not enable the step"
 COMPARE = "Record Nextcloud after the deploy and fail if it changed"
 ISOLATION = "Apply the isolation policy when its reconciler or its unit changed"
 CHECK_BLOCK = (
@@ -157,10 +168,8 @@ class PlacementTests(unittest.TestCase):
         self.assertEqual(option["type"], "bool")
         self.assertIs(option["default"], False)
 
-    def test_the_whole_file_is_gated_on_the_switch(self) -> None:
-        self.assertEqual(
-            _tasks(IDENTITY)[0].get("when"), "control_plane_identity_enabled | ansible.builtin.bool"
-        )
+    def test_the_whole_file_runs_when_enabled_or_checked_in_a_plan(self) -> None:
+        self.assertEqual(_tasks(IDENTITY)[0].get("when"), OUTER_WHEN)
 
 
 class TokenTests(unittest.TestCase):
@@ -359,11 +368,11 @@ class PlanTests(unittest.TestCase):
         ]
         self.assertEqual(work["when"], "not ansible_check_mode")
 
-    def test_the_hostnames_are_checked_in_a_plan_too(self) -> None:
+    def test_the_hostnames_are_refused_only_when_the_switch_is_on(self) -> None:
         refusal = _by_name()[
             "Refuse the identity configuration when a hostname is empty or not a hostname"
         ]
-        self.assertNotIn("when", refusal)
+        self.assertEqual(refusal["when"], ENABLED)
         self.assertIn("control_plane[identity-hostname]", str(refusal["ansible.builtin.assert"]))
 
 
@@ -379,16 +388,22 @@ class CheckPlanTests(unittest.TestCase):
     """A plan runs the reconciler's read-only --check on a supported image, reading its config on
     stdin, and writes nothing to the host. Without the switch a plan runs nothing."""
 
-    def test_the_check_switch_is_off_by_default_and_documented(self) -> None:
+    def test_the_check_is_on_by_default_exactly_while_the_reconciler_is_off(self) -> None:
         defaults = _load(ROLE / "defaults" / "main.yml")
         assert isinstance(defaults, Mapping)  # noqa: S101
-        self.assertIs(defaults["control_plane_identity_check_supported"], False)
+        default = str(defaults["control_plane_identity_check_supported"])
+        self.assertEqual(
+            default, "{{ not (control_plane_identity_enabled | ansible.builtin.bool) }}"
+        )
+        for enabled in (True, False):
+            context = {"control_plane_identity_enabled": enabled}
+            self.assertIs(_holds(default.strip("{} "), context), not enabled)
         specs = _load(ROLE / "meta" / "argument_specs.yml")
         assert isinstance(specs, Mapping)  # noqa: S101
         options = specs["argument_specs"]["main"]["options"]
         option = options["control_plane_identity_check_supported"]
         self.assertEqual(option["type"], "bool")
-        self.assertIs(option["default"], False)
+        self.assertNotIn("default", option)
 
     def test_the_check_block_runs_only_in_a_plan_on_a_supported_image(self) -> None:
         block = next(task for task in _flat(_tasks(IDENTITY)) if task.get("name") == CHECK_BLOCK)
@@ -404,6 +419,7 @@ class CheckPlanTests(unittest.TestCase):
                 CHECK_GATE,
                 CHECK_RUN,
                 CHECK_SHOW,
+                CHECK_CODE,
                 CHECK_DRIFT,
                 CHECK_FAILED,
             ],
@@ -464,6 +480,8 @@ class CheckPlanTests(unittest.TestCase):
         self.assertIn("control_plane[identity-drift]", str(drift["fail_msg"]))
         self.assertIn("control_plane[identity-check]", str(failed["fail_msg"]))
         self.assertNotIn("no_log", by_name[CHECK_DRIFT])
+        self.assertEqual(by_name[CHECK_DRIFT]["when"], ENABLED)
+        self.assertEqual(by_name[CHECK_FAILED]["when"], ENABLED)
 
     def test_the_check_lines_are_the_three_words_and_the_summary(self) -> None:
         pattern = _pattern("control_plane_identity_check_pattern")
@@ -522,7 +540,7 @@ class OrderingAndImageTests(unittest.TestCase):
         gate = next(task for task in _flat(_tasks(IDENTITY)) if task.get("name") == CHECK_GATE)
         self.assertEqual(gate["when"], "control_plane_identity_check_image.rc | default(-1) == 0")
         self.assertEqual(
-            _block_names(CHECK_GATE), [CHECK_RUN, CHECK_SHOW, CHECK_DRIFT, CHECK_FAILED]
+            _block_names(CHECK_GATE), [CHECK_RUN, CHECK_SHOW, CHECK_CODE, CHECK_DRIFT, CHECK_FAILED]
         )
 
     def test_the_runs_remove_their_container_and_join_the_host_network(self) -> None:
@@ -661,3 +679,171 @@ class RestartTests(unittest.TestCase):
             self.assertNotIn("'restart'", text, task.get("name"))
             self.assertNotIn("state': 'restarted'", text, task.get("name"))
             self.assertNotIn("'up'", text, task.get("name"))
+
+
+_ENV = jinja2.Environment(autoescape=True)  # the rendered lines hold no character it would escape
+# ansible.builtin.bool is an Ansible filter; plain Jinja has the same test under the name `bool`.
+_ENV.filters["bool"] = lambda value: value is True or str(value).lower() in ("true", "yes", "1")
+
+KEY_TASKS = frozenset(
+    (
+        HOST_REFUSAL,
+        SAY_PLAN,
+        STAT,
+        PAT_REFUSAL,
+        CHECK_IMAGE,
+        CHECK_IMAGE_SKIP,
+        CHECK_RUN,
+        CHECK_SHOW,
+        CHECK_CODE,
+        CHECK_DRIFT,
+        CHECK_FAILED,
+        RUN,
+        DRIFT,
+        FAILED,
+        TENANTS,
+        INSTALL,
+        RESTART,
+    )
+)
+
+
+def _holds(expression: str, context: Mapping[str, object]) -> bool:
+    """Evaluate a task's `when` as Jinja would. A fact a run-time register sets is not in the
+    context, so its expression cannot be decided here and the task counts as one that may run."""
+    try:
+        compiled = _ENV.compile_expression(expression.replace("ansible.builtin.bool", "bool"))
+        return bool(compiled(**context))
+    except jinja2.TemplateError:
+        return True
+
+
+def _leaves(tasks: list[dict[str, object]], context: Mapping[str, object]) -> set[str]:
+    """Return the names of the tasks that would run under the context, in plan or apply alike.
+
+    A block's `always` runs whenever the block is entered. Its `rescue` is not walked: it runs only
+    after a failure, and its own test judges it.
+    """
+    running: set[str] = set()
+    for task in tasks:
+        when = task.get("when")
+        if when is not None and not _holds(str(when), context):
+            continue
+        block = task.get("block")
+        if isinstance(block, list):
+            running |= _leaves([t for t in block if isinstance(t, dict)], context)
+            always = task.get("always")
+            if isinstance(always, list):
+                running |= _leaves([t for t in always if isinstance(t, dict)], context)
+            continue
+        running.add(str(task.get("name")))
+    return running
+
+
+def _context(check_mode: bool, enabled: bool, supported: bool) -> dict[str, object]:
+    # The image is on the host, so the check runs; the rest of the context is the two switches.
+    return {
+        "ansible_check_mode": check_mode,
+        "control_plane_identity_enabled": enabled,
+        "control_plane_identity_check_supported": supported,
+        "control_plane_identity_check_image": {"rc": 0},
+    }
+
+
+class SwitchTableTests(unittest.TestCase):
+    """Which tasks run, for each of the four combinations of the two switches, in a plan and in an
+    apply. The table is read from the file's own `when` strings, so a condition edited there is
+    caught here."""
+
+    def _running(self, check_mode: bool, enabled: bool, supported: bool) -> set[str]:
+        found = _leaves(_tasks(IDENTITY), _context(check_mode, enabled, supported))
+        return found & KEY_TASKS
+
+    def test_a_plan_with_the_switch_off_and_the_check_supported_runs_the_check_and_shows_it(
+        self,
+    ) -> None:
+        self.assertEqual(
+            self._running(True, False, True),
+            {STAT, PAT_REFUSAL, CHECK_IMAGE, CHECK_RUN, CHECK_SHOW, CHECK_CODE},
+        )
+
+    def test_a_plan_or_apply_with_the_switch_off_and_no_check_runs_nothing(self) -> None:
+        self.assertEqual(self._running(True, False, False), set())
+        self.assertEqual(self._running(False, False, False), set())
+        self.assertEqual(self._running(False, False, True), set())
+
+    def test_a_plan_with_the_switch_on_and_the_check_supported_runs_the_refusing_check(
+        self,
+    ) -> None:
+        self.assertEqual(
+            self._running(True, True, True),
+            {
+                HOST_REFUSAL,
+                STAT,
+                PAT_REFUSAL,
+                CHECK_IMAGE,
+                CHECK_RUN,
+                CHECK_SHOW,
+                CHECK_DRIFT,
+                CHECK_FAILED,
+            },
+        )
+
+    def test_a_plan_with_the_switch_on_and_no_check_says_so_and_runs_no_check(self) -> None:
+        self.assertEqual(self._running(True, True, False), {HOST_REFUSAL, SAY_PLAN})
+
+    def test_an_apply_with_the_switch_on_runs_the_reconciler_whatever_the_check_says(self) -> None:
+        expected = {HOST_REFUSAL, STAT, PAT_REFUSAL, RUN, DRIFT, FAILED, TENANTS, INSTALL, RESTART}
+        self.assertEqual(self._running(False, True, False), expected)
+        self.assertEqual(self._running(False, True, True), expected)
+
+    def test_the_switch_off_apply_runs_nothing_from_the_file(self) -> None:
+        self.assertEqual(self._running(False, False, True), set())
+
+
+class ExitCodeLineTests(unittest.TestCase):
+    def _line(self, rc: int) -> str:
+        msg = str(_section(_by_name()[CHECK_CODE], "ansible.builtin.debug")["msg"])
+        return _ENV.from_string(msg).render(control_plane_identity_check={"rc": rc})
+
+    def test_each_named_exit_code_says_what_it_means_and_other_codes_are_unexpected(self) -> None:
+        meanings = {
+            0: "all as wanted",
+            3: "something would be created or differs",
+            4: "the sign-in service could not be read",
+            2: "the configuration is unusable",
+            7: "unexpected",
+        }
+        for rc, meaning in meanings.items():
+            self.assertEqual(self._line(rc), f"identity check exit {rc}: {meaning}")
+
+
+class SwitchRescueTests(unittest.TestCase):
+    """A failed task in a plan with the switch off records nothing and prints one plain line."""
+
+    def _rescue_running(self, enabled: bool) -> set[str]:
+        outer = _tasks(IDENTITY)[0]
+        rescue = outer["rescue"]
+        assert isinstance(rescue, list)  # noqa: S101
+        return _leaves(
+            [t for t in rescue if isinstance(t, dict)],
+            {"control_plane_identity_enabled": enabled},
+        )
+
+    def test_the_switch_on_records_the_problem_and_the_switch_off_only_says_it_could_not_read(
+        self,
+    ) -> None:
+        self.assertEqual(
+            self._rescue_running(True),
+            {RECORD, "Say now that the identity step did not complete"},
+        )
+        self.assertEqual(self._rescue_running(False), {UNREAD})
+
+    def test_the_switch_off_line_names_the_failed_task_and_never_prints_its_result(self) -> None:
+        rescue = _tasks(IDENTITY)[0]["rescue"]
+        assert isinstance(rescue, list)  # noqa: S101
+        unread = next(t for t in rescue if t.get("name") == UNREAD)
+        msg = str(_section(unread, "ansible.builtin.debug")["msg"])
+        self.assertIn("ansible_failed_task.name", msg)
+        self.assertNotIn("ansible_failed_result", msg)
+        self.assertNotIn("control_plane_identity_problem", msg)
