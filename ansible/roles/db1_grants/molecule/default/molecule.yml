@@ -67,6 +67,7 @@ provisioner:
         db1_grants_scenario_log_path: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/ansible.log"
         db1_grants_scenario_sentinel_labels:
           - admin_password
+          - dump_password
           - ops1_password
           - ops1_password_rotated
 verifier:

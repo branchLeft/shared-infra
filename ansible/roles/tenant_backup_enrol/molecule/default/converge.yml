@@ -1,0 +1,22 @@
+---
+- name: Converge
+  hosts: all
+  gather_facts: false
+  vars_files:
+    - '{{ playbook_dir }}/../../../backup_worker/molecule/default/vars/test.yml'
+    - vars/test.yml
+    - inputs/release.json
+  tasks:
+    # The two roles as the ops1 play applies them, in its order: the backup worker (programs, units,
+    # environment, lists), then the enrolment. The include carries no no_log: the roles' own tasks
+    # must be the ones that keep values out of the log.
+    - name: Apply the backup worker
+      ansible.builtin.include_role:
+        # Named by its path: Molecule puts only the role under test on the roles path. A play sees
+        # backup_worker's variables through `public`, as it does when both roles are in its list.
+        name: '{{ playbook_dir }}/../../../backup_worker' # noqa: role-name[path]
+        public: true
+
+    - name: Apply the backup enrolment
+      ansible.builtin.include_role:
+        name: branchleft.tenant_backup_enrol

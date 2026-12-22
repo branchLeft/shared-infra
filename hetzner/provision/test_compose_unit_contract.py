@@ -83,6 +83,11 @@ CONTRACT_DOES_NOT_REACH: dict[str, str] = {
         "database host. Same shape as website: committed in that repository, "
         "deployed through the wrapper, unread here."
     ),
+    "export-bundler": (
+        "The export bundler: its source is branchLeft/ghost-platform's services/export-bundler, "
+        "vendored under ansible/roles/export_bundler and run by that role. Nothing committed here "
+        "is a Compose file for it, so nothing here sees whether it declares a health signal."
+    ),
     "blog": (
         "One instance per tenant, rendered by branchLeft/ghost-platform's "
         "infra/tenant/compose.ts and never committed as a Compose file at all, "
@@ -141,6 +146,18 @@ CONTRACT_DOES_NOT_REACH: dict[str, str] = {
         "ansible/roles/broker_deploy role. It is registered because the scan reads "
         "the path as a stack name. The program is built from branchLeft/ghost-platform "
         "services/broker, and no Compose file exists for it anywhere."
+    ),
+    "enrol-tenant-backup": (
+        "Not an instance of the template: the name of the backup enrolment's program, its "
+        "units and its environment file, which branchLeft/shared-infra's ansible/roles/tenant_backup_enrol role "
+        "installs on ops1 (a root path unit and oneshot). It is registered because the scan "
+        "reads the paths as a stack name. No Compose file exists for it anywhere."
+    ),
+    "erase-tenant-backup": (
+        "Not an instance of the template: the name of the program that takes a departed "
+        "customer's backups away, named in branchLeft/shared-infra's ansible/roles/tenant_backup_enrol "
+        "documentation. It is registered because the scan reads the name as a stack name. "
+        "No Compose file exists for it anywhere."
     ),
     "backup-worker": (
         "branchLeft/ghost-platform commits the backup worker's programs and "

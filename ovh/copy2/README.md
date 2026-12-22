@@ -2,7 +2,9 @@
 
 The Pulumi project `branchleft-ovh-copy2`: the second backup copy at OVHcloud London. It declares Object Storage users, their S3 credentials, their S3 policies and the buckets, all from stack config, behind two guards.
 
-Only the probe stack exists. The probe makes three throwaway buckets, exercises object lock against them and destroys everything in the same job. It is run by the dispatch-only workflow `.github/workflows/ovh-copy2-probe.yml`, driven by the scripts in `probe/` (see `probe/README.md`). There is no production stack yet and no persistent state backend: the probe's workflow supplies an ephemeral `file://` backend of its own.
+The production stack is declared in `Pulumi.copy2.yaml` (one bucket, `branchleft-backup-copy2`, Compliance-locked for 14 days, with an owner, a writer and a drill user) and is not applied by any workflow. The nightly copy, the freshness check and the restore drill live in `copy_job/` (see below).
+
+The probe stack: the probe makes three throwaway buckets, exercises object lock against them and destroys everything in the same job. It is run by the dispatch-only workflow `.github/workflows/ovh-copy2-probe.yml`, driven by the scripts in `probe/` (see `probe/README.md`). There is no production stack yet and no persistent state backend: the probe's workflow supplies an ephemeral `file://` backend of its own.
 
 ## Files
 
@@ -59,3 +61,16 @@ pnpm run test
 ```
 
 CI runs the same in the `ovh-copy2-checks` job, plus the probe's Python tests (`python3 -m unittest discover -s probe -p 'test_*.py'`). It uses mocks only and contacts no OVHcloud API.
+
+## The copy job (`copy_job/`)
+
+`copy_job.py copy|check|drill|selftest`. Tests in `copy_job/test_copy_job.py`, run from `ovh/copy2` with the hashed venv: `python3 -m unittest discover -s copy_job -p 'test_*.py'`.
+
+- **copy**: sends each `.age` object that copy two does not hold, and only when its bytes begin with the age header. Plaintext is refused and reported. Every write is reported; any failure exits 1. The store contract has no delete, so the job cannot delete. Reads `COPY2_SOURCE_*` (read on the primary bucket) and `COPY2_DEST_*` (the writer key).
+- **check**: exits 2 when the newest copy is older than 36 hours or copy two holds none (drill files do not count). Reads `COPY2_DRILL_*`.
+- **drill**: a real round trip. It makes made-up records, encrypts them to the drill's age recipient (`COPY2_DRILL_RECIPIENT`), puts the file into copy two (writer key, under `drill/`), fetches it with the drill key, decrypts it with the identity file on the restore host (`COPY2_DRILL_IDENTITY_FILE`), loads it and compares the content with the original. It is red when the stored file is changed, cut short, or encrypted to another key. It never compares a hash the writer recorded.
+- **selftest**: copy, check and drill on made-up data, in memory. Needs no credentials. Uses `pyrage` (age), installed from `copy_job/requirements.txt` with hashes.
+
+Production: `copy_job/copy_job.py` is not scheduled. `Pulumi.copy2.yaml` cannot be applied: the config guard refuses the Compliance lock while `COPY2_PROBE_PASSED` is false, and that flag changes only in the commit that records a passing lock probe.
+
+Not done here: no timer or Ansible role installs the nightly `copy` on any host. It stays off until the owner's acts in the issue are complete and a host change is approved.

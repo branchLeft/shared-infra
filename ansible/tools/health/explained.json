@@ -427,6 +427,90 @@
       "name": "branchleft-demo-edge.service",
       "reason": "not started on demo1 until the owner's go-live places /etc/branchleft/demo-edge/Caddyfile: the demo1_edge role writes the unit with ConditionPathExists on that file, so systemd skips it while the file is absent; ls -l on that path settles it",
       "file": "ansible/roles/demo1_edge/templates/branchleft-demo-edge.service.j2"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-enrol-tenant-backup.service",
+      "reason": "a oneshot with no RemainAfterExit: its path unit branchleft-enrol-tenant-backup.path starts it on each change of the requests directory, so it is inactive between runs; off on ops1: tenant_backup_enrol_enabled defaults to false and owner_vars/ops1.yml does not set it",
+      "file": "ansible/roles/tenant_backup_enrol/templates/enrol-tenant-backup.service.j2"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-enrol-tenant-backup.timer",
+      "reason": "off on ops1: tenant_backup_enrol_enabled defaults to false and owner_vars/ops1.yml does not set it, so the timer is not enabled",
+      "file": "ansible/roles/tenant_backup_enrol/defaults/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "enrol-tenant-backup.service",
+      "reason": "the role installs this template as branchleft-enrol-tenant-backup.service (tenant_backup_enrol vars/main.yml), the name the list uses; this entry names the template's file",
+      "file": "ansible/roles/tenant_backup_enrol/templates/enrol-tenant-backup.service.j2"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "enrol-tenant-backup.timer",
+      "reason": "the role installs this template as branchleft-enrol-tenant-backup.timer (tenant_backup_enrol vars/main.yml), the name the list uses; this entry names the template's file",
+      "file": "ansible/roles/tenant_backup_enrol/templates/enrol-tenant-backup.timer.j2"
+    },
+    {
+      "host": "demo1",
+      "kind": "unit",
+      "name": "export-sweep.service",
+      "reason": "the role installs this template under the destination name branchleft-export-sweep.service, which the list names; installed only while the send verb is on",
+      "file": "ansible/roles/export_bundler/templates/export-sweep.service.j2"
+    },
+    {
+      "host": "demo1",
+      "kind": "unit",
+      "name": "export-sweep.timer",
+      "reason": "the role installs this template under the destination name branchleft-export-sweep.timer, which the list names; installed only while the send verb is on",
+      "file": "ansible/roles/export_bundler/templates/export-sweep.timer.j2"
+    },
+    {
+      "host": "app1",
+      "kind": "unit",
+      "name": "export-sweep.service",
+      "reason": "the role installs this template under the destination name branchleft-export-sweep.service, which the list names; installed only while the send verb is on",
+      "file": "ansible/roles/export_bundler/templates/export-sweep.service.j2"
+    },
+    {
+      "host": "app1",
+      "kind": "unit",
+      "name": "export-sweep.timer",
+      "reason": "the role installs this template under the destination name branchleft-export-sweep.timer, which the list names; installed only while the send verb is on",
+      "file": "ansible/roles/export_bundler/templates/export-sweep.timer.j2"
+    },
+    {
+      "host": "demo1",
+      "kind": "unit",
+      "name": "branchleft-export-sweep.timer",
+      "reason": "off on demo1: the export_bundler role installs branchleft-export-sweep.service and .timer only while export_bundler_send_enabled is on, and it is off by default, so the units are absent and nothing runs",
+      "file": "ansible/roles/export_bundler/tasks/_sweep.yml"
+    },
+    {
+      "host": "demo1",
+      "kind": "unit",
+      "name": "branchleft-export-sweep.service",
+      "reason": "off on demo1: the export_bundler role installs branchleft-export-sweep.service and .timer only while export_bundler_send_enabled is on, and it is off by default, so the units are absent and nothing runs",
+      "file": "ansible/roles/export_bundler/tasks/_sweep.yml"
+    },
+    {
+      "host": "app1",
+      "kind": "unit",
+      "name": "branchleft-export-sweep.timer",
+      "reason": "off on app1: the export_bundler role installs branchleft-export-sweep.service and .timer only while export_bundler_send_enabled is on, and it is off by default, so the units are absent and nothing runs",
+      "file": "ansible/roles/export_bundler/tasks/_sweep.yml"
+    },
+    {
+      "host": "app1",
+      "kind": "unit",
+      "name": "branchleft-export-sweep.service",
+      "reason": "off on app1: the export_bundler role installs branchleft-export-sweep.service and .timer only while export_bundler_send_enabled is on, and it is off by default, so the units are absent and nothing runs",
+      "file": "ansible/roles/export_bundler/tasks/_sweep.yml"
     }
   ]
 }

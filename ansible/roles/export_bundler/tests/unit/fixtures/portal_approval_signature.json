@@ -1,0 +1,13 @@
+{
+  "fields": {
+    "approval_id": "approval-88",
+    "approved_at": "2026-12-20T11:00:00Z",
+    "demo_id": "demo-uuid-3",
+    "expires_at": "2026-12-21T11:00:00Z",
+    "promotion_id": "promo-2026",
+    "slug": "example-tenant"
+  },
+  "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgo9DWHOmQMm1N85ZmYAODOvtede\n5it+nmfh8WzttZ/VAAAAAdYnJhbmNobGVmdC1wcm9tb3Rpb24tYXBwcm92YWwAAAAAAAAA\nBnNoYTUxMgAAAFMAAAALc3NoLWVkMjU1MTkAAABAz5eQwpcH2nUTwL5U+E3XAuunyZEOyI\ntXOqFqvXzslbSIFpPL5/vX4XuCuC/254Jyn594yEvxIdfo3S3Xehh/Dw==\n-----END SSH SIGNATURE-----\n",
+  "public_line": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKPQ1hzpkDJtTfOWZmADgzr7XnXuYrfp5n4fFs7bWf1Q",
+  "canonical": "{\"approval_id\":\"approval-88\",\"approved_at\":\"2026-12-20T11:00:00Z\",\"demo_id\":\"demo-uuid-3\",\"expires_at\":\"2026-12-21T11:00:00Z\",\"promotion_id\":\"promo-2026\",\"slug\":\"example-tenant\"}"
+}

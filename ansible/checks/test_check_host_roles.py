@@ -96,7 +96,10 @@ TRIGGER_ENTRY = "    - role: ../roles/pull_trigger # noqa: role-name[path]\n"
 # reads the worker's
 # variables, so it follows), then the node exporter, mail_collector_inputs (it only reads),
 # mail_collector, spool_paths (it reads mail_collector's descriptors), ring_controller_host,
-# provisioning_controller_host, health_collector_host (inert until its host list is written), then
+# provisioning_controller_host, tenant_backup_enrol (off until the owner's one switch; it follows
+# the backup worker, the restore drill's environment and the controller's role, whose files it
+# reads),
+# health_collector_host (inert until its host list is written), then
 # broker_tunnel_client last of all (inert until demo1's values are set), and demo1's broker_deploy
 # (first: demo1_build reads what it leaves behind), two build roles and
 # spool_path_account. ops1 and db1 also apply
@@ -152,6 +155,7 @@ APPLIED_ON_MAIN = {
         "node_runtime",
         "ring_controller_host",
         "provisioning_controller_host",
+        "tenant_backup_enrol",
         "health_collector_host",
         "broker_tunnel_client",
     ],
@@ -627,6 +631,7 @@ class HostRoleLists(unittest.TestCase):
                 "node_runtime",
                 "ring_controller_host",
                 "provisioning_controller_host",
+                "tenant_backup_enrol",
                 "health_collector_host",
                 "broker_tunnel_client",
             ],

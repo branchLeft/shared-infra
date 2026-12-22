@@ -50,6 +50,7 @@ on:
           - containers
           - controller-pass
           - delivery
+          - demo-egress-chain
           - demo-export-manifest
           - docker-user-chain
           - edge-live-colour

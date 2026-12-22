@@ -625,12 +625,11 @@ def target_cases() -> list[Scenario]:
                 run_split(world, target=getattr(world, attr))
             except rg.GateRefused:
                 return None
-            return f"target {attr} was accepted, and is not main's tip"
+            return f"target {attr} was accepted, and is not on main"
 
         return run
 
     return [
-        Scenario("a target older than main's tip is refused", at("c3")),
         Scenario("a target on another branch is refused", at("side")),
         expect_refused("a ref other than main is refused", ref="refs/heads/other"),
         expect_refused("a tag ref is refused", ref="refs/tags/edge1/2026.12.01.1"),
@@ -709,7 +708,14 @@ def mechanism_table(
             break_night,
         ),
         "mx1 and micros1 never appear": (forbidden_host_cases(), break_forbidden),
-        "the target must be main's tip": (target_cases(), break_target),
+        "a target off main accepted by split": (
+            [c for c in target_cases() if "another branch" in c.label],
+            break_off_main,
+        ),
+        "the split's ref must be main": (
+            [c for c in target_cases() if "ref other" in c.label or "tag ref" in c.label],
+            break_ref,
+        ),
         "a held host's tag change refuses the recheck": ([rechecks["tag"]], break_recheck),
         "main moving on does not refuse the recheck": ([rechecks["moved"]], break_tip_only),
         "the target must still be on main at the recheck": (
@@ -815,8 +821,8 @@ def break_forbidden() -> Iterator[None]:
 
 
 @contextlib.contextmanager
-def break_target() -> Iterator[None]:
-    with mock.patch.object(rg, "check_target", lambda root, target, ref: None):
+def break_off_main() -> Iterator[None]:
+    with mock.patch.object(rc, "_check_on_main", lambda root, commit: None):
         yield
 
 
@@ -1077,6 +1083,17 @@ class Output(WorldCase):
 class Target(WorldCase):
     def test_the_tip_of_main_on_main_is_accepted(self) -> None:
         rg.check_target(self.base.root, self.base.c4, rc.MAIN_REF)
+
+    def test_an_ancestor_of_main_is_accepted(self) -> None:
+        rg.check_target(self.base.root, self.base.c3, rc.MAIN_REF)
+        rg.check_target(self.base.root, self.base.c1, rc.MAIN_REF)
+
+    def test_a_split_of_an_ancestor_of_main_names_the_hosts(self) -> None:
+        self.assertIsNotNone(run_split(self.base, target=self.base.c3))
+
+    def test_a_target_off_main_is_refused(self) -> None:
+        with self.assertRaises(rg.GateRefused):
+            rg.check_target(self.base.root, self.base.side, rc.MAIN_REF)
 
     def test_a_short_or_unknown_commit_is_refused(self) -> None:
         for target in ("abc", "g" * 40, "0" * 40, "1" * 40):

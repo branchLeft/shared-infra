@@ -360,3 +360,14 @@ only after the program is checked, so a rollback is a digest change.
 ANS-2 and ANS-9 (typed modules, no shell), ANS-7 (defaults mirror the spec), ANS-10 (check mode),
 ANS-11 (idempotence), ANS-12 (no role imports another), ANS-14 (this README), ANS-15 (a container
 test), ANS-16 (`no_log` and `diff: false` where a key passes) and ANS-17 (the gated pull).
+
+## The database switch
+
+The controller's source is the portal database when `control_plane_db_controller_enabled` is on (the one switch,
+defined in `control_plane_db`; this role reads it and defines none). Every connection value then follows it and
+none is an owner input: host is the socket directory `control_plane` makes, user `portal_controller_login`, name
+`portal`, TLS `"off"` (a Unix socket has no TLS; the controller accepts `"off"` for a socket directory). The password
+is the login's file as `control_plane_db` keeps it (root's, 0600); a drop-in
+(`provisioning-controller.service.d/database.conf`, delivered only while on, removed when off) gives it to the unit
+with `LoadCredential`, and the configuration names the copy under `/run/credentials`. The unit file itself is
+unchanged. Needs a controller bundle whose `dbConfig` accepts `tls: "off"` for a socket directory.

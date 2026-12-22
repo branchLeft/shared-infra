@@ -1,0 +1,14 @@
+# Managed by the tenant_backup_enrol role of branchLeft/shared-infra. Starts the root oneshot now and
+# then, so that a request that arrived while a run was going, a run that was killed half way, and a
+# customer whose first dump failed are all taken up again with no new request and no person. A run
+# with nothing pending does nothing.
+[Unit]
+Description=Take up the backup enrolments that are still waiting
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=10min
+Unit={{ tenant_backup_enrol_service_name }}
+
+[Install]
+WantedBy=timers.target

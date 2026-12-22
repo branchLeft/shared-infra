@@ -61,7 +61,8 @@
         staged_group: '{{ control_plane_db_input_gid }}'
         staged_mode: '{{ control_plane_db_input_mode }}'
         reissue_without_file: '{{ item.reissue_without_file | default(false) }}'
-      loop: '{{ control_plane_db_new_logins }}'
+        credential_format: '{{ item.credential_format | default("url") }}'
+      loop: '{{ control_plane_db_principal_logins }}'
       loop_control:
         label: '{{ item.login }}'
       register: control_plane_db_new_login_results
@@ -72,7 +73,7 @@
       ansible.builtin.assert:
         that:
           - control_plane_db_new_login_results.results | selectattr('msg', 'defined') | list | length == 0
-          - control_plane_db_new_login_results.results | selectattr('absent', 'defined') | list | length == control_plane_db_new_logins | length
+          - control_plane_db_new_login_results.results | selectattr('absent', 'defined') | list | length == control_plane_db_principal_logins | length
         quiet: true
         fail_msg: >-
           REFUSED: the credential of a login the database lacks could not be kept:

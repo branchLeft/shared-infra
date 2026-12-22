@@ -1,0 +1,22 @@
+{
+  "request": {
+    "id": "0123456789abcdef0123456789abcdef",
+    "slug": "demo-tenant"
+  },
+  "results": {
+    "enrolled": {
+      "code": 0,
+      "dump": "drill:spares/demo_tenant.dump",
+      "id": "0123456789abcdef0123456789abcdef",
+      "recipient": "age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq",
+      "slug": "demo-tenant",
+      "status": "enrolled"
+    },
+    "incomplete": {
+      "code": 5,
+      "id": "0123456789abcdef0123456789abcdef",
+      "slug": "demo-tenant",
+      "status": "incomplete"
+    }
+  }
+}

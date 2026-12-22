@@ -95,6 +95,9 @@ RECIPIENT = re.compile(r"\Aage1[0-9a-z]{50,100}\Z")
 AGE_HEADER = b"age-encryption.org/v1\n"
 SUCCESS_METRIC = "control_plane_backup_last_success_timestamp_seconds"
 METRIC_LINE = re.compile(rf'\A{SUCCESS_METRIC}\{{stage="([a-z_]+)"\}} ([0-9.]+)\Z')
+# The digest of the object last shipped to backup copy 1: a sha256 of ciphertext, not a secret.
+SHIPPED_DIGEST_METRIC = "control_plane_backup_last_shipped_sha256"
+SHIPPED_DIGEST_LINE = re.compile(rf'\A{SHIPPED_DIGEST_METRIC}\{{sha256="([0-9a-f]{{64}})"\}} 1\Z')
 ENV_LINE = re.compile(r"\A(?P<name>[A-Za-z_][A-Za-z0-9_]*)=(?P<value>.*)\Z")
 
 # Every user table once: partitions are left out because their parent's count holds them.
@@ -1040,10 +1043,21 @@ def prune(
         say(f"swept {swept} unproven directories")
 
 
-def record_success(metrics_dir: pathlib.Path, stage: str, *, now: float | None = None) -> None:
-    """Write the time of the last success of a stage, so a stale backup is a signal."""
+def record_success(
+    metrics_dir: pathlib.Path,
+    stage: str,
+    *,
+    now: float | None = None,
+    digest: str | None = None,
+) -> None:
+    """Write the time of the last success of a stage, so a stale backup is a signal.
+
+    A `shipped_offsite` success also records the digest of the object shipped; a later success
+    keeps the digest it was given before.
+    """
     path = metrics_dir / METRICS_FILE
     stages: dict[str, float] = {}
+    kept_digest: str | None = None
     if path.is_file():
         for line in path.read_text().splitlines():
             match = re.match(
@@ -1052,11 +1066,22 @@ def record_success(metrics_dir: pathlib.Path, stage: str, *, now: float | None =
             )
             if match:
                 stages[match[1]] = float(match[2])
+            digest_match = SHIPPED_DIGEST_LINE.match(line)
+            if digest_match:
+                kept_digest = digest_match[1]
     stages[stage] = time.time() if now is None else now
+    if digest is not None:
+        kept_digest = digest
     metrics_dir.mkdir(parents=True, exist_ok=True)
     name = SUCCESS_METRIC
     body = [f"# HELP {name} Unix time of the last success of each stage.", f"# TYPE {name} gauge"]
     body += [f'{name}{{stage="{s}"}} {stages[s]:.0f}' for s in sorted(stages)]
+    if kept_digest is not None:
+        body += [
+            f"# HELP {SHIPPED_DIGEST_METRIC} SHA-256 of the object last shipped to backup copy 1.",
+            f"# TYPE {SHIPPED_DIGEST_METRIC} gauge",
+            f'{SHIPPED_DIGEST_METRIC}{{sha256="{kept_digest}"}} 1',
+        ]
     temporary = path.with_suffix(".tmp")
     temporary.write_text("\n".join(body) + "\n")
     temporary.chmod(0o644)
@@ -1121,7 +1146,7 @@ def execute(args: argparse.Namespace, say: Callable[[str], None]) -> None:
         seal(args.path, recipient_of(load_env(args.env_file)), say=say)
     elif command == "ship":
         ship(args.path, env_file=args.env_file, scripts=args.release_scripts, say=say)
-        record_success(args.metrics_dir, "shipped_offsite")
+        record_success(args.metrics_dir, "shipped_offsite", digest=sealed_digest(args.path))
     elif command == "mark-failed":
         record_failure(args.metrics_dir)
         say(f"marked the failure in {args.metrics_dir / FAILED_METRICS_FILE}")
@@ -1139,7 +1164,7 @@ def execute(args: argparse.Namespace, say: Callable[[str], None]) -> None:
             record_success(args.metrics_dir, "verified_on_host")
             sealed = seal(taken, recipient_of(load_env(args.env_file)), say=say)
             ship(sealed, env_file=args.env_file, scripts=args.release_scripts, say=say)
-            record_success(args.metrics_dir, "shipped_offsite")
+            record_success(args.metrics_dir, "shipped_offsite", digest=sealed_digest(sealed))
             prune(args.backup_root, args.keep, protect=taken, say=say)
 
 
