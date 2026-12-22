@@ -1,8 +1,9 @@
 ---
-# Test scaffolding, not role tasks. The host as it is before the playbook runs: the packages the
-# host's first boot and its build leave, and nothing else. Unlike the other scenarios of this role,
-# it does not stand in for broker_deploy: the converge applies that role for real, as the playbook
-# does, so the broker is started by the role and makes the directories the role finds.
+# Test scaffolding, not role tasks. The host as it is before the playbook runs. Unlike the other scenarios
+# of this role, it does not stand in for broker_deploy: the converge applies that role for real, as the
+# playbook does. This prepare installs no package. xz-utils and sudo are what the first build needs, and
+# broker_deploy installs both before anything uses them (its tasks/_packages.yml), so the converge proves
+# that install and not this file.
 #
 # The broker's unit and the health routers' unit ask systemd for mount namespaces, a cgroup filter and
 # (the routers) system call filters, which an unprivileged test container cannot give a service that
@@ -13,15 +14,6 @@
   hosts: all
   gather_facts: false
   tasks:
-    - name: Install xz, which unpacks the Node tarball, and sudo, which holds visudo
-      ansible.builtin.apt:
-        name:
-          - xz-utils
-          - sudo
-        state: present
-        update_cache: true
-        cache_valid_time: 3600
-
     - name: Make the directory of the test-only drop-in for the broker unit
       ansible.builtin.file:
         path: /etc/systemd/system/branchleft-broker.service.d

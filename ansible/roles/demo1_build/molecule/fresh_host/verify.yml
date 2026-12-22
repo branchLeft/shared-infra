@@ -9,6 +9,20 @@
     verify_flag_dir: /var/lib/branchleft-broker/drain-flags
     verify_slots: ['0', '1', '2', '3', '4', '5', '6']
   tasks:
+    # The fresh host had neither package. broker_deploy installs both before the role runs (its
+    # tasks/_packages.yml), so both must be present here with no by-hand step.
+    - name: Read the installed packages
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Assert xz-utils and sudo are installed after the first build
+      ansible.builtin.assert:
+        that:
+          - "'xz-utils' in ansible_facts.packages"
+          - "'sudo' in ansible_facts.packages"
+        quiet: true
+        fail_msg: xz-utils or sudo is not installed after the first build.
+
     - name: List the flags
       ansible.builtin.find:
         paths: '{{ verify_flag_dir }}'
