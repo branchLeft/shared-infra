@@ -5,8 +5,10 @@
 
 # A running router keeps the code and env it started with, so a changed program or env file
 # restarts each tenant's router. Skipped in check mode only, which writes nothing to restart.
-# failed_when is off: a router that will not restart is named by the read after the start, at
-# the end of the play, and a failure here would stop the other roles (rule: router-active).
+# failed_when is off: a router that will not restart is named by the read after the start, and the
+# playbook's post-tasks refuse the run after every role (rule: router-active). A failure here would
+# stop the other roles. This handler is flushed by any later role's flush_handlers too (node_exporter
+# does), and it never fails, so that flush cannot stop anything.
 - name: Restart the tenant health routers
   ansible.builtin.systemd_service:
     name: 'branchleft-tenant-health@{{ item.uid }}.service'
@@ -17,21 +19,3 @@
   failed_when: false
   when: not ansible_check_mode
   no_log: true
-
-# Runs at the end of the play, after every role has done its work: a notified handler waits that long.
-# It fails the play once, naming each router that is not active a few seconds after its start by its
-# place in the register, its systemd state and the reason the journal gives. No tenant uid is printed.
-- name: Refuse the play for a tenant router that is not active after its start
-  ansible.builtin.fail:
-    msg: >-
-      tenant_health_router refused: a tenant's router is not active a few seconds after its start.
-      {% for j in tenant_health_router_journal.results -%}
-      {% set st = tenant_health_router_after.results[j.item].stdout -%}
-      {% set why = 'address in use' if 'Address already in use' in j.stdout
-         else ('address not available' if 'Cannot assign requested address' in j.stdout
-         else ('bad setting' if st is search('(?m)^ExecMainStatus=2$')
-         else 'reason not named by the journal')) -%}
-      Router {{ j.item + 1 }} of {{ tenant_health_router_claims | length }}: {{ st.splitlines() | join('; ') }}; reason: {{ why }}.
-      {% endfor -%}
-      (rule: router-active)
-  when: tenant_health_router_dead | default([]) | length > 0

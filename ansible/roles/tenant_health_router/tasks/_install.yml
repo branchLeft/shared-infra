@@ -198,10 +198,13 @@
   no_log: true
 
 # A router can start and exit within moments, so its state is read a few seconds after the start.
-- name: Give the routers that were started a few seconds to stay up
+# The wait is taken whenever routers are claimed, not only when one was started: the handler restarts
+# a router before the first read, and that router must get the same wait before it is read again. A wait
+# only makes the read later, never earlier, and a check-mode run does not read, so it does not wait.
+- name: Give the routers a few seconds to stay up after a start or a restart
   ansible.builtin.pause:
     seconds: 5
-  when: tenant_health_router_start is not skipped
+  when: not ansible_check_mode and tenant_health_router_claims | length > 0
 
 # The change is a router that became active: it was not active before the start and is now.
 - name: Read each tenant's router state a few seconds after the start
@@ -214,6 +217,7 @@
       - --property=Result
       - --property=ExecMainStatus
       - --property=NRestarts
+      - --property=InvocationID
       - 'branchleft-tenant-health@{{ tenant_health_router_claims[item].uid }}.service'
   loop: '{{ range(0, tenant_health_router_claims | length) | list }}'
   loop_control:
@@ -243,7 +247,9 @@
     and tenant_health_router_before.results[item].stdout is not search('(?m)^ActiveState=active$')
   no_log: true
 
-# A router not active after its start is a refusal, held to the end of the play (see the handler).
+# A router not active after its start is recorded here as a fact. The refusal is raised by the
+# playbook's post-tasks after every role (see appt1.yml), not by a handler, so a later role's flush
+# of handlers cannot cut it off, and the post-task's name carries the reason to the release log.
 - name: Hold the claims whose router is not active a few seconds after its start
   ansible.builtin.set_fact:
     tenant_health_router_dead: >-
@@ -253,13 +259,17 @@
   when: not ansible_check_mode
   no_log: true
 
-# The journal names the reason a router stayed down. Its lines can hold a bind address, so they are
-# read here and never printed: only a word for the reason leaves this role (rule: router-active).
+# The journal names the reason a router stayed down. Only the lines of this start are read: the
+# unit's invocation id (read above) matches the journal's _SYSTEMD_INVOCATION_ID field, so an old
+# line from an earlier start cannot name the reason of this one. Its lines can hold a bind address,
+# so they are read here and never printed: only a word for the reason leaves this role.
+# With no invocation id the match is empty and the reason is the one the journal does not name.
 - name: Read the journal of each router that is not active after its start
   ansible.builtin.command:
     argv:
       - /usr/bin/journalctl
       - '--unit=branchleft-tenant-health@{{ tenant_health_router_claims[item].uid }}.service'
+      - '_SYSTEMD_INVOCATION_ID={{ tenant_health_router_after.results[item].stdout | regex_search("(?m)^InvocationID=([0-9a-f]{32})$", "\\1") | default("", true) }}'
       - --output=cat
       - --lines=40
       - --no-pager
@@ -268,14 +278,30 @@
     label: claim
   register: tenant_health_router_journal
   changed_when: false
+  failed_when: false
   check_mode: false
   no_log: true
 
-# A notified handler needs a change to run, so this task reports one, and only when a router is down.
-# A play with every router up notifies nothing, and reports nothing here.
-- name: Note that a tenant's router is down, so the play is refused at its end
+# The text the refusal prints, one entry per router down: its place in the register, its systemd state
+# (the invocation id left out) and one fixed reason word. No uid, unit name, address or journal line.
+- name: Hold the refusal text for the playbook's post-tasks
   ansible.builtin.set_fact:
-    tenant_health_router_refused: true
-  changed_when: true
+    tenant_health_router_refusal_text: >-
+      {% for j in tenant_health_router_journal.results -%}
+      {% set st = tenant_health_router_after.results[j.item].stdout -%}
+      {% set why = 'address in use' if 'Address already in use' in j.stdout
+         else ('address not available' if 'Cannot assign requested address' in j.stdout
+         else ('bad setting' if st is search('(?m)^ExecMainStatus=2$')
+         else 'reason not named by the journal')) -%}
+      Router {{ j.item + 1 }} of {{ tenant_health_router_claims | length }}: {{ st.splitlines() | reject('search', '^InvocationID=') | join('; ') }}; reason: {{ why }}.
+      {% endfor -%}
   when: tenant_health_router_dead | default([]) | length > 0
-  notify: Refuse the play for a tenant router that is not active after its start
+  no_log: true
+
+# The one reason word for the first router down, which picks the post-task that raises the refusal.
+# Only a fixed word leaves this role as a fact; the post-tasks name it in their static task names.
+- name: Hold the one reason word the refusal names
+  ansible.builtin.set_fact:
+    tenant_health_router_refusal_reason: '{{ tenant_health_router_refusal_text | regex_search("reason: ([a-z ]+)[.]", "\\1") }}'
+  when: tenant_health_router_dead | default([]) | length > 0
+  no_log: true

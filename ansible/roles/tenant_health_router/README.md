@@ -22,12 +22,20 @@ claim's health port, and the collector's header).
 - It starts only a router that is not active. A start is reported as a change only when the read a few
   seconds later finds the router active. A router that is active but not enabled is enabled, not started.
 - A router that is not active a few seconds after its start does not stop the play. The rest of the
-  host's roles still run. At the end of the play, after every role, the play fails once, naming each such
-  router by its place in the register, its systemd `Result`, `ExecMainStatus` and `NRestarts`, and the
-  reason the journal gives: `address in use`, `address not available`, `bad setting`, or
-  `reason not named by the journal`. The message holds no tenant uid and no unit name, and no journal
-  line is printed, because a journal line can hold a bind address. The release goes red for that host with
-  this reason, and the next apply shows the same reason until the router is fixed.
+  host's roles still run. The role records the result as facts only: how many routers are not active
+  and one fixed reason word for the first of them: `address in use`, `address not available`,
+  `bad setting`, or `reason not named by the journal`. The reason comes from the journal lines of this
+  start alone (the unit's invocation id), so an old line cannot name a new failure.
+- The refusal is raised by the playbook's post-tasks, after every role (`ansible/playbooks/appt1.yml`),
+  not by a handler. A handler is flushed by any later role's `flush_handlers` (node_exporter does), and
+  a refusal there would cut off that role's own restart and start. There is one post-task per reason
+  word, and each name is static and holds the reason, so the release log prints it, because the log
+  prints the name of a failed task. The post-task's message holds the router's place in the register,
+  its systemd state and the reason, and no tenant uid, unit name, address or journal line. The release
+  goes red for that host with this reason, and the next apply shows the same reason until the router is
+  fixed. This names the cause; it does not cure it.
+- A router that is restarted by the handler gets the same few seconds' wait as one that is started,
+  before its state is read. The wait only makes a read later, never earlier.
 - In check mode nothing is started and nothing is read after a start. A plan reports each start or
   enable that an apply would make, and does not predict a start that would fail.
 - The unit runs as the claim's own uid (`User=%i`). The register allocated that uid, so no fixed

@@ -11,6 +11,21 @@ import yaml
 
 ROLE = Path(__file__).resolve().parents[2]
 PROGRAM = ROLE / "files" / "ghost-platform" / "demo-host" / "provision" / "health_router.py"
+APPT1 = ROLE.parents[1] / "playbooks" / "appt1.yml"
+SCENARIO_PLAY = ROLE / "molecule" / "refuse" / "_role_play.yml"
+# The four reason words the role sets (tasks/_install.yml), one refusal task each.
+REASONS = (
+    "address in use",
+    "address not available",
+    "bad setting",
+    "reason not named by the journal",
+)
+# Limits of a printed task name, held as constants. Sources:
+# github-workflows .github/actions/ssh-check-hosts/host_output_scan.py: NAME_LIMIT = 120 (a name is cut
+# to it), and UNSAFE_NAME = [^A-Za-z0-9 _./:;,()=-] (any other character is replaced by "?").
+# host_task_tail.py: HEADER = ^TASK \[(?P<name>.+)\] \*{3,}\s*$ (the name sits between the brackets).
+NAME_LIMIT = 120
+ALLOWED_NAME = r"^[A-Za-z0-9 _./:;,()=-]+$"
 
 
 def load_mapping(path: Path) -> dict[str, object]:
@@ -88,21 +103,62 @@ class TenantHealthRouterPins(unittest.TestCase):
         self.assertIs(start["changed_when"], False)
         self.assertIs(start["failed_when"], False)
 
-    # The refusal is one fail task in the handlers, which run at the end of the play, after every
-    # role.
-    def test_a_router_down_after_its_start_is_refused_at_the_end_of_the_play(self) -> None:
-        handlers = yaml.safe_load((ROLE / "handlers" / "main.yml").read_text(encoding="utf-8"))
-        found = [
-            handler
-            for handler in handlers
-            if isinstance(handler, dict) and isinstance(handler.get("ansible.builtin.fail"), dict)
+    # The refusal is raised by the playbook's post-tasks, after every role, one task per reason word.
+    def _refusal_tasks(self, playbook: Path) -> list[dict[str, object]]:
+        play = yaml.safe_load(playbook.read_text(encoding="utf-8"))[0]
+        return [
+            task
+            for task in play["post_tasks"]
+            if isinstance(task, dict) and isinstance(task.get("ansible.builtin.fail"), dict)
         ]
-        self.assertEqual(len(found), 1, "expected exactly one refusal handler")
-        msg = str(found[0]["ansible.builtin.fail"]["msg"])
-        self.assertIn("(rule: router-active)", msg)
-        self.assertNotIn("uid", msg, "the refusal must not print a tenant uid")
-        self.assertNotIn("branchleft-tenant-health@", msg, "the refusal must not print a unit name")
 
+    def test_the_role_has_no_refusal_handler(self) -> None:
+        handlers = yaml.safe_load((ROLE / "handlers" / "main.yml").read_text(encoding="utf-8"))
+        for handler in handlers:
+            self.assertNotIn("ansible.builtin.fail", handler, handler.get("name"))
+
+    def test_each_reason_word_has_exactly_one_refusal_task_in_the_playbook(self) -> None:
+        tasks = self._refusal_tasks(APPT1)
+        names = [str(task["name"]) for task in tasks]
+        self.assertEqual(len(names), len(REASONS))
+        for reason in REASONS:
+            matching = [name for name in names if name.endswith(", " + reason)]
+            self.assertEqual(len(matching), 1, reason)
+
+    def test_each_refusal_name_survives_the_header_limits_and_is_static(self) -> None:
+        for task in self._refusal_tasks(APPT1):
+            name = str(task["name"])
+            self.assertLessEqual(len(name), NAME_LIMIT, name)
+            self.assertRegex(name, ALLOWED_NAME, name)
+            self.assertNotIn("{", name, name)
+            self.assertNotIn("]", name, name)
+            self.assertTrue(name.startswith("Refuse: a tenant health router will not stay up, "), name)
+
+    def test_each_refusal_task_is_gated_on_the_one_reason_word(self) -> None:
+        for task in self._refusal_tasks(APPT1):
+            word = str(task["name"]).rsplit(", ", 1)[1]
+            self.assertEqual(
+                str(task["when"]),
+                f"tenant_health_router_refusal_reason | default('') == '{word}'",
+            )
+
+    def test_the_scenario_play_names_the_same_refusal_tasks_as_the_playbook(self) -> None:
+        playbook = sorted(str(task["name"]) for task in self._refusal_tasks(APPT1))
+        scenario = sorted(str(task["name"]) for task in self._refusal_tasks(SCENARIO_PLAY))
+        self.assertEqual(playbook, scenario)
+
+    def test_the_refusal_reason_words_are_the_ones_the_role_sets(self) -> None:
+        install = (ROLE / "tasks" / "_install.yml").read_text(encoding="utf-8")
+        for reason in REASONS:
+            if reason == "reason not named by the journal":
+                self.assertIn("'reason not named by the journal'", install)
+            else:
+                self.assertIn(f"'{reason}' if", install, reason)
+
+    def test_the_journal_read_is_bound_to_the_current_start(self) -> None:
+        install = (ROLE / "tasks" / "_install.yml").read_text(encoding="utf-8")
+        self.assertIn("--property=InvocationID", install)
+        self.assertIn("_SYSTEMD_INVOCATION_ID=", install)
 
 if __name__ == "__main__":
     unittest.main()

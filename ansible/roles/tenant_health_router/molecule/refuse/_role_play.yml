@@ -1,8 +1,10 @@
 ---
 # The role's own play. converge.yml runs it with ansible-playbook, because the refusal of a router
-# that stays down is raised at the end of a play, and only a separate run can read that outcome
-# and still let the molecule converge succeed. The play applies the role, then another role's
-# work (the marker), which must still happen after the refusal.
+# that stays down is raised after every role, in post_tasks, and only a separate run can read that
+# outcome and still let the molecule converge succeed. The post_tasks below are the appt1 playbook's
+# (ansible/playbooks/appt1.yml); a unit test holds their names equal. The play applies the role, then
+# another role's work the way node_exporter does it: a notify of its own handler, a flush_handlers, and
+# a later task. All of that must still happen while a router is down.
 - name: The tenant routers, then another role's work after them
   hosts: all
   gather_facts: false
@@ -14,10 +16,57 @@
         # Molecule links the role under its namespace and name, from meta/main.yml.
         name: branchleft.tenant_health_router
 
-    - name: Another role's work, after the tenant routers
+    - name: Another role's work, which notifies a restart handler of its own
+      ansible.builtin.copy:
+        dest: /srv/fixture-marker
+        owner: root
+        group: root
+        mode: '0644'
+        content: marker
+      notify: Record the fixture restart
+
+    - name: Another role's flush of handlers, as node_exporter makes it
+      ansible.builtin.meta: flush_handlers
+
+    - name: Another role's work, after its flush
       ansible.builtin.copy:
         dest: /srv/fixture-after-routers
         owner: root
         group: root
         mode: '0644'
         content: done
+
+  handlers:
+    - name: Record the fixture restart
+      ansible.builtin.copy:
+        dest: /srv/fixture-handler-ran
+        owner: root
+        group: root
+        mode: '0644'
+        content: ran
+
+  post_tasks:
+    - name: 'Refuse: a tenant health router will not stay up, address in use'
+      ansible.builtin.fail:
+        msg: >-
+          tenant_health_router refused: a tenant's router is not active a few seconds after its start.
+          {{ tenant_health_router_refusal_text }} (rule: router-active)
+      when: tenant_health_router_refusal_reason | default('') == 'address in use'
+    - name: 'Refuse: a tenant health router will not stay up, address not available'
+      ansible.builtin.fail:
+        msg: >-
+          tenant_health_router refused: a tenant's router is not active a few seconds after its start.
+          {{ tenant_health_router_refusal_text }} (rule: router-active)
+      when: tenant_health_router_refusal_reason | default('') == 'address not available'
+    - name: 'Refuse: a tenant health router will not stay up, bad setting'
+      ansible.builtin.fail:
+        msg: >-
+          tenant_health_router refused: a tenant's router is not active a few seconds after its start.
+          {{ tenant_health_router_refusal_text }} (rule: router-active)
+      when: tenant_health_router_refusal_reason | default('') == 'bad setting'
+    - name: 'Refuse: a tenant health router will not stay up, reason not named by the journal'
+      ansible.builtin.fail:
+        msg: >-
+          tenant_health_router refused: a tenant's router is not active a few seconds after its start.
+          {{ tenant_health_router_refusal_text }} (rule: router-active)
+      when: tenant_health_router_refusal_reason | default('') == 'reason not named by the journal'

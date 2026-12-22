@@ -3,6 +3,12 @@
   hosts: all
   gather_facts: false
   tasks:
+    - name: The handler of another role's flush ran while a router was down (the flush was not cut off)
+      ansible.builtin.stat:
+        path: /srv/fixture-handler-ran
+      register: tenant_health_router_verify_handler
+      failed_when: not tenant_health_router_verify_handler.stat.exists
+
     - name: The work of the role's play after the refusal was done (the play went on past it)
       ansible.builtin.stat:
         path: /srv/fixture-after-routers

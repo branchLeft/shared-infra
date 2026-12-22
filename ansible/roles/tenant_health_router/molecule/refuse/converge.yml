@@ -30,6 +30,7 @@
           # place it holds, so the count of places named is checked, not which place.
           - "(tenant_health_router_refused_text | regex_findall('Router [0-9] of 3:') | unique | list | length) == 1"
           - "'ActiveState=active' not in tenant_health_router_refused_text"
+          - "'TASK [Refuse: a tenant health router will not stay up, address in use]' in tenant_health_router_refused_text"
           - "'reason: address in use' in tenant_health_router_refused_text"
           - "'ExecMainStatus=1' in tenant_health_router_refused_text"
           - "'(rule: router-active)' in tenant_health_router_refused_text"

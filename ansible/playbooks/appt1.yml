@@ -62,3 +62,32 @@
     - role: ../roles/tenant_depart_entry # noqa: role-name[path]
     - role: ../roles/tenant_health_router # noqa: role-name[path]
     - role: ../roles/node_exporter # noqa: role-name[path]
+  # The refusal of a tenant router that is not active after its start. It runs after every role, so no
+  # later role's flush of handlers can cut it off. One task per reason word: the task's name is the
+  # reason, which the release log prints; its message is the host's own (private) output. Each name is
+  # static and holds no tenant data (tenant_health_router sets the reason word, and the refusal text).
+  post_tasks:
+    - name: 'Refuse: a tenant health router will not stay up, address in use'
+      ansible.builtin.fail:
+        msg: >-
+          tenant_health_router refused: a tenant's router is not active a few seconds after its start.
+          {{ tenant_health_router_refusal_text }} (rule: router-active)
+      when: tenant_health_router_refusal_reason | default('') == 'address in use'
+    - name: 'Refuse: a tenant health router will not stay up, address not available'
+      ansible.builtin.fail:
+        msg: >-
+          tenant_health_router refused: a tenant's router is not active a few seconds after its start.
+          {{ tenant_health_router_refusal_text }} (rule: router-active)
+      when: tenant_health_router_refusal_reason | default('') == 'address not available'
+    - name: 'Refuse: a tenant health router will not stay up, bad setting'
+      ansible.builtin.fail:
+        msg: >-
+          tenant_health_router refused: a tenant's router is not active a few seconds after its start.
+          {{ tenant_health_router_refusal_text }} (rule: router-active)
+      when: tenant_health_router_refusal_reason | default('') == 'bad setting'
+    - name: 'Refuse: a tenant health router will not stay up, reason not named by the journal'
+      ansible.builtin.fail:
+        msg: >-
+          tenant_health_router refused: a tenant's router is not active a few seconds after its start.
+          {{ tenant_health_router_refusal_text }} (rule: router-active)
+      when: tenant_health_router_refusal_reason | default('') == 'reason not named by the journal'
