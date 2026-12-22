@@ -65,6 +65,17 @@ class SystemdCollectorScopeTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertIsNotNone(pattern.match(name))
 
+    def test_the_include_matches_the_provisioning_and_first_backup_units(self) -> None:
+        # The provisioning controller's pass and its relay, and the tenant backup enrolment's run.
+        pattern = re.compile(f"^(?:{include_pattern()})$")
+        for name in (
+            "provisioning-controller.service",
+            "provisioning-controller-relay.service",
+            "branchleft-enrol-tenant-backup.service",
+        ):
+            with self.subTest(name=name):
+                self.assertIsNotNone(pattern.match(name))
+
     def test_the_include_matches_no_other_unit(self) -> None:
         pattern = re.compile(f"^(?:{include_pattern()})$")
         for name in (
@@ -76,6 +87,13 @@ class SystemdCollectorScopeTests(unittest.TestCase):
             "node_exporter.service",
             "branchleft-deploy.service",
             "xbranchleft-compose@edge.service",
+            "provisioning-controller.timer",
+            "provisioning-controller.path",
+            "provisioning-controller-extra.service",
+            "provisioning-controller-relay.timer",
+            "branchleft-enrol-tenant-backup.timer",
+            "branchleft-enrol-tenant-backup.path",
+            "xprovisioning-controller.service",
         ):
             with self.subTest(name=name):
                 self.assertIsNone(pattern.match(name))
