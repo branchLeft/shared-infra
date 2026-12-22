@@ -595,6 +595,24 @@ SSHD_T_OUT = (
 SSHD_V_OUT = f"OpenSSH_10.0p1 Debian-7, OpenSSL 3.5.1 1 Jul 2025 {TENANT} {IP}\n"
 
 
+def _call_arguments(query: str, name: str) -> list[str]:
+    """The argument text of each call of `name(` in a SQL text, matched by balanced parentheses."""
+    found: list[str] = []
+    start = query.find(name + "(")
+    while start != -1:
+        depth, begin = 0, start + len(name)
+        for index in range(begin, len(query)):
+            if query[index] == "(":
+                depth += 1
+            elif query[index] == ")":
+                depth -= 1
+                if depth == 0:
+                    found.append(query[begin + 1 : index])
+                    break
+        start = query.find(name + "(", begin + 1)
+    return found
+
+
 def hostile_runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
     """Answers each command in its real shape, with the planted values in every free position."""
     program, rest = argv[0], tuple(argv[1:])
@@ -6398,7 +6416,18 @@ class NewCheckTests(unittest.TestCase):
 
     def test_a_split_upstream_is_host_and_port_and_a_bad_one_is_none(self) -> None:
         self.assertEqual(look._split_upstream("10.20.1.5:8080"), ("10.20.1.5", 8080))
-        for token in ("10.20.1.5", "10.20.1.5:0", "10.20.1.5:99999", "{$UPSTREAM}", "host:x"):
+        # Red on main: `isdigit` takes superscript digits, and `int()` then raises.
+        for token in (
+            "10.20.1.5",
+            "10.20.1.5:0",
+            "10.20.1.5:99999",
+            "{$UPSTREAM}",
+            "host:x",
+            "10.20.1.5:\u00b2",
+            "10.20.1.5:\u0663",
+            "10.20.1.5:1\u00b2",
+            "10.20.1.5:",
+        ):
             with self.subTest(token=token):
                 self.assertIsNone(look._split_upstream(token))
 
@@ -6409,7 +6438,7 @@ class NewCheckTests(unittest.TestCase):
             self.assertEqual(look._tcp_word("10.20.1.5", 443, [0]), "skipped")
         connect.assert_not_called()
 
-    def test_the_file_is_read_and_printed_as_hashes_counts_and_words_only(self) -> None:
+    def test_the_file_is_read_and_printed_as_counts_positions_and_words_only(self) -> None:
         caddyfile = Path(self.tmp.name) / "Caddyfile"
         caddyfile.write_text(CADDY_SAMPLE, encoding="utf-8")
         refused = mock.Mock(side_effect=ConnectionRefusedError)
@@ -6422,11 +6451,24 @@ class NewCheckTests(unittest.TestCase):
         self.assertIn(("edget_caddy_state", "read"), fields)
         self.assertIn(("edget_caddy_sites", "2"), fields)
         self.assertIn(("edget_caddy_upstreams", "3"), fields)
-        self.assertIn(("edget_caddy_site_1_upstream_1_port", "8080"), fields)
-        self.assertIn(("edget_caddy_site_1_upstream_1_tcp", "refused"), fields)
-        self.assertIn(("edget_caddy_site_2_upstream_2_tcp", "unparsed"), fields)
+        self.assertIn(("edget_caddy_upstreams_reachable", "0"), fields)
+        self.assertIn(("edget_caddy_upstreams_unreachable", "2"), fields)
+        self.assertIn(("edget_caddy_upstreams_unparsed", "1"), fields)
+        self.assertIn(("edget_caddy_upstream_1_reachable", "no"), fields)
+        self.assertIn(("edget_caddy_upstream_1_tcp", "refused"), fields)
+        self.assertIn(("edget_caddy_upstream_3_tcp", "unparsed"), fields)
         self.assertEqual(refused.call_count, 2)
-        for private in ("tenant-one", "tenant-two", "media.example", "10.20.1.5", "10.20.1.6"):
+        # No hash, address, site label, host or port is printed: the header rules allow none.
+        self.assertFalse([name for name, _ in fields if "hash" in name or "port" in name])
+        for private in (
+            "tenant-one",
+            "tenant-two",
+            "media.example",
+            "10.20.1.5",
+            "10.20.1.6",
+            "8080",
+            "9000",
+        ):
             self.assertNotIn(private, text)
 
     def test_a_listening_upstream_is_open_and_a_closed_one_is_refused(self) -> None:
@@ -6440,6 +6482,27 @@ class NewCheckTests(unittest.TestCase):
             budget = [4]
             self.assertEqual(look._tcp_word("127.0.0.1", open_port, budget), "open")
             self.assertEqual(look._tcp_word("127.0.0.1", closed_port, budget), "refused")
+
+    def test_an_upstream_past_the_listing_limit_is_counted_not_listed(self) -> None:
+        many = (
+            "a.example {\n"
+            + "".join(f"\treverse_proxy 10.20.1.{n % 250 + 1}:8080\n" for n in range(205))
+            + "}\n"
+        )
+        caddyfile = Path(self.tmp.name) / "Caddyfile"
+        caddyfile.write_text(many, encoding="utf-8")
+        refused = mock.Mock(side_effect=ConnectionRefusedError)
+        with (
+            mock.patch.object(look, "EDGE_CADDYFILE", str(caddyfile)),
+            mock.patch.object(socket, "create_connection", refused),
+        ):
+            text = look.run_check("edget-caddy-upstreams", hostile_runner, look.Files())
+        fields = allowed_lines("edget-caddy-upstreams", text)
+        self.assertIn(("edget_caddy_upstreams", "205"), fields)
+        self.assertIn(("edget_caddy_upstreams_unlisted", "5"), fields)
+        self.assertIn(("edget_caddy_upstream_200_tcp", "skipped"), fields)
+        self.assertNotIn("edget_caddy_upstream_201_tcp", [name for name, _ in fields])
+        self.assertEqual(refused.call_count, look.EDGE_PROBE_LIMIT)
 
     def test_a_missing_caddyfile_prints_its_state_word_only(self) -> None:
         missing = Path(self.tmp.name) / "absent" / "Caddyfile"
@@ -6631,6 +6694,35 @@ class PortalNewReadsTests(unittest.TestCase):
         self.assertIn("portal_controller_grants_count: 0\n", text)
         self.assertIn("portal_controller_grants_within_expected: false\n", text)
         self.assertNotIn("portal_controller_grant_1", text)
+
+    def test_has_any_column_privilege_only_ever_gets_a_column_privilege(self) -> None:
+        # Red on main: `has_any_column_privilege` accepts only SELECT, INSERT, UPDATE and
+        # REFERENCES, so PostgreSQL raises on DELETE, TRUNCATE and TRIGGER. Every call is read
+        # with its argument text; a quoted privilege in it must be a column privilege, and a call
+        # whose privilege comes from a row must sit in a CASE that routes the rest to the table.
+        for query in (look.PORTAL_CONTROLLER_GRANTS_QUERY, look.PORTAL_SETTINGS_QUERY):
+            with self.subTest(query=query[:40]):
+                for argument in _call_arguments(query, "has_any_column_privilege"):
+                    for word in re.findall(r"'([A-Z]+)'", argument):
+                        if word in look.PG_PRIVILEGE_NAMES:
+                            self.assertIn(word, look.COLUMN_PRIVILEGES)
+                    if "v.p" in argument:
+                        self.assertIn(
+                            f"WHEN v.p IN ({look.COLUMN_PRIVILEGE_LIST_SQL})",
+                            query,
+                        )
+                        self.assertIn("ELSE has_table_privilege(", query)
+
+    def test_the_new_portal_reads_carry_a_five_second_statement_timeout(self) -> None:
+        for argv in (
+            look.PORTAL_BILLING_ARGV,
+            look.PORTAL_DOCUMENTS_ARGV,
+            look.PORTAL_CONTROLLER_GRANTS_ARGV,
+            look.PORTAL_PLACEMENT_ARGV,
+        ):
+            with self.subTest(argv=argv[-1][-40:]):
+                self.assertIn("statement_timeout=5000", argv[5])
+                self.assertIn("default_transaction_read_only=on", argv[5])
 
     def test_grants_a_name_outside_the_fixed_pairs_is_unreadable_and_not_printed(self) -> None:
         text = self.run_answer("portal-controller-grants", "jane.SELECT|8|0")

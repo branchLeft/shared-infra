@@ -836,9 +836,9 @@ CADDY_PID: Final = re.compile(r"[1-9][0-9]{0,9}")
 # (`edge-caddy-upstreams`). Upstreams are probed by a TCP connect only, and only at IPv4 addresses
 # in `TENANT_BIND_NETWORKS` (the private networks the tenant router probes already reach); a name
 # is never resolved and a public address is never connected. At most `EDGE_PROBE_LIMIT` connects
-# run, and each site and upstream listed is bounded by `EDGE_SITE_LIMIT`.
+# run. The counts cover every upstream; the per-upstream lines stop at `EDGE_UPSTREAM_LIMIT`.
 EDGE_PROBE_LIMIT: Final = 40
-EDGE_SITE_LIMIT: Final = 200
+EDGE_UPSTREAM_LIMIT: Final = 200
 EDGE_CADDYFILE: Final = f"{EDGE_CADDY_DIR}/Caddyfile"
 # The independent uptime collector's sample directory on ops1 (`ansible/roles/status_page`, one
 # `<key>.tsv` per endpoint, a line `<unix time><TAB><1 or 0>` per probe). Read by count only.
@@ -962,7 +962,8 @@ PORTAL_DB_ARGV: Final[tuple[str, ...]] = (
 # whether the migration that added the settings, placement and history is recorded (drizzle keeps
 # the sha256 of the migration file's bytes), how many of the register's nine settings and placement
 # columns exist, whether the history table exists, and whether the tenant role holds UPDATE or
-# DELETE on it, column grants included. `to_regclass` and a `pg_roles` row give 0 for a table or
+# DELETE on it (UPDATE with column grants included; DELETE by `has_table_privilege`, since DELETE
+# is a table privilege). `to_regclass` and a `pg_roles` row give 0 for a table or
 # role that is not there, so a missing object is an answer and never an error. The second is the
 # history's row count, read only when the first says the table exists. Neither names a tenant, a
 # value or a role's password.
@@ -982,7 +983,7 @@ HISTORY_TENANT_ROLE: Final = "portal_tenant"
 _SETTINGS_COLUMN_LIST: Final = ", ".join(f"'{name}'" for name in SETTINGS_COLUMNS)
 _HISTORY_PRIVILEGE: Final = (
     "(SELECT count(*) FROM pg_roles r WHERE r.rolname = '{role}'"
-    " AND has_any_column_privilege(r.rolname, to_regclass('portal.tenant_history'), '{priv}'))"
+    " AND {function}(r.rolname, to_regclass('portal.tenant_history'), '{priv}'))"
 )
 PORTAL_SETTINGS_QUERY: Final = (
     "SELECT (SELECT count(*) FROM drizzle.__drizzle_migrations WHERE hash = '"  # noqa: S608 (constant)
@@ -996,17 +997,29 @@ PORTAL_SETTINGS_QUERY: Final = (
     " || '|' || (SELECT count(*) FROM pg_roles WHERE rolname = '"
     f"{HISTORY_TENANT_ROLE}')"
     " || '|' || "
-    + _HISTORY_PRIVILEGE.format(role=HISTORY_TENANT_ROLE, priv="UPDATE")
+    + _HISTORY_PRIVILEGE.format(
+        role=HISTORY_TENANT_ROLE, function="has_any_column_privilege", priv="UPDATE"
+    )
     + " || '|' || "
-    + _HISTORY_PRIVILEGE.format(role=HISTORY_TENANT_ROLE, priv="DELETE")
+    + _HISTORY_PRIVILEGE.format(
+        role=HISTORY_TENANT_ROLE, function="has_table_privilege", priv="DELETE"
+    )
 )
 PORTAL_HISTORY_QUERY: Final = "SELECT count(*) FROM portal.tenant_history"
 
 
-def _portal_db_argv(query: str) -> tuple[str, ...]:
-    """The fixed exec of one read: the migrations read's container, session and script shape."""
+# One statement timeout for each new portal read, in milliseconds (the server cancels a longer one).
+PORTAL_STATEMENT_MS: Final = 5000
+
+
+def _portal_db_argv(query: str, statement_ms: int | None = None) -> tuple[str, ...]:
+    """The fixed exec of one read: the migrations read's container, session and script shape.
+    A `statement_ms` adds a statement timeout to the session (the new reads pass it)."""
+    options = "-c default_transaction_read_only=on"
+    if statement_ms is not None:
+        options += f" -c statement_timeout={statement_ms}"
     script = (
-        'PGOPTIONS="-c default_transaction_read_only=on" PGPASSWORD="$POSTGRES_PASSWORD" '
+        f'PGOPTIONS="{options}" PGPASSWORD="$POSTGRES_PASSWORD" '
         "psql --username=postgres --dbname=portal --no-password --no-psqlrc -X -q -t -A "
         f'--set=ON_ERROR_STOP=1 --command="{query}"'
     )
@@ -1024,7 +1037,9 @@ PORTAL_BILLING_QUERY: Final = (
     f"{BILLING_MIGRATION_HASH}')"
     " || '|' || (SELECT count(*) FROM portal.tenant_billing)"
 )
-PORTAL_BILLING_ARGV: Final[tuple[str, ...]] = _portal_db_argv(PORTAL_BILLING_QUERY)
+PORTAL_BILLING_ARGV: Final[tuple[str, ...]] = _portal_db_argv(
+    PORTAL_BILLING_QUERY, PORTAL_STATEMENT_MS
+)
 
 # The document read (`portal-documents`): the published versions (published_at has passed) and the
 # tenants with at least one accepted version. Two counts, `|`-separated, no names.
@@ -1032,7 +1047,9 @@ PORTAL_DOCUMENTS_QUERY: Final = (
     "SELECT (SELECT count(*) FROM portal.document_version WHERE published_at <= now())"
     " || '|' || (SELECT count(DISTINCT tenant_id) FROM portal.document_acceptance)"
 )
-PORTAL_DOCUMENTS_ARGV: Final[tuple[str, ...]] = _portal_db_argv(PORTAL_DOCUMENTS_QUERY)
+PORTAL_DOCUMENTS_ARGV: Final[tuple[str, ...]] = _portal_db_argv(
+    PORTAL_DOCUMENTS_QUERY, PORTAL_STATEMENT_MS
+)
 
 # The controller role's grants on the approval tables (`portal-controller-grants`). The expected set
 # is the one the migrations and the manifest pin: SELECT on `approval`, INSERT on `controller_fact`,
@@ -1060,6 +1077,13 @@ MOVE_APPROVAL_READ_COLUMNS: Final[tuple[str, ...]] = (
     "approved_at",
     "signature",
 )
+# The privileges `has_any_column_privilege` accepts. PostgreSQL raises "unrecognized privilege type"
+# for any other name (DELETE, TRUNCATE, TRIGGER), so those are checked with `has_table_privilege`.
+PG_PRIVILEGE_NAMES: Final[tuple[str, ...]] = (
+    "SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER",
+)  # fmt: skip
+COLUMN_PRIVILEGES: Final[tuple[str, ...]] = ("SELECT", "INSERT", "UPDATE", "REFERENCES")
+COLUMN_PRIVILEGE_LIST_SQL: Final = ", ".join(f"'{name}'" for name in COLUMN_PRIVILEGES)
 _GRANT_VALUES: Final = ", ".join(
     f"('{table}', '{priv}')" for table in GRANT_TABLES for priv in GRANT_PRIVILEGES
 )
@@ -1075,10 +1099,12 @@ PORTAL_CONTROLLER_GRANTS_QUERY: Final = (
     f" AND a.attname NOT IN ({_MOVE_COLUMN_LIST})"
     f" AND has_column_privilege('{CONTROLLER_ROLE_NAME}', a.attrelid, a.attnum, 'SELECT'))"
     f" FROM (VALUES {_GRANT_VALUES}) AS v(t, p)"
-    f" WHERE has_any_column_privilege('{CONTROLLER_ROLE_NAME}', 'portal.' || v.t, v.p)"
+    f" WHERE CASE WHEN v.p IN ({COLUMN_PRIVILEGE_LIST_SQL})"
+    f" THEN has_any_column_privilege('{CONTROLLER_ROLE_NAME}', 'portal.' || v.t, v.p)"
+    f" ELSE has_table_privilege('{CONTROLLER_ROLE_NAME}', 'portal.' || v.t, v.p) END"
 )
 PORTAL_CONTROLLER_GRANTS_ARGV: Final[tuple[str, ...]] = _portal_db_argv(
-    PORTAL_CONTROLLER_GRANTS_QUERY
+    PORTAL_CONTROLLER_GRANTS_QUERY, PORTAL_STATEMENT_MS
 )
 
 # The placement read (`portal-placement`): the allocated tenants (a host or a slot), those with all
@@ -1099,7 +1125,9 @@ PORTAL_PLACEMENT_QUERY: Final = (
     " || '|' || (SELECT count(*) FROM portal.tenant_history"
     " WHERE field IN ('host', 'slot', 'image_digest'))" + _PLACEMENT_RING_SQL
 )
-PORTAL_PLACEMENT_ARGV: Final[tuple[str, ...]] = _portal_db_argv(PORTAL_PLACEMENT_QUERY)
+PORTAL_PLACEMENT_ARGV: Final[tuple[str, ...]] = _portal_db_argv(
+    PORTAL_PLACEMENT_QUERY, PORTAL_STATEMENT_MS
+)
 # The look login's read (`portal-db-look`): the portal database's migration level and counts,
 # as the read-only `look` login (control_plane_db_look_login). The login holds SELECT on the
 # migration table
@@ -2254,12 +2282,13 @@ _BACKUP_STATUS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
 _EDGET_CADDY_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "edget_caddy_state": _enum("read", "absent", "not-regular", "unreadable", "too-large"),
     "edget_caddy_sites": _INT,
-    "edget_caddy_sites_unlisted": _INT,
     "edget_caddy_upstreams": _INT,
-    "edget_caddy_site_#_name_hash": re.compile(r"[0-9a-f]{12}"),
-    "edget_caddy_site_#_upstream_#_host_hash": re.compile(r"[0-9a-f]{12}|none"),
-    "edget_caddy_site_#_upstream_#_port": re.compile(r"\d{1,5}|none"),
-    "edget_caddy_site_#_upstream_#_tcp": _enum(
+    "edget_caddy_upstreams_reachable": _INT,
+    "edget_caddy_upstreams_unreachable": _INT,
+    "edget_caddy_upstreams_unparsed": _INT,
+    "edget_caddy_upstreams_unlisted": _INT,
+    "edget_caddy_upstream_#_reachable": _enum("yes", "no"),
+    "edget_caddy_upstream_#_tcp": _enum(
         "open", "refused", "timeout", "error", "skipped", "not-ipv4", "not-private", "unparsed"
     ),
 }
@@ -2981,11 +3010,6 @@ def _tenant_answer(bind: str, port: int) -> str:
     return str(status) if str(status) in ANSWER_WORDS else "other-status"
 
 
-def _short_hash(text: str) -> str:
-    """The first 12 hex digits of the SHA-256 of a text: what a check prints for a name or host."""
-    return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()[:12]
-
-
 def _caddy_sites(text: str) -> list[tuple[str, list[str]]]:
     """Each top-level site block of a rendered Caddyfile: its label, and the upstream tokens of each
     `reverse_proxy` line inside it (a `@matcher` and the options after `{` are not upstreams).
@@ -3014,10 +3038,14 @@ def _caddy_sites(text: str) -> list[tuple[str, list[str]]]:
     return sites
 
 
+_ASCII_PORT: Final = re.compile(r"[0-9]{1,5}")
+
+
 def _split_upstream(token: str) -> tuple[str, int] | None:
-    """The host and port of one `host:port` upstream, or None when it is not that shape."""
+    """The host and port of one `host:port` upstream, or None when it is not that shape. The port
+    is ASCII digits only, 1 to 65535: `isdigit` would accept a superscript digit and then fail."""
     host, sep, port = token.rpartition(":")
-    if not sep or not port.isdigit() or not 0 < int(port) <= 65535:
+    if not sep or _ASCII_PORT.fullmatch(port) is None or not 0 < int(port) <= 65535:
         return None
     return host, int(port)
 
@@ -3051,9 +3079,9 @@ class Files:
 
     def edge_upstreams(self) -> Raw:
         """The Caddyfile's state word (code 1 absent, 2 unreadable, 3 not a regular file, 4 too
-        large), then one line per site (`site <hash of its label>`) followed by one line per
-        upstream (`upstream <hash of host> <port> <tcp word>`, or `upstream none none unparsed`).
-        The file's text is read here and never printed."""
+        large), then one bare `site` line per site block and one `upstream <tcp word>` line per
+        upstream, in file order (`upstream unparsed` for a token that is not host:port). No label,
+        host or port is returned: the text is read here and never printed."""
         try:
             info = Path(EDGE_CADDYFILE).lstat()
         except FileNotFoundError:
@@ -3070,16 +3098,15 @@ class Files:
             return Raw(2)
         budget = [EDGE_PROBE_LIMIT]
         lines: list[str] = []
-        for label, tokens in _caddy_sites(text):
-            lines.append(f"site {_short_hash(label)}")
+        for _label, tokens in _caddy_sites(text):
+            lines.append("site")
             for token in tokens:
                 parsed = _split_upstream(token)
                 if parsed is None:
-                    lines.append("upstream none none unparsed")
+                    lines.append("upstream unparsed")
                     continue
                 host, port = parsed
-                word = _tcp_word(host, port, budget)
-                lines.append(f"upstream {_short_hash(host)} {port} {word}")
+                lines.append(f"upstream {_tcp_word(host, port, budget)}")
         return Raw(0, tuple(lines))
 
     def uptime_samples(self) -> Raw:
@@ -5710,49 +5737,46 @@ def fmt_file_stat(out: Out, results: Sequence[Raw]) -> None:
         out.put(f"{prefix}_sha256", digest)
 
 
-_EDGE_SITE_LINE: Final = re.compile(r"site ([0-9a-f]{12})")
+_EDGE_SITE_LINE: Final = re.compile(r"site")
 _EDGE_UPSTREAM_LINE: Final = re.compile(
-    r"upstream ([0-9a-f]{12}|none) (\d{1,5}|none) "
-    r"(open|refused|timeout|error|skipped|not-ipv4|not-private|unparsed)"
+    r"upstream (open|refused|timeout|error|skipped|not-ipv4|not-private|unparsed)"
 )
 _EDGE_STATES: Final[Mapping[int, str]] = {1: "absent", 3: "not-regular", 4: "too-large"}
 _UPTIME_LINE: Final = re.compile(r"(\d{1,9})\|(\d{1,9})\|(\d{1,11}|none)")
 
 
 def fmt_edge_upstreams(out: Out, results: Sequence[Raw]) -> None:
-    """The edge's Caddyfile: its state, the number of site blocks, and for each listed site its
-    label's hash and each upstream's host hash, port and TCP word. Only the first
-    `EDGE_SITE_LIMIT` sites are listed; the rest are counted. A line the program did not write
-    prints nothing of itself."""
+    """The edge's Caddyfile: its state, then counts over every site and upstream (reachable is a
+    TCP connect that opened; unreachable is any other parsed upstream, including one not probed;
+    unparsed is a token that is not host:port), then per upstream in file order its reachable
+    yes or no and its TCP word. No label, host, address or port is printed. Only the first
+    `EDGE_UPSTREAM_LIMIT` upstreams are listed; the rest are counted. A line the program did not
+    write prints nothing of itself."""
     (raw,) = results
     if raw.code != 0:
         out.put("edget_caddy_state", _EDGE_STATES.get(raw.code, "unreadable"))
         return
     out.put("edget_caddy_state", "read")
-    sites = upstreams = 0
-    listing = False
-    upstream_index = 0
+    sites = 0
+    words: list[str] = []
     for line in raw.lines:
-        site = _EDGE_SITE_LINE.fullmatch(line)
-        if site is not None:
+        if _EDGE_SITE_LINE.fullmatch(line) is not None:
             sites += 1
-            listing = sites <= EDGE_SITE_LIMIT
-            upstream_index = 0
-            if listing:
-                out.put(f"edget_caddy_site_{sites}_name_hash", site[1])
             continue
         match = _EDGE_UPSTREAM_LINE.fullmatch(line)
-        if match is None or not listing:
-            continue
-        upstreams += 1
-        upstream_index += 1
-        host, port, word = match.groups()
-        out.put(f"edget_caddy_site_{sites}_upstream_{upstream_index}_host_hash", host)
-        out.put(f"edget_caddy_site_{sites}_upstream_{upstream_index}_port", port)
-        out.put(f"edget_caddy_site_{sites}_upstream_{upstream_index}_tcp", word)
+        if match is not None:
+            words.append(match[1])
+    reachable = words.count("open")
+    unparsed = words.count("unparsed")
     out.put("edget_caddy_sites", sites)
-    out.put("edget_caddy_sites_unlisted", max(0, sites - EDGE_SITE_LIMIT))
-    out.put("edget_caddy_upstreams", upstreams)
+    out.put("edget_caddy_upstreams", len(words))
+    out.put("edget_caddy_upstreams_reachable", reachable)
+    out.put("edget_caddy_upstreams_unreachable", len(words) - reachable - unparsed)
+    out.put("edget_caddy_upstreams_unparsed", unparsed)
+    out.put("edget_caddy_upstreams_unlisted", max(0, len(words) - EDGE_UPSTREAM_LIMIT))
+    for position, word in enumerate(words[:EDGE_UPSTREAM_LIMIT], start=1):
+        out.put(f"edget_caddy_upstream_{position}_reachable", "yes" if word == "open" else "no")
+        out.put(f"edget_caddy_upstream_{position}_tcp", word)
 
 
 def fmt_uptime_independent(out: Out, results: Sequence[Raw]) -> None:
