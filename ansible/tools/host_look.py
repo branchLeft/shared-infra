@@ -1109,11 +1109,16 @@ PORTAL_DOCUMENTS_ARGV: Final[tuple[str, ...]] = _portal_db_argv(
 )
 
 # The controller role's grants on the approval tables (`portal-controller-grants`). The expected set
-# is the one the migrations and the manifest pin: SELECT on `approval`, INSERT on `controller_fact`,
-# and SELECT on eight named columns of `move_approval`. The query lists each (table, privilege) the
-# role holds, table- or column-level, then the count of its readable `move_approval` columns and of
-# those outside the eight. Every word printed is a fixed identifier from these tuples.
+# is what ghost-platform commit ed6bedd6 grants, the commit the ops1 portal image is built from
+# (`control_plane_app_image` in owner_vars/ops1.yml, digest 8c6fb26c). Its migrations 0031 and 0032
+# and its manifest (`portal/data/provision/manifest.ts`, the `controllerRole` grants) agree on:
+# SELECT on `approval` (table), INSERT and SELECT on `controller_fact` (columns), and SELECT on ten
+# named columns of `move_approval` (0032 replaces 0031's eight). The query lists each (table,
+# privilege) the role holds, table- or column-level, then the count of its readable `move_approval`
+# columns and of those outside the ten. Every word printed is a fixed identifier from these tuples.
+# `PORTAL_IMAGE_DIGEST` is the digest the test holds beside this list (`test_host_look.py`).
 CONTROLLER_ROLE_NAME: Final = "portal_controller"
+PORTAL_IMAGE_DIGEST: Final = "8c6fb26c5f5a3909bfc45bed067d0a26eeade3c271e6ebe6ff69e06f731747ce"
 GRANT_TABLES: Final[tuple[str, ...]] = ("approval", "controller_fact", "move_approval")
 GRANT_PRIVILEGES: Final[tuple[str, ...]] = (
     "SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER",
@@ -1122,17 +1127,24 @@ GRANT_PAIRS: Final[tuple[str, ...]] = tuple(
     f"{table}.{priv}" for table in GRANT_TABLES for priv in GRANT_PRIVILEGES
 )
 EXPECTED_CONTROLLER_GRANTS: Final = frozenset(
-    {"approval.SELECT", "controller_fact.INSERT", "move_approval.SELECT"}
+    {
+        "approval.SELECT",
+        "controller_fact.INSERT",
+        "controller_fact.SELECT",
+        "move_approval.SELECT",
+    }
 )
 MOVE_APPROVAL_READ_COLUMNS: Final[tuple[str, ...]] = (
     "approval_id",
     "request_id",
-    "tenant_id",
-    "demo_name",
-    "state",
+    "demo_id",
+    "consent_id",
     "consent_recorded_at",
+    "consent_wording_version",
     "approved_at",
+    "expires_at",
     "signature",
+    "state",
 )
 # The privileges `has_any_column_privilege` accepts. PostgreSQL raises "unrecognized privilege type"
 # for any other name (DELETE, TRUNCATE, TRIGGER), so those are checked with `has_table_privilege`.

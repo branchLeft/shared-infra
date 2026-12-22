@@ -6879,16 +6879,31 @@ class PortalNewReadsTests(unittest.TestCase):
                 self.assertEqual(text, "portal_documents_status: unreadable\n")
 
     def test_grants_the_pinned_set_is_within_expected(self) -> None:
-        answer = "approval.SELECT,controller_fact.INSERT,move_approval.SELECT|8|0"
+        answer = (
+            "approval.SELECT,controller_fact.INSERT,controller_fact.SELECT,"
+            "move_approval.SELECT|10|0"
+        )
         text = self.run_answer("portal-controller-grants", answer)
         self.assertIn("portal_controller_grant_1: approval.SELECT\n", text)
-        self.assertIn("portal_controller_grant_3: move_approval.SELECT\n", text)
-        self.assertIn("portal_controller_grants_count: 3\n", text)
+        self.assertIn("portal_controller_grant_4: move_approval.SELECT\n", text)
+        self.assertIn("portal_controller_grants_count: 4\n", text)
         self.assertIn("portal_controller_grants_within_expected: true\n", text)
+
+    def test_the_expected_grants_are_the_ones_the_pinned_image_grants(self) -> None:
+        # The list is the one ghost-platform ed6bedd6 grants (migrations 0031-0032, manifest.ts).
+        # The digest beside it must be the one the ops1 portal image is pinned to, so a pin that
+        # moves without this list (or this list without its pin) fails here, not silently.
+        ops1 = yaml.safe_load((ROOT / "ansible/owner_vars/ops1.yml").read_text())
+        pinned = ops1["control_plane_app_image"].rsplit("sha256:", 1)[1]
+        self.assertEqual(pinned, look.PORTAL_IMAGE_DIGEST)
+        self.assertEqual(len(look.MOVE_APPROVAL_READ_COLUMNS), 10)
 
     def test_grants_an_extra_privilege_is_not_within_expected(self) -> None:
         # Red: the same read with one extra write grant on the approvals is reported, not passed.
-        answer = "approval.DELETE,approval.SELECT,controller_fact.INSERT,move_approval.SELECT|8|0"
+        answer = (
+            "approval.DELETE,approval.SELECT,controller_fact.INSERT,"
+            "controller_fact.SELECT,move_approval.SELECT|10|0"
+        )
         text = self.run_answer("portal-controller-grants", answer)
         self.assertIn("portal_controller_grants_within_expected: false\n", text)
 
