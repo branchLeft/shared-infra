@@ -3979,6 +3979,40 @@ class JournalHealthTests(unittest.TestCase):
         self.assertEqual(got["journal_health_runs"], "0")
         self.assertNotIn("journal_health_last_run", got)
 
+    def test_an_idle_run_is_counted_as_idle_and_is_not_a_recorded_run(self) -> None:
+        # The collector's only line of a run that found no tenant placed: it exits 0 and writes no
+        # `run done` line, so the run used to be invisible to the look.
+        line = "branchleft-health-collect: the portal places no tenant on a host: nothing to read"
+        idle = (line,) * 3
+        got = _fields("journal-health", runner=_collector_runner(idle))
+        self.assertEqual(got["journal_health_idle_runs"], "3")
+        self.assertEqual(got["journal_health_runs"], "0")
+        self.assertRegex(
+            got["journal_health_last_idle_run"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$"
+        )
+        self.assertNotIn("journal_health_last_run", got)
+
+    def test_an_idle_run_line_with_anything_more_is_not_counted(self) -> None:
+        line = "branchleft-health-collect: the portal places no tenant on a host: nothing to read"
+        odd = (
+            f"{line} {TENANT}",
+            "the portal places no tenant on a host: nothing to read",
+        )
+        got = _fields("journal-health", runner=_collector_runner(odd))
+        self.assertEqual(got["journal_health_idle_runs"], "0")
+        self.assertNotIn("journal_health_last_idle_run", got)
+        self.assertNotIn(TENANT, look.run_check("journal-health", _collector_runner(odd)))
+
+    def test_a_run_with_tenants_and_an_idle_run_are_counted_apart(self) -> None:
+        mixed = (
+            "health: run done: recorded=3 unknown=0 left_out=0 failed=0",
+            "branchleft-health-collect: the portal places no tenant on a host: nothing to read",
+        )
+        got = _fields("journal-health", runner=_collector_runner(mixed))
+        self.assertEqual(got["journal_health_runs"], "1")
+        self.assertEqual(got["journal_health_idle_runs"], "1")
+        self.assertEqual(got["journal_health_last_recorded"], "3")
+
     def test_a_run_line_that_is_not_exactly_the_collectors_is_not_a_run(self) -> None:
         odd = (
             f"health: run done: recorded={TENANT} unknown=0 left_out=0 failed=0",

@@ -1841,6 +1841,8 @@ def _journal_schema(prefix: str, *, ssh: bool = False) -> dict[str, re.Pattern[s
 _HEALTH_RUN_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "journal_health_runs": _INT,
     "journal_health_last_run": _TS,
+    "journal_health_idle_runs": _INT,
+    "journal_health_last_idle_run": _TS,
     "journal_health_last_recorded": _INT,
     "journal_health_last_unknown": _INT,
     "journal_health_last_left_out": _INT,
@@ -4204,6 +4206,11 @@ _HEALTH_RUN: Final = re.compile(
     r"health: run done: recorded=(\d{1,6}) unknown=(\d{1,6}) left_out=(\d{1,6}) "
     r"failed=(\d{1,6})\Z"
 )
+# A run that found no tenant placed: the program exits 0 and writes this one line, and no `run done`
+# line. Fixed text, matched to its end, so a line with anything more after it is not a run.
+_HEALTH_IDLE: Final = re.compile(
+    r"branchleft-health-collect: the portal places no tenant on a host: nothing to read\Z"
+)
 # The collector's per-tenant line: `recorded read`, or `recorded unknown: <reason>` (the reason is
 # free text from the portal and is never read out). The name is counted, never printed.
 _HEALTH_TENANT: Final = re.compile(
@@ -4227,6 +4234,10 @@ def fmt_journal_health(out: Out, results: Sequence[Raw]) -> None:
     entries = _journal_entries(raw)
     runs = [(moment, match) for moment, text in entries if (match := _HEALTH_RUN.search(text))]
     out.put("journal_health_runs", len(runs))
+    idle = [moment for moment, text in entries if _HEALTH_IDLE.search(text)]
+    out.put("journal_health_idle_runs", len(idle))
+    if idle:
+        out.put("journal_health_last_idle_run", idle[-1].strftime("%Y-%m-%dT%H:%M:%SZ"))
     out.put(
         "journal_health_tenants_recorded",
         sum(1 for _, text in entries if _HEALTH_TENANT.search(text)),
