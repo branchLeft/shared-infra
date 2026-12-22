@@ -345,17 +345,41 @@ CASES: tuple[Case, ...] = (
     Case("B refused: a lookalike ending in .evil.test", SUBMIT_USER, f"hello@{SITES}.evil.test", False),
     Case("C: a domain outside sites, from its own account", OUTSIDE_ACCOUNT, f"hello@{OTHER}", True),
 )
+# Sent only after the rule is in place: the other.test account claiming a name under sites.
+BORROW = Case("borrow: other.test's account sends as a name under sites", OUTSIDE_ACCOUNT, f"hello@alice.{SITES}", False)
 
 
-def judge_case(case: Case, accepted: bool, signatures: Sequence[Verification]) -> str:
-    """One line for the results table: what happened to the message and what its signature says."""
+def judge_case(accepted: bool, reply: str, signatures: Sequence[Verification]) -> str:
+    """One line for the results table: the server's reply, then what the signature says."""
     if not accepted:
-        return "refused at MAIL FROM" if not case.expect_accepted else "UNEXPECTED refusal"
+        return f"refused: {reply}"
     if not signatures:
         return "accepted; no DKIM-Signature header"
     return "accepted; " + "; ".join(
         f"{item.status} d={item.domain} s={item.selector} ({item.reason})" for item in signatures
     )
+
+
+def sign_domain_rule(shipped: Mapping[str, Any]) -> dict[str, Any]:
+    """SenderAuth.dkimSignDomain: the sites domain for the submission account's sub-names, else the shipped rule."""
+    ours = {
+        "if": f"authenticated_as == '{SUBMIT_USER}' && (sender_domain == '{SITES}' || ends_with(sender_domain, '.{SITES}'))",
+        "then": f"'{SITES}'",
+    }
+    shipped_match = dict(shipped["match"])
+    ordered: dict[str, Any] = {"0": ours}
+    for index, key in enumerate(sorted(shipped_match, key=int), start=1):
+        ordered[str(index)] = shipped_match[key]
+    return {"match": ordered, "else": shipped["else"]}
+
+
+def message_id_of(raw: str) -> str:
+    """The Message-ID of a raw message, without its angle brackets."""
+    headers, _ = split_message(raw)
+    for name, value in headers:
+        if name.strip().lower() == "message-id":
+            return value.strip().strip("<>")
+    return ""
 
 
 # --- Live: docker, JMAP, sink and submission ------------------------------------------------------
@@ -541,25 +565,54 @@ class Lab:
         message = "the sink did not start listening"
         raise RefusedError(message)
 
-    def submit(self, cases: Sequence[Case], passwords: Mapping[str, str], messages: Mapping[str, str]) -> list[dict[str, Any]]:
-        """Submit each case over implicit TLS as its account; the helper prints one result per case."""
-        jobs = []
-        for case in cases:
-            label = "outside" if case.account == OUTSIDE_ACCOUNT else "submit"
-            jobs.append({
-                "label": case.label, "user": case.account, "password": passwords[label],
-                "mail_from": case.mail_from, "message": messages[case.label],
-            })  # fmt: skip
-        out = self.helper("submit", json.dumps({"host": STALWART_IP, "port": SUBMISSION_PORT, "jobs": jobs}).encode(), timeout=300)
-        return [json.loads(line) for line in out.splitlines() if line.strip()]
+    def read_sender_auth(self) -> dict[str, Any]:
+        """The SenderAuth singleton's dkimSignDomain as this server ships it."""
+        found = self.jmap([["x:SenderAuth/get", {"ids": ["singleton"]}, "g"]])[0][1]["list"][0]
+        return {"dkimSignDomain": found["dkimSignDomain"]}
 
-    def collect(self, expected: int, seconds: int = 120) -> list[dict[str, Any]]:
-        """The raw messages the sink has accepted, once `expected` have arrived or time runs out."""
+    def set_sign_domain(self, shipped: Mapping[str, Any]) -> dict[str, Any]:
+        """Write the sites rule on SenderAuth, restart so it loads, and read back what the server stored."""
+        rule = sign_domain_rule(shipped["dkimSignDomain"])
+        written = self.jmap([["x:SenderAuth/set", {"update": {"singleton": {"dkimSignDomain": rule}}}, "w"]])
+        if written[0][1].get("notUpdated"):
+            message = f"SenderAuth refused the rule: {written[0][1]['notUpdated']}"
+            raise RefusedError(message)
+        self.require(self.docker(["restart", STALWART_NAME]), "restart to load the sign rule")
+        self.wait_for_jmap()
+        return {"dkimSignDomain": self.read_sender_auth()["dkimSignDomain"]}
+
+    def run_phase(self, phase: str, cases: Sequence[Case], passwords: Mapping[str, str], now: str) -> list[dict[str, Any]]:
+        """Submit each case once as its account. Returns one record per case: reply, Message-ID and raw text."""
+        jobs: list[dict[str, Any]] = []
+        records: list[dict[str, Any]] = []
+        for case in cases:
+            text, message_id = build_message(case.mail_from, now)
+            label = "outside" if case.account == OUTSIDE_ACCOUNT else "submit"
+            jobs.append({"label": case.label, "user": case.account, "password": passwords[label],
+                         "mail_from": case.mail_from, "message": text})  # fmt: skip
+            records.append({"phase": phase, "label": case.label, "mail_from": case.mail_from,
+                            "message_id": message_id, "text": text})  # fmt: skip
+        out = self.helper("submit", json.dumps({"host": STALWART_IP, "port": SUBMISSION_PORT, "jobs": jobs}).encode(), timeout=600)
+        replies = [json.loads(line) for line in out.splitlines() if line.strip()]
+        if len(replies) != len(records):
+            message = f"{phase}: the helper answered {len(replies)} of {len(records)} submissions"
+            raise RefusedError(message)
+        for record, reply in zip(records, replies, strict=True):
+            record["accepted"] = bool(reply["ok"])
+            record["reply"] = reply["reply"]
+        return records
+
+    def collect(self, expected: int, seconds: int = 180) -> dict[str, str]:
+        """Raw text of every message the sink has accepted, keyed by Message-ID, once `expected` arrived."""
         deadline = time.monotonic() + seconds
-        found: list[dict[str, Any]] = []
+        found: dict[str, str] = {}
         while time.monotonic() < deadline:
             text = self.docker(["logs", SINK_NAME]).stdout.decode("utf-8", "replace")
-            found = [json.loads(line) for line in text.splitlines() if line.startswith("{") and '"raw_b64"' in line]
+            found = {}
+            for line in text.splitlines():
+                if line.startswith("{") and '"raw_b64"' in line:
+                    raw = base64.b64decode(json.loads(line)["raw_b64"]).decode("latin-1")
+                    found[message_id_of(raw)] = raw
             if len(found) >= expected:
                 break
             time.sleep(2)
@@ -578,17 +631,16 @@ class Lab:
         return notes
 
 
-def messages_for(cases: Sequence[Case], now: str) -> dict[str, str]:
-    """A plain message for each case. The Message-ID is fresh so no two runs collide."""
-    out: dict[str, str] = {}
-    for case in cases:
-        domain = case.mail_from.rsplit("@", 1)[1]
-        out[case.label] = (
-            f"From: {case.mail_from}\r\nTo: {RCPT}\r\nSubject: signing-key-spike\r\n"
-            f"Date: {now}\r\nMessage-ID: <{uuid.uuid4().hex}@{domain}>\r\n\r\n"
-            f"A plain test message.\r\n"
-        )
-    return out
+def build_message(mail_from: str, now: str) -> tuple[str, str]:
+    """A plain message with a fresh Message-ID; returns (text, Message-ID)."""
+    domain = mail_from.rsplit("@", 1)[1]
+    message_id = f"{uuid.uuid4().hex}@{domain}"
+    text = (
+        f"From: {mail_from}\r\nTo: {RCPT}\r\nSubject: signing-key-spike\r\n"
+        f"Date: {now}\r\nMessage-ID: <{message_id}>\r\n\r\n"
+        "A plain test message.\r\n"
+    )
+    return text, message_id
 
 
 def run_live(openssl: str, log_out: str = "") -> int:
@@ -600,28 +652,39 @@ def run_live(openssl: str, log_out: str = "") -> int:
     check_disk(str(Path.home()), MIN_FREE_GIB)
     image = pinned_stalwart_image(COMPOSE_FILE.read_text(encoding="utf-8"))
     lab = Lab(image, openssl)
+    key: tuple[int, int] = (0, 0)
     try:
         lab.start()
         setup = lab.configure()
-        lab.start_sink()
-        messages = messages_for(CASES, formatdate(localtime=False, usegmt=True))
-        results = lab.submit(CASES, setup["passwords"], messages)
-        accepted_count = sum(1 for case in CASES if case.expect_accepted)
-        raw = lab.collect(accepted_count)
-        by_from = {item["mail_from"]: item for item in raw}
         key = setup["key"]
-        report: list[dict[str, Any]] = []
-        for case, result in zip(CASES, results, strict=True):
-            item = by_from.get(case.mail_from)
+        lab.start_sink()
+        now = formatdate(localtime=False, usegmt=True)
+        before = lab.run_phase("before", CASES, setup["passwords"], now)
+        shipped = lab.read_sender_auth()
+        print(json.dumps({"SenderAuth_shipped": shipped}, sort_keys=True))
+        stored = lab.set_sign_domain(shipped)
+        print(json.dumps({"SenderAuth_stored": stored}, sort_keys=True))
+        after = lab.run_phase("after", (*CASES, BORROW), setup["passwords"], now)
+        accepted_total = sum(1 for record in before + after if record["accepted"])
+        raw_by_id = lab.collect(accepted_total)
+        for record in before + after:
             signatures: list[Verification] = []
-            if item is not None:
-                text = base64.b64decode(item["raw_b64"]).decode("latin-1")
-                signatures = verify_signature(text, key, SITES, SELECTOR)
-            accepted = bool(result["ok"])
-            report.append({"label": case.label, "mail_from": case.mail_from, "submit": result,
-                           "judgement": judge_case(case, accepted, signatures)})  # fmt: skip
-        for line in report:
-            print(json.dumps(line, sort_keys=True))
+            raw = raw_by_id.get(record["message_id"]) if record["accepted"] else None
+            if raw is not None:
+                signatures = verify_signature(raw, key, SITES, SELECTOR)
+            print(json.dumps({"phase": record["phase"], "label": record["label"], "mail_from": record["mail_from"],
+                              "reply": record["reply"], "judgement": judge_case(record["accepted"], record["reply"], signatures)},
+                             sort_keys=True))  # fmt: skip
+        # Live refusal check: change one body byte of the signed A message from the after phase and verify again.
+        a_after = next(r for r in after if r["label"] == CASES[1].label)
+        signed = raw_by_id.get(a_after["message_id"], "")
+        tampered = signed.replace("A plain test message.", "B plain test message.", 1)
+        if not signed or tampered == signed:
+            message = "the signed A message was not captured for the tamper check"
+            raise RefusedError(message)
+        outcome = verify_signature(tampered, key, SITES, SELECTOR)
+        print(json.dumps({"tamper_check": "one body byte changed in the signed A message",
+                          "judgement": judge_case(True, "", outcome)}, sort_keys=True))
         return 0
     finally:
         if log_out:
@@ -629,9 +692,6 @@ def run_live(openssl: str, log_out: str = "") -> int:
             Path(log_out).write_bytes(logs.stdout + logs.stderr)
         for note in lab.cleanup():
             print(note)
-
-
-# --- Helper modes: the code that runs inside the throwaway containers -----------------------------
 
 
 def helper_jmap() -> int:

@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 
 import signing_key_spike as s
 
@@ -197,16 +198,40 @@ class GuardTests(unittest.TestCase):
 
 
 class JudgementTests(unittest.TestCase):
-    def test_refused_case_reads_as_refused(self) -> None:
-        case = next(c for c in s.CASES if not c.expect_accepted)
-        self.assertEqual(s.judge_case(case, False, []), "refused at MAIL FROM")
+    def test_refused_case_shows_the_servers_reply(self) -> None:
+        line = s.judge_case(False, "550 5.7.1 Sender address not allowed.", [])
+        self.assertEqual(line, "refused: 550 5.7.1 Sender address not allowed.")
 
     def test_unsigned_accepted_case_says_so(self) -> None:
-        case = next(c for c in s.CASES if c.expect_accepted)
-        self.assertEqual(s.judge_case(case, True, []), "accepted; no DKIM-Signature header")
+        self.assertEqual(s.judge_case(True, "250 accepted", []), "accepted; no DKIM-Signature header")
 
     def test_bootstrap_password_is_read_from_log(self) -> None:
         self.assertEqual(s.parse_bootstrap_password("x\n   password: abc123\n"), "abc123")
+
+
+class SignDomainRuleTests(unittest.TestCase):
+    SHIPPED: dict[str, Any] = {
+        "match": {"0": {"if": "is_local_domain(sender_domain) && !is_empty(authenticated_as)", "then": "sender_domain"}},
+        "else": "false",
+    }
+
+    def test_sites_rule_comes_first_and_keeps_the_shipped_branch(self) -> None:
+        rule = s.sign_domain_rule(self.SHIPPED)
+        self.assertEqual(rule["match"]["0"]["then"], f"'{s.SITES}'")
+        self.assertIn(f"authenticated_as == '{s.SUBMIT_USER}'", rule["match"]["0"]["if"])
+        self.assertEqual(rule["match"]["1"], self.SHIPPED["match"]["0"])
+        self.assertEqual(rule["else"], "false")
+
+    def test_rule_covers_the_domain_and_only_its_sub_names(self) -> None:
+        condition = s.sign_domain_rule(self.SHIPPED)["match"]["0"]["if"]
+        self.assertIn(f"sender_domain == '{s.SITES}'", condition)
+        self.assertIn(f"ends_with(sender_domain, '.{s.SITES}')", condition)
+
+
+class MessageIdTests(unittest.TestCase):
+    def test_message_id_is_read_without_brackets(self) -> None:
+        text, message_id = s.build_message(f"hello@{s.SITES}", "Mon, 21 Dec 2026 10:00:00 +0000")
+        self.assertEqual(s.message_id_of(text), message_id)
 
 
 if __name__ == "__main__":
