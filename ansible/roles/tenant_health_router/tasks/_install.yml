@@ -334,6 +334,9 @@
 - name: Hold the refusal text for the playbook's post-tasks
   ansible.builtin.set_fact:
     tenant_health_router_refusal_text: >-
-      {% for i in tenant_health_router_dead %}Router {{ i + 1 }} of {{ tenant_health_router_claims | length }}: {{ tenant_health_router_after.results[i].stdout.splitlines() | join('; ') }}; {% endfor %}reason: {{ tenant_health_router_refusal_reason }}.
+      {% for i in tenant_health_router_dead %}Router {{ i + 1 }} of
+      {{ tenant_health_router_claims | length }}:
+      {{ tenant_health_router_after.results[i].stdout.splitlines() | join('; ') }};
+      {% endfor %}reason: {{ tenant_health_router_refusal_reason }}.
   when: tenant_health_router_dead | default([]) | length > 0
   no_log: true
