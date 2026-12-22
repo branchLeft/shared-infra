@@ -20,6 +20,7 @@
         mode: '0755'
       loop:
         - '{{ backup_restore_proof_state_dir }}'
+        - '{{ backup_restore_proof_state_dir }}/bin'
         - '{{ backup_restore_proof_tree }}'
       loop_control:
         label: '{{ item }}'
@@ -68,15 +69,36 @@
         group: root
         mode: '0755'
 
+    # Some of the proof's own docker lines send stderr to /dev/null, so a failure there
+    # ends the run silently. The wrapper below keeps each docker call's stderr in a log,
+    # and the failure step shows it. The real docker is found first, so the wrapper calls
+    # it by path and never finds itself.
+    - name: Find the docker binary the proof calls
+      when: not ansible_check_mode
+      ansible.builtin.shell: command -v docker
+      register: backup_restore_docker_path
+      changed_when: false
+
+    - name: Place the docker wrapper that keeps each call's stderr
+      when: not ansible_check_mode
+      ansible.builtin.template:
+        src: docker-wrapper.py.j2
+        dest: '{{ backup_restore_proof_state_dir }}/bin/docker'
+        owner: root
+        group: root
+        mode: '0755'
+
     # The proof's whole run is one command. Its output goes to a log, so a failure
     # shows the tail of the log in the run, not an empty step. `creates` makes a
-    # second converge skip the proof once it has passed.
+    # second converge skip the proof once it has passed. The wrapper directory comes
+    # first on PATH, so every docker call the proof makes goes through the wrapper.
     - name: Run the restore proof
       when: not ansible_check_mode
       ansible.builtin.shell: >-
         sh '{{ backup_restore_proof_tree }}/{{ backup_restore_proof_script_path }}' > '{{ backup_restore_proof_log }}' 2>&1
       environment:
         PYTHON: '{{ backup_restore_proof_state_dir }}/drill_one_row.py'
+        PATH: '{{ backup_restore_proof_state_dir }}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
       args:
         creates: '{{ backup_restore_proof_passed }}'
       register: backup_restore_proof
@@ -89,10 +111,20 @@
       register: backup_restore_proof_tail
       changed_when: false
 
+    # The docker stderr log holds the stderr of every docker call the proof made, including
+    # the calls whose stderr the proof discards. Its values are per run: container names,
+    # network and volume names, and the errors the server returned.
+    - name: Show the end of the docker stderr log when the proof failed
+      when: not ansible_check_mode and backup_restore_proof.rc | default(0) != 0
+      ansible.builtin.command: tail -n 200 '{{ backup_restore_proof_state_dir }}/docker-stderr.log'
+      register: backup_restore_docker_tail
+      changed_when: false
+      failed_when: false
+
     - name: Stop when the proof failed
       when: not ansible_check_mode and backup_restore_proof.rc | default(0) != 0
       ansible.builtin.fail:
-        msg: 'The restore proof failed (exit {{ backup_restore_proof.rc }}). Tail of its log: {{ backup_restore_proof_tail.stdout }}'
+        msg: 'The restore proof failed (exit {{ backup_restore_proof.rc }}). Tail of its log: {{ backup_restore_proof_tail.stdout }} Docker stderr of its calls (tail): {{ backup_restore_docker_tail.stdout | default("", true) }}'
 
     # Only the run that passed in this converge marks it. A second converge skips the proof
     # (creates), so the result is not "changed" and this touch must not run then either:

@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+# Docker wrapper for the restore proof, placed first on the proof's PATH. Some of the
+# proof's own docker lines send stderr to /dev/null, so a failure there ends the run
+# with no message. This wrapper runs the real docker, appends the stderr of each call
+# to a log in the proof's state directory, then writes that stderr back and returns
+# the exit status unchanged. It logs stderr only, never the arguments.
+import os
+import subprocess
+import sys
+
+REAL_DOCKER: str = "{{ backup_restore_docker_path.stdout }}"
+STATE_DIR: str = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+LOG_PATH: str = os.path.join(STATE_DIR, "docker-stderr.log")
+
+
+def main() -> int:
+    done = subprocess.run([REAL_DOCKER, *sys.argv[1:]], stderr=subprocess.PIPE, check=False)
+    captured: str = done.stderr.decode(errors="replace")
+    subcommand: str = sys.argv[1] if len(sys.argv) > 1 else ""
+    with open(LOG_PATH, "a", encoding="utf-8") as log:
+        log.write(f"--- docker {subcommand} exit={done.returncode}\n")
+        log.write(captured)
+    sys.stderr.write(captured)
+    return done.returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())
