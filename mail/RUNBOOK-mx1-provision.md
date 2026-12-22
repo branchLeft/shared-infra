@@ -243,18 +243,22 @@ If the import has not run at all, 443 lands in the same `pulumi up` that opens
 Let's Encrypt production (`ACME_DIRECTORY`, line 124).
 
 **Not verified here:** the live server was not read for this record. The
-reconcile step named above sets the provider to this value on every run, so the
-live server can differ from main only between a change made by hand and the next
-run.
+reconcile step named above runs only when the configure program is run, and that
+happens on request, not on a schedule (`ansible/roles/mail_reconcilers/README.md`).
+So the live server matches main only as of the last configure run: a change merged
+to main, or a change made by hand, stays as it is until the next one.
 
 **`_acme-challenge.mx1`:** under the TLS-ALPN-01 configuration above, the
-challenge is answered on port 443 and reads no DNS record, so this name is not
-needed by mx1's issuance. `hetzner/dns/zone.json` defines no record called
-`_acme-challenge.mx1`. The name appears only in that file's `probe_names` list
-(line 195). A DNS change to the zone therefore cannot remove a record that mx1's
-TLS-ALPN-01 challenge reads, as long as main's configuration is what runs. The
-separate port-80 HTTP-01 issuer for the shim is a different certificate; see
-"ACME coexistence" below.
+challenge is answered on port 443 and reads no `_acme-challenge` TXT record, so
+this name is not needed by mx1's issuance. `hetzner/dns/zone.json` defines no
+record called `_acme-challenge.mx1`. The name appears only in that file's
+`probe_names` list (line 195). Adding or removing that name therefore cannot break
+mx1's issuance, as long as main's configuration is what runs. Issuance still
+depends on the zone in two other ways: the certificate authority finds mx1 through
+its address records (A and AAAA), and it checks any CAA record that applies to the
+name (`zone.json` holds none today). A zone change that alters either can stop a
+renewal. The separate port-80 HTTP-01 issuer for the shim is a different
+certificate; see "ACME coexistence" below.
 
 ## Mailbox provisioning script: design notes
 
