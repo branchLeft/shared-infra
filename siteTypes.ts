@@ -53,6 +53,8 @@ export interface EdgeSite {
   publicPaths?: string[];
   /** See siteTypes.comments.md, block 12. */
   publicReadOnlyPaths?: string[];
+  /** See siteTypes.comments.md, block 19. */
+  refusedPaths?: string[];
   /** See siteTypes.comments.md, block 13. */
   probePath?: string;
   /** One literal path of a site that exists only to receive signed callbacks from an outside sender. See siteTypes.comments.md, block 14. */

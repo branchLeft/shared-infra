@@ -136,6 +136,8 @@ export const sites: EdgeSite[] = [
     // Branding files the login pages show. Zitadel takes an upload on the same
     // prefix, so only a read is forwarded.
     publicReadOnlyPaths: ['/assets/v1/*'],
+    // Accounts are made by the portal, never by the service's own sign-up forms.
+    refusedPaths: ['/ui/login/register', '/ui/login/register/*', '/ui/login/externaluser/*'],
     // The root is answered 404 by the edge, so the uptime probe reads the one
     // document both applications fetch before every sign-in.
     probePath: '/.well-known/openid-configuration',

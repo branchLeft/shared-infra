@@ -616,6 +616,15 @@ and takes an authenticated write (the sign-in service's branding files); it need
 `publicPaths`. A site cannot also be a webhook or a signed object gateway, which already
 admit only their own paths.
 
+`refusedPaths` names what stays closed under a listed prefix, for a page the service serves
+there and the estate does not use: an exception to the list, never a list of its own. Each
+entry must lie inside a `publicPaths` prefix and may not cover a whole entry, or the render
+fails. For the sign-in service it is the service's own sign-up forms (`/ui/login/register`
+with everything below it, and `/ui/login/externaluser/*`): the portal makes accounts, so
+nothing links to them. The sign-in page can still draw a sign-up form in answer to its own
+request, but the form is sent to a refused path. The newer login pages (`/ui/v2/login`) are
+not listed at all.
+
 The shipped list, for the sign-in service: the discovery document (`/.well-known/*`), the
 OIDC endpoints including the key set (`/oauth/v2/*`, `/oidc/v1/*`), the login pages with
 their static files (`/ui/login/*`), the two health probes (`/debug/healthz`, `/debug/ready`),
@@ -627,7 +636,7 @@ Placement: after the throttle and the CrowdSec bouncer, before AppSec and the up
 a probe of a refused path counts against its address (CrowdSec's admin-interface scenario
 reads a 404 on an admin-looking path) and never reaches a WAF or the service. Two answers, in this order: 400 for a
 `.` or `..` segment in the request as it arrived, written literally or percent-encoded,
-with the separator also literal or `%2F`; then 404 for an unlisted path. The dot-segment
+with the separator also literal or `%2F`; then 404 for a refused path and for an unlisted one. The dot-segment
 rule exists because Caddy matches `path` with dot segments resolved and proxies the path as
 sent (the gateway section above), so such a request could be judged on one path and read
 as another. No sign-in request carries a dot segment. The matchers were run in a stock Caddy 2 with a stand-in upstream and raw requests (an admin path, a case-changed one, a doubled slash, literal, encoded and `%2F`-joined dot segments, a listed path carrying an admin path in its query): every unlisted path got 404, every dot-segment form 400, every listed path was forwarded. Caddy's `path` matcher is

@@ -799,6 +799,7 @@ id.publicpress.co.uk {
 	tls {
 		protocols tls1.2 tls1.3
 	}
+	@refused_paths path /ui/login/register /ui/login/register/* /ui/login/externaluser/*
 	@not_public {
 		not path /.well-known/* /oauth/v2/* /oidc/v1/* /ui/login/* /debug/healthz /debug/ready
 		not {
@@ -851,6 +852,7 @@ id.publicpress.co.uk {
 		}
 		crowdsec
 		respond @public_dot_segments 400
+		respond @refused_paths 404
 		respond @not_public 404
 		appsec
 		respond @ghost_setup 403
