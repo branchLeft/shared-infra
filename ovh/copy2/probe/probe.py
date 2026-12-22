@@ -20,7 +20,13 @@ from pathlib import Path
 from typing import Any
 
 from probe_checks import TITLES, Probe, Target
-from probe_preflight import PreflightError, Send, check_role_read, urllib_send
+from probe_preflight import (
+    PreflightError,
+    Send,
+    check_role_read,
+    read_stack_role,
+    urllib_send,
+)
 from probe_report import (
     EXPECTED_CODES,
     CheckResult,
@@ -49,6 +55,7 @@ BUCKET_KIND = "ovh:CloudStorageObjectBucket"
 REGION = "uk"
 DESTROY_ATTEMPTS = 3
 DESTROY_PAUSE = 20.0
+STACK_TS = Path(__file__).resolve().parent.parent / "stack.ts"
 PHASE_STARTED = "started"
 PHASE_READY = "stack-ready"
 
@@ -218,7 +225,7 @@ def up(ctx: Context) -> int:
     # Before any marker or stack: a refused read creates nothing, so destroy
     # correctly reports that the probe never started.
     try:
-        check_role_read(ctx.send, ctx.environ)
+        check_role_read(ctx.send, ctx.environ, read_stack_role(STACK_TS))
     except PreflightError as exc:
         ctx.out(f"::error::{exc}")
         return 1
