@@ -49,8 +49,8 @@ A push, a scheduled start or a manual run reads the clock when it starts: the da
 follow-on deliver at night like a day one: `night_problem` returns None for them. With it False,
 a push or a scheduled start at night is read, printed and green, and delivers nothing: `switch` is
 `off` and the summary says why. A night merge is then carried by the next push, or by a scheduled
-day start unless the hold described under the backstop applies, since main's tip is what a release
-delivers. A manual run by a person is unaffected by `NIGHT_DELIVERY`: it keeps the sweep rule below.
+day start unless the hold described under the backstop applies, since a release delivers the commit its run
+started on, and the follow-on starts the newer tip when main has moved on. A manual run by a person is unaffected by `NIGHT_DELIVERY`: it keeps the sweep rule below.
 
 `NIGHT_DELIVERY` is `not GO_LIVE`, the one switch in `go_live.py`. Going live (owner only) makes it
 False, and the gate holds every changed host for the owner's approval (`release_gate.md`).

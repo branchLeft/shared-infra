@@ -427,7 +427,12 @@ class HbaDeliveryTests(unittest.TestCase):
         task = self.by_name[DELIVER_RULES]
         copy = _section(task, "ansible.builtin.copy")
         self.assertIs(copy.get("backup"), True)
-        self.assertEqual(copy["src"], "stack/{{ control_plane_hba_file }}")
+        # The source is the stack's own rules, or those plus the controller's one rule while the
+        # controller's switch is on (test_controller_socket.py); the destination never changes.
+        self.assertEqual(copy["src"], "{{ control_plane_hba_source }}")
+        self.assertEqual(
+            copy["dest"], "{{ control_plane_project_dir }}/{{ control_plane_hba_file }}"
+        )
         self.assertEqual(task.get("register"), "control_plane_hba_delivery")
         self.assertNotIn("changed_when", task)
         self.assertNotIn("when", task)

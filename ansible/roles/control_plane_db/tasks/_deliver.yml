@@ -192,7 +192,7 @@
               ansible.builtin.file:
                 path: '{{ item.staged }}'
                 state: absent
-              loop: '{{ control_plane_db_new_logins }}'
+              loop: '{{ control_plane_db_principal_logins }}'
               loop_control:
                 label: '{{ item.staged_name }}'
 

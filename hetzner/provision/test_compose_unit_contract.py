@@ -83,6 +83,11 @@ CONTRACT_DOES_NOT_REACH: dict[str, str] = {
         "database host. Same shape as website: committed in that repository, "
         "deployed through the wrapper, unread here."
     ),
+    "export-bundler": (
+        "The export bundler: its source is branchLeft/ghost-platform's services/export-bundler, "
+        "vendored under ansible/roles/export_bundler and run by that role. Nothing committed here "
+        "is a Compose file for it, so nothing here sees whether it declares a health signal."
+    ),
     "blog": (
         "One instance per tenant, rendered by branchLeft/ghost-platform's "
         "infra/tenant/compose.ts and never committed as a Compose file at all, "
