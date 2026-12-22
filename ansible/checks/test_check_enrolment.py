@@ -23,6 +23,7 @@ from check_enrolment import (
     HOST_AGE_IDENTITY_KEY,
     HOST_TLS_HOSTS,
     HOST_TLS_KEY,
+    IDENTITY_SWITCH_KEY,
     JUMP_HOSTS,
     JUMP_VARS,
     MAIL_COLLECTOR_KEYS,
@@ -1721,6 +1722,7 @@ class Sabotage(unittest.TestCase):
                     DEMO_LIFECYCLE_BROKER_URL_KEY,
                     HEALTH_COLLECTOR_HOSTS_KEY,
                     HOST_AGE_IDENTITY_KEY,
+                    IDENTITY_SWITCH_KEY,
                     "pull_trigger_steps",
                     *RING_CONTROLLER_TEXT_KEYS,
                     *PROVISIONING_CONTROLLER_TEXT_KEYS,
@@ -1742,6 +1744,26 @@ class Sabotage(unittest.TestCase):
     # The identity hostnames are a mapping of exactly the four names, each text. A fifth name, a
     # missing name or a non-text value is refused by name, so the identity step never gets a
     # configuration the role's pattern check would have to catch.
+    def test_r10_ops1_may_omit_the_identity_switch_and_it_must_be_a_bool(self) -> None:
+        self._edit("owner_vars/ops1.yml", "control_plane_identity_enabled: true\n", "")
+        self.assertEqual(check(self.root), [])
+        self._reset()
+        self._edit(
+            "owner_vars/ops1.yml",
+            "control_plane_identity_enabled: true\n",
+            "control_plane_identity_enabled: 'yes'\n",
+        )
+        self._assert_one("R10 owner_vars/ops1.yml: control_plane_identity_enabled must be a bool")
+
+    def test_r10_the_identity_switch_is_ops1s_alone(self) -> None:
+        for host in ("edge1", "edget"):
+            with self.subTest(host=host):
+                self._reset()
+                path = self.ansible / "owner_vars" / f"{host}.yml"
+                text = path.read_text(encoding="utf-8")
+                path.write_text(text + f"{IDENTITY_SWITCH_KEY}: true\n", encoding="utf-8")
+                self._assert_one(f"R10 owner_vars/{host}.yml: must hold")
+
     def test_r10_ops1_identity_hostnames_must_be_four_text_names(self) -> None:
         self._edit(
             "owner_vars/ops1.yml",
@@ -1866,6 +1888,7 @@ class Sabotage(unittest.TestCase):
                         CONTROL_PLANE_PROVISIONING_KEY,
                         HEALTH_COLLECTOR_HOSTS_KEY,
                         HOST_AGE_IDENTITY_KEY,
+                        IDENTITY_SWITCH_KEY,
                     )
                 )
                 | RING_CONTROLLER_OPTIONAL_TEXT_KEYS
