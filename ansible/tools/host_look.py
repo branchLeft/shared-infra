@@ -1101,7 +1101,11 @@ IDENTITY_DATABASES: Final[frozenset[str]] = frozenset({"portal", "zitadel"})
 
 
 def _identity_db_argv(query: str, database: str) -> tuple[str, ...]:
-    """The fixed exec of one read in a database of the closed set: the portal reads' shape."""
+    """The fixed exec of one read in a database of the closed set: the portal reads' shape.
+
+    Raises:
+        ValueError: the database is not in the closed set.
+    """
     if database not in IDENTITY_DATABASES:
         raise ValueError("database-not-in-closed-set")
     script = (
@@ -1136,7 +1140,7 @@ def _latest_utc(condition: str) -> str:
 # latest made; machine users made; organisations and people made through a sign-up form; the latest
 # made through a form. Every count is over the whole log, so a count of zero is a read, not a guess.
 IDENTITY_COUNTS_QUERY: Final = (
-    "SELECT count(*) FILTER (WHERE event_type = 'org.added')"
+    "SELECT count(*) FILTER (WHERE event_type = 'org.added')"  # noqa: S608 (constants only)
     " || '|' || count(*) FILTER (WHERE event_type = 'org.removed')"
     f" || '|' || {_latest_utc(_ORG_MADE)}"
     f" || '|' || count(*) FILTER (WHERE {_PERSON_MADE})"
@@ -1151,7 +1155,7 @@ IDENTITY_COUNTS_QUERY: Final = (
 # One line per UTC day, latest first, for the last 60 days that have any made entry:
 # `YYYY-MM-DD orgs=N people=N form=N`. At most 60 lines, so the check's indexed fields are bounded.
 IDENTITY_DAYS_QUERY: Final = (
-    "SELECT to_char(day_utc::timestamp, 'YYYY-MM-DD') || ' orgs=' || orgs"
+    "SELECT to_char(day_utc::timestamp, 'YYYY-MM-DD') || ' orgs=' || orgs"  # noqa: S608 (constants only)
     " || ' people=' || people || ' form=' || form"
     " FROM (SELECT (created_at AT TIME ZONE 'UTC')::date AS day_utc,"
     " count(*) FILTER (WHERE event_type = 'org.added') AS orgs,"
@@ -1162,9 +1166,7 @@ IDENTITY_DAYS_QUERY: Final = (
     " GROUP BY day_utc) AS days"
     " ORDER BY day_utc DESC LIMIT 60"
 )
-IDENTITY_COUNTS_ARGV: Final[tuple[str, ...]] = _identity_db_argv(
-    IDENTITY_COUNTS_QUERY, "zitadel"
-)
+IDENTITY_COUNTS_ARGV: Final[tuple[str, ...]] = _identity_db_argv(IDENTITY_COUNTS_QUERY, "zitadel")
 IDENTITY_DAYS_ARGV: Final[tuple[str, ...]] = _identity_db_argv(IDENTITY_DAYS_QUERY, "zitadel")
 IDENTITY_DB_ARGVS: Final[frozenset[tuple[str, ...]]] = frozenset(
     {IDENTITY_COUNTS_ARGV, IDENTITY_DAYS_ARGV}
@@ -1175,7 +1177,6 @@ _IDENTITY_SUMMARY_LINE: Final = re.compile(
     r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z|none)\Z"
 )
 _IDENTITY_DAY: Final = re.compile(r"\d{4}-\d{2}-\d{2} orgs=\d{1,9} people=\d{1,9} form=\d{1,9}")
-
 
 
 SHOW_PROPERTY_FLAG: Final = (

@@ -18,7 +18,6 @@ import subprocess
 import time
 import unittest
 import uuid
-from collections.abc import Sequence
 from pathlib import Path
 
 import host_look as look
@@ -56,8 +55,8 @@ def docker_problem() -> str | None:
     if shutil.which("docker") is None:
         return "there is no docker command"
     try:
-        result = subprocess.run(  # noqa: S603, S607 (fixed argument list, local engine)
-            ["docker", "info", "--format", "{{.ServerVersion}}"],
+        result = subprocess.run(  # noqa: S603 (fixed argument list, local engine)
+            ["docker", "info", "--format", "{{.ServerVersion}}"],  # noqa: S607
             capture_output=True,
             text=True,
             timeout=COMMAND_TIMEOUT_SECONDS,
@@ -98,7 +97,7 @@ def _row_sql(event_type: str, creator: str, days_ago: int) -> str:
         f" - interval '{days_ago} days' + interval '12 hours') at time zone 'UTC'"
     )
     return (
-        "insert into eventstore.events2 (event_type, creator, created_at, payload)"
+        "insert into eventstore.events2 (event_type, creator, created_at, payload)"  # noqa: S608 (fixed rows)
         f" values ('{event_type}', '{creator}', {created}, '{PAYLOAD}'::jsonb);\n"
     )
 
@@ -117,8 +116,8 @@ class IdentityCountsAgainstARealServerTests(unittest.TestCase):
         run_id = uuid.uuid4().hex[:12]
         cls.container = f"hostlook-identity-test-{run_id}"
         admin_password = f"throwaway-{secrets.token_hex(12)}"
-        started = subprocess.run(  # noqa: S603, S607 (fixed argument list, local engine)
-            [
+        started = subprocess.run(  # noqa: S603 (fixed argument list, local engine)
+            [  # noqa: S607
                 "docker", "run", "--detach", "--rm", "--name", cls.container,
                 "--label", f"{TEST_RUN_LABEL}={run_id}",
                 "--env", "POSTGRES_USER=postgres",
@@ -152,8 +151,8 @@ class IdentityCountsAgainstARealServerTests(unittest.TestCase):
 
     @classmethod
     def remove(cls) -> None:
-        subprocess.run(  # noqa: S603, S607 (fixed argument list, local engine)
-            ["docker", "rm", "--force", cls.container],
+        subprocess.run(  # noqa: S603 (fixed argument list, local engine)
+            ["docker", "rm", "--force", cls.container],  # noqa: S607
             capture_output=True,
             text=True,
             timeout=COMMAND_TIMEOUT_SECONDS,
@@ -162,12 +161,26 @@ class IdentityCountsAgainstARealServerTests(unittest.TestCase):
 
     @classmethod
     def load(cls, database: str, sql: str) -> None:
-        """Run SQL text on the server as its administrator; a failure stops the test."""
-        result = subprocess.run(  # noqa: S603, S607 (fixed argument list, local engine)
-            [
-                "docker", "exec", "-i", cls.container, "psql",
-                "--username=postgres", f"--dbname={database}",
-                "--no-psqlrc", "-X", "-q", "--set=ON_ERROR_STOP=1", "-f", "-",
+        """Run SQL text on the server as its administrator; a failure stops the test.
+
+        Raises:
+            AssertionError: the server refused the text.
+        """
+        result = subprocess.run(  # noqa: S603 (fixed argument list, local engine)
+            [  # noqa: S607
+                "docker",
+                "exec",
+                "-i",
+                cls.container,
+                "psql",
+                "--username=postgres",
+                f"--dbname={database}",
+                "--no-psqlrc",
+                "-X",
+                "-q",
+                "--set=ON_ERROR_STOP=1",
+                "-f",
+                "-",
             ],
             input=sql,
             capture_output=True,
@@ -182,12 +195,22 @@ class IdentityCountsAgainstARealServerTests(unittest.TestCase):
     @classmethod
     def answer(cls, database: str, query: str) -> tuple[int, str]:
         """Run one query in a read-only session, as the look does. Returns (exit code, stdout)."""
-        result = subprocess.run(  # noqa: S603, S607 (fixed argument list, local engine)
-            [
-                "docker", "exec", "--env", "PGOPTIONS=-c default_transaction_read_only=on",
-                cls.container, "psql",
-                "--username=postgres", f"--dbname={database}",
-                "--no-psqlrc", "-X", "-q", "-t", "-A", "--set=ON_ERROR_STOP=1",
+        result = subprocess.run(  # noqa: S603 (fixed argument list, local engine)
+            [  # noqa: S607
+                "docker",
+                "exec",
+                "--env",
+                "PGOPTIONS=-c default_transaction_read_only=on",
+                cls.container,
+                "psql",
+                "--username=postgres",
+                f"--dbname={database}",
+                "--no-psqlrc",
+                "-X",
+                "-q",
+                "-t",
+                "-A",
+                "--set=ON_ERROR_STOP=1",
                 f"--command={query}",
             ],
             capture_output=True,
