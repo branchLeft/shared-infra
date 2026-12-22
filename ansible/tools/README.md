@@ -667,6 +667,20 @@ a promotion (an operator's `--dest-dir`, not a fixed path), and a growing or kil
   (`program-missing`, `owner`, `container-not-running`, ...), `none` for a done line, `other` for
   any word outside `ENTRY_REASON_WORDS`, which a test holds equal to the entry program's own words.
   Never a slug or a line's text.
+- `site-api-counts` (edge1) is the request counts for one site's API, `blog.branchleft.co.uk`, read
+  from the edge's Caddy access log: `access.log` and its rolls, matched by the names the edge gives
+  them, opened without following a link and read to their end (a `.gz` roll is decompressed as it
+  is read). It prints `site_api_status: read` with the counts of four groups (pages, search,
+  notices, other), the UTC days of each as `site_api_<group>_day_NN` (latest first), the number of
+  other callers and the largest successful other response, and never a path, query, key, address,
+  user agent or file name. Lines are first screened for the site's name in any letter case; a
+  screened line that is not a JSON object, or whose time, status, method or path is missing or of
+  the wrong type, is counted in `site_api_lines_not_read`, so a value above zero there means the
+  counts may be low; a line without the name is not counted. The first line of every file gives
+  `site_api_log_from`. Its answer is `site_api_status: unreadable` alone, never a partial count,
+  when the container or log cannot be read whole, when more than 60 days appear, or when its
+  60-second budget is spent. The check is in the workflow's menu, so its change is merged by the
+  owner.
 
 **Fourth batch: the health collector's journal (a new check name and two listed units).**
 
