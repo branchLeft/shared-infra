@@ -542,13 +542,13 @@ class ConfigTests(unittest.TestCase):
             with self.subTest(key=key):
                 self.assertEqual(on[key], off[key])
 
-    def test_the_edge_entry_is_off_and_absent_from_the_config(self) -> None:
-        self.assertIs(False, role_vars()[PREFIX + "edge_entry_enabled"])
-        self.assertNotIn("edgeEntry", self.rendered())
+    def test_switched_off_the_edge_entry_is_absent_from_the_config(self) -> None:
+        self.assertNotIn("edgeEntry", self.rendered({PREFIX + "edge_entry_enabled": False}))
 
-    def test_switched_on_the_edge_entry_is_reached_through_edge1_only(self) -> None:
+    def test_the_edge_entry_is_on_and_reached_through_edge1_only(self) -> None:
         values = role_vars()
-        config = self.rendered({PREFIX + "edge_entry_enabled": True})
+        self.assertIs(True, values[PREFIX + "edge_entry_enabled"])
+        config = self.rendered()
         self.assertEqual(
             config["edgeEntry"],
             {
