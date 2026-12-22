@@ -1,3 +1,10 @@
 ---
 # Where the grants plan and the executor are installed on db-t1. Root's; not a secret.
 activitypub_db_t1_program_directory: /usr/local/libexec/branchleft-activitypub-db-t1
+
+# Where the two password files are kept on db-t1: one per account, made by this role on the host.
+# The directory is root's and closed to everyone else, so neither file is readable by another user.
+# The values are secrets; the paths are not.
+activitypub_db_t1_secret_directory: /etc/branchleft/activitypub-db-t1
+activitypub_db_t1_migrate_password_file: '{{ activitypub_db_t1_secret_directory }}/migrate-password'
+activitypub_db_t1_service_password_file: '{{ activitypub_db_t1_secret_directory }}/service-password'

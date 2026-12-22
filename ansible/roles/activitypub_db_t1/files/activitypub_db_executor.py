@@ -1,23 +1,28 @@
 #!/usr/bin/python3
-"""Make the ActivityPub database on the tenant database host and its two accounts, once.
+"""Converge the ActivityPub database on the tenant database host and its two accounts.
 
-This program runs the statements that activitypub_db_grants.py builds, in their order, through the
-database container's own client, the way db_t1_tenant_entry does. It is not a general SQL runner:
-the statements come from the grants plan and from one fixed existence query, and nothing else.
+This program reads the two password files the role made on the host, then runs the statements that
+activitypub_db_grants.py builds, in their order, through the database container's own client. It
+never makes a password and never prints one. It is not a general SQL runner: the statements come
+from the grants plan, and nothing else.
 
-For a state where neither the database nor either account exists, it generates the two passwords
-on the host, runs every statement, and prints each account's password on standard output once. A
-state where everything is present is refused (`exists`), and so is any partial state (`partial`):
-a re-run never resets a password the application already holds, and never guesses at a half-made
-state. Nothing is printed on any refusal or failure.
+Arguments: two file paths, the migration account's password file and then the service account's.
+Each file must hold exactly 64 lower-case hex characters, with at most one trailing newline. A
+missing, empty, unreadable or malformed file is refused before the database is contacted, and
+nothing is changed.
 
-Standard input is never read. The application host's private address is fixed in this file, the
-same address the tenant pattern uses for its application host (copied, see APP_HOST below). The
-root value is not read here: the container's client takes it from the container's environment.
+Every run converges: the database, both accounts and their grants are made to match the files,
+whether they already exist or not. A repeat run with the same files changes nothing in effect, and
+a run that stopped part way is completed by the next one.
 
-Standard output: `database=`, then for each account `user=NAME@HOST` and `password=VALUE`. Standard
-error carries one line of fixed text, `branchleft-activitypub-db-t1: <outcome> reason=<code>`.
-Exit status: 0 created, 2 refused request, 3 already present, 4 busy, 5 failed, 6 partial state.
+The application host's private address is fixed in this file, the same address the tenant pattern
+uses for its application host (copied, see APP_HOST below). The root value is not read here: the
+container's client takes it from the container's environment.
+
+Standard output: one line, `converged database=NAME`, and nothing else. Standard error carries one
+line of fixed text on a refusal or failure, `branchleft-activitypub-db-t1: refused reason=<code>`,
+where the code names the account and the reason, never a value.
+Exit status: 0 converged, 2 refused request or password file, 4 busy, 5 failed.
 """
 
 from __future__ import annotations
@@ -25,11 +30,10 @@ from __future__ import annotations
 import fcntl
 import os
 import re
-import secrets
 import subprocess
 import sys
 import syslog
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import IO, Final
 
@@ -40,8 +44,12 @@ import activitypub_db_grants as grants
 # role may not import from that role, so the value is held twice; a change to one is a change to both.
 APP_HOST: Final = "10.20.1.201"
 
-# The request is the one argument this program takes, if any: none. Anything passed is refused.
-MAX_ARGUMENTS: Final = 0
+# The two password files, as arguments: the migration account's first, then the service account's.
+ARGUMENT_COUNT: Final = 2
+
+# A password is 32 random bytes as 64 lower-case hex characters, the length the role writes. One
+# trailing newline is allowed, because the file may end with one.
+PASSWORD_PATTERN: Final = re.compile(r"[0-9a-f]{64}\n?")
 
 # Where the stack's database container is found: the compose project and service the db_t1 role
 # renders. Exactly one running container must match. A copy of the same constants in
@@ -62,17 +70,10 @@ LOCK_PATH: Final = "/run/lock/branchleft-activitypub-db-t1.lock"
 SYSLOG_IDENT: Final = "branchleft-activitypub-db-t1"
 DOCKER_TIMEOUT_SECONDS: Final = 120
 
-EXIT_CREATED: Final = 0
+EXIT_CONVERGED: Final = 0
 EXIT_REFUSED: Final = 2
-EXIT_EXISTS: Final = 3
 EXIT_BUSY: Final = 4
 EXIT_FAILED: Final = 5
-EXIT_PARTIAL: Final = 6
-
-# Each state the existence query can name. Anything the query does not answer plainly is a failure.
-STATE_FREE: Final = "free"
-STATE_PRESENT: Final = "present"
-STATE_PARTIAL: Final = "partial"
 
 
 class RefusalError(Exception):
@@ -85,28 +86,40 @@ class RefusalError(Exception):
 
 
 @dataclass(frozen=True)
-class Created:
-    """What a successful run made. The passwords are the only copies there will be."""
+class Passwords:
+    """The two values read from the files. They are never printed, and never in an argument."""
 
-    database: str
-    accounts: tuple[tuple[str, str], ...] = field(repr=False)  # (account at host, password)
+    migrate: str = field(repr=False)
+    service: str = field(repr=False)
 
 
 # Runs one fixed argument list with the given standard input and returns the finished process. The
 # default is `run_command`; the tests pass a stand-in for the container runtime.
 Runner = Callable[[Sequence[str], str], "subprocess.CompletedProcess[str]"]
-PasswordFactory = Callable[[], tuple[str, str]]
 
 
-def generate_passwords() -> tuple[str, str]:
-    """Two passwords for the two accounts, generated on this host. URL-safe, so they pass the
-    grants plan's character check without any quoting."""
-    return secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+def _password_refusal(account: str, why: str) -> RefusalError:
+    return RefusalError(f"password-file account={account} why={why}", EXIT_REFUSED)
 
 
-def _clean_environment() -> dict[str, str]:
-    """What a child process gets: a fixed path and nothing else."""
-    return {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"}
+def read_password_file(account: str, path: str) -> str:
+    """The password in one file, without its trailing newline. The value is never reported.
+
+    Raises:
+        RefusalError: the file is missing, unreadable, empty, or not 64 lower-case hex characters.
+    """
+    try:
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+    except FileNotFoundError as error:
+        raise _password_refusal(account, "missing") from error
+    except (OSError, UnicodeDecodeError) as error:
+        raise _password_refusal(account, "unreadable") from error
+    if text == "":
+        raise _password_refusal(account, "empty")
+    if PASSWORD_PATTERN.fullmatch(text) is None:
+        raise _password_refusal(account, "malformed")
+    return text.removesuffix("\n")
 
 
 def run_command(argv: Sequence[str], stdin: str) -> subprocess.CompletedProcess[str]:
@@ -122,7 +135,7 @@ def run_command(argv: Sequence[str], stdin: str) -> subprocess.CompletedProcess[
             capture_output=True,
             text=True,
             check=False,
-            env=_clean_environment(),
+            env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"},
             timeout=DOCKER_TIMEOUT_SECONDS,
         )
     except (OSError, subprocess.SubprocessError) as error:
@@ -154,8 +167,8 @@ def find_container(run: Runner) -> str:
     return lines[0]
 
 
-def run_sql(run: Runner, container: str, statement: str) -> str:
-    """Run one statement in the container's client and return what it printed.
+def run_sql(run: Runner, container: str, statement: str) -> None:
+    """Run one statement in the container's client.
 
     The server's own error text is never relayed: it can quote a statement, and a statement carries
     a password. Only the fixed reason `sql-failed` leaves this function.
@@ -167,78 +180,35 @@ def run_sql(run: Runner, container: str, statement: str) -> str:
     result = run(argv, statement)
     if result.returncode != 0:
         raise RefusalError("sql-failed", EXIT_FAILED)
-    return result.stdout
 
 
-def existence_query() -> str:
-    """One row: how many of the database's schemata exist, and how many of the two account names
-    exist at any host. Both names come from the grants plan, so they are the plan's own."""
-    names = ", ".join(f"'{name}'" for name in (grants.MIGRATE_ACCOUNT, grants.SERVICE_ACCOUNT))
-    return (
-        f"SELECT (SELECT COUNT(*) FROM information_schema.SCHEMATA "
-        f"WHERE SCHEMA_NAME = '{grants.DATABASE}'), "
-        f"(SELECT COUNT(DISTINCT User) FROM mysql.user WHERE User IN ({names}));\n"
-    )
-
-
-def classify(output: str) -> str:
-    """What the existence query found. Only the two plain rows are read; any other output fails.
-
-    Raises:
-        RefusalError: the output is not one row of two whole numbers.
-    """
-    lines = output.splitlines()
-    if len(lines) != 1:
-        raise RefusalError("sql-failed", EXIT_FAILED)
-    parts = lines[0].split("\t")
-    if len(parts) != 2 or not all(part.isdigit() for part in parts):
-        raise RefusalError("sql-failed", EXIT_FAILED)
-    database, accounts = (int(part) for part in parts)
-    if (database, accounts) == (0, 0):
-        return STATE_FREE
-    if (database, accounts) == (1, 2):
-        return STATE_PRESENT
-    return STATE_PARTIAL
-
-
-def build_statements(migrate_password: str, service_password: str) -> list[str]:
+def build_statements(passwords: Passwords) -> list[str]:
     """The grants plan, in its order, with one newline per statement for the client.
 
     Raises:
         RefusalError: the grants plan refuses an input. Nothing is run.
     """
     try:
-        plan = grants.build_plan(migrate_password, service_password, APP_HOST)
+        plan = grants.build_plan(passwords.migrate, passwords.service, APP_HOST)
     except grants.PlanError as error:
         raise RefusalError("bad-input", EXIT_REFUSED) from error
     return [f"{statement}\n" for statement in plan]
 
 
-def make_database(run: Runner, password_factory: PasswordFactory) -> Created:
-    """Make the database and its two accounts, or refuse a state that is not a plain free one.
+def converge_database(run: Runner, passwords: Passwords) -> str:
+    """Run the whole plan in order. Each statement creates or converges, so any state is repaired.
 
-    The passwords are generated before the database is asked about, and they are kept only in the
-    returned value. The statements run one at a time and the first failure stops the run, so a
-    failed statement never leaves the rest to run, and no password is returned after one.
+    The statements run one at a time and the first failure stops the run. The next run runs them all
+    again, so nothing is left half-made for a person to fix.
 
     Raises:
-        RefusalError: the container is not found, the state is not free, or a statement failed.
+        RefusalError: the container is not found, or a statement failed.
     """
-    migrate_password, service_password = password_factory()
-    statements = build_statements(migrate_password, service_password)
+    statements = build_statements(passwords)
     container = find_container(run)
-    state = classify(run_sql(run, container, existence_query()))
-    if state == STATE_PRESENT:
-        raise RefusalError("exists", EXIT_EXISTS)
-    if state == STATE_PARTIAL:
-        raise RefusalError("partial", EXIT_PARTIAL)
     for statement in statements:
         run_sql(run, container, statement)
-    accounts = (
-        (f"{grants.MIGRATE_ACCOUNT}@{APP_HOST}", migrate_password),
-        (f"{grants.SERVICE_ACCOUNT}@{APP_HOST}", service_password),
-    )
-    return Created(database=grants.DATABASE, accounts=accounts)
+    return grants.DATABASE
 
 
 def _hold_lock(path: str) -> IO[str]:
@@ -262,59 +232,47 @@ def _log(message: str) -> None:
     syslog.syslog(syslog.LOG_INFO, message)
 
 
-def serve(
-    argv: Sequence[str],
-    *,
-    run: Runner,
-    lock_path: str,
-    password_factory: PasswordFactory,
-) -> Created:
-    """Check the arguments and make the database.
+def serve(argv: Sequence[str], *, run: Runner, lock_path: str) -> str:
+    """Check the arguments, read both password files, then converge the database.
 
     Raises:
-        RefusalError: any reason the run is not completed.
+        RefusalError: any reason the run is not completed. Nothing is changed before the files are
+            read, so a refusal there leaves the database alone.
     """
-    if len(argv) != MAX_ARGUMENTS:
+    if len(argv) != ARGUMENT_COUNT:
         raise RefusalError("arguments", EXIT_REFUSED)
+    passwords = Passwords(
+        migrate=read_password_file(grants.MIGRATE_ACCOUNT, argv[0]),
+        service=read_password_file(grants.SERVICE_ACCOUNT, argv[1]),
+    )
     lock = _hold_lock(lock_path)
     try:
-        return make_database(run, password_factory)
+        return converge_database(run, passwords)
     finally:
         lock.close()
 
 
 def main(
     argv: Sequence[str],
-    environ: Mapping[str, str],
     stdout: IO[str],
     stderr: IO[str],
     *,
     run: Runner = run_command,
     lock_path: str = LOCK_PATH,
     log: Callable[[str], None] = _log,
-    password_factory: PasswordFactory = generate_passwords,
 ) -> int:
-    """Make the database and accounts and print the new passwords once; return the exit status."""
+    """Converge the database and accounts to the password files; return the exit status."""
     try:
-        created = serve(argv, run=run, lock_path=lock_path, password_factory=password_factory)
+        database = serve(argv, run=run, lock_path=lock_path)
     except RefusalError as refusal:
         log(f"refused reason={refusal.reason}")
         stderr.write(f"{SYSLOG_IDENT}: refused reason={refusal.reason}\n")
         return refusal.status
-    try:
-        stdout.write(f"database={created.database}\n")
-        for account, password in created.accounts:
-            stdout.write(f"user={account}\npassword={password}\n")
-        stdout.flush()
-    except OSError:
-        # The only copies of the passwords went nowhere. The accounts exist, so a re-run is refused
-        # as present: recovering is a step the owner takes, and this program does not rotate.
-        log(f"created-undelivered database={created.database}")
-        stderr.write(f"{SYSLOG_IDENT}: failed reason=undelivered\n")
-        return EXIT_FAILED
-    log(f"created database={created.database}")
-    return EXIT_CREATED
+    stdout.write(f"converged database={database}\n")
+    stdout.flush()
+    log(f"converged database={database}")
+    return EXIT_CONVERGED
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:], os.environ, sys.stdout, sys.stderr))
+    sys.exit(main(sys.argv[1:], sys.stdout, sys.stderr))
