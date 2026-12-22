@@ -272,7 +272,7 @@ mail/RUNBOOK-mx1-provision.md.
 
 `50-provision-mailboxes.sh` runs `provision_mailboxes.py`, which creates real
 mailbox accounts — `rob@`, `contact@`, `info@`, `sales@`, `complaints@`,
-`abuse@`, `blog@`, `acme@`, `alerts@`, `noreply@`, `psl@` and `dmarc@` at `branchleft.co.uk` (`MAILBOXES`) — each with
+`abuse@`, `blog@`, `acme@`, `alerts@`, `noreply@`, `psl@` and `dmarc@` at `branchleft.co.uk` (`MAILBOXES`), and the delivery-outcome return path `outcomes@trypublicpress.co.uk` on the collector's domain (`RETURN_PATH_MAILBOX`, no forward) — each with
 its own storage, not an alias, and gives each role address (not `rob@`;
 `ROLE_ADDRESSES`) a per-mailbox Sieve script that copies inbound mail to
 `rob@` without suppressing the original delivery. `blog@` gets a mailbox and

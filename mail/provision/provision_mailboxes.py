@@ -16,6 +16,8 @@ import urllib.parse
 import urllib.request
 from typing import Any, Callable
 
+from provision_collector_submission_credential import COLLECTOR_ACCOUNT_DOMAIN
+
 BASE_URL = os.environ.get("STALWART_BASE_URL", "http://127.0.0.1:8080")
 ADMIN_CREDENTIALS_PATH = os.environ.get(
     "STALWART_CREDENTIALS_PATH", "/root/.stalwart-admin-credentials"
@@ -27,6 +29,12 @@ MAIL_DOMAIN = os.environ.get("MAIL_DOMAIN", "branchleft.co.uk")
 
 # Real mailboxes this script provisions. See provision_mailboxes.comments.md, block 2.
 MAILBOXES = ("rob", "contact", "info", "sales", "complaints", "abuse", "blog", "acme", "alerts", "noreply", "psl", "dmarc")
+
+# The return-path mailbox for delivery-outcome notices. The collector may send only as a domain in
+# COLLECTOR_SENDING_DOMAINS, so the return path must sit on that domain: it is created there, from
+# the same domain the collector's own account uses. It gets no copy-forward (not in ROLE_ADDRESSES).
+RETURN_PATH_MAILBOX = "outcomes"
+RETURN_PATH_DOMAIN = COLLECTOR_ACCOUNT_DOMAIN
 
 # The ones that get a copy-forward to rob@ -- rob@ itself gets no script.
 # Exactly one `redirect` each, never two: a second is dropped at delivery while
@@ -366,6 +374,9 @@ def main(target: tuple[str, str] | None = None) -> int:
     domain_id = _get_domain_id(auth, MAIL_DOMAIN)
 
     account_ids = _reconcile_accounts(auth, domain_id)
+
+    return_path_domain_id = _get_domain_id(auth, RETURN_PATH_DOMAIN)
+    _reconcile_accounts(auth, return_path_domain_id, (RETURN_PATH_MAILBOX,), RETURN_PATH_DOMAIN)
 
     changed = False
     for local in ROLE_ADDRESSES:
