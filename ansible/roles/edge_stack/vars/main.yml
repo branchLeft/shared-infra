@@ -65,7 +65,7 @@ edge_stack_odask_file: compose.override.yml
 # The certificate check's fixed address on its own internal network, and that network's subnet.
 edge_stack_odask_address: 172.30.53.2
 edge_stack_odask_subnet: 172.30.53.0/29
-edge_stack_odask_enabled: false
+edge_stack_odask_enabled: true
 edge_stack_crowdsec_files:
   - crowdsec/config.yaml.local
   - crowdsec/appsec-configs/ghost-admin-previews.yaml

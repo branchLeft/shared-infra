@@ -53,8 +53,8 @@ class OdaskOverrideTests(unittest.TestCase):
         self.compose = rendered()
         self.service = self.compose["services"]["odask"]
 
-    def test_the_switch_is_off_in_code(self) -> None:
-        self.assertIs(False, role_vars()["edge_stack_odask_enabled"])
+    def test_the_switch_is_on_in_code(self) -> None:
+        self.assertIs(True, role_vars()["edge_stack_odask_enabled"])
 
     def test_the_image_is_pinned_by_digest(self) -> None:
         self.assertEqual(self.service["image"], IMAGE)
