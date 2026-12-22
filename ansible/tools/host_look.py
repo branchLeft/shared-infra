@@ -504,9 +504,9 @@ BACKUP_FAILED_FILE: Final = f"{BACKUP_METRICS_DIR}/control_plane_backup_failed.p
 # `report --out`). One exact path; a test pins it to the collector's `_publish` target.
 STATUS_UPTIME_REPORT_FILE: Final = "/var/lib/branchleft/status-uptime/report.json"
 # The mail spool's queue: the shim's SQLite store, in the named volume the mail-spool stack mounts
-# at /data. Read by the sqlite3 module in read-only mode, never through a shell. Only the counts of
-# the count of recipients in each status, the age of the newest batch, and the age of the oldest
-# recipient still to be drained are printed.
+# at /data. Read by the sqlite3 module in read-only mode, never through a shell. Only the count
+# of recipients in each status, the age of the newest batch and the age of the oldest recipient
+# still to be drained are printed.
 SPOOL_DB_PATH: Final = "/var/lib/docker/volumes/branchleft-mail-spool-data/_data/spool.sqlite"
 SPOOL_TABLES: Final[tuple[str, ...]] = ("queue_batches", "queue_recipients")
 # The statuses the shim writes (`QueueRecipientStatus` in services/mailgun-shim/src/store.ts). A
@@ -519,7 +519,6 @@ SPOOL_STATUSES: Final[tuple[str, ...]] = (
     "failed",
     "suppressed",
 )
-SPOOL_UNDRAINED: Final[tuple[str, ...]] = ("pending", "held")
 SPOOL_SECONDS_PER_HOUR: Final = 3600
 SPOOL_SECONDS_PER_MINUTE: Final = 60
 # The three fixed queries: the count of recipients in each status, the creation time of the newest

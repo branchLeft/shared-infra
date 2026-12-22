@@ -1378,6 +1378,7 @@ class FieldSabotageTests(unittest.TestCase):
             ):
                 self.assertTrue(any(plant in raw_text for plant in PLANTS), check)
 
+
 class EdgeRootfsTests(unittest.TestCase):
     """The read-only root filesystem of each running container: a service name from a closed list,
     and `true`, `false` or `unreadable`. A failed inspect is never a boolean."""
@@ -1454,7 +1455,6 @@ class EdgeRootfsTests(unittest.TestCase):
         for forbidden in ("Env", "Name", "Image", "Mounts", "Id"):
             self.assertNotIn(forbidden, look.ROOTFS_FORMAT)
         look.assert_read_only(look.EachContainerRootfs())
-
 
 
 class ClientTests(unittest.TestCase):
