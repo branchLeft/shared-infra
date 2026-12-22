@@ -1691,3 +1691,7 @@ and cannot run: it is a skipped, listed role.
   (as `controller-pass` does), and `relay_runs_departures_left_out` and `relay_departures_left_out`, the
   count of `relay: N departure(s) left out of the ledger` lines and their total. Counts only: no approval,
   slug or address is read out.
+
+## edge_limit_sender.py: the capped limit test sender
+
+Sends plain GET requests at a capped rate to one named target, and prints one summary line: counts by status, requests sent, median and slowest times, and why it stopped. It never prints an address, a header or a body. The caps (16 requests a second at peak, 10 minutes, 9600 requests in all, 4 requests open at once) are constants in the module; the targets are a closed table in the module, and the command takes only a name. It refuses while the table holds the placeholder. Tests: `test_edge_limit_sender.py`, which run on a local HTTPS server with an injected clock.
