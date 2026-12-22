@@ -340,8 +340,8 @@ CASES: tuple[Case, ...] = (
     Case("control: name under the signing domain", SUBMIT_USER, f"hello@{SITES}", True),
     Case("A: a sub-name with no domain of its own", SUBMIT_USER, f"hello@alice.{SITES}", True),
     Case("B: a second sub-name, accepted by the one rule", SUBMIT_USER, f"hello@bob.{SITES}", True),
-    Case("B refused: the parent domain's own name is not the rule", SUBMIT_USER, f"hello@{OTHER}", False),
-    Case("B refused: a domain outside sites", SUBMIT_USER, "hello@example.test", False),
+    Case("B refused: another domain (other.test)", SUBMIT_USER, f"hello@{OTHER}", False),
+    Case("B refused: a domain outside sites (example.test)", SUBMIT_USER, "hello@example.test", False),
     Case("B refused: a lookalike ending in .evil.test", SUBMIT_USER, f"hello@{SITES}.evil.test", False),
     Case("C: a domain outside sites, from its own account", OUTSIDE_ACCOUNT, f"hello@{OTHER}", True),
 )
@@ -518,6 +518,10 @@ class Lab:
             ["x:MtaRoute/set", {"create": {"relay": relay_route()}}, "r"],
             ["x:MtaOutboundStrategy/set", {"update": {"singleton": {"route": outbound_route_rule()}}}, "o"],
         ])  # fmt: skip
+        tracer_id = self.jmap([["x:Tracer/get", {}, "t"]])[0][1]["list"][0]["id"]
+        self.jmap([["x:Tracer/set", {"update": {tracer_id: {
+            "@type": "Stdout", "ansi": False, "multiline": False, "enable": True,
+            "level": "trace", "lossy": False, "events": {}, "eventsPolicy": "exclude"}}}, "l"]])
         self.require(self.docker(["restart", STALWART_NAME]), "restart to apply the rules")
         self.wait_for_jmap()
         return {"key": key, "passwords": passwords}
@@ -587,7 +591,7 @@ def messages_for(cases: Sequence[Case], now: str) -> dict[str, str]:
     return out
 
 
-def run_live(openssl: str) -> int:
+def run_live(openssl: str, log_out: str = "") -> int:
     if os.environ.get("SIGNSPIKE_DOCKER") != "1":
         print("refused: set SIGNSPIKE_DOCKER=1 to run the live lab")
         return 2
@@ -620,6 +624,9 @@ def run_live(openssl: str) -> int:
             print(json.dumps(line, sort_keys=True))
         return 0
     finally:
+        if log_out:
+            logs = lab.docker(["logs", STALWART_NAME])
+            Path(log_out).write_bytes(logs.stdout + logs.stderr)
         for note in lab.cleanup():
             print(note)
 
@@ -646,7 +653,10 @@ def helper_submit() -> int:
     context = ssl.create_default_context()
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
-    for job in spec["jobs"]:
+    for position, job in enumerate(spec["jobs"]):
+        if position:
+            # Stalwart's default inbound throttle allows 5 connections per second from one address.
+            time.sleep(1.5)
         outcome: dict[str, Any] = {"label": job["label"], "mail_from": job["mail_from"], "ok": False, "reply": ""}
         try:
             with smtplib.SMTP_SSL(spec["host"], spec["port"], timeout=30, context=context, local_hostname="client.signspike.test") as client:
@@ -654,7 +664,9 @@ def helper_submit() -> int:
                 client.sendmail(job["mail_from"], [RCPT], job["message"])
                 outcome.update(ok=True, reply="250 accepted for delivery")
         except smtplib.SMTPResponseException as error:
-            outcome["reply"] = f"{error.smtp_code} {error.smtp_error.decode('utf-8', 'replace')}"
+            detail = error.smtp_error
+            text = detail.decode("utf-8", "replace") if isinstance(detail, bytes) else str(detail)
+            outcome["reply"] = f"{error.smtp_code} {text}"
         except (smtplib.SMTPException, OSError) as error:
             outcome["reply"] = f"{type(error).__name__}: {error}"
         print(json.dumps(outcome, sort_keys=True))
@@ -712,6 +724,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("mode", choices=["run", "jmap", "submit", "sink"], nargs="?", default="run")
     parser.add_argument("--port", type=int, default=SINK_PORT)
     parser.add_argument("--openssl", default="openssl")
+    parser.add_argument("--log-out", default="", help="write Stalwart's log here before the lab is removed")
     args = parser.parse_args(argv)
     if args.mode == "jmap":
         return helper_jmap()
@@ -719,7 +732,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return helper_submit()
     if args.mode == "sink":
         return helper_sink(args.port)
-    return run_live(args.openssl)
+    return run_live(args.openssl, args.log_out)
 
 
 if __name__ == "__main__":

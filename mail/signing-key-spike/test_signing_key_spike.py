@@ -106,6 +106,10 @@ class ParsingTests(unittest.TestCase):
 class VerifierTests(unittest.TestCase):
     """The verifier must accept a good signature and refuse a changed byte."""
 
+    _dir: tempfile.TemporaryDirectory[str]
+    pem: bytes
+    key: tuple[int, int]
+
     @classmethod
     def setUpClass(cls) -> None:
         cls._dir = tempfile.TemporaryDirectory()
