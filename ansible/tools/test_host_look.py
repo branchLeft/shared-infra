@@ -6630,7 +6630,7 @@ class PortalNewReadsTests(unittest.TestCase):
                 assert_single_select(self, query)
         # Red: a query that deletes is refused by the same test.
         with self.assertRaises(AssertionError):
-            assert_single_select(self, "SELECT 1; DELETE FROM portal.tenant_billing")
+            assert_single_select(self, "SELECT 1; delete portal.tenant_billing")
 
     def test_each_new_check_is_registered_in_the_table_the_schema_and_the_formatter(self) -> None:
         for check in NEW_PORTAL_CHECKS:
