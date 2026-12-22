@@ -16,6 +16,14 @@
     update_cache: true
   when: "['sudo'] | ansible.builtin.difference(ansible_facts['packages'] | ansible.builtin.list) | ansible.builtin.length > 0"
 
+# The first read above ran before the install, so read the package database again. Same condition as
+# the install: a host that has sudo makes no call here, and in check mode the read still shows a
+# package the install only reported it would add.
+- name: Read which packages are installed after the install
+  ansible.builtin.package_facts:
+    manager: auto
+  when: "['sudo'] | ansible.builtin.difference(ansible_facts['packages'] | ansible.builtin.list) | ansible.builtin.length > 0"
+
 # Presence only: sudo must be in the package database after the install. Not a version check; the
 # verify play runs visudo to show it works. Not run in check mode, where the install above only
 # reports what it would do and installs nothing, so the assert would fail.
