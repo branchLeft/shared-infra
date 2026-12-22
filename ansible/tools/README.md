@@ -678,7 +678,7 @@ a promotion (an operator's `--dest-dir`, not a fixed path), and a growing or kil
   `journal_health_last_recorded`, `_unknown`, `_left_out` and `_failed`; and
   `journal_health_tenants_recorded`, the count of the per-tenant `recorded` lines. A run that finds no
   tenant placed writes no `run done` line, only `the portal places no tenant on a host: nothing to
-  read`; it is counted as `journal_health_idle_runs` with the UTC time of the last one as
+read`; it is counted as `journal_health_idle_runs` with the UTC time of the last one as
   `journal_health_last_idle_run`, and is not a recorded run. No tenant slug, address, version or reading
   is read out. A run line must be exactly the collector's, so a line that carries anything more is not
   a run. `branchleft-health-collect.service` and `.timer` join `UNITS`, so
