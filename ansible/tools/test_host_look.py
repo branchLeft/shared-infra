@@ -84,6 +84,7 @@ class TableTests(unittest.TestCase):
                 # The one exception: the exact volume listing, allowed by exact match.
                 if isinstance(step, look.Run) and step.argv not in (
                     *look.PORTAL_DB_ARGVS,
+                    *look.IDENTITY_DB_ARGVS,
                     look.VOLUME_LS_ARGV,
                 ):
                     for word in step.argv[1:]:
