@@ -234,6 +234,37 @@ import for; 443 is part of the target rule set that runbook's step 6 applies.
 If the import has not run at all, 443 lands in the same `pulumi up` that opens
 25/465/587/993.
 
+### Which challenge mx1 uses today, and `_acme-challenge.mx1`
+
+**Read from main:** the challenge type mx1 is configured to use is TLS-ALPN-01.
+`mail/provision/configure_stalwart.py` sets `"challengeType": "TlsAlpn01"` in
+`ACME_PROVIDER_TARGET` (lines 125-132), and `_reconcile_acme_provider` (lines
+518-531) corrects the live provider to that value on each run. The directory is
+Let's Encrypt production (`ACME_DIRECTORY`, line 124).
+
+**Not verified here:** the live server was not read. Whether mx1 currently runs
+TLS-ALPN-01 is not checked by main. The one read-only command the owner would
+run to find out is a JMAP `x:AcmeProvider/get` on mx1, through the admin tunnel
+in "How to SSH-tunnel to the admin interface". With the tunnel open, on the host:
+
+```bash
+curl -s -u "$(cat <the admin credentials file>)" -H 'Content-Type: application/json' \
+  -d '{"using":["urn:ietf:params:jmap:core"],"methodCalls":[["x:AcmeProvider/get",{},"0"]]}' \
+  http://127.0.0.1:18080/jmap
+```
+
+The reply should list a provider with `"challengeType": "TlsAlpn01"` and the
+production directory. Anything else means the live server differs from main.
+
+**`_acme-challenge.mx1`:** under the TLS-ALPN-01 configuration above, the
+challenge is answered on port 443 and reads no DNS record, so this name is not
+needed by mx1's issuance. `hetzner/dns/zone.json` defines no record called
+`_acme-challenge.mx1`. The name appears only in that file's `probe_names` list
+(line 195). A DNS change to the zone therefore cannot remove a record that mx1's
+TLS-ALPN-01 challenge reads, as long as main's configuration is what runs. The
+separate port-80 HTTP-01 issuer for the shim is a different certificate; see
+"ACME coexistence" below.
+
 ## Mailbox provisioning script: design notes
 
 Provisions branchLeft's own mailboxes on Stalwart:
