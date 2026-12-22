@@ -36,6 +36,11 @@
 - name: Stage the pinned programs
   ansible.builtin.include_tasks: _release.yml
 
+# Before the grant check, which runs visudo. The host had neither package. This role's install
+# runs after broker_deploy in the play, which unpacks the Node tarball with xz: see the README.
+- name: Install the packages the grant check and the Node unpack need
+  ansible.builtin.include_tasks: _packages.yml
+
 # The comparison comes before the install on purpose. The grant is what makes the
 # wrapper reachable as root, so a grant this refuses (any difference from the
 # generator's body, a slot table that is not the generator's, or a rule that does
