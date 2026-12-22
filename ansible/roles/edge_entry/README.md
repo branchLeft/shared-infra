@@ -158,15 +158,13 @@ where an apply may still refuse it.
 ## Owner steps
 
 The role is in edge-t's host list (`ansible/checks/host_roles/edget.yml`) and playbook
-(`ansible/playbooks/edget.yml`), held off by `edge_entry_enabled`, which ships `false`. Changes to
-`ansible/checks/` (the host role list, the owner-variable allow-list) and to the owner variables are
-the owner's to merge (`.github/CODEOWNERS`).
+(`ansible/playbooks/edget.yml`), and it is switched on: `edge_entry_enabled` is `true` in
+`ansible/owner_vars/edget.yml` (the role's default is `false`). Changes to `ansible/checks/` (the host
+role list, the owner-variable allow-list) and to `ansible/owner_vars/mx1.yml` are the owner's to merge
+(`.github/CODEOWNERS`); other owner variables, such as `owner_vars/edget.yml`, merge on the reviewer
+App's approval and green CI.
 
-1. **Turn it on.** Set `edge_entry_enabled: true` in `owner_vars/edget.yml` in the same change that
-   turns `edge_stack_enabled` on, or after it. The role refuses by name while the program is absent.
-   _Done when:_ the apply reports the account, sudoers and key tasks changed and a second run changes
-   nothing.
-2. **Look.** From the controller, `ssh edge-entry@EDGE_T publish SLUG` with a descriptor on standard
+1. **Look.** From the controller, `ssh edge-entry@EDGE_T publish SLUG` with a descriptor on standard
    input, then the listing of `/var/lib/branchleft/edge-descriptors` on edge-t, then `withdraw SLUG`
    and the listing again; and a request with any other first word refused.
 
@@ -187,7 +185,7 @@ the owner's to merge (`.github/CODEOWNERS`).
   into a public repository (the same reason `tenant_scrape_tunnel` gives). The network layer, the
   restricted key and the program are the layers.
 - **The container is not edge-t.** The scenario's sshd runs without PAM or systemd. The first live
-  request is the evidence for the rest (see "Owner steps", 2).
+  request is the evidence for the rest (see "Owner steps", 1).
 - **The key's reach is not here.** Which hosts the controller's key may connect to is the jump lists'
   (`ansible/owner_vars/edge1.yml`, `ci_jump`); this role adds no reach.
 - **The sudoers file is not validated in a plan** (above).
