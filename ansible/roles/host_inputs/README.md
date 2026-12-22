@@ -62,8 +62,7 @@ starts with a code, so that a test can tell one from another:
 (another host needs the same value, typed once per host) or `supplied` (a person or a supplier
 issues it, as before). `tests/unit/test_host_input_classes.py` fails when a key has no class, and
 when the shared keys are not exactly the ends of the shared pairs. Counts today: 8 shared, 48
-supplied (56 keys). Every key has an escrow copy, under the owner's ruling of 18 Dec 2026
-([ISSUE branchLeft/workspace#5039](https://github.com/branchLeft/workspace/issues/5039#issuecomment-7852988225));
+supplied (56 keys). Every key has an escrow copy, under the owner's ruling of 18 Dec 2026;
 each key's class says where its value comes from today.
 
 ### Optional inputs
