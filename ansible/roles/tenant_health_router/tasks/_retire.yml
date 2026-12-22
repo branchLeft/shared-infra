@@ -51,7 +51,7 @@
     path: '/etc/systemd/system/{{ tenant_health_router_unit_name }}'
     state: absent
   when: not (tenant_health_router_enabled | bool)
-  notify: Reload systemd manager
+  notify: Reload systemd for the tenant health routers
 
 - name: Remove the router program when the switch is off
   ansible.builtin.file:

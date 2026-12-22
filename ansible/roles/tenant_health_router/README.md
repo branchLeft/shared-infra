@@ -24,10 +24,12 @@ claim's health port, and the collector's header).
 - A router that is not active a few seconds after its start stops the play at the end of this role. The
   refusal is the role's last task, so a later role (on appt1, node_exporter) does not run in that release:
   it keeps its installed version and settings and is never left half changed. Restarts notified before the
-  refusal still run, because the refusal first flushes the handlers. The role records the result as facts only: how many routers are not active
-  and one fixed reason word, chosen by plain text tests over the journal lines read for this start, in a fixed order: `address in use`, `address not available`,
-  `bad setting`, or `reason not named by the journal`. The reason comes from the journal lines of this
-  start alone (the unit's invocation id), so an old line cannot name a new failure.
+  refusal still run, because the refusal first flushes the handlers. The role records the result as facts
+  only: how many routers are not active and one fixed reason word, chosen by plain text tests in a fixed
+  order: `no account for its user` (systemd's exit status 217, which ends the start before the router can write
+  a line), `address in use`, `address not available`, `bad setting`, or `reason not named by the journal`.
+  A reason read from the journal comes from the lines of this start alone (the unit's invocation id), so an
+  old line cannot name a new failure.
 - The refusal is raised by `tasks/_refuse.yml`, the role's last include, not by a handler. A handler is
   flushed by any later role's `flush_handlers` (node_exporter does), so a refusal there would not hold the
   play. There is one refusal task per reason word, and each name is static and holds the reason, so the

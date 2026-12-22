@@ -132,7 +132,7 @@
     group: root
     mode: '0644'
   notify:
-    - Reload systemd manager
+    - Reload systemd for the tenant health routers
     - Restart the tenant health routers
 
 - name: Load queued changes before the routers are enabled
@@ -328,15 +328,18 @@
   when: tenant_health_router_dead | default([]) | length > 0
   no_log: true
 
-# One fixed reason word, chosen in this order by plain 'in' tests. It is the default when no journal was
-# read (no invocation id, or a failed read) and when no test matches. This is the word the refusal tasks name.
+# One fixed reason word, chosen in this order by plain 'in' tests. Status 217 comes first and needs no
+# journal line: systemd ends such a start before the router runs, so the router's own journal is empty.
+# The default is for a journal that was not read (no invocation id, or a failed read) or that matches no
+# test. This is the word the refusal tasks name.
 - name: Hold the one reason word the refusal names
   ansible.builtin.set_fact:
     tenant_health_router_refusal_reason: >-
-      {{ 'address in use' if 'Address already in use' in tenant_health_router_journal_text
+      {{ 'no account for its user' if 'ExecMainStatus=217' in tenant_health_router_dead_states.splitlines()
+         else ('address in use' if 'Address already in use' in tenant_health_router_journal_text
          else ('address not available' if 'Cannot assign requested address' in tenant_health_router_journal_text
          else ('bad setting' if (tenant_health_router_journal_text | length > 0 and 'ExecMainStatus=2' in tenant_health_router_dead_states.splitlines())
-         else 'reason not named by the journal')) }}
+         else 'reason not named by the journal'))) }}
   when: tenant_health_router_dead | default([]) | length > 0
   no_log: true
 
