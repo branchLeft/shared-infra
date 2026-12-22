@@ -27,6 +27,12 @@ import {
   type EdgePosture,
 } from './posture';
 import { blockedPageErrorBlock } from './blockedPage';
+import {
+  contentApiMatchers,
+  ghostBodyCapDirectives,
+  ghostBodyCapMatchers,
+  signUpBoxReadsOnly,
+} from './ghostRequests';
 import { SHARED_TENANT_FILES, type StaticTextFile } from './sharedTenantFiles';
 
 // Why: renders config from sites.ts & posture.ts; pure strings, committed to
@@ -1102,6 +1108,12 @@ function siteBlock(site: EdgeSite, hostnames: string[], posture: EdgePosture): B
   body.push(...ghostThemeInstallMatcher());
   body.push(...breakGlassStripMatcher());
   const isGhost = site.backend === 'ghost';
+  const readsOnly = site.contentApi === 'sign-up-box-only';
+  if (readsOnly && !isGhost) {
+    throw new Error(`site ${site.name} sets contentApi, which only a ghost site has`);
+  }
+  body.push(...(isGhost ? ghostBodyCapMatchers() : []));
+  body.push(...(readsOnly ? contentApiMatchers() : []));
   body.push(
     'route {',
     // Ahead of everything else, including request_body -- see hstsDirective's
@@ -1113,6 +1125,8 @@ function siteBlock(site: EdgeSite, hostnames: string[], posture: EdgePosture): B
     // Why: does not terminate handler chain; ordering buys tidiness only. AppSec
     // caps at appsec_max_body_bytes anyway. See render.md §"siteBlock: request_body ordering".
     ...requestBodyDirective(site).map((line) => `\t${line}`),
+    // After the site-wide cap: each later request_body wraps the body in a smaller limit.
+    ...(isGhost ? ghostBodyCapDirectives().map((line) => `\t${line}`) : []),
     ...(pathRoute?.bodyCap ?? []).map((line) => `\t${line}`),
     ...protectionChain(posture, `${site.name}_per_ip`, {
       appsec: pathExemption ? 'except-authoring' : 'all',
@@ -1126,6 +1140,7 @@ function siteBlock(site: EdgeSite, hostnames: string[], posture: EdgePosture): B
     }).map((line) => `\t${line}`),
     `\t${ghostSetupRefusal()}`,
     `\t${ghostThemeInstallRefusal()}`,
+    ...(readsOnly ? signUpBoxReadsOnly().map((line) => `\t${line}`) : []),
     ...(isGhost ? uploadGuard().map((line) => `\t${line}`) : []),
     ...(isGhost ? widgetAssets().map((line) => `\t${line}`) : []),
     ...(isGhost && site.media !== undefined

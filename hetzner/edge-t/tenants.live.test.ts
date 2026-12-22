@@ -13,11 +13,10 @@ import {
   takeSlot,
   type Slot,
 } from '../edge/dockerHarness';
+import { ghostBodyCapDirectives, ghostBodyCapMatchers } from '../edge/ghostRequests';
 import {
   TENANT_DATA_DIR,
   TENANT_REQUEST_BODY_MAX,
-  tenantBodyCapDirectives,
-  tenantBodyCapMatchers,
   tenantGlobalOptions,
   tenantProxyLines,
   tenantRouteLookup,
@@ -65,10 +64,10 @@ function caddyfile(): string {
     '\t}',
     // The renderer's own body caps, in the renderer's order: the site-wide cap, then the two
     // narrower ones, all ahead of the lookup and the proxy.
-    ...tenantBodyCapMatchers().map((line) => `\t${line}`),
+    ...ghostBodyCapMatchers().map((line) => `\t${line}`),
     '\troute {',
     indent(`request_body {\n\tmax_size ${TENANT_REQUEST_BODY_MAX}\n}`, 2),
-    indent(tenantBodyCapDirectives().join('\n'), 2),
+    indent(ghostBodyCapDirectives().join('\n'), 2),
     indent(lookup, 2),
     indent(tenantProxyLines().join('\n'), 2),
     '\t}',

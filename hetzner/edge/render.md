@@ -1325,3 +1325,22 @@ proves the matcher with the renderer's own lines.
 
 The demo edge is not rendered by this file. Its half (the demo host's own Caddy config) is
 a ghost-platform change and is named on the ticket, not done here.
+
+## `siteBlock`: Content API
+
+A site with `contentApi: 'sign-up-box-only'` answers three Content API reads and refuses the rest
+with 403. The three are what Ghost's sign-up box requests on every page: `settings`, `newsletters`
+and `tiers`. Nothing else on such a site's pages uses that API, except the search box, which finds
+nothing while this is set.
+
+- **The query is the edge's own.** Each of the three reads is rewritten to one fixed query, and only
+  the public `key` is taken from the request, escaped. A caller cannot add a parameter.
+- **Every spelling.** The path matcher works on the decoded, cleaned path in any case, so doubled
+  slashes, `%63ontent` and the versioned forms (`/ghost/api/v5/content/`) are refused too. A path
+  whose cleaned form differs from what the client sent, because it holds a `..` segment, is refused
+  on the sent form; browsers never send one.
+- **After the protection chain**, as the setup refusal is, so a prober is throttled and seen by
+  CrowdSec before it is answered.
+
+A Ghost site also takes the tenant edge's two smaller request-body caps
+(`edge-t/render.md`, "Request body caps"); both edges use `ghostRequests.ts`.

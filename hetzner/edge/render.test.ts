@@ -24,6 +24,12 @@ import {
 } from './sharedTenantFiles';
 import { blockedPageErrorBlock } from './blockedPage';
 import {
+  contentApiMatchers,
+  ghostBodyCapDirectives,
+  ghostBodyCapMatchers,
+  signUpBoxReadsOnly,
+} from './ghostRequests';
+import {
   renderAdminProbingScenario,
   renderAppsecAcquisition,
   renderCaddyfile,
@@ -827,7 +833,7 @@ describe('the rendered Caddyfile', () => {
       site({ injectionWafPreviewOnly: true, backend: 'ghost', trustedSession: 'ghost-staff' }),
     ]);
     expect(rendered).not.toContain('@inspected');
-    expect(rendered).not.toMatch(/not path/);
+    expect(withoutBodyCaps(rendered)).not.toMatch(/not path/);
     expect(rendered).toContain('appsec @edge_untrusted');
   });
 
@@ -1595,6 +1601,13 @@ const GHOST_ERROR_BLOCK = blockedPageErrorBlock({ nosniff: true })
   .map((line) => `\t${line}`)
   .join('\n');
 
+/** Lines of `ghostRequests.ts` as a block holds them, each on a line of its own. */
+const blockLines = (lines: string[], tabs: number): string =>
+  lines.map((line) => `\n${'\t'.repeat(tabs)}${line}`).join('');
+/** A block without its body-cap matchers, whose `not path` chooses a size and exempts nothing. */
+const withoutBodyCaps = (rendered: string): string =>
+  rendered.replace(blockLines(ghostBodyCapMatchers(), 1), '');
+
 /**
  * The blog's site block exactly as it was served before the portal hostnames
  * existed, plus the verified staff session (render.md, "Verified sessions").
@@ -1634,14 +1647,14 @@ const BLOG_BLOCK = `
 		method POST
 		path /ghost/api/admin/themes/upload /ghost/api/admin/themes/upload/ /ghost/api/admin/themes/install /ghost/api/admin/themes/install/ /ghost/api/*/admin/themes/upload /ghost/api/*/admin/themes/upload/ /ghost/api/*/admin/themes/install /ghost/api/*/admin/themes/install/
 	}
-	@break_glass_strip expression \`${TOKEN_STRIP_MATCHER}\`
+	@break_glass_strip expression \`${TOKEN_STRIP_MATCHER}\`${blockLines(ghostBodyCapMatchers(), 1)}${blockLines(contentApiMatchers(), 1)}
 	route {
 		header Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		header >X-Content-Type-Options "nosniff"
 		uri @break_glass_strip query -bl_break_glass
 		request_body {
 			max_size 64MiB
-		}
+		}${blockLines(ghostBodyCapDirectives(), 2)}
 		rate_limit {
 			zone blog_per_ip {
 				key {http.request.remote.host}
@@ -1687,7 +1700,7 @@ const BLOG_BLOCK = `
 		crowdsec @edge_untrusted
 		appsec @edge_untrusted
 		respond @ghost_setup 403
-		respond @ghost_theme_install 403${UPLOAD_GUARD_ROUTE_LINES}${WIDGET_ASSET_ROUTE_LINES}${TENANT_MEDIA_ROUTE_LINES}
+		respond @ghost_theme_install 403${blockLines(signUpBoxReadsOnly(), 2)}${UPLOAD_GUARD_ROUTE_LINES}${WIDGET_ASSET_ROUTE_LINES}${TENANT_MEDIA_ROUTE_LINES}
 		reverse_proxy 10.20.1.100:8101
 	}
 ${GHOST_ERROR_BLOCK}`;
@@ -1912,7 +1925,7 @@ describe('the owner console and tenant portal routes', () => {
   });
 
   describe('the blog is untouched (its admin, sign-in, members sign-up and magic link)', () => {
-    it('renders the blog block byte for byte as it was before these routes existed, plus the uploaded-file refusal and nosniff', () => {
+    it('renders the blog block byte for byte as it was before these routes existed, plus the uploaded-file refusal, nosniff, the body caps and the Content API rule', () => {
       expect(blockOf(rendered, 'blog.branchleft.co.uk')).toBe(BLOG_BLOCK);
     });
 
@@ -1931,7 +1944,7 @@ describe('the owner console and tenant portal routes', () => {
     it('skips AppSec on the blog only for a verified staff session, never by path', () => {
       const blog = blockOf(rendered, 'blog.branchleft.co.uk');
       expect(blog).not.toContain('@inspected');
-      expect(blog).not.toMatch(/not path/);
+      expect(withoutBodyCaps(blog)).not.toMatch(/not path/);
       expect(blog).toContain('appsec @edge_untrusted');
     });
 
@@ -2729,7 +2742,7 @@ describe('verified sessions', () => {
   it('drops the authoring path exemption: only a verified session skips AppSec', () => {
     const block = blockOf(rendered, 'tenant-one.test');
     expect(block).not.toContain('@inspected');
-    expect(block).not.toMatch(/not path/);
+    expect(withoutBodyCaps(block)).not.toMatch(/not path/);
     expect(block).toContain('appsec @edge_untrusted');
   });
 
