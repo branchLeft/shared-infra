@@ -46,7 +46,7 @@ argument_specs:
         description: >-
           For a host of class app on the standard variant, the one database host (an IPv4
           address) the policy's one database accept is written for. The policy program takes it
-          from a systemd drop-in and the read-back and the watch are told the same value, so the
+          from a settings file in /etc/branchleft and the read-back and the watch are told the same value, so the
           three cannot disagree. It has no default: a standard host that names none is refused by
           the role. The protected_no_db variant has no database accept and is given none; the
           value is ignored for classes gateway and internal.

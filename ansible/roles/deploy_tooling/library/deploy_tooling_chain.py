@@ -92,7 +92,7 @@ options:
     description:
       - The database host the policy's one database accept is written for, as an IPv4 address.
         Empty takes the policy program's own literal. The playbook gives a host of class app the
-        value its drop-in gives the program, so the read-back and the program agree.
+        value its settings file gives the program, so the read-back and the program agree.
     type: str
     default: ''
 attributes:

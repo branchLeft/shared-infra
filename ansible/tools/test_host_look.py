@@ -5878,7 +5878,7 @@ class DockerUserChainTests(unittest.TestCase):
         """The DOCKER-USER listing the policy's own rules give, one rule optionally left out.
 
         db_host, when given, is the database host the chain's accept is written for (the one the
-        drop-in gives an app host); without it the program's own literal is used.
+        settings file gives an app host); without it the program's own literal is used.
         """
         import dataclasses
         import importlib.util
@@ -5910,13 +5910,13 @@ class DockerUserChainTests(unittest.TestCase):
             self.assertEqual(tuple(argv), look.DOCKER_USER_ARGV)
             return code, listing
 
-        # Without a drop-in named, the check looks at a path that does not exist, so the program's
-        # own literal stands; a test that names one writes it to a temporary file.
+        # Without a settings file named, the check looks at a path that does not exist, so the
+        # program's own literal stands; a test that names one writes it to a temporary file.
         with (
             mock.patch.object(look, "POLICY_PROGRAM_PATH", str(self.POLICY)),
             mock.patch.object(look, "CHAIN_MODULE_PATH", str(self.CHECKS)),
             mock.patch.object(
-                look, "POLICY_DB_HOST_DROP_IN_PATH", drop_in or "/nonexistent/db-host.conf"
+                look, "POLICY_DB_HOST_FILE_PATH", drop_in or "/nonexistent/policy-db-host"
             ),
         ):
             text = look.run_check("docker-user-chain", runner)
@@ -5941,27 +5941,33 @@ class DockerUserChainTests(unittest.TestCase):
         self.assertNotEqual(got["docker_user_chain"], "intact")
         self.assertEqual(got["docker_user_chain"], "reopened")
 
-    def test_an_appt1_shaped_host_is_intact_against_its_drop_in(self) -> None:
-        # appt1: the program's literal is the estate's database host, its drop-in gives the tenant
-        # ring's, and the chain carries the accept for the tenant host. Judged against the drop-in.
-        import tempfile
-
+    def test_an_appt1_shaped_host_is_intact_against_its_settings_file(self) -> None:
+        # appt1: the program's literal is the estate's database host, its settings file gives the
+        # tenant ring's, and the chain carries the accept for the tenant host. Judged on the file.
         with tempfile.TemporaryDirectory() as directory:
-            drop_in = Path(directory) / "db-host.conf"
-            drop_in.write_text(
-                "[Service]\nEnvironment=BRANCHLEFT_DOCKER_USER_POLICY_DB_HOST=10.20.1.200\n",
-                encoding="utf-8",
-            )
+            drop_in = Path(directory) / "policy-db-host"
+            drop_in.write_text("10.20.1.200\n", encoding="utf-8")
             listing = self._listing(db_host="10.20.1.200")
             got = self._verdict(listing, drop_in=str(drop_in))
         self.assertEqual(got["docker_user_chain"], "intact")
         self.assertEqual(got["docker_user_variant"], "standard")
 
-    def test_an_appt1_shaped_chain_with_no_drop_in_is_reopened(self) -> None:
-        # Without the drop-in the check expects the program's literal, so a tenant accept is a
+    def test_an_appt1_shaped_chain_with_no_settings_file_is_reopened(self) -> None:
+        # Without the settings file the check expects the program's literal, so a tenant accept is a
         # reopened chain: the host would be reported, not passed.
         got = self._verdict(self._listing(db_host="10.20.1.200"))
         self.assertEqual(got["docker_user_chain"], "reopened")
+
+    def test_the_settings_file_path_is_the_one_the_role_writes_and_the_program_reads(self) -> None:
+        import yaml  # type: ignore[import-untyped]
+
+        role = Path(__file__).resolve().parents[1] / "roles" / "deploy_tooling"
+        variables = yaml.safe_load((role / "vars" / "main.yml").read_text(encoding="utf-8"))
+        self.assertEqual(
+            variables["deploy_tooling_policy_db_host_path"], look.POLICY_DB_HOST_FILE_PATH
+        )
+        program = (role / "files" / "branchleft_docker_user_policy.py").read_text(encoding="utf-8")
+        self.assertIn(f'DB_HOST_FILE = "{look.POLICY_DB_HOST_FILE_PATH}"', program)
 
     def test_a_failed_listing_is_cannot_check_and_no_rule_text_is_printed(self) -> None:
         got = self._verdict("", code=1)

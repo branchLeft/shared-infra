@@ -87,24 +87,17 @@ deploy_tooling_app_file_targets:
     mode: '0644'
     kind: file
 
-# ----- The database host the policy accepts: a systemd drop-in, class app only -----
+# ----- The database host the policy accepts: a settings file, class app only -----
 
-# The policy program reads its one database host from the environment (its unit runs with no
-# arguments, so a drop-in is the channel). The program's own default is the production
-# database host; a host of class app is told its value by the playbook (deploy_tooling_policy_db_host,
-# no default), and the drop-in carries that value to the program. The program file and its unit
-# stay byte for byte as they are.
-deploy_tooling_policy_dropin_directory: /etc/systemd/system/branchleft-docker-user-policy.service.d
-deploy_tooling_app_directory_targets:
-  - label: policy unit drop-in directory
-    path: '{{ deploy_tooling_policy_dropin_directory }}'
-    mode: '0755'
-    kind: directory
-
+# The policy program reads its one database host from a settings file in /etc/branchleft (its unit
+# runs with no arguments and is unchanged). A host of class app is told its value by the playbook
+# (deploy_tooling_policy_db_host, no default), and the file carries that value to the program. A
+# host with no file gets the program's own literal, as it always has.
+deploy_tooling_policy_db_host_path: /etc/branchleft/policy-db-host
 deploy_tooling_app_rendered_targets:
-  - label: policy database host drop-in
-    template: branchleft-docker-user-policy-db-host.conf.j2
-    path: '{{ deploy_tooling_policy_dropin_directory }}/db-host.conf'
+  - label: policy database host settings file
+    template: branchleft-docker-user-policy-db-host.j2
+    path: '{{ deploy_tooling_policy_db_host_path }}'
     mode: '0644'
     kind: file
 

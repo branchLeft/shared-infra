@@ -27,6 +27,7 @@ import ipaddress
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 from collections.abc import Mapping
@@ -35,6 +36,10 @@ from typing import NoReturn
 
 PREFIX = "branchleft-docker-user-policy"
 ENVIRONMENT_PREFIX = "BRANCHLEFT_DOCKER_USER_POLICY_"
+# The one settings file the program reads: the database host a host of class app is told to
+# accept, written by the deploy_tooling role. Absent, the program takes its own literal, as it did
+# before the file existed.
+DB_HOST_FILE = "/etc/branchleft/policy-db-host"
 
 # The estate's addresses, restated because this program has no stack state to read
 # them from. They are hetzner-host/addressPlan.ts's HOST_IPS and subnet. The
@@ -377,11 +382,43 @@ def apply(settings: Settings) -> None:
     print(f"{PREFIX}: app-host isolation applied in DOCKER-USER")
 
 
+def read_told_db_host(path: str) -> str | None:
+    """Return the database host the settings file names, or None when there is no file.
+
+    The file is written by the deploy_tooling role on a host of class app, and holds one value.
+    It is refused when it is not a plain file that root alone can write: a link, or a file another
+    account can write, is a file that runs as root and can be replaced by that account.
+    """
+    try:
+        status = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(status.st_mode):
+        die(f"{PREFIX}: {path} is not a plain file, and a link is never followed")
+    if status.st_uid != 0 or status.st_mode & 0o022:
+        die(f"{PREFIX}: {path} is not owned by root alone, and is refused")
+    with open(path, encoding="utf-8") as handle:
+        return handle.read().strip()
+
+
+def environment_with_told_host(environment: Mapping[str, str], path: str) -> dict[str, str]:
+    """Return the environment with the settings file's database host, when it has one.
+
+    An environment value wins, and a host with no file gets the environment as it was, so the
+    program takes its own literal exactly as it did before the file existed.
+    """
+    result = dict(environment)
+    told = read_told_db_host(path)
+    if told is not None and ENVIRONMENT_PREFIX + "DB_HOST" not in result:
+        result[ENVIRONMENT_PREFIX + "DB_HOST"] = told
+    return result
+
+
 def main() -> None:
     """Apply the policy, or print why not and exit with a status."""
     if len(sys.argv) > 1:
         die(f"usage: {PREFIX} (takes no arguments)", status=2)
-    apply(read_settings(os.environ))
+    apply(read_settings(environment_with_told_host(os.environ, DB_HOST_FILE)))
 
 
 if __name__ == "__main__":

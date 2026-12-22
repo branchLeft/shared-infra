@@ -18,7 +18,7 @@ ROLE = Path(__file__).resolve().parents[2]
 FILES = ROLE / "files"
 TEMPLATES = ROLE / "templates"
 
-PROGRAM_SHA256 = "14986225e1707bfac5105fc79a4ee30d7f8f72cbc2733b596e7720f8b91198a7"
+PROGRAM_SHA256 = "3f5594a9b92a0f151d2325bbeb5f33cff437bf00abc7efd0808a1386d6bf5259"
 UNIT_SHA256 = "93b11b8a84d62d3102d570f1cf61e412807614b0f8d490e3f4f37367e8796e27"
 ESTATE_DB_HOST = "10.20.1.20"
 TENANT_DB_HOST = "10.20.1.200"
@@ -40,31 +40,29 @@ def render(name: str, **values: object) -> str:
 
 class PolicyUnchangedTests(unittest.TestCase):
     def test_the_program_is_the_one_app1_runs(self) -> None:
-        # Changed on purpose: the writes now put every accept before any drop (same final chain).
+        # Changed on purpose: it reads its database host from the settings file in /etc/branchleft.
         self.assertEqual(digest(FILES / "branchleft_docker_user_policy.py"), PROGRAM_SHA256)
 
     def test_the_unit_is_the_one_app1_runs(self) -> None:
         self.assertEqual(digest(FILES / "branchleft-docker-user-policy.service"), UNIT_SHA256)
 
 
-class DropInTests(unittest.TestCase):
+class SettingsFileTests(unittest.TestCase):
     def test_app1_gets_the_estate_host_appt1_gets_the_tenant_host(self) -> None:
         for host in (ESTATE_DB_HOST, TENANT_DB_HOST):
             with self.subTest(host=host):
                 text = render(
-                    "branchleft-docker-user-policy-db-host.conf.j2",
+                    "branchleft-docker-user-policy-db-host.j2",
                     deploy_tooling_policy_db_host_effective=host,
                 )
-                line = f"Environment=BRANCHLEFT_DOCKER_USER_POLICY_DB_HOST={host}\n"
-                self.assertIn(line, text)
-                self.assertEqual(text.count("Environment="), 1)
+                self.assertEqual(text, f"{host}\n")
 
     def test_a_protected_host_gets_an_empty_value_and_no_accept_host(self) -> None:
         text = render(
-            "branchleft-docker-user-policy-db-host.conf.j2",
+            "branchleft-docker-user-policy-db-host.j2",
             deploy_tooling_policy_db_host_effective="",
         )
-        self.assertIn("Environment=BRANCHLEFT_DOCKER_USER_POLICY_DB_HOST=\n", text)
+        self.assertEqual(text, "\n")
 
 
 class EffectiveHostTests(unittest.TestCase):

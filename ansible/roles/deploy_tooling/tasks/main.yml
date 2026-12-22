@@ -55,7 +55,7 @@
       deploy_tooling_policy_db_host is one IPv4 address, and is not set or is not one here.
     quiet: true
 
-# The database host the program, its drop-in, the watch and the read-back use: the input on the
+# The database host the program, its settings file, the watch and the read-back use: the input on the
 # standard variant of class app, and empty otherwise (no database accept; the program takes empty
 # as no exception).
 - name: Work out the database host this host's policy accepts
@@ -72,12 +72,6 @@
          + (deploy_tooling_app_file_targets + deploy_tooling_watch_file_targets
             + deploy_tooling_app_rendered_targets
             if deploy_tooling_host_class == 'app' else []) }}
-
-- name: Work out which directories this host class gets
-  ansible.builtin.set_fact:
-    deploy_tooling_directory_targets_for_class: >-
-      {{ deploy_tooling_directory_targets
-         + (deploy_tooling_app_directory_targets if deploy_tooling_host_class == 'app' else []) }}
 
 # ----- The third-party image rows -----
 
@@ -114,7 +108,7 @@
   ansible.builtin.set_fact:
     deploy_tooling_parent_paths: >-
       {%- set ns = namespace(found=['/']) -%}
-      {%- for target in deploy_tooling_directory_targets_for_class + deploy_tooling_file_targets
+      {%- for target in deploy_tooling_directory_targets + deploy_tooling_file_targets
           + [{'path': deploy_tooling_sudoers_path}] -%}
       {%- set parts = target.path.split('/')[1:-1] -%}
       {%- for count in range(1, parts | length + 1) -%}
@@ -130,7 +124,7 @@
   ansible.builtin.set_fact:
     deploy_tooling_acl_paths: >-
       {{ (deploy_tooling_parent_paths
-          + (deploy_tooling_directory_targets_for_class + deploy_tooling_file_targets
+          + (deploy_tooling_directory_targets + deploy_tooling_file_targets
              + [{'path': deploy_tooling_sudoers_path}]) | map(attribute='path') | list)
          | unique | sort | list }}
 
@@ -147,7 +141,7 @@
     owner: root
     group: root
     mode: '{{ item.mode }}'
-  loop: '{{ deploy_tooling_directory_targets_for_class }}'
+  loop: '{{ deploy_tooling_directory_targets }}'
   loop_control:
     label: '{{ item.path }}'
 
@@ -271,9 +265,9 @@
     - Restart the watch timer
   when: deploy_tooling_host_class == 'app'
 
-# The database host drop-in of the policy unit: class app only, rendered from the input the
-# playbook gives. A change restarts the policy unit, which runs the program with the new host.
-- name: Render the policy database host drop-in
+# The database host settings file the policy program reads: class app only, written from the input
+# the playbook gives. A change restarts the policy unit, which runs the program with the new host.
+- name: Write the policy database host settings file
   ansible.builtin.template:
     src: '{{ item.template }}'
     dest: '{{ item.path }}'
@@ -283,9 +277,8 @@
   loop: '{{ deploy_tooling_app_rendered_targets }}'
   loop_control:
     label: '{{ item.path }}'
-  register: deploy_tooling_policy_dropin_written
+  register: deploy_tooling_policy_db_host_written
   notify:
-    - Reload systemd manager
     - Restart the policy unit
   when: deploy_tooling_host_class == 'app'
 
@@ -310,7 +303,7 @@
     get_checksum: false
     get_mime: false
     get_attributes: false
-  loop: '{{ deploy_tooling_directory_targets_for_class + deploy_tooling_file_targets }}'
+  loop: '{{ deploy_tooling_directory_targets + deploy_tooling_file_targets }}'
   loop_control:
     label: '{{ item.path }}'
   register: deploy_tooling_targets_after
