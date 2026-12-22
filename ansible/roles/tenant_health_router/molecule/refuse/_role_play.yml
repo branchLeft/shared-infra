@@ -1,0 +1,23 @@
+---
+# The role's own play. converge.yml runs it with ansible-playbook, because the refusal of a router
+# that stays down is raised at the end of a play, and only a separate run can read that outcome
+# and still let the molecule converge succeed. The play applies the role, then another role's
+# work (the marker), which must still happen after the refusal.
+- name: The tenant routers, then another role's work after them
+  hosts: all
+  gather_facts: false
+  vars:
+    tenant_health_router_enabled: true
+  tasks:
+    - name: Apply the role
+      ansible.builtin.include_role:
+        # Molecule links the role under its namespace and name, from meta/main.yml.
+        name: branchleft.tenant_health_router
+
+    - name: Another role's work, after the tenant routers
+      ansible.builtin.copy:
+        dest: /srv/fixture-after-routers
+        owner: root
+        group: root
+        mode: '0644'
+        content: done

@@ -19,6 +19,17 @@ claim's health port, and the collector's header).
 - Per claim, it writes `/etc/branchleft/tenant-health/<uid>.env` (the app port, the health port
   which is the app port plus two, and the bind address), and it runs
   `branchleft-tenant-health@<uid>.service`.
+- It starts only a router that is not active. A start is reported as a change only when the read a few
+  seconds later finds the router active. A router that is active but not enabled is enabled, not started.
+- A router that is not active a few seconds after its start does not stop the play. The rest of the
+  host's roles still run. At the end of the play, after every role, the play fails once, naming each such
+  router by its place in the register, its systemd `Result`, `ExecMainStatus` and `NRestarts`, and the
+  reason the journal gives: `address in use`, `address not available`, `bad setting`, or
+  `reason not named by the journal`. The message holds no tenant uid and no unit name, and no journal
+  line is printed, because a journal line can hold a bind address. The release goes red for that host with
+  this reason, and the next apply shows the same reason until the router is fixed.
+- In check mode nothing is started and nothing is read after a start. A plan reports each start or
+  enable that an apply would make, and does not predict a start that would fail.
 - The unit runs as the claim's own uid (`User=%i`). The register allocated that uid, so no fixed
   uid is used. The router needs no filesystem access, and the unit adds `NoNewPrivileges`,
   `PrivateTmp`, `ProtectSystem=strict` and `ProtectHome`.

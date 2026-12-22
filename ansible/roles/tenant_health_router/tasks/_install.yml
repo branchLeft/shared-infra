@@ -126,13 +126,156 @@
 - name: Load queued changes before the routers are enabled
   ansible.builtin.meta: flush_handlers
 
-# Check mode writes no unit file, so there is nothing for systemd to start yet.
-- name: Enable and start each tenant's router
-  ansible.builtin.systemd_service:
-    name: 'branchleft-tenant-health@{{ item.uid }}.service'
-    enabled: true
-    state: started
-  loop: '{{ tenant_health_router_claims }}'
+# Read before any start, in check mode too: a read changes nothing, and it decides what is due.
+# Each claim is read by its place in the register (its index), so no tenant uid leaves this role.
+- name: Read each tenant's router state before the start
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/systemctl
+      - show
+      - --property=ActiveState
+      - --property=UnitFileState
+      - --property=Result
+      - --property=ExecMainStatus
+      - --property=NRestarts
+      - 'branchleft-tenant-health@{{ tenant_health_router_claims[item].uid }}.service'
+  loop: '{{ range(0, tenant_health_router_claims | length) | list }}'
   loop_control:
     label: claim
+  register: tenant_health_router_before
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  no_log: true
+
+# Check mode starts nothing and writes no unit file. It reports each start or enable an apply would
+# make, from the state just read, so a plan shows the change (as edge_stack does, with /bin/true).
+- name: Report in check mode that each router not both active and enabled would be started
+  ansible.builtin.command:
+    argv:
+      - /bin/true
+  changed_when: true
+  check_mode: false
+  loop: '{{ range(0, tenant_health_router_claims | length) | list }}'
+  loop_control:
+    label: claim
+  when: >-
+    ansible_check_mode
+    and not (tenant_health_router_before.results[item].stdout is search('(?m)^ActiveState=active$')
+    and tenant_health_router_before.results[item].stdout is search('(?m)^UnitFileState=enabled$'))
+  no_log: true
+
+# Only a router that is not active is started. The start itself is never reported as the change: the
+# read after it decides, so a start that brings nothing up reports nothing (rule: router-active).
+- name: Start each tenant's router that is not active
+  ansible.builtin.systemd_service:
+    name: 'branchleft-tenant-health@{{ tenant_health_router_claims[item].uid }}.service'
+    enabled: true
+    state: started
+  loop: '{{ range(0, tenant_health_router_claims | length) | list }}'
+  loop_control:
+    label: claim
+  register: tenant_health_router_start
+  when: >-
+    not ansible_check_mode
+    and tenant_health_router_before.results[item].stdout is not search('(?m)^ActiveState=active$')
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+# A router that is active but not enabled is enabled, and not started again.
+- name: Enable each tenant's router that is active but not enabled
+  ansible.builtin.systemd_service:
+    name: 'branchleft-tenant-health@{{ tenant_health_router_claims[item].uid }}.service'
+    enabled: true
+  loop: '{{ range(0, tenant_health_router_claims | length) | list }}'
+  loop_control:
+    label: claim
+  when: >-
+    not ansible_check_mode
+    and tenant_health_router_before.results[item].stdout is search('(?m)^ActiveState=active$')
+    and tenant_health_router_before.results[item].stdout is not search('(?m)^UnitFileState=enabled$')
+  no_log: true
+
+# A router can start and exit within moments, so its state is read a few seconds after the start.
+- name: Give the routers that were started a few seconds to stay up
+  ansible.builtin.pause:
+    seconds: 5
+  when: tenant_health_router_start is not skipped
+
+# The change is a router that became active: it was not active before the start and is now.
+- name: Read each tenant's router state a few seconds after the start
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/systemctl
+      - show
+      - --property=ActiveState
+      - --property=UnitFileState
+      - --property=Result
+      - --property=ExecMainStatus
+      - --property=NRestarts
+      - 'branchleft-tenant-health@{{ tenant_health_router_claims[item].uid }}.service'
+  loop: '{{ range(0, tenant_health_router_claims | length) | list }}'
+  loop_control:
+    label: claim
+  register: tenant_health_router_after
+  changed_when: false
+  failed_when: false
+  check_mode: false
   when: not ansible_check_mode
+  no_log: true
+
+# The change is a router that a start brought up: not active before it, active now. The read above
+# cannot report it, because a changed_when cannot see its own command's output, so this task does.
+# /bin/true changes nothing; it carries the change, as edge_stack's check-mode reports do.
+- name: Report each tenant's router that a start brought up as a change
+  ansible.builtin.command:
+    argv:
+      - /bin/true
+  changed_when: true
+  check_mode: false
+  loop: '{{ range(0, tenant_health_router_claims | length) | list }}'
+  loop_control:
+    label: claim
+  when: >-
+    not ansible_check_mode
+    and tenant_health_router_after.results[item].stdout is search('(?m)^ActiveState=active$')
+    and tenant_health_router_before.results[item].stdout is not search('(?m)^ActiveState=active$')
+  no_log: true
+
+# A router not active after its start is a refusal, held to the end of the play (see the handler).
+- name: Hold the claims whose router is not active a few seconds after its start
+  ansible.builtin.set_fact:
+    tenant_health_router_dead: >-
+      {{ tenant_health_router_after.results
+         | rejectattr('stdout', 'search', '(?m)^ActiveState=active$')
+         | map(attribute='item') | list }}
+  when: not ansible_check_mode
+  no_log: true
+
+# The journal names the reason a router stayed down. Its lines can hold a bind address, so they are
+# read here and never printed: only a word for the reason leaves this role (rule: router-active).
+- name: Read the journal of each router that is not active after its start
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/journalctl
+      - '--unit=branchleft-tenant-health@{{ tenant_health_router_claims[item].uid }}.service'
+      - --output=cat
+      - --lines=40
+      - --no-pager
+  loop: '{{ tenant_health_router_dead | default([]) }}'
+  loop_control:
+    label: claim
+  register: tenant_health_router_journal
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+# A notified handler needs a change to run, so this task reports one, and only when a router is down.
+# A play with every router up notifies nothing, and reports nothing here.
+- name: Note that a tenant's router is down, so the play is refused at its end
+  ansible.builtin.set_fact:
+    tenant_health_router_refused: true
+  changed_when: true
+  when: tenant_health_router_dead | default([]) | length > 0
+  notify: Refuse the play for a tenant router that is not active after its start

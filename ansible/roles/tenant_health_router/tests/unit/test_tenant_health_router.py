@@ -70,6 +70,39 @@ class TenantHealthRouterPins(unittest.TestCase):
         refusal = self._refusal("pin")
         self.assertIn("sha256", " ".join(str(item) for item in refusal["that"]))
 
+    # A router is started only when it is not active, and the start is never the reported change.
+    def _start_task(self) -> dict[str, object]:
+        tasks = yaml.safe_load((ROLE / "tasks" / "_install.yml").read_text(encoding="utf-8"))
+        found = [
+            task
+            for task in tasks
+            if isinstance(task, dict) and "ansible.builtin.systemd_service" in task
+        ]
+        starts = [task for task in found if "state" in task["ansible.builtin.systemd_service"]]
+        self.assertEqual(len(starts), 1, "expected exactly one start task in _install.yml")
+        return starts[0]
+
+    def test_a_router_is_started_only_when_it_is_not_active(self) -> None:
+        start = self._start_task()
+        self.assertIn("ActiveState=active", str(start["when"]))
+        self.assertIs(start["changed_when"], False)
+        self.assertIs(start["failed_when"], False)
+
+    # The refusal is one fail task in the handlers, which run at the end of the play, after every
+    # role.
+    def test_a_router_down_after_its_start_is_refused_at_the_end_of_the_play(self) -> None:
+        handlers = yaml.safe_load((ROLE / "handlers" / "main.yml").read_text(encoding="utf-8"))
+        found = [
+            handler
+            for handler in handlers
+            if isinstance(handler, dict) and isinstance(handler.get("ansible.builtin.fail"), dict)
+        ]
+        self.assertEqual(len(found), 1, "expected exactly one refusal handler")
+        msg = str(found[0]["ansible.builtin.fail"]["msg"])
+        self.assertIn("(rule: router-active)", msg)
+        self.assertNotIn("uid", msg, "the refusal must not print a tenant uid")
+        self.assertNotIn("branchleft-tenant-health@", msg, "the refusal must not print a unit name")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,34 @@
+---
+- name: Verify the refusal scenario
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: The work of the role's play after the refusal was done (the play went on past it)
+      ansible.builtin.stat:
+        path: /srv/fixture-after-routers
+      register: tenant_health_router_verify_after
+      failed_when: not tenant_health_router_verify_after.stat.exists
+
+    - name: Each healthy claim's router is active
+      ansible.builtin.systemd_service:
+        name: 'branchleft-tenant-health@{{ item }}.service'
+      register: tenant_health_router_verify_healthy
+      changed_when: false
+      retries: 10
+      delay: 1
+      until: tenant_health_router_verify_healthy.status.ActiveState == 'active'
+      loop:
+        - 30001
+        - 30002
+
+    - name: Read the state of the claim whose router cannot bind
+      ansible.builtin.systemd_service:
+        name: 'branchleft-tenant-health@30003.service'
+      register: tenant_health_router_verify_down
+      changed_when: false
+
+    - name: The claim whose router cannot bind is not active
+      ansible.builtin.assert:
+        that:
+          - tenant_health_router_verify_down.status.ActiveState != 'active'
+        quiet: true
