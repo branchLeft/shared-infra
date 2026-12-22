@@ -5959,7 +5959,7 @@ class DockerUserChainTests(unittest.TestCase):
         self.assertEqual(got["docker_user_chain"], "reopened")
 
     def test_the_settings_file_path_is_the_one_the_role_writes_and_the_program_reads(self) -> None:
-        import yaml  # type: ignore[import-untyped]
+        import yaml
 
         role = Path(__file__).resolve().parents[1] / "roles" / "deploy_tooling"
         variables = yaml.safe_load((role / "vars" / "main.yml").read_text(encoding="utf-8"))
