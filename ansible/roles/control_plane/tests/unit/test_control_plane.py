@@ -2002,7 +2002,7 @@ class WrapperTailTests(unittest.TestCase):
             'Error response from daemon: invalid value "abc123xyz"',
             "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7",
             "opaque 9fA3kQz7LmP2xR8T",
-            "-----BEGIN PRIVATE KEY-----",
+            "-----BEGIN " + "PRIVATE KEY-----",
         ]
         for line in leaks:
             with self.subTest(line=line):

@@ -366,6 +366,17 @@ a live stack and is not made here. `alert_rules_test.yml` holds a promtool case 
 each rule, including the single retry, a host not yet expected up and a unit that is
 not a compose instance.
 
+`ProvisioningRunStopped` and `ProvisioningRelayStopped` (the last two rules of this group)
+are warnings. `ProvisioningRunStopped` covers `provisioning-controller.service` and
+`branchleft-enrol-tenant-backup.service` on ops1; `ProvisioningRelayStopped` covers
+`provisioning-controller-relay.service`. Each fires when a unit has been `failed` at some
+point in the last three hours and has had no clean end (`inactive`) in the last 40 minutes,
+for 15 minutes. The window rides over the gaps while a run is going: the timer starts the
+next pass ten minutes after the last one ended, and the unit is `activating`, not `failed`,
+then. A run that is only waiting (a first backup) exits 0, so only a stopped run fails the
+unit. The relay has its own rule because no timer starts it: it runs again only when the
+approvals or owners file changes, or after a reboot.
+
 ## The `scanner` rule group
 
 Watches the upload scanner inside each tenant's Ghost process. The series are

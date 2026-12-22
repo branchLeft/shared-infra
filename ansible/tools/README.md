@@ -97,7 +97,8 @@ What it does, in this order:
    a host whose file already exists, add it once with `--set ci_jump_user`, see below). The
    mail host's publish-only token is typed twice, once on each host and with the same value: as
    `ntfy_pager_mx1_token` on edge1 (it becomes a token of the ntfy server) and as
-   `mx1_abuse_page_token` on mx1 (it is what the mail host presents). It is optional on both. A
+   `mx1_abuse_page_token` on mx1 (it is what the mail host presents). It is optional on both. The
+   value's form, and how to make one, are in `ansible/roles/ntfy_pager/README.md`, "Making the value of NTFY_MX1_TOKEN". A
    tenant stack is never asked for: `tenant_compose_stacks` that cannot be read live stays
    missing.
 4. If any key is missing, writes nothing, names the missing keys, and exits 1. A rerun then needs
@@ -676,9 +677,12 @@ a promotion (an operator's `--dest-dir`, not a fixed path), and a growing or kil
   (one per run, once a minute when its timer runs) it also prints `journal_health_runs`,
   `journal_health_last_run` (UTC) and the four counts of the last run as
   `journal_health_last_recorded`, `_unknown`, `_left_out` and `_failed`; and
-  `journal_health_tenants_recorded`, the count of the per-tenant `recorded` lines. No tenant slug,
-  address, version or reading is read out. A run line must be exactly the collector's, so a line that
-  carries anything more is not a run. `branchleft-health-collect.service` and `.timer` join `UNITS`, so
+  `journal_health_tenants_recorded`, the count of the per-tenant `recorded` lines. A run that finds no
+  tenant placed writes no `run done` line, only `the portal places no tenant on a host: nothing to
+read`; it is counted as `journal_health_idle_runs` with the UTC time of the last one as
+  `journal_health_last_idle_run`, and is not a recorded run. No tenant slug, address, version or reading
+  is read out. A run line must be exactly the collector's, so a line that carries anything more is not
+  a run. `branchleft-health-collect.service` and `.timer` join `UNITS`, so
   `units` and `unit-status` show whether the timer is active and the service's last result. The
   collector reports what it wrote; this look does not read the database.
 

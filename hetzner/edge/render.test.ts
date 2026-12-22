@@ -1256,9 +1256,10 @@ describe('the shared tenant domain files', () => {
     expect(block()).toContain('Strict-Transport-Security "max-age=31536000; includeSubDomains"');
   });
 
-  it('wording is ALL_CAPS placeholder text until the owner supplies the prose', () => {
+  it('carries the owner-approved hosting notice, and no placeholder, in both files', () => {
     for (const file of registered) {
-      expect(file.body).toContain('HOSTING_NOTICE_PLACEHOLDER');
+      expect(file.body).toContain('PublicPress provides the hosting only');
+      expect(file.body).not.toContain('HOSTING_NOTICE_PLACEHOLDER');
     }
   });
 

@@ -776,6 +776,13 @@ class ExportManifest:
 
 
 @dataclass(frozen=True)
+class TenantRouterUnits:
+    """Each claimed tenant's router unit, by position: its systemd properties and the closed reason
+    its journal gives. The uid, unit name and every journal message are read to ask and to match,
+    and never printed."""
+
+
+@dataclass(frozen=True)
 class TenantRouters:
     """The tenant health routers: whether the router unit is installed, then one line per claimed
     tenant (its uid, app port and the status word of its `/healthz`). Read to count; never
@@ -818,6 +825,7 @@ Step = (
     | Pin
     | RegistryConfig
     | Answer
+    | TenantRouterUnits
     | TenantRouters
     | TenantColours
     | NodeEnv
@@ -1092,6 +1100,8 @@ SHOW_PROPERTY_FLAG: Final = (
 SANDBOX_PROPERTY_FLAG: Final = (
     "--property=ProtectSystem,ReadWritePaths,ReadOnlyPaths,NeedDaemonReload"
 )
+# One tenant router unit's state, restarts and exit status (`_tenant_show`).
+TENANT_UNIT_PROPERTY_FLAG: Final = "--property=ActiveState,SubState,Result,NRestarts,ExecMainStatus"
 
 
 def _show(unit: str) -> tuple[str, ...]:
@@ -1100,6 +1110,16 @@ def _show(unit: str) -> tuple[str, ...]:
 
 def _show_sandbox(unit: str) -> tuple[str, ...]:
     return (SYSTEMCTL, "show", "--no-pager", SANDBOX_PROPERTY_FLAG, unit)
+
+
+def _tenant_show(unit: str) -> tuple[str, ...]:
+    return (SYSTEMCTL, "show", "--no-pager", TENANT_UNIT_PROPERTY_FLAG, unit)
+
+
+def _tenant_journal(unit: str) -> tuple[str, ...]:
+    return (
+        JOURNALCTL, "-u", unit, "-n", str(TENANT_JOURNAL_LINES), "--no-pager", "-o", "short-iso",
+    )  # fmt: skip
 
 
 IMAGE_LS_ARGV: Final = (DOCKER, "image", "ls", "--digests", "--no-trunc", "--format", IMAGE_FORMAT)
@@ -1180,6 +1200,9 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
         TenantRouters(),
         TenantColours(),
     ),
+    # The tenant health routers, one unit per claimed tenant (by position, never by uid): its
+    # systemd state and restarts, and the closed reason its journal gives. Read only.
+    "tenant-routers": (TenantRouterUnits(),),
     # The containers, and the Docker server's version.
     "containers": (Run((DOCKER, "ps", "--format", PS_FORMAT)), Run(DOCKER_VERSION_ARGV)),
     # Image, image id, state and health of each running container; then the named volumes of the
@@ -1316,6 +1339,7 @@ _SYSTEMCTL_FLAGS: Final[frozenset[str]] = frozenset(
         "--timestamp=utc",
         SHOW_PROPERTY_FLAG,
         SANDBOX_PROPERTY_FLAG,
+        TENANT_UNIT_PROPERTY_FLAG,
     }
 )
 _JOURNAL_FLAGS: Final[frozenset[str]] = frozenset(
@@ -1382,6 +1406,10 @@ def assert_read_only(step: Step) -> None:
     elif isinstance(step, RegistryConfig):
         if step.path not in REGISTRY_CONFIG_PATHS:
             raise NotReadOnly("registry-config-path-not-allowed")
+    elif isinstance(step, TenantRouterUnits):
+        # No input: each router's unit is named by a uid read from the register, and its commands
+        # are checked where they are built (`_tenant_router_units`).
+        return
     elif isinstance(step, Answer):
         if step.slot not in SLOT_NAMES or step.colour not in COLOURS:
             raise NotReadOnly("answer-not-a-slot-and-colour-of-the-table")
@@ -1437,7 +1465,11 @@ def _assert_systemctl(args: Sequence[str]) -> None:
     for word in args[1:]:
         if word not in _SYSTEMCTL_FLAGS and not UNIT_NAME.fullmatch(word):
             raise NotReadOnly("systemctl-argument-not-allowed")
-        if UNIT_NAME.fullmatch(word) and word not in ALL_UNITS:
+        if (
+            UNIT_NAME.fullmatch(word)
+            and word not in ALL_UNITS
+            and not TENANT_ROUTER_UNIT_RE.fullmatch(word)
+        ):
             raise NotReadOnly("unit-not-on-the-list")
 
 
@@ -1466,7 +1498,10 @@ def _assert_journalctl(args: Sequence[str]) -> None:
     if len(args) < 4 or args[0] not in ("-u", "-t") or args[2] != "-n":
         raise NotReadOnly("journalctl-takes-u-unit-or-t-ident-then-n-n")
     selector, name, count = args[0], args[1], args[3]
-    if selector == "-u" and (not UNIT_NAME.fullmatch(name) or name not in UNITS):
+    if selector == "-u" and (
+        not UNIT_NAME.fullmatch(name)
+        or (name not in UNITS and not TENANT_ROUTER_UNIT_RE.fullmatch(name))
+    ):
         raise NotReadOnly("unit-not-on-the-list")
     if selector == "-t" and (not IDENT_NAME.fullmatch(name) or name not in IDENTS):
         raise NotReadOnly("identifier-not-on-the-list")
@@ -1704,6 +1739,26 @@ TENANT_BIND_NETWORKS: Final[tuple[ipaddress.IPv4Network, ...]] = (
 )
 TENANT_STATE_WORDS: Final = ("not-wired", "no-register", "no-bind", "bind-refused", "ok", "error")
 TENANT_NOT_PROBED: Final = "not-probed"
+# One router's unit, by the uid the register allocated (30000 to 30999, the role's own range). The
+# unit name is read to match and to ask systemd; it is never printed.
+TENANT_UNIT_UID: Final = re.compile(r"30[0-9]{3}")
+TENANT_ROUTER_UNIT_RE: Final = re.compile(r"branchleft-tenant-health@30[0-9]{3}\.service")
+TENANT_JOURNAL_LINES: Final = 60
+# The reason a router's journal gives, in closed words. The exception is the Python class name
+# alone (never its message), and only when it is not secret-like; a secret-like name is `redacted`.
+TENANT_ERROR_CLASSES: Final = ("exit-code", "signal", "timeout", "none", "other")
+TENANT_EXIT_CODE: Final = re.compile(r"Main process exited, code=(exited|killed|dumped), status=")
+TENANT_EXCEPTION_NAME: Final = re.compile(r"([A-Za-z_][A-Za-z0-9_.]{0,127})(?::|\Z)")
+TENANT_EXCEPTION_SUFFIX: Final = ("Error", "Exception", "Interrupt", "Exit")
+# A word that looks like a secret: a secret, token, password, credential or key marker, or a long
+# run with a digit in it (an identifier, a digest). Matched words print as `redacted`.
+SECRET_LIKE: Final = re.compile(
+    r"(?i)secret|token|passw|credential|bearer|private|api_?key|cookie|dsn|auth"
+    r"|(?=[A-Za-z0-9+/_-]*\d)[A-Za-z0-9+/_-]{20,}"
+)
+TENANT_EXCEPTION_WORDS: Final = re.compile(
+    r"[A-Za-z_][A-Za-z0-9_]{0,63}(?:Error|Exception|Interrupt|Exit)|none|redacted|other"
+)
 # The source of each accepted ssh login, by kind of address (a count per kind; never an address).
 SOURCE_CLASSES: Final = ("private", "loopback", "public", "link_local", "other")
 # The owner verb's result lines of the app host's entry point, and the word that says why: the
@@ -1873,6 +1928,8 @@ def _journal_schema(prefix: str, *, ssh: bool = False) -> dict[str, re.Pattern[s
 _HEALTH_RUN_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "journal_health_runs": _INT,
     "journal_health_last_run": _TS,
+    "journal_health_idle_runs": _INT,
+    "journal_health_last_idle_run": _TS,
     "journal_health_last_recorded": _INT,
     "journal_health_last_unknown": _INT,
     "journal_health_last_left_out": _INT,
@@ -2352,6 +2409,18 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "timers_listed": _INT,
             "timers_exit": _INT,
         },
+    ),
+    "tenant-routers": _schema(
+        {
+            "tenant_routers_units": _INT,
+            "tenant_router_#_active": _enum(*UNIT_ACTIVE, "unknown"),
+            "tenant_router_#_sub": _enum(*UNIT_SUB, OTHER),
+            "tenant_router_#_result": _enum(*UNIT_RESULT, OTHER),
+            "tenant_router_#_restarts": _INT_OR_NONE,
+            "tenant_router_#_exec_status": _INT_OR_NONE,
+            "tenant_router_#_error_class": _enum(*TENANT_ERROR_CLASSES),
+            "tenant_router_#_exception": TENANT_EXCEPTION_WORDS,
+        }
     ),
     "docker-user-chain": _schema(
         {
@@ -3015,6 +3084,26 @@ class Files:
         word = str(status) if str(status) in ANSWER_WORDS else "other-status"
         return Raw(0, (word,))
 
+    def tenant_router_uids(self) -> Raw:
+        """The uid of each claimed tenant whose marker is well formed, one per line, sorted. Nothing
+        is listed when the router unit is not installed. Read to match; never printed."""
+        if not os.path.lexists(TENANT_ROUTER_UNIT_FILE):
+            return Raw(0)
+        try:
+            names = sorted(os.listdir(TENANT_REGISTER_DIR))
+        except FileNotFoundError:
+            return Raw(0)
+        except OSError:
+            return Raw(2)
+        uids: set[str] = set()
+        for name in names:
+            if not TENANT_MARKER.fullmatch(name):
+                continue
+            claim = _read_claim(os.path.join(TENANT_REGISTER_DIR, name))
+            if claim is not None and TENANT_UNIT_UID.fullmatch(str(claim[0])):
+                uids.add(str(claim[0]))
+        return Raw(0, tuple(sorted(uids)))
+
     def tenant_routers(self) -> Raw:
         """The router state, then one line per claimed tenant: its uid, its app port and the status
         word of its `/healthz` on the router's bind address (`not-probed` when the bind address is
@@ -3391,6 +3480,8 @@ def run_step(step: Step, runner: Runner, files: Files) -> Raw:
         return files.registry_config(step.path)
     if isinstance(step, Answer):
         return files.answer(step.slot, step.colour)
+    if isinstance(step, TenantRouterUnits):
+        return _tenant_router_units(runner, files)
     if isinstance(step, TenantRouters):
         return files.tenant_routers()
     if isinstance(step, TenantColours):
@@ -3647,6 +3738,82 @@ def _timer_next(lines: Sequence[str], timer: str) -> str:
 
 def _properties(raw: Raw) -> dict[str, str]:
     return dict(line.partition("=")[::2] for line in raw.lines if "=" in line)
+
+
+def _journal_reason(text: str) -> tuple[str, str]:
+    """The closed error class and the exception class name of one router's journal, read from the
+    message of each entry. Messages are matched and never printed; only the class name is kept."""
+    error_class, exception = "none", "none"
+    for line in text.splitlines():
+        found = _JOURNAL_LINE.fullmatch(line)
+        if found is None:
+            continue
+        message = found[3].partition(": ")[2]
+        exit_match = TENANT_EXIT_CODE.search(message)
+        if exit_match is not None:
+            error_class = "exit-code" if exit_match[1] == "exited" else "signal"
+        name_match = TENANT_EXCEPTION_NAME.match(message)
+        if name_match is not None:
+            name = name_match[1].rsplit(".", 1)[-1]
+            if name.endswith(TENANT_EXCEPTION_SUFFIX):
+                exception = "redacted" if SECRET_LIKE.search(name) else name
+    return error_class, exception
+
+
+def _tenant_unit_line(show_text: str, journal_text: str) -> str:
+    """One unit's fields joined by `|`, each already a closed word or a count."""
+    props = _properties(Raw(0, tuple(show_text.splitlines())))
+    error_class, exception = _journal_reason(journal_text)
+    restarts = props.get("NRestarts", "")
+    status = props.get("ExecMainStatus", "")
+    return "|".join(
+        (
+            _pick(props.get("ActiveState", ""), UNIT_ACTIVE, "unknown"),
+            _pick(props.get("SubState", ""), UNIT_SUB, OTHER),
+            _pick(props.get("Result", ""), UNIT_RESULT, OTHER),
+            restarts if restarts.isdigit() else "none",
+            status if status.isdigit() else "none",
+            error_class,
+            exception,
+        )
+    )
+
+
+def _tenant_router_units(runner: Runner, files: Files) -> Raw:
+    """One line per claimed tenant's router unit, in uid order (the lines carry no uid)."""
+    uids = files.tenant_router_uids()
+    if uids.code != 0:
+        return Raw(uids.code)
+    lines: list[str] = []
+    for uid in uids.lines:
+        unit = TENANT_ROUTER_UNIT.format(uid=uid)
+        show_argv, journal_argv = _tenant_show(unit), _tenant_journal(unit)
+        _assert_command(show_argv)
+        _assert_command(journal_argv)
+        show_text = runner(show_argv, STEP_SECONDS)[1]
+        journal_text = runner(journal_argv, STEP_SECONDS)[1]
+        lines.append(_tenant_unit_line(show_text, journal_text))
+    return Raw(0, tuple(lines))
+
+
+def fmt_tenant_routers(out: Out, results: Sequence[Raw]) -> None:
+    """Per tenant router unit, by position: active and sub state, result, restarts, exec status,
+    and the closed error class and exception class from its journal. Never a uid, name or message.
+    """
+    units = results[0].lines
+    out.put("tenant_routers_units", str(len(units)))
+    for index, line in enumerate(units, start=1):
+        fields = line.split("|")
+        if len(fields) != 7:
+            continue
+        active, sub, result, restarts, status, error_class, exception = fields
+        out.put(f"tenant_router_{index}_active", active)
+        out.put(f"tenant_router_{index}_sub", sub)
+        out.put(f"tenant_router_{index}_result", result)
+        out.put(f"tenant_router_{index}_restarts", restarts)
+        out.put(f"tenant_router_{index}_exec_status", status)
+        out.put(f"tenant_router_{index}_error_class", error_class)
+        out.put(f"tenant_router_{index}_exception", exception)
 
 
 def fmt_unit_status(out: Out, results: Sequence[Raw]) -> None:
@@ -4252,6 +4419,11 @@ _HEALTH_RUN: Final = re.compile(
     r"health: run done: recorded=(\d{1,6}) unknown=(\d{1,6}) left_out=(\d{1,6}) "
     r"failed=(\d{1,6})\Z"
 )
+# A run that found no tenant placed: the program exits 0 and writes this one line, and no `run done`
+# line. Fixed text, matched to its end, so a line with anything more after it is not a run.
+_HEALTH_IDLE: Final = re.compile(
+    r"branchleft-health-collect: the portal places no tenant on a host: nothing to read\Z"
+)
 # The collector's per-tenant line: `recorded read`, or `recorded unknown: <reason>` (the reason is
 # free text from the portal and is never read out). The name is counted, never printed.
 _HEALTH_TENANT: Final = re.compile(
@@ -4275,6 +4447,10 @@ def fmt_journal_health(out: Out, results: Sequence[Raw]) -> None:
     entries = _journal_entries(raw)
     runs = [(moment, match) for moment, text in entries if (match := _HEALTH_RUN.search(text))]
     out.put("journal_health_runs", len(runs))
+    idle = [moment for moment, text in entries if _HEALTH_IDLE.search(text)]
+    out.put("journal_health_idle_runs", len(idle))
+    if idle:
+        out.put("journal_health_last_idle_run", idle[-1].strftime("%Y-%m-%dT%H:%M:%SZ"))
     out.put(
         "journal_health_tenants_recorded",
         sum(1 for _, text in entries if _HEALTH_TENANT.search(text)),
@@ -5532,6 +5708,7 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "delivery": fmt_delivery,
     "units": fmt_units,
     "unit-status": fmt_unit_status,
+    "tenant-routers": fmt_tenant_routers,
     "docker-user-chain": fmt_docker_user_chain,
     "demo-egress-chain": fmt_demo_egress_chain,
     "containers": fmt_containers,
