@@ -54,6 +54,7 @@ on:
           - demo-export-manifest
           - docker-user-chain
           - edge-live-colour
+          - edget-caddy-upstreams
           - etc-branchleft
           - file-stat
           - files-sha256
@@ -80,6 +81,7 @@ on:
           - status-uptime
           - unit-status
           - units
+          - uptime-independent-count
 
 permissions:
   contents: read
