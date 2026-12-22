@@ -68,7 +68,11 @@ on:
           - journal-ssh
           - journal-ssh-keys
           - listeners
+          - portal-billing
+          - portal-controller-grants
           - portal-db-look
+          - portal-documents
+          - portal-placement
           - portal-settings
           - resources
           - secret-file-mode
