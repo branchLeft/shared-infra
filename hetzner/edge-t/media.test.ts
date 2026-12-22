@@ -319,6 +319,42 @@ describe('every media answer is inert, whatever the file is', () => {
     );
   });
 
+  it('holds no header or response rule beyond the expected ones', () => {
+    expect(lines.filter((line) => line.startsWith('header '))).toEqual([
+      'header >X-Content-Type-Options "nosniff"',
+      `header >Content-Security-Policy "default-src 'none'; sandbox"`,
+      'header >Content-Disposition "attachment"',
+    ]);
+    const from = lines.indexOf(`reverse_proxy 127.0.0.1:${MEDIA_CACHE_PORT} {`);
+    expect(lines.slice(from, lines.indexOf('respond 404'))).toEqual([
+      `reverse_proxy 127.0.0.1:${MEDIA_CACHE_PORT} {`,
+      'header_up Host {media_shard}.media-shard.invalid',
+      'header_up -Cookie',
+      'header_up -Authorization',
+      'header_down -Server',
+      'transport http {',
+      'dial_timeout 1s',
+      'response_header_timeout 25s',
+      '}',
+      '@media_unchanged status 304',
+      'handle_response @media_unchanged {',
+      'copy_response',
+      '}',
+      ...INLINE_IMAGE_TYPES_FOR_TEST.flatMap((type, index) => [
+        `@media_inline_${index} header Content-Type ${type}`,
+        `handle_response @media_inline_${index} {`,
+        'copy_response',
+        '}',
+      ]),
+      'handle_response {',
+      'header >Content-Disposition "attachment"',
+      'copy_response',
+      '}',
+      '}',
+      '}',
+    ]);
+  });
+
   it('serves inline only the exact raster types, one matcher per type, and never an active or markup type', () => {
     const types = lines
       .filter((line) => /^@media_inline_\d+ header Content-Type /.test(line))

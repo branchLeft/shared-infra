@@ -169,6 +169,12 @@ export function renderMediaSnippet(shards: readonly MediaShard[], posture: EdgeP
     '\t\t\t\t\tdial_timeout 1s',
     '\t\t\t\t\tresponse_header_timeout 25s',
     '\t\t\t\t}',
+    // A 304 has no Content-Type, so it would fall to the attachment block below. A browser
+    // merges a 304's headers into the stored answer, so it must copy through unchanged.
+    '\t\t\t\t@media_unchanged status 304',
+    '\t\t\t\thandle_response @media_unchanged {',
+    '\t\t\t\t\tcopy_response',
+    '\t\t\t\t}',
     // Caddy's response matchers take one header value each, so each inline type is its own
     // matcher that copies through. Everything else, errors included, falls to the last block.
     ...INLINE_IMAGE_TYPES.flatMap((type, index) => [
