@@ -42,6 +42,7 @@ FOREIGN_ADDRESS = "192.0.2.77"
 
 TENANT_DB_HOST = "10.20.1.200"
 
+
 class Outcome:
     """What one run of the watch returned and printed."""
 
