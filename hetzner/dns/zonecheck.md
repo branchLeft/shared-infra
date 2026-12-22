@@ -45,8 +45,9 @@ has, and nothing for the others. A name with a record at or below it is not
 covered and is expected as its own records say. The registrar's side is
 compared with the wildcard hidden, because it does not serve one, so the same
 names are expected NXDOMAIN there. `validateZone` in `hetzner/dnsZone.ts`
-refuses a zone where a record would make a wildcard stop answering for a
-customer name.
+refuses a zone where a record would make an A or AAAA wildcard of the form
+`*.<parent>` stop answering for a customer name. Wildcards of any other type
+or shape are not checked by that rule.
 
 Needs `dig` on PATH and nothing outside the standard library.
 

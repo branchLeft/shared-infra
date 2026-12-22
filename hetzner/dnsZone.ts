@@ -103,8 +103,9 @@ const WILDCARD_ADDRESS_TYPES = new Set(['A', 'AAAA']);
 
 /**
  * A name that exists stops the wildcard answering for it (RFC 4592), so a record at or below a
- * customer's name must come with an address there. Underscore labels and `*` are service names,
- * never customer addresses, so the wildcard is not expected to answer them.
+ * customer's name must come with an address there. The wildcard does answer an underscore name
+ * that has no record of its own; such names are exempt from this refusal only, because they are
+ * service names, not customer addresses. The same goes for a label that is `*`.
  */
 function wildcardProblems(rrsets: RrsetSpec[]): string[] {
   const problems: string[] = [];
