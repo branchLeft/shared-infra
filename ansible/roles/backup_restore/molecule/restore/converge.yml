@@ -124,7 +124,10 @@
     - name: Stop when the proof failed
       when: not ansible_check_mode and backup_restore_proof.rc | default(0) != 0
       ansible.builtin.fail:
-        msg: 'The restore proof failed (exit {{ backup_restore_proof.rc }}). Tail of its log: {{ backup_restore_proof_tail.stdout }} Docker stderr of its calls (tail): {{ backup_restore_docker_tail.stdout | default("", true) }}'
+        msg: >-
+          The restore proof failed (exit {{ backup_restore_proof.rc }}).
+          Tail of its log: {{ backup_restore_proof_tail.stdout }}
+          Docker stderr of its calls (tail): {{ backup_restore_docker_tail.stdout | default("", true) }}
 
     # Only the run that passed in this converge marks it. A second converge skips the proof
     # (creates), so the result is not "changed" and this touch must not run then either:
