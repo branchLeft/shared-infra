@@ -127,6 +127,86 @@ its kept copy stays in `postgres/` (the server reads only `pg_hba.conf`, so it d
 and the delivered file stays on disk. The next run copies again; if the file is by then the
 same, no new copy is made and the reload decides, as it did before the block.
 
+### A sign-in service version change: a database copy first
+
+When the pin of the `zitadel` service in `compose.yml` changes on a host where the stack is
+deployed, the role takes a copy of the databases and proves it before it delivers any stack file.
+The step is `tasks/_version_copy.yml`, included just before "Deliver the stack's compose files".
+
+- **When.** Only where the stack is deployed (its portal container exists), a sign-in container
+  exists, and the digest that container was created from differs from the digest the compose file
+  about to be delivered pins. Only digests are compared, as the portal's drift check does. A running
+  image with no digest, or a pin that cannot be read, counts as different. The digests agree: nothing
+  runs and nothing is reported as changed, so a second apply of one commit changes nothing. A new host
+  has no stack to copy and is never refused for it.
+- **In a plan.** No copy runs. One line says that a copy will be taken and proven before the sign-in
+  service moves from one digest to the other.
+- **How.** The role starts `branchleft-control-plane-backup.service` once, the nightly unit, and waits
+  for it. That runs the program's `run`: take both databases under the deploy lock, prove the copy by
+  restoring it into a throwaway server, seal it, ship it, and prune. The unit's umask, its two-hour
+  limit and its failure hook all apply, so a failed copy raises the same alert as a failed night. The
+  program's output goes to the unit's journal, not the job log; the job log shows the unit's exit
+  status, the digests and the stamp.
+- **Accepted only with a proof.** The apply goes on only when the unit exits 0 and a `<stamp>.proven`
+  mark, written by this run's restore, is newer than the moment this task began (the host's clock). A
+  unit that reports success with no new proof stops the apply.
+- **Where it goes.** On the host, `/var/backups/branchleft/control-plane/<stamp>/` with its proof mark
+  beside it (`<stamp>.proven`), root only. The encrypted copy goes to backup copy 1 at
+  `state/ops1-control-plane/generations/<stamp>/`.
+- **How long it is kept.** On the host, the newest seven proven copies, which is about seven nights.
+  The encrypted copy at backup copy 1 expires after 10 days under the bucket's lifecycle.
+- **When it fails.** The apply stops before anything is delivered, and says so. `control_plane[version-copy-missing]`
+  is a deployed host without the backup unit or its program (apply `control_plane_backup` to that host
+  first). `control_plane[version-copy-failed]` names the unit's exit status. `control_plane[version-copy-unproven]`
+  is a success with no new proof. In each case the stack still runs the version it ran.
+- **Why the stop is the unit's, and when a nightly run is already going.** A start of a oneshot unit
+  either waits for the run in progress or returns at once; the proof check decides which happened. A
+  proof finished after this task began still holds the database as the running version left it,
+  because nothing below has changed the stack yet.
+
+**The lock.** The program takes `/etc/branchleft/control-plane.deploy.lock` without waiting. Nothing in
+an apply holds that lock when the copy starts: the pull trigger takes its own host lock, not this one, and
+the deploy wrapper takes it only inside its own run, which comes later. A deploy already running (or a
+nightly take in progress) makes the copy refuse at once, and the apply stops there.
+
+**The time limit.** The pull trigger stops a playbook run after `pull_trigger_timeout_seconds` (3600 by
+default). The unit allows two hours. A copy that runs past an hour is cut by the apply's limit, and the
+apply stops with nothing delivered. How long a copy takes on `ops1` is not measured.
+
+**A held start, and the switch.** Once the wrapper has started the new version, a start that did not go
+through is handled by `tasks/_version_undo.yml`, included first in the delivery block's rescue. The rescue
+used to put the previous compose files back and start the unit on them at once. That starts the previous
+version on a database the new version may already have changed. The previous version is never started that
+way until ghost-platform's rehearsal (pull request 1689) has shown it runs correctly on such a database.
+Until then, when the new version's start may have reached the database, the role stops the sign-in
+container by name, leaves it down, keeps the database up, and ends the run red with
+`control_plane[version-start-failed]`. The sign-in container is stopped with `docker stop` because the
+compose unit has no `ExecStop`, so `systemctl stop` would stop nothing. The switch that changes this is
+`control_plane_previous_version_proven_on_changed_database` in `vars/main.yml`, false today; true keeps the
+present undo in every case.
+
+Three states are told apart from the containers that exist after the start. **Started:** a sign-in container
+whose start time is at or after the copy began. **Never started:** no such container, or none started since,
+which is the case when the image could not be pulled; the database was not touched and the present undo runs.
+**Unknown:** a listing or an inspection that failed, or a container with no row; held, as a start that may
+have started. A container created by an earlier run and no longer present is not seen (named limit below).
+
+**The deploy wrapper's own rollback is not held by this role.** `hetzner/provision/branchleft_deploy.py`
+(`deploy()`) restores the previous image pin and restarts the unit itself when the new image's container is
+not up. That restart starts the previous version on the database before this role's rescue runs. Holding
+the rescue does not stop it. Closing that needs a change to the wrapper, which this role does not make.
+
+**What pages.** A held start leaves the sign-in service down. The existing alert `BlackboxProbeFailed`
+(critical, five minutes, `hetzner/monitoring/render.ts`) probes `https://id.publicpress.co.uk/.well-known/openid-configuration`
+from edge1 and fires when the probe fails. A stopped sign-in service should fail that probe. This is expected,
+not measured.
+
+### Going back after a version change
+
+Going back needs the previous pin and the database restored from the copy taken before the change. The
+owner does the restore, because it needs a root session on the host. The steps are in the private runbook,
+and the rehearsal in ghost-platform (pull request 1689) runs the same ones.
+
 **The first apply after the directory mount ships** is the one that recreates the `db`
 container: the compose file's mount line changed, so Compose recreates it once, on the new
 mount, with its `db-data` volume untouched. Every apply after that only reloads. Compose may
@@ -656,6 +736,12 @@ describes (Docker running locally, Python 3.12 or later):
 .venv/bin/python ansible/harness/run_harness.py ansible/roles/control_plane
 ```
 
+The unit tests of the copy and the undo, from the role directory (they run no container):
+
+```text
+python3 -B -m unittest discover -s tests/unit -p 'test_control_plane_version_copy.py'
+```
+
 The scenario in `molecule/default/` runs one systemd container with the Docker
 and systemd bring-up switched off. `converge.yml` applies the role. The second
 converge is the idempotence step. `verify.yml` checks:
@@ -747,6 +833,19 @@ directory left by a killed run is cleared.
 with `control_plane_db`.
 
 ## Named limits
+
+- **The copy before a sign-in version change is not run anywhere yet.** The unit tests read the tasks, the
+  expressions and the refusals; no Docker, Molecule or host run has taken the copy, started the unit or held
+  a start. The molecule scenario carries no copy case: it switches off the Docker reads the copy depends on,
+  and a stand-in program would need those reads faked. The first real version change on `ops1` is the proof.
+- **A sign-in container that was created by an earlier run and removed since is not seen by the held-start
+  check.** The check reads the containers that exist after the start, and a container of this run that the
+  deploy wrapper's rollback removed by recreating it is seen only through the rollback's own container.
+- **Role order on `ops1`.** `control_plane_backup` is applied after `control_plane` in `ansible/playbooks/ops1.yml`.
+  On a deployed host where the backup unit is not yet installed, a sign-in version change is refused
+  (`control_plane[version-copy-missing]`) until that role has been applied once. The fix is an owner-merged
+  playbook change that moves the backup role earlier.
+- **The held start is the rescue's, not the wrapper's.** See "A held start, and the switch" above.
 
 - **The reconciler is not exercised against a real sign-in service.** The scenario's stand-in prints the
   status lines the program prints and exits as it does. The first live apply is the proof, and what is

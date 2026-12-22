@@ -577,6 +577,12 @@
 - name: Make the approval-signing key and its compose override, when the switch is on
   ansible.builtin.include_tasks: _approval_signing.yml
 
+# A sign-in service version change needs a copy of the databases that is proven before anything below
+# changes the stack: the copy runs only where the stack is deployed and the digest differs, and a refusal
+# here delivers nothing (tasks/_version_copy.yml).
+- name: Take and prove a database copy before a sign-in service version change is delivered
+  ansible.builtin.include_tasks: _version_copy.yml
+
 # The diff is not shown (ANS-16): the compose files
 # set environment variables named like passwords from other variables, and the plan's secret
 # scan would withhold the whole plan of the host over them. They hold no secret value. The
@@ -1096,6 +1102,12 @@
              | wrapper_tail_for_log }}
       when: control_plane_stack_start_failed | ansible.builtin.bool
       failed_when: false
+
+    # A start that did not go through on a sign-in version change may have changed the database. Such a start is
+    # held here, and the run ends red before the undo below can start the previous version on that database. Any
+    # other start falls through to the undo as it always did (tasks/_version_undo.yml).
+    - name: Hold a sign-in version change whose start may have reached the database, and say why
+      ansible.builtin.include_tasks: _version_undo.yml
 
     # First: the stack's unit reads these files, and every later step of the rescue that needs
     # the database needs the stack running on them. The loop is empty on a first deploy and on a

@@ -1425,6 +1425,8 @@ class StackFilesKeptOnFailedStartTests(unittest.TestCase):
             _names(self.block.get("rescue")),
             [
                 SHOW_WRAPPER_TAIL,
+                "Hold a sign-in version change whose start may have reached the database, "
+                "and say why",
                 RESTORE_STACK,
                 RESTORE,
                 CLEAR_UNIT,

@@ -385,3 +385,29 @@ control_plane_sink_reader_ready: >-
 # its diff is not shown (ANS-16). The plan-diff test fails if the file loses that line.
 control_plane_sink_unit_dir: /etc/systemd/system
 control_plane_sink_reader_unit_name: branchleft-sink-reader.service
+
+# ----- The database copy before a sign-in service version change (tasks/_version_copy.yml) -----
+# The copy is taken by starting the backup unit, so it keeps that unit's umask, time limit and failure hook.
+# These are the control_plane_backup role's constants, copied because a role imports no role (ANS-12); a unit
+# test pins each pair equal, and the program's own store path is pinned too.
+control_plane_backup_program: /opt/branchleft/control-plane-backup/branchleft_control_plane_backup.py
+control_plane_backup_unit: branchleft-control-plane-backup.service
+control_plane_backup_unit_file: /etc/systemd/system/branchleft-control-plane-backup.service
+control_plane_backup_store: /var/backups/branchleft/control-plane
+
+# The sign-in service: its compose service name, and its container's name as Compose gives it (compose.yml names
+# no container, so the name is the project, the service and the replica number). Its pin is read from the compose
+# file the role delivers, the file the copy is compared with.
+control_plane_zitadel_service: zitadel
+control_plane_zitadel_container: control-plane-zitadel-1
+control_plane_zitadel_compose_document: "{{ lookup('ansible.builtin.file', 'stack/compose.yml') | ansible.builtin.from_yaml }}"
+control_plane_zitadel_compose_image: "{{ ((control_plane_zitadel_compose_document.services | default({})).zitadel | default({})).image | default('', true) }}"
+control_plane_zitadel_pinned_digest: '{{ control_plane_zitadel_compose_image | ansible.builtin.regex_search("sha256:[0-9a-f]{64}\\Z") | default("", true) }}'
+# The format the undo reads each sign-in container with: its image, then when it started (zero for a container that never did).
+control_plane_zitadel_inspect_format: '{% raw %}{{.Config.Image}} {{.State.StartedAt}}{% endraw %}'
+
+# The switch of the undo after a failed start on a sign-in version change (tasks/_version_undo.yml). Off today.
+# It becomes true only when ghost-platform's rehearsal (ghost-platform pull request 1689) has shown that the previous
+# sign-in version starts and runs correctly on a database the new version has changed. True keeps the present undo
+# in every case: the previous compose files go back and the unit starts the previous version at once.
+control_plane_previous_version_proven_on_changed_database: false
