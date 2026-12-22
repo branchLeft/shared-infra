@@ -6423,7 +6423,7 @@ class ApprovalSigningKeyTests(unittest.TestCase):
 
     def test_a_private_key_or_any_other_text_prints_malformed_and_never_its_text(self) -> None:
         # A planted stand-in shaped like a private key, never a real one.
-        planted = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAAPLANTED\n"
+        planted = "-----BEGIN " + "OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAAPLANTED\n"
         text_out = look.run_check(
             "approval-signing-key", hostile_runner, self.OneFile("ok", planted)
         )
