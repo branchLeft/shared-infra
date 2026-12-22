@@ -431,6 +431,10 @@ EDGE_BLOCKED_PAGE_EOF 403
 						dial_timeout 1s
 						response_header_timeout 25s
 					}
+					@media_unchanged status 304
+					handle_response @media_unchanged {
+						copy_response
+					}
 					@media_inline_0 header Content-Type image/jpeg
 					handle_response @media_inline_0 {
 						copy_response
