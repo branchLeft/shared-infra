@@ -510,6 +510,10 @@ RELAY_MESSAGES = (
     "relay: 0 new approval(s) added, 3 already held",
     "relay: ledger up to date, 3 approval(s) held",
     f"relay refused: E-OWNER: {SECRET_PATH}",
+    "relay: 0 new approval(s) added, 2 already held",
+    "relay: 2 approval(s) no longer listed removed from the ledger",
+    "relay: 1 new approval(s) added, 4 already held",
+    "relay: 1 approval(s) no longer listed removed from the ledger",
 )
 RUN_COMPLETE = {
     "status": "complete",
@@ -1214,8 +1218,11 @@ class FieldTests(unittest.TestCase):
 
     def test_the_relay_runs_are_counted_by_what_they_did(self) -> None:
         got = self.fields("controller-pass")
-        self.assertEqual(got["relay_runs_added"], "1")
-        self.assertEqual(got["relay_approvals_added"], "2")
+        # Two runs added (2 and 1 approvals); the removal-only run and the mixed run each removed.
+        self.assertEqual(got["relay_runs_added"], "2")
+        self.assertEqual(got["relay_approvals_added"], "3")
+        self.assertEqual(got["relay_runs_removed"], "2")
+        self.assertEqual(got["relay_approvals_removed"], "3")
         self.assertEqual(got["relay_runs_unchanged"], "1")
         self.assertEqual(got["relay_runs_refused"], "1")
 
@@ -3798,6 +3805,18 @@ RELAY_JOURNAL_MESSAGES = (
     "relay: 1 departure(s) left out of the ledger",
     "relay: ledger up to date, 2 approval(s) held",
     "relay refused: E-ENTRY",
+    "relay: 0 new approval(s) added, 1 already held",
+    "relay: 3 approval(s) no longer listed removed from the ledger",
+    "relay: 1 new approval(s) added, 5 already held",
+    "relay: 2 approval(s) no longer listed removed from the ledger",
+)
+RELAY_REMOVAL_ONLY_MESSAGES = (
+    "relay: 0 new approval(s) added, 2 already held",
+    "relay: 4 approval(s) no longer listed removed from the ledger",
+)
+RELAY_NO_REMOVAL_MESSAGES = (
+    "relay: 2 new approval(s) added, 0 already held",
+    "relay: ledger up to date, 2 approval(s) held",
 )
 
 
@@ -3819,8 +3838,11 @@ class JournalRelayTests(unittest.TestCase):
 
     def test_the_relay_runs_and_departures_are_counted(self) -> None:
         got = _fields("journal-relay", runner=_relay_runner(RELAY_JOURNAL_MESSAGES))
-        self.assertEqual(got["relay_runs_added"], "1")
-        self.assertEqual(got["relay_approvals_added"], "2")
+        # Two runs added (2 and 1 approvals; the 0 run counts nothing). Two runs removed (3 and 2).
+        self.assertEqual(got["relay_runs_added"], "2")
+        self.assertEqual(got["relay_approvals_added"], "3")
+        self.assertEqual(got["relay_runs_removed"], "2")
+        self.assertEqual(got["relay_approvals_removed"], "5")
         self.assertEqual(got["relay_runs_unchanged"], "1")
         self.assertEqual(got["relay_runs_refused"], "1")
         self.assertEqual(got["relay_runs_departures_left_out"], "1")
@@ -3830,6 +3852,18 @@ class JournalRelayTests(unittest.TestCase):
         got = _fields("journal-relay", runner=_relay_runner(RELAY_JOURNAL_MESSAGES[:1]))
         self.assertEqual(got["relay_runs_departures_left_out"], "0")
         self.assertEqual(got["relay_departures_left_out"], "0")
+
+    def test_a_removal_only_run_is_counted_as_removed_and_nothing_else(self) -> None:
+        got = _fields("journal-relay", runner=_relay_runner(RELAY_REMOVAL_ONLY_MESSAGES))
+        self.assertEqual(got["relay_runs_removed"], "1")
+        self.assertEqual(got["relay_approvals_removed"], "4")
+        self.assertEqual(got["relay_runs_added"], "0")
+        self.assertEqual(got["relay_runs_unchanged"], "0")
+
+    def test_a_journal_with_no_removal_line_counts_both_removal_fields_zero(self) -> None:
+        got = _fields("journal-relay", runner=_relay_runner(RELAY_NO_REMOVAL_MESSAGES))
+        self.assertEqual(got["relay_runs_removed"], "0")
+        self.assertEqual(got["relay_approvals_removed"], "0")
 
 
 class JournalHealthTests(unittest.TestCase):
