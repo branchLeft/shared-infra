@@ -18,6 +18,7 @@ PROJECT_ID = re.compile(r"[0-9a-f]{32}")
 OAUTH_ERROR_CODE = re.compile(r"[a-z_]{1,40}")
 TIMEOUT_SECONDS = 20
 # The one declaration of the role in stack.ts. Read from there, so no second copy can drift.
+KEY_NAME = re.compile(r"[A-Za-z_]{1,40}")
 STACK_ROLE = re.compile(r"^export const OBJECT_STORE_ROLE = '([A-Za-z_]+)';", re.MULTILINE)
 
 # (method, url, headers, body) -> (HTTP status, body text). Raises OSError when
@@ -85,19 +86,33 @@ def read_stack_role(stack_ts: Path) -> str:
 
 
 def _listed_roles(body: str) -> list[str]:
-    """The role names OVHcloud lists, whether it sends plain names or objects with a name."""
+    """The role names in cloud.role.Roles, the published answer of GET .../role:
+    {"roles": [{"name": ...}], "services": [...]}. Any other shape is refused, and the
+    refusal names the shape by type and top-level key only, never a value."""
     try:
         parsed = json.loads(body)
     except ValueError as exc:
-        raise PreflightError("OVHcloud's role list was not JSON") from exc
-    if not isinstance(parsed, list):
-        raise PreflightError("OVHcloud's role list was not a list")
+        raise PreflightError("OVHcloud's role answer was not JSON") from exc
+    roles = parsed.get("roles") if isinstance(parsed, dict) else None
+    if not isinstance(roles, list):
+        raise PreflightError(f"OVHcloud's role answer was not the expected shape: {_shape(parsed)}")
     names: list[str] = []
-    for item in parsed:
-        name = item.get("name") if isinstance(item, dict) else item
-        if isinstance(name, str) and name:
-            names.append(name)
+    for item in roles:
+        name = item.get("name") if isinstance(item, dict) else None
+        if not isinstance(name, str) or not name:
+            raise PreflightError(
+                f"OVHcloud's role answer held an entry without a name: {_shape(item)}"
+            )
+        names.append(name)
     return names
+
+
+def _shape(value: object) -> str:
+    """The JSON type, and for an object its key names. Never a value."""
+    if isinstance(value, dict):
+        keys = [key for key in value if isinstance(key, str) and KEY_NAME.fullmatch(key)]
+        return f"object with keys {sorted(keys)}"
+    return type(value).__name__
 
 
 def check_role_read(

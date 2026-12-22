@@ -38,6 +38,12 @@ PROVIDER_ROLES = [
 STACK_TS = Path(__file__).resolve().parent.parent / "stack.ts"
 
 
+def roles_answer(names: list[str]) -> str:
+    """GET /cloud/project/{serviceName}/role answers cloud.role.Roles, per the published
+    OVHcloud API (eu.api.ovh.com/1.0/cloud.json): an object, roles as objects with a name."""
+    return json.dumps({"roles": [{"name": name} for name in names], "services": []})
+
+
 class FakeSend:
     def __init__(
         self,
@@ -49,7 +55,7 @@ class FakeSend:
         self.token = token
         self.role = role
         self.token_body = token_body
-        self.roles = roles if roles is not None else json.dumps(PROVIDER_ROLES)
+        self.roles = roles if roles is not None else roles_answer(PROVIDER_ROLES)
         self.calls: list[tuple[str, str, Mapping[str, str], bytes | None]] = []
 
     def __call__(self, method, url, headers, body):  # type: ignore[no-untyped-def]
@@ -144,15 +150,23 @@ class RoleReadTests(unittest.TestCase):
         self.assertIn("objectstore_operator", text)
         self.assertEqual(["POST", "GET"], [c[0] for c in send.calls])
 
-    def test_the_role_is_checked_against_a_list_of_objects_too(self) -> None:
-        roles = json.dumps([{"name": "objectstore_operator"}])
-        check_role_read(FakeSend(roles=roles), ENV, REQUIRED)
-        with self.assertRaises(PreflightError):
-            check_role_read(FakeSend(roles=roles), ENV, "objectstoreOperator")
+    def test_a_bare_list_answer_is_refused_and_names_its_shape_not_its_values(self) -> None:
+        with self.assertRaises(PreflightError) as caught:
+            check_role_read(FakeSend(roles=json.dumps(["objectstore_operator"])), ENV, REQUIRED)
+        text = str(caught.exception)
+        self.assertIn("list", text)
+        self.assertNotIn("objectstore_operator", text)
 
-    def test_a_role_list_that_is_not_a_list_is_refused(self) -> None:
+    def test_an_object_without_a_roles_key_is_refused_and_names_its_keys(self) -> None:
+        with self.assertRaises(PreflightError) as caught:
+            check_role_read(FakeSend(roles='{"items": [{"name": "x"}]}'), ENV, REQUIRED)
+        text = str(caught.exception)
+        self.assertIn("'items'", text)
+        self.assertNotIn("'x'", text)
+
+    def test_a_roles_entry_without_a_name_is_refused(self) -> None:
         with self.assertRaises(PreflightError):
-            check_role_read(FakeSend(roles='{"x": 1}'), ENV, REQUIRED)
+            check_role_read(FakeSend(roles='{"roles": [{"id": "1"}]}'), ENV, REQUIRED)
 
     def test_the_stack_role_is_read_from_its_one_declaration(self) -> None:
         self.assertEqual(REQUIRED, read_stack_role(STACK_TS))

@@ -48,7 +48,7 @@ def ok_send(
     no network in the tests."""
     if method == "POST":
         return 200, json.dumps({"access_token": "token-value-0001"})
-    return 200, json.dumps(["objectstore_operator"])
+    return 200, json.dumps({"roles": [{"name": "objectstore_operator"}], "services": []})
 
 
 class FakePulumi:
