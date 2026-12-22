@@ -181,6 +181,16 @@ class CredentialTableTests(unittest.TestCase):
         for wrapper in table.values():
             self.assertTrue((PROGRAMS / wrapper).is_file(), wrapper)
 
+    def test_the_spec_description_names_exactly_the_table_credentials(self) -> None:
+        spec = cast(dict[str, object], _load(ROLE / "meta" / "argument_specs.yml"))
+        main = cast(dict[str, object], cast(dict[str, object], spec["argument_specs"])["main"])
+        options = cast(dict[str, dict[str, str]], main["options"])
+        description = options["mail_reconcilers_credential"]["description"]
+        segment = description.split("one of ", 1)[1].split(".", 1)[0]
+        named = {word for word in re.findall(r"[a-z]+", segment) if word != "and"}
+        table = cast(dict[str, str], _vars()["mail_reconcilers_credential_rows"])
+        self.assertEqual(named, set(table))
+
     def test_mint_refuses_a_credential_outside_the_table_before_anything_else(self) -> None:
         first = _tasks("_mint.yml")[0]
         self.assertEqual(
