@@ -1,3 +1,5 @@
-# Facts demo1's roles read: only the results of getent, which no template uses.
+# Facts demo1's roles read: the results of getent, which no template uses. The package list is
+# there for the roles that install packages.
+packages: {}
 getent_group: {}
 getent_passwd: {}
