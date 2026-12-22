@@ -1943,7 +1943,7 @@ class FrozenSettingTests(EntryTestCase):
         # Guard: each allowed name not on the short list. A changed or added value is refused by
         # name; an omitted one keeps its installed value, so a default that changes later cannot
         # break a restack.
-        for name in sorted(entry.ENVIRONMENT_NAMES - entry.RESTACKABLE_SETTINGS):
+        for name in sorted(entry.ENVIRONMENT_NAMES - entry.RESTACKABLE_SETTINGS - entry.RATCHET_SETTINGS):
             if name in self.env:
                 with self.subTest(setting=name, change="changed"):
                     env = {**self.env, name: "EXAMPLE_CHANGED"}
@@ -2025,6 +2025,102 @@ class FrozenSettingTests(EntryTestCase):
         self.compose.write_text("[]\n", encoding="utf-8")
         code, _out, err = self.restack_with(self.env)
         self.assertEqual((code, err), (entry.EXIT_FAILED, "failed: stack-read\n"))
+
+
+class VerdictRatchetTests(EntryTestCase):
+    """The six verdict settings move once, from none to production, at the host's own values."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.host.get_to("enable")
+        self.env = environment_of(stack_parameters())
+        self.assertEqual(self.host.stack(**stack_parameters(environment=self.env))[0], 0)
+        self.compose = self.host.opt / SLUG / "compose.yml"
+
+    def restack_with(self, environment: Mapping[str, object]) -> tuple[int, str, str]:
+        return self.host.request(
+            f"restack {SLUG}", stack_parameters(environment=dict(environment))
+        )
+
+    def install_production(self) -> None:
+        # Guard: the file a production site holds, written as the host would have written it.
+        document = json.loads(self.compose.read_text())
+        document["services"]["ghost-a"]["environment"].update(entry.RATCHET_VALUES)
+        self.compose.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+
+    def test_the_group_is_six_names_with_the_host_values(self) -> None:
+        self.assertEqual(len(entry.RATCHET_SETTINGS), 6)
+        self.assertEqual(
+            sorted(entry.RATCHET_VALUES.values()).count(entry.VERDICT_SOURCE_PRODUCTION), 3
+        )
+        self.assertTrue(entry.RATCHET_SETTINGS <= entry.ENVIRONMENT_NAMES)
+        self.assertFalse(entry.RATCHET_SETTINGS & entry.RESTACKABLE_SETTINGS)
+
+    def test_none_to_production_is_built_from_the_host_values(self) -> None:
+        # Guard: the parameters a none-to-production restack builds carry the host's values.
+        requested = entry.StackParameters("standard", True, dict(entry.RATCHET_VALUES))
+        built = entry.restack_parameters(self.host, SLUG, requested)
+        self.assertEqual(
+            {name: built.environment[name] for name in entry.RATCHET_SETTINGS},
+            dict(entry.RATCHET_VALUES),
+        )
+
+    def test_none_to_production_is_refused_until_the_sidecar_is_rendered(self) -> None:
+        # Guard: the file is not written with a production source and no host end behind it.
+        before = self.host.files()
+        code, _out, err = self.restack_with(entry.RATCHET_VALUES)
+        self.assertEqual(
+            (code, err), (entry.EXIT_REFUSED, "refused: verdict-host-unsourced\n")
+        )
+        self.assertEqual(self.host.files(), before)
+
+    def test_a_request_value_other_than_the_host_value_is_refused_by_name(self) -> None:
+        # Guard: the request's values are never written; a different one is refused, not echoed.
+        env = {**entry.RATCHET_VALUES, "storage__files__verdictSource": "EXAMPLE_OTHER"}
+        code, _out, err = self.restack_with(env)
+        self.assertEqual(
+            (code, err),
+            (entry.EXIT_REFUSED, "refused: frozen-setting\nsettings: storage__files__verdictSource\n"),
+        )
+        self.assertNotIn("EXAMPLE_OTHER", err)
+
+    def test_a_partial_group_on_a_site_with_none_is_refused_by_name(self) -> None:
+        env = {"storage__images__verdictSource": entry.VERDICT_SOURCE_PRODUCTION}
+        code, _out, err = self.restack_with(env)
+        self.assertEqual(
+            (code, err),
+            (
+                entry.EXIT_REFUSED,
+                "refused: frozen-setting\nsettings: storage__images__verdictSource\n",
+            ),
+        )
+
+    def test_an_installed_production_group_is_kept_when_omitted(self) -> None:
+        # Guard: omission keeps the installed group; the request cannot remove it.
+        self.install_production()
+        installed, _mail = entry.installed_stack(self.host, SLUG)
+        built = entry.restack_parameters(
+            self.host, SLUG, entry.StackParameters("standard", True, {})
+        )
+        self.assertEqual(
+            {name: built.environment[name] for name in entry.RATCHET_SETTINGS},
+            {name: installed[name] for name in entry.RATCHET_SETTINGS},
+        )
+
+    def test_a_changed_value_on_an_installed_production_group_is_refused(self) -> None:
+        self.install_production()
+        before = self.compose.read_bytes()
+        env = {**entry.RATCHET_VALUES, "storage__media__verdictSocketPath": "/var/lib/EXAMPLE.sock"}
+        code, _out, err = self.restack_with(env)
+        self.assertEqual(
+            (code, err),
+            (
+                entry.EXIT_REFUSED,
+                "refused: frozen-setting\nsettings: storage__media__verdictSocketPath\n",
+            ),
+        )
+        self.assertNotIn("EXAMPLE.sock", err)
+        self.assertEqual(self.compose.read_bytes(), before)
 
 
 class RestackTests(EntryTestCase):

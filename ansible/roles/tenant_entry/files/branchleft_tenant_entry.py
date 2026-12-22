@@ -248,6 +248,20 @@ RESTACKABLE_SETTINGS: Final = frozenset(
         "theme__uploadLimits__totalUncompressedBytes",
     }
 )
+# The verdict settings are one-way: a site with none may be moved to production, and nothing else
+# changes them. The host writes the values from its own constants, never from a request's. The
+# constants are the ones render-core writes for `verdictSource=production` (its `verdictEnvironment`).
+VERDICT_SOURCE_PRODUCTION: Final = "production"
+VERDICT_SOCKET_PATH: Final = "/var/lib/ghost/verdict/verdict.sock"
+RATCHET_SETTINGS: Final = frozenset(
+    f"storage__{feature}__{key}"
+    for feature in ("files", "images", "media")
+    for key in ("verdictSource", "verdictSocketPath")
+)
+RATCHET_VALUES: Final[Mapping[str, str]] = {
+    name: VERDICT_SOURCE_PRODUCTION if name.endswith("verdictSource") else VERDICT_SOCKET_PATH
+    for name in RATCHET_SETTINGS
+}
 # The most names one request may carry: every name the set holds, so a maximal render is
 # never refused for its size. The allow-list above bounds the names; this is its count.
 MAX_ENVIRONMENT: Final = len(ENVIRONMENT_NAMES)
@@ -1169,6 +1183,10 @@ def build_stack(
     second port stays reserved for the colour switch, which writes the other colour in place of
     this one and never beside it.
     """
+    if any(name in RATCHET_SETTINGS for name in parameters.environment):
+        # The verdict volume, host end and journal are not rendered here yet. A file that named a
+        # production source without them would make every upload fail, and the ratchet would freeze it.
+        refuse("verdict-host-unsourced", "the verdict host end is not rendered by this program")
     uid, port = marker["uid"], marker["port"]
     caps = SIZES[parameters.size]
     document: dict[str, object] = {
@@ -1343,19 +1361,42 @@ def restack_parameters(host: Host, slug: str, requested: StackParameters) -> Sta
         name
         for name in set(installed) | set(requested.environment)
         if name not in RESTACKABLE_SETTINGS
+        and name not in RATCHET_SETTINGS
         and requested.environment.get(name, installed.get(name)) != installed.get(name)
     ]
+    differing.extend(ratchet_refusals(installed, requested.environment))
     if requested.mail != installed_mail:
         differing.append("mail")
     if differing:
-        refuse("frozen-setting", "settings: " + ", ".join(sorted(differing)))
+        refuse("frozen-setting", "settings: " + ", ".join(sorted(set(differing))))
     merged = {name: value for name, value in installed.items() if name not in RESTACKABLE_SETTINGS}
     merged.update(
         (name, value)
         for name, value in requested.environment.items()
         if name in RESTACKABLE_SETTINGS
     )
+    if any(name in RATCHET_SETTINGS for name in requested.environment):
+        # Passed the rule, so every name the request gave is the host's own value; the host writes it.
+        merged.update(RATCHET_VALUES)
     return StackParameters(requested.size, installed_mail, merged)
+
+
+def ratchet_refusals(installed: Mapping[str, str], requested: Mapping[str, str]) -> list[str]:
+    """The verdict settings the request would change against the one-way rule, by name.
+
+    A site with no verdict group may take the whole group at the host's production values, and
+    nothing else. A request that names a verdict setting with any other value is refused, and so is
+    a partial group on a site with none. Once the group is installed, an omitted name keeps it, and
+    the request cannot remove it: a name it carries is either the installed value or refused.
+    """
+    requested_group = {name: value for name, value in requested.items() if name in RATCHET_SETTINGS}
+    wrong = [name for name, value in requested_group.items() if value != RATCHET_VALUES[name]]
+    if wrong:
+        return sorted(wrong)
+    installed_has_group = any(name in RATCHET_SETTINGS for name in installed)
+    if not installed_has_group and 0 < len(requested_group) < len(RATCHET_SETTINGS):
+        return sorted(requested_group)
+    return []
 
 
 def step_restack(host: Host, slug: str) -> list[str]:
