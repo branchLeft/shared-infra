@@ -37,7 +37,8 @@ def fixture_entries(name: str) -> list[dict[str, str]]:
 def add_only_merge(
     existing: list[dict[str, object]], incoming: list[dict[str, object]], ledger: str
 ) -> relay.Merged:
-    """The relay before this change: keep every held entry, append new ones, remove nothing.
+    """An add-only merge, the fault the contract must catch: keep every held entry, append new
+    ones, remove nothing.
 
     Raises:
         RefusalError: E-CHANGED when an id held in the ledger comes back changed.

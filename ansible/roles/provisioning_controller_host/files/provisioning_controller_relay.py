@@ -9,12 +9,9 @@ ledger lacks. The ledger is replaced by a rename, owned by the controller's acco
 A departure approval (the one scope `departure`, alone) is not an onboarding: it is read, checked
 and counted, and not copied, so the other approvals still relay. Departures have their own route.
 
-The ledger follows the API's file. An approval the file no longer lists is removed from the ledger
-(the API clears an approval when its run fails), and an approval the file lists that the ledger
-lacks is added. An approval id that comes back with different content is refused with nothing
-written. An absent file removes nothing, because only a file the API wrote can remove an approval.
-When no entry is added or removed, nothing is written at all, so the controller's own path unit
-does not fire for nothing.
+The ledger follows the API's file: an approval the file no longer lists is removed, a new one is
+added, and an id that comes back changed is refused with nothing written. An absent file removes
+nothing. With nothing to add or remove, nothing is written (role README, "The approval relay").
 
 It holds no secret. It prints fixed codes and counts, never a file's content.
 
