@@ -1,5 +1,7 @@
 ---
-- name: Reload systemd manager
+# Handlers of one name are one handler: the last role to load it wins, and it runs in that role's place.
+# So this name is this role's alone, and the reload always runs before the restart below it.
+- name: Reload systemd for the tenant health routers
   ansible.builtin.systemd_service:
     daemon_reload: true
 

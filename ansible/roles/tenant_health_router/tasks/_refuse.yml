@@ -13,6 +13,13 @@
   ansible.builtin.meta: flush_handlers
   when: tenant_health_router_dead | default([]) | length > 0
 
+- name: 'Refuse: a tenant health router will not stay up, no account for its user'
+  ansible.builtin.fail:
+    msg: >-
+      tenant_health_router refused: a tenant's router is not active a few seconds after its start.
+      {{ tenant_health_router_refusal_text }} (rule: router-active)
+  when: tenant_health_router_refusal_reason | default('') == 'no account for its user'
+
 - name: 'Refuse: a tenant health router will not stay up, address in use'
   ansible.builtin.fail:
     msg: >-

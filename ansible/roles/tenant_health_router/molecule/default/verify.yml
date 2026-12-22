@@ -38,7 +38,7 @@
       loop_control:
         label: claim
 
-    - name: Each claim's unit is enabled and running as its uid
+    - name: Each claim's unit is enabled and running
       ansible.builtin.systemd_service:
         name: 'branchleft-tenant-health@{{ item }}.service'
       register: tenant_health_router_verify_active
@@ -49,6 +49,23 @@
       loop:
         - 30001
         - 30002
+
+    - name: Look up the account the routers run as
+      ansible.builtin.getent:
+        database: passwd
+        key: branchleft-tenant-health
+
+    # The account is a system one, so it is never a tenant's uid (30000 to 30999), and it cannot log in.
+    - name: Each router runs as the role's own locked system account, never as a tenant's uid
+      ansible.builtin.assert:
+        that:
+          - item.status.User == 'branchleft-tenant-health'
+          - ansible_facts.getent_passwd['branchleft-tenant-health'][1] | int < 1000
+          - ansible_facts.getent_passwd['branchleft-tenant-health'][5] == '/usr/sbin/nologin'
+        quiet: true
+      loop: '{{ tenant_health_router_verify_active.results }}'
+      loop_control:
+        label: claim
 
     - name: Read the private bind address the routers listen on
       ansible.builtin.slurp:

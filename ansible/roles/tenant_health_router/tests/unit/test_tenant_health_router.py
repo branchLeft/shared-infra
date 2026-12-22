@@ -1,5 +1,5 @@
 """Pins for the tenant_health_router role: off by default, the vendored bytes match the pin, the
-unit runs as the claim's uid, and no task reads vars from a file."""
+unit runs as an account the role creates, and no task reads vars from a file."""
 
 from __future__ import annotations
 
@@ -21,8 +21,9 @@ ROLE = Path(__file__).resolve().parents[2]
 PROGRAM = ROLE / "files" / "ghost-platform" / "demo-host" / "provision" / "health_router.py"
 APPT1 = ROLE.parents[1] / "playbooks" / "appt1.yml"
 SCENARIO_PLAY = ROLE / "molecule" / "refuse" / "_role_play.yml"
-# The four reason words the role sets (tasks/_install.yml), one refusal task each.
+# The five reason words the role sets (tasks/_install.yml), one refusal task each.
 REASONS = (
+    "no account for its user",
     "address in use",
     "address not available",
     "bad setting",
@@ -57,12 +58,24 @@ class TenantHealthRouterPins(unittest.TestCase):
         digest = hashlib.sha256(PROGRAM.read_bytes()).hexdigest()
         self.assertEqual(defaults["tenant_health_router_program_sha256"], digest)
 
-    def test_the_unit_runs_as_the_claims_uid_not_a_fixed_one(self) -> None:
+    def test_the_unit_runs_as_an_account_the_role_creates(self) -> None:
+        """No host has an account for a tenant's uid, and systemd refuses a unit whose user has none."""
         unit_path = ROLE / "templates" / "branchleft-tenant-health@.service.j2"
         unit = unit_path.read_text(encoding="utf-8")
-        self.assertIn("User=%i", unit)
-        self.assertIn("Group=%i", unit)
-        self.assertNotIn("User=3", unit)
+        self.assertIn("\nUser={{ tenant_health_router_user }}\n", unit)
+        self.assertNotIn("User=%i", unit)
+        self.assertNotIn("Group=%i", unit)
+        tasks = yaml.safe_load((ROLE / "tasks" / "_install.yml").read_text(encoding="utf-8"))
+        users = [task["ansible.builtin.user"] for task in tasks if "ansible.builtin.user" in task]
+        self.assertEqual([user["name"] for user in users], ["{{ tenant_health_router_user }}"])
+        self.assertIs(users[0]["system"], True)
+
+    def test_no_fixture_makes_an_account_for_a_tenants_uid(self) -> None:
+        """The fixtures once made these accounts, so the test passed where appt1 failed."""
+        for play in sorted((ROLE / "molecule").rglob("*.yml")):
+            text = play.read_text(encoding="utf-8")
+            for module in ("ansible.builtin.user:", "ansible.builtin.group:"):
+                self.assertNotIn(module, text, play.name)
 
     def test_no_task_reads_vars_from_a_file(self) -> None:
         for name in ("main.yml", "_install.yml"):
@@ -124,6 +137,34 @@ class TenantHealthRouterPins(unittest.TestCase):
             for task in tasks
             if isinstance(task, dict) and isinstance(task.get("ansible.builtin.fail"), dict)
         ]
+
+    def test_no_other_role_has_a_handler_of_the_same_name(self) -> None:
+        """Ansible keeps the last handler loaded under a name, so a later role's would run in this one's place
+        and out of order: on appt1 the routers would restart before systemd reads their new unit file."""
+        own = [handler["name"] for handler in self._handlers(ROLE)]
+        self.assertEqual(own, ["Reload systemd for the tenant health routers", "Restart the tenant health routers"])
+        others = {
+            handler.get("name")
+            for role in sorted(ROLE.parent.iterdir())
+            if role != ROLE and (role / "handlers" / "main.yml").is_file()
+            for handler in self._handlers(role)
+        }
+        self.assertIn("Restart node_exporter", others)
+        self.assertEqual(others & set(own), set())
+
+    def _handlers(self, role: Path) -> list[dict[str, object]]:
+        return yaml.safe_load((role / "handlers" / "main.yml").read_text(encoding="utf-8")) or []
+
+    def test_every_notified_name_is_a_handler_of_the_role(self) -> None:
+        """The unit file's notice names both, so a changed unit is read and then run."""
+        own = {handler["name"] for handler in self._handlers(ROLE)}
+        notified: dict[str, set[str]] = {}
+        for file in sorted((ROLE / "tasks").glob("*.yml")):
+            for task in yaml.safe_load(file.read_text(encoding="utf-8")):
+                names = task.get("notify", [])
+                notified[task["name"]] = {names} if isinstance(names, str) else set(names)
+        self.assertEqual(set().union(*notified.values()), own)
+        self.assertEqual(notified["Write the router unit template"], own)
 
     def test_the_role_has_no_refusal_handler(self) -> None:
         handlers = yaml.safe_load((ROLE / "handlers" / "main.yml").read_text(encoding="utf-8"))
@@ -199,9 +240,9 @@ class TenantHealthRouterPins(unittest.TestCase):
         self.assertNotIn("regex_findall", self._reason_expression())
 
     # The same expression evaluated by Ansible's templating, where Ansible is installed (the repository's
-    # virtual environment has it). Each case gives a string: one of the four reason words.
+    # virtual environment has it). Each case gives a string: one of the five reason words.
     @unittest.skipUnless(HAVE_ANSIBLE, "ansible-core is not installed in this environment")
-    def test_the_reason_word_evaluates_under_ansible_to_one_of_the_four_words(self) -> None:
+    def test_the_reason_word_evaluates_under_ansible_to_one_of_the_five_words(self) -> None:
         expression = self._reason_expression()
         cases = (
             ("bind: Address already in use", "ActiveState=failed", "address in use"),
@@ -209,6 +250,9 @@ class TenantHealthRouterPins(unittest.TestCase):
             ("unrecognized arguments", "ExecMainStatus=2", "bad setting"),
             ("Traceback (most recent call last):", "ExecMainStatus=1", "reason not named by the journal"),
             ("", "ExecMainStatus=2", "reason not named by the journal"),
+            # systemd refuses the unit before the program starts, so the router writes no line.
+            ("", "ActiveState=failed\nExecMainStatus=217", "no account for its user"),
+            ("", "ExecMainStatus=2170", "reason not named by the journal"),
         )
         for journal, states, word in cases:
             templar = Templar(
