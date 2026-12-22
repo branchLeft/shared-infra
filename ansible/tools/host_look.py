@@ -120,8 +120,23 @@ UNITS: Final[tuple[str, ...]] = (
     "branchleft-control-plane-backup.service",
     "branchleft-control-plane-backup.timer",
     "branchleft-control-plane-backup-failed.service",
+    # ops1: the enrolment of a tenant backup (tenant_backup_enrol, off by default). Its watcher, its
+    # root oneshot and the timer that takes up what waits; the template names are the role's files.
+    "branchleft-enrol-tenant-backup.path",
+    "branchleft-enrol-tenant-backup.service",
+    "branchleft-enrol-tenant-backup.timer",
+    "enrol-tenant-backup.path",
+    "enrol-tenant-backup.service",
+    "enrol-tenant-backup.timer",
     "warmup-controller.service",
     "warmup-controller.timer",
+    # demo1: the settle timer that names loaded carried images (off until the owner switches it on,
+    # so the unit reads inactive there by design). ops1: the listed-image push timer (off until a
+    # command is set).
+    "branchleft-image-settle.service",
+    "branchleft-image-settle.timer",
+    "branchleft-listed-image-push.service",
+    "branchleft-listed-image-push.timer",
     # appt1: the public demo tenant's compose stack (its slot unit). A host without it reads
     # "not-found" and "inactive", as any absent unit does.
     "branchleft-compose@demo-tenant.service",
@@ -129,6 +144,10 @@ UNITS: Final[tuple[str, ...]] = (
     # policy unit, `ansible/roles/deploy_tooling/vars/main.yml`). A host without it reads
     # "inactive" or "not-found", as any absent unit does.
     "branchleft-docker-user-policy.service",
+    # The export bundler's seven-day sweep of finished bundles: installed only while its send verb
+    # is on (ansible/roles/export_bundler/tasks/_sweep.yml), so it reads "not-found" until then.
+    "branchleft-export-sweep.service",
+    "branchleft-export-sweep.timer",
     # Every other unit a role installs (ansible/roles/*/files or templates). A test holds this list
     # to the roles, so a role that adds a unit adds it here too; a failed one prints by name.
     "branchleft-abuse-page.service",
@@ -576,6 +595,13 @@ INSPECT_FORMAT: Final = (
     '{{range .Mounts}}{{if eq .Type "volume"}} volume={{.Name}} dest={{.Destination}}{{end}}{{end}}'
 )
 INSPECT_FORMATS: Final[frozenset[str]] = frozenset({INSPECT_FORMAT})
+# The one more `docker inspect` text: each container's environment, printed as fixed words only. The
+# range prints `env-key` for an entry whose first nine characters are `NODE_ENV=` and
+# `env-production` for the entry `NODE_ENV=production`; no entry, name or value is ever printed.
+NODE_ENV_FORMAT: Final = (
+    '{{range .Config.Env}}{{if eq (printf "%.9s" .) "NODE_ENV="}} env-key{{end}}'
+    '{{if eq . "NODE_ENV=production"}} env-production{{end}}{{end}}'
+)
 # The one text a fixed-name inspect asks for: the reference the container was started from, of which
 # only the `sha256:` digest after the `@` is ever kept (never the name before it).
 CONFIG_IMAGE_FORMAT: Final = "{{.Config.Image}}"
@@ -737,6 +763,18 @@ class TenantRouterUnits:
 
 
 @dataclass(frozen=True)
+class TenantColours:
+    """Each claimed tenant's router asked for each colour by name, and once with no colour named:
+    three counts and a word, never a uid, port or address."""
+
+
+@dataclass(frozen=True)
+class NodeEnv:
+    """Each running container's environment, read through `NODE_ENV_FORMAT` only: the fixed words
+    of whether it carries `NODE_ENV` and whether that is `production`. No entry is printed."""
+
+
+@dataclass(frozen=True)
 class CaddyConfig:
     """The edge's Caddy: its state, image id and directory mount; the digest of the Caddyfile the
     running container reads; and the digest of the Caddyfile on the host. Nothing is printed but
@@ -762,6 +800,8 @@ Step = (
     | Answer
     | TenantRouters
     | TenantRouterUnits
+    | TenantColours
+    | NodeEnv
     | MediaTrees
     | ExportManifest
 )
@@ -809,6 +849,46 @@ IPTABLES: Final = "/usr/sbin/iptables"
 # The one firewall listing the docker-user-chain check makes: the DOCKER-USER chain of the filter
 # table, read as root (the look runs under sudo), never with a rule printed.
 DOCKER_USER_ARGV: Final = (IPTABLES, "-t", "filter", "-S", "DOCKER-USER")
+IP6TABLES: Final = "/usr/sbin/ip6tables"
+# The demo1 egress fence (the role demo1_egress_spool, whose README and molecule verify.yml hold
+# the same names and shapes; a test holds these equal to that text). Two policy chains per family:
+# the forwarding chain, jumped to first in DOCKER-USER, and the host chain, jumped to from INPUT.
+DEMO_EGRESS_CHAIN: Final = "BRANCHLEFT-DEMO-EGRESS"
+DEMO_INPUT_CHAIN: Final = "BRANCHLEFT-DEMO-INPUT"
+# The chains the demo-egress-chain check lists, in the order its results come back: the two policy
+# chains, then the built-in DOCKER-USER and INPUT chains that hold the jumps. Each is `-S`, one
+# fixed argument list per chain and family, with no rule text printed.
+DEMO_LISTED_CHAINS: Final[tuple[str, ...]] = (
+    DEMO_EGRESS_CHAIN,
+    DEMO_INPUT_CHAIN,
+    "DOCKER-USER",
+    "INPUT",
+)
+DEMO_EGRESS_ARGVS: Final[tuple[tuple[str, ...], ...]] = tuple(
+    (tool, "-t", "filter", "-S", chain)
+    for tool in (IPTABLES, IP6TABLES)
+    for chain in DEMO_LISTED_CHAINS
+)
+# The only firewall listings a step may make: the DOCKER-USER listing, and the demo-egress listings
+# in both families. Each is a fixed argument list; no other `-S`, `-L`, `-A`, `-I` or `-F` is one.
+FIREWALL_LISTING_ARGVS: Final[frozenset[tuple[str, ...]]] = frozenset(
+    {DOCKER_USER_ARGV, *DEMO_EGRESS_ARGVS}
+)
+# What `iptables -S` says for a chain that does not exist (the exit is non-zero, and it is absence).
+DEMO_NO_CHAIN_TEXT: Final = "No chain/target/match by that name"
+# The rules the fence must hold, as `iptables -S` prints them (one rule per line).
+DEMO_JUMP_FIRST: Final = f"-A DOCKER-USER -j {DEMO_EGRESS_CHAIN}"
+DEMO_INPUT_JUMPS: Final[tuple[str, ...]] = (
+    f"-A INPUT -i docker0 -j {DEMO_INPUT_CHAIN}",
+    f"-A INPUT -i br-+ -j {DEMO_INPUT_CHAIN}",
+)
+DEMO_DENY_RULES: Final[tuple[str, ...]] = (
+    f"-A {DEMO_EGRESS_CHAIN} -i docker0 ! -o docker0 -j REJECT",
+    f"-A {DEMO_EGRESS_CHAIN} -i br-+ ! -o br-+ -j REJECT",
+)
+DEMO_INPUT_DENY: Final = f"-A {DEMO_INPUT_CHAIN} -j REJECT"
+# The field-name suffixes of the two families the fence is read in (IPv4 and IPv6).
+DEMO_FAMILY_WORDS: Final[tuple[str, ...]] = ("v4", "v6")
 # The policy program the deploy_tooling role installs, and the checks module the watch installs
 # beside it. The verdict is that module's own check, so there is one definition of "in place".
 POLICY_PROGRAM_PATH: Final = "/usr/local/sbin/branchleft-docker-user-policy"
@@ -1086,6 +1166,7 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
         # routers.
         Run(LIST_UNITS_ARGV),
         TenantRouters(),
+        TenantColours(),
     ),
     # The tenant health routers, one unit per claimed tenant (by position, never by uid): its
     # systemd state and restarts, and the closed reason its journal gives. Read only.
@@ -1103,6 +1184,8 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
         *(Names(directory) for directory in SLOT_VOLUME_DIRECTORIES),
         # Last: the portal stack's containers, whether the owner login's secret is mounted in each.
         NamedContainers(OWNER_SECRET_FORMAT),
+        # Last of all: each running container's NODE_ENV, as fixed words (`NODE_ENV_FORMAT`).
+        NodeEnv(),
     ),
     # The images, the digest each demo image pin names, and the registry credentials docker holds.
     "image-digests": (
@@ -1185,6 +1268,10 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # variant that matched, and the counts of the policy's rules and of the other rules. No rule and
     # no error text is printed.
     "docker-user-chain": (Run(DOCKER_USER_ARGV),),
+    # The demo1 egress fence read back in both families: the two policy chains, the jump to the
+    # forwarding chain first in DOCKER-USER, the two jumps in INPUT, and each deny rule last.
+    # Eight fixed `-S` listings (`DEMO_EGRESS_ARGVS`); only words and counts are printed.
+    "demo-egress-chain": tuple(Run(argv) for argv in DEMO_EGRESS_ARGVS),
     "edge-live-colour": (Fact("edge-live-colours"),),
     # The mode, owner, group and age of each listed secret file, from its metadata alone.
     "secret-file-mode": tuple(SecretStat(path) for _slug, path in SECRET_STAT_FILES),
@@ -1290,7 +1377,16 @@ def assert_read_only(step: Step) -> None:
     elif isinstance(step, Answer):
         if step.slot not in SLOT_NAMES or step.colour not in COLOURS:
             raise NotReadOnly("answer-not-a-slot-and-colour-of-the-table")
-    elif isinstance(step, MediaTrees | ExportManifest | TenantRouters | TenantRouterUnits):
+    elif isinstance(
+        step,
+        MediaTrees
+        | ExportManifest
+        | TenantRouters
+        | TenantRouterUnits
+        | TenantColours
+        | NodeEnv,
+    ):
+        # No input: the one format of `NodeEnv` is the constant `NODE_ENV_FORMAT`.
         return
     elif isinstance(step, CaddyConfig):
         # Fixed argument lists only (see `_assert_docker`); nothing is read from the input.
@@ -1322,9 +1418,9 @@ def _assert_command(argv: Sequence[str]) -> None:
         _assert_docker(args)
     elif program == JOURNALCTL:
         _assert_journalctl(args)
-    elif program == IPTABLES:
-        if tuple(argv) != DOCKER_USER_ARGV:
-            raise NotReadOnly("iptables-takes-the-one-docker-user-listing")
+    elif program in (IPTABLES, IP6TABLES):
+        if tuple(argv) not in FIREWALL_LISTING_ARGVS:
+            raise NotReadOnly("iptables-takes-the-closed-listing-set")
     elif program == SS:
         if tuple(args) != ("-H", "-l", "-t", "-n"):
             raise NotReadOnly("ss-takes-its-one-fixed-argument-list")
@@ -1543,6 +1639,14 @@ ENTRY_REASON_WORDS: Final = (
     "restart", "secrets", "secrets-file", "secrets-first", "slot", "slot-exists", "slot-register",
     "stack-read", "slug-in-use", "slug-shape", "stack-exists", "stack-first", "timeout",
     "unknown-verb", "volumes", "write",
+    "age-missing", "already-deployed", "awaiting-exists", "decrypt-failed", "disk-full",
+    "header-json", "header-keys", "header-short", "header-too-large", "import",
+    "import-dir-unsafe", "key-in-use", "key-malformed", "key-missing", "keygen",
+    "marker-other-attempt", "marker-present", "media-base", "no-awaiting-record",
+    "promotion-mismatch",
+    "record", "record-passed", "record-unreadable", "runner-missing", "site-address",
+    "spool", "stack-missing", "stack-unreadable", "stack-user", "stop",
+    "stream-long", "stream-sha256", "stream-short", "stream-total",
     "proof-digest", "proof-encoding", "proof-missing", "proof-unknown-image", "proof-verify",
     "stage-proof", "verifier-missing",
 )  # fmt: skip
@@ -1595,6 +1699,9 @@ TENANT_BIND_FILE: Final = f"{TENANT_REGISTER_DIR}/bind-address"
 TENANT_ROUTER_UNIT_FILE: Final = "/etc/systemd/system/branchleft-tenant-health@.service"
 TENANT_ROUTER_UNIT: Final = "branchleft-tenant-health@{uid}.service"
 TENANT_HEALTH_OFFSET: Final = 2
+# Each colour's app port is the claim's app port plus its offset (colour a is the claim's own port).
+# Copied from the vendored router, which the drift test loads and compares with these.
+TENANT_COLOUR_OFFSETS: Final[Mapping[str, int]] = {"a": 0, "b": 1}
 TENANT_MARKER: Final = re.compile(r"[a-z0-9][a-z0-9-]{0,62}\.json\Z")
 TENANT_BIND_NETWORKS: Final[tuple[ipaddress.IPv4Network, ...]] = (
     ipaddress.IPv4Network("10.0.0.0/8"),
@@ -1893,6 +2000,9 @@ _TENANT_ROUTER_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "tenant_routers_absent": _INT,
     "tenant_routers_healthy": _INT,
     "tenant_routers_red": _INT,
+    "tenant_routers_colour_a_answering": _INT,
+    "tenant_routers_colour_b_answering": _INT,
+    "tenant_routers_no_colour_refused": _BOOL,
 }
 _SLOT_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     **{f"slot_#_colour_{colour}_load": _enum(*UNIT_LOAD, "unknown") for colour in COLOURS},
@@ -2057,6 +2167,7 @@ _BACKUP_STATUS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "backup_shipped_offsite_last": _TS,
     "backup_shipped_offsite_age_hours": _INT,
     "backup_verified_on_host_last": _TS,
+    "backup_shipped_offsite_sha256": _SHA256,
     "backup_failure_status": _enum(*READ_STATUS),
     "backup_failure_last": _TS,
     "backup_failed_after_last_ship": _BOOL,
@@ -2284,6 +2395,20 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "tenant_router_#_exception": TENANT_EXCEPTION_WORDS,
         }
     ),
+    "demo-egress-chain": _schema(
+        {
+            "demo_egress_fence": _enum("installed", "not-installed", "incomplete", "cannot-check"),
+        },
+        {f"demo_egress_{f}_listing_exit": _INT for f in DEMO_FAMILY_WORDS},
+        {f"demo_egress_{f}_chain": _enum("present", "absent") for f in DEMO_FAMILY_WORDS},
+        {f"demo_input_{f}_chain": _enum("present", "absent") for f in DEMO_FAMILY_WORDS},
+        {f"demo_egress_{f}_jump_first": _enum("yes", "no") for f in DEMO_FAMILY_WORDS},
+        {f"demo_input_{f}_jumps": _enum("0", "1", "2") for f in DEMO_FAMILY_WORDS},
+        {f"demo_egress_{f}_rules": _INT for f in DEMO_FAMILY_WORDS},
+        {f"demo_input_{f}_rules": _INT for f in DEMO_FAMILY_WORDS},
+        {f"demo_egress_{f}_deny_last": _enum("yes", "no") for f in DEMO_FAMILY_WORDS},
+        {f"demo_input_{f}_deny_last": _enum("yes", "no") for f in DEMO_FAMILY_WORDS},
+    ),
     "unit-status": _schema(
         {key: _enum(*UNIT_LOAD, "unknown") for key in _unit_keys("load")},
         {key: _enum(*UNIT_ACTIVE, "unknown") for key in _unit_keys("active")},
@@ -2328,6 +2453,11 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
         _SLOT_VOLUME_SCHEMA,
         _PORTAL_STACK_SCHEMA,
         {"provisioning_owner_login_secret_mounted": _enum(*OWNER_SECRET_STATES)},
+        {
+            "containers_node_env_checked": _INT,
+            "containers_node_env_production": _INT,
+            "containers_node_env_production_all": _BOOL,
+        },
     ),
     "image-digests": _schema(
         {
@@ -2744,14 +2874,55 @@ def _read_claim(path: str) -> tuple[int, int] | None:
     return uid, port
 
 
-def _tenant_answer(bind: str, port: int) -> str:
-    """One GET of a claim's `/healthz` on the bind address, naming its colour a upstream as the
-    edge does. One word: the status code, or why there was none."""
+@dataclass(frozen=True)
+class _Register:
+    """The tenant register as the routers read it: an exit code, the state word, the bind address
+    the router takes (or None), and one claim per marker (None when that marker is unreadable)."""
+
+    code: int
+    state: str
+    bind: str | None
+    claims: tuple[tuple[int, int] | None, ...]
+
+
+def _read_register() -> _Register:
+    """The bind address file, then the claim markers of the tenant register, read once. Shared by
+    every step that asks the routers, so each reads the same register the same way."""
+    try:
+        with open(TENANT_BIND_FILE, "rb") as handle:  # noqa: PTH123
+            bind_text = handle.read(64).decode("ascii", errors="replace").strip()
+    except FileNotFoundError:
+        bind_text = ""
+    except OSError:
+        return _Register(2, "error", None, ())
+    bind = _tenant_bind(bind_text)
+    try:
+        names = sorted(os.listdir(TENANT_REGISTER_DIR))
+    except FileNotFoundError:
+        return _Register(0, "no-register", None, ())
+    except OSError:
+        return _Register(2, "error", None, ())
+    state = "ok" if bind is not None else ("bind-refused" if bind_text else "no-bind")
+    claims = tuple(
+        _read_claim(os.path.join(TENANT_REGISTER_DIR, name))
+        for name in names
+        if TENANT_MARKER.fullmatch(name)
+    )
+    return _Register(0, state, bind, claims)
+
+
+def _tenant_answer(bind: str, port: int, colour: str | None) -> str:
+    """One GET of a claim's `/healthz` on the bind address. Named colour `a` or `b`: the header
+    names that colour's upstream, as the edge does. `None`: no colour header at all. One word: the
+    status code, or why there was none."""
     connection = http.client.HTTPConnection(
         bind, port + TENANT_HEALTH_OFFSET, timeout=PROBE_SECONDS
     )
+    headers: dict[str, str] = {}
+    if colour is not None:
+        headers[COLOUR_HEADER] = f"{bind}:{port + TENANT_COLOUR_OFFSETS[colour]}"
     try:
-        connection.request("GET", HEALTH_URI, headers={COLOUR_HEADER: f"{bind}:{port}"})
+        connection.request("GET", HEALTH_URI, headers=headers)
         status = connection.getresponse().status
     except ConnectionRefusedError:
         return "refused"
@@ -2879,31 +3050,22 @@ class Files:
         printed."""
         if not os.path.lexists(TENANT_ROUTER_UNIT_FILE):
             return Raw(0, ("not-wired",))
-        try:
-            with open(TENANT_BIND_FILE, "rb") as handle:  # noqa: PTH123
-                bind_text = handle.read(64).decode("ascii", errors="replace").strip()
-        except FileNotFoundError:
-            bind_text = ""
-        except OSError:
-            return Raw(2, ("error",))
-        bind = _tenant_bind(bind_text)
-        try:
-            names = sorted(os.listdir(TENANT_REGISTER_DIR))
-        except FileNotFoundError:
+        register = _read_register()
+        if register.code != 0:
+            return Raw(register.code, ("error",))
+        if register.state == "no-register":
             return Raw(0, ("no-register",))
-        except OSError:
-            return Raw(2, ("error",))
-        state = "ok" if bind is not None else ("bind-refused" if bind_text else "no-bind")
-        lines = [state]
-        for name in names:
-            if not TENANT_MARKER.fullmatch(name):
-                continue
-            claim = _read_claim(os.path.join(TENANT_REGISTER_DIR, name))
+        lines = [register.state]
+        for claim in register.claims:
             if claim is None:
                 lines.append("unreadable")
                 continue
             uid, port = claim
-            answer = TENANT_NOT_PROBED if bind is None else _tenant_answer(bind, port)
+            answer = (
+                TENANT_NOT_PROBED
+                if register.bind is None
+                else _tenant_answer(register.bind, port, "a")
+            )
             lines.append(f"{uid} {port} {answer}")
         return Raw(0, tuple(lines))
 
@@ -2926,6 +3088,26 @@ class Files:
             if claim is not None and TENANT_UNIT_UID.fullmatch(str(claim[0])):
                 uids.add(str(claim[0]))
         return Raw(0, tuple(sorted(uids)))
+
+    def tenant_colours(self) -> Raw:
+        """Three words: how many claims' colour a answers 200, how many colour b does, and whether
+        every claim refuses a GET that names no colour (true only with at least one claim and no
+        unreadable one). Counts and a word only; the GETs are the only thing sent."""
+        answering_a = answering_b = 0
+        refused = False
+        if os.path.lexists(TENANT_ROUTER_UNIT_FILE):
+            register = _read_register()
+            if register.code == 0 and register.bind is not None and register.claims:
+                refused = True
+                for claim in register.claims:
+                    if claim is None:
+                        refused = False
+                        continue
+                    _uid, port = claim
+                    answering_a += _tenant_answer(register.bind, port, "a") == "200"
+                    answering_b += _tenant_answer(register.bind, port, "b") == "200"
+                    refused = refused and _tenant_answer(register.bind, port, None) == "503"
+        return Raw(0, (str(answering_a), str(answering_b), "true" if refused else "false"))
 
     def media_trees(self) -> Raw:
         """One line per content volume: its media files and whether the count stopped at the limit.
@@ -3260,6 +3442,10 @@ def run_step(step: Step, runner: Runner, files: Files) -> Raw:
         return files.tenant_routers()
     if isinstance(step, TenantRouterUnits):
         return _tenant_router_units(runner, files)
+    if isinstance(step, TenantColours):
+        return files.tenant_colours()
+    if isinstance(step, NodeEnv):
+        return _each_container(NODE_ENV_FORMAT, runner)
     if isinstance(step, MediaTrees):
         return files.media_trees()
     if isinstance(step, ExportManifest):
@@ -3598,6 +3784,7 @@ def fmt_unit_status(out: Out, results: Sequence[Raw]) -> None:
     _slot_units(out, results[len(UNITS) + 1 : slot_end])
     _slot_answers(out, results[slot_end:answers_end])
     _tenant_routers(out, results[answers_end], results[answers_end + 1])
+    _tenant_colours(out, results[answers_end + 2])
     for unit, raw in zip(UNITS, unit_results, strict=True):
         slug = _slug(unit)
         _exit(out, f"unit_{slug}_exit", raw)
@@ -3675,6 +3862,31 @@ def _tenant_routers(out: Out, units: Raw, probe: Raw) -> None:
     out.put("tenant_routers_absent", str(absent))
     out.put("tenant_routers_healthy", str(healthy))
     out.put("tenant_routers_red", str(red))
+
+
+def _tenant_colours(out: Out, raw: Raw) -> None:
+    """How many claims' colour a answers 200, how many colour b does, and whether every claim
+    refuses a GET that names no colour. Counts and a closed word only; zero when the look could
+    not read."""
+    words = raw.lines if raw.code == 0 and len(raw.lines) == 3 else ("0", "0", "false")
+    out.put("tenant_routers_colour_a_answering", words[0])
+    out.put("tenant_routers_colour_b_answering", words[1])
+    out.put("tenant_routers_no_colour_refused", words[2])
+
+
+def _node_env(out: Out, raw: Raw) -> None:
+    """How many containers carry a NODE_ENV entry, how many of those are production, and whether
+    every one is. Only the fixed words of `NODE_ENV_FORMAT` are counted; a container with no
+    NODE_ENV entry (a sidecar, say) is not counted at all."""
+    checked = production = 0
+    for line in raw.lines if raw.code == 0 else ():
+        words = line.split()
+        if "env-key" in words:
+            checked += 1
+            production += "env-production" in words
+    out.put("containers_node_env_checked", checked)
+    out.put("containers_node_env_production", production)
+    out.put("containers_node_env_production_all", checked >= 1 and production == checked)
 
 
 def fmt_containers(out: Out, results: Sequence[Raw]) -> None:
@@ -3781,10 +3993,11 @@ def fmt_container_health(out: Out, results: Sequence[Raw]) -> None:
     """Per container, by position: image id, state, health, restart count, start time, and its
     named volumes (name and destination in the container); then the demo slots' volumes."""
     inspected, volume_list, named, pin, *rest = results
-    *directories, owner_secret = rest
+    *directories, owner_secret, node_env = rest
     _slot_volumes(out, volume_list, directories)
     _portal_stack(out, named, pin)
     _owner_secret(out, owner_secret)
+    _node_env(out, node_env)
     _exit(out, "containers_exit", inspected)
     if inspected.code != 0:
         return
@@ -4592,6 +4805,9 @@ _BACKUP_STAGE_LINE: Final = re.compile(
     r"control_plane_backup_last_success_timestamp_seconds"
     r'\{stage="(shipped_offsite|verified_on_host)"\} (\d{1,10})'
 )
+_BACKUP_DIGEST_LINE: Final = re.compile(
+    r'control_plane_backup_last_shipped_sha256\{sha256="([0-9a-f]{64})"\} 1'
+)
 _BACKUP_FAILURE_LINE: Final = re.compile(
     r"control_plane_backup_last_failure_timestamp_seconds (\d{1,10})"
 )
@@ -4613,6 +4829,11 @@ def _backup_status(out: Out, raw: Raw, now: float) -> None:
         match = _BACKUP_STAGE_LINE.fullmatch(line)
         if match:
             stages[match[1]] = int(match[2])
+    digest: str | None = None
+    for line in m_text.splitlines():
+        digest_match = _BACKUP_DIGEST_LINE.fullmatch(line)
+        if digest_match:
+            digest = digest_match[1]
     failure: int | None = None
     for line in f_text.splitlines():
         match = _BACKUP_FAILURE_LINE.fullmatch(line)
@@ -4629,6 +4850,7 @@ def _backup_status(out: Out, raw: Raw, now: float) -> None:
         if shipped is not None:
             out.put("backup_shipped_offsite_age_hours", max(0, int(now - shipped)) // 3600)
         out.put("backup_verified_on_host_last", verified_text)
+        out.put("backup_shipped_offsite_sha256", digest if digest is not None else "none")
     if f_state == "ok":
         out.put("backup_failure_last", _backup_stamp(failure) if failure is not None else "none")
     if failure is not None and shipped is not None:
@@ -4927,6 +5149,146 @@ def fmt_docker_user_chain(out: Out, results: Sequence[Raw]) -> None:
     out.put("docker_user_variant", variant)
     out.put("docker_user_policy_rules", owned)
     out.put("docker_user_foreign_rules", foreign)
+
+
+@dataclass(frozen=True)
+class _Listing:
+    """One `-S` listing read back: present with its rule lines, absent, or unreadable."""
+
+    state: str
+    rules: tuple[str, ...] = ()
+
+
+def _read_listing(raw: Raw, chain: str) -> _Listing:
+    """Parse one `iptables -S CHAIN` result. Only the rule lines are kept, and they are read in
+    this process and never printed. A non-zero exit with the no-chain text is absent; any other
+    non-zero exit, or output that is not a chain's listing, is unreadable."""
+    if raw.code != 0:
+        if DEMO_NO_CHAIN_TEXT in "\n".join(raw.lines):
+            return _Listing("absent")
+        return _Listing("unreadable")
+    # Lines that do not start with a dash are warnings the tool prints, not rules.
+    shaped = [line for line in raw.lines if line.startswith("-")]
+    headers = [line for line in shaped if line.startswith(("-P ", "-N "))]
+    rules = [line for line in shaped if line.startswith("-A ")]
+    if len(headers) != 1 or len(headers) + len(rules) != len(shaped):
+        return _Listing("unreadable")
+    if any(not line.startswith(f"-A {chain} ") for line in rules):
+        return _Listing("unreadable")
+    return _Listing("present", tuple(rules))
+
+
+@dataclass(frozen=True)
+class _DemoFamily:
+    """The fence's four listings in one family, read back: the two policy chains and the two
+    built-in chains that hold the jumps."""
+
+    exit_code: int
+    egress: _Listing
+    host: _Listing
+    user: _Listing
+    built_in_input: _Listing
+
+
+def _demo_family(results: Sequence[Raw]) -> _DemoFamily:
+    egress, host, user, input_chain = (
+        _read_listing(raw, chain) for raw, chain in zip(results, DEMO_LISTED_CHAINS, strict=True)
+    )
+    exit_code = next(
+        (
+            raw.code
+            for raw in results
+            if raw.code != 0 and DEMO_NO_CHAIN_TEXT not in "\n".join(raw.lines)
+        ),
+        0,
+    )
+    return _DemoFamily(exit_code, egress, host, user, input_chain)
+
+
+def _demo_assertions(family: _DemoFamily) -> bool:
+    """The assertions molecule/default/verify.yml makes of one family, all of them true."""
+    egress, host, user = family.egress, family.host, family.user
+    if user.state != "present" or user.rules[:1] != (DEMO_JUMP_FIRST,):
+        return False
+    if _demo_jumps(family) != len(DEMO_INPUT_JUMPS):
+        return False
+    if not _demo_deny_last(host.rules, (DEMO_INPUT_DENY,)):
+        return False
+    if egress.state != "present" or not all(
+        any(_is_deny(rule, deny) for rule in egress.rules) for deny in DEMO_DENY_RULES
+    ):
+        return False
+    return _demo_deny_last(egress.rules, DEMO_DENY_RULES)
+
+
+def _demo_jumps(family: _DemoFamily) -> int:
+    """How many of the two INPUT jumps to the host chain are present."""
+    return sum(rule in family.built_in_input.rules for rule in DEMO_INPUT_JUMPS)
+
+
+def _is_deny(rule: str, deny: str) -> bool:
+    """Whether a listed rule is the deny rule given. `iptables -S` prints the default reject type
+    after a bare `-j REJECT` (`--reject-with icmp-port-unreachable` on IPv4, and
+    `icmp6-port-unreachable` on IPv6), so the rule matches with that suffix or without it."""
+    return rule == deny or rule.startswith(f"{deny} --reject-with ")
+
+
+def _demo_deny_last(rules: tuple[str, ...], deny: tuple[str, ...]) -> bool:
+    """Whether the chain's last rule is one of the deny rules given."""
+    return bool(rules) and any(_is_deny(rules[-1], rule) for rule in deny)
+
+
+def _demo_fence(families: Sequence[_DemoFamily]) -> str:
+    """The fence's verdict word over both families, by the same assertions as verify.yml.
+
+    `installed` does not check the forward chain's conntrack RETURN rule for established traffic,
+    which the role's read-back does check. It is weaker than the role's read-back on that point."""
+    listings = [
+        listing
+        for family in families
+        for listing in (family.egress, family.host, family.user, family.built_in_input)
+    ]
+    if any(listing.state == "unreadable" for listing in listings):
+        return "cannot-check"
+    if all(
+        family.egress.state == "absent" and family.host.state == "absent" for family in families
+    ):
+        return "not-installed"
+    if all(_demo_assertions(family) for family in families):
+        return "installed"
+    return "incomplete"
+
+
+def fmt_demo_egress_chain(out: Out, results: Sequence[Raw]) -> None:
+    """The demo1 egress fence's verdict word, and per family the listing exit, the chains present,
+    the jump position, the input jumps, the rule counts and the deny rules last. Words and counts
+    only; no rule text is printed."""
+    families = [
+        _demo_family(results[index * 4 : index * 4 + 4]) for index in range(len(DEMO_FAMILY_WORDS))
+    ]
+    for word, family in zip(DEMO_FAMILY_WORDS, families, strict=True):
+        if family.exit_code:
+            out.put(f"demo_egress_{word}_listing_exit", family.exit_code)
+        if family.egress.state != "unreadable":
+            out.put(f"demo_egress_{word}_chain", family.egress.state)
+        if family.host.state != "unreadable":
+            out.put(f"demo_input_{word}_chain", family.host.state)
+        out.put(
+            f"demo_egress_{word}_jump_first",
+            "yes" if family.user.rules[:1] == (DEMO_JUMP_FIRST,) else "no",
+        )
+        out.put(f"demo_input_{word}_jumps", _demo_jumps(family))
+        out.put(f"demo_egress_{word}_rules", len(family.egress.rules))
+        out.put(f"demo_input_{word}_rules", len(family.host.rules))
+        out.put(
+            f"demo_egress_{word}_deny_last",
+            "yes" if _demo_deny_last(family.egress.rules, DEMO_DENY_RULES) else "no",
+        )
+        out.put(
+            f"demo_input_{word}_deny_last",
+            "yes" if _demo_deny_last(family.host.rules, (DEMO_INPUT_DENY,)) else "no",
+        )
+    out.put("demo_egress_fence", _demo_fence(families))
 
 
 def fmt_controller_pass(out: Out, results: Sequence[Raw]) -> None:
@@ -5263,6 +5625,7 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "unit-status": fmt_unit_status,
     "tenant-routers": fmt_tenant_routers,
     "docker-user-chain": fmt_docker_user_chain,
+    "demo-egress-chain": fmt_demo_egress_chain,
     "containers": fmt_containers,
     "container-health": fmt_container_health,
     "image-digests": fmt_image_digests,

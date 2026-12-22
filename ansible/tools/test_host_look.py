@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import ast
 import base64
+import functools
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -24,6 +26,7 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import ModuleType
 from unittest import mock
 
 import host_look as look
@@ -86,7 +89,7 @@ class TableTests(unittest.TestCase):
                     for word in step.argv[1:]:
                         self.assertNotIn(word, look._FORBIDDEN_WORDS)
 
-    def test_only_six_programs_are_ever_started(self) -> None:
+    def test_only_seven_programs_are_ever_started(self) -> None:
         programs = {
             step.argv[0]
             for steps in look.CHECKS.values()
@@ -95,7 +98,15 @@ class TableTests(unittest.TestCase):
         }
         self.assertEqual(
             programs,
-            {look.SYSTEMCTL, look.DOCKER, look.JOURNALCTL, look.SS, look.SSHD, look.IPTABLES},
+            {
+                look.SYSTEMCTL,
+                look.DOCKER,
+                look.JOURNALCTL,
+                look.SS,
+                look.SSHD,
+                look.IPTABLES,
+                look.IP6TABLES,
+            },
         )
 
     def test_a_journal_read_is_bounded_and_not_a_follow(self) -> None:
@@ -170,9 +181,11 @@ class RequestTests(unittest.TestCase):
         recorder = Recorder()
         look.serve({"SSH_ORIGINAL_COMMAND": "container-health"}, [], recorder)
         inspected = [call for call in recorder.calls if call[1] == "inspect"]
-        self.assertEqual([call[-1] for call in inspected], ["web"])
+        # Each of the two inspect texts asks for the one plain name, and only that name.
+        self.assertEqual([call[-1] for call in inspected], ["web", "web"])
         self.assertEqual(inspected[0][2], "--format")
         self.assertEqual(inspected[0][3], look.INSPECT_FORMAT)
+        self.assertEqual(inspected[1][3], look.NODE_ENV_FORMAT)
 
 
 REFUSED_STEPS: tuple[tuple[str, look.Step], ...] = (
@@ -2122,6 +2135,9 @@ ROLE_UNIT_INSTALLED_AS = {
     # node_exporter's unit file is named for the package; the role's `node_exporter_unit_path`
     # installs it as node_exporter.service.
     "node-exporter.service": "node_exporter.service",
+    # The export bundler's sweep templates are installed as branchleft-export-sweep.*.
+    "export-sweep.service": "branchleft-export-sweep.service",
+    "export-sweep.timer": "branchleft-export-sweep.timer",
 }
 
 
@@ -5574,6 +5590,18 @@ class BackupStatusTests(unittest.TestCase):
         self.assertEqual(got["backup_failure_last"], _stamp(FAILED_AT))
         self.assertEqual(got["backup_failed_after_last_ship"], "false")
 
+    def test_the_shipped_copy_digest_is_printed_when_the_program_recorded_it(self) -> None:
+        digest = "ab" * 32
+        metrics = BACKUP_METRICS + (
+            f'control_plane_backup_last_shipped_sha256{{sha256="{digest}"}} 1\n'
+        )
+        got = _backup_fields((metrics, BACKUP_FAILURE), SHIPPED_AT + 3600)
+        self.assertEqual(got["backup_shipped_offsite_sha256"], digest)
+
+    def test_no_recorded_digest_prints_none(self) -> None:
+        got = _backup_fields((BACKUP_METRICS, BACKUP_FAILURE), SHIPPED_AT + 3600)
+        self.assertEqual(got["backup_shipped_offsite_sha256"], "none")
+
     def test_a_failure_after_the_last_copy_is_flagged(self) -> None:
         later = f"control_plane_backup_last_failure_timestamp_seconds {SHIPPED_AT + 60}\n"
         got = _backup_fields((BACKUP_METRICS, later), SHIPPED_AT + 3600)
@@ -5922,6 +5950,185 @@ class DockerUserChainTests(unittest.TestCase):
                 "docker_user_variant",
                 "docker_user_policy_rules",
                 "docker_user_foreign_rules",
+            },
+        )
+
+
+class DemoEgressChainTests(unittest.TestCase):
+    """The demo-egress-chain check: eight fixed listings, one per chain per family. Green is the
+    fence the role's verify.yml asserts; a host without the fence is not-installed, exit 0. Words
+    and counts only: no rule text is ever printed."""
+
+    ROLE_VERIFY = (
+        Path(__file__).resolve().parents[1] / "roles/demo1_egress_spool/molecule/default/verify.yml"
+    )
+    # The rule text `iptables -S` prints for each chain, the same shapes verify.yml asserts.
+    # These are the IPv4 listings, with the default reject type `iptables -S` prints after REJECT.
+    CHAIN_TEXT = {
+        look.DEMO_EGRESS_CHAIN: (
+            f"-N {look.DEMO_EGRESS_CHAIN}\n"
+            f"-A {look.DEMO_EGRESS_CHAIN} -i docker0 ! -o docker0 -j REJECT"
+            " --reject-with icmp-port-unreachable\n"
+            f"-A {look.DEMO_EGRESS_CHAIN} -i br-+ ! -o br-+ -j REJECT"
+            " --reject-with icmp-port-unreachable\n"
+        ),
+        look.DEMO_INPUT_CHAIN: (
+            f"-N {look.DEMO_INPUT_CHAIN}\n"
+            f"-A {look.DEMO_INPUT_CHAIN} -j REJECT --reject-with icmp-port-unreachable\n"
+        ),
+        "DOCKER-USER": (
+            f"-N DOCKER-USER\n-A DOCKER-USER -j {look.DEMO_EGRESS_CHAIN}\n"
+            "-A DOCKER-USER -j RETURN\n"
+        ),
+        "INPUT": (
+            "-P INPUT ACCEPT\n"
+            f"-A INPUT -i docker0 -j {look.DEMO_INPUT_CHAIN}\n"
+            f"-A INPUT -i br-+ -j {look.DEMO_INPUT_CHAIN}\n"
+        ),
+    }
+    MISSING = (1, "No chain/target/match by that name.\n")
+
+    def _text(self, argv: tuple[str, ...]) -> str:
+        """One listing's text as `iptables -S` prints it: IPv6 names its reject type icmp6."""
+        text = self.CHAIN_TEXT[argv[-1]]
+        if argv[0] == look.IP6TABLES:
+            return text.replace("icmp-port-unreachable", "icmp6-port-unreachable")
+        return text
+
+    def _good(self) -> dict[tuple[str, ...], tuple[int, str]]:
+        """The fence as installed, in both families: every listing present and in order."""
+        return {argv: (0, self._text(argv)) for argv in look.DEMO_EGRESS_ARGVS}
+
+    def _verdict(self, outputs: dict[tuple[str, ...], tuple[int, str]]) -> dict[str, str]:
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            self.assertIn(tuple(argv), look.DEMO_EGRESS_ARGVS)
+            code, text = outputs[tuple(argv)]
+            return code, text
+
+        text = look.run_check("demo-egress-chain", runner)
+        return dict(line.split(": ", 1) for line in text.splitlines() if ": " in line)
+
+    def _with(
+        self, tool: str, chain: str, code: int, text: str
+    ) -> dict[tuple[str, ...], tuple[int, str]]:
+        """The installed fence with one family's one chain listing replaced."""
+        outputs = self._good()
+        outputs[(tool, "-t", "filter", "-S", chain)] = (code, text)
+        return outputs
+
+    def test_the_check_is_registered_and_its_argvs_are_the_closed_listing_set(self) -> None:
+        self.assertIn("demo-egress-chain", look.CHECKS)
+        self.assertEqual(len(look.DEMO_EGRESS_ARGVS), 8)
+        self.assertTrue(set(look.DEMO_EGRESS_ARGVS) <= look.FIREWALL_LISTING_ARGVS)
+
+    def test_the_names_are_the_role_verify_names(self) -> None:
+        # The constants are the role's own names, as its verify.yml spells them.
+        text = self.ROLE_VERIFY.read_text(encoding="utf-8")
+        self.assertIn(look.DEMO_EGRESS_CHAIN, text)
+        self.assertIn(look.DEMO_INPUT_CHAIN, text)
+        self.assertIn("DOCKER-USER, -j, BRANCHLEFT-DEMO-EGRESS", text)
+        self.assertEqual(look.DEMO_JUMP_FIRST, "-A DOCKER-USER -j BRANCHLEFT-DEMO-EGRESS")
+
+    def test_an_installed_fence_in_both_families_is_installed(self) -> None:
+        got = self._verdict(self._good())
+        self.assertEqual(got["demo_egress_fence"], "installed")
+        for word in look.DEMO_FAMILY_WORDS:
+            self.assertEqual(got[f"demo_egress_{word}_jump_first"], "yes")
+            self.assertEqual(got[f"demo_egress_{word}_deny_last"], "yes")
+            self.assertEqual(got[f"demo_input_{word}_deny_last"], "yes")
+            self.assertEqual(got[f"demo_input_{word}_jumps"], "2")
+            self.assertEqual(got[f"demo_egress_{word}_rules"], "2")
+            self.assertEqual(got[f"demo_input_{word}_rules"], "1")
+
+    def test_the_real_suffixed_listings_say_installed_in_each_family(self) -> None:
+        # Each family's deny-last text carries the reject type iptables prints by default.
+        v4 = self._text((look.IPTABLES, "-t", "filter", "-S", look.DEMO_EGRESS_CHAIN))
+        v6 = self._text((look.IP6TABLES, "-t", "filter", "-S", look.DEMO_EGRESS_CHAIN))
+        self.assertIn("-j REJECT --reject-with icmp-port-unreachable", v4)
+        self.assertIn("-j REJECT --reject-with icmp6-port-unreachable", v6)
+        got = self._verdict(self._good())
+        self.assertEqual(got["demo_egress_fence"], "installed")
+        self.assertEqual(got["demo_egress_v4_deny_last"], "yes")
+        self.assertEqual(got["demo_egress_v6_deny_last"], "yes")
+        self.assertEqual(got["demo_input_v4_deny_last"], "yes")
+        self.assertEqual(got["demo_input_v6_deny_last"], "yes")
+
+    def test_a_v6_egress_chain_with_no_deny_rule_is_not_yes(self) -> None:
+        # The IPv6 egress chain has no deny rule at all: deny-last reads `no` and the fence is
+        # incomplete, while the IPv4 family on the same host still reads `yes`.
+        text = f"-N {look.DEMO_EGRESS_CHAIN}\n-A {look.DEMO_EGRESS_CHAIN} -j RETURN\n"
+        got = self._verdict(self._with(look.IP6TABLES, look.DEMO_EGRESS_CHAIN, 0, text))
+        self.assertEqual(got["demo_egress_fence"], "incomplete")
+        self.assertEqual(got["demo_egress_v6_deny_last"], "no")
+        self.assertEqual(got["demo_egress_v4_deny_last"], "yes")
+
+    def test_a_host_without_the_fence_is_not_installed(self) -> None:
+        outputs = {
+            argv: (
+                self.MISSING
+                if argv[-1] in (look.DEMO_EGRESS_CHAIN, look.DEMO_INPUT_CHAIN)
+                else (0, self._text(argv))
+            )
+            for argv in look.DEMO_EGRESS_ARGVS
+        }
+        got = self._verdict(outputs)
+        self.assertEqual(got["demo_egress_fence"], "not-installed")
+        self.assertEqual(got["demo_egress_v4_chain"], "absent")
+        self.assertEqual(got["demo_egress_v6_chain"], "absent")
+        self.assertNotIn("demo_egress_v4_listing_exit", got)
+
+    def test_a_jump_that_is_not_first_is_incomplete(self) -> None:
+        jump = f"-A DOCKER-USER -j {look.DEMO_EGRESS_CHAIN}\n"
+        text = f"-N DOCKER-USER\n-A DOCKER-USER -j RETURN\n{jump}"
+        got = self._verdict(self._with(look.IPTABLES, "DOCKER-USER", 0, text))
+        self.assertEqual(got["demo_egress_fence"], "incomplete")
+        self.assertEqual(got["demo_egress_v4_jump_first"], "no")
+        self.assertEqual(got["demo_egress_v6_jump_first"], "yes")
+
+    def test_a_deny_that_is_not_last_is_incomplete(self) -> None:
+        text = (
+            f"-N {look.DEMO_EGRESS_CHAIN}\n"
+            f"-A {look.DEMO_EGRESS_CHAIN} -i br-+ ! -o br-+ -j REJECT"
+            " --reject-with icmp6-port-unreachable\n"
+            f"-A {look.DEMO_EGRESS_CHAIN} -i docker0 ! -o docker0 -j REJECT"
+            " --reject-with icmp6-port-unreachable\n"
+            f"-A {look.DEMO_EGRESS_CHAIN} -j RETURN\n"
+        )
+        got = self._verdict(self._with(look.IP6TABLES, look.DEMO_EGRESS_CHAIN, 0, text))
+        self.assertEqual(got["demo_egress_fence"], "incomplete")
+        self.assertEqual(got["demo_egress_v6_deny_last"], "no")
+        self.assertEqual(got["demo_egress_v4_deny_last"], "yes")
+
+    def test_sabotage_a_missing_input_jump_is_incomplete(self) -> None:
+        text = f"-P INPUT ACCEPT\n-A INPUT -i docker0 -j {look.DEMO_INPUT_CHAIN}\n"
+        got = self._verdict(self._with(look.IPTABLES, "INPUT", 0, text))
+        self.assertEqual(got["demo_egress_fence"], "incomplete")
+        self.assertEqual(got["demo_input_v4_jumps"], "1")
+
+    def test_a_listing_that_cannot_be_read_is_cannot_check(self) -> None:
+        got = self._verdict(
+            self._with(look.IPTABLES, look.DEMO_EGRESS_CHAIN, 4, "some other failure\n")
+        )
+        self.assertEqual(got["demo_egress_fence"], "cannot-check")
+        self.assertEqual(got["demo_egress_v4_listing_exit"], "4")
+
+    def test_no_rule_text_or_interface_name_is_printed(self) -> None:
+        got = self._verdict(self._good())
+        printed = "\n".join(got.values())
+        for secret in ("-A ", "docker0", "br-+", "REJECT", "RETURN", "BRANCHLEFT"):
+            self.assertNotIn(secret, printed)
+        self.assertEqual(
+            set(got),
+            {
+                "demo_egress_fence",
+                *(f"demo_egress_{w}_chain" for w in look.DEMO_FAMILY_WORDS),
+                *(f"demo_input_{w}_chain" for w in look.DEMO_FAMILY_WORDS),
+                *(f"demo_egress_{w}_jump_first" for w in look.DEMO_FAMILY_WORDS),
+                *(f"demo_input_{w}_jumps" for w in look.DEMO_FAMILY_WORDS),
+                *(f"demo_egress_{w}_rules" for w in look.DEMO_FAMILY_WORDS),
+                *(f"demo_input_{w}_rules" for w in look.DEMO_FAMILY_WORDS),
+                *(f"demo_egress_{w}_deny_last" for w in look.DEMO_FAMILY_WORDS),
+                *(f"demo_input_{w}_deny_last" for w in look.DEMO_FAMILY_WORDS),
             },
         )
 
@@ -6951,3 +7158,198 @@ class TenantRouterUnitTests(unittest.TestCase):
         self.assertIn("tenant-routers", look.CHECKS)
         self.assertIn("tenant-routers", look.FORMATTERS)
         self.assertIn("tenant-routers", look.SCHEMAS)
+
+
+VENDORED_ROUTER = (
+    ROOT
+    / "ansible/roles/tenant_health_router/files/ghost-platform/demo-host/provision/health_router.py"
+)
+
+
+def _vendored_router() -> ModuleType:
+    """The vendored tenant router, loaded as a module of its own: its decision is the real one.
+
+    Raises:
+        AssertionError: when the vendored file cannot be loaded.
+    """
+    spec = importlib.util.spec_from_file_location("vendored_health_router", VENDORED_ROUTER)
+    if spec is None or spec.loader is None:
+        raise AssertionError
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class NodeEnvFormatTests(unittest.TestCase):
+    EXPECTED: str = (
+        '{{range .Config.Env}}{{if eq (printf "%.9s" .) "NODE_ENV="}} env-key{{end}}'
+        '{{if eq . "NODE_ENV=production"}} env-production{{end}}{{end}}'
+    )
+
+    def test_the_format_text_is_pinned_exactly(self) -> None:
+        self.assertEqual(look.NODE_ENV_FORMAT, self.EXPECTED)
+
+    def test_every_action_is_a_fixed_test_and_every_printed_word_is_a_literal(self) -> None:
+        actions = re.findall(r"\{\{(.*?)\}\}", look.NODE_ENV_FORMAT)
+        allowed = {
+            "range .Config.Env",
+            'if eq (printf "%.9s" .) "NODE_ENV="',
+            'if eq . "NODE_ENV=production"',
+            "end",
+        }
+        self.assertEqual(set(actions) - allowed, set())
+        self.assertNotIn("{{.}}", look.NODE_ENV_FORMAT)
+        self.assertNotIn("json", look.NODE_ENV_FORMAT)
+        # Text outside the actions is only the two fixed words.
+        literal = re.sub(r"\{\{.*?\}\}", " ", look.NODE_ENV_FORMAT).split()
+        self.assertEqual(sorted(set(literal)), ["env-key", "env-production"])
+        # `.Config.Env` appears once, and only as the range's subject.
+        self.assertEqual(look.NODE_ENV_FORMAT.count(".Config.Env"), 1)
+        self.assertIn("{{range .Config.Env}}", look.NODE_ENV_FORMAT)
+
+    def test_the_environment_format_stays_refused_by_the_inspect_step(self) -> None:
+        for fmt in ("{{.Config.Env}}", look.NODE_ENV_FORMAT + "{{.Config.Env}}"):
+            with self.assertRaises(look.NotReadOnly):
+                look.assert_read_only(look.EachContainer(fmt))
+        self.assertNotIn(look.NODE_ENV_FORMAT, look.INSPECT_FORMATS)
+
+
+class NodeEnvHostileTests(unittest.TestCase):
+    def _runner(self, env_text: str) -> look.Runner:
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if tuple(argv[1:2]) == ("inspect",) and argv[3] == look.NODE_ENV_FORMAT:
+                return 0, env_text
+            return hostile_runner(argv, timeout)
+
+        return runner
+
+    def test_planted_env_lines_names_and_secrets_never_reach_the_output(self) -> None:
+        hostile = f"NODE_ENV=production SECRET=hunter2 {CONTAINER} {IMAGE} {TENANT}\n"
+        text = look.run_check("container-health", self._runner(hostile), HostileFiles())
+        got = dict(allowed_lines("container-health", text))
+        for planted in ("hunter2", "SECRET", TENANT, IMAGE, CONTAINER, "NODE_ENV"):
+            self.assertNotIn(planted, text)
+        self.assertEqual(got["containers_node_env_checked"], "0")
+        self.assertEqual(got["containers_node_env_production_all"], "false")
+
+    def test_the_fixed_words_are_counted_and_all_production_is_true_only_when_every_one_is(
+        self,
+    ) -> None:
+        production = look.run_check(
+            "container-health", self._runner("env-key env-production"), HostileFiles()
+        )
+        got = dict(allowed_lines("container-health", production))
+        self.assertEqual(got["containers_node_env_checked"], "1")
+        self.assertEqual(got["containers_node_env_production"], "1")
+        self.assertEqual(got["containers_node_env_production_all"], "true")
+        staging = look.run_check("container-health", self._runner("env-key"), HostileFiles())
+        got = dict(allowed_lines("container-health", staging))
+        self.assertEqual(got["containers_node_env_checked"], "1")
+        self.assertEqual(got["containers_node_env_production"], "0")
+        self.assertEqual(got["containers_node_env_production_all"], "false")
+
+    def test_no_container_with_a_node_env_key_reads_as_not_checked(self) -> None:
+        text = look.run_check("container-health", self._runner("\n"), HostileFiles())
+        got = dict(allowed_lines("container-health", text))
+        self.assertEqual(got["containers_node_env_checked"], "0")
+        self.assertEqual(got["containers_node_env_production_all"], "false")
+
+
+class TenantColourTests(unittest.TestCase):
+    """Loopback claims answered by the vendored tenant handler, its Ghost probe stubbed: each
+    claim's colour names and the colourless GET go through the router's real decision."""
+
+    def setUp(self) -> None:
+        self.router = _vendored_router()
+        self.servers: list[ThreadingHTTPServer] = []
+        self.tmp = tempfile.TemporaryDirectory()
+        self.register = Path(self.tmp.name) / "register"
+        self.register.mkdir()
+        (self.register / "bind-address").write_text("127.0.0.1\n")
+        self.unit = Path(self.tmp.name) / "unit.service"
+        self.unit.write_text("")
+        self.patches = [
+            mock.patch.object(look, "TENANT_REGISTER_DIR", str(self.register)),
+            mock.patch.object(look, "TENANT_BIND_FILE", str(self.register / "bind-address")),
+            mock.patch.object(look, "TENANT_ROUTER_UNIT_FILE", str(self.unit)),
+        ]
+        for patch in self.patches:
+            patch.start()
+
+    def tearDown(self) -> None:
+        for patch in self.patches:
+            patch.stop()
+        for server in self.servers:
+            server.shutdown()
+            server.server_close()
+        self.tmp.cleanup()
+
+    def _claim(
+        self,
+        name: str,
+        ghost: Callable[[int, int], int] | None = None,
+        *,
+        stub: type | None = None,
+    ) -> None:
+        """One claim on an ephemeral health port, its app port two below. The real tenant handler
+        is installed once the app port is known; `ghost(app, port)` is its Ghost probe. `stub`
+        replaces the handler with a fixed one instead.
+
+        Raises:
+            AssertionError: when neither a Ghost probe nor a stub is given.
+        """
+        server = ThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
+        self.servers.append(server)
+        app = server.server_address[1] - self.router.TENANT_HEALTH_OFFSET
+        if stub is not None:
+            server.RequestHandlerClass = stub
+        elif ghost is None:
+            raise AssertionError
+        else:
+            probe = functools.partial(ghost, app)
+            server.RequestHandlerClass = self.router.make_tenant_handler(app, "127.0.0.1", probe)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        claim = {"uid": 1000 + len(self.servers), "port": app}
+        (self.register / f"{name}.json").write_text(json.dumps(claim))
+
+    def _answers(self) -> tuple[int, int, str]:
+        a, b, refused = look.Files().tenant_colours().lines
+        return int(a), int(b), refused
+
+    def test_each_colour_is_answered_by_name_and_the_colourless_get_is_refused(self) -> None:
+        self._claim("one", lambda app, port: 200)
+        self.assertEqual(self._answers(), (1, 1, "true"))
+
+    def test_the_count_follows_the_colour_whose_ghost_answers(self) -> None:
+        # Only colour a's Ghost, on the claim's own app port, answers 200.
+        self._claim("one", lambda app, port: 200 if port == app else 503)
+        self.assertEqual(self._answers(), (1, 0, "true"))
+
+    def test_a_stub_that_answers_200_to_a_colourless_get_is_not_refused(self) -> None:
+        class Always200(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.0"
+
+            def do_GET(self) -> None:  # noqa: N802
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                return
+
+        self._claim("one", stub=Always200)
+        self.assertEqual(self._answers(), (1, 1, "false"))
+
+    def test_an_unreadable_claim_counts_as_not_answering_and_is_not_refused(self) -> None:
+        self._claim("one", lambda app, port: 200)
+        (self.register / "broken.json").write_text("not json")
+        self.assertEqual(self._answers(), (1, 1, "false"))
+
+    def test_no_claim_is_not_refused(self) -> None:
+        self.assertEqual(self._answers(), (0, 0, "false"))
+
+    def test_the_offsets_header_and_health_offset_are_the_vendored_routers(self) -> None:
+        router = _vendored_router()
+        self.assertEqual(dict(look.TENANT_COLOUR_OFFSETS), dict(router.TENANT_COLOUR_OFFSETS))
+        self.assertEqual(look.TENANT_HEALTH_OFFSET, router.TENANT_HEALTH_OFFSET)
+        self.assertEqual(look.COLOUR_HEADER, router.COLOUR_HEADER)
