@@ -12,6 +12,7 @@ import contextlib
 import http.server
 import io
 import shutil
+import socket
 import ssl
 import subprocess  # noqa: S404
 import tempfile
@@ -64,6 +65,8 @@ def _handler(
                 if delay:
                     time.sleep(delay)
                 status, headers = respond(self.path)
+                if status == 0:
+                    return  # a dropped connection: no answer at all
                 self.send_response(status)
                 for key, value in headers.items():
                     self.send_header(key, value)
@@ -133,6 +136,24 @@ def _make_certificate(directory: Path) -> tuple[Path, Path]:
 def _always(status: int, headers: dict[str, str] | None = None) -> Responder:
     extra = headers or {}
     return lambda _path: (status, extra)
+
+
+def _first_then(first: int, rest: int) -> Responder:
+    """The first request gets `first`, every later one `rest`. Status 0 is a dropped connection."""
+    lock = threading.Lock()
+    seen = [0]
+
+    def respond(_path: str) -> tuple[int, dict[str, str]]:
+        with lock:
+            seen[0] += 1
+            status = first if seen[0] == 1 else rest
+        return status, {}
+
+    return respond
+
+
+def _answer(status: int) -> sender.Answer:
+    return sender.Answer(kind="status", status=status, seconds=0.0)
 
 
 class SenderTest(unittest.TestCase):
@@ -304,6 +325,70 @@ class SenderTest(unittest.TestCase):
         self.assertIn("stopped=distress", out)
         self.assertGreaterEqual(len(rec.paths), sender.DISTRESS_RUN)
         self.assertLessEqual(len(rec.paths), sender.DISTRESS_RUN + sender.MAX_IN_FLIGHT)
+
+    def test_refused_connections_stop_as_distress(self) -> None:
+        # A closed local port: every connection is refused, and no 429 is ever seen.
+        probe = socket.socket()
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+        probe.close()
+        plan = sender.Plan(peak=16.0, length_seconds=1.0)
+        clock = FakeClock()
+        tally, reason = self._run(
+            f"https://127.0.0.1:{port}/", plan, clock, rate_at=lambda _t: 16.0
+        )
+        self.assertEqual(reason, "distress")
+        self.assertEqual(tally.dropped, tally.sent)
+        self.assertGreaterEqual(tally.sent, sender.DISTRESS_RUN)
+        self.assertLessEqual(tally.sent, sender.DISTRESS_RUN + sender.MAX_IN_FLIGHT)
+
+    def test_429_then_drops_stops_as_cut_off(self) -> None:
+        plan = sender.Plan(peak=16.0, length_seconds=60.0)
+        clock = FakeClock()
+        with _serve(self.cert, self.key, _first_then(429, 0)) as (url, _rec):
+            tally, reason = self._run(url, plan, clock)
+        self.assertEqual(reason, "cut-off")
+        self.assertEqual(tally.statuses, {429: 1})
+        self.assertGreaterEqual(tally.dropped, sender.DISTRESS_RUN)
+
+    def test_429_then_5xx_stops_as_distress(self) -> None:
+        plan = sender.Plan(peak=16.0, length_seconds=60.0)
+        clock = FakeClock()
+        with _serve(self.cert, self.key, _first_then(429, 500)) as (url, _rec):
+            tally, reason = self._run(url, plan, clock)
+        self.assertEqual(reason, "distress")
+        self.assertGreaterEqual(tally.statuses.get(500, 0), sender.DISTRESS_RUN)
+
+    def test_four_bad_one_good_four_bad_do_not_stop(self) -> None:
+        tally = sender.Tally()
+        for _ in range(4):
+            sender._record(tally, _answer(500))
+        sender._record(tally, _answer(200))
+        for _ in range(4):
+            sender._record(tally, sender.Answer(kind="timeout", status=0, seconds=0.0))
+        self.assertIsNone(sender.stop_reason(tally))
+        sender._record(tally, sender.Answer(kind="dropped", status=0, seconds=0.0))
+        self.assertEqual(sender.stop_reason(tally), "distress")
+
+    def test_timeouts_are_bad_answers(self) -> None:
+        # The request timeout is a parameter of run_sends, not of the command line.
+        plan = sender.Plan(peak=16.0, length_seconds=60.0)
+        clock = FakeClock()
+        with _serve(self.cert, self.key, _always(200), delay=0.3) as (url, _rec):
+            address = sender.parse_address(url)
+            tally, reason = sender.run_sends(
+                address,
+                plan,
+                rate_at=lambda _t: 16.0,
+                clock=clock,
+                sleep=clock.sleep,
+                stop=threading.Event(),
+                tls_context=self.tls,
+                timeout_seconds=0.05,
+            )
+        self.assertEqual(reason, "distress")
+        self.assertEqual(tally.timeouts + tally.dropped, tally.sent)
+        self.assertGreater(tally.timeouts, 0)
 
     def test_rate_refusals_are_counted_and_stop_nothing(self) -> None:
         plan = sender.Plan(peak=16.0, length_seconds=2.0)

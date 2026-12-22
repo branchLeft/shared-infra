@@ -6,6 +6,11 @@ no argument, environment variable or file can raise them. The targets are the cl
 and the command takes a target name, never an address. Redirects are not followed. The certificate
 is verified. Nothing is printed but one summary line: no address, no header, no response body.
 
+The run stops at once when five answers in a row are bad. A bad answer is a 5xx, a timeout or a
+dropped or refused connection; any other answer, a 429 included, starts the count again. The stop
+reason is `cut-off` when a 429 was seen earlier and the bad run holds no 5xx (the limit looks like
+it is blocking us), and `distress` otherwise.
+
 Exit statuses: 0 when a run finishes (whatever stopped it), 2 when refused before anything is sent,
 130 when interrupted.
 """
@@ -83,7 +88,9 @@ class Tally:
     timeouts: int = 0
     dropped: int = 0
     seconds: list[float] = field(default_factory=list)
-    distress_run: int = 0
+    bad_run: int = 0
+    bad_run_has_5xx: bool = False
+    seen_429: bool = False
 
 
 DEFAULT_PLAN: Final = Plan(peak=float(PEAK_RATE_PER_SECOND), length_seconds=float(TOTAL_SECONDS))
@@ -148,10 +155,12 @@ def send_gap(requested: float) -> float:
     return 1.0 / rate
 
 
-def _one_request(address: Address, tls_context: ssl.SSLContext, clock: Clock) -> Answer:
+def _one_request(
+    address: Address, tls_context: ssl.SSLContext, clock: Clock, timeout_seconds: float
+) -> Answer:
     started = clock()
     connection = http.client.HTTPSConnection(
-        address.host, address.port, timeout=REQUEST_TIMEOUT_SECONDS, context=tls_context
+        address.host, address.port, timeout=timeout_seconds, context=tls_context
     )
     try:
         connection.request(
@@ -169,18 +178,38 @@ def _one_request(address: Address, tls_context: ssl.SSLContext, clock: Clock) ->
     return Answer(kind="status", status=status, seconds=clock() - started)
 
 
+def _bad(tally: Tally, server_error: bool) -> None:
+    tally.bad_run += 1
+    tally.bad_run_has_5xx = tally.bad_run_has_5xx or server_error
+
+
 def _record(tally: Tally, answer: Answer) -> None:
-    """A dropped connection is counted and stops nothing: a rate limit often looks like one."""
+    """Count one answer. Bad answers (5xx, timeout, drop) share one run; others reset it."""
     tally.seconds.append(answer.seconds)
     if answer.kind == "timeout":
         tally.timeouts += 1
-        tally.distress_run += 1
+        _bad(tally, server_error=False)
     elif answer.kind == "dropped":
         tally.dropped += 1
+        _bad(tally, server_error=False)
     else:
         tally.statuses[answer.status] = tally.statuses.get(answer.status, 0) + 1
-        is_server_error = 500 <= answer.status <= 599
-        tally.distress_run = tally.distress_run + 1 if is_server_error else 0
+        if 500 <= answer.status <= 599:
+            _bad(tally, server_error=True)
+        else:
+            tally.bad_run = 0
+            tally.bad_run_has_5xx = False
+            if answer.status == 429:
+                tally.seen_429 = True
+
+
+def stop_reason(tally: Tally) -> str | None:
+    """The reason to stop now, or None: five bad answers in a row always stop the run."""
+    if tally.bad_run < DISTRESS_RUN:
+        return None
+    if tally.seen_429 and not tally.bad_run_has_5xx:
+        return "cut-off"
+    return "distress"
 
 
 def run_sends(
@@ -192,8 +221,9 @@ def run_sends(
     sleep: Sleep,
     stop: threading.Event,
     tls_context: ssl.SSLContext,
+    timeout_seconds: float = REQUEST_TIMEOUT_SECONDS,
 ) -> tuple[Tally, str]:
-    """Send until a stop reason: length, requests, distress or interrupted. Returns the reason."""
+    """Send until a stop reason: length, requests, cut-off, distress or interrupted."""
     tally = Tally()
     budget = int(plan.peak * plan.length_seconds)
     started = clock()
@@ -204,8 +234,9 @@ def run_sends(
             if stop.is_set():
                 reason = "interrupted"
                 break
-            if tally.distress_run >= DISTRESS_RUN:
-                reason = "distress"
+            bad_stop = stop_reason(tally)
+            if bad_stop is not None:
+                reason = bad_stop
                 break
             if clock() - started >= plan.length_seconds:
                 reason = "length"
@@ -220,7 +251,7 @@ def run_sends(
                 for future in done:
                     _record(tally, future.result())
                 continue
-            pending.add(pool.submit(_one_request, address, tls_context, clock))
+            pending.add(pool.submit(_one_request, address, tls_context, clock, timeout_seconds))
             tally.sent += 1
             sleep(send_gap(rate_at(clock() - started)))
         for future in concurrent.futures.as_completed(pending):

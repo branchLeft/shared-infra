@@ -1694,4 +1694,8 @@ and cannot run: it is a skipped, listed role.
 
 ## edge_limit_sender.py: the capped limit test sender
 
-Sends plain GET requests at a capped rate to one named target, and prints one summary line: counts by status, requests sent, median and slowest times, and why it stopped. It never prints an address, a header or a body. The caps (16 requests a second at peak, 10 minutes, 9600 requests in all, 4 requests open at once) are constants in the module; the targets are a closed table in the module, and the command takes only a name. It refuses while the table holds the placeholder. Tests: `test_edge_limit_sender.py`, which run on a local HTTPS server with an injected clock.
+Sends plain GET requests at a capped rate to one named target, and prints one summary line: counts by status, requests sent, median and slowest times, and why it stopped. It never prints an address, a header or a body. The caps (16 requests a second at peak, 10 minutes, 9600 requests in all, 4 requests open at once) are constants in the module; the targets are a closed table in the module, and the command takes only a name. It refuses while the table holds the placeholder.
+
+Stopping: five bad answers in a row always stop the run. A bad answer is a 5xx, a timeout, or a dropped or refused connection; any other answer, a 429 included, starts the count again. The stop reason is `cut-off` when a 429 was seen earlier and the bad run holds no 5xx (the limit looks like it is blocking us; the edge's own counts say whether it was), and `distress` otherwise. The request timeout is a parameter of `run_sends` that the command line does not expose.
+
+Tests: `test_edge_limit_sender.py`, which run on a local HTTPS server with an injected clock.
