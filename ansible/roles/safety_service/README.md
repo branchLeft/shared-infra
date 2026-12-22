@@ -50,10 +50,10 @@ makes a host see "allow" for want of an answer.
 them when the role starts. The role refuses a malformed value before it changes anything, and its
 message never names the value (ANS-16). None is a secret.
 
-| Variable                           | Default                                        | Meaning                                                          |
-| ---------------------------------- | ---------------------------------------------- | ---------------------------------------------------------------- |
-| `safety_service_image`             | the attested build, `...content-safety@sha256` | The image the unit runs; a tag is refused                        |
-| `safety_service_arachnid_base_url` | empty                                          | The https origin of the hash source; empty keeps the service off |
+| Variable                           | Default                                        | Meaning                                                                                                 |
+| ---------------------------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `safety_service_image`             | the attested build, `...content-safety@sha256` | The image the unit runs; a tag is refused                                                               |
+| `safety_service_arachnid_base_url` | empty                                          | The https origin of the hash source; empty keeps the service off                                        |
 | `safety_service_hosts`             | empty list                                     | Hosts to dial, each `{id, kind, endpoint, pin, safety}` plus an optional `next_pin`; empty keeps it off |
 
 Each host entry needs a `pin` of 64 lower-case hex digits, the service's check of that host's
