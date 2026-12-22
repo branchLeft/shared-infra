@@ -749,17 +749,17 @@ class ExportManifest:
 
 
 @dataclass(frozen=True)
-class TenantRouters:
-    """The tenant health routers: whether the router unit is installed, then one line per claimed
-    tenant (its uid, app port and the status word of its `/healthz`). Read to count; never
-    printed."""
-
-
-@dataclass(frozen=True)
 class TenantRouterUnits:
     """Each claimed tenant's router unit, by position: its systemd properties and the closed reason
     its journal gives. The uid, unit name and every journal message are read to ask and to match,
     and never printed."""
+
+
+@dataclass(frozen=True)
+class TenantRouters:
+    """The tenant health routers: whether the router unit is installed, then one line per claimed
+    tenant (its uid, app port and the status word of its `/healthz`). Read to count; never
+    printed."""
 
 
 @dataclass(frozen=True)
@@ -798,8 +798,8 @@ Step = (
     | Pin
     | RegistryConfig
     | Answer
-    | TenantRouters
     | TenantRouterUnits
+    | TenantRouters
     | TenantColours
     | NodeEnv
     | MediaTrees
@@ -1374,18 +1374,14 @@ def assert_read_only(step: Step) -> None:
     elif isinstance(step, RegistryConfig):
         if step.path not in REGISTRY_CONFIG_PATHS:
             raise NotReadOnly("registry-config-path-not-allowed")
+    elif isinstance(step, TenantRouterUnits):
+        # No input: each router's unit is named by a uid read from the register, and its commands
+        # are checked where they are built (`_tenant_router_units`).
+        return
     elif isinstance(step, Answer):
         if step.slot not in SLOT_NAMES or step.colour not in COLOURS:
             raise NotReadOnly("answer-not-a-slot-and-colour-of-the-table")
-    elif isinstance(
-        step,
-        MediaTrees
-        | ExportManifest
-        | TenantRouters
-        | TenantRouterUnits
-        | TenantColours
-        | NodeEnv,
-    ):
+    elif isinstance(step, MediaTrees | ExportManifest | TenantRouters | TenantColours | NodeEnv):
         # No input: the one format of `NodeEnv` is the constant `NODE_ENV_FORMAT`.
         return
     elif isinstance(step, CaddyConfig):
@@ -2374,15 +2370,6 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "timers_exit": _INT,
         },
     ),
-    "docker-user-chain": _schema(
-        {
-            "docker_user_listing_exit": _INT,
-            "docker_user_chain": _enum(*DOCKER_USER_VERDICTS),
-            "docker_user_variant": _enum(*DOCKER_USER_VARIANTS, "none"),
-            "docker_user_policy_rules": _INT,
-            "docker_user_foreign_rules": _INT,
-        }
-    ),
     "tenant-routers": _schema(
         {
             "tenant_routers_units": _INT,
@@ -2393,6 +2380,15 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "tenant_router_#_exec_status": _INT_OR_NONE,
             "tenant_router_#_error_class": _enum(*TENANT_ERROR_CLASSES),
             "tenant_router_#_exception": TENANT_EXCEPTION_WORDS,
+        }
+    ),
+    "docker-user-chain": _schema(
+        {
+            "docker_user_listing_exit": _INT,
+            "docker_user_chain": _enum(*DOCKER_USER_VERDICTS),
+            "docker_user_variant": _enum(*DOCKER_USER_VARIANTS, "none"),
+            "docker_user_policy_rules": _INT,
+            "docker_user_foreign_rules": _INT,
         }
     ),
     "demo-egress-chain": _schema(
@@ -3042,6 +3038,26 @@ class Files:
         word = str(status) if str(status) in ANSWER_WORDS else "other-status"
         return Raw(0, (word,))
 
+    def tenant_router_uids(self) -> Raw:
+        """The uid of each claimed tenant whose marker is well formed, one per line, sorted. Nothing
+        is listed when the router unit is not installed. Read to match; never printed."""
+        if not os.path.lexists(TENANT_ROUTER_UNIT_FILE):
+            return Raw(0)
+        try:
+            names = sorted(os.listdir(TENANT_REGISTER_DIR))
+        except FileNotFoundError:
+            return Raw(0)
+        except OSError:
+            return Raw(2)
+        uids: set[str] = set()
+        for name in names:
+            if not TENANT_MARKER.fullmatch(name):
+                continue
+            claim = _read_claim(os.path.join(TENANT_REGISTER_DIR, name))
+            if claim is not None and TENANT_UNIT_UID.fullmatch(str(claim[0])):
+                uids.add(str(claim[0]))
+        return Raw(0, tuple(sorted(uids)))
+
     def tenant_routers(self) -> Raw:
         """The router state, then one line per claimed tenant: its uid, its app port and the status
         word of its `/healthz` on the router's bind address (`not-probed` when the bind address is
@@ -3068,26 +3084,6 @@ class Files:
             )
             lines.append(f"{uid} {port} {answer}")
         return Raw(0, tuple(lines))
-
-    def tenant_router_uids(self) -> Raw:
-        """The uid of each claimed tenant whose marker is well formed, one per line, sorted. Nothing
-        is listed when the router unit is not installed. Read to match; never printed."""
-        if not os.path.lexists(TENANT_ROUTER_UNIT_FILE):
-            return Raw(0)
-        try:
-            names = sorted(os.listdir(TENANT_REGISTER_DIR))
-        except FileNotFoundError:
-            return Raw(0)
-        except OSError:
-            return Raw(2)
-        uids: set[str] = set()
-        for name in names:
-            if not TENANT_MARKER.fullmatch(name):
-                continue
-            claim = _read_claim(os.path.join(TENANT_REGISTER_DIR, name))
-            if claim is not None and TENANT_UNIT_UID.fullmatch(str(claim[0])):
-                uids.add(str(claim[0]))
-        return Raw(0, tuple(sorted(uids)))
 
     def tenant_colours(self) -> Raw:
         """Three words: how many claims' colour a answers 200, how many colour b does, and whether
@@ -3438,10 +3434,10 @@ def run_step(step: Step, runner: Runner, files: Files) -> Raw:
         return files.registry_config(step.path)
     if isinstance(step, Answer):
         return files.answer(step.slot, step.colour)
-    if isinstance(step, TenantRouters):
-        return files.tenant_routers()
     if isinstance(step, TenantRouterUnits):
         return _tenant_router_units(runner, files)
+    if isinstance(step, TenantRouters):
+        return files.tenant_routers()
     if isinstance(step, TenantColours):
         return files.tenant_colours()
     if isinstance(step, NodeEnv):
