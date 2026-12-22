@@ -97,11 +97,12 @@ describe('blackboxTargets', () => {
 });
 
 describe("the front door's probe", () => {
-  // The front door's entry is removed from sites.ts until it is switched on, so neither the
-  // external probe nor the status page watches its hostname. Its health path is /healthz.
-  it('is not probed until the front door is switched on', () => {
-    expect(blackboxTargets(sites)).not.toContain('https://start.publicpress.co.uk/healthz');
-    expect(renderPrometheusConfig(sites)).not.toContain('start.publicpress.co.uk');
+  // Signed out, the front door's root answers 401, which a probe that wants a status below 300
+  // reads as down for good. Its health path answers 200 to anyone, by design.
+  it('is the health path, on the external probe and on the status page alike', () => {
+    expect(blackboxTargets(sites)).toContain('https://start.publicpress.co.uk/healthz');
+    expect(blackboxTargets(sites)).not.toContain('https://start.publicpress.co.uk');
+    expect(renderPrometheusConfig(sites)).toContain('https://start.publicpress.co.uk/healthz');
   });
 });
 
