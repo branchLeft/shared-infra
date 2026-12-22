@@ -23,6 +23,39 @@
         quiet: true
         fail_msg: xz-utils or sudo is not installed after the first build.
 
+    # Each package must run after the first build: xz unpacks the Node tarball, visudo validates the grant.
+    - name: Run xz
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/xz
+          - --version
+      register: demo1_build_verify_xz_version
+      changed_when: false
+
+    - name: Assert xz runs and names itself
+      ansible.builtin.assert:
+        that:
+          - demo1_build_verify_xz_version.rc == 0
+          - "'XZ Utils' in demo1_build_verify_xz_version.stdout"
+        quiet: true
+        fail_msg: xz does not run after the first build.
+
+    - name: Run visudo
+      ansible.builtin.command:
+        argv:
+          - /usr/sbin/visudo
+          - -V
+      register: demo1_build_verify_visudo_version
+      changed_when: false
+
+    - name: Assert visudo runs and names itself
+      ansible.builtin.assert:
+        that:
+          - demo1_build_verify_visudo_version.rc == 0
+          - "'visudo version' in demo1_build_verify_visudo_version.stdout"
+        quiet: true
+        fail_msg: visudo does not run after the first build.
+
     - name: List the flags
       ansible.builtin.find:
         paths: '{{ verify_flag_dir }}'

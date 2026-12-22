@@ -36,6 +36,39 @@
         quiet: true
         fail_msg: xz-utils or sudo is not installed after the role ran.
 
+    # Each package must run, not only be listed: xz unpacks the Node tarball, visudo validates the grant.
+    - name: Run xz
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/xz
+          - --version
+      register: broker_deploy_verify_xz
+      changed_when: false
+
+    - name: Assert xz runs and names itself
+      ansible.builtin.assert:
+        that:
+          - broker_deploy_verify_xz.rc == 0
+          - "'XZ Utils' in broker_deploy_verify_xz.stdout"
+        quiet: true
+        fail_msg: xz does not run after the role ran.
+
+    - name: Run visudo
+      ansible.builtin.command:
+        argv:
+          - /usr/sbin/visudo
+          - -V
+      register: broker_deploy_verify_visudo_version
+      changed_when: false
+
+    - name: Assert visudo runs and names itself
+      ansible.builtin.assert:
+        that:
+          - broker_deploy_verify_visudo_version.rc == 0
+          - "'visudo version' in broker_deploy_verify_visudo_version.stdout"
+        quiet: true
+        fail_msg: visudo does not run after the role ran.
+
     - name: Read the Node binary
       ansible.builtin.stat:
         path: '{{ verify_node }}'

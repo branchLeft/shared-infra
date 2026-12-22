@@ -46,6 +46,27 @@ def index_of_include(tasks: list[dict[str, object]], target: str) -> int:
     raise LookupError(target)
 
 
+# The one condition the install may carry: install only when a wanted package is missing.
+INSTALL_WHEN = (
+    "['xz-utils', 'sudo'] | ansible.builtin.difference(ansible_facts['packages'] | "
+    "ansible.builtin.list) | ansible.builtin.length > 0"
+)
+VERIFY = ROLE / "molecule" / "default" / "verify.yml"
+
+
+def play_tasks(path: Path) -> list[dict[str, object]]:
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, list) or not all(isinstance(p, dict) for p in raw):
+        raise NotATaskListError(path.name)
+    tasks: list[dict[str, object]] = []
+    for play in raw:
+        play_list = play.get("tasks", [])
+        if not isinstance(play_list, list):
+            raise NotATaskListError(path.name)
+        tasks.extend(t for t in play_list if isinstance(t, dict))
+    return tasks
+
+
 class PackagesTest(unittest.TestCase):
     def test_the_install_task_names_exactly_xz_utils_and_sudo(self) -> None:
         installs = [t for t in load_tasks(PACKAGES) if "ansible.builtin.apt" in t]
@@ -55,6 +76,24 @@ class PackagesTest(unittest.TestCase):
             raise NotATaskListError(PACKAGES.name)
         self.assertEqual(apt["name"], ["xz-utils", "sudo"])
         self.assertEqual(apt["state"], "present")
+
+    def test_the_install_task_has_exactly_its_one_condition(self) -> None:
+        # A task-level when: false, or any other condition, would silently skip the install;
+        # the install task must carry only the missing-package condition the file uses today.
+        installs = [t for t in load_tasks(PACKAGES) if "ansible.builtin.apt" in t]
+        self.assertEqual(len(installs), 1)
+        self.assertEqual(set(installs[0]), {"name", "ansible.builtin.apt", "when"})
+        self.assertEqual(installs[0]["when"], INSTALL_WHEN)
+
+    def test_the_verify_play_runs_xz_and_visudo(self) -> None:
+        # Each package must run after the role, not only be listed.
+        commands: list[object] = []
+        for task in play_tasks(VERIFY):
+            command = task.get("ansible.builtin.command")
+            if isinstance(command, dict):
+                commands.append(command.get("argv"))
+        self.assertIn(["/usr/bin/xz", "--version"], commands)
+        self.assertIn(["/usr/sbin/visudo", "-V"], commands)
 
     def test_the_include_comes_before_the_first_download_unpack_and_visudo(self) -> None:
         tasks = load_tasks(MAIN)

@@ -16,8 +16,9 @@
     update_cache: true
   when: "['sudo'] | ansible.builtin.difference(ansible_facts['packages'] | ansible.builtin.list) | ansible.builtin.length > 0"
 
-# The version check: sudo must be in the package database after the install. Not run in check
-# mode, where the install above only reports what it would do and installs nothing.
+# Presence only: sudo must be in the package database after the install. Not a version check; the
+# verify play runs visudo to show it works. Not run in check mode, where the install above only
+# reports what it would do and installs nothing, so the assert would fail.
 - name: Assert sudo is installed
   ansible.builtin.assert:
     that:

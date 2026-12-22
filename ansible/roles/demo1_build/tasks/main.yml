@@ -38,7 +38,7 @@
 
 # Before the grant check, which runs visudo. This role installs sudo only; broker_deploy, earlier in
 # the play, installs xz-utils for the Node unpack. See the README's Requirements section.
-- name: Install the packages the grant check and the Node unpack need
+- name: Install sudo, which holds visudo for the grant check
   ansible.builtin.include_tasks: _packages.yml
 
 # The comparison comes before the install on purpose. The grant is what makes the
