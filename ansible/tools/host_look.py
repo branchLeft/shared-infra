@@ -1527,12 +1527,12 @@ def assert_read_only(step: Step) -> None:
     elif isinstance(step, MediaTrees | ExportManifest | TenantRouters | TenantColours | NodeEnv):
         # No input: the one format of `NodeEnv` is the constant `NODE_ENV_FORMAT`.
         return
-    elif isinstance(step, EdgeUpstreams | UptimeSamples):
-        return
     elif isinstance(step, CaddyConfig):
         # Fixed argument lists only (see `_assert_docker`); nothing is read from the input.
         for argv in (CADDY_INSPECT_ARGV, CADDY_PID_ARGV):
             _assert_command(argv)
+        return
+    elif isinstance(step, EdgeUpstreams | UptimeSamples):
         return
     else:
         _assert_command(step.argv)
