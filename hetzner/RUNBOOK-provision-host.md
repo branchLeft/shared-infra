@@ -17,20 +17,22 @@ than a step inside it.
 
 ## What each script does
 
-| Script                          | Effect                                                                                                                                             |
-| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `00-harden-ssh.sh`              | Reasserts the key-only SSH drop-in, then fails the run if `sshd -T` shows another drop-in outranking it                                            |
-| `05-configure-host-egress.sh`   | Installs the private-host-egress reconciler and the unit that reasserts it at boot, then runs it once. A no-op on any host with a public interface |
-| `10-harden-updates-fail2ban.sh` | Installs and enables `unattended-upgrades` and `fail2ban`, with an SSH jail this repo owns                                                         |
-| `20-install-docker.sh`          | Installs Docker CE from Docker's apt repo, and reconciles the signing key and apt source on every run                                              |
-| `30-install-deploy-tooling.sh`  | Installs `branchleft-compose@.service` and `/usr/local/sbin/branchleft-deploy`, and verifies the sudoers drop-in parses                            |
-| `nat-gateway.sh`                | **Gateway host only.** Installs the NAT reconciler and its boot unit, then runs it once. On edge1 the `egress_nat` role does this (step 2)         |
-| `app-host-isolation.sh`         | **App hosts only.** Installs the `DOCKER-USER` isolation-policy reconciler and the unit that reasserts it at boot, then runs it once               |
-| `provision_deploy_slot.py`      | **Per stack, not per host.** Grants one keypair a forced command reaching one stack, and renders `authorized_keys` from its own register           |
+| Script                          | Effect                                                                                                                                                                                                              |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `00-harden-ssh.sh`              | Reasserts the key-only SSH drop-in, then fails the run if `sshd -T` shows another drop-in outranking it                                                                                                             |
+| `05-configure-host-egress.sh`   | Installs the private-host-egress reconciler and the unit that reasserts it at boot, then runs it once. A no-op on any host with a public interface                                                                  |
+| `10-harden-updates-fail2ban.sh` | Installs and enables `unattended-upgrades` and `fail2ban`, with an SSH jail this repo owns                                                                                                                          |
+| `20-install-docker.sh`          | Installs Docker CE from Docker's apt repo, and reconciles the signing key and apt source on every run                                                                                                               |
+| `30-install-deploy-tooling.sh`  | Installs `branchleft-compose@.service` and `/usr/local/sbin/branchleft-deploy`, and verifies the sudoers drop-in parses. **Not run on a host in "Deploy tooling" below**, where the `deploy_tooling` role does this |
+| `nat-gateway.sh`                | **Gateway host only.** Installs the NAT reconciler and its boot unit, then runs it once. On edge1 the `egress_nat` role does this (step 2)                                                                          |
+| `app-host-isolation.sh`         | **App hosts only.** Installs the `DOCKER-USER` isolation-policy reconciler and the unit that reasserts it at boot, then runs it once                                                                                |
+| `provision_deploy_slot.py`      | **Per stack, not per host.** Grants one keypair a forced command reaching one stack, and renders `authorized_keys` from its own register                                                                            |
 
 `run-all.sh` runs the first five in order. Every one of them is idempotent:
 re-running the set is a no-op on a host that is already correct, which is what
 makes this the right response to "I am not sure whether that host is current".
+Do not run `run-all.sh` on a host listed in "Deploy tooling" below: its step 30
+is a second writer of the files the role owns, and the role README says so.
 
 `/root/platform-provision` on a host is a staging directory: a copy of
 `hetzner/provision/` there changes nothing live. A script takes effect only when
@@ -59,6 +61,44 @@ matching reason: it is scoped to app hosts, and its reconciler
 (`branchleft_docker_user_policy.sh`) refuses to run on the gateway rather than
 relying on nobody ever pointing it there. See "6. Confine tenant containers on
 each app host" below.
+
+## Deploy tooling: delivered by the gated apply
+
+The deploy wrapper (`/usr/local/sbin/branchleft-deploy`), the compose template
+unit and the sudoers check are installed by the `deploy_tooling` role
+(`ansible/roles/deploy_tooling/README.md`) through the gated release on each host
+below. No step in this runbook installs them there.
+
+| Host    | Class      | Delivered by                                                                                                                                                                                                |
+| ------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| edge1   | `gateway`  | `ansible/playbooks/edge1.yml`                                                                                                                                                                               |
+| edget   | `internal` | `ansible/playbooks/edget.yml`                                                                                                                                                                               |
+| db1     | `internal` | `ansible/playbooks/db1.yml`                                                                                                                                                                                 |
+| dbt1    | `internal` | `ansible/playbooks/dbt1.yml`                                                                                                                                                                                |
+| appt1   | `internal` | `ansible/playbooks/appt1.yml`                                                                                                                                                                               |
+| ops1    | `internal` | `ansible/playbooks/ops1.yml`. Its firewall policy is installed by the control plane, not by this role.                                                                                                      |
+| app1    | `app`      | `ansible/playbooks/app1.yml`, including the DOCKER-USER policy (section 6)                                                                                                                                  |
+| micros1 | `internal` | `ansible/playbooks/micros1.yml`, but not enrolled for the gated apply yet. The hand step stays until its first gated run shows `deploy_tooling` applied.                                                    |
+| mx1     | none       | `ansible/playbooks/mx1.yml`, gated pull. No `deploy_tooling` role and no wrapper: no CI stack deploy reaches it, so no deploy-tooling step.                                                                 |
+| demo1   | none       | `ansible/playbooks/demo1.yml`, the push route (`release.yml` `push-playbook`: a git bundle through edge1). No `deploy_tooling` role; nothing on demo1 calls `branchleft-deploy`, so no deploy-tooling step. |
+
+**How to see it was delivered.** The gated run on `main` shows the host in its
+apply job as applied or unchanged, and a second run of the same commit reports
+zero changes. On the host, `systemctl cat branchleft-compose@.service` prints the
+unit, and `test -x /usr/local/sbin/branchleft-deploy` succeeds.
+
+**Still by hand, until the host is delivered.** any host whose playbook lists
+`deploy_tooling` but is not yet enrolled and has no row above (micros1 today) keeps the hand step: run
+`30-install-deploy-tooling.sh` as in "Run the whole set", or step 3 of "Granting a
+stack its own deploy slot". The hand step ends for that host when the gated run
+shows the host with `deploy_tooling` applied, and a second run reports zero
+changes. Then add the host to the table above in the same change. A host whose playbook
+does not list `deploy_tooling` and that no CI stack deploy reaches (mx1, demo1) has
+no deploy-tooling step at all; its row says so.
+
+The policy program on an app host is not a hand step on any host in the table.
+`app-host-isolation.sh` stays only for an app host whose playbook does not list
+the role.
 
 ## The estate's egress path
 
@@ -510,7 +550,9 @@ the monitoring host, and the Hetzner metadata service at `169.254.169.254`.
 tenant legitimately opens, `db1:3306`.
 
 **Not every app host is a Ghost tenant, and the reconciler tells the
-difference itself.** `ops1` runs this same script unchanged, but
+difference itself.** On `ops1` the control plane installs this policy, not a
+hand run (see "Deploy tooling"). Where the script runs by hand, it is the same
+script unchanged, and
 `branchleft_docker_user_policy.sh` recognises its own address
 (`10.20.1.50`, `NO_DB_EXCEPTION_ADDRESSES`'s default) the same way it
 recognises `edge1`'s below, and skips the `db1:3306` exception for it —
@@ -571,7 +613,7 @@ enables the unit and applies the policy, through the gated delivery; `app1`'s pl
 lists the role with class `app`. A change to the policy reaches `app1` the same way. The
 installer `app-host-isolation.sh` is no longer the route for `app1`. An app host whose
 playbook does not list the role is not covered by it yet, and its isolation is still
-a hand step; that host is named in ws#2348.
+a hand step; that host keeps the hand step until its playbook lists the role.
 
 Confirm it:
 
@@ -766,8 +808,11 @@ scp -i ~/.ssh/id_ed25519_hetzner -r hetzner/provision/. root@"$HOST_IPV4":/root/
 ssh -i ~/.ssh/id_ed25519_hetzner root@"$HOST_IPV4" \
   'find /root/platform-provision -type d -name __pycache__ -prune -exec rm -rf {} +'
 
-# 3. Install the wrapper that understands --slot. NOT optional on a host
-#    provisioned before slot keys existed: the grant would succeed, the key
+# 3. Install the wrapper that understands --slot. Skip this on a host in
+#    "Deploy tooling" above: the deploy_tooling role installs that wrapper
+#    through the gated release, and this script must not run beside it. Run
+#    it only on a host the role does not manage (micros1 today). NOT optional
+#    there, on a host provisioned before slot keys existed: the grant would succeed, the key
 #    would authenticate, and every deploy would fail with
 #    `invalid stack name: '--slot'` because the forced command's argv means
 #    nothing to the older wrapper. This is a provisioning script, so unlike
