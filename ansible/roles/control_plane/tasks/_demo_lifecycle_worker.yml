@@ -85,6 +85,7 @@
     owner: '{{ control_plane_lifecycle_account.name }}'
     group: '{{ control_plane_sink_group }}'
     mode: '{{ control_plane_lifecycle_state_dir_mode }}'
+    follow: false
   when: control_plane_lifecycle_account_present | ansible.builtin.bool
 
 # Written only when all three inputs are set, from them and from constants. The diff is not shown:
