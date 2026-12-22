@@ -140,3 +140,8 @@
     - role: ../roles/tenant_backup_enrol # noqa: role-name[path]
     - role: ../roles/health_collector_host # noqa: role-name[path]
     - role: ../roles/broker_tunnel_client # noqa: role-name[path]
+  # Last, after every role: ends the run red when the identity step recorded a problem. It is the
+  # only post task; the file it names holds the one task (check_enrolment R2).
+  post_tasks:
+    - name: End the run red when the identity step did not complete
+      ansible.builtin.include_tasks: includes/fail_on_identity_problem.yml

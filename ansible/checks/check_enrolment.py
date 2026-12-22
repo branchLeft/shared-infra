@@ -370,6 +370,15 @@ HOST_PLAY_VARS: dict[str, dict[str, object]] = {
     "micros1": {"deploy_tooling_host_class": "internal"},
 }
 PLAY_KEYS = frozenset(("name", "hosts", "gather_facts", "vars", "vars_files", "pre_tasks", "roles"))
+# R2: ops1 alone carries post_tasks, exactly one include of the file that ends its run red on the
+# identity problem. The file holds one fail task, pinned below, so the ending is the same on every run.
+ENDING_HOSTS = frozenset(("ops1",))
+ENDING_PLAY_KEYS = PLAY_KEYS | {"post_tasks"}
+ENDING_FILE = "fail_on_identity_problem.yml"
+ENDING_INCLUDE = f"includes/{ENDING_FILE}"
+ENDING_MODULES = ("ansible.builtin.fail", "fail")
+ENDING_MSG = "{{ control_plane_identity_problem }}"
+ENDING_WHEN = "control_plane_identity_problem | default('') | length > 0"
 # R12: a bootstrap playbook, playbooks/bootstrap/HOST.yml, is the one entry for the owner's hand
 # bootstrap that installs the pull and nothing else. It is never pulled (the pull runs only
 # playbooks/HOST.yml, R3), so it is pinned here to the two pull roles, one level deeper than a host
@@ -566,8 +575,9 @@ def _check_enrolled(
         findings.append(f"{label}: expected one play, found {len(plays)}")
         return
     play = plays[0]
-    for key in sorted(set(play) - PLAY_KEYS):
-        findings.append(f"{label}: play key {key} is not allowed, only {sorted(PLAY_KEYS)}")
+    allowed = ENDING_PLAY_KEYS if stem in ENDING_HOSTS else PLAY_KEYS
+    for key in sorted(set(play) - allowed):
+        findings.append(f"{label}: play key {key} is not allowed, only {sorted(allowed)}")
     if play.get("hosts") != "all":
         findings.append(f"{label}: hosts must be all")
     expected_vars = {HOST_KEY: stem, **HOST_PLAY_VARS.get(stem, {})}
@@ -590,6 +600,43 @@ def _check_enrolled(
         )
     ):
         findings.append(f"{label}: pre_tasks must be exactly {REFUSE_TASKS}, then {SIGNER_TASKS}")
+    if stem in ENDING_HOSTS:
+        post_tasks = play.get("post_tasks")
+        if not (
+            isinstance(post_tasks, list)
+            and len(post_tasks) == 1
+            and _exact_include(post_tasks[0], ENDING_INCLUDE)
+        ):
+            findings.append(
+                f"{label}: post_tasks must be exactly the one include of {ENDING_INCLUDE} "
+                f"(the last task of the play, no other task before or after it, and no key "
+                f"beside the include)"
+            )
+
+
+def _check_ending(includes: Path, findings: list[str]) -> None:
+    """R2: the file post_tasks names holds exactly one task: its name, its fail with the identity
+    problem as the message, and its when, and nothing else."""
+    label = f"R2 playbooks/includes/{ENDING_FILE}"
+    path = includes / ENDING_FILE
+    if not path.is_file():
+        findings.append(f"{label} is missing, and ops1's post_tasks names it")
+        return
+    doc = _load(path, findings, label)
+    tasks = doc if isinstance(doc, list) else []
+    if len(tasks) != 1 or not isinstance(tasks[0], dict):
+        findings.append(f"{label}: must hold exactly one task")
+        return
+    task = _mapping(tasks[0])
+    module = next((key for key in ENDING_MODULES if key in task), None)
+    if module is None or set(task) != {"name", module, "when"}:
+        findings.append(f"{label}: the one task must be a name, its fail and its when, nothing else")
+        return
+    args = _mapping(task[module])
+    if set(args) != {"msg"} or args["msg"] != ENDING_MSG:
+        findings.append(f"{label}: fail must hold exactly msg: {ENDING_MSG!r}")
+    if task["when"] != ENDING_WHEN:
+        findings.append(f"{label}: when must be exactly {ENDING_WHEN!r}")
 
 
 def _check_bootstrap(
@@ -1282,6 +1329,7 @@ def check(root: Path) -> list[str]:
         if not (includes / name).is_file():
             findings.append(f"R0 playbooks/includes/{name} is missing")
     _check_gates(includes, findings)
+    _check_ending(includes, findings)
     _check_names(ansible, findings)
 
     enrolled: dict[str, list[dict[str, object]]] = {}

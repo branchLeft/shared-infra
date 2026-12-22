@@ -753,9 +753,10 @@ with `control_plane_db`.
   seen there is the log's status lines, a second apply reporting `unchanged`, and the identifiers file.
 - **Drift ends every later apply of the host red.** The reconciler runs on every apply and a drift is
   recorded and fails the play's last task, so each run is red until the drift is dealt with. The roles after
-  this one are not held back. The ending is a task the host's play carries (`post_tasks`, one pinned
-  include that the enrolment check of `ansible/checks` allows); until a host's play carries it, a
-  recorded problem is only printed, and the run ends green.
+  this one are not held back. The ending is ops1's play's last task (`post_tasks`, one include of
+  `playbooks/includes/fail_on_identity_problem.yml`, which the enrolment check holds to exactly that
+  task). Any recorded identity problem, drift included, ends ops1's run red. No other host's play may
+  carry `post_tasks`, so on any other host a recorded problem is only printed and the run ends green.
 - **The restart is not exercised against a real engine.** The scenario's stand-in records the call. That
   `docker restart` picks up a replaced single file is Docker's documented behaviour for a bind mount, and
   the first live apply that changes the file is the proof.
