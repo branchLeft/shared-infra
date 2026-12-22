@@ -396,7 +396,10 @@ class DecideTests(Quiet):
             fake, outputs = self.decide(now=now)
             self.assertEqual(window, outputs["window"], hour)
             (call,) = fake.gate_calls()
-            self.assertEqual(window, call[call.index("--window") + 1])
+            # Before go-live an automatic start at night is placed as a day run; the printed
+            # window stays the clock's (see the automatic night start test below).
+            placed = "day" if window == "night" else window
+            self.assertEqual(placed, call[call.index("--window") + 1], hour)
             self.outputs.unlink()
 
     def test_a_scheduled_start_by_day_delivers_and_by_night_delivers_nothing(self) -> None:
@@ -749,6 +752,94 @@ class DecideTests(Quiet):
             )
         self.assertEqual("off", outputs["switch"])
         self.assertIn("no night release", self.summary.read_text(encoding="utf-8"))
+
+    def gate_window(self, fake: FakeRunner) -> str:
+        (command,) = fake.gate_calls()
+        return command[command.index("--window") + 1]
+
+    def test_an_automatic_night_start_before_go_live_places_hosts_as_a_day_run(self) -> None:
+        # Before go-live a night push, schedule or bot follow-on asks the gate for the day
+        # placement, so an unprovable host is routine and is not left for a day run. The printed
+        # window is the clock's: the night.
+        starts = (
+            {"EVENT_NAME": "push"},
+            {"EVENT_NAME": "schedule"},
+            {
+                "EVENT_NAME": "workflow_dispatch",
+                "TRIGGERING_ACTOR": "github-actions[bot]",
+                "EXPEDITE": "follow-on of run 1000",
+            },
+        )
+        for overrides in starts:
+            label = (overrides["EVENT_NAME"], overrides.get("TRIGGERING_ACTOR"))
+            with self.subTest(label):
+                fake = FakeRunner()
+                with (
+                    mock.patch.object(release_steps, "DELIVERY_ENABLED", True),
+                    mock.patch.object(release_steps, "NIGHT_DELIVERY", True),
+                ):
+                    _, outputs = self.decide(fake, now=NIGHT, **overrides)
+                self.assertEqual(("night", "on"), (outputs["window"], outputs["switch"]))
+                self.assertEqual("day", self.gate_window(fake))
+                text = self.summary.read_text(encoding="utf-8")
+                self.assertIn("- window: night", text)
+                self.assertIn("night, delivered like a day run until go-live", text)
+                self.outputs.unlink()
+                self.summary.unlink()
+
+    def test_a_person_at_night_before_go_live_still_places_by_the_night_rule(self) -> None:
+        # A manual run by a person keeps the night placement: the gate leaves the unproven host
+        # for the day run, and the sweep rule still decides whether the run goes ahead at all.
+        fake = FakeRunner()
+        with (
+            mock.patch.object(release_steps, "DELIVERY_ENABLED", True),
+            mock.patch.object(release_steps, "NIGHT_DELIVERY", True),
+        ):
+            _, outputs = self.decide(
+                fake,
+                now=NIGHT,
+                EVENT_NAME="workflow_dispatch",
+                TRIGGERING_ACTOR="robert",
+                EXPEDITE="the fix must go out",
+            )
+        self.assertEqual("night", self.gate_window(fake))
+        self.assertEqual("off", outputs["switch"])
+        self.assertNotIn("delivered like a day run", self.summary.read_text(encoding="utf-8"))
+        self.assertIs(
+            release_gate.LATER, release_gate.place_by_window(self.gate_window(fake), "unprovable")
+        )
+
+    def test_an_automatic_night_start_with_go_live_on_is_held_and_keeps_the_night_window(
+        self,
+    ) -> None:
+        # Go-live: NIGHT_DELIVERY is False, the night start is refused in words, the gate is asked
+        # for the night window, and GO_LIVE holds every changed host.
+        with (
+            mock.patch.object(release_steps, "DELIVERY_ENABLED", True),
+            mock.patch.object(release_steps, "NIGHT_DELIVERY", False),
+            mock.patch.object(go_live, "GO_LIVE", True),
+        ):
+            fake, outputs = self.decide(green_sweep_runner(), now=NIGHT, EVENT_NAME="push")
+            self.assertEqual("night", self.gate_window(fake))
+            self.assertEqual(
+                release_gate.HELD,
+                release_gate.place_by_window(self.gate_window(fake), "unprovable"),
+            )
+        self.assertEqual("off", outputs["switch"])
+        self.assertIn("outside the day window", self.summary.read_text(encoding="utf-8"))
+
+    def test_sabotage_a_never_host_in_an_automatic_night_start_is_refused(self) -> None:
+        # mx1 and micros1 never appear in a list, whatever the window the gate was asked for.
+        for host in ("mx1", "micros1"):
+            with self.subTest(host):
+                split = GOOD_SPLIT.replace("routine_hosts=app1,edge1", f"routine_hosts={host}")
+                with (
+                    mock.patch.object(release_steps, "DELIVERY_ENABLED", True),
+                    mock.patch.object(release_steps, "NIGHT_DELIVERY", True),
+                ):
+                    with self.assertRaises(release_steps.StepRefused):
+                        self.decide(FakeRunner(split), now=NIGHT, EVENT_NAME="push")
+                self.assertFalse(self.outputs.exists(), "a refusal hands nothing on")
 
     def test_the_night_switch_is_on_in_the_committed_tree(self) -> None:
         self.assertEqual([], night_switch_pin_findings(release_steps.NIGHT_DELIVERY))

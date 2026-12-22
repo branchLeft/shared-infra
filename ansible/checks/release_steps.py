@@ -347,6 +347,23 @@ def only_hosts_value(names: Sequence[str]) -> str:
     return " ".join(names) if names else NONE
 
 
+def automatic_start(event: str, env: Mapping[str, str]) -> bool:
+    """Return True for a start no person made: a push, a scheduled start or a bot follow-on."""
+    return event in (PUSH_EVENT, SCHEDULE_EVENT) or env.get("TRIGGERING_ACTOR") == BOT_ACTOR
+
+
+def placement_window(window: str, event: str, env: Mapping[str, str]) -> str:
+    """Return the window the gate places hosts by; the printed window stays the clock's.
+
+    While NIGHT_DELIVERY is True an automatic start at night places hosts as a day run does, so an
+    unprovable host is routine as it is by day. A manual run by a person at night keeps the night
+    placement, and GO_LIVE still holds every host.
+    """
+    if window == NIGHT and NIGHT_DELIVERY and automatic_start(event, env):
+        return DAY
+    return window
+
+
 def choose_window(event: str, now: datetime.datetime) -> str:
     """Return ``day`` or ``night`` for a run: the window of the clock, read in UTC when it starts.
 
@@ -551,8 +568,9 @@ def decide(
     justification = check_expedite(event, env.get("EXPEDITE", ""))
     if DELIVERY_ENABLED:
         check_approval_environment(run, env, repository)
+    placed = placement_window(window, event, env)
     command = gate_command(
-        root, repository, ["split", "--target", target, "--ref", MAIN_REF, "--window", window]
+        root, repository, ["split", "--target", target, "--ref", MAIN_REF, "--window", placed]
     )
     done = run(command, env)
     if done.returncode != 0:
@@ -577,6 +595,10 @@ def decide(
     summary = [
         f"## Release of {target[:12]}",
         f"- window: {window}",
+    ]
+    if placed != window:
+        summary.append("- placement: night, delivered like a day run until go-live")
+    summary += [
         f"- delivery switch: {switch}",
         f"- routine hosts, applied now: {only_hosts_value(answer.routine)}",
         f"- later hosts, left for the day run: {only_hosts_value(answer.later)}",
@@ -688,9 +710,7 @@ def night_problem(
     token made) that arrives outside the day window deliver nothing. A manual run by a person goes
     ahead only when the nightly sweep of this commit finished green, whatever NIGHT_DELIVERY says.
     """
-    if NIGHT_DELIVERY and (
-        event in (PUSH_EVENT, SCHEDULE_EVENT) or env.get("TRIGGERING_ACTOR") == BOT_ACTOR
-    ):
+    if NIGHT_DELIVERY and automatic_start(event, env):
         return None
     if event in (PUSH_EVENT, SCHEDULE_EVENT):
         reason: str | None = (

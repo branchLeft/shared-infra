@@ -46,7 +46,10 @@ A push, a scheduled start or a manual run reads the clock when it starts: the da
 `DAY_FROM_HOUR` to `DAY_UNTIL_HOUR` (08:00 to 20:00 UTC), and anything else is night.
 
 `NIGHT_DELIVERY` (True in the committed tree, before go-live) makes a push, a scheduled start and a
-follow-on deliver at night like a day one: `night_problem` returns None for them. With it False,
+follow-on deliver at night like a day one: `night_problem` returns None for them, and the gate is
+asked for the day placement (`placement_window`), so a host the night rule would leave for the day
+run (`unprovable`) is routine, as on a day run. The printed `window` stays the clock's, and the
+summary says in one line "night, delivered like a day run until go-live". With it False,
 a push or a scheduled start at night is read, printed and green, and delivers nothing: `switch` is
 `off` and the summary says why. A night merge is then carried by the next push, or by a scheduled
 day start unless the hold described under the backstop applies, since a release delivers the commit its run
@@ -112,8 +115,11 @@ switch sets `NIGHT_DELIVERY` to False, which restores the night rule for automat
 A start that the bot's token made (`GITHUB_TRIGGERING_ACTOR` is `github-actions[bot]`) is a
 follow-on. While `NIGHT_DELIVERY` is False it delivers by day only, and never takes the night path a
 person's manual run has: at night it is refused in words, even with a green sweep of the commit.
-While `NIGHT_DELIVERY` is True it delivers at night like a day one. The check reads the actor the
-workflow passes in, not the event alone.
+While `NIGHT_DELIVERY` is True it delivers at night like a day one, placed as a day run (see above).
+The check reads the actor the workflow passes in, not the event alone.
+
+A manual run by a person at night keeps the night placement: `unprovable` hosts go to the day run
+and the sweep rule above applies. `NEVER_HOSTS` (`mx1`, `micros1`) is refused in every window.
 
 ### Two releases that overlap
 

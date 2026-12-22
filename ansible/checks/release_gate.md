@@ -60,7 +60,10 @@ of `risk_class.py --host`) over the range from its tag to the target:
 
 - **day**: routine, whatever the class. The owner's merge was the approval.
 - **night**: routine only when the class is in `RETURNABLE` (`empty` or `proof`). `unprovable`
-  goes to `later_hosts`, which the day run takes and nobody is asked about.
+  goes to `later_hosts`, which the day run takes and nobody is asked about. A person's manual run
+  at night uses this. An automatic start at night (push, schedule, follow-on) while `NIGHT_DELIVERY`
+  is True is asked with `--window day` by `release_steps.py` (`placement_window`), so it is routine
+  like a day run until go-live.
 
 A host already at the target has an empty range and is routine: the plan still runs, so drift is
 healed.
