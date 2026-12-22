@@ -46,7 +46,10 @@
 - name: Refuse a standard app host whose policy database host is not one IPv4 address
   ansible.builtin.assert:
     that:
-      - deploy_tooling_host_class != 'app' or deploy_tooling_policy_variant != 'standard' or (deploy_tooling_policy_db_host | default('')) is match('^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$')
+      - >-
+        deploy_tooling_host_class != 'app' or deploy_tooling_policy_variant != 'standard'
+        or (deploy_tooling_policy_db_host | default('')) is
+        match('^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$')
     fail_msg: >-
       A host of class app on the standard variant must name its policy database host:
       deploy_tooling_policy_db_host is one IPv4 address, and is not set or is not one here.
