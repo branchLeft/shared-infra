@@ -231,7 +231,7 @@ An image name outside the register is refused, not passed unverified, unless
 `UNATTESTED_STACK_IMAGES` names it for that stack. That table is the reviewed
 exemption list: each stack that pins through this wrapper today, with the image
 names it runs that no workflow attests yet, its own and its third-party sidecars
-(`publicpress-website`, `edge`, `db`, `control-plane`, `mail-spool`). `dbt1` and `website` are not listed: their images, percona-server and
+(`publicpress-website`, `edge`, `db`, `control-plane`). `dbt1` and `website` are not listed: their images, percona-server and
 website, are in the register, so they are verified. It is keyed by stack as well as by name, so an exemption
 does not open the other stacks: a tenant slot key cannot pin the edge image, and
 cannot pin `attacker.example/evil@sha256:...`. A registered image deploys on any
@@ -240,7 +240,7 @@ stack (the register holds `ghcr.io/branchleft/ghost-tenant`,
 database image of `db-t1`, signed by the Percona image workflow, and
 `ghcr.io/branchleft/mysqld-exporter`, the `db` stack's exporter sidecar, signed by
 `mysqld-exporter-image.yml`, `ghcr.io/branchleft/website`, signed by `branchLeft/website`'s `ci.yml`, and
-`ghcr.io/branchleft/activitypub` and `ghcr.io/branchleft/activitypub-migrate`, both signed by `activitypub-image.yml`).
+`ghcr.io/branchleft/activitypub` and `ghcr.io/branchleft/activitypub-migrate`, both signed by `activitypub-image.yml`, and `ghcr.io/branchleft/mailgun-shim`, signed by `mailgun-shim-image.yml`).
 Exempt images skip the verifier; adding an entry is a reviewed diff, and the way to remove one is to register the image
 in `ATTESTED_IMAGES`. A new stack or image is refused until one of the two tables
 names it. This holds for every image a stack's Compose files name, not only the pin

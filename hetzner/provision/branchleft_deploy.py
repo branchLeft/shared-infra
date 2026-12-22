@@ -81,6 +81,8 @@ ATTESTED_IMAGES: dict[str, str] = {
     # The two ActivityPub images, both pushed and attested by one workflow in ghost-platform.
     "ghcr.io/branchleft/activitypub": f"{ATTESTED_REPO}/.github/workflows/activitypub-image.yml",
     "ghcr.io/branchleft/activitypub-migrate": f"{ATTESTED_REPO}/.github/workflows/activitypub-image.yml",
+    # The mail spool's image, pushed, scanned and attested by its own workflow in ghost-platform.
+    "ghcr.io/branchleft/mailgun-shim": f"{ATTESTED_REPO}/.github/workflows/mailgun-shim-image.yml",
 }
 
 # Reviewed exemptions: image names a stack may deploy unattested, because no workflow attests them yet.
@@ -93,9 +95,6 @@ UNATTESTED_STACK_IMAGES: dict[str, frozenset[str]] = {
     # The control-plane stack's database and identity provider are third-party sidecars beside its
     # registered portal-apps image. No workflow here signs either.
     "control-plane": frozenset({"docker.io/library/postgres", "ghcr.io/zitadel/zitadel"}),
-    # The spool stack pins mailgun-shim, which no workflow attests yet. Remove this row
-    # when the image is registered in ATTESTED_IMAGES (a signing workflow for it exists).
-    "mail-spool": frozenset({"ghcr.io/branchleft/mailgun-shim"}),
 }
 
 # The directory the pinned gh binary is installed into, by the deploy_verifier

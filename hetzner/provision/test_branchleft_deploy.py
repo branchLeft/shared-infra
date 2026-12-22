@@ -872,6 +872,8 @@ MYSQLD_EXPORTER_SIGNER = "branchLeft/ghost-platform/.github/workflows/mysqld-exp
 ACTIVITYPUB_SIGNER = "branchLeft/ghost-platform/.github/workflows/activitypub-image.yml"
 ACTIVITYPUB = f"ghcr.io/branchleft/activitypub@sha256:{'a' * 64}"
 ACTIVITYPUB_MIGRATE = f"ghcr.io/branchleft/activitypub-migrate@sha256:{'f' * 64}"
+MAILGUN_SHIM_SIGNER = "branchLeft/ghost-platform/.github/workflows/mailgun-shim-image.yml"
+MAILGUN_SHIM = f"ghcr.io/branchleft/mailgun-shim@sha256:{'9' * 64}"
 # The digest the Percona image workflow pushed, scanned (blocking=0) and attested on
 # ghost-platform main, run 43331723453 at commit 1289eb507b95. The db_t1 role pins the same one.
 PERCONA_DIGEST = "20e400e5558480067f8d72610b27064efa97d260d51f9e86af60afb69fd93696"
@@ -961,8 +963,31 @@ class AttestationTests(unittest.TestCase):
                 "ghcr.io/branchleft/mysqld-exporter": MYSQLD_EXPORTER_SIGNER,
                 "ghcr.io/branchleft/activitypub": ACTIVITYPUB_SIGNER,
                 "ghcr.io/branchleft/activitypub-migrate": ACTIVITYPUB_SIGNER,
+                "ghcr.io/branchleft/mailgun-shim": MAILGUN_SHIM_SIGNER,
             },
         )
+
+    def test_the_mailgun_shim_is_verified_against_its_registered_workflow(self):
+        run = FakeRun([0, 0])
+        self.deploy_to("mail-spool", MAILGUN_SHIM, run)
+        self.assertEqual(
+            run.calls[0],
+            [bd.VERIFIER, MAILGUN_SHIM, bd.ATTESTED_REPO, MAILGUN_SHIM_SIGNER, "--bundle-from-oci"],
+        )
+        self.assertEqual(
+            bd.read_current_image(bd.image_env_path("mail-spool", self.config_dir)), MAILGUN_SHIM
+        )
+
+    def test_a_mailgun_shim_with_a_different_signer_is_refused_before_any_host_change(self):
+        run = FakeRun([1])
+        with self.assertRaises(bd.DeployError):
+            self.deploy_to("mail-spool", MAILGUN_SHIM, run)
+        self.assertEqual(
+            run.calls[0],
+            [bd.VERIFIER, MAILGUN_SHIM, bd.ATTESTED_REPO, MAILGUN_SHIM_SIGNER, "--bundle-from-oci"],
+        )
+        self.assertFalse(os.path.exists(bd.image_env_path("mail-spool", self.config_dir)))
+        self.assertEqual(len(run.calls), 1)
 
     def test_the_activitypub_image_is_verified_against_its_registered_workflow(self):
         run = FakeRun([0, 0])
@@ -1197,7 +1222,6 @@ class AttestationTests(unittest.TestCase):
             "publicpress-website": "ghcr.io/branchleft/publicpress-website",
             "edge": "ghcr.io/branchleft/edge-caddy",
             "db": "mysql:8.4",
-            "mail-spool": "ghcr.io/branchleft/mailgun-shim",
         }
         for stack, name in today.items():
             image = f"{name}@sha256:{'d' * 64}"
@@ -1212,14 +1236,15 @@ class AttestationTests(unittest.TestCase):
                     bd.read_current_image(bd.image_env_path(stack, self.config_dir)), image
                 )
 
-    def test_the_spool_stack_may_bump_the_mailgun_shim_without_the_verifier(self):
+    def test_the_spool_stack_no_longer_bypasses_the_verifier_for_the_mailgun_shim(self):
+        # An unattested digest of the shim is refused: the spool stack has no exemption.
         image = f"ghcr.io/branchleft/mailgun-shim@sha256:{'d' * 64}"
-        run = FakeRun([0])
-        self.deploy_to("mail-spool", image, run)
-        self.assertEqual(run.calls, [["systemctl", "restart", "branchleft-compose@mail-spool"]])
-        self.assertEqual(
-            bd.read_current_image(bd.image_env_path("mail-spool", self.config_dir)), image
-        )
+        run = FakeRun([1])
+        with self.assertRaises(bd.DeployError):
+            self.deploy_to("mail-spool", image, run)
+        self.assertEqual(len(run.calls), 1)
+        self.assertEqual(run.calls[0][0], bd.VERIFIER)
+        self.assertFalse(os.path.exists(bd.image_env_path("mail-spool", self.config_dir)))
 
     def test_an_unknown_image_on_the_spool_stack_is_still_refused(self):
         self.assert_refused_with_nothing_run(
@@ -1227,11 +1252,6 @@ class AttestationTests(unittest.TestCase):
         )
         self.assert_refused_with_nothing_run(
             "mail-spool", f"ghcr.io/branchleft/anything-else@sha256:{'d' * 64}"
-        )
-
-    def test_the_mailgun_shim_exemption_is_for_the_spool_stack_only(self):
-        self.assert_refused_with_nothing_run(
-            "edge", f"ghcr.io/branchleft/mailgun-shim@sha256:{'d' * 64}"
         )
 
     def test_the_registered_images_still_deploy_on_any_stack_through_the_verifier(self):
@@ -1260,7 +1280,6 @@ class AttestationTests(unittest.TestCase):
                 "control-plane": frozenset(
                     {"docker.io/library/postgres", "ghcr.io/zitadel/zitadel"}
                 ),
-                "mail-spool": frozenset({"ghcr.io/branchleft/mailgun-shim"}),
             },
         )
         for names in bd.UNATTESTED_STACK_IMAGES.values():
