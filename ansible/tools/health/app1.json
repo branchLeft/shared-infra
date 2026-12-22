@@ -22,10 +22,6 @@
     {
       "timer": "branchleft-docker-user-watch.timer",
       "service": "branchleft-docker-user-watch.service"
-    },
-    {
-      "timer": "branchleft-export-sweep.timer",
-      "service": "branchleft-export-sweep.service"
     }
   ],
   "compose": [
