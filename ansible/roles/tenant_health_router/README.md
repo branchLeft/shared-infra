@@ -13,6 +13,12 @@ claim's health port, and the collector's header).
   own, read from `/etc/branchleft/tenant-entry/bind-address`, which `tenant_entry` writes.
 - It reads each claim marker in the tenant register (`<slug>.json`: `uid` and the app port) and
   refuses a marker whose uid is outside 30000 to 30999 or whose port is outside a claim block.
+- It refuses a register that holds any name other than a claim marker or `bind-address` (rule
+  `register-names`), before it writes anything. The entry program's hidden files are not listed. If it
+  fires, the register has a file this role does not know, so the entry program may have changed how it
+  names markers; read `tenant_entry`'s current markers and the file's name, and update
+  `tenant_health_router_marker_name_pattern` with the entry program. The routers already running stay up.
+  The refusal also fires in the plan (check mode), so a stray name in the register stops the delivery of every role to that host until it is dealt with.
 - It installs the program at `/usr/local/lib/branchleft-tenant-health/health_router.py`, held to the
   sha256 in `tenant_health_router_program_sha256`. The copy under `files/` is the ghost-platform bytes
   at that commit.
