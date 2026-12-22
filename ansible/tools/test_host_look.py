@@ -5797,9 +5797,7 @@ class SigninSettingsTests(unittest.TestCase):
             json.dumps({"ownerOrgId": "org-example-owner"}),
         ):
             with self.subTest(text=text):
-                self.assertEqual(
-                    self._fields("ok", text), {"signin_settings_status": "malformed"}
-                )
+                self.assertEqual(self._fields("ok", text), {"signin_settings_status": "malformed"})
                 self.assertNotIn("org-example", _signin_text("ok", text))
 
     def test_an_absent_or_unreadable_file_prints_its_state_word_alone(self) -> None:
