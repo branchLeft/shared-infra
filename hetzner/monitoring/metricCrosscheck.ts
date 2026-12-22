@@ -216,6 +216,7 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
   backup_worker_last_success_timestamp_seconds:
     "the tenant backup worker's own textfile-collector export, backup_worker.py in branchLeft/ghost-platform, on ops1 " +
     '(no source under this root to check against -- this repo only renders the rule).',
+  backup_worker_tenant_configured: 'backup_worker.py, in branchLeft/ghost-platform, on ops1',
   // Writers, in branchLeft/ghost-platform: infra/provisioning/scripts/backup_worker.py and
   // infra/provisioning/scripts/state_copy.py, both on ops1 (the control host); db/provision/dump_nightly.py,
   // on db1 (lock gauges under tenant="db1-all-databases", and its own status gauges). None is a collector
