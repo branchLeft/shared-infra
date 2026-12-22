@@ -356,7 +356,8 @@ tenant="db1-all-databases" and its own run-status pair, never
 backup_worker_last_success_timestamp_seconds.
 TenantBackupAgeHigh is the producer-side signal, not a liveness
 check; the or absent(...) branch covers the metric family vanishing
-entirely. Warning, never page, off-host receiver. See
+entirely, and the configured-unless-success branch a tenant that has never
+had a backup. Warning, never page, off-host receiver. See
 render.md#the-backup-rule-group.
 ```
 
