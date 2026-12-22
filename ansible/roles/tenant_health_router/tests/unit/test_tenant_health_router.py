@@ -9,6 +9,14 @@ from pathlib import Path
 
 import yaml
 
+try:
+    from ansible.parsing.dataloader import DataLoader
+    from ansible.template import Templar, trust_as_template
+
+    HAVE_ANSIBLE = True
+except ImportError:  # the Ansible-free test environment: the string checks below still run
+    HAVE_ANSIBLE = False
+
 ROLE = Path(__file__).resolve().parents[2]
 PROGRAM = ROLE / "files" / "ghost-platform" / "demo-host" / "provision" / "health_router.py"
 APPT1 = ROLE.parents[1] / "playbooks" / "appt1.yml"
@@ -154,6 +162,41 @@ class TenantHealthRouterPins(unittest.TestCase):
                 self.assertIn("'reason not named by the journal'", install)
             else:
                 self.assertIn(f"'{reason}' if", install, reason)
+
+    def _reason_expression(self) -> str:
+        tasks = yaml.safe_load((ROLE / "tasks" / "_install.yml").read_text(encoding="utf-8"))
+        for task in tasks:
+            if isinstance(task, dict) and task.get("name") == "Hold the one reason word the refusal names":
+                return str(task["ansible.builtin.set_fact"]["tenant_health_router_refusal_reason"]).strip()
+        self.fail("no task holds the one reason word")
+
+    # A regular expression with a capture group is not used: its replacement is read by Ansible's own filter,
+    # which the string checks cannot see. This fails on the old form (regex_search) with or without Ansible.
+    def test_the_reason_word_is_chosen_without_a_regular_expression(self) -> None:
+        self.assertNotIn("regex_search", self._reason_expression())
+        self.assertNotIn("regex_findall", self._reason_expression())
+
+    # The same expression evaluated by Ansible's templating, where Ansible is installed (the repository's
+    # virtual environment has it). Each case gives a string: one of the four reason words.
+    @unittest.skipUnless(HAVE_ANSIBLE, "ansible-core is not installed in this environment")
+    def test_the_reason_word_evaluates_under_ansible_to_one_of_the_four_words(self) -> None:
+        expression = self._reason_expression()
+        cases = (
+            ("bind: Address already in use", "ActiveState=failed", "address in use"),
+            ("bind: Cannot assign requested address", "ActiveState=failed", "address not available"),
+            ("unrecognized arguments", "ExecMainStatus=2", "bad setting"),
+            ("Traceback (most recent call last):", "ExecMainStatus=1", "reason not named by the journal"),
+            ("", "ExecMainStatus=2", "reason not named by the journal"),
+        )
+        for journal, states, word in cases:
+            templar = Templar(
+                loader=DataLoader(),
+                variables={"tenant_health_router_journal_text": journal, "tenant_health_router_dead_states": states},
+            )
+            value = templar.template(trust_as_template(expression))
+            self.assertIsInstance(value, str, journal)
+            self.assertIn(value, REASONS)
+            self.assertEqual(value, word, journal)
 
     def test_the_journal_read_is_bound_to_the_current_start(self) -> None:
         install = (ROLE / "tasks" / "_install.yml").read_text(encoding="utf-8")

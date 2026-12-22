@@ -23,7 +23,7 @@ claim's health port, and the collector's header).
   seconds later finds the router active. A router that is active but not enabled is enabled, not started.
 - A router that is not active a few seconds after its start does not stop the play. The rest of the
   host's roles still run. The role records the result as facts only: how many routers are not active
-  and one fixed reason word for the first of them: `address in use`, `address not available`,
+  and one fixed reason word, chosen by plain text tests over the journal lines read for this start, in a fixed order: `address in use`, `address not available`,
   `bad setting`, or `reason not named by the journal`. The reason comes from the journal lines of this
   start alone (the unit's invocation id), so an old line cannot name a new failure.
 - The refusal is raised by the playbook's post-tasks, after every role (`ansible/playbooks/appt1.yml`),

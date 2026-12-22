@@ -217,7 +217,6 @@
       - --property=Result
       - --property=ExecMainStatus
       - --property=NRestarts
-      - --property=InvocationID
       - 'branchleft-tenant-health@{{ tenant_health_router_claims[item].uid }}.service'
   loop: '{{ range(0, tenant_health_router_claims | length) | list }}'
   loop_control:
@@ -259,49 +258,82 @@
   when: not ansible_check_mode
   no_log: true
 
-# The journal names the reason a router stayed down. Only the lines of this start are read: the
-# unit's invocation id (read above) matches the journal's _SYSTEMD_INVOCATION_ID field, so an old
-# line from an earlier start cannot name the reason of this one. Its lines can hold a bind address,
-# so they are read here and never printed: only a word for the reason leaves this role.
-# With no invocation id the match is empty and the reason is the one the journal does not name.
-- name: Read the journal of each router that is not active after its start
+# The invocation id of each router that is not active, read on its own, one command per router. It is the
+# unit's current start, so the journal read below can be bound to this start alone. An empty answer, or a
+# read that fails, reads no journal and gives the default reason.
+- name: Read the invocation id of each router that is not active after its start
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/systemctl
+      - show
+      - --property=InvocationID
+      - --value
+      - 'branchleft-tenant-health@{{ tenant_health_router_claims[item].uid }}.service'
+  loop: '{{ tenant_health_router_dead | default([]) }}'
+  loop_control:
+    label: claim
+  register: tenant_health_router_invocation
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  no_log: true
+
+# The journal of this start only: the invocation id matches the journal's _SYSTEMD_INVOCATION_ID field, so
+# an old line from an earlier start cannot name the reason of this one. Its lines can hold a bind address,
+# so they are read here and never printed. A router with no invocation id is not read at all.
+- name: Read the journal of each router that is not active after its start, for this start only
   ansible.builtin.command:
     argv:
       - /usr/bin/journalctl
       - '--unit=branchleft-tenant-health@{{ tenant_health_router_claims[item].uid }}.service'
-      - '_SYSTEMD_INVOCATION_ID={{ tenant_health_router_after.results[item].stdout | regex_search("(?m)^InvocationID=([0-9a-f]{32})$", "\\1") | default("", true) }}'
+      - '_SYSTEMD_INVOCATION_ID={{ tenant_health_router_invocation.results[pos].stdout | trim }}'
       - --output=cat
       - --lines=40
       - --no-pager
   loop: '{{ tenant_health_router_dead | default([]) }}'
   loop_control:
     label: claim
+    index_var: pos
+  when: tenant_health_router_invocation.results[pos].stdout | default('') | trim != ''
   register: tenant_health_router_journal
   changed_when: false
   failed_when: false
   check_mode: false
   no_log: true
 
-# The text the refusal prints, one entry per router down: its place in the register, its systemd state
-# (the invocation id left out) and one fixed reason word. No uid, unit name, address or journal line.
-- name: Hold the refusal text for the playbook's post-tasks
+# The journal text of every router read, joined. Skipped reads (no invocation id) add nothing.
+- name: Hold the journal text of the routers that were read
   ansible.builtin.set_fact:
-    tenant_health_router_refusal_text: >-
-      {% for j in tenant_health_router_journal.results -%}
-      {% set st = tenant_health_router_after.results[j.item].stdout -%}
-      {% set why = 'address in use' if 'Address already in use' in j.stdout
-         else ('address not available' if 'Cannot assign requested address' in j.stdout
-         else ('bad setting' if st is search('(?m)^ExecMainStatus=2$')
-         else 'reason not named by the journal')) -%}
-      Router {{ j.item + 1 }} of {{ tenant_health_router_claims | length }}: {{ st.splitlines() | reject('search', '^InvocationID=') | join('; ') }}; reason: {{ why }}.
-      {% endfor -%}
+    tenant_health_router_journal_text: >-
+      {{ tenant_health_router_journal.results | rejectattr('skipped', 'defined') | map(attribute='stdout') | join('\n') }}
   when: tenant_health_router_dead | default([]) | length > 0
   no_log: true
 
-# The one reason word for the first router down, which picks the post-task that raises the refusal.
-# Only a fixed word leaves this role as a fact; the post-tasks name it in their static task names.
+# The states of the routers that are not active, joined. Plain 'in' tests only, no regular expression.
+- name: Hold the systemd states of the routers that are not active
+  ansible.builtin.set_fact:
+    tenant_health_router_dead_states: >-
+      {{ tenant_health_router_dead | map('extract', tenant_health_router_after.results) | map(attribute='stdout') | join('\n') }}
+  when: tenant_health_router_dead | default([]) | length > 0
+  no_log: true
+
+# One fixed reason word, chosen in this order by plain 'in' tests. It is the default when no journal was
+# read (no invocation id, or a failed read) and when no test matches. This is the word the post-tasks name.
 - name: Hold the one reason word the refusal names
   ansible.builtin.set_fact:
-    tenant_health_router_refusal_reason: '{{ tenant_health_router_refusal_text | regex_search("reason: ([a-z ]+)[.]", "\\1") }}'
+    tenant_health_router_refusal_reason: >-
+      {{ 'address in use' if 'Address already in use' in tenant_health_router_journal_text
+         else ('address not available' if 'Cannot assign requested address' in tenant_health_router_journal_text
+         else ('bad setting' if (tenant_health_router_journal_text | length > 0 and 'ExecMainStatus=2' in tenant_health_router_dead_states.splitlines())
+         else 'reason not named by the journal')) }}
+  when: tenant_health_router_dead | default([]) | length > 0
+  no_log: true
+
+# The text the refusal prints: each router down by its place in the register and its systemd state, and
+# the one reason word. No uid, unit name, address or journal line.
+- name: Hold the refusal text for the playbook's post-tasks
+  ansible.builtin.set_fact:
+    tenant_health_router_refusal_text: >-
+      {% for i in tenant_health_router_dead %}Router {{ i + 1 }} of {{ tenant_health_router_claims | length }}: {{ tenant_health_router_after.results[i].stdout.splitlines() | join('; ') }}; {% endfor %}reason: {{ tenant_health_router_refusal_reason }}.
   when: tenant_health_router_dead | default([]) | length > 0
   no_log: true
