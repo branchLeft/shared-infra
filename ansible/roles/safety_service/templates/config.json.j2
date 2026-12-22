@@ -13,5 +13,5 @@
   'audit': {
     'file': safety_service_audit_file
   },
-  'hosts': safety_service_hosts | map('combine', {'safety': {'near': true, 'exact': true}}) | list
+  'hosts': safety_service_hosts
 } | to_nice_json }}
