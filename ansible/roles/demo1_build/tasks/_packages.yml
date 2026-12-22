@@ -1,28 +1,27 @@
-# The two packages the host build needs and the host did not have: sudo, which holds visudo
-# (the grant check runs it and refuses without it), and xz-utils, which unpacks the Node
-# tarball. Packages only; the role writes no file here. The package mirrors are the host's
-# only reachable apt source, so the install works in the scenario's blocked network too.
-- name: Install sudo, which holds visudo, and xz-utils, which unpacks the Node tarball
+# sudo, which holds visudo: the sudoers grant check below runs visudo and refuses without it. This
+# role installs only what it uses itself. xz-utils is broker_deploy's (it unpacks the Node tarball),
+# and broker_deploy runs earlier in the demo1 play, so it installs that package first.
+#
+# The shape of host_baseline's installs: read the package database once, then refresh the apt index
+# and install only when the package is missing. A host that has it makes no apt call.
+- name: Read which packages are installed
+  ansible.builtin.package_facts:
+    manager: auto
+
+- name: Refresh the apt index and install sudo when it is missing
   ansible.builtin.apt:
     name:
       - sudo
-      - xz-utils
     state: present
     update_cache: true
-    cache_valid_time: 3600
+  when: "['sudo'] | ansible.builtin.difference(ansible_facts['packages'] | ansible.builtin.list) | ansible.builtin.length > 0"
 
-# The version check: each package must be in the apt database after the install. Not run in
-# check mode, where the install above only reports what it would do and installs nothing.
-- name: Read the installed packages
-  ansible.builtin.package_facts:
-    manager: auto
-  when: not ansible_check_mode
-
-- name: Assert sudo and xz-utils are installed
+# The version check: sudo must be in the package database after the install. Not run in check
+# mode, where the install above only reports what it would do and installs nothing.
+- name: Assert sudo is installed
   ansible.builtin.assert:
     that:
       - "'sudo' in ansible_facts.packages"
-      - "'xz-utils' in ansible_facts.packages"
     quiet: true
-    fail_msg: sudo or xz-utils is not installed after the install.
+    fail_msg: sudo is not installed after the install.
   when: not ansible_check_mode

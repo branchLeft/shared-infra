@@ -1,8 +1,9 @@
-"""The role installs exactly sudo and xz-utils, before the sudoers grant check.
+"""The role installs exactly sudo, before the sudoers grant check.
 
-The host had neither package and the runbook installed both by hand. This test reads the
-task text and holds the install to the two package names, the apt module and state present,
-and to its place in main.yml: included before the grant check, which runs visudo.
+sudo holds visudo, which the grant check runs. xz-utils is broker_deploy's: it unpacks the
+Node tarball, and broker_deploy runs earlier in the play. This test reads the task text and
+holds the install to the one package name, the apt module and state present, and to its place
+in main.yml: included before the grant check.
 """
 
 from __future__ import annotations
@@ -30,13 +31,13 @@ def load_tasks(path: Path) -> list[dict[str, object]]:
 
 
 class PackagesTest(unittest.TestCase):
-    def test_the_install_task_names_exactly_sudo_and_xz_utils(self) -> None:
+    def test_the_install_task_names_exactly_sudo(self) -> None:
         installs = [t for t in load_tasks(PACKAGES) if "ansible.builtin.apt" in t]
         self.assertEqual(len(installs), 1)
         apt = installs[0]["ansible.builtin.apt"]
         if not isinstance(apt, dict):
             raise NotATaskListError(PACKAGES.name)
-        self.assertEqual(apt["name"], ["sudo", "xz-utils"])
+        self.assertEqual(apt["name"], ["sudo"])
         self.assertEqual(apt["state"], "present")
 
     def test_main_includes_the_packages_before_the_grant_check(self) -> None:

@@ -146,9 +146,11 @@ of them is a secret. The private half of the key never reaches the role.
 
 ## Requirements on the host
 
-- `xz` (the Node tarball is unpacked with it).
+- `xz` (the Node tarball is unpacked with it) and `sudo` (`visudo`, which validates the grant). The role
+  installs both itself, in `tasks/_packages.yml`, after its input checks and before its first download,
+  unpack or validate. A host that has both makes no apt call. It runs first in `playbooks/demo1.yml`
+  (before `demo1_build`), which is why it, and not `demo1_build`, installs `xz-utils`.
 - systemd, to load the unit.
-- `sudo`, which provides `visudo`, to check the grant.
 
 ## Steps the role does not take
 

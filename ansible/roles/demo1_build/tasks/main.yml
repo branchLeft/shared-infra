@@ -36,8 +36,8 @@
 - name: Stage the pinned programs
   ansible.builtin.include_tasks: _release.yml
 
-# Before the grant check, which runs visudo. The host had neither package. This role's install
-# runs after broker_deploy in the play, which unpacks the Node tarball with xz: see the README.
+# Before the grant check, which runs visudo. This role installs sudo only; broker_deploy, earlier in
+# the play, installs xz-utils for the Node unpack. See the README's Requirements section.
 - name: Install the packages the grant check and the Node unpack need
   ansible.builtin.include_tasks: _packages.yml
 

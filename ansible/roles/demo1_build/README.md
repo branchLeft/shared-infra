@@ -224,7 +224,7 @@ and by the live run.
 | Runbook step                                               | Becomes                                                                                                                                                                  | Where                                 |
 | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------- |
 | A-1 stage the scripts in a root-only directory             | RUN as a pinned release; those of other pins are removed                                                                                                                 | `_release.yml`                        |
-| A-2 install sudo and xz-utils                              | RUN: `_packages.yml` installs sudo and xz-utils, before the grant check; broker_deploy's Node unpack runs earlier in the play                                                                                 | `_sudoers_check.yml`                  |
+| A-2 install sudo and xz-utils                              | RUN: `_packages.yml` installs sudo, before the grant check; xz-utils is `broker_deploy`'s, installed earlier in the play                                                                                 | `_sudoers_check.yml`                  |
 | A-3 claim the uids                                         | RUN the pinned `demo_uid_claims.py`, only when a claim is missing                                                                                                        | `_accounts.yml`                       |
 | A-4 the two accounts                                       | `demo-router` created here (create or assert, never `usermod`); `broker` is `broker_deploy`'s and asserted                                                               | `_accounts.yml`, `_preconditions.yml` |
 | A-5 wrapper, then the sudoers boundary                     | wrapper INSTALL; the boundary is `broker_deploy`'s and is compared, never written                                                                                        | `_programs.yml`, `_sudoers_check.yml` |
@@ -631,8 +631,14 @@ upstream's text, and root runs them.
 - ansible-core at the version pinned in `ansible/requirements.txt`; the role's
   `min_ansible_version` is that version and the harness checks it.
 - No collections beyond `ansible.builtin`.
-- Target: Debian 13 with Python 3 (`/usr/bin/python3`), systemd, and `sudo` (for
-  `visudo`). The role runs as root.
+- Target: Debian 13 with Python 3 (`/usr/bin/python3`) and systemd. The role runs as root.
+- Packages, and which role installs which. This role installs `sudo` (`tasks/_packages.yml`), which
+  holds `visudo`, the check the grant comparison runs. `xz-utils` is not this role's: `broker_deploy`
+  installs it (its `tasks/_packages.yml`), because `broker_deploy` unpacks the Node tarball with it.
+  The order in `playbooks/demo1.yml` is why: `broker_deploy` runs before this role (line 75 before
+  line 76), so on a host that has neither package, `broker_deploy` installs `xz-utils` (and its own
+  `sudo`) before anything that needs them. Each role installs only what it uses itself, so either
+  role can be run alone on a host that already has the other's package.
 - `broker_deploy` applied on the host first.
 - No network from the host: the role fetches nothing (the programs are vendored).
 

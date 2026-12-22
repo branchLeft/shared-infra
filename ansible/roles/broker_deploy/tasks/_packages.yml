@@ -1,0 +1,29 @@
+# xz-utils, which unpacks the Node tarball, and sudo, which holds visudo, which validates the sudoers
+# boundary before it is moved into place. This role is the first in the demo1 play that needs either,
+# so it installs both; demo1_build, which runs later, installs only the sudo it checks with itself.
+#
+# The shape of host_baseline's installs: read the package database once, then refresh the apt index
+# and install only when a package is missing. A host that has both makes no apt call.
+- name: Read which packages are installed
+  ansible.builtin.package_facts:
+    manager: auto
+
+- name: Refresh the apt index and install xz-utils and sudo when either is missing
+  ansible.builtin.apt:
+    name:
+      - xz-utils
+      - sudo
+    state: present
+    update_cache: true
+  when: "['xz-utils', 'sudo'] | ansible.builtin.difference(ansible_facts['packages'] | ansible.builtin.list) | ansible.builtin.length > 0"
+
+# The version check: both must be in the package database after the install. Not run in check mode,
+# where the install above only reports what it would do and installs nothing.
+- name: Assert xz-utils and sudo are installed
+  ansible.builtin.assert:
+    that:
+      - "'xz-utils' in ansible_facts.packages"
+      - "'sudo' in ansible_facts.packages"
+    quiet: true
+    fail_msg: xz-utils or sudo is not installed after the install.
+  when: not ansible_check_mode

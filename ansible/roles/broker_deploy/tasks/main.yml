@@ -55,6 +55,11 @@
       address. The broker refuses to start without it; the owner places it as a host input. The value is not shown.
   no_log: true
 
+# Before the first download, the first unpack and the first visudo validate (the sudoers boundary, in
+# _sudoers.yml, included below): xz-utils and sudo are installed here, once the inputs above are held.
+- name: Install xz-utils, which unpacks the Node tarball, and sudo, which holds visudo
+  ansible.builtin.include_tasks: _packages.yml
+
 - name: Read the Node binary the host already has
   ansible.builtin.stat:
     path: '{{ broker_deploy_node_dir }}/bin/node'

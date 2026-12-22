@@ -23,6 +23,19 @@
       - /etc/sudoers.d/README
       - /etc/sudoers.d/branchleft-slot
   tasks:
+    # The packages the role installs (tasks/_packages.yml): the scenario's prepare no longer installs them.
+    - name: Read the installed packages
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Assert xz-utils and sudo are installed
+      ansible.builtin.assert:
+        that:
+          - "'xz-utils' in ansible_facts.packages"
+          - "'sudo' in ansible_facts.packages"
+        quiet: true
+        fail_msg: xz-utils or sudo is not installed after the role ran.
+
     - name: Read the Node binary
       ansible.builtin.stat:
         path: '{{ verify_node }}'
