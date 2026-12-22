@@ -140,8 +140,12 @@ The provisioning API writes its recorded approvals into its own state directory
 changes, and the service also runs once at boot. The service runs the relay program as root, which
 reads the API's file without following a link, refuses a file another uid owns or a malformed entry,
 and adds the entries the controller's ledger does not yet hold. The ledger is replaced by a temporary
-file renamed into place, owned by `provisioning-controller` with mode 0644. The ledger only gains
-entries; an id held with different content is refused and nothing is written. The API records a
+file renamed into place, owned by `provisioning-controller` with mode 0644. The ledger follows
+the API's file: an approval the file no longer lists is removed from the ledger (the API clears an
+approval when its run fails), and an approval the file lists that the ledger lacks is added. An id
+held with different content is refused and nothing is written. An absent file removes nothing,
+because only a file the API wrote can remove an approval. When no entry is added or removed, nothing
+is written at all, so the controller's own path unit does not fire for nothing. The API records a
 departure approval (the one scope `departure`, alone) in the same file. The ledger is the onboarding
 queue, so the relay checks a departure as it checks every entry, counts it in its log line
 (`N departure(s) left out of the ledger`, never which), and does not copy it: the other approvals
