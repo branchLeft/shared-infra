@@ -336,7 +336,11 @@ HOST_PLAY_VARS: dict[str, dict[str, object]] = {
         "edge_stack_generate_env": True,
         "host_baseline_journal_retention_days": 30,
     },
-    "app1": {"deploy_tooling_host_class": "app", "deploy_tooling_policy_variant": "standard"},
+    "app1": {
+        "deploy_tooling_host_class": "app",
+        "deploy_tooling_policy_variant": "standard",
+        "deploy_tooling_policy_db_host": "10.20.1.20",
+    },
     "ops1": {"deploy_tooling_host_class": "internal"},
     "db1": {"deploy_tooling_host_class": "internal"},
     # The three tenant hosts keep their journal for 30 days, inside the 90 days the privacy
@@ -344,7 +348,9 @@ HOST_PLAY_VARS: dict[str, dict[str, object]] = {
     # the ceiling.
     "dbt1": {"deploy_tooling_host_class": "internal", "host_baseline_journal_retention_days": 30},
     "appt1": {
-        "deploy_tooling_host_class": "internal",
+        "deploy_tooling_host_class": "app",
+        "deploy_tooling_policy_variant": "standard",
+        "deploy_tooling_policy_db_host": "10.20.1.200",
         "host_baseline_journal_retention_days": 30,
         "tenant_health_router_enabled": True,
     },

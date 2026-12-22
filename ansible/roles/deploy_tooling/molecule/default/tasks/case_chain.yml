@@ -165,6 +165,7 @@
   deploy_tooling_chain:
     reconciler_path: '{{ deploy_tooling_reconciler_path }}'
     variant: standard
+    policy_db_host: '10.20.1.20'
     foreign_chain_allowlist:
       - f2b-sshd
 

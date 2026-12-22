@@ -140,6 +140,8 @@ UNITS: Final[tuple[str, ...]] = (
     # appt1: the public demo tenant's compose stack (its slot unit). A host without it reads
     # "not-found" and "inactive", as any absent unit does.
     "branchleft-compose@demo-tenant.service",
+    # edge1: the monitoring stack's compose unit (the monitoring_stack role's unit variable).
+    "branchleft-compose@monitoring.service",
     # The app hosts' DOCKER-USER isolation policy, reasserted at boot (the deploy_tooling role's
     # policy unit, `ansible/roles/deploy_tooling/vars/main.yml`). A host without it reads
     # "inactive" or "not-found", as any absent unit does.
@@ -152,6 +154,13 @@ UNITS: Final[tuple[str, ...]] = (
     # to the roles, so a role that adds a unit adds it here too; a failed one prints by name.
     "branchleft-abuse-page.service",
     "branchleft-abuse-page.timer",
+    # app1 and appt1: the break-glass grant's expiry timer and the support-access writer's timer
+    # (the breakglass_grant_host role's units, `vars/main.yml`). Each reads inactive where it is not
+    # installed.
+    "branchleft-break-glass-expire.service",
+    "branchleft-break-glass-expire.timer",
+    "branchleft-break-glass-textfile.service",
+    "branchleft-break-glass-textfile.timer",
     "branchleft-broker-tunnel.service",
     "branchleft-db-binlog-ship.service",
     "branchleft-db-binlog-ship.timer",
@@ -431,11 +440,20 @@ SECRET_STAT_FILES: Final[tuple[tuple[str, str], ...]] = (
     ("control_plane_env", "/etc/branchleft/control-plane.env"),  # ops1
     ("control_plane_masterkey", "/etc/branchleft/control-plane/zitadel-masterkey"),  # ops1
     ("channel_key", "/etc/branchleft/content-safety/channel-signing.key"),  # ops1
+    # ops1: the portal's support mail password, which the owner places and the control_plane role
+    # sets the mode and owner of (`control_plane_portal_support_password_file`).
+    (
+        "portal_support_smtp_password",
+        "/etc/branchleft/control-plane/portal-support/smtp-password",
+    ),  # ops1
     ("db_exporter", "/etc/branchleft/db-exporter.my.cnf"),  # db1
     ("db_tunnel_key", "/etc/branchleft/db-tunnel/id_ed25519"),  # db1
     ("dbt1_env", "/etc/branchleft/dbt1.env"),  # dbt1: owner-placed; the db_t1 role only stats it
     ("edge_env", "/etc/branchleft/edge.env"),  # edge1
+    ("ntfy_pager_env", "/etc/branchleft/ntfy-pager.env"),  # edge1: written by the ntfy_pager role
     ("broker_tunnel_key", "/etc/branchleft/broker-tunnel/id_ed25519"),  # ops1
+    # demo1: the DNS token that pull_trigger's delivery brings, held for one apply (`demo1_build`).
+    ("demo1_dns_token", "/run/pull-trigger-delivery/demo1-dns-token"),  # demo1
 )
 SECRET_STAT_PATHS: Final[frozenset[str]] = frozenset(path for _slug, path in SECRET_STAT_FILES)
 # The only directories a digested file may sit in, and the file names never digested whatever the
@@ -486,6 +504,10 @@ LIST_DIRECTORIES: Final[tuple[str, ...]] = (
     # state. The token's name is not asked for: `SECRET_FILE_NAME` refuses it as a named read, and
     # a listing never prints a name.
     "/var/lib/branchleft/control-plane/journey",
+    # edget: the tenant edge's descriptor directory (`edge_stack`): the count of files only.
+    "/var/lib/branchleft/edge-descriptors",
+    # app1 and appt1: the support-access writer's textfile directory (`breakglass_grant_host`).
+    "/var/lib/branchleft/support-access-exporter",
 )
 # The only files whose lines may be read, and how many of the last lines. Their content is fixed
 # fields written by the pull program, never a secret; even so, only named fields of it are printed.
@@ -514,6 +536,8 @@ EDGE_LIVE_COLOURS_FILE: Final = f"{EDGE_ROUTES_DIR}/live-colours.txt"
 # The paths the file-stat check reads the existence, kind, mode, owner and group names of, and the
 # SHA-256 of a regular file's content (never printed). One exact path each, printed under its
 # prefix. Both are the tenant edge's entry program's (hetzner/edge-t/entry); a test pins them to it.
+# A path whose digest must never print is not listed here: its owner and mode are read by `lstat`
+# under `FACT_FILES["owners"]` instead (the edge's entry grant, and the broker's state root).
 STAT_PATHS: Final[Mapping[str, str]] = {
     "/etc/branchleft/edge-targets.json": "edge_targets",
     "/var/lib/branchleft/edge-descriptors": "edge_descriptors",
@@ -545,13 +569,16 @@ FACT_FILES: Final[Mapping[str, tuple[str, ...]]] = {
     # and the kernel's route tables.
     "resolver": ("/etc/resolv.conf",),
     "routes": ("/proc/net/route", "/proc/net/ipv6_route"),
-    # The owner, group and mode of three paths, by `lstat`: never read. In this order: the website's
-    # failure counter volume directory, the counter file in it (app1), and the slot wrapper's lock
-    # directory (demo1).
+    # The owner, group and mode of five paths, by `lstat`: never read, never digested. In this
+    # order: the website's failure counter volume directory, the counter file in it (app1), the slot
+    # wrapper's lock directory (demo1), the broker's state root (`broker_deploy`), and the edge's
+    # entry grant on edget (`edge_entry`, its sudoers file).
     "owners": (
         "/var/lib/docker/volumes/website_contact-metrics/_data",
         "/var/lib/docker/volumes/website_contact-metrics/_data/contact-send-failures.count",
         "/run/branchleft",
+        "/var/lib/branchleft",
+        "/etc/sudoers.d/edge-entry",
     ),
     # The jump hosts' one key file (the ci_jump role's `ci_jump_key_file`): public key lines with
     # their forwarding options. Read for the controller's line alone, by key fingerprint, and only
@@ -884,6 +911,11 @@ DEMO_FAMILY_WORDS: Final[tuple[str, ...]] = ("v4", "v6")
 # The policy program the deploy_tooling role installs, and the checks module the watch installs
 # beside it. The verdict is that module's own check, so there is one definition of "in place".
 POLICY_PROGRAM_PATH: Final = "/usr/local/sbin/branchleft-docker-user-policy"
+# The settings file the program reads its database host from (the role writes it on class app).
+# Absent on a host that was never told one: the program then takes its literal. The value is the
+# file's one line, an IPv4 address, or empty for no database accept (the protected variant).
+POLICY_DB_HOST_FILE_PATH: Final = "/etc/branchleft/policy-db-host"
+POLICY_DB_HOST_VALUE: Final = re.compile(r"[0-9.]*")
 CHAIN_MODULE_PATH: Final = "/usr/local/lib/deploy_tooling_chain.py"
 CHAIN_MODULE_NAME: Final = "deploy_tooling_chain"
 POLICY_TEXT_LIMIT: Final = 65536
@@ -1868,7 +1900,13 @@ def _dir_schema(prefix: str) -> dict[str, re.Pattern[str]]:
 _DIGEST_SCHEMA: Final = {f"sha256_{name}": _SHA256 for name in DIGEST_FIELDS.values()}
 _EXPORT_DIGEST_SCHEMA: Final = {f"sha256_{name}": _SHA256 for name in EXPORT_DIGEST_FIELDS.values()}
 _EXPORT_COMMIT_SCHEMA: Final = {EXPORT_COMMIT_FIELD: _COMMIT}
-_OWNER_PREFIXES: Final = ("counter_volume", "counter_file", "run_branchleft_dir")
+_OWNER_PREFIXES: Final = (
+    "counter_volume",
+    "counter_file",
+    "run_branchleft_dir",
+    "state_root",
+    "sudoers_edge_entry",
+)
 _OWNERS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     **{f"{prefix}_state": _enum(*DIR_STATE) for prefix in _OWNER_PREFIXES},
     **{f"{prefix}_kind": _enum(*PATH_KIND) for prefix in _OWNER_PREFIXES},
@@ -2426,6 +2464,8 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
         _dir_schema("control_plane"),
         _dir_schema("run_branchleft"),
         _dir_schema("journey_dir"),
+        _dir_schema("edge_descriptors"),
+        _dir_schema("support_access"),
         _OWNERS_SCHEMA,
     ),
     "listeners": _schema(
@@ -3976,10 +4016,18 @@ def _directory(out: Out, prefix: str, raw: Raw) -> None:
 
 
 def fmt_etc_branchleft(out: Out, results: Sequence[Raw]) -> None:
-    """The count of entries in five directories, whether they are root-only, and three owners."""
+    """The count of entries in seven directories, whether they are root-only, and three owners."""
     *directories, owners = results
     for prefix, raw in zip(
-        ("etc_branchleft", "secrets_dir", "control_plane", "run_branchleft", "journey_dir"),
+        (
+            "etc_branchleft",
+            "secrets_dir",
+            "control_plane",
+            "run_branchleft",
+            "journey_dir",
+            "edge_descriptors",
+            "support_access",
+        ),
         directories,
         strict=True,
     ):
@@ -4951,6 +4999,24 @@ def _load_chain_checks() -> ModuleType | None:
     return module
 
 
+def _with_told_db_host(literals: object, checks: ModuleType) -> object:
+    """The program's literals, with the database host its settings file names, when it names one.
+
+    The program takes the file's value over its own literal, so the chain must carry that value.
+    Absent, unreadable or not an address: the literal stands, as it does for the program. An empty
+    file is no database accept, as it is for the program.
+    """
+    text = _read_small(POLICY_DB_HOST_FILE_PATH, POLICY_TEXT_LIMIT)
+    if isinstance(text, Raw):
+        return literals
+    told = text.strip()
+    if POLICY_DB_HOST_VALUE.fullmatch(told) is None:
+        return literals
+    fields = dict(vars(literals))
+    fields["db_host"] = told
+    return checks.Literals(**fields)
+
+
 def _docker_user_verdict(listing: Raw) -> tuple[str, str, int, int]:
     """The verdict word, the variant that matched, and the policy and foreign rule counts of
     the DOCKER-USER chain, by the checks module's own `check_chain`. Only words and counts leave."""
@@ -4961,7 +5027,7 @@ def _docker_user_verdict(listing: Raw) -> tuple[str, str, int, int]:
     if listing.code != 0 or checks is None:
         return "cannot-check", "none", 0, 0
     try:
-        literals = checks.read_literals(policy)
+        literals = _with_told_db_host(checks.read_literals(policy), checks)
         table = checks.parse_listing("\n".join(listing.lines) + "\n")
     except Exception:  # noqa: BLE001 (a refusal of the read or the parse is "cannot check")
         return "cannot-check", "none", 0, 0
@@ -5218,7 +5284,7 @@ def _demo_edge(out: Out, raw: Raw) -> None:
 
 
 def _owners(out: Out, raw: Raw) -> None:
-    """Owner, group and mode of the counter volume, the counter file and the lock directory."""
+    """Owner, group and mode of each `FACT_FILES["owners"]` path, by `lstat`; never a digest."""
     for prefix, line in zip(_OWNER_PREFIXES, raw.lines, strict=True):
         state, kind, mode, uid, gid = line.split()
         out.put(f"{prefix}_state", state)
