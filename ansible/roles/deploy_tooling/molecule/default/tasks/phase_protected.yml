@@ -55,7 +55,9 @@
   ansible.builtin.include_tasks: expect_role_failure.yml
   vars:
     expect_label: role expecting the standard variant on a protected host
-    expect_msg: 'database accept is missing'
+    # The apply writes the database accept for the host it was told, and the protected drops sit
+    # above it on this host, so the read-back reports the accept in the wrong place.
+    expect_msg: 'database accept is in the wrong place'
     expect_task: 'Read the chains back again'
     run_class: app
     run_variant: standard

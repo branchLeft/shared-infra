@@ -208,7 +208,10 @@ APPLIED_ON_MAIN = {
 }
 # The play-vars lines a playbook on main carries after enrolled_host (HOST_PLAY_VARS).
 PINNED_PLAY_VARS = {
-    "app1": "    deploy_tooling_host_class: app\n    deploy_tooling_policy_variant: standard\n",
+    "app1": (
+        "    deploy_tooling_host_class: app\n    deploy_tooling_policy_variant: standard\n"
+        "    deploy_tooling_policy_db_host: '10.20.1.20'\n"
+    ),
     "ops1": "    deploy_tooling_host_class: internal\n",
     "db1": "    deploy_tooling_host_class: internal\n",
 }
@@ -760,6 +763,7 @@ class HostRoleLists(unittest.TestCase):
                 "enrolled_host": "app1",
                 "deploy_tooling_host_class": "app",
                 "deploy_tooling_policy_variant": "standard",
+                "deploy_tooling_policy_db_host": "10.20.1.20",
             },
         )
         # The slots are private and the play must not carry them, nor tenant data of any kind.
