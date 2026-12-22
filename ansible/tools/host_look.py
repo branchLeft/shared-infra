@@ -982,6 +982,91 @@ def _portal_db_argv(query: str) -> tuple[str, ...]:
 
 PORTAL_SETTINGS_ARGV: Final[tuple[str, ...]] = _portal_db_argv(PORTAL_SETTINGS_QUERY)
 PORTAL_HISTORY_ARGV: Final[tuple[str, ...]] = _portal_db_argv(PORTAL_HISTORY_QUERY)
+
+# The billing read (`portal-billing`): the billing table's row count, and whether the migration that
+# adds it (0014) is recorded in drizzle's table, by its sha256. One line, `|`-separated.
+BILLING_MIGRATION_HASH: Final = "c315f1dd75ce54950061fe7e5788d5a89f15b992f834d4aa855e1ee143806616"
+PORTAL_BILLING_QUERY: Final = (
+    "SELECT (SELECT count(*) FROM drizzle.__drizzle_migrations WHERE hash = '"  # noqa: S608 (constant)
+    f"{BILLING_MIGRATION_HASH}')"
+    " || '|' || (SELECT count(*) FROM portal.tenant_billing)"
+)
+PORTAL_BILLING_ARGV: Final[tuple[str, ...]] = _portal_db_argv(PORTAL_BILLING_QUERY)
+
+# The document read (`portal-documents`): the published versions (published_at has passed) and the
+# tenants with at least one accepted version. Two counts, `|`-separated, no names.
+PORTAL_DOCUMENTS_QUERY: Final = (
+    "SELECT (SELECT count(*) FROM portal.document_version WHERE published_at <= now())"
+    " || '|' || (SELECT count(DISTINCT tenant_id) FROM portal.document_acceptance)"
+)
+PORTAL_DOCUMENTS_ARGV: Final[tuple[str, ...]] = _portal_db_argv(PORTAL_DOCUMENTS_QUERY)
+
+# The controller role's grants on the approval tables (`portal-controller-grants`). The expected set
+# is the one the migrations and the manifest pin: SELECT on `approval`, INSERT on `controller_fact`,
+# and SELECT on eight named columns of `move_approval`. The query lists each (table, privilege) the
+# role holds, table- or column-level, then the count of its readable `move_approval` columns and of
+# those outside the eight. Every word printed is a fixed identifier from these tuples.
+CONTROLLER_ROLE_NAME: Final = "portal_controller"
+GRANT_TABLES: Final[tuple[str, ...]] = ("approval", "controller_fact", "move_approval")
+GRANT_PRIVILEGES: Final[tuple[str, ...]] = (
+    "SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER",
+)  # fmt: skip
+GRANT_PAIRS: Final[tuple[str, ...]] = tuple(
+    f"{table}.{priv}" for table in GRANT_TABLES for priv in GRANT_PRIVILEGES
+)
+EXPECTED_CONTROLLER_GRANTS: Final = frozenset(
+    {"approval.SELECT", "controller_fact.INSERT", "move_approval.SELECT"}
+)
+MOVE_APPROVAL_READ_COLUMNS: Final[tuple[str, ...]] = (
+    "approval_id",
+    "request_id",
+    "tenant_id",
+    "demo_name",
+    "state",
+    "consent_recorded_at",
+    "approved_at",
+    "signature",
+)
+_GRANT_VALUES: Final = ", ".join(
+    f"('{table}', '{priv}')" for table in GRANT_TABLES for priv in GRANT_PRIVILEGES
+)
+_MOVE_COLUMN_LIST: Final = ", ".join(f"'{name}'" for name in MOVE_APPROVAL_READ_COLUMNS)
+_MOVE_APPROVAL_OID: Final = "'portal.move_approval'::regclass"
+PORTAL_CONTROLLER_GRANTS_QUERY: Final = (
+    "SELECT coalesce(string_agg(v.t || '.' || v.p, ',' ORDER BY v.t, v.p), 'none')"  # noqa: S608
+    f" || '|' || (SELECT count(*) FROM pg_attribute a WHERE a.attrelid = {_MOVE_APPROVAL_OID}"
+    " AND a.attnum > 0 AND NOT a.attisdropped"
+    f" AND has_column_privilege('{CONTROLLER_ROLE_NAME}', a.attrelid, a.attnum, 'SELECT'))"
+    f" || '|' || (SELECT count(*) FROM pg_attribute a WHERE a.attrelid = {_MOVE_APPROVAL_OID}"
+    " AND a.attnum > 0 AND NOT a.attisdropped"
+    f" AND a.attname NOT IN ({_MOVE_COLUMN_LIST})"
+    f" AND has_column_privilege('{CONTROLLER_ROLE_NAME}', a.attrelid, a.attnum, 'SELECT'))"
+    f" FROM (VALUES {_GRANT_VALUES}) AS v(t, p)"
+    f" WHERE has_any_column_privilege('{CONTROLLER_ROLE_NAME}', 'portal.' || v.t, v.p)"
+)
+PORTAL_CONTROLLER_GRANTS_ARGV: Final[tuple[str, ...]] = _portal_db_argv(
+    PORTAL_CONTROLLER_GRANTS_QUERY
+)
+
+# The placement read (`portal-placement`): the allocated tenants (a host or a slot), those with all
+# of host, slot and image digest, the distinct host count, the history rows that record placement,
+# and the allocated tenants per ring. Counts only.
+PLACEMENT_RINGS: Final[tuple[str, ...]] = ("slot-0", "demos", "entry", "professional")
+_PLACEMENT_RING_SQL: Final = "".join(
+    " || '|' || (SELECT count(*) FROM portal.tenant_register"  # noqa: S608 (constant)
+    f" WHERE ring = '{ring}' AND (host IS NOT NULL OR slot IS NOT NULL))"
+    for ring in PLACEMENT_RINGS
+)
+PORTAL_PLACEMENT_QUERY: Final = (
+    "SELECT (SELECT count(*) FROM portal.tenant_register"  # noqa: S608 (constant)
+    " WHERE host IS NOT NULL OR slot IS NOT NULL)"
+    " || '|' || (SELECT count(*) FROM portal.tenant_register WHERE host IS NOT NULL"
+    " AND slot IS NOT NULL AND image_digest IS NOT NULL)"
+    " || '|' || (SELECT count(DISTINCT host) FROM portal.tenant_register)"
+    " || '|' || (SELECT count(*) FROM portal.tenant_history"
+    " WHERE field IN ('host', 'slot', 'image_digest'))" + _PLACEMENT_RING_SQL
+)
+PORTAL_PLACEMENT_ARGV: Final[tuple[str, ...]] = _portal_db_argv(PORTAL_PLACEMENT_QUERY)
 # The look login's read (`portal-db-look`): the portal database's migration level and counts,
 # as the read-only `look` login (control_plane_db_look_login). The login holds SELECT on the
 # migration table
@@ -1015,7 +1100,16 @@ PORTAL_DB_LOOK_ARGV: Final[tuple[str, ...]] = (
     f"--command={PORTAL_DB_LOOK_QUERY}",
 )
 PORTAL_DB_ARGVS: Final[frozenset[tuple[str, ...]]] = frozenset(
-    {PORTAL_DB_ARGV, PORTAL_SETTINGS_ARGV, PORTAL_HISTORY_ARGV, PORTAL_DB_LOOK_ARGV}
+    {
+        PORTAL_DB_ARGV,
+        PORTAL_SETTINGS_ARGV,
+        PORTAL_HISTORY_ARGV,
+        PORTAL_DB_LOOK_ARGV,
+        PORTAL_BILLING_ARGV,
+        PORTAL_DOCUMENTS_ARGV,
+        PORTAL_CONTROLLER_GRANTS_ARGV,
+        PORTAL_PLACEMENT_ARGV,
+    }
 )
 _PORTAL_SETTINGS_LINE: Final = re.compile(
     r"(\d{1,3})\|(\d{1,2})\|([01])\|(\d{1,3})\|(\d{1,3})\|(\d{1,3})\Z"
@@ -1210,6 +1304,16 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # (`fmt_portal_db_look`).
     # One fixed read of the one container; no input, no row data and no password.
     "portal-db-look": (Run(PORTAL_DB_LOOK_ARGV),),
+    # The billing table's row count and its migration's recorded state (`fmt_portal_billing`). One
+    # fixed read of the one container; no row data.
+    "portal-billing": (Run(PORTAL_BILLING_ARGV),),
+    # The published document versions and the tenants with an accepted one (`fmt_portal_documents`).
+    "portal-documents": (Run(PORTAL_DOCUMENTS_ARGV),),
+    # The controller role's grants on the approval tables, against the pinned set
+    # (`fmt_portal_controller_grants`). One fixed read; names are fixed identifiers only.
+    "portal-controller-grants": (Run(PORTAL_CONTROLLER_GRANTS_ARGV),),
+    # The allocated tenants' placement counts (`fmt_portal_placement`). Counts only, no names.
+    "portal-placement": (Run(PORTAL_PLACEMENT_ARGV),),
     "resources": (Fact("resources"),),
     "host-age-key": (Fact("host-age-public"),),
     "approval-signing-key": (Fact("approval-signing-public"),),
@@ -2048,6 +2152,41 @@ _PORTAL_DB_LOOK_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "portal_db_look_approval_table": _BOOL,
 }
 
+_PORTAL_BILLING_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "portal_billing_status": _enum("read", "unreadable"),
+    "portal_billing_migration_recorded": _BOOL,
+    "portal_billing_rows": _INT,
+}
+
+_PORTAL_DOCUMENTS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "portal_documents_status": _enum("read", "unreadable"),
+    "portal_document_versions_published": _INT,
+    "portal_documents_tenants_accepted": _INT,
+}
+
+# `grant_#` is positional: `portal_controller_grant_1` is one of the held (table, privilege) pairs.
+_PORTAL_CONTROLLER_GRANTS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "portal_controller_grants_status": _enum("read", "unreadable"),
+    "portal_controller_grant_#": _enum(*GRANT_PAIRS),
+    "portal_controller_grants_count": _INT,
+    "portal_controller_move_approval_columns": _INT,
+    "portal_controller_move_approval_unexpected_columns": _INT,
+    "portal_controller_grants_within_expected": _BOOL,
+}
+
+_PORTAL_PLACEMENT_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "portal_placement_status": _enum("read", "unreadable"),
+    "portal_placement_tenants_allocated": _INT,
+    "portal_placement_tenants_complete": _INT,
+    "portal_placement_allocated_complete": _BOOL,
+    "portal_placement_hosts": _INT,
+    "portal_placement_history_rows": _INT,
+    "portal_placement_ring_slot0": _INT,
+    "portal_placement_ring_demos": _INT,
+    "portal_placement_ring_entry": _INT,
+    "portal_placement_ring_professional": _INT,
+}
+
 _PORTAL_SETTINGS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "portal_settings_status": _enum("read", "unreadable"),
     "portal_settings_migration_recorded": _BOOL,
@@ -2512,6 +2651,10 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     "status-uptime": _schema(_STATUS_UPTIME_SCHEMA),
     "portal-settings": _schema(_PORTAL_SETTINGS_SCHEMA),
     "portal-db-look": _schema(_PORTAL_DB_LOOK_SCHEMA),
+    "portal-billing": _schema(_PORTAL_BILLING_SCHEMA),
+    "portal-documents": _schema(_PORTAL_DOCUMENTS_SCHEMA),
+    "portal-controller-grants": _schema(_PORTAL_CONTROLLER_GRANTS_SCHEMA),
+    "portal-placement": _schema(_PORTAL_PLACEMENT_SCHEMA),
     "resources": _schema(_RESOURCES_SCHEMA),
     "host-age-key": _schema(_HOST_AGE_SCHEMA),
     "approval-signing-key": _schema(_APPROVAL_SIGNING_SCHEMA),
@@ -4676,6 +4819,95 @@ def fmt_portal_db_look(out: Out, results: Sequence[Raw]) -> None:
     out.put("portal_db_look_approval_table", table == "1")
 
 
+_PORTAL_BILLING_LINE: Final = re.compile(r"(\d{1,3})\|(\d{1,9})\Z")
+_PORTAL_DOCUMENTS_LINE: Final = re.compile(r"(\d{1,9})\|(\d{1,9})\Z")
+_PORTAL_GRANTS_LINE: Final = re.compile(
+    r"(none|[a-z_]+\.[A-Z]+(?:,[a-z_]+\.[A-Z]+)*)\|(\d{1,3})\|(\d{1,3})\Z"
+)
+_PORTAL_PLACEMENT_LINE: Final = re.compile(r"(\d{1,9})\|" * 7 + r"(\d{1,9})\Z")
+
+
+def _single_answer(raw: Raw) -> str | None:
+    """The one line a fixed read printed, when it exited 0 and printed nothing else."""
+    return raw.lines[0] if raw.code == 0 and len(raw.lines) == 1 else None
+
+
+def fmt_portal_billing(out: Out, results: Sequence[Raw]) -> None:
+    """Whether the billing migration is recorded and the billing table's row count. A failed or
+    odd answer prints `portal_billing_status: unreadable` and nothing of the answer."""
+    answer = _single_answer(results[0])
+    match = _PORTAL_BILLING_LINE.fullmatch(answer) if answer is not None else None
+    if match is None:
+        out.put("portal_billing_status", "unreadable")
+        return
+    recorded, rows = match.groups()
+    out.put("portal_billing_status", "read")
+    out.put("portal_billing_migration_recorded", recorded != "0")
+    out.put("portal_billing_rows", rows)
+
+
+def fmt_portal_documents(out: Out, results: Sequence[Raw]) -> None:
+    """The count of published document versions and of tenants with an accepted one. A failed or
+    odd answer prints `portal_documents_status: unreadable` and nothing of the answer."""
+    answer = _single_answer(results[0])
+    match = _PORTAL_DOCUMENTS_LINE.fullmatch(answer) if answer is not None else None
+    if match is None:
+        out.put("portal_documents_status", "unreadable")
+        return
+    versions, accepted = match.groups()
+    out.put("portal_documents_status", "read")
+    out.put("portal_document_versions_published", versions)
+    out.put("portal_documents_tenants_accepted", accepted)
+
+
+def fmt_portal_controller_grants(out: Out, results: Sequence[Raw]) -> None:
+    """The (table, privilege) pairs the controller role holds on the approval tables, printed as
+    fixed identifiers, the readable `move_approval` columns and those outside the expected eight,
+    and whether the grants are exactly the pinned set. A pair not in `GRANT_PAIRS` makes the answer
+    `unreadable`, and nothing of it is printed."""
+    answer = _single_answer(results[0])
+    match = _PORTAL_GRANTS_LINE.fullmatch(answer) if answer is not None else None
+    held = [] if match is None or match[1] == "none" else match[1].split(",")
+    if match is None or any(pair not in GRANT_PAIRS for pair in held):
+        out.put("portal_controller_grants_status", "unreadable")
+        return
+    columns, unexpected = int(match[2]), int(match[3])
+    out.put("portal_controller_grants_status", "read")
+    for index, pair in enumerate(held, start=1):
+        out.put(f"portal_controller_grant_{index}", pair)
+    out.put("portal_controller_grants_count", len(held))
+    out.put("portal_controller_move_approval_columns", columns)
+    out.put("portal_controller_move_approval_unexpected_columns", unexpected)
+    within = (
+        frozenset(held) == EXPECTED_CONTROLLER_GRANTS
+        and columns == len(MOVE_APPROVAL_READ_COLUMNS)
+        and unexpected == 0
+    )
+    out.put("portal_controller_grants_within_expected", within)
+
+
+def fmt_portal_placement(out: Out, results: Sequence[Raw]) -> None:
+    """Counts of allocated tenants, of those with a host, a slot and a digest, the distinct hosts,
+    the placement history rows and the allocated tenants per ring. Nothing is named. A failed or odd
+    answer prints `portal_placement_status: unreadable` and nothing of the answer."""
+    answer = _single_answer(results[0])
+    match = _PORTAL_PLACEMENT_LINE.fullmatch(answer) if answer is not None else None
+    if match is None:
+        out.put("portal_placement_status", "unreadable")
+        return
+    allocated, complete, hosts, history, slot0, demos, entry, professional = match.groups()
+    out.put("portal_placement_status", "read")
+    out.put("portal_placement_tenants_allocated", allocated)
+    out.put("portal_placement_tenants_complete", complete)
+    out.put("portal_placement_allocated_complete", int(allocated) == int(complete))
+    out.put("portal_placement_hosts", hosts)
+    out.put("portal_placement_history_rows", history)
+    out.put("portal_placement_ring_slot0", slot0)
+    out.put("portal_placement_ring_demos", demos)
+    out.put("portal_placement_ring_entry", entry)
+    out.put("portal_placement_ring_professional", professional)
+
+
 def fmt_portal_settings(out: Out, results: Sequence[Raw]) -> None:
     """The portal database's settings, placement and history: whether the migration that added them
     is recorded, the tables and the tenant role's grants on the history, and its row count.
@@ -5345,6 +5577,10 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "status-uptime": fmt_status_uptime,
     "portal-settings": fmt_portal_settings,
     "portal-db-look": fmt_portal_db_look,
+    "portal-billing": fmt_portal_billing,
+    "portal-documents": fmt_portal_documents,
+    "portal-controller-grants": fmt_portal_controller_grants,
+    "portal-placement": fmt_portal_placement,
     "resources": fmt_resources,
     "host-age-key": fmt_host_age_key,
     "approval-signing-key": fmt_approval_signing_key,

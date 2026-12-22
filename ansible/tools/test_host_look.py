@@ -6345,6 +6345,172 @@ if __name__ == "__main__":
     unittest.main()
 
 
+NEW_PORTAL_CHECKS = (
+    "portal-billing",
+    "portal-documents",
+    "portal-controller-grants",
+    "portal-placement",
+)
+
+
+def assert_single_select(test: unittest.TestCase, query: str) -> None:
+    """Hold a query to one read-only SELECT: no `;`, no write or DDL word outside its literals."""
+    bare = re.sub(r"'[^']*'", "''", query)
+    test.assertNotIn(";", bare)
+    test.assertRegex(bare.lstrip(), r"(?i)\ASELECT\b")
+    test.assertIsNone(
+        re.search(
+            r"(?i)\b(insert|update|delete|alter|drop|grant|revoke|truncate|create|copy|call|do)\b",
+            bare,
+        )
+    )
+
+
+class PortalNewReadsTests(unittest.TestCase):
+    """The four portal reads added for the host look: billing, documents, the controller role's
+    grants on the approval tables, and placement. Each is one fixed read of the database container
+    (the settings read's shape), prints counts, booleans or fixed identifiers, and names nothing."""
+
+    ARGVS: Sequence[tuple[str, ...]] = (
+        look.PORTAL_BILLING_ARGV,
+        look.PORTAL_DOCUMENTS_ARGV,
+        look.PORTAL_CONTROLLER_GRANTS_ARGV,
+        look.PORTAL_PLACEMENT_ARGV,
+    )
+    QUERIES: Sequence[str] = (
+        look.PORTAL_BILLING_QUERY,
+        look.PORTAL_DOCUMENTS_QUERY,
+        look.PORTAL_CONTROLLER_GRANTS_QUERY,
+        look.PORTAL_PLACEMENT_QUERY,
+    )
+
+    def run_answer(self, check: str, answer: str, code: int = 0) -> str:
+        argv_for = dict(zip(NEW_PORTAL_CHECKS, self.ARGVS, strict=True))[check]
+
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if tuple(argv) == argv_for:
+                return code, answer + "\n"
+            return hostile_runner(argv, timeout)
+
+        return look.run_check(check, runner, HostileFiles())
+
+    def test_each_argument_list_is_the_fixed_read_in_the_database_container(self) -> None:
+        for argv in self.ARGVS:
+            with self.subTest(argv=argv[-1][-60:]):
+                self.assertEqual(argv[:5], (look.DOCKER, "exec", "control-plane-db-1", "sh", "-c"))
+                self.assertIn("default_transaction_read_only=on", argv[5])
+                self.assertIn(argv, look.PORTAL_DB_ARGVS)
+                look.assert_read_only(look.Run(argv))
+
+    def test_each_query_is_one_read_only_select_and_the_guard_refuses_a_write(self) -> None:
+        for query in self.QUERIES:
+            with self.subTest(query=query[:40]):
+                assert_single_select(self, query)
+        # Red: a query that deletes is refused by the same test.
+        with self.assertRaises(AssertionError):
+            assert_single_select(self, "SELECT 1; DELETE FROM portal.tenant_billing")
+
+    def test_each_new_check_is_registered_in_the_table_the_schema_and_the_formatter(self) -> None:
+        for check in NEW_PORTAL_CHECKS:
+            with self.subTest(check=check):
+                self.assertIn(check, look.CHECKS)
+                self.assertIn(check, look.SCHEMAS)
+                self.assertIn(check, look.CHECKS)
+                self.assertIsNotNone(self.run_answer(check, "garbage"))
+
+    def test_billing_prints_the_migration_flag_and_the_row_count(self) -> None:
+        text = self.run_answer("portal-billing", "1|3")
+        self.assertEqual(
+            text,
+            "portal_billing_status: read\n"
+            "portal_billing_migration_recorded: true\n"
+            "portal_billing_rows: 3\n",
+        )
+
+    def test_billing_an_unrecorded_migration_and_an_odd_answer(self) -> None:
+        self.assertIn(
+            "portal_billing_migration_recorded: false", self.run_answer("portal-billing", "0|0")
+        )
+        for answer in ("1|3|Jane Example", "ERROR: x", "1"):
+            with self.subTest(answer=answer):
+                text = self.run_answer("portal-billing", answer)
+                self.assertEqual(text, "portal_billing_status: unreadable\n")
+                self.assertNotIn("Jane", text)
+
+    def test_documents_prints_the_published_versions_and_the_accepting_tenants(self) -> None:
+        text = self.run_answer("portal-documents", "4|2")
+        self.assertIn("portal_document_versions_published: 4\n", text)
+        self.assertIn("portal_documents_tenants_accepted: 2\n", text)
+
+    def test_documents_an_odd_answer_is_unreadable(self) -> None:
+        for answer in ("4|2|Jane", "ERROR: x", "4"):
+            with self.subTest(answer=answer):
+                text = self.run_answer("portal-documents", answer)
+                self.assertEqual(text, "portal_documents_status: unreadable\n")
+
+    def test_grants_the_pinned_set_is_within_expected(self) -> None:
+        answer = "approval.SELECT,controller_fact.INSERT,move_approval.SELECT|8|0"
+        text = self.run_answer("portal-controller-grants", answer)
+        self.assertIn("portal_controller_grant_1: approval.SELECT\n", text)
+        self.assertIn("portal_controller_grant_3: move_approval.SELECT\n", text)
+        self.assertIn("portal_controller_grants_count: 3\n", text)
+        self.assertIn("portal_controller_grants_within_expected: true\n", text)
+
+    def test_grants_an_extra_privilege_is_not_within_expected(self) -> None:
+        # Red: the same read with one extra write grant on the approvals is reported, not passed.
+        answer = "approval.DELETE,approval.SELECT,controller_fact.INSERT,move_approval.SELECT|8|0"
+        text = self.run_answer("portal-controller-grants", answer)
+        self.assertIn("portal_controller_grants_within_expected: false\n", text)
+
+    def test_grants_an_unexpected_column_is_not_within_expected(self) -> None:
+        answer = "approval.SELECT,controller_fact.INSERT,move_approval.SELECT|9|1"
+        text = self.run_answer("portal-controller-grants", answer)
+        self.assertIn("portal_controller_grants_within_expected: false\n", text)
+
+    def test_grants_no_grant_prints_none_and_is_not_within_expected(self) -> None:
+        text = self.run_answer("portal-controller-grants", "none|0|0")
+        self.assertIn("portal_controller_grants_count: 0\n", text)
+        self.assertIn("portal_controller_grants_within_expected: false\n", text)
+        self.assertNotIn("portal_controller_grant_1", text)
+
+    def test_grants_a_name_outside_the_fixed_pairs_is_unreadable_and_not_printed(self) -> None:
+        text = self.run_answer("portal-controller-grants", "jane.SELECT|8|0")
+        self.assertEqual(text, "portal_controller_grants_status: unreadable\n")
+        self.assertNotIn("jane", text)
+
+    def test_placement_prints_counts_and_the_complete_flag(self) -> None:
+        text = self.run_answer("portal-placement", "5|4|3|9|2|1|1|1")
+        self.assertIn("portal_placement_tenants_allocated: 5\n", text)
+        self.assertIn("portal_placement_allocated_complete: false\n", text)
+        self.assertIn("portal_placement_history_rows: 9\n", text)
+        self.assertIn("portal_placement_ring_slot0: 2\n", text)
+        same = self.run_answer("portal-placement", "4|4|3|9|2|1|1|0")
+        self.assertIn("portal_placement_allocated_complete: true\n", same)
+
+    def test_placement_an_odd_answer_is_unreadable_and_names_nothing(self) -> None:
+        for answer in ("5|4|3|9|2|1|1|1|Jane", "ERROR: x", "5|4"):
+            with self.subTest(answer=answer):
+                text = self.run_answer("portal-placement", answer)
+                self.assertEqual(text, "portal_placement_status: unreadable\n")
+                self.assertNotIn("Jane", text)
+
+    def test_every_new_check_prints_only_its_allowed_fields(self) -> None:
+        answers = {
+            "portal-billing": "1|3",
+            "portal-documents": "4|2",
+            "portal-controller-grants": "approval.SELECT,controller_fact.INSERT,"
+            "move_approval.SELECT|8|0",
+            "portal-placement": "5|4|3|9|2|1|1|1",
+        }
+        for check, answer in answers.items():
+            with self.subTest(check=check):
+                text = self.run_answer(check, answer)
+                self.assertNotIn("fields_rejected", text)
+                for word in PLANTS:
+                    self.assertNotIn(word, text)
+                allowed_lines(check, text)
+
+
 class HostAgeKeyTests(unittest.TestCase):
     """The host-age-key check prints the age public key only, and only when it is well formed."""
 
