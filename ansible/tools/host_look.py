@@ -565,8 +565,8 @@ FACT_FILES: Final[Mapping[str, tuple[str, ...]]] = {
     # and the kernel's route tables.
     "resolver": ("/etc/resolv.conf",),
     "routes": ("/proc/net/route", "/proc/net/ipv6_route"),
-    # The owner, group and mode of five paths, by `lstat`: never read, never digested. In this order:
-    # the website's failure counter volume directory, the counter file in it (app1), the slot
+    # The owner, group and mode of five paths, by `lstat`: never read, never digested. In this
+    # order: the website's failure counter volume directory, the counter file in it (app1), the slot
     # wrapper's lock directory (demo1), the broker's state root (`broker_deploy`), and the edge's
     # entry grant on edget (`edge_entry`, its sudoers file).
     "owners": (

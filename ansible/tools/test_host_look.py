@@ -568,7 +568,8 @@ class ExistingListEntryTests(unittest.TestCase):
         self.assertIn(self.NEW_STATS[1], edge_entry)
 
     def test_no_sudoers_file_is_read_by_the_file_stat_digest(self) -> None:
-        # `file-stat` prints a SHA-256 for every path in STAT_PATHS, so no sudoers grant may be there.
+        # `file-stat` prints a SHA-256 for every path in STAT_PATHS, so no sudoers grant may be
+        # there.
         for path in look.STAT_PATHS:
             with self.subTest(path):
                 self.assertFalse(path.startswith("/etc/sudoers.d/"))
