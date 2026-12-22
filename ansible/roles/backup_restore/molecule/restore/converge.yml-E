@@ -1,0 +1,95 @@
+---
+# Stage the pinned release (the real programs, never a placeholder) and run the
+# ghost-platform restore proof against a nested Docker daemon. The proof seeds a
+# source Ghost and MySQL 8, takes the backup with the release's nightly loop into a
+# local S3 gateway, and runs restore_drill.py end to end with its own controls.
+# PYTHON is drill_one_row.py: it self-tests a lost row once, then runs the drill.
+- name: Stage the release and run the restore proof
+  hosts: all
+  gather_facts: false
+  vars_files:
+    - '{{ playbook_dir }}/../../../backup_worker/defaults/main.yml'
+    - vars/restore.yml
+  tasks:
+    - name: Create the proof's state and release tree directories
+      ansible.builtin.file:
+        path: '{{ item }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      loop:
+        - '{{ restore_proof_state_dir }}'
+        - '{{ restore_proof_tree }}'
+      loop_control:
+        label: '{{ item }}'
+
+    - name: Create the directories of the release files
+      ansible.builtin.file:
+        path: '{{ restore_proof_tree }}/{{ item }}'
+        state: directory
+        mode: '0755'
+      loop: '{{ backup_worker_release_files | map(attribute="path") | map("dirname") | unique | list }}'
+      loop_control:
+        label: '{{ item }}'
+
+    # Each file is held to the checksum that the backup_worker pins name. The
+    # checksum fails the download, so a release file that differs from the pin is
+    # never run.
+    - name: Download every release file at its pinned checksum
+      ansible.builtin.get_url:
+        url: '{{ backup_worker_source_base_url }}/{{ item.path }}'
+        dest: '{{ restore_proof_tree }}/{{ item.path }}'
+        checksum: 'sha256:{{ item.sha256 }}'
+        mode: '0644'
+      loop: '{{ backup_worker_release_files }}'
+      loop_control:
+        label: '{{ item.path }}'
+
+    - name: Download the restore proof script at its pinned checksum
+      ansible.builtin.get_url:
+        url: '{{ restore_proof_script_url }}'
+        dest: '{{ restore_proof_tree }}/{{ restore_proof_script_path }}'
+        checksum: 'sha256:{{ restore_proof_script_sha256 }}'
+        mode: '0755'
+
+    - name: Place the one-row wrapper the proof calls as its interpreter
+      ansible.builtin.copy:
+        src: files/drill_one_row.py
+        dest: '{{ restore_proof_state_dir }}/drill_one_row.py'
+        owner: root
+        group: root
+        mode: '0755'
+
+    # The proof's whole run is one command. Its output goes to a log, so a failure
+    # shows the tail of the log in the run, not an empty step. `creates` makes a
+    # second converge skip the proof once it has passed.
+    - name: Run the restore proof
+      when: not ansible_check_mode
+      ansible.builtin.shell: >-
+        sh '{{ restore_proof_tree }}/{{ restore_proof_script_path }}' > '{{ restore_proof_log }}' 2>&1
+      environment:
+        PYTHON: '{{ restore_proof_state_dir }}/drill_one_row.py'
+      args:
+        creates: '{{ restore_proof_passed }}'
+      register: restore_proof
+      failed_when: false
+      changed_when: restore_proof.rc == 0
+
+    - name: Show the end of the proof log when the proof failed
+      when: not ansible_check_mode and restore_proof.rc | default(0) != 0
+      ansible.builtin.command: tail -n 200 '{{ restore_proof_log }}'
+      register: restore_proof_tail
+      changed_when: false
+
+    - name: Stop when the proof failed
+      when: not ansible_check_mode and restore_proof.rc | default(0) != 0
+      ansible.builtin.fail:
+        msg: 'The restore proof failed (exit {{ restore_proof.rc }}). Tail of its log: {{ restore_proof_tail.stdout }}'
+
+    - name: Mark the proof as passed, so a second converge skips it
+      when: not ansible_check_mode and restore_proof.rc | default(0) == 0
+      ansible.builtin.file:
+        path: '{{ restore_proof_passed }}'
+        state: touch
+        mode: '0644'

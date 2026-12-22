@@ -1,0 +1,64 @@
+---
+# Assert the outcome of the proof, its one-row red and green, and that nothing of
+# the proof's containers, volumes or dumps is left behind.
+- name: Verify the restore proof
+  hosts: all
+  gather_facts: false
+  vars_files:
+    - vars/restore.yml
+  tasks:
+    - name: Read the proof log
+      ansible.builtin.slurp:
+        src: '{{ restore_proof_log }}'
+      register: restore_proof_log_raw
+
+    - name: Read the one-row self-test result
+      ansible.builtin.slurp:
+        src: '{{ restore_proof_one_row_result }}'
+      register: one_row_raw
+
+    - name: Parse the one-row self-test result
+      ansible.builtin.set_fact:
+        one_row: '{{ one_row_raw.content | b64decode | from_json }}'
+
+    - name: Assert the proof passed on the whole
+      ansible.builtin.assert:
+        that:
+          - "'All restore drill checks passed' in (restore_proof_log_raw.content | b64decode)"
+          - "'GREEN primary' in (restore_proof_log_raw.content | b64decode)"
+          - "'GREEN secondary' in (restore_proof_log_raw.content | b64decode)"
+        quiet: true
+        fail_msg: 'The restore proof log lacks its final pass line or a GREEN step.'
+
+    # RED: with the comparison stubbed, the drill passes a copy that lost a member.
+    # This is the limit of restore_drill.py (five compared fields), recorded here.
+    - name: Assert the stubbed drill passed the copy with a lost row (red)
+      ansible.builtin.assert:
+        that:
+          - one_row.red.status == 0
+          - one_row.red.success_metric
+        quiet: true
+        fail_msg: 'The red pass did not show the drill passing a lost row: {{ one_row.red.output }}'
+
+    # GREEN: with the real comparison, the same copy fails on members, writes no
+    # success time, and the proof's leftover check (run next) finds nothing.
+    - name: Assert the real drill refused the copy with a lost row (green)
+      ansible.builtin.assert:
+        that:
+          - one_row.green.status != 0
+          - one_row.green.names_members
+          - not one_row.green.success_metric
+        quiet: true
+        fail_msg: 'The green pass did not refuse the lost row: {{ one_row.green.output }}'
+
+    - name: List the containers left on the nested daemon
+      ansible.builtin.command: docker ps -aq
+      register: left_containers
+      changed_when: false
+
+    - name: Assert no container or volume of the proof is left
+      ansible.builtin.assert:
+        that:
+          - left_containers.stdout == ''
+        quiet: true
+        fail_msg: 'A container of the proof is left behind.'
