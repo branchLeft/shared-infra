@@ -1,0 +1,28 @@
+# The two packages the host build needs and the host did not have: sudo, which holds visudo
+# (the grant check runs it and refuses without it), and xz-utils, which unpacks the Node
+# tarball. Packages only; the role writes no file here. The package mirrors are the host's
+# only reachable apt source, so the install works in the scenario's blocked network too.
+- name: Install sudo, which holds visudo, and xz-utils, which unpacks the Node tarball
+  ansible.builtin.apt:
+    name:
+      - sudo
+      - xz-utils
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+# The version check: each package must be in the apt database after the install. Not run in
+# check mode, where the install above only reports what it would do and installs nothing.
+- name: Read the installed packages
+  ansible.builtin.package_facts:
+    manager: auto
+  when: not ansible_check_mode
+
+- name: Assert sudo and xz-utils are installed
+  ansible.builtin.assert:
+    that:
+      - "'sudo' in ansible_facts.packages"
+      - "'xz-utils' in ansible_facts.packages"
+    quiet: true
+    fail_msg: sudo or xz-utils is not installed after the install.
+  when: not ansible_check_mode
