@@ -1487,6 +1487,8 @@ class FieldSabotageTests(unittest.TestCase):
             # CaddyConfigTests.test_the_content_is_never_printed.
             # file-stat reads Stat steps (owner, mode and digest), not planted text. Its no-content
             # property is FileStatTests.test_the_content_is_never_printed.
+            # site-api-counts reads the access log through the container root, which this runner
+            # does not supply; its no-content property is in test_host_look_site_api.py.
             if check not in (
                 "delivery",
                 "demo-export-manifest",
@@ -1497,6 +1499,7 @@ class FieldSabotageTests(unittest.TestCase):
                 "approval-signing-key",
                 "secret-file-mode",
                 "caddy-config",
+                "site-api-counts",
             ):
                 self.assertTrue(any(plant in raw_text for plant in PLANTS), check)
 

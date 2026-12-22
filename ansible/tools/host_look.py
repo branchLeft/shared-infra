@@ -23,24 +23,30 @@ from __future__ import annotations
 import base64
 import binascii
 import grp
+import gzip
 import hashlib
 import http.client
 import importlib.util
 import ipaddress
 import json
+import math
 import os
+import posixpath
 import pwd
 import re
 import stat
 import subprocess  # noqa: S404 (the one place a command is started, argument list only)
 import sys
-from collections.abc import Callable, Mapping, Sequence
+import time
+import urllib.parse
+import zlib
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import islice
 from pathlib import Path
 from types import ModuleType
-from typing import Final
+from typing import BinaryIO, Final, cast
 
 # The hosts a look may be asked of. mx1 (live mail) is never here, and a test holds it out. edge1
 # and edget, the two internet-facing hosts, are looked at by the owner's ruling of 4 Dec 2026.
@@ -808,8 +814,18 @@ class CaddyConfig:
     words, the image id and digests; the file is hashed and never opened for printing."""
 
 
+@dataclass(frozen=True)
+class SiteApiLog:
+    """The request counts for one site's API, from the edge's access log in its container: the
+    live file and every roll of it, each read to its end. Only counts, UTC days and the fixed
+    words of the answer are kept; an address, a path, a query, a key, a user agent and a file name
+    are read into memory to be counted and are never printed. It answers `unreadable` rather than
+    a partial count."""
+
+
 Step = (
     CaddyConfig
+    | SiteApiLog
     | Run
     | EachContainer
     | NamedContainers
@@ -872,6 +888,44 @@ CADDY_INSPECT_ARGVS: Final[frozenset[tuple[str, ...]]] = frozenset(
 )
 CADDY_PS_ARGV: Final = (DOCKER, "ps", "--format", "{{.Names}}")
 CADDY_PID: Final = re.compile(r"[1-9][0-9]{0,9}")
+# Request counts for one site's API, for the `site-api-counts` check. The log is the edge's Caddy
+# JSON access log in the container's `/var/log/caddy`, read through the container's root under
+# `PROC_ROOT`. Only `access.log` and its rolls are opened, matched by the names the edge gives
+# them; anything else in the directory is ignored.
+SITE_API_HOST: Final = "blog.branchleft.co.uk"
+SITE_API_HOST_BYTES: Final = SITE_API_HOST.encode()
+LOG_DIRECTORY_IN_CONTAINER: Final = "/var/log/caddy"
+LIVE_LOG_NAME: Final = "access.log"
+ROLLED_LOG: Final = re.compile(
+    r"access-(\d{4})-(\d\d)-(\d\d)T(\d\d)-(\d\d)-(\d\d)\.(\d{3})-[a-z0-9_-]+\.log(\.gz)?\Z"
+)
+SITE_API_SECONDS: Final = 60
+SITE_API_LINE_BYTES: Final = 8 * 1024 * 1024
+SITE_API_CHUNK_BYTES: Final = 65536
+SITE_API_DEADLINE_LINES: Final = 1000
+SITE_API_READ_ATTEMPTS: Final = 2
+# The query each page path must carry, exactly: a name maps to its one value, or None for any
+# value (the key is only checked for being present).
+SITE_API_PAGE_SHAPES: Final[Mapping[str, Mapping[str, str | None]]] = {
+    "/ghost/api/content/settings": {"key": None},
+    "/ghost/api/content/newsletters": {"key": None, "limit": "100"},
+    "/ghost/api/content/tiers": {
+        "key": None,
+        "limit": "100",
+        "include": "monthly_price,yearly_price,benefits",
+    },
+}
+SITE_API_SEARCH_PATH: Final = re.compile(r"/ghost/api/content/search-index/(posts|authors|tags)/?")
+SITE_API_OTHER_PATH: Final = re.compile(r"(^|/)ghost/api/([^/]+/)?content(/|$)")
+SITE_API_WEBMENTION_PATH: Final = re.compile(r"(^|/)webmentions(/|$)")
+SITE_API_PS_ARGV: Final = (DOCKER, "ps", "--format", PS_FORMAT)
+SITE_API_STATUS_CLASSES: Final[tuple[str, ...]] = ("2xx", "3xx", "4xx", "5xx", "none")
+SITE_API_GROUPS: Final[tuple[str, ...]] = ("pages", "search", "notices", "other")
+_BYTES: Final = re.compile(r"\d{1,12}")
+_DAY: Final = r"\d{4}-\d{2}-\d{2}"
+_CLASS_COUNTS: Final = " ".join(f"{word}=\\d{{1,9}}" for word in SITE_API_STATUS_CLASSES)
+_DAY_LINE: Final = re.compile(rf"{_DAY} {_CLASS_COUNTS}")
+_OTHER_DAY_LINE: Final = re.compile(rf"{_DAY} {_CLASS_COUNTS} callers=\d{{1,9}} largest=\d{{1,12}}")
 IPTABLES: Final = "/usr/sbin/iptables"
 # The one firewall listing the docker-user-chain check makes: the DOCKER-USER chain of the filter
 # table, read as root (the look runs under sudo), never with a rule printed.
@@ -1235,6 +1289,8 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # The edge's Caddy: its state, image and directory mount; the digest of the Caddyfile its
     # running process reads and of the host's; and whether the two agree.
     "caddy-config": (CaddyConfig(),),
+    # The request counts of one site's API, from the edge's access log (counts only).
+    "site-api-counts": (SiteApiLog(),),
     # The owner, group, mode and existence of each path of `STAT_PATHS`, and a digest of a file.
     "file-stat": tuple(Stat(path) for path in STAT_PATHS),
     # The listening sockets, and the host's way out: its default routes and its resolver.
@@ -1420,6 +1476,12 @@ def assert_read_only(step: Step) -> None:
         # Fixed argument lists only (see `_assert_docker`); nothing is read from the input.
         for argv in (CADDY_INSPECT_ARGV, CADDY_PID_ARGV):
             _assert_command(argv)
+        return
+    elif isinstance(step, SiteApiLog):
+        # Two fixed argument lists, as for `caddy-config`; the log files are chosen by name in
+        # `_read_site_api`, never by the input.
+        _assert_command(SITE_API_PS_ARGV)
+        _assert_command(CADDY_PID_ARGV)
         return
     else:
         _assert_command(step.argv)
@@ -2522,6 +2584,20 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "caddy_running_matches_host": _enum("yes", "no", "unknown"),
         }
     ),
+    "site-api-counts": _schema(
+        {
+            "site_api_status": _enum("read", "unreadable"),
+            "site_api_log_from": _TS,
+            "site_api_log_to": _TS,
+            "site_api_files_read": _INT,
+            "site_api_lines_not_read": _INT,
+            **{f"site_api_{group}_total": _INT for group in SITE_API_GROUPS},
+            "site_api_other_callers": _INT,
+            "site_api_other_largest_bytes": _BYTES,
+            **{f"site_api_{group}_day_#": _DAY_LINE for group in ("pages", "search", "notices")},
+            "site_api_other_day_#": _OTHER_DAY_LINE,
+        }
+    ),
     "file-stat": _schema(
         *(_stat_schema(prefix) for prefix in STAT_PATHS.values()),
     ),
@@ -3444,11 +3520,414 @@ def _caddy_config(runner: Runner) -> Raw:
     return Raw(0, (state.strip(), running, host))
 
 
+class _SiteApiUnreadableError(Exception):
+    """The request counts cannot be given whole: the answer is the one word `unreadable`."""
+
+
+class _SiteApiVanishedError(Exception):
+    """The set of log files changed during one read (a roll, or a file gone): read once more."""
+
+
+@dataclass(frozen=True)
+class _LogLine:
+    """One line of a log: its bytes without the newline, whether a newline ended it, whether it
+    is longer than SITE_API_LINE_BYTES (then `data` is empty), and whether the site's name is in
+    its bytes in any letter case."""
+
+    data: bytes
+    terminated: bool
+    overlong: bool
+    site: bool
+
+
+def _site_budget(started: float) -> None:
+    """Refuse when the read has used up SITE_API_SECONDS.
+
+    Raises:
+        _SiteApiUnreadableError: the time is spent.
+    """
+    if time.monotonic() - started >= SITE_API_SECONDS:
+        raise _SiteApiUnreadableError
+
+
+def _log_lines(stream: BinaryIO) -> Iterator[_LogLine]:
+    """Each line of the stream in turn, read in pieces. A line over the limit is not kept; only
+    whether the site's name is in it is found, piece by piece, so no more than one piece is held."""
+    width = len(SITE_API_HOST_BYTES) - 1
+    while True:
+        chunk = stream.readline(SITE_API_LINE_BYTES + 1)
+        if chunk == b"":
+            return
+        if chunk.endswith(b"\n"):
+            yield _LogLine(chunk[:-1], True, False, SITE_API_HOST_BYTES in chunk.lower())
+            continue
+        if len(chunk) <= SITE_API_LINE_BYTES:
+            # The stream ended without a newline: the last line of the file.
+            yield _LogLine(chunk, False, False, SITE_API_HOST_BYTES in chunk.lower())
+            return
+        found = SITE_API_HOST_BYTES in chunk.lower()
+        window = chunk[-width:]
+        while True:
+            more = stream.readline(SITE_API_CHUNK_BYTES)
+            if more == b"":
+                yield _LogLine(b"", False, True, found)
+                return
+            found = found or SITE_API_HOST_BYTES in (window + more).lower()
+            if more.endswith(b"\n"):
+                yield _LogLine(b"", True, True, found)
+                break
+            window = (window + more)[-width:]
+
+
+def _moment(value: object) -> datetime | None:
+    """A log's `ts` as a UTC moment, or None when it is not a finite number of a sane year."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    try:
+        if not math.isfinite(value):
+            return None
+        moment = datetime.fromtimestamp(value, UTC)
+    except (OverflowError, OSError, ValueError):
+        return None
+    return moment if 1970 <= moment.year <= 9999 else None
+
+
+def _status_of(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _site_host(value: str) -> str:
+    """A request's host, lower-cased, without its port or a trailing dot."""
+    return re.sub(r":\d{1,5}\.?\Z", "", value.lower()).rstrip(".")
+
+
+def _site_path(raw_path: str) -> str:
+    """The path with its percent-escapes decoded (at most five passes), runs of slashes and
+    backslashes made one slash, and lower-cased."""
+    text = raw_path
+    for _ in range(5):
+        decoded = urllib.parse.unquote(text)
+        if decoded == text:
+            break
+        text = decoded
+    return re.sub(r"[/\\]+", "/", text).lower()
+
+
+def _query_pairs(query: str) -> list[tuple[str, str]]:
+    """The query's (name, value) pairs, decoded, in order. An empty query has none."""
+    if query == "":
+        return []
+    pairs: list[tuple[str, str]] = []
+    for part in query.split("&"):
+        name, _, value = part.partition("=")
+        pairs.append((urllib.parse.unquote(name), urllib.parse.unquote(value)))
+    return pairs
+
+
+def _query_is(pairs: Sequence[tuple[str, str]], shape: Mapping[str, str | None]) -> bool:
+    """Whether the pairs are exactly the shape's names, each once, with its value where one is
+    given (a None value means the name only has to be present)."""
+    names = [name for name, _ in pairs]
+    if len(names) != len(set(names)) or set(names) != set(shape):
+        return False
+    values = dict(pairs)
+    return all(want is None or values[name] == want for name, want in shape.items())
+
+
+def _site_group(method: str, raw_path: str, query: str, path: str) -> str | None:
+    """The group of one request of the site: `pages`, `search`, `notices`, `other`, or None when
+    it is none of these. Pages and search are matched on the raw path, the rest on the decoded."""
+    pairs = _query_pairs(query)
+    if method in ("GET", "HEAD"):
+        base = raw_path[:-1] if raw_path.endswith("/") else raw_path
+        shape = SITE_API_PAGE_SHAPES.get(base)
+        if shape is not None and _query_is(pairs, shape):
+            return "pages"
+        if SITE_API_SEARCH_PATH.fullmatch(raw_path) and _query_is(pairs, {"key": None}):
+            return "search"
+    # The path as written and with its dot segments resolved: either one may name the route.
+    paths = (path, posixpath.normpath(path))
+    if method == "POST" and any(SITE_API_WEBMENTION_PATH.search(text) for text in paths):
+        return "notices"
+    if any(SITE_API_OTHER_PATH.search(text) for text in paths):
+        return "other"
+    return None
+
+
+def _status_class(status: int) -> int:
+    """The index of the status in SITE_API_STATUS_CLASSES (`none` for any other status)."""
+    for index, low in enumerate((200, 300, 400, 500)):
+        if low <= status < low + 100:
+            return index
+    return len(SITE_API_STATUS_CLASSES) - 1
+
+
+def _line_moment(data: bytes) -> datetime | None:
+    """The `ts` of a line that is a JSON object, whatever its site; None otherwise."""
+    try:
+        obj = json.loads(data)
+    except (ValueError, RecursionError):
+        return None
+    return _moment(obj.get("ts")) if isinstance(obj, dict) else None
+
+
+def _utc_stamp(moment: datetime | None) -> str:
+    return "none" if moment is None else moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class _SiteApiTally:
+    """The counts of one read. Addresses are held only in sets, to be counted."""
+
+    def __init__(self) -> None:
+        """Start an empty tally."""
+        self.files_read = 0
+        self.not_read = 0
+        self.first: datetime | None = None
+        self.latest: datetime | None = None
+        self.days: set[str] = set()
+        self.totals: dict[str, int] = dict.fromkeys(SITE_API_GROUPS, 0)
+        self.counts: dict[str, dict[str, list[int]]] = {group: {} for group in SITE_API_GROUPS}
+        self.callers: set[str] = set()
+        self.callers_by_day: dict[str, set[str]] = {}
+        self.largest = 0
+        self.largest_by_day: dict[str, int] = {}
+
+    def note_first(self, data: bytes) -> None:
+        """Take a file's first line's time into the earliest time of the log."""
+        moment = _line_moment(data)
+        if moment is not None and (self.first is None or moment < self.first):
+            self.first = moment
+
+    def add_line(self, data: bytes) -> None:
+        """Count one line that carries the site's name: a line for this site that cannot be read
+        is counted as not read; a line for another host is not this site's and is skipped."""
+        try:
+            obj = json.loads(data)
+        except (ValueError, RecursionError):
+            self.not_read += 1
+            return
+        if not isinstance(obj, dict):
+            self.not_read += 1
+            return
+        request = obj.get("request")
+        if not isinstance(request, dict):
+            return
+        host = request.get("host")
+        if not isinstance(host, str) or _site_host(host) != SITE_API_HOST:
+            return
+        moment = _moment(obj.get("ts"))
+        status = _status_of(obj.get("status"))
+        method = request.get("method")
+        uri = request.get("uri")
+        if (
+            moment is None
+            or status is None
+            or not isinstance(method, str)
+            or not isinstance(uri, str)
+        ):
+            self.not_read += 1
+            return
+        day = moment.strftime("%Y-%m-%d")
+        self.days.add(day)
+        if self.latest is None or moment > self.latest:
+            self.latest = moment
+        raw_path, _, query = uri.partition("?")
+        group = _site_group(method, raw_path, query, _site_path(raw_path))
+        if group is None:
+            return
+        self.totals[group] += 1
+        classes = self.counts[group].setdefault(day, [0] * len(SITE_API_STATUS_CLASSES))
+        classes[_status_class(status)] += 1
+        if group != "other":
+            return
+        remote = request.get("remote_ip")
+        if isinstance(remote, str):
+            self.callers.add(remote)
+            self.callers_by_day.setdefault(day, set()).add(remote)
+        if 200 <= status <= 299:
+            size = obj.get("size")
+            size_value = _status_of(size) or 0
+            size_value = size_value if size_value >= 0 else 0
+            self.largest = max(self.largest, size_value)
+            self.largest_by_day[day] = max(self.largest_by_day.get(day, 0), size_value)
+
+    def summary(self) -> tuple[str, ...]:
+        """The `name: value` lines the formatter gives to the schema, one per field."""
+        lines = [
+            f"site_api_log_from: {_utc_stamp(self.first)}",
+            f"site_api_log_to: {_utc_stamp(self.latest)}",
+            f"site_api_files_read: {self.files_read}",
+            f"site_api_lines_not_read: {self.not_read}",
+        ]
+        lines += [f"site_api_{group}_total: {self.totals[group]}" for group in SITE_API_GROUPS]
+        lines.append(f"site_api_other_callers: {len(self.callers)}")
+        lines.append(f"site_api_other_largest_bytes: {self.largest}")
+        for group in ("pages", "search", "notices", "other"):
+            for index, day in enumerate(sorted(self.counts[group], reverse=True), start=1):
+                parts = " ".join(
+                    f"{word}={count}"
+                    for word, count in zip(
+                        SITE_API_STATUS_CLASSES, self.counts[group][day], strict=True
+                    )
+                )
+                if group == "other":
+                    callers = len(self.callers_by_day.get(day, set()))
+                    parts += f" callers={callers} largest={self.largest_by_day.get(day, 0)}"
+                lines.append(f"site_api_{group}_day_{index:02d}: {day} {parts}")
+        return tuple(lines)
+
+
+def _read_stream(stream: BinaryIO, tally: _SiteApiTally, started: float, live: bool) -> None:
+    """Count every line of one file. The live file's last line, if it has no newline yet, is the
+    one being written now and is ignored; the first line of each file also gives the log's start."""
+    first = True
+    for count, line in enumerate(_log_lines(stream), start=1):
+        if count % SITE_API_DEADLINE_LINES == 0:
+            _site_budget(started)
+        if live and not line.terminated:
+            return
+        if not line.overlong:
+            if first:
+                tally.note_first(line.data)
+            if line.site:
+                tally.add_line(line.data)
+        elif line.site:
+            tally.not_read += 1
+        first = False
+
+
+def _log_names(directory: str) -> list[str]:
+    """The live file and every roll of it in the directory, in name order (which is time order).
+    Another name is never opened. A directory that cannot be listed, or a log without a live
+    file, is the answer `unreadable`; a live file missing for a moment is a roll, so it is
+    `vanished` and the read is tried again.
+
+    Raises:
+        _SiteApiUnreadableError: the directory cannot be listed.
+        _SiteApiVanishedError: there is no live file at this moment.
+    """
+    try:
+        with os.scandir(directory) as entries:
+            found = [entry.name for entry in entries]
+    except OSError:
+        raise _SiteApiUnreadableError from None
+    if LIVE_LOG_NAME not in found:
+        raise _SiteApiVanishedError
+    # While a roll is being compressed both `NAME` and `NAME.gz` exist; the plain one is whole.
+    return sorted(
+        name
+        for name in found
+        if name == LIVE_LOG_NAME
+        or (_is_roll(name) and not (name.endswith(".gz") and name.removesuffix(".gz") in found))
+    )
+
+
+def _is_roll(name: str) -> bool:
+    """Whether the name is one the edge gives a roll: a valid UTC time."""
+    match = ROLLED_LOG.fullmatch(name)
+    if match is None:
+        return False
+    try:
+        year, month, day, hour, minute, second = (int(part) for part in match.groups()[:6])
+        datetime(year, month, day, hour, minute, second, tzinfo=UTC)
+    except ValueError:
+        return False
+    return True
+
+
+def _open_log(path: str) -> int:
+    """Open one log file for reading, never following a link and never waiting for a writer."""
+    return os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+
+def _read_one(directory: str, name: str, tally: _SiteApiTally, started: float) -> None:
+    """Read one log file to its end, counting its lines. A file that is gone is `vanished`; any
+    file that is not a regular file, or cannot be read whole, is `unreadable`.
+
+    Raises:
+        _SiteApiUnreadableError: the file is not a regular file, or cannot be read to its end.
+        _SiteApiVanishedError: the file is gone.
+    """
+    try:
+        fd = _open_log(os.path.join(directory, name))
+    except FileNotFoundError:
+        raise _SiteApiVanishedError from None
+    except OSError:
+        raise _SiteApiUnreadableError from None
+    try:
+        regular = stat.S_ISREG(os.fstat(fd).st_mode)
+    except OSError:
+        os.close(fd)
+        raise _SiteApiUnreadableError from None
+    if not regular:
+        os.close(fd)
+        raise _SiteApiUnreadableError
+    with os.fdopen(fd, "rb") as handle:
+        try:
+            live = name == LIVE_LOG_NAME
+            if name.endswith(".gz"):
+                with gzip.GzipFile(fileobj=handle, mode="rb") as stream:
+                    _read_stream(cast(BinaryIO, stream), tally, started, live)
+            else:
+                _read_stream(handle, tally, started, live)
+        except (OSError, EOFError, ValueError, zlib.error):
+            raise _SiteApiUnreadableError from None
+    tally.files_read += 1
+
+
+def _read_site_api(directory: str, started: float) -> _SiteApiTally:
+    """One whole read of the log directory: the files as listed, then the listing again, which
+    must be the same, and at most MAX_ITEMS UTC days.
+
+    Raises:
+        _SiteApiUnreadableError: there are more days than MAX_ITEMS.
+        _SiteApiVanishedError: the set of files changed during the read.
+    """
+    names = _log_names(directory)
+    tally = _SiteApiTally()
+    for name in names:
+        _site_budget(started)
+        _read_one(directory, name, tally, started)
+    if _log_names(directory) != names:
+        raise _SiteApiVanishedError
+    if len(tally.days) > MAX_ITEMS:
+        raise _SiteApiUnreadableError
+    return tally
+
+
+def _site_api_log(runner: Runner) -> Raw:
+    """The request counts of the site's API, or code 1 (`unreadable`) when they cannot be given
+    whole. The container is found with the fixed `docker ps`, its init pid with the fixed
+    `docker inspect`; the logs are read through that pid's root."""
+    started = time.monotonic()
+    code, listing = runner(SITE_API_PS_ARGV, STEP_SECONDS)
+    # Each listed line is `name<TAB>image<TAB>status`; only the name is compared.
+    names = {line.split("\t", 1)[0].strip() for line in listing.splitlines()}
+    if code != 0 or EDGE_CADDY_CONTAINER not in names:
+        return Raw(1)
+    code, pid = runner(CADDY_PID_ARGV, STEP_SECONDS)
+    pid = pid.strip()
+    if code != 0 or not CADDY_PID.fullmatch(pid):
+        return Raw(1)
+    directory = f"{PROC_ROOT}/{pid}/root{LOG_DIRECTORY_IN_CONTAINER}"
+    for _attempt in range(SITE_API_READ_ATTEMPTS):
+        try:
+            tally = _read_site_api(directory, started)
+        except _SiteApiVanishedError:
+            continue
+        except _SiteApiUnreadableError:
+            return Raw(1)
+        return Raw(0, tally.summary())
+    return Raw(1)
+
+
 def run_step(step: Step, runner: Runner, files: Files) -> Raw:
     """Run one step that has passed `assert_read_only`, and return what it read."""
     assert_read_only(step)
     if isinstance(step, CaddyConfig):
         return _caddy_config(runner)
+    if isinstance(step, SiteApiLog):
+        return _site_api_log(runner)
     if isinstance(step, Run):
         code, text = runner(step.argv, STEP_SECONDS)
         return Raw(code, tuple(text.splitlines()))
@@ -5691,8 +6170,22 @@ def fmt_status_uptime(out: Out, results: Sequence[Raw]) -> None:
         out.put("status_uptime_min_coverage_percent", f"{min(c for _, _, c in figures):.2f}")
 
 
+def fmt_site_api_counts(out: Out, results: Sequence[Raw]) -> None:
+    """`unreadable` alone when the log could not be read whole; otherwise the status word and the
+    counts the reader made, each line a `name: value` pair the schema must allow."""
+    raw = results[0]
+    if raw.code != 0:
+        out.put("site_api_status", "unreadable")
+        return
+    out.put("site_api_status", "read")
+    for line in raw.lines:
+        name, _, value = line.partition(": ")
+        out.put(name, value)
+
+
 FORMATTERS: Final[Mapping[str, Formatter]] = {
     "caddy-config": fmt_caddy_config,
+    "site-api-counts": fmt_site_api_counts,
     "file-stat": fmt_file_stat,
     "delivery": fmt_delivery,
     "units": fmt_units,
