@@ -174,8 +174,8 @@ host_inputs_escrow_by_host:
 # other (tests/unit/test_host_input_classes.py fails when they disagree). One of two:
 #   shared:   another host needs the same value, so the owner types it once per host from the same source.
 #   supplied: a person or a supplier issues the value and the owner types or places it, as before.
-# Unsure is supplied. No input is made on the host: the owner's ruling of 18 Dec 2026 escrows every
-# host secret, and an escrowed value is not generated there.
+# Unsure is supplied. Every key has an escrow copy (the owner's ruling of 18 Dec 2026); the class says
+# where each value comes from today.
 host_inputs_class_by_host:
   edge1:
     monitoring_stack_smtp_username: supplied
@@ -216,8 +216,8 @@ host_inputs_class_by_host:
     backup_restore_state_copy_tenant_region: supplied
     backup_restore_state_copy_tenant_access_key_id: supplied
     control_plane_portal_support_smtp_password: supplied
-    provisioning_controller_host_edge1_jump_user: supplied
-    provisioning_controller_host_edget_jump_user: supplied
+    provisioning_controller_host_edge1_jump_user: shared
+    provisioning_controller_host_edget_jump_user: shared
     provisioning_controller_host_demo_tenant_owner_email: supplied
     ring_controller_host_ledger_writer_key: supplied
   db1:
