@@ -31,9 +31,11 @@ import json
 import os
 import pwd
 import re
+import sqlite3
 import stat
 import subprocess  # noqa: S404 (the one place a command is started, argument list only)
 import sys
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -501,6 +503,25 @@ BACKUP_FAILED_FILE: Final = f"{BACKUP_METRICS_DIR}/control_plane_backup_failed.p
 # The 90-day uptime report the status page's collector writes on ops1 (`ansible/roles/status_page`,
 # `report --out`). One exact path; a test pins it to the collector's `_publish` target.
 STATUS_UPTIME_REPORT_FILE: Final = "/var/lib/branchleft/status-uptime/report.json"
+# The mail spool's queue: the shim's SQLite store, in the named volume the mail-spool stack mounts
+# at /data. Read by the sqlite3 module in read-only mode, never through a shell. Only the counts of
+# undelivered recipients and the age of the oldest one are printed.
+SPOOL_DB_PATH: Final = "/var/lib/docker/volumes/branchleft-mail-spool-data/_data/spool.sqlite"
+SPOOL_TABLES: Final[tuple[str, ...]] = ("queue_batches", "queue_recipients")
+SPOOL_UNDELIVERED: Final[tuple[str, ...]] = ("pending", "held", "failed")
+SPOOL_UNDRAINED: Final[tuple[str, ...]] = ("pending", "held")
+SPOOL_SECONDS_PER_HOUR: Final = 3600
+# The two fixed queries: the count of each undelivered status, and the creation time of the oldest
+# batch that still has a recipient to drain (the store's own `oldestUndrainedAgeSeconds` reads it).
+SPOOL_COUNT_SQL: Final = (
+    "SELECT status, COUNT(*) FROM queue_recipients"
+    " WHERE status IN ('pending', 'held', 'failed') GROUP BY status"
+)
+SPOOL_OLDEST_SQL: Final = (
+    "SELECT MIN(queue_batches.created_at) FROM queue_recipients"
+    " INNER JOIN queue_batches ON queue_batches.batch_id = queue_recipients.batch_id"
+    " WHERE queue_recipients.status IN ('pending', 'held')"
+)
 # The age public key the `host_age_identity` role publishes (ansible/roles/host_age_identity). It is
 # public by design; the role's defaults hold the same path, and a test pins the two together.
 HOST_AGE_PUBLIC_FILE: Final = "/etc/branchleft/host-age.pub"
@@ -774,8 +795,15 @@ class CaddyConfig:
     words, the image id and digests; the file is hashed and never opened for printing."""
 
 
+@dataclass(frozen=True)
+class SpoolQueue:
+    """The mail spool's queue: the count of recipients in each undelivered status and the age of the
+    oldest one not yet drained. One fixed file (`SPOOL_DB_PATH`), opened read-only; nothing else."""
+
+
 Step = (
     CaddyConfig
+    | SpoolQueue
     | Run
     | EachContainer
     | NamedContainers
@@ -1228,6 +1256,9 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # ops1: the 90-day uptime report's state, window, endpoint count and the lowest and highest
     # uptime and coverage across its endpoints. Its names are never printed.
     "status-uptime": (Fact("status-uptime"),),
+    # The mail spool's undelivered recipients by status, and the age in whole hours of the oldest
+    # recipient still to be drained (`spool_queue_summary`). One fixed file, no argument.
+    "mail-spool-queue": (SpoolQueue(),),
     # Memory, swap and the three filesystems' totals and free space, from `FACT_FILES["resources"]`.
     # One named read, no command and no input.
     # The portal database's settings, placement and history read (`fmt_portal_settings`): whether
@@ -1333,6 +1364,8 @@ def assert_read_only(step: Step) -> None:
     elif isinstance(step, EachImage):
         if step.format not in IMAGE_REVISION_FORMATS:
             raise NotReadOnly("image-format-not-allowed")
+    elif isinstance(step, SpoolQueue):
+        pass  # no field: the one fixed file, opened read-only by `spool_queue_summary`
     elif isinstance(step, Fact):
         if step.name not in FACT_FILES:
             raise NotReadOnly("fact-not-on-the-list")
@@ -2114,6 +2147,13 @@ _BACKUP_STATUS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "backup_failed_after_last_ship": _BOOL,
 }
 
+_SPOOL_QUEUE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "mail_spool_state": _enum("ok", "absent", "unreadable", "not-regular"),
+    "mail_spool_pending": _INT,
+    "mail_spool_held": _INT,
+    "mail_spool_failed": _INT,
+    "mail_spool_oldest_undrained_hours": _INT_OR_NONE,
+}
 _STATUS_UPTIME_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "status_uptime_state": _enum(*READ_STATUS, "malformed"),
     "status_uptime_generated": _TS,
@@ -2558,6 +2598,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     ),
     "backup-status": _schema(_BACKUP_STATUS_SCHEMA),
     "status-uptime": _schema(_STATUS_UPTIME_SCHEMA),
+    "mail-spool-queue": _schema(_SPOOL_QUEUE_SCHEMA),
     "portal-settings": _schema(_PORTAL_SETTINGS_SCHEMA),
     "portal-db-look": _schema(_PORTAL_DB_LOOK_SCHEMA),
     "resources": _schema(_RESOURCES_SCHEMA),
@@ -3167,6 +3208,10 @@ class Files:
         3 not a regular file, 4 too large. The image name in the line is never kept."""
         return _pin_digest(path)
 
+    def spool_queue(self) -> Raw:
+        """The mail spool's queue summary (`spool_queue_summary`) for the one fixed file."""
+        return spool_queue_summary(SPOOL_DB_PATH)
+
     def registry_config(self, path: str) -> Raw:
         """The size of one allowed docker client configuration; it is not opened (see `pin`)."""
         return _registry_file(path)
@@ -3189,6 +3234,48 @@ def _read_small(path: str, limit: int) -> Raw | str:
         return Path(path).read_bytes().decode("utf-8", errors="replace")
     except OSError:
         return Raw(2)
+
+
+def spool_queue_summary(path: str, now: Callable[[], float] = time.time) -> Raw:
+    """The mail spool's queue as `ok` then the pending, held and failed counts and the oldest
+    undrained recipient's age in whole hours (`none` for no undrained recipient). Otherwise the
+    state word alone: `absent`, `not-regular` or `unreadable`. A file that is not a spool with the
+    two queue tables is `unreadable`, never zero. The database is opened read-only; no row is read
+    except as a count, a status word or a batch's creation time."""
+    try:
+        info = Path(path).lstat()
+    except FileNotFoundError:
+        return Raw(0, ("absent",))
+    except OSError:
+        return Raw(0, ("unreadable",))
+    if not stat.S_ISREG(info.st_mode):
+        return Raw(0, ("not-regular",))
+    uri = f"{Path(path).as_uri()}?mode=ro"
+    try:
+        connection = sqlite3.connect(uri, uri=True, timeout=5)
+    except sqlite3.Error:
+        return Raw(0, ("unreadable",))
+    try:
+        with connection:
+            found = connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (?, ?)",
+                SPOOL_TABLES,
+            ).fetchall()
+            if {row[0] for row in found} != set(SPOOL_TABLES):
+                return Raw(0, ("unreadable",))
+            by_status = dict(connection.execute(SPOOL_COUNT_SQL).fetchall())
+            oldest_row = connection.execute(SPOOL_OLDEST_SQL).fetchone()
+    except sqlite3.Error:
+        return Raw(0, ("unreadable",))
+    finally:
+        connection.close()
+    oldest = oldest_row[0] if oldest_row else None
+    if oldest is None:
+        age = "none"
+    else:
+        age = str(max(0, int((now() - float(oldest)) // SPOOL_SECONDS_PER_HOUR)))
+    counts = [str(int(by_status.get(status, 0))) for status in SPOOL_UNDELIVERED]
+    return Raw(0, ("ok", *counts, age))
 
 
 def _pin_digest(path: str) -> Raw:
@@ -3357,6 +3444,8 @@ def run_step(step: Step, runner: Runner, files: Files) -> Raw:
         return files.media_trees()
     if isinstance(step, ExportManifest):
         return files.export_manifest()
+    if isinstance(step, SpoolQueue):
+        return files.spool_queue()
     return files.names(step.directory)
 
 
@@ -5411,6 +5500,24 @@ def fmt_file_stat(out: Out, results: Sequence[Raw]) -> None:
         out.put(f"{prefix}_sha256", digest)
 
 
+def fmt_mail_spool_queue(out: Out, results: Sequence[Raw]) -> None:
+    """The mail spool's queue: the state word, and only when it is `ok` the pending, held and failed
+    counts and the oldest undrained recipient's age in whole hours (or `none`). Any other state
+    prints that word alone, so an unreadable queue never reads as zero or as all clear."""
+    lines = results[0].lines
+    state = lines[0] if lines else "unreadable"
+    if state == "ok" and len(lines) != 5:
+        state = "unreadable"
+    out.put("mail_spool_state", _pick(state, ("ok", "absent", "not-regular"), "unreadable"))
+    if state != "ok":
+        return
+    pending, held, failed, age = lines[1:]
+    out.put("mail_spool_pending", pending)
+    out.put("mail_spool_held", held)
+    out.put("mail_spool_failed", failed)
+    out.put("mail_spool_oldest_undrained_hours", age)
+
+
 def fmt_status_uptime(out: Out, results: Sequence[Raw]) -> None:
     """The 90-day report's state, window and the lowest and highest figures across its endpoints.
 
@@ -5474,6 +5581,7 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "controller-pass": fmt_controller_pass,
     "backup-status": fmt_backup_status,
     "status-uptime": fmt_status_uptime,
+    "mail-spool-queue": fmt_mail_spool_queue,
     "portal-settings": fmt_portal_settings,
     "portal-db-look": fmt_portal_db_look,
     "resources": fmt_resources,
