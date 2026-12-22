@@ -9,7 +9,7 @@ import argparse
 import json
 import re
 import sys
-from collections.abc import Collection, Iterator, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from pathlib import Path
 
 import release_steps
@@ -30,6 +30,58 @@ REUSABLE = re.compile(
     r"branchLeft/github-workflows/\.github/workflows/ansible-gated-apply\.yml@v(\d+)\.(\d+)\.(\d+)",
     re.ASCII,
 )
+# The other accepted pin: a full commit id (40 lowercase hex digits), with the release it is named
+# after in a comment on the same line, as ansible-drift-check.yml pins its call. The comment is not
+# in the parsed document, so it is read from the text by PIN_LINE (see pins_of). A signed tag is not
+# required: the owner's merge of the pinned line is the trust.
+COMMIT_REUSABLE = re.compile(
+    r"branchLeft/github-workflows/\.github/workflows/ansible-gated-apply\.yml@([0-9a-f]{40})",
+    re.ASCII,
+)
+PIN_LINE = re.compile(
+    r"^\s*(?:-\s+)?uses:\s*(\S+)\s+#\s*v(\d+)\.(\d+)\.(\d+)\s*$", re.ASCII | re.MULTILINE
+)
+
+
+def pins_of(text: str) -> dict[str, tuple[int, int, int] | None]:
+    """Map each ``uses:`` value of ``text`` that carries a ``# vX.Y.Z`` comment to that release.
+
+    A value named twice with two different releases maps to None, which is refused.
+    """
+    pins: dict[str, tuple[int, int, int] | None] = {}
+    for match in PIN_LINE.finditer(text):
+        uses = match.group(1)
+        major, minor, patch = (int(part) for part in match.group(2, 3, 4))
+        release = (major, minor, patch)
+        pins[uses] = release if pins.get(uses, release) == release else None
+    return pins
+
+
+def read_pins(path: Path) -> dict[str, tuple[int, int, int] | None]:
+    """The pins of ``path``; none when it cannot be read, so a commit pin is then refused."""
+    try:
+        return pins_of(path.read_text(encoding="utf-8"))
+    except OSError:
+        return {}
+
+
+def reusable_version(
+    uses: object, pins: Mapping[str, tuple[int, int, int] | None] | None
+) -> tuple[int, int, int] | None:
+    """The release a call of the gated apply is pinned to; None when the pin is neither form.
+
+    An exact tag names its release itself. A full commit names it only through ``pins``, the
+    comment on its own line; with no ``pins`` given, a commit is refused.
+    """
+    if not isinstance(uses, str):
+        return None
+    tagged = REUSABLE.fullmatch(uses)
+    if tagged is not None:
+        major, minor, patch = (int(part) for part in tagged.groups())
+        return (major, minor, patch)
+    if pins is not None and COMMIT_REUSABLE.fullmatch(uses) is not None:
+        return pins.get(uses)
+    return None
 # See check_delivery.comments.md, block 2.
 MIN_RELEASE = (1, 0, 23)
 # The first release whose plan job runs in the plan-environment input and whose drift check runs in
@@ -286,7 +338,11 @@ def secret_findings(secrets: object) -> list[str]:
     return findings
 
 
-def job_findings(jobs: object, other_environments: frozenset[str]) -> list[str]:
+def job_findings(
+    jobs: object,
+    other_environments: frozenset[str],
+    pins: Mapping[str, tuple[int, int, int] | None] | None = None,
+) -> list[str]:
     """Check the one job is the call of the reusable workflow at an exact tag."""
     declared = as_mapping(jobs)
     if declared is None or sorted(declared) != [JOB]:
@@ -299,13 +355,14 @@ def job_findings(jobs: object, other_environments: frozenset[str]) -> list[str]:
         return [f"job {JOB} must be a mapping, got {declared[JOB]!r}"]
     findings = unexpected(job, JOB_KEYS, f"job {JOB}")
     uses = job.get("uses")
-    pinned = REUSABLE.fullmatch(uses) if isinstance(uses, str) else None
-    if pinned is None:
+    version = reusable_version(uses, pins)
+    if version is None:
         findings.append(
             f"job {JOB} must call ansible-gated-apply.yml of branchLeft/github-workflows at an "
-            f"exact tag vMAJOR.MINOR.PATCH (CI-5), got {uses!r}"
+            f"exact tag vMAJOR.MINOR.PATCH, or at a full commit with its release in a "
+            f"# vMAJOR.MINOR.PATCH comment on the same line (CI-5), got {uses!r}"
         )
-    elif tuple(int(part) for part in pinned.groups()) < max(MIN_RELEASE, PLAN_ENVIRONMENT_RELEASE):
+    elif version < max(MIN_RELEASE, PLAN_ENVIRONMENT_RELEASE):
         floor = ".".join(str(part) for part in max(MIN_RELEASE, PLAN_ENVIRONMENT_RELEASE))
         findings.append(
             f"job {JOB} calls {uses!r}, older than v{floor}, the first release that declares the "
@@ -317,7 +374,11 @@ def job_findings(jobs: object, other_environments: frozenset[str]) -> list[str]:
     return findings
 
 
-def caller_findings(workflow: object, other_environments: frozenset[str]) -> list[str]:
+def caller_findings(
+    workflow: object,
+    other_environments: frozenset[str],
+    pins: Mapping[str, tuple[int, int, int] | None] | None = None,
+) -> list[str]:
     """Return every way ``workflow`` weakens the delivery; none means it is as designed."""
     top = as_mapping(workflow)
     if top is None:
@@ -329,7 +390,7 @@ def caller_findings(workflow: object, other_environments: frozenset[str]) -> lis
             "permissions must be exactly contents: read and actions: read (the plan job "
             f"reads the run record), got {top.get('permissions')!r}"
         )
-    findings.extend(job_findings(top.get("jobs"), other_environments))
+    findings.extend(job_findings(top.get("jobs"), other_environments, pins))
     return findings
 
 
@@ -427,7 +488,7 @@ def check_caller(root: Path) -> list[str]:
     document, problem = load_yaml(root / CALLER)
     if problem is not None:
         return [*findings, problem]
-    return [*findings, *caller_findings(document, others)]
+    return [*findings, *caller_findings(document, others, read_pins(root / CALLER))]
 
 
 # ---- the release workflow (.github/workflows/release.yml) -------------------------------------
@@ -891,15 +952,35 @@ def release_environment_findings(name: str, job: dict[str, object]) -> list[str]
     return []
 
 
-def release_call_findings(name: str, job: dict[str, object]) -> list[str]:
+def call_pin_findings(jobs: dict[str, object]) -> list[str]:
+    """The two calls of the gated apply must carry one pin: one release and one commit for both."""
+    pinned = {
+        str(job.get("uses"))
+        for name in CALL_JOBS
+        if (job := as_mapping(jobs.get(name))) is not None
+    }
+    if len(pinned) > 1:
+        return [
+            f"the two calls of the gated apply ({', '.join(CALL_JOBS)}) must be pinned to the same "
+            f"value, got {sorted(pinned)!r}: a host of one run must not be on another release"
+        ]
+    return []
+
+
+def release_call_findings(
+    name: str,
+    job: dict[str, object],
+    pins: Mapping[str, tuple[int, int, int] | None] | None = None,
+) -> list[str]:
     """Check one call of the gated apply: the pin, the inputs, the secrets and only-hosts."""
     findings = unexpected(job, CALL_JOB_KEYS, f"job {name}")
     uses = job.get("uses")
-    pinned = REUSABLE.fullmatch(uses) if isinstance(uses, str) else None
-    if pinned is None or tuple(int(part) for part in pinned.groups()) < RELEASE_MIN:
+    version = reusable_version(uses, pins)
+    if version is None or version < RELEASE_MIN:
         findings.append(
             f"job {name} must call ansible-gated-apply.yml at an exact tag of v1.7.0 or later "
-            f"(the first with only-hosts and settled_hosts), got {uses!r}"
+            f"(the first with only-hosts and settled_hosts), or at a full commit with its release "
+            f"in a # comment on the same line, got {uses!r}"
         )
     given = as_mapping(job.get("with"))
     if given is None:
@@ -945,11 +1026,15 @@ def release_call_findings(name: str, job: dict[str, object]) -> list[str]:
     return findings
 
 
-def release_job_findings(name: str, job: dict[str, object]) -> list[str]:
+def release_job_findings(
+    name: str,
+    job: dict[str, object],
+    pins: Mapping[str, tuple[int, int, int] | None] | None = None,
+) -> list[str]:
     """Check one job of the release workflow against its own rules."""
     findings: list[str] = []
     if name in CALL_JOBS:
-        findings.extend(release_call_findings(name, job))
+        findings.extend(release_call_findings(name, job, pins))
     else:
         allowed = RUNNER_JOB_KEYS if name == "decide" else RUNNER_JOB_KEYS - {"outputs"}
         findings.extend(unexpected(job, allowed, f"job {name}"))
@@ -1106,7 +1191,11 @@ def cut_token_findings(name: str, job: dict[str, object]) -> list[str]:
     return findings
 
 
-def release_findings(workflow: object, others: frozenset[str]) -> list[str]:
+def release_findings(
+    workflow: object,
+    others: frozenset[str],
+    pins: Mapping[str, tuple[int, int, int] | None] | None = None,
+) -> list[str]:
     """Return every way ``workflow`` is not the release workflow as designed; none means it is."""
     top = as_mapping(workflow)
     if top is None:
@@ -1128,12 +1217,13 @@ def release_findings(workflow: object, others: frozenset[str]) -> list[str]:
         "apply may, so one approval could release both"
         for name in sorted(shared)
     )
+    findings.extend(call_pin_findings(jobs))
     for name in RELEASE_JOBS:
         job = as_mapping(jobs[name])
         if job is None:
             findings.append(f"job {name} must be a mapping")
             continue
-        findings.extend(release_job_findings(name, job))
+        findings.extend(release_job_findings(name, job, pins))
     for name in CUT_JOBS:
         cutting = as_mapping(jobs[name])
         if cutting is not None:
@@ -1215,7 +1305,7 @@ def check_release(root: Path) -> list[str]:
         switch.extend(
             switch_findings(enabled=release_steps.DELIVERY_ENABLED, caller=other, where=where)
         )
-    return [*findings, *release_findings(document, others), *switch]
+    return [*findings, *release_findings(document, others, read_pins(root / RELEASE)), *switch]
 
 
 def app_rule_present(protection_rules: object | None) -> bool:
