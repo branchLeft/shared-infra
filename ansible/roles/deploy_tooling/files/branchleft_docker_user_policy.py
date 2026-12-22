@@ -332,15 +332,17 @@ def apply(settings: Settings) -> None:
         ensure_rule_at("iptables", position, "DOCKER-USER", *rule)
 
     # Written in the reverse of the order the rules must be evaluated in: each insert lands
-    # at position 1, so whichever call runs last is matched first. The two drops go in
-    # before either accept, so neither accept is pushed below them by a later insert.
-    # The decided order is (1) established traffic, (2) db1, (3) drop the rest.
+    # at its position, so whichever call runs last is matched first. The decided order is
+    # (1) established traffic, (2) db1, (3) drop the rest.
+    #
+    # Every accept is written before any drop. A run that stops part-way (a failed probe, a
+    # reboot in the middle of the apply) then leaves the chain with accepts above whatever
+    # drops it has, so established replies still pass and no running site stops answering.
+    # The drops go in under the accepts at the position the accepts leave them.
     #
     # DOCKER-USER sees every forwarded packet on the host, including a tenant's own outbound
     # traffic to the public internet, so the drops name the subnet and the metadata address
     # specifically rather than refusing everything that is not db1.
-    insert(1, "-d", METADATA_ADDRESS, "-j", "DROP")
-    insert(1, "-d", settings.subnet, "-j", "DROP")
 
     # The one destination a Ghost tenant legitimately opens, scoped to TCP and the port
     # MySQL listens on, not merely the address. Skipped entirely when the database host is
@@ -354,6 +356,12 @@ def apply(settings: Settings) -> None:
     # exactly what the drop above matches, and conntrack state is the only thing that tells
     # that reply apart from a tenant-initiated connection to a co-tenant.
     insert(1, *CONNTRACK_REPLIES)
+
+    # The drops, under the accepts: the subnet drop ends above the metadata drop, as the
+    # decided order needs. Position 2 with no database accept, 3 with one.
+    under_accepts = 3 if db_host else 2
+    insert(under_accepts, "-d", METADATA_ADDRESS, "-j", "DROP")
+    insert(under_accepts, "-d", settings.subnet, "-j", "DROP")
 
     # Published ports on the protected address are refused to every source but the gateway.
     # Docker publishes a port with a DNAT, which bypasses INPUT and leaves DOCKER-USER seeing

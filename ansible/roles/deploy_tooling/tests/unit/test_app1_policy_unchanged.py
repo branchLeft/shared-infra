@@ -1,4 +1,4 @@
-"""The policy program and its unit are byte for byte what app1 runs, and the database host reaches
+"""The policy program and its unit are what app1 runs, pinned by digest; the database host reaches
 them only through the input the playbook gives.
 
 The digests are pinned here: a change to either file is a change to what app1 runs, and it has to
@@ -18,7 +18,7 @@ ROLE = Path(__file__).resolve().parents[2]
 FILES = ROLE / "files"
 TEMPLATES = ROLE / "templates"
 
-PROGRAM_SHA256 = "cacf8865c99f6aaf0374b4696173d24ee7b89e5dda303bc603ac1a90397a8727"
+PROGRAM_SHA256 = "14986225e1707bfac5105fc79a4ee30d7f8f72cbc2733b596e7720f8b91198a7"
 UNIT_SHA256 = "93b11b8a84d62d3102d570f1cf61e412807614b0f8d490e3f4f37367e8796e27"
 ESTATE_DB_HOST = "10.20.1.20"
 TENANT_DB_HOST = "10.20.1.200"
@@ -40,6 +40,7 @@ def render(name: str, **values: object) -> str:
 
 class PolicyUnchangedTests(unittest.TestCase):
     def test_the_program_is_the_one_app1_runs(self) -> None:
+        # Changed on purpose: the writes now put every accept before any drop (same final chain).
         self.assertEqual(digest(FILES / "branchleft_docker_user_policy.py"), PROGRAM_SHA256)
 
     def test_the_unit_is_the_one_app1_runs(self) -> None:

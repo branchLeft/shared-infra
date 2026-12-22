@@ -48,15 +48,17 @@ writers of one file. Do not run either script on a host this role manages.
 [`defaults/main.yml`](defaults/main.yml) holds the one default. Ansible checks the
 inputs when the role starts.
 
-| Variable                        | Default          | Meaning                                                                                                                |
-| ------------------------------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `deploy_tooling_host_class`     | none, required   | `app`, `gateway` or `internal`.                                                                                        |
-| `deploy_tooling_policy_variant` | `not_applicable` | `standard` or `protected_no_db`. Required for `app` (the role refuses `not_applicable` there); ignored for the others. |
-| `deploy_tooling_policy_db_host` | none | An IPv4 address the standard variant's one database accept is written for (the playbook gives it; the drop-in carries it to the program). Required for class `app` on `standard` (refused otherwise); empty for `protected_no_db`; ignored for the others. |
+| Variable                        | Default          | Meaning                                                                                                                                                                                                                                                    |
+| ------------------------------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `deploy_tooling_host_class`     | none, required   | `app`, `gateway` or `internal`.                                                                                                                                                                                                                            |
+| `deploy_tooling_policy_variant` | `not_applicable` | `standard` or `protected_no_db`. Required for `app` (the role refuses `not_applicable` there); ignored for the others.                                                                                                                                     |
+| `deploy_tooling_policy_db_host` | none             | An IPv4 address the standard variant's one database accept is written for (the playbook gives it; the drop-in carries it to the program). Required for class `app` on `standard` (refused otherwise); empty for `protected_no_db`; ignored for the others. |
 
-The variant is the role's **expectation**, never an input to the policy program. The
-program decides for itself from the host's own address, and the read-back fails when the
-chain it finds is not the one the variant names.
+The variant is the role's **expectation**. The policy program decides which chain it builds
+from the host's own address, and the read-back fails when the chain it finds is not the one
+the variant names. The database host is different: it is an input. The playbook gives it,
+the role writes it into a systemd drop-in that the program reads from its environment, and
+the read-back and the watch check the chain against the same value.
 
 Nothing is a secret (ANS-16). Everything else the role uses is fixed in
 [`vars/main.yml`](vars/main.yml), each with the reason for it, and an inventory value

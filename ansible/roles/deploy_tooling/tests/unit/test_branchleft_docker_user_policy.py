@@ -351,6 +351,16 @@ class OrderTests(PolicyCase):
         self.assertLess(established, subnet_drop)
         self.assertLess(established, metadata_drop)
 
+    def test_every_accept_is_written_before_any_drop(self) -> None:
+        # A run stopped part-way must not leave drops above the accepts: the replies of
+        # established flows would be dropped until a rerun.
+        self.run_program()
+        calls = self.inserted_into("DOCKER-USER")
+        accepts = [i for i, c in enumerate(calls) if c.endswith("-j ACCEPT")]
+        drops = [i for i, c in enumerate(calls) if c.endswith("-j DROP")]
+        self.assertTrue(accepts and drops)
+        self.assertLess(max(accepts), min(drops))
+
     def test_db1_accept_is_evaluated_before_either_drop(self) -> None:
         self.run_program()
         order = self.final_chain_order()
@@ -882,7 +892,8 @@ class NoAnswerTests(PolicyCase):
         status, err = self.run_in_process("-C DOCKER-USER -d 169.254.169.254")
         self.assertEqual(status, 1)
         self.assertIn("could not learn", err)
-        self.assertEqual(self.inserted(), [])
+        # The accepts are written first, so the database accept may already be in: no drop is.
+        self.assertFalse([c for c in self.inserted() if c.endswith("-j DROP")])
 
     def test_the_chain_probe_that_hangs_refuses_and_inserts_nothing(self) -> None:
         status, err = self.run_in_process("-S DOCKER-USER")
