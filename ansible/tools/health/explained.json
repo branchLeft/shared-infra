@@ -368,27 +368,6 @@
     {
       "host": "appt1",
       "kind": "unit",
-      "name": "branchleft-docker-user-policy.service",
-      "reason": "not delivered on appt1: deploy_tooling installs the policy program and its unit only for deploy_tooling_host_class app, and appt1 is class internal (ansible/playbooks/appt1.yml)",
-      "file": "ansible/roles/deploy_tooling/files/branchleft-docker-user-policy.service"
-    },
-    {
-      "host": "appt1",
-      "kind": "unit",
-      "name": "branchleft-docker-user-watch.service",
-      "reason": "not delivered on appt1: deploy_tooling writes the watch service and timer only for deploy_tooling_host_class app, and appt1 is class internal (ansible/playbooks/appt1.yml)",
-      "file": "ansible/roles/deploy_tooling/templates/branchleft-docker-user-watch.service.j2"
-    },
-    {
-      "host": "appt1",
-      "kind": "unit",
-      "name": "branchleft-docker-user-watch.timer",
-      "reason": "not delivered on appt1: deploy_tooling writes the watch service and timer only for deploy_tooling_host_class app, and appt1 is class internal (ansible/playbooks/appt1.yml)",
-      "file": "ansible/roles/deploy_tooling/templates/branchleft-docker-user-watch.timer.j2"
-    },
-    {
-      "host": "appt1",
-      "kind": "unit",
       "name": "branchleft-nat.service",
       "reason": "off on appt1: the egress_nat role starts branchleft-nat.service only on a host that is a gateway, and appt1 is not one (its role default is off, and appt1's playbook does not turn the gateway on)",
       "file": "ansible/roles/egress_nat/tasks/main.yml"

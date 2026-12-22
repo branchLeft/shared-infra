@@ -140,6 +140,8 @@ UNITS: Final[tuple[str, ...]] = (
     # appt1: the public demo tenant's compose stack (its slot unit). A host without it reads
     # "not-found" and "inactive", as any absent unit does.
     "branchleft-compose@demo-tenant.service",
+    # edge1: the monitoring stack's compose unit (the monitoring_stack role's unit variable).
+    "branchleft-compose@monitoring.service",
     # The app hosts' DOCKER-USER isolation policy, reasserted at boot (the deploy_tooling role's
     # policy unit, `ansible/roles/deploy_tooling/vars/main.yml`). A host without it reads
     # "inactive" or "not-found", as any absent unit does.
@@ -152,6 +154,13 @@ UNITS: Final[tuple[str, ...]] = (
     # to the roles, so a role that adds a unit adds it here too; a failed one prints by name.
     "branchleft-abuse-page.service",
     "branchleft-abuse-page.timer",
+    # app1 and appt1: the break-glass grant's expiry timer and the support-access writer's timer
+    # (the breakglass_grant_host role's units, `vars/main.yml`). Each reads inactive where it is not
+    # installed.
+    "branchleft-break-glass-expire.service",
+    "branchleft-break-glass-expire.timer",
+    "branchleft-break-glass-textfile.service",
+    "branchleft-break-glass-textfile.timer",
     "branchleft-broker-tunnel.service",
     "branchleft-db-binlog-ship.service",
     "branchleft-db-binlog-ship.timer",
@@ -431,11 +440,20 @@ SECRET_STAT_FILES: Final[tuple[tuple[str, str], ...]] = (
     ("control_plane_env", "/etc/branchleft/control-plane.env"),  # ops1
     ("control_plane_masterkey", "/etc/branchleft/control-plane/zitadel-masterkey"),  # ops1
     ("channel_key", "/etc/branchleft/content-safety/channel-signing.key"),  # ops1
+    # ops1: the portal's support mail password, which the owner places and the control_plane role
+    # sets the mode and owner of (`control_plane_portal_support_password_file`).
+    (
+        "portal_support_smtp_password",
+        "/etc/branchleft/control-plane/portal-support/smtp-password",
+    ),  # ops1
     ("db_exporter", "/etc/branchleft/db-exporter.my.cnf"),  # db1
     ("db_tunnel_key", "/etc/branchleft/db-tunnel/id_ed25519"),  # db1
     ("dbt1_env", "/etc/branchleft/dbt1.env"),  # dbt1: owner-placed; the db_t1 role only stats it
     ("edge_env", "/etc/branchleft/edge.env"),  # edge1
+    ("ntfy_pager_env", "/etc/branchleft/ntfy-pager.env"),  # edge1: written by the ntfy_pager role
     ("broker_tunnel_key", "/etc/branchleft/broker-tunnel/id_ed25519"),  # ops1
+    # demo1: the DNS token that pull_trigger's delivery brings, held for one apply (`demo1_build`).
+    ("demo1_dns_token", "/run/pull-trigger-delivery/demo1-dns-token"),  # demo1
 )
 SECRET_STAT_PATHS: Final[frozenset[str]] = frozenset(path for _slug, path in SECRET_STAT_FILES)
 # The only directories a digested file may sit in, and the file names never digested whatever the
@@ -486,6 +504,10 @@ LIST_DIRECTORIES: Final[tuple[str, ...]] = (
     # state. The token's name is not asked for: `SECRET_FILE_NAME` refuses it as a named read, and
     # a listing never prints a name.
     "/var/lib/branchleft/control-plane/journey",
+    # edget: the tenant edge's descriptor directory (`edge_stack`): the count of files only.
+    "/var/lib/branchleft/edge-descriptors",
+    # app1 and appt1: the support-access writer's textfile directory (`breakglass_grant_host`).
+    "/var/lib/branchleft/support-access-exporter",
 )
 # The only files whose lines may be read, and how many of the last lines. Their content is fixed
 # fields written by the pull program, never a secret; even so, only named fields of it are printed.
@@ -514,6 +536,8 @@ EDGE_LIVE_COLOURS_FILE: Final = f"{EDGE_ROUTES_DIR}/live-colours.txt"
 # The paths the file-stat check reads the existence, kind, mode, owner and group names of, and the
 # SHA-256 of a regular file's content (never printed). One exact path each, printed under its
 # prefix. Both are the tenant edge's entry program's (hetzner/edge-t/entry); a test pins them to it.
+# A path whose digest must never print is not listed here: its owner and mode are read by `lstat`
+# under `FACT_FILES["owners"]` instead (the edge's entry grant, and the broker's state root).
 STAT_PATHS: Final[Mapping[str, str]] = {
     "/etc/branchleft/edge-targets.json": "edge_targets",
     "/var/lib/branchleft/edge-descriptors": "edge_descriptors",
@@ -545,13 +569,16 @@ FACT_FILES: Final[Mapping[str, tuple[str, ...]]] = {
     # and the kernel's route tables.
     "resolver": ("/etc/resolv.conf",),
     "routes": ("/proc/net/route", "/proc/net/ipv6_route"),
-    # The owner, group and mode of three paths, by `lstat`: never read. In this order: the website's
-    # failure counter volume directory, the counter file in it (app1), and the slot wrapper's lock
-    # directory (demo1).
+    # The owner, group and mode of five paths, by `lstat`: never read, never digested. In this
+    # order: the website's failure counter volume directory, the counter file in it (app1), the slot
+    # wrapper's lock directory (demo1), the broker's state root (`broker_deploy`), and the edge's
+    # entry grant on edget (`edge_entry`, its sudoers file).
     "owners": (
         "/var/lib/docker/volumes/website_contact-metrics/_data",
         "/var/lib/docker/volumes/website_contact-metrics/_data/contact-send-failures.count",
         "/run/branchleft",
+        "/var/lib/branchleft",
+        "/etc/sudoers.d/edge-entry",
     ),
     # The jump hosts' one key file (the ci_jump role's `ci_jump_key_file`): public key lines with
     # their forwarding options. Read for the controller's line alone, by key fingerprint, and only
@@ -749,6 +776,13 @@ class ExportManifest:
 
 
 @dataclass(frozen=True)
+class TenantRouterUnits:
+    """Each claimed tenant's router unit, by position: its systemd properties and the closed reason
+    its journal gives. The uid, unit name and every journal message are read to ask and to match,
+    and never printed."""
+
+
+@dataclass(frozen=True)
 class TenantRouters:
     """The tenant health routers: whether the router unit is installed, then one line per claimed
     tenant (its uid, app port and the status word of its `/healthz`). Read to count; never
@@ -791,6 +825,7 @@ Step = (
     | Pin
     | RegistryConfig
     | Answer
+    | TenantRouterUnits
     | TenantRouters
     | TenantColours
     | NodeEnv
@@ -884,6 +919,11 @@ DEMO_FAMILY_WORDS: Final[tuple[str, ...]] = ("v4", "v6")
 # The policy program the deploy_tooling role installs, and the checks module the watch installs
 # beside it. The verdict is that module's own check, so there is one definition of "in place".
 POLICY_PROGRAM_PATH: Final = "/usr/local/sbin/branchleft-docker-user-policy"
+# The settings file the program reads its database host from (the role writes it on class app).
+# Absent on a host that was never told one: the program then takes its literal. The value is the
+# file's one line, an IPv4 address, or empty for no database accept (the protected variant).
+POLICY_DB_HOST_FILE_PATH: Final = "/etc/branchleft/policy-db-host"
+POLICY_DB_HOST_VALUE: Final = re.compile(r"[0-9.]*")
 CHAIN_MODULE_PATH: Final = "/usr/local/lib/deploy_tooling_chain.py"
 CHAIN_MODULE_NAME: Final = "deploy_tooling_chain"
 POLICY_TEXT_LIMIT: Final = 65536
@@ -1060,6 +1100,8 @@ SHOW_PROPERTY_FLAG: Final = (
 SANDBOX_PROPERTY_FLAG: Final = (
     "--property=ProtectSystem,ReadWritePaths,ReadOnlyPaths,NeedDaemonReload"
 )
+# One tenant router unit's state, restarts and exit status (`_tenant_show`).
+TENANT_UNIT_PROPERTY_FLAG: Final = "--property=ActiveState,SubState,Result,NRestarts,ExecMainStatus"
 
 
 def _show(unit: str) -> tuple[str, ...]:
@@ -1068,6 +1110,16 @@ def _show(unit: str) -> tuple[str, ...]:
 
 def _show_sandbox(unit: str) -> tuple[str, ...]:
     return (SYSTEMCTL, "show", "--no-pager", SANDBOX_PROPERTY_FLAG, unit)
+
+
+def _tenant_show(unit: str) -> tuple[str, ...]:
+    return (SYSTEMCTL, "show", "--no-pager", TENANT_UNIT_PROPERTY_FLAG, unit)
+
+
+def _tenant_journal(unit: str) -> tuple[str, ...]:
+    return (
+        JOURNALCTL, "-u", unit, "-n", str(TENANT_JOURNAL_LINES), "--no-pager", "-o", "short-iso",
+    )  # fmt: skip
 
 
 IMAGE_LS_ARGV: Final = (DOCKER, "image", "ls", "--digests", "--no-trunc", "--format", IMAGE_FORMAT)
@@ -1148,6 +1200,9 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
         TenantRouters(),
         TenantColours(),
     ),
+    # The tenant health routers, one unit per claimed tenant (by position, never by uid): its
+    # systemd state and restarts, and the closed reason its journal gives. Read only.
+    "tenant-routers": (TenantRouterUnits(),),
     # The containers, and the Docker server's version.
     "containers": (Run((DOCKER, "ps", "--format", PS_FORMAT)), Run(DOCKER_VERSION_ARGV)),
     # Image, image id, state and health of each running container; then the named volumes of the
@@ -1284,6 +1339,7 @@ _SYSTEMCTL_FLAGS: Final[frozenset[str]] = frozenset(
         "--timestamp=utc",
         SHOW_PROPERTY_FLAG,
         SANDBOX_PROPERTY_FLAG,
+        TENANT_UNIT_PROPERTY_FLAG,
     }
 )
 _JOURNAL_FLAGS: Final[frozenset[str]] = frozenset(
@@ -1350,6 +1406,10 @@ def assert_read_only(step: Step) -> None:
     elif isinstance(step, RegistryConfig):
         if step.path not in REGISTRY_CONFIG_PATHS:
             raise NotReadOnly("registry-config-path-not-allowed")
+    elif isinstance(step, TenantRouterUnits):
+        # No input: each router's unit is named by a uid read from the register, and its commands
+        # are checked where they are built (`_tenant_router_units`).
+        return
     elif isinstance(step, Answer):
         if step.slot not in SLOT_NAMES or step.colour not in COLOURS:
             raise NotReadOnly("answer-not-a-slot-and-colour-of-the-table")
@@ -1405,7 +1465,11 @@ def _assert_systemctl(args: Sequence[str]) -> None:
     for word in args[1:]:
         if word not in _SYSTEMCTL_FLAGS and not UNIT_NAME.fullmatch(word):
             raise NotReadOnly("systemctl-argument-not-allowed")
-        if UNIT_NAME.fullmatch(word) and word not in ALL_UNITS:
+        if (
+            UNIT_NAME.fullmatch(word)
+            and word not in ALL_UNITS
+            and not TENANT_ROUTER_UNIT_RE.fullmatch(word)
+        ):
             raise NotReadOnly("unit-not-on-the-list")
 
 
@@ -1434,7 +1498,10 @@ def _assert_journalctl(args: Sequence[str]) -> None:
     if len(args) < 4 or args[0] not in ("-u", "-t") or args[2] != "-n":
         raise NotReadOnly("journalctl-takes-u-unit-or-t-ident-then-n-n")
     selector, name, count = args[0], args[1], args[3]
-    if selector == "-u" and (not UNIT_NAME.fullmatch(name) or name not in UNITS):
+    if selector == "-u" and (
+        not UNIT_NAME.fullmatch(name)
+        or (name not in UNITS and not TENANT_ROUTER_UNIT_RE.fullmatch(name))
+    ):
         raise NotReadOnly("unit-not-on-the-list")
     if selector == "-t" and (not IDENT_NAME.fullmatch(name) or name not in IDENTS):
         raise NotReadOnly("identifier-not-on-the-list")
@@ -1672,6 +1739,26 @@ TENANT_BIND_NETWORKS: Final[tuple[ipaddress.IPv4Network, ...]] = (
 )
 TENANT_STATE_WORDS: Final = ("not-wired", "no-register", "no-bind", "bind-refused", "ok", "error")
 TENANT_NOT_PROBED: Final = "not-probed"
+# One router's unit, by the uid the register allocated (30000 to 30999, the role's own range). The
+# unit name is read to match and to ask systemd; it is never printed.
+TENANT_UNIT_UID: Final = re.compile(r"30[0-9]{3}")
+TENANT_ROUTER_UNIT_RE: Final = re.compile(r"branchleft-tenant-health@30[0-9]{3}\.service")
+TENANT_JOURNAL_LINES: Final = 60
+# The reason a router's journal gives, in closed words. The exception is the Python class name
+# alone (never its message), and only when it is not secret-like; a secret-like name is `redacted`.
+TENANT_ERROR_CLASSES: Final = ("exit-code", "signal", "timeout", "none", "other")
+TENANT_EXIT_CODE: Final = re.compile(r"Main process exited, code=(exited|killed|dumped), status=")
+TENANT_EXCEPTION_NAME: Final = re.compile(r"([A-Za-z_][A-Za-z0-9_.]{0,127})(?::|\Z)")
+TENANT_EXCEPTION_SUFFIX: Final = ("Error", "Exception", "Interrupt", "Exit")
+# A word that looks like a secret: a secret, token, password, credential or key marker, or a long
+# run with a digit in it (an identifier, a digest). Matched words print as `redacted`.
+SECRET_LIKE: Final = re.compile(
+    r"(?i)secret|token|passw|credential|bearer|private|api_?key|cookie|dsn|auth"
+    r"|(?=[A-Za-z0-9+/_-]*\d)[A-Za-z0-9+/_-]{20,}"
+)
+TENANT_EXCEPTION_WORDS: Final = re.compile(
+    r"[A-Za-z_][A-Za-z0-9_]{0,63}(?:Error|Exception|Interrupt|Exit)|none|redacted|other"
+)
 # The source of each accepted ssh login, by kind of address (a count per kind; never an address).
 SOURCE_CLASSES: Final = ("private", "loopback", "public", "link_local", "other")
 # The owner verb's result lines of the app host's entry point, and the word that says why: the
@@ -1868,7 +1955,13 @@ def _dir_schema(prefix: str) -> dict[str, re.Pattern[str]]:
 _DIGEST_SCHEMA: Final = {f"sha256_{name}": _SHA256 for name in DIGEST_FIELDS.values()}
 _EXPORT_DIGEST_SCHEMA: Final = {f"sha256_{name}": _SHA256 for name in EXPORT_DIGEST_FIELDS.values()}
 _EXPORT_COMMIT_SCHEMA: Final = {EXPORT_COMMIT_FIELD: _COMMIT}
-_OWNER_PREFIXES: Final = ("counter_volume", "counter_file", "run_branchleft_dir")
+_OWNER_PREFIXES: Final = (
+    "counter_volume",
+    "counter_file",
+    "run_branchleft_dir",
+    "state_root",
+    "sudoers_edge_entry",
+)
 _OWNERS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     **{f"{prefix}_state": _enum(*DIR_STATE) for prefix in _OWNER_PREFIXES},
     **{f"{prefix}_kind": _enum(*PATH_KIND) for prefix in _OWNER_PREFIXES},
@@ -2315,6 +2408,18 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "timers_exit": _INT,
         },
     ),
+    "tenant-routers": _schema(
+        {
+            "tenant_routers_units": _INT,
+            "tenant_router_#_active": _enum(*UNIT_ACTIVE, "unknown"),
+            "tenant_router_#_sub": _enum(*UNIT_SUB, OTHER),
+            "tenant_router_#_result": _enum(*UNIT_RESULT, OTHER),
+            "tenant_router_#_restarts": _INT_OR_NONE,
+            "tenant_router_#_exec_status": _INT_OR_NONE,
+            "tenant_router_#_error_class": _enum(*TENANT_ERROR_CLASSES),
+            "tenant_router_#_exception": TENANT_EXCEPTION_WORDS,
+        }
+    ),
     "docker-user-chain": _schema(
         {
             "docker_user_listing_exit": _INT,
@@ -2426,6 +2531,8 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
         _dir_schema("control_plane"),
         _dir_schema("run_branchleft"),
         _dir_schema("journey_dir"),
+        _dir_schema("edge_descriptors"),
+        _dir_schema("support_access"),
         _OWNERS_SCHEMA,
     ),
     "listeners": _schema(
@@ -2481,6 +2588,8 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
         {
             "relay_runs_added": _INT,
             "relay_approvals_added": _INT,
+            "relay_runs_removed": _INT,
+            "relay_approvals_removed": _INT,
             "relay_runs_unchanged": _INT,
             "relay_runs_refused": _INT,
             "relay_runs_departures_left_out": _INT,
@@ -2546,6 +2655,8 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "db_entry_refused": _INT,
             "relay_runs_added": _INT,
             "relay_approvals_added": _INT,
+            "relay_runs_removed": _INT,
+            "relay_approvals_removed": _INT,
             "relay_runs_unchanged": _INT,
             "relay_runs_refused": _INT,
             # The owner verb's first and last result on the app host, and the word for why.
@@ -2971,6 +3082,26 @@ class Files:
         word = str(status) if str(status) in ANSWER_WORDS else "other-status"
         return Raw(0, (word,))
 
+    def tenant_router_uids(self) -> Raw:
+        """The uid of each claimed tenant whose marker is well formed, one per line, sorted. Nothing
+        is listed when the router unit is not installed. Read to match; never printed."""
+        if not os.path.lexists(TENANT_ROUTER_UNIT_FILE):
+            return Raw(0)
+        try:
+            names = sorted(os.listdir(TENANT_REGISTER_DIR))
+        except FileNotFoundError:
+            return Raw(0)
+        except OSError:
+            return Raw(2)
+        uids: set[str] = set()
+        for name in names:
+            if not TENANT_MARKER.fullmatch(name):
+                continue
+            claim = _read_claim(os.path.join(TENANT_REGISTER_DIR, name))
+            if claim is not None and TENANT_UNIT_UID.fullmatch(str(claim[0])):
+                uids.add(str(claim[0]))
+        return Raw(0, tuple(sorted(uids)))
+
     def tenant_routers(self) -> Raw:
         """The router state, then one line per claimed tenant: its uid, its app port and the status
         word of its `/healthz` on the router's bind address (`not-probed` when the bind address is
@@ -3347,6 +3478,8 @@ def run_step(step: Step, runner: Runner, files: Files) -> Raw:
         return files.registry_config(step.path)
     if isinstance(step, Answer):
         return files.answer(step.slot, step.colour)
+    if isinstance(step, TenantRouterUnits):
+        return _tenant_router_units(runner, files)
     if isinstance(step, TenantRouters):
         return files.tenant_routers()
     if isinstance(step, TenantColours):
@@ -3603,6 +3736,82 @@ def _timer_next(lines: Sequence[str], timer: str) -> str:
 
 def _properties(raw: Raw) -> dict[str, str]:
     return dict(line.partition("=")[::2] for line in raw.lines if "=" in line)
+
+
+def _journal_reason(text: str) -> tuple[str, str]:
+    """The closed error class and the exception class name of one router's journal, read from the
+    message of each entry. Messages are matched and never printed; only the class name is kept."""
+    error_class, exception = "none", "none"
+    for line in text.splitlines():
+        found = _JOURNAL_LINE.fullmatch(line)
+        if found is None:
+            continue
+        message = found[3].partition(": ")[2]
+        exit_match = TENANT_EXIT_CODE.search(message)
+        if exit_match is not None:
+            error_class = "exit-code" if exit_match[1] == "exited" else "signal"
+        name_match = TENANT_EXCEPTION_NAME.match(message)
+        if name_match is not None:
+            name = name_match[1].rsplit(".", 1)[-1]
+            if name.endswith(TENANT_EXCEPTION_SUFFIX):
+                exception = "redacted" if SECRET_LIKE.search(name) else name
+    return error_class, exception
+
+
+def _tenant_unit_line(show_text: str, journal_text: str) -> str:
+    """One unit's fields joined by `|`, each already a closed word or a count."""
+    props = _properties(Raw(0, tuple(show_text.splitlines())))
+    error_class, exception = _journal_reason(journal_text)
+    restarts = props.get("NRestarts", "")
+    status = props.get("ExecMainStatus", "")
+    return "|".join(
+        (
+            _pick(props.get("ActiveState", ""), UNIT_ACTIVE, "unknown"),
+            _pick(props.get("SubState", ""), UNIT_SUB, OTHER),
+            _pick(props.get("Result", ""), UNIT_RESULT, OTHER),
+            restarts if restarts.isdigit() else "none",
+            status if status.isdigit() else "none",
+            error_class,
+            exception,
+        )
+    )
+
+
+def _tenant_router_units(runner: Runner, files: Files) -> Raw:
+    """One line per claimed tenant's router unit, in uid order (the lines carry no uid)."""
+    uids = files.tenant_router_uids()
+    if uids.code != 0:
+        return Raw(uids.code)
+    lines: list[str] = []
+    for uid in uids.lines:
+        unit = TENANT_ROUTER_UNIT.format(uid=uid)
+        show_argv, journal_argv = _tenant_show(unit), _tenant_journal(unit)
+        _assert_command(show_argv)
+        _assert_command(journal_argv)
+        show_text = runner(show_argv, STEP_SECONDS)[1]
+        journal_text = runner(journal_argv, STEP_SECONDS)[1]
+        lines.append(_tenant_unit_line(show_text, journal_text))
+    return Raw(0, tuple(lines))
+
+
+def fmt_tenant_routers(out: Out, results: Sequence[Raw]) -> None:
+    """Per tenant router unit, by position: active and sub state, result, restarts, exec status,
+    and the closed error class and exception class from its journal. Never a uid, name or message.
+    """
+    units = results[0].lines
+    out.put("tenant_routers_units", str(len(units)))
+    for index, line in enumerate(units, start=1):
+        fields = line.split("|")
+        if len(fields) != 7:
+            continue
+        active, sub, result, restarts, status, error_class, exception = fields
+        out.put(f"tenant_router_{index}_active", active)
+        out.put(f"tenant_router_{index}_sub", sub)
+        out.put(f"tenant_router_{index}_result", result)
+        out.put(f"tenant_router_{index}_restarts", restarts)
+        out.put(f"tenant_router_{index}_exec_status", status)
+        out.put(f"tenant_router_{index}_error_class", error_class)
+        out.put(f"tenant_router_{index}_exception", exception)
 
 
 def fmt_unit_status(out: Out, results: Sequence[Raw]) -> None:
@@ -3972,10 +4181,18 @@ def _directory(out: Out, prefix: str, raw: Raw) -> None:
 
 
 def fmt_etc_branchleft(out: Out, results: Sequence[Raw]) -> None:
-    """The count of entries in five directories, whether they are root-only, and three owners."""
+    """The count of entries in seven directories, whether they are root-only, and three owners."""
     *directories, owners = results
     for prefix, raw in zip(
-        ("etc_branchleft", "secrets_dir", "control_plane", "run_branchleft", "journey_dir"),
+        (
+            "etc_branchleft",
+            "secrets_dir",
+            "control_plane",
+            "run_branchleft",
+            "journey_dir",
+            "edge_descriptors",
+            "support_access",
+        ),
         directories,
         strict=True,
     ):
@@ -4395,6 +4612,9 @@ _DB_ENTRY_RESULT: Final = re.compile(r"\]: (created-undelivered|created|refused)
 _RELAY_ADDED: Final = re.compile(r"\brelay: (\d{1,9}) new approval\(s\) added")
 _RELAY_UNCHANGED: Final = re.compile(r"\brelay: ledger up to date")
 _RELAY_REFUSED: Final = re.compile(r"\brelay refused:")
+_RELAY_REMOVED: Final = re.compile(
+    r"\brelay: (\d{1,9}) approval\(s\) no longer listed removed from the ledger"
+)
 _RELAY_DEPARTURES: Final = re.compile(r"\brelay: (\d{1,9}) departure\(s\) left out of the ledger")
 
 
@@ -4458,18 +4678,23 @@ def _db_entry_results(out: Out, raw: Raw) -> None:
 
 
 def _relay_results(out: Out, raw: Raw) -> None:
-    """Count the approvals relay's runs: those that added approvals, changed nothing, refused."""
+    """Count the approvals relay's runs: those that added approvals, removed approvals, changed
+    nothing, refused."""
     texts = [text for _, text in _journal_entries(raw)]
     added = [int(m[1]) for text in texts if (m := _RELAY_ADDED.search(text))]
     out.put("relay_runs_added", sum(1 for number in added if number > 0))
     out.put("relay_approvals_added", sum(added))
+    removed = [int(m[1]) for text in texts if (m := _RELAY_REMOVED.search(text))]
+    out.put("relay_runs_removed", sum(1 for number in removed if number > 0))
+    out.put("relay_approvals_removed", sum(removed))
     out.put("relay_runs_unchanged", sum(1 for text in texts if _RELAY_UNCHANGED.search(text)))
     out.put("relay_runs_refused", sum(1 for text in texts if _RELAY_REFUSED.search(text)))
 
 
 def fmt_journal_relay(out: Out, results: Sequence[Raw]) -> None:
-    """The approvals relay's journal as the usual counts, its add, unchange and refusal counts, and
-    how many departures it left out of the ledger (counts only; no slug or approval is read)."""
+    """The approvals relay's journal as the usual counts, its add, removal, unchange and refusal
+    counts, and how many departures it left out of the ledger (counts only; no slug or approval is
+    read)."""
     raw = results[0]
     _journal(out, "journal_relay", raw)
     _relay_results(out, raw)
@@ -4939,6 +5164,24 @@ def _load_chain_checks() -> ModuleType | None:
     return module
 
 
+def _with_told_db_host(literals: object, checks: ModuleType) -> object:
+    """The program's literals, with the database host its settings file names, when it names one.
+
+    The program takes the file's value over its own literal, so the chain must carry that value.
+    Absent, unreadable or not an address: the literal stands, as it does for the program. An empty
+    file is no database accept, as it is for the program.
+    """
+    text = _read_small(POLICY_DB_HOST_FILE_PATH, POLICY_TEXT_LIMIT)
+    if isinstance(text, Raw):
+        return literals
+    told = text.strip()
+    if POLICY_DB_HOST_VALUE.fullmatch(told) is None:
+        return literals
+    fields = dict(vars(literals))
+    fields["db_host"] = told
+    return checks.Literals(**fields)
+
+
 def _docker_user_verdict(listing: Raw) -> tuple[str, str, int, int]:
     """The verdict word, the variant that matched, and the policy and foreign rule counts of
     the DOCKER-USER chain, by the checks module's own `check_chain`. Only words and counts leave."""
@@ -4949,7 +5192,7 @@ def _docker_user_verdict(listing: Raw) -> tuple[str, str, int, int]:
     if listing.code != 0 or checks is None:
         return "cannot-check", "none", 0, 0
     try:
-        literals = checks.read_literals(policy)
+        literals = _with_told_db_host(checks.read_literals(policy), checks)
         table = checks.parse_listing("\n".join(listing.lines) + "\n")
     except Exception:  # noqa: BLE001 (a refusal of the read or the parse is "cannot check")
         return "cannot-check", "none", 0, 0
@@ -5206,7 +5449,7 @@ def _demo_edge(out: Out, raw: Raw) -> None:
 
 
 def _owners(out: Out, raw: Raw) -> None:
-    """Owner, group and mode of the counter volume, the counter file and the lock directory."""
+    """Owner, group and mode of each `FACT_FILES["owners"]` path, by `lstat`; never a digest."""
     for prefix, line in zip(_OWNER_PREFIXES, raw.lines, strict=True):
         state, kind, mode, uid, gid = line.split()
         out.put(f"{prefix}_state", state)
@@ -5454,6 +5697,7 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "delivery": fmt_delivery,
     "units": fmt_units,
     "unit-status": fmt_unit_status,
+    "tenant-routers": fmt_tenant_routers,
     "docker-user-chain": fmt_docker_user_chain,
     "demo-egress-chain": fmt_demo_egress_chain,
     "containers": fmt_containers,

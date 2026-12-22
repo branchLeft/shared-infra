@@ -22,6 +22,7 @@ from check_pins import load_yaml
 from test_ci_watched_paths import parse_watched
 
 ROOT = check_delivery.REPO_ROOT
+COMMITTED_PINS = check_delivery.read_pins(ROOT / check_delivery.RELEASE)
 WORKFLOWS = ROOT / ".github" / "workflows"
 
 
@@ -223,7 +224,7 @@ class ReleaseCallerTests(unittest.TestCase):
     def weakened(self, change: Callable[[dict[str, object]], None]) -> list[str]:
         document = release_document()
         change(document)
-        return check_delivery.release_findings(document, self.others)
+        return check_delivery.release_findings(document, self.others, COMMITTED_PINS)
 
     def assert_names(self, findings: list[str], mechanism: str) -> None:
         self.assertTrue(
@@ -245,8 +246,10 @@ class ReleaseCallerTests(unittest.TestCase):
                     self.assert_names(self.weakened(pin), "exact tag of v1.7.0 or later")
             for ref in ("@v1.7.0", "@v1.8.2"):
 
-                def pin_ok(document: dict[str, object], name: str = name, ref: str = ref) -> None:
-                    set_call_uses(document, name, ref)
+                def pin_ok(document: dict[str, object], ref: str = ref) -> None:
+                    # Both calls move together: the two must carry the same pin.
+                    for call in CALL_JOBS:
+                        set_call_uses(document, call, ref)
 
                 with self.subTest(name=name, ref=ref):
                     self.assertEqual([], self.weakened(pin_ok))
@@ -431,7 +434,9 @@ class OtherEnvironmentNamesTests(unittest.TestCase):
     def test_an_environment_that_releases_another_apply_is_named(self) -> None:
         for claimed in sorted(check_delivery.CLAIMED_ENVIRONMENTS):
             with self.subTest(environment=claimed):
-                found = check_delivery.release_findings(release_document(), frozenset({claimed}))
+                found = check_delivery.release_findings(
+                    release_document(), frozenset({claimed}), COMMITTED_PINS
+                )
                 self.assertTrue(
                     any("so one approval could release both" in item for item in found), found
                 )
@@ -495,7 +500,7 @@ class OtherEnvironmentNamesTests(unittest.TestCase):
             )
             names, findings = check_delivery.environments_used(workflows, "caller.yml")
         self.assertEqual([], findings)
-        found = check_delivery.release_findings(release_document(), names)
+        found = check_delivery.release_findings(release_document(), names, COMMITTED_PINS)
         self.assertTrue(any("so one approval could release both" in item for item in found), found)
 
     def test_the_name_in_any_value_of_another_workflow_is_read(self) -> None:
@@ -595,7 +600,7 @@ class ChosenEnvironmentTests(unittest.TestCase):
             names, findings = check_delivery.environments_used(workflows, "caller.yml")
         self.assertEqual([], findings)
         self.assertIn("ansible-hosts", names)
-        findings = check_delivery.release_findings(release_document(), names)
+        findings = check_delivery.release_findings(release_document(), names, COMMITTED_PINS)
         self.assertTrue(
             any("so one approval could release both" in finding for finding in findings), findings
         )

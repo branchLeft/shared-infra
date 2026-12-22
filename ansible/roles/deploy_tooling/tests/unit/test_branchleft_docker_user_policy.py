@@ -351,6 +351,16 @@ class OrderTests(PolicyCase):
         self.assertLess(established, subnet_drop)
         self.assertLess(established, metadata_drop)
 
+    def test_every_accept_is_written_before_any_drop(self) -> None:
+        # A run stopped part-way must not leave drops above the accepts: the replies of
+        # established flows would be dropped until a rerun.
+        self.run_program()
+        calls = self.inserted_into("DOCKER-USER")
+        accepts = [i for i, c in enumerate(calls) if c.endswith("-j ACCEPT")]
+        drops = [i for i, c in enumerate(calls) if c.endswith("-j DROP")]
+        self.assertTrue(accepts and drops)
+        self.assertLess(max(accepts), min(drops))
+
     def test_db1_accept_is_evaluated_before_either_drop(self) -> None:
         self.run_program()
         order = self.final_chain_order()
@@ -882,7 +892,8 @@ class NoAnswerTests(PolicyCase):
         status, err = self.run_in_process("-C DOCKER-USER -d 169.254.169.254")
         self.assertEqual(status, 1)
         self.assertIn("could not learn", err)
-        self.assertEqual(self.inserted(), [])
+        # The accepts are written first, so the database accept may already be in: no drop is.
+        self.assertFalse([c for c in self.inserted() if c.endswith("-j DROP")])
 
     def test_the_chain_probe_that_hangs_refuses_and_inserts_nothing(self) -> None:
         status, err = self.run_in_process("-S DOCKER-USER")
@@ -1023,6 +1034,68 @@ class SourceTests(unittest.TestCase):
     def test_runs_no_shell(self) -> None:
         text = PROGRAM.read_text(encoding="utf-8")
         self.assertIsNone(re.search(r"shell\s*=\s*True|os\.system|os\.popen", text))
+
+
+class SettingsFileTests(unittest.TestCase):
+    """The settings file the program reads its database host from, and a host without it."""
+
+    def setUp(self) -> None:
+        self._scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(self._scratch.cleanup)
+        self.path = str(Path(self._scratch.name) / "policy-db-host")
+        self.real_lstat = os.lstat
+
+    def _as_root(self, path: str) -> os.stat_result:
+        status = self.real_lstat(path)
+        fields = list(status)
+        fields[stat.ST_UID] = 0
+        fields[stat.ST_GID] = 0
+        return os.stat_result(fields)
+
+    def test_no_file_leaves_the_environment_exactly_as_it_was(self) -> None:
+        # The behaviour every host without the file has, before the file existed: the environment
+        # the unit gives (none of this program's variables) is passed on unchanged, so the program
+        # takes its own literal.
+        environment = {"PATH": "/usr/bin"}
+        got = policy.environment_with_told_host(environment, self.path)
+        self.assertEqual(got, environment)
+        self.assertIsNone(policy.read_settings(got).db_host_override)
+
+    def test_a_file_gives_its_host_and_an_environment_value_wins(self) -> None:
+        Path(self.path).write_text("10.20.1.200\n", encoding="utf-8")
+        with mock.patch.object(os, "lstat", side_effect=self._as_root):
+            got = policy.environment_with_told_host({}, self.path)
+            self.assertEqual(policy.read_settings(got).db_host_override, "10.20.1.200")
+            kept = policy.environment_with_told_host(
+                {policy.ENVIRONMENT_PREFIX + "DB_HOST": "10.20.1.9"}, self.path
+            )
+        self.assertEqual(kept[policy.ENVIRONMENT_PREFIX + "DB_HOST"], "10.20.1.9")
+
+    def test_an_empty_file_is_no_database_accept(self) -> None:
+        Path(self.path).write_text("\n", encoding="utf-8")
+        with mock.patch.object(os, "lstat", side_effect=self._as_root):
+            got = policy.environment_with_told_host({}, self.path)
+        self.assertEqual(policy.read_settings(got).db_host_override, "")
+
+    def test_a_link_is_refused_and_never_followed(self) -> None:
+        target = Path(self._scratch.name) / "elsewhere"
+        target.write_text("10.20.1.200\n", encoding="utf-8")
+        os.symlink(target, self.path)
+        with self.assertRaises(SystemExit):
+            policy.read_told_db_host(self.path)
+
+    def test_a_file_another_account_can_write_is_refused(self) -> None:
+        Path(self.path).write_text("10.20.1.200\n", encoding="utf-8")
+
+        def group_writable(path: str) -> os.stat_result:
+            status = self._as_root(path)
+            fields = list(status)
+            fields[stat.ST_MODE] = stat.S_IFREG | 0o664
+            return os.stat_result(fields)
+
+        with mock.patch.object(os, "lstat", side_effect=group_writable):
+            with self.assertRaises(SystemExit):
+                policy.read_told_db_host(self.path)
 
 
 if __name__ == "__main__":

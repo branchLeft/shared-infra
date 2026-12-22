@@ -470,6 +470,121 @@ class DeliveredFileDigestTests(unittest.TestCase):
                 self.assertEqual(green.read, [], "the secret file was never opened")
 
 
+class ExistingListEntryTests(unittest.TestCase):
+    """The entries added to the existing lists: each is read-only, and each path is the one its role
+    makes. The digests the guard refuses are pinned out, so a later edit that widens a guard to fit
+    one of them fails here."""
+
+    NEW_SECRETS = (
+        "/etc/branchleft/ntfy-pager.env",
+        "/etc/branchleft/control-plane/portal-support/smtp-password",
+        "/run/pull-trigger-delivery/demo1-dns-token",
+    )
+    NEW_STATS = ("/var/lib/branchleft", "/etc/sudoers.d/edge-entry")
+    NEW_DIRECTORIES = (
+        "/var/lib/branchleft/edge-descriptors",
+        "/var/lib/branchleft/support-access-exporter",
+    )
+    NEW_UNITS = (
+        "branchleft-compose@monitoring.service",
+        "branchleft-break-glass-expire.service",
+        "branchleft-break-glass-expire.timer",
+        "branchleft-break-glass-textfile.service",
+        "branchleft-break-glass-textfile.timer",
+    )
+    # Digests planned for these files and refused by the guard: a directory not on the digest list,
+    # or a file the role renders (its digest equals no file on main). Dropped, never widened.
+    REFUSED_DIGESTS = (
+        "/opt/branchleft/edge/crowdsec/scenarios/ghost-admin-login-bruteforce.yaml",
+        "/opt/branchleft/edge/crowdsec/remediation/simulation.yaml",
+        "/usr/local/lib/branchleft/break-glass/break-glass-grant.mjs",
+        "/var/lib/branchleft/backup-worker-exporter/branchleft_slot_image.prom",
+    )
+
+    def test_each_new_entry_passes_its_guard(self) -> None:
+        for path in self.NEW_SECRETS:
+            with self.subTest(path):
+                look.assert_read_only(look.SecretStat(path))
+        for path in self.NEW_STATS:
+            with self.subTest(path):
+                self.assertIn(path, look.FACT_FILES["owners"])
+                look.assert_fact_path(path, "owners")
+        for directory in self.NEW_DIRECTORIES:
+            with self.subTest(directory):
+                look.assert_read_only(look.Names(directory))
+        for unit in self.NEW_UNITS:
+            with self.subTest(unit):
+                self.assertIn(unit, look.UNITS)
+
+    def test_a_planned_digest_the_guard_refuses_stays_refused(self) -> None:
+        for path in self.REFUSED_DIGESTS:
+            with self.subTest(path), self.assertRaises(look.NotReadOnly):
+                look.assert_digest_path(path)
+            with self.subTest(path), self.assertRaises(look.NotReadOnly):
+                look.assert_read_only(look.Digest(path))
+
+    def test_an_unlisted_path_beside_the_new_entries_is_refused(self) -> None:
+        for step in (
+            look.Stat("/var/lib/branchleft/support-access-exporter"),
+            look.Names("/var/lib/branchleft"),
+            look.SecretStat("/etc/branchleft/ntfy-pager.env.bak"),
+        ):
+            with self.subTest(step), self.assertRaises(look.NotReadOnly):
+                look.assert_read_only(step)
+
+    def test_the_new_paths_are_the_roles_paths(self) -> None:
+        def role_value(name: str, file: str, key: str) -> object:
+            text = (ROOT / "ansible/roles" / name / file).read_text(encoding="utf-8")
+            return yaml.safe_load(text)[key]
+
+        pins = (
+            ("demo1_build", "vars/main.yml", "demo1_build_dns_delivered_file", self.NEW_SECRETS[2]),
+            (
+                "monitoring_stack",
+                "vars/main.yml",
+                "monitoring_stack_ntfy_env_file",
+                self.NEW_SECRETS[0],
+            ),
+            (
+                "control_plane",
+                "vars/main.yml",
+                "control_plane_portal_support_password_file",
+                self.NEW_SECRETS[1],
+            ),
+            ("broker_deploy", "defaults/main.yml", "broker_deploy_state_dir", self.NEW_STATS[0]),
+            (
+                "breakglass_grant_host",
+                "vars/main.yml",
+                "breakglass_grant_host_textfile_dir",
+                self.NEW_DIRECTORIES[1],
+            ),
+            (
+                "edge_stack",
+                "vars/main.yml",
+                "edge_stack_entry_descriptor_dir",
+                self.NEW_DIRECTORIES[0],
+            ),
+            ("monitoring_stack", "vars/main.yml", "monitoring_stack_unit", self.NEW_UNITS[0]),
+        )
+        for name, file, key, expected in pins:
+            with self.subTest(key):
+                self.assertEqual(role_value(name, file, key), expected)
+        edge_entry = (ROOT / "ansible/roles/edge_entry/README.md").read_text(encoding="utf-8")
+        self.assertIn(self.NEW_STATS[1], edge_entry)
+
+    def test_no_sudoers_file_is_read_by_the_file_stat_digest(self) -> None:
+        # `file-stat` prints a SHA-256 for every path in STAT_PATHS, so no sudoers grant may be
+        # there.
+        for path in look.STAT_PATHS:
+            with self.subTest(path):
+                self.assertFalse(path.startswith("/etc/sudoers.d/"))
+        # The edge grant is an owner-facts path: lstat only, its digest is in no digest list.
+        self.assertNotIn(self.NEW_STATS[1], look.STAT_PATHS)
+        self.assertNotIn(self.NEW_STATS[1], look.DIGEST_FIELDS)
+        self.assertNotIn(self.NEW_STATS[1], look.EXPORT_DIGEST_FIELDS)
+        self.assertIn(self.NEW_STATS[1], look.FACT_FILES["owners"])
+
+
 def _journal_line(minute: int, ident: str, message: str) -> str:
     return f"2026-12-02T10:{minute:02d}:00+0000 ops1 {ident}[12]: {message}"
 
@@ -510,6 +625,10 @@ RELAY_MESSAGES = (
     "relay: 0 new approval(s) added, 3 already held",
     "relay: ledger up to date, 3 approval(s) held",
     f"relay refused: E-OWNER: {SECRET_PATH}",
+    "relay: 0 new approval(s) added, 2 already held",
+    "relay: 2 approval(s) no longer listed removed from the ledger",
+    "relay: 1 new approval(s) added, 4 already held",
+    "relay: 1 approval(s) no longer listed removed from the ledger",
 )
 RUN_COMPLETE = {
     "status": "complete",
@@ -735,6 +854,8 @@ OWNER_LINES = (
     "present dir 0755 1000 1000",
     "present file 0644 1000 1000",
     "present dir 0755 0 0",
+    "present dir 0755 0 0",
+    "present file 0440 0 0",
 )
 
 
@@ -1214,8 +1335,11 @@ class FieldTests(unittest.TestCase):
 
     def test_the_relay_runs_are_counted_by_what_they_did(self) -> None:
         got = self.fields("controller-pass")
-        self.assertEqual(got["relay_runs_added"], "1")
-        self.assertEqual(got["relay_approvals_added"], "2")
+        # Two runs added (2 and 1 approvals); the removal-only run and the mixed run each removed.
+        self.assertEqual(got["relay_runs_added"], "2")
+        self.assertEqual(got["relay_approvals_added"], "3")
+        self.assertEqual(got["relay_runs_removed"], "2")
+        self.assertEqual(got["relay_approvals_removed"], "3")
         self.assertEqual(got["relay_runs_unchanged"], "1")
         self.assertEqual(got["relay_runs_refused"], "1")
 
@@ -1354,6 +1478,9 @@ class FieldSabotageTests(unittest.TestCase):
                     raw_text += hostile_runner((look.DOCKER, "ps", "--format", "{{.Names}}"), 1)[1]
                 elif isinstance(step, look.Fact):
                     raw_text += "".join(HostileFiles().fact(step.name).lines)
+                elif isinstance(step, look.TenantRouterUnits):
+                    unit = look.TENANT_ROUTER_UNIT.format(uid="30001")
+                    raw_text += hostile_runner(look._tenant_journal(unit), 1)[1]
             # host-age-key's fixture is a public key, not a planted value: not counted here.
             # secret-file-mode reads metadata only (SecretStat), so it has no planted text to find.
             # caddy-config prints only words, the image id and digests; its no-content property is
@@ -2093,6 +2220,11 @@ NEW_FIELDS: dict[str, tuple[str, ...]] = {
         "counter_file_mode",
         "counter_file_owner_uid",
         "run_branchleft_dir_mode",
+        "state_root_state",
+        "state_root_owner_uid",
+        "sudoers_edge_entry_state",
+        "sudoers_edge_entry_mode",
+        "sudoers_edge_entry_owner_uid",
     ),
     "listeners": (
         "default_route_v4_status",
@@ -2547,7 +2679,7 @@ class NewFieldTests(unittest.TestCase):
             def fact(self, name: str) -> look.Raw:
                 if name != "owners":
                     return super().fact(name)
-                return look.Raw(0, (OWNER_LINES[0], "absent none none none none", OWNER_LINES[2]))
+                return look.Raw(0, (OWNER_LINES[0], "absent none none none none", *OWNER_LINES[2:]))
 
         got = _fields("etc-branchleft", Files())
         self.assertEqual(got["counter_file_state"], "absent")
@@ -2629,6 +2761,8 @@ class NamedReadGuardTests(unittest.TestCase):
             "/var/lib/docker/volumes/website_contact-metrics/_data",
             "/var/lib/docker/volumes/website_contact-metrics/_data/contact-send-failures.count",
             "/run/branchleft",
+            "/var/lib/branchleft",
+            "/etc/sudoers.d/edge-entry",
         ),
         "jump-keys": ("/etc/ssh/authorized_keys.d/branchleft-jump",),
         "backup-status": (
@@ -2878,7 +3012,7 @@ class NewFieldSabotageTests(unittest.TestCase):
                     "demo-edge": 2,
                     "routes": 4,
                     "resolver": 2,
-                    "owners": 3,
+                    "owners": 5,
                 }
                 return look.Raw(
                     0, ("ok", junk) * (counts[name] // 2) + (("ok",) * (counts[name] % 2))
@@ -3798,6 +3932,18 @@ RELAY_JOURNAL_MESSAGES = (
     "relay: 1 departure(s) left out of the ledger",
     "relay: ledger up to date, 2 approval(s) held",
     "relay refused: E-ENTRY",
+    "relay: 0 new approval(s) added, 1 already held",
+    "relay: 3 approval(s) no longer listed removed from the ledger",
+    "relay: 1 new approval(s) added, 5 already held",
+    "relay: 2 approval(s) no longer listed removed from the ledger",
+)
+RELAY_REMOVAL_ONLY_MESSAGES = (
+    "relay: 0 new approval(s) added, 2 already held",
+    "relay: 4 approval(s) no longer listed removed from the ledger",
+)
+RELAY_NO_REMOVAL_MESSAGES = (
+    "relay: 2 new approval(s) added, 0 already held",
+    "relay: ledger up to date, 2 approval(s) held",
 )
 
 
@@ -3819,8 +3965,11 @@ class JournalRelayTests(unittest.TestCase):
 
     def test_the_relay_runs_and_departures_are_counted(self) -> None:
         got = _fields("journal-relay", runner=_relay_runner(RELAY_JOURNAL_MESSAGES))
-        self.assertEqual(got["relay_runs_added"], "1")
-        self.assertEqual(got["relay_approvals_added"], "2")
+        # Two runs added (2 and 1 approvals; the 0 run counts nothing). Two runs removed (3 and 2).
+        self.assertEqual(got["relay_runs_added"], "2")
+        self.assertEqual(got["relay_approvals_added"], "3")
+        self.assertEqual(got["relay_runs_removed"], "2")
+        self.assertEqual(got["relay_approvals_removed"], "5")
         self.assertEqual(got["relay_runs_unchanged"], "1")
         self.assertEqual(got["relay_runs_refused"], "1")
         self.assertEqual(got["relay_runs_departures_left_out"], "1")
@@ -3830,6 +3979,18 @@ class JournalRelayTests(unittest.TestCase):
         got = _fields("journal-relay", runner=_relay_runner(RELAY_JOURNAL_MESSAGES[:1]))
         self.assertEqual(got["relay_runs_departures_left_out"], "0")
         self.assertEqual(got["relay_departures_left_out"], "0")
+
+    def test_a_removal_only_run_is_counted_as_removed_and_nothing_else(self) -> None:
+        got = _fields("journal-relay", runner=_relay_runner(RELAY_REMOVAL_ONLY_MESSAGES))
+        self.assertEqual(got["relay_runs_removed"], "1")
+        self.assertEqual(got["relay_approvals_removed"], "4")
+        self.assertEqual(got["relay_runs_added"], "0")
+        self.assertEqual(got["relay_runs_unchanged"], "0")
+
+    def test_a_journal_with_no_removal_line_counts_both_removal_fields_zero(self) -> None:
+        got = _fields("journal-relay", runner=_relay_runner(RELAY_NO_REMOVAL_MESSAGES))
+        self.assertEqual(got["relay_runs_removed"], "0")
+        self.assertEqual(got["relay_approvals_removed"], "0")
 
 
 class JournalHealthTests(unittest.TestCase):
@@ -5880,8 +6041,15 @@ class DockerUserChainTests(unittest.TestCase):
         Path(__file__).resolve().parents[1] / "roles/deploy_tooling/library/deploy_tooling_chain.py"
     )
 
-    def _listing(self, drop: int | None = None, variant: str = "standard") -> str:
-        """The DOCKER-USER listing the policy's own rules give, one rule optionally left out."""
+    def _listing(
+        self, drop: int | None = None, variant: str = "standard", db_host: str | None = None
+    ) -> str:
+        """The DOCKER-USER listing the policy's own rules give, one rule optionally left out.
+
+        db_host, when given, is the database host the chain's accept is written for (the one the
+        settings file gives an app host); without it the program's own literal is used.
+        """
+        import dataclasses
         import importlib.util
 
         spec = importlib.util.spec_from_file_location("deploy_tooling_chain", self.CHECKS)
@@ -5893,6 +6061,8 @@ class DockerUserChainTests(unittest.TestCase):
         sys.modules["deploy_tooling_chain"] = checks
         spec.loader.exec_module(checks)
         literals = checks.read_literals(self.POLICY.read_text(encoding="utf-8"))
+        if db_host is not None:
+            literals = dataclasses.replace(literals, db_host=db_host)
         chain = next(
             item
             for item in checks.policies(literals, variant)
@@ -5904,14 +6074,19 @@ class DockerUserChainTests(unittest.TestCase):
                 lines.append(f"-A DOCKER-USER {checks.render(owned.rule)}")
         return "\n".join(lines) + "\n"
 
-    def _verdict(self, listing: str, code: int = 0) -> dict[str, str]:
+    def _verdict(self, listing: str, code: int = 0, drop_in: str | None = None) -> dict[str, str]:
         def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
             self.assertEqual(tuple(argv), look.DOCKER_USER_ARGV)
             return code, listing
 
+        # Without a settings file named, the check looks at a path that does not exist, so the
+        # program's own literal stands; a test that names one writes it to a temporary file.
         with (
             mock.patch.object(look, "POLICY_PROGRAM_PATH", str(self.POLICY)),
             mock.patch.object(look, "CHAIN_MODULE_PATH", str(self.CHECKS)),
+            mock.patch.object(
+                look, "POLICY_DB_HOST_FILE_PATH", drop_in or "/nonexistent/policy-db-host"
+            ),
         ):
             text = look.run_check("docker-user-chain", runner)
         return dict(line.split(": ", 1) for line in text.splitlines() if ": " in line)
@@ -5934,6 +6109,34 @@ class DockerUserChainTests(unittest.TestCase):
         got = self._verdict(listing)
         self.assertNotEqual(got["docker_user_chain"], "intact")
         self.assertEqual(got["docker_user_chain"], "reopened")
+
+    def test_an_appt1_shaped_host_is_intact_against_its_settings_file(self) -> None:
+        # appt1: the program's literal is the estate's database host, its settings file gives the
+        # tenant ring's, and the chain carries the accept for the tenant host. Judged on the file.
+        with tempfile.TemporaryDirectory() as directory:
+            drop_in = Path(directory) / "policy-db-host"
+            drop_in.write_text("10.20.1.200\n", encoding="utf-8")
+            listing = self._listing(db_host="10.20.1.200")
+            got = self._verdict(listing, drop_in=str(drop_in))
+        self.assertEqual(got["docker_user_chain"], "intact")
+        self.assertEqual(got["docker_user_variant"], "standard")
+
+    def test_an_appt1_shaped_chain_with_no_settings_file_is_reopened(self) -> None:
+        # Without the settings file the check expects the program's literal, so a tenant accept is a
+        # reopened chain: the host would be reported, not passed.
+        got = self._verdict(self._listing(db_host="10.20.1.200"))
+        self.assertEqual(got["docker_user_chain"], "reopened")
+
+    def test_the_settings_file_path_is_the_one_the_role_writes_and_the_program_reads(self) -> None:
+        import yaml
+
+        role = Path(__file__).resolve().parents[1] / "roles" / "deploy_tooling"
+        variables = yaml.safe_load((role / "vars" / "main.yml").read_text(encoding="utf-8"))
+        self.assertEqual(
+            variables["deploy_tooling_policy_db_host_path"], look.POLICY_DB_HOST_FILE_PATH
+        )
+        program = (role / "files" / "branchleft_docker_user_policy.py").read_text(encoding="utf-8")
+        self.assertIn(f'DB_HOST_FILE = "{look.POLICY_DB_HOST_FILE_PATH}"', program)
 
     def test_a_failed_listing_is_cannot_check_and_no_rule_text_is_printed(self) -> None:
         got = self._verdict("", code=1)
@@ -6789,7 +6992,9 @@ class FileStatTests(unittest.TestCase):
             self.by_path = by_path
 
         def file_stat(self, path: str) -> look.Raw:
-            return look.Raw(0, (self.by_path[path],))
+            # A path the test does not set is absent: the later STAT_PATHS entries are read by
+            # their own tests.
+            return look.Raw(0, (self.by_path.get(path, "absent none none none none none"),))
 
     TARGETS = "/etc/branchleft/edge-targets.json"
     DESCRIPTORS = "/var/lib/branchleft/edge-descriptors"
@@ -6797,9 +7002,13 @@ class FileStatTests(unittest.TestCase):
     def run_with(self, targets: str, descriptors: str) -> tuple[str, dict[str, str]]:
         files = self.Lines({self.TARGETS: targets, self.DESCRIPTORS: descriptors})
         raw_out = look.run_check("file-stat", hostile_runner, files)
-        return raw_out, dict(allowed_lines("file-stat", raw_out))
+        return raw_out, {
+            key: value
+            for key, value in allowed_lines("file-stat", raw_out)
+            if key.startswith("edge_")
+        }
 
-    def test_the_check_reads_exactly_the_two_paths(self) -> None:
+    def test_the_check_reads_exactly_the_listed_paths(self) -> None:
         self.assertEqual(set(look.STAT_PATHS), {self.TARGETS, self.DESCRIPTORS})
         self.assertEqual(
             tuple(look.CHECKS["file-stat"]), tuple(look.Stat(path) for path in look.STAT_PATHS)
@@ -6902,6 +7111,131 @@ class FileStatTests(unittest.TestCase):
         ):
             with self.subTest(path=path), self.assertRaises(look.NotReadOnly):
                 look.assert_read_only(look.Stat(path))
+
+
+class TenantRouterUnitTests(unittest.TestCase):
+    """The `tenant-routers` check: per claimed tenant's router unit, by position, its systemd state,
+    restarts and exit status, and the closed reason its journal gives (an error class, and the
+    exception class name alone). Nothing of a uid, a unit name, a port, an address or a message is
+    printed, and a secret-like name prints as `redacted`."""
+
+    UID = "30001"
+    SHOW_UP = (
+        "ActiveState=activating\nSubState=auto-restart\nResult=exit-code\n"
+        "NRestarts=4\nExecMainStatus=1\n"
+    )
+    JOURNAL = (
+        "2026-12-21T11:00:00+0000 appt1 systemd[1]: branchleft-tenant-health@30001.service: "
+        "Main process exited, code=exited, status=1/FAILURE\n"
+        "2026-12-21T11:00:00+0000 appt1 python3[99]: OSError: [Errno 99] Can't assign requested "
+        "address 10.20.30.40:40002 tenant-alpha-customer\n"
+    )
+
+    class Units(look.Files):
+        def __init__(self, uids: tuple[str, ...]) -> None:
+            self.uids = uids
+
+        def tenant_router_uids(self) -> look.Raw:
+            return look.Raw(0, self.uids)
+
+    def _run(self, uids: tuple[str, ...], show: str, journal: str) -> str:
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if "show" in argv:
+                return 0, show
+            return 0, journal
+
+        return look.run_check("tenant-routers", runner, self.Units(uids))
+
+    def test_a_restarting_router_reports_its_state_and_the_closed_reason(self) -> None:
+        got = dict(
+            allowed_lines("tenant-routers", self._run((self.UID,), self.SHOW_UP, self.JOURNAL))
+        )
+        self.assertEqual(got["tenant_routers_units"], "1")
+        self.assertEqual(got["tenant_router_1_active"], "activating")
+        self.assertEqual(got["tenant_router_1_sub"], "auto-restart")
+        self.assertEqual(got["tenant_router_1_result"], "exit-code")
+        self.assertEqual(got["tenant_router_1_restarts"], "4")
+        self.assertEqual(got["tenant_router_1_exec_status"], "1")
+        self.assertEqual(got["tenant_router_1_error_class"], "exit-code")
+        self.assertEqual(got["tenant_router_1_exception"], "OSError")
+
+    def test_nothing_of_the_uid_name_port_address_or_message_is_printed(self) -> None:
+        text = self._run((self.UID,), self.SHOW_UP, self.JOURNAL)
+        for planted in (self.UID, "30001", "40002", "10.20.30.40", "tenant-alpha", "Can't assign"):
+            self.assertNotIn(planted, text)
+
+    def test_a_secret_like_exception_name_prints_as_redacted(self) -> None:
+        journal = "2026-12-21T11:00:00+0000 appt1 python3[9]: SecretAccessError: boom\n"
+        got = dict(allowed_lines("tenant-routers", self._run((self.UID,), self.SHOW_UP, journal)))
+        self.assertEqual(got["tenant_router_1_exception"], "redacted")
+        self.assertNotIn("SecretAccessError", self._run((self.UID,), self.SHOW_UP, journal))
+
+    def test_a_long_digit_bearing_run_in_the_name_is_redacted(self) -> None:
+        journal = "2026-12-21T11:00:00+0000 appt1 python3[9]: Err9f3a8c2d1b7e4a6f0c9d2e1bError: x\n"
+        self.assertNotIn(
+            "Err9f3a8c2d1b7e4a6f0c9d2e1b", self._run((self.UID,), self.SHOW_UP, journal)
+        )
+
+    def test_the_secret_like_check_is_what_redacts_the_name(self) -> None:
+        # Red without the redaction: with the marker list emptied, the same secret-like name prints.
+        journal = "2026-12-21T11:00:00+0000 appt1 python3[9]: SecretAccessError: boom\n"
+        with mock.patch.object(look, "SECRET_LIKE", re.compile(r"(?!)")):
+            text = self._run((self.UID,), self.SHOW_UP, journal)
+        self.assertIn("SecretAccessError", text)
+
+    def test_a_router_with_no_journal_reason_reads_none(self) -> None:
+        got = dict(
+            allowed_lines("tenant-routers", self._run((self.UID,), "ActiveState=active\n", ""))
+        )
+        self.assertEqual(got["tenant_router_1_error_class"], "none")
+        self.assertEqual(got["tenant_router_1_exception"], "none")
+        self.assertEqual(got["tenant_router_1_restarts"], "none")
+
+    def test_no_claim_means_no_unit_lines(self) -> None:
+        got = dict(allowed_lines("tenant-routers", self._run((), "", "")))
+        self.assertEqual(got["tenant_routers_units"], "0")
+        self.assertNotIn("tenant_router_1_active", got)
+
+    def test_only_the_router_unit_form_is_asked_of_systemd_and_the_journal(self) -> None:
+        unit = look.TENANT_ROUTER_UNIT.format(uid=self.UID)
+        look._assert_command(look._tenant_show(unit))
+        look._assert_command(look._tenant_journal(unit))
+        for bad in (
+            "branchleft-tenant-health@root.service",
+            "branchleft-tenant-health@1000.service",
+            "branchleft-tenant-health@300011.service",
+        ):
+            with self.subTest(unit=bad), self.assertRaises(look.NotReadOnly):
+                look._assert_command(look._tenant_journal(bad))
+            with self.subTest(unit=bad), self.assertRaises(look.NotReadOnly):
+                look._assert_command(look._tenant_show(bad))
+
+    def test_the_journal_read_is_bounded(self) -> None:
+        argv = look._tenant_journal(look.TENANT_ROUTER_UNIT.format(uid=self.UID))
+        self.assertLessEqual(int(argv[argv.index("-n") + 1]), look.JOURNAL_MAX_LINES)
+        self.assertNotIn("-f", argv)
+
+    def test_the_register_reader_keeps_only_well_formed_router_uids(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            register = Path(tmp) / "register"
+            register.mkdir()
+            (register / "tenant-alpha.json").write_text('{"uid": 30001, "port": 40000}')
+            (register / "tenant-beta.json").write_text('{"uid": 5, "port": 40000}')
+            unit = Path(tmp) / "unit"
+            unit.write_text("[Unit]\n")
+            with (
+                mock.patch.object(look, "TENANT_REGISTER_DIR", str(register)),
+                mock.patch.object(look, "TENANT_ROUTER_UNIT_FILE", str(unit)),
+            ):
+                raw = look.Files().tenant_router_uids()
+            self.assertEqual(raw.lines, ("30001",))
+            with mock.patch.object(look, "TENANT_ROUTER_UNIT_FILE", str(Path(tmp) / "absent")):
+                self.assertEqual(look.Files().tenant_router_uids().lines, ())
+
+    def test_the_check_is_registered_and_its_fields_are_the_schema(self) -> None:
+        self.assertIn("tenant-routers", look.CHECKS)
+        self.assertIn("tenant-routers", look.FORMATTERS)
+        self.assertIn("tenant-routers", look.SCHEMAS)
 
 
 class TenantRouterLookTests(unittest.TestCase):

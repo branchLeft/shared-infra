@@ -8,6 +8,10 @@ import contextlib
 import io
 import json
 import pathlib
+import re
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -78,12 +82,23 @@ class DestructiveStepsTests(unittest.TestCase):
             guard.destructive_steps(_plan(("delete", _URN_MX1))), [("mx1", "delete")]
         )
 
-    def test_every_replace_flavoured_op_is_destructive(self):
+    def test_an_unknown_op_kind_on_a_protected_type_is_reported(self):
+        # Default deny: a step kind this gate has never seen is destructive
+        # until it is listed as leaving the resource in place.
+        self.assertEqual(
+            guard.destructive_steps(_plan(("zz-unknown-kind", _URN_MX1))),
+            [("mx1", "zz-unknown-kind")],
+        )
+
+    def test_every_destroying_op_on_a_protected_type_is_reported(self):
         for op in (
+            "delete",
             "replace",
             "create-replacement",
             "delete-replaced",
             "read-replacement",
+            "import-replacement",
+            "discard",
             "discard-replaced",
             "remove-pending-replace",
         ):
@@ -91,6 +106,22 @@ class DestructiveStepsTests(unittest.TestCase):
                 self.assertEqual(
                     guard.destructive_steps(_plan((op, _URN_MX1))), [("mx1", op)]
                 )
+
+    def test_every_harmless_op_on_a_protected_type_is_not_reported(self):
+        for op in sorted(guard.HARMLESS_OPS):
+            with self.subTest(op=op):
+                self.assertEqual(guard.destructive_steps(_plan((op, _URN_MX1))), [])
+
+    def test_the_harmless_ops_are_exactly_these_six(self):
+        # Adding a kind here is a reviewed edit: it is the list that lets a
+        # step on a protected type pass unreported.
+        self.assertEqual(
+            guard.HARMLESS_OPS,
+            frozenset({"same", "create", "update", "read", "refresh", "import"}),
+        )
+
+    def test_an_unknown_op_kind_on_an_unprotected_type_is_not_reported(self):
+        self.assertEqual(guard.destructive_steps(_plan(("zz-unknown-kind", _URN_ROUTE))), [])
 
     def test_component_child_is_protected_through_parent_chain(self):
         self.assertEqual(
@@ -254,6 +285,51 @@ class MainTests(unittest.TestCase):
     def test_usage_error_exits_two(self):
         result, _ = self._main(["prog"])
         self.assertEqual(result, 2)
+
+
+class SabotageTests(unittest.TestCase):
+    """Put word matching back in a copy of the script and require the named
+    tests to go red there; the unmodified copy must be green."""
+
+    HERE = pathlib.Path(__file__).resolve().parent
+    SCRIPT = "assert-no-hetzner-deletes.py"
+    COPIED = (SCRIPT, "test_assert_no_hetzner_deletes.py", "script_loader.py")
+    RULE = "        if op in HARMLESS_OPS:\n            continue\n"
+    WORD_MATCHING = (
+        '        if op in HARMLESS_OPS or not any(word in op for word in ("delete", "replace")):\n'
+        "            continue\n"
+    )
+    EXPECTED_RED = {
+        "test_an_unknown_op_kind_on_a_protected_type_is_reported",
+        "test_every_destroying_op_on_a_protected_type_is_reported",
+    }
+
+    def run_copy(self, sabotaged):
+        with tempfile.TemporaryDirectory(prefix="hetzner-deletes-sabotage-") as tmp:
+            for name in self.COPIED:
+                shutil.copy(self.HERE / name, tmp)
+            if sabotaged:
+                target = pathlib.Path(tmp, self.SCRIPT)
+                text = target.read_text(encoding="utf-8")
+                self.assertEqual(text.count(self.RULE), 1, "the rule moved, update the sabotage")
+                target.write_text(text.replace(self.RULE, self.WORD_MATCHING), encoding="utf-8")
+            return subprocess.run(
+                [sys.executable, "-m", "unittest", "test_assert_no_hetzner_deletes.DestructiveStepsTests", "-v"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+    def test_word_matching_turns_the_default_deny_tests_red(self):
+        red = self.run_copy(sabotaged=True)
+        self.assertNotEqual(red.returncode, 0, "word matching stayed green")
+        failed = set(re.findall(r"^(?:FAIL|ERROR): (\w+) \(", red.stderr, re.MULTILINE))
+        self.assertEqual(failed, self.EXPECTED_RED, red.stderr)
+
+    def test_the_unmodified_copy_is_green(self):
+        green = self.run_copy(sabotaged=False)
+        self.assertEqual(green.returncode, 0, green.stderr)
 
 
 if __name__ == "__main__":

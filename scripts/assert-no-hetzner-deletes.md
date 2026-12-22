@@ -32,6 +32,13 @@ a protected type is covered, including the children a component like
 which a name list would miss, because the component derives its children's
 names.
 
+On a protected type the gate denies by default. Six step kinds leave a
+resource in place and pass: `same`, `create`, `update`, `read`, `refresh` and
+`import`. Every other kind is reported, including `discard` (a resource the
+program only read is dropped from Pulumi's state) and any kind a newer Pulumi
+adds. A new harmless kind is added to `HARMLESS_OPS` in a reviewed edit; until
+then the apply stops with the step named.
+
 Two types are deliberately unprotected:
 
 - `hcloud:index/networkRoute:NetworkRoute`. network.ts gives the egress route

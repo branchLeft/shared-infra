@@ -9,7 +9,7 @@
 # host egress reconciler (egress_nat, with the gateway switch left at its default, off: this host
 # is no NAT gateway), the pipeline account and its sudoers rule (ci_login: its key lines stay
 # off until the owner sets them in an owner_vars file), the deploy verifier (deploy_verifier), the deploy wrapper and compose unit
-# (deploy_tooling, class internal: no policy program, set in HOST_PLAY_VARS), the deploy slot keys
+# (deploy_tooling, class app: the DOCKER-USER isolation policy, standard variant, the tenant database host, set in HOST_PLAY_VARS), the deploy slot keys
 # (deploy_slot_keys) and the tenant volume program (tenant_onboarding), which tenant_entry calls,
 # the tenant entry point itself (tenant_entry), and the host's metrics exporter (node_exporter,
 # last, so a disk refusal holds nothing back). The tenant stack itself, the two colours and the
@@ -26,7 +26,12 @@
   gather_facts: false
   vars:
     enrolled_host: appt1
-    deploy_tooling_host_class: internal
+    deploy_tooling_host_class: app
+    deploy_tooling_policy_variant: standard
+    # The tenant ring's database host (TENANTS_HOST_IPS.dbT1): the one destination a tenant's
+    # container may open on the database port. Set here, not defaulted, so the role refuses a
+    # class app host that names none.
+    deploy_tooling_policy_db_host: '10.20.1.200'
     # The host's journal keeps an entry for at most 30 days, inside the 90 days the
     # website's privacy notice states for server logs. Pinned by checks/test_tenant_host_monitoring.py.
     host_baseline_journal_retention_days: 30
