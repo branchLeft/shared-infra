@@ -1,10 +1,7 @@
 ---
 # The role's container-only test (ANS-15). The harness in ansible/harness
 # sets ROLE_TEST_RUN_ID, so the instance name is unique to one run and a
-# destroy can only ever remove this run's container. Molecule's interpolation
-# has no "required variable" form, so when the variable is unset the name
-# falls back to one the Docker daemon rejects: the run fails at create, loudly,
-# instead of sharing a container name with another run.
+# destroy can only ever remove this run's container.
 dependency:
   name: galaxy
   # The harness installs the pinned collections before it starts Molecule.
@@ -13,14 +10,33 @@ driver:
   name: docker
 platforms:
   - name: 'role-test-${ROLE_TEST_RUN_ID:-unset/use-the-harness}'
-    # Pre-built, so that the reference can carry a digest. The digest is the pin
-    # and the tag beside it is only a label that may since have moved to a
-    # newer digest, which is why a bump is a deliberate change.
-    image: python:3.12-slim@sha256:09f7da3bc104798d0afb40bc08d23ab2da20a76130cec1f2ef170848f5d85217
+    # Third-party test base with the same Debian release as the production
+    # hosts, trusted by digest. The digest is the pin; the tag is informational
+    # and may since have moved on. It has sudo, visudo and Python in it. The
+    # scenario does not need systemd, so it sets none of the settings that run
+    # systemd: no cgroup mount, no cgroup namespace mode and no tmpfs. No
+    # privileged mode and no added capabilities.
+    image: geerlingguy/docker-debian13-ansible:latest@sha256:979c0d5e12b0035fff1c46bd4dfd00d67cd82fa48035194f14f32e01c8c02372
+    # Pre-built, so that the reference can carry a digest.
     pre_build_image: true
+    # A plain sleep keeps the container alive so Ansible can run in it, in place of
+    # the image's systemd, which needs a cgroup mount this scenario does not grant.
+    command: sleep infinity
+    # The image declares /sys/fs/cgroup as a volume and this scenario does not
+    # bind-mount it, so Docker makes an anonymous volume for every container
+    # started from the image. Molecule's destroy keeps a container's volumes
+    # unless told otherwise, and an anonymous volume carries no label to find it
+    # by, so each run would leave one behind.
+    keep_volumes: false
     labels:
       branchleft.role-test-run: '${ROLE_TEST_RUN_ID}'
 provisioner:
   name: ansible
+  env:
+    # Every Ansible run of this scenario appends its output to one log on the
+    # controller. Verbosity 1 prints each task's result, so a task that handles a
+    # password and lacks no_log would show it in the log.
+    ANSIBLE_LOG_PATH: '${MOLECULE_EPHEMERAL_DIRECTORY}/ansible.log'
+    ANSIBLE_VERBOSITY: '1'
 verifier:
   name: ansible

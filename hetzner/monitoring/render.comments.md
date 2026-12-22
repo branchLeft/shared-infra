@@ -343,8 +343,8 @@ clock starts, so a person is paged before the 24 hours run out. The series
 exists only while the clock runs: a recorded report removes it, and a
 tier-one freeze never starts one, so neither can fire this rule. Routed
 as the page register's tier-two entry, never to the operational digest.
-Its metric name is a proposed contract, listed under EXTERNAL_METRICS in
-metricCrosscheck.ts, because no producer exports it yet.
+Its metric is written by the upload adapter in branchLeft/ghost-platform, so it is
+listed under EXTERNAL_METRICS in metricCrosscheck.ts, not found in this repo.
 ```
 
 ## Block 32 (above `'    rules:',`)

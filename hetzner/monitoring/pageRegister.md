@@ -125,10 +125,11 @@ warning, never a page (owner ruling 26 Nov): its `edge-ban` entry is dormant, so
 page route names it. Every ban raises it, owned or not, and it reaches the on-host
 mailbox. A ban on any other address is `EdgeBanUnowned`, a warning that goes to email
 and is not registered. While the role is disabled (`EDGE_BAN_OWNER_ENABLED` is `false`),
-`EdgeBanOwnerStale` is routed to the `discard` receiver, not to a page. Each of the other three live Alertmanager entries carries a
-`ruleExemption`: the tier-two safety
-match and the failed-unsafe tenant have no producer yet: the platform is planned to raise them, and nothing does today. The
-reader-facing probe's page is per tenant, which this stack's instance-labelled
+`EdgeBanOwnerStale` is routed to the `discard` receiver, not to a page.
+`TierTwoSafetyMatch` is raised by a `severity: page` rule in the reporting-clock group, so its
+entry carries no exemption. Two live Alertmanager entries carry a `ruleExemption` instead:
+the failed-unsafe tenant has no producer yet, the platform is planned to raise it, and nothing
+does today. The reader-facing probe's page is per tenant, which this stack's instance-labelled
 blackbox probes cannot express. When a rule that raises one of them lands, drop
 that entry's exemption in the same change.
 
