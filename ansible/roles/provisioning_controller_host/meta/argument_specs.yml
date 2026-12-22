@@ -67,3 +67,46 @@ argument_specs:
         default: ''
         description: >-
           db-t1's ssh host key, as above. Pinned for the address 10.20.1.200.
+      provisioning_controller_host_customer_size:
+        type: str
+        default: standard
+        description: >-
+          The customer stack's size for the controller: small, standard or large. Written, and
+          refused by name when wrong, only while the database switch is on.
+      provisioning_controller_host_customer_database_host:
+        type: str
+        default: '{{ provisioning_controller_host_db_t1_address }}'
+        description: >-
+          The host the controller connects to the tenants' database on: db-t1's address by default.
+      provisioning_controller_host_customer_database_port:
+        type: int
+        default: 3306
+        description: >-
+          The tenants' database port, from 1 to 65535.
+      provisioning_controller_host_customer_s3_region:
+        type: str
+        default: ''
+        description: >-
+          The object storage region for the customer stack. Empty until the owner sets it, and
+          refused by name while the database switch is on.
+      provisioning_controller_host_customer_s3_endpoint:
+        type: str
+        default: ''
+        description: >-
+          The object storage https address, with no trailing slash. Empty until set, and refused by
+          name while the database switch is on.
+      provisioning_controller_host_customer_gateway_address:
+        type: str
+        default: ''
+        description: >-
+          The storage gateway's https address with no path. Optional: written only when set.
+      provisioning_controller_host_customer_gateway_region:
+        type: str
+        default: ''
+        description: >-
+          The shared shard's region for gateway media. Optional: written only when set.
+      provisioning_controller_host_customer_media_address:
+        type: str
+        default: ''
+        description: >-
+          The platform's own media https address with no path. Optional: written only when set.
