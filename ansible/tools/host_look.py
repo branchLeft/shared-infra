@@ -944,6 +944,11 @@ DEMO_FAMILY_WORDS: Final[tuple[str, ...]] = ("v4", "v6")
 # The policy program the deploy_tooling role installs, and the checks module the watch installs
 # beside it. The verdict is that module's own check, so there is one definition of "in place".
 POLICY_PROGRAM_PATH: Final = "/usr/local/sbin/branchleft-docker-user-policy"
+# The settings file the program reads its database host from (the role writes it on class app).
+# Absent on a host that was never told one: the program then takes its literal. The value is the
+# file's one line, an IPv4 address, or empty for no database accept (the protected variant).
+POLICY_DB_HOST_FILE_PATH: Final = "/etc/branchleft/policy-db-host"
+POLICY_DB_HOST_VALUE: Final = re.compile(r"[0-9.]*")
 CHAIN_MODULE_PATH: Final = "/usr/local/lib/deploy_tooling_chain.py"
 CHAIN_MODULE_NAME: Final = "deploy_tooling_chain"
 POLICY_TEXT_LIMIT: Final = 65536
@@ -5451,6 +5456,24 @@ def _load_chain_checks() -> ModuleType | None:
     return module
 
 
+def _with_told_db_host(literals: object, checks: ModuleType) -> object:
+    """The program's literals, with the database host its settings file names, when it names one.
+
+    The program takes the file's value over its own literal, so the chain must carry that value.
+    Absent, unreadable or not an address: the literal stands, as it does for the program. An empty
+    file is no database accept, as it is for the program.
+    """
+    text = _read_small(POLICY_DB_HOST_FILE_PATH, POLICY_TEXT_LIMIT)
+    if isinstance(text, Raw):
+        return literals
+    told = text.strip()
+    if POLICY_DB_HOST_VALUE.fullmatch(told) is None:
+        return literals
+    fields = dict(vars(literals))
+    fields["db_host"] = told
+    return checks.Literals(**fields)
+
+
 def _docker_user_verdict(listing: Raw) -> tuple[str, str, int, int]:
     """The verdict word, the variant that matched, and the policy and foreign rule counts of
     the DOCKER-USER chain, by the checks module's own `check_chain`. Only words and counts leave."""
@@ -5461,7 +5484,7 @@ def _docker_user_verdict(listing: Raw) -> tuple[str, str, int, int]:
     if listing.code != 0 or checks is None:
         return "cannot-check", "none", 0, 0
     try:
-        literals = checks.read_literals(policy)
+        literals = _with_told_db_host(checks.read_literals(policy), checks)
         table = checks.parse_listing("\n".join(listing.lines) + "\n")
     except Exception:  # noqa: BLE001 (a refusal of the read or the parse is "cannot check")
         return "cannot-check", "none", 0, 0

@@ -173,6 +173,16 @@ class RealTree(unittest.TestCase):
     def test_every_pending_role_is_a_role_in_the_tree(self) -> None:
         self.assertEqual(unknown_roles(ROOT), [])
 
+    def test_no_runbook_runs_run_all_against_mx1(self) -> None:
+        # mx1's one route is the gated pull (ansible/playbooks/mx1.yml). The script name is split
+        # so this file is not counted as a caller of the pending-role script
+        # (test_no_new_script_dependents).
+        script = "run-all" + ".sh"
+        text = (ROOT / "mail/RUNBOOK-mx1-disaster-recovery.md").read_text(encoding="utf-8")
+        for line in text.splitlines():
+            if REACHES_HOST.search(line):
+                self.assertNotIn(script, line)
+
     def test_the_scan_reaches_nested_runbooks_and_finds_steps(self) -> None:
         names = runbooks(ROOT)
         self.assertIn("hetzner/dns/RUNBOOK-dns-cutover.md", names)

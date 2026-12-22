@@ -11,6 +11,7 @@ import contextlib
 import copy
 import io
 import json
+import re
 import shutil
 import tempfile
 import unittest
@@ -25,6 +26,7 @@ from check_pins import load_yaml
 
 ROOT = check_delivery.REPO_ROOT
 WORKFLOWS = ROOT / ".github" / "workflows"
+COMMITTED_PINS = check_delivery.read_pins(ROOT / check_delivery.RELEASE)
 Change = Callable[[dict[str, object]], None]
 
 
@@ -120,7 +122,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         document = committed()
         if change is not None:
             change(document)
-        return check_delivery.release_findings(document, self.others)
+        return check_delivery.release_findings(document, self.others, COMMITTED_PINS)
 
     def assert_red(self, change: Change, mechanism: str) -> None:
         found = self.findings(change)
@@ -385,7 +387,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
     def test_sabotage_another_workflow_names_a_release_environment(self) -> None:
         for name in ("release-approval", "release-cut", "ansible-hosts", "Release-Cut"):
             others = self.others | {name}
-            found = check_delivery.release_findings(committed(), others)
+            found = check_delivery.release_findings(committed(), others, COMMITTED_PINS)
             self.assertTrue(
                 any("another workflow also runs in the environment" in item for item in found),
                 f"{name}: {found}",
@@ -1147,6 +1149,70 @@ class SwitchBesidePushDeliveryTests(unittest.TestCase):
                 self.assertNotEqual([], check_delivery.check_caller(root))
             with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
                 self.assertEqual([], check_delivery.check_caller(root))
+
+
+COMMIT = "6c83d2b3714d217c3a124966c919c204aabc310c"
+OTHER_COMMIT = "0d8ff34a1b2c3d4e5f60718293a4b5c6d7e8f901"
+
+
+class CommitPinTests(unittest.TestCase):
+    """The gated apply's pin in release.yml: an exact tag, or a full commit with its release in a
+    comment on the same line. Each form is read through check_release on a copy of the workflows."""
+
+    def pinned(self, *refs: str) -> str:
+        """The committed release with its two gated-apply calls given ``refs``, in file order."""
+        text = (ROOT / check_delivery.RELEASE).read_text(encoding="utf-8")
+        found = iter(refs)
+        return re.sub(
+            r"ansible-gated-apply\.yml@[^\n]*",
+            lambda _: "ansible-gated-apply.yml@" + next(found),
+            text,
+        )
+
+    def findings(self, text: str) -> list[str]:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shutil.copytree(WORKFLOWS, root / ".github" / "workflows")
+            (root / check_delivery.RELEASE).write_text(text, encoding="utf-8")
+            return check_delivery.check_release(root)
+
+    def test_the_full_commit_with_its_release_in_a_comment_is_accepted(self) -> None:
+        self.assertEqual([], self.findings(self.pinned(f"{COMMIT} # v2.4.0", f"{COMMIT} # v2.4.0")))
+
+    def test_the_old_exact_tag_is_still_accepted(self) -> None:
+        self.assertEqual([], self.findings(self.pinned("v2.4.0", "v2.4.0")))
+
+    def test_each_refused_form_is_named_in_one_call(self) -> None:
+        refused = (
+            COMMIT,  # a bare commit, no release named
+            f"{COMMIT[:7]} # v2.4.0",  # a short commit
+            f"{COMMIT.upper()} # v2.4.0",  # upper-case hex
+            f"{COMMIT} # v2.4",  # a comment short of a full release
+            f"{COMMIT} # 2.4.0",  # a comment without the v
+            f"{COMMIT} # v2.4.0 extra",  # anything after the release
+            f"{COMMIT} # v1.6.0",  # a comment below the floor
+            "main # v2.4.0",  # a branch name
+            "main",  # a branch name, bare
+        )
+        for ref in refused:
+            for slot in (0, 1):
+                refs = ["v2.4.0", "v2.4.0"]
+                refs[slot] = ref
+                with self.subTest(ref=ref, call=slot):
+                    found = self.findings(self.pinned(*refs))
+                    self.assertTrue(
+                        any("exact tag of v1.7.0 or later" in item for item in found), found
+                    )
+
+    def test_two_calls_pinned_differently_are_refused(self) -> None:
+        for refs in (
+            (f"{COMMIT} # v2.4.0", "v2.4.0"),
+            (f"{COMMIT} # v2.4.0", f"{OTHER_COMMIT} # v2.4.0"),
+            ("v2.4.0", "v2.2.1"),
+        ):
+            with self.subTest(refs=refs):
+                found = self.findings(self.pinned(*refs))
+                self.assertTrue(any("the two calls" in item for item in found), found)
 
 
 class FollowOnCheckTests(unittest.TestCase):

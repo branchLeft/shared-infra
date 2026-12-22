@@ -19,6 +19,27 @@ claim's health port, and the collector's header).
 - Per claim, it writes `/etc/branchleft/tenant-health/<uid>.env` (the app port, the health port
   which is the app port plus two, and the bind address), and it runs
   `branchleft-tenant-health@<uid>.service`.
+- It starts only a router that is not active. A start is reported as a change only when the read a few
+  seconds later finds the router active. A router that is active but not enabled is enabled, not started.
+- A router that is not active a few seconds after its start stops the play at the end of this role. The
+  refusal is the role's last task, so a later role (on appt1, node_exporter) does not run in that release:
+  it keeps its installed version and settings and is never left half changed. Restarts notified before the
+  refusal still run, because the refusal first flushes the handlers. The role records the result as facts only: how many routers are not active
+  and one fixed reason word, chosen by plain text tests over the journal lines read for this start, in a fixed order: `address in use`, `address not available`,
+  `bad setting`, or `reason not named by the journal`. The reason comes from the journal lines of this
+  start alone (the unit's invocation id), so an old line cannot name a new failure.
+- The refusal is raised by `tasks/_refuse.yml`, the role's last include, not by a handler. A handler is
+  flushed by any later role's `flush_handlers` (node_exporter does), so a refusal there would not hold the
+  play. There is one refusal task per reason word, and each name is static and holds the reason, so the
+  release log prints it as `TASK [tenant_health_router : NAME]`, because the log prints the name of a
+  failed task. The refusal's message holds the router's place in the register,
+  its systemd state and the reason, and no tenant uid, unit name, address or journal line. The release
+  goes red for that host with this reason, and the next apply shows the same reason until the router is
+  fixed. This names the cause; it does not cure it.
+- A router that is restarted by the handler gets the same few seconds' wait as one that is started,
+  before its state is read. The wait only makes a read later, never earlier.
+- In check mode nothing is started and nothing is read after a start. A plan reports each start or
+  enable that an apply would make, and does not predict a start that would fail.
 - The unit runs as the claim's own uid (`User=%i`). The register allocated that uid, so no fixed
   uid is used. The router needs no filesystem access, and the unit adds `NoNewPrivileges`,
   `PrivateTmp`, `ProtectSystem=strict` and `ProtectHome`.

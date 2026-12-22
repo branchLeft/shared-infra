@@ -106,6 +106,7 @@
       vars:
         deploy_tooling_host_class: app
         deploy_tooling_policy_variant: standard
+        deploy_tooling_policy_db_host: '10.20.1.20'
 
     # The website's counter volume is made by the first deploy of the stack, which the deploy
     # program does from CI and no role does. The role reads the volume and gives it to the app's user.
