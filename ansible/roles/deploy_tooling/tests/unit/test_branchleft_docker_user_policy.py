@@ -1063,7 +1063,7 @@ class SettingsFileTests(unittest.TestCase):
 
     def test_a_file_gives_its_host_and_an_environment_value_wins(self) -> None:
         Path(self.path).write_text("10.20.1.200\n", encoding="utf-8")
-        with mock.patch.object(policy.os, "lstat", side_effect=self._as_root):
+        with mock.patch.object(os, "lstat", side_effect=self._as_root):
             got = policy.environment_with_told_host({}, self.path)
             self.assertEqual(policy.read_settings(got).db_host_override, "10.20.1.200")
             kept = policy.environment_with_told_host(
@@ -1073,7 +1073,7 @@ class SettingsFileTests(unittest.TestCase):
 
     def test_an_empty_file_is_no_database_accept(self) -> None:
         Path(self.path).write_text("\n", encoding="utf-8")
-        with mock.patch.object(policy.os, "lstat", side_effect=self._as_root):
+        with mock.patch.object(os, "lstat", side_effect=self._as_root):
             got = policy.environment_with_told_host({}, self.path)
         self.assertEqual(policy.read_settings(got).db_host_override, "")
 
@@ -1093,7 +1093,7 @@ class SettingsFileTests(unittest.TestCase):
             fields[stat.ST_MODE] = stat.S_IFREG | 0o664
             return os.stat_result(fields)
 
-        with mock.patch.object(policy.os, "lstat", side_effect=group_writable):
+        with mock.patch.object(os, "lstat", side_effect=group_writable):
             with self.assertRaises(SystemExit):
                 policy.read_told_db_host(self.path)
 
