@@ -140,6 +140,8 @@ UNITS: Final[tuple[str, ...]] = (
     # appt1: the public demo tenant's compose stack (its slot unit). A host without it reads
     # "not-found" and "inactive", as any absent unit does.
     "branchleft-compose@demo-tenant.service",
+    # edge1: the monitoring stack's compose unit (the monitoring_stack role's unit variable).
+    "branchleft-compose@monitoring.service",
     # The app hosts' DOCKER-USER isolation policy, reasserted at boot (the deploy_tooling role's
     # policy unit, `ansible/roles/deploy_tooling/vars/main.yml`). A host without it reads
     # "inactive" or "not-found", as any absent unit does.
@@ -148,6 +150,13 @@ UNITS: Final[tuple[str, ...]] = (
     # to the roles, so a role that adds a unit adds it here too; a failed one prints by name.
     "branchleft-abuse-page.service",
     "branchleft-abuse-page.timer",
+    # app1 and appt1: the break-glass grant's expiry timer and the support-access writer's timer
+    # (the breakglass_grant_host role's units, `vars/main.yml`). Each reads inactive where it is not
+    # installed.
+    "branchleft-break-glass-expire.service",
+    "branchleft-break-glass-expire.timer",
+    "branchleft-break-glass-textfile.service",
+    "branchleft-break-glass-textfile.timer",
     "branchleft-broker-tunnel.service",
     "branchleft-db-binlog-ship.service",
     "branchleft-db-binlog-ship.timer",
@@ -427,11 +436,20 @@ SECRET_STAT_FILES: Final[tuple[tuple[str, str], ...]] = (
     ("control_plane_env", "/etc/branchleft/control-plane.env"),  # ops1
     ("control_plane_masterkey", "/etc/branchleft/control-plane/zitadel-masterkey"),  # ops1
     ("channel_key", "/etc/branchleft/content-safety/channel-signing.key"),  # ops1
+    # ops1: the portal's support mail password, which the owner places and the control_plane role
+    # sets the mode and owner of (`control_plane_portal_support_password_file`).
+    (
+        "portal_support_smtp_password",
+        "/etc/branchleft/control-plane/portal-support/smtp-password",
+    ),  # ops1
     ("db_exporter", "/etc/branchleft/db-exporter.my.cnf"),  # db1
     ("db_tunnel_key", "/etc/branchleft/db-tunnel/id_ed25519"),  # db1
     ("dbt1_env", "/etc/branchleft/dbt1.env"),  # dbt1: owner-placed; the db_t1 role only stats it
     ("edge_env", "/etc/branchleft/edge.env"),  # edge1
+    ("ntfy_pager_env", "/etc/branchleft/ntfy-pager.env"),  # edge1: written by the ntfy_pager role
     ("broker_tunnel_key", "/etc/branchleft/broker-tunnel/id_ed25519"),  # ops1
+    # demo1: the DNS token that pull_trigger's delivery brings, held for one apply (`demo1_build`).
+    ("demo1_dns_token", "/run/pull-trigger-delivery/demo1-dns-token"),  # demo1
 )
 SECRET_STAT_PATHS: Final[frozenset[str]] = frozenset(path for _slug, path in SECRET_STAT_FILES)
 # The only directories a digested file may sit in, and the file names never digested whatever the
@@ -482,6 +500,10 @@ LIST_DIRECTORIES: Final[tuple[str, ...]] = (
     # state. The token's name is not asked for: `SECRET_FILE_NAME` refuses it as a named read, and
     # a listing never prints a name.
     "/var/lib/branchleft/control-plane/journey",
+    # edget: the tenant edge's descriptor directory (`edge_stack`): the count of files only.
+    "/var/lib/branchleft/edge-descriptors",
+    # app1 and appt1: the support-access writer's textfile directory (`breakglass_grant_host`).
+    "/var/lib/branchleft/support-access-exporter",
 )
 # The only files whose lines may be read, and how many of the last lines. Their content is fixed
 # fields written by the pull program, never a secret; even so, only named fields of it are printed.
@@ -509,10 +531,14 @@ EDGE_ROUTES_DIR: Final = "/etc/branchleft/edge-tenants"
 EDGE_LIVE_COLOURS_FILE: Final = f"{EDGE_ROUTES_DIR}/live-colours.txt"
 # The paths the file-stat check reads the existence, kind, mode, owner and group names of, and the
 # SHA-256 of a regular file's content (never printed). One exact path each, printed under its
-# prefix. Both are the tenant edge's entry program's (hetzner/edge-t/entry); a test pins them to it.
+# prefix. The first two are the tenant edge's entry program's (hetzner/edge-t/entry); a test pins them
+# to it. The other two are named by the role that makes them: the broker's state root (`broker_deploy`)
+# and the edge's entry grant on edget (`edge_entry`, its sudoers file).
 STAT_PATHS: Final[Mapping[str, str]] = {
     "/etc/branchleft/edge-targets.json": "edge_targets",
     "/var/lib/branchleft/edge-descriptors": "edge_descriptors",
+    "/var/lib/branchleft": "state_root",
+    "/etc/sudoers.d/edge-entry": "sudoers_edge_entry",
 }
 # The only owner and group names a stat prints. Any other name prints as `other`.
 STAT_OWNER_NAMES: Final[tuple[str, ...]] = ("root", "nobody")
@@ -2386,6 +2412,8 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
         _dir_schema("control_plane"),
         _dir_schema("run_branchleft"),
         _dir_schema("journey_dir"),
+        _dir_schema("edge_descriptors"),
+        _dir_schema("support_access"),
         _OWNERS_SCHEMA,
     ),
     "listeners": _schema(
@@ -3849,10 +3877,18 @@ def _directory(out: Out, prefix: str, raw: Raw) -> None:
 
 
 def fmt_etc_branchleft(out: Out, results: Sequence[Raw]) -> None:
-    """The count of entries in five directories, whether they are root-only, and three owners."""
+    """The count of entries in seven directories, whether they are root-only, and three owners."""
     *directories, owners = results
     for prefix, raw in zip(
-        ("etc_branchleft", "secrets_dir", "control_plane", "run_branchleft", "journey_dir"),
+        (
+            "etc_branchleft",
+            "secrets_dir",
+            "control_plane",
+            "run_branchleft",
+            "journey_dir",
+            "edge_descriptors",
+            "support_access",
+        ),
         directories,
         strict=True,
     ):

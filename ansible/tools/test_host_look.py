@@ -465,6 +465,103 @@ class DeliveredFileDigestTests(unittest.TestCase):
                 self.assertEqual(green.read, [], "the secret file was never opened")
 
 
+class ExistingListEntryTests(unittest.TestCase):
+    """The entries added to the existing lists: each is read-only, and each path is the one its role
+    makes. The digests the guard refuses are pinned out, so a later edit that widens a guard to fit
+    one of them fails here."""
+
+    NEW_SECRETS = (
+        "/etc/branchleft/ntfy-pager.env",
+        "/etc/branchleft/control-plane/portal-support/smtp-password",
+        "/run/pull-trigger-delivery/demo1-dns-token",
+    )
+    NEW_STATS = ("/var/lib/branchleft", "/etc/sudoers.d/edge-entry")
+    NEW_DIRECTORIES = (
+        "/var/lib/branchleft/edge-descriptors",
+        "/var/lib/branchleft/support-access-exporter",
+    )
+    NEW_UNITS = (
+        "branchleft-compose@monitoring.service",
+        "branchleft-break-glass-expire.service",
+        "branchleft-break-glass-expire.timer",
+        "branchleft-break-glass-textfile.service",
+        "branchleft-break-glass-textfile.timer",
+    )
+    # Digests planned for these files and refused by the guard: a directory not on the digest list,
+    # or a file the role renders (its digest equals no file on main). Dropped, never widened.
+    REFUSED_DIGESTS = (
+        "/opt/branchleft/edge/crowdsec/scenarios/ghost-admin-login-bruteforce.yaml",
+        "/opt/branchleft/edge/crowdsec/remediation/simulation.yaml",
+        "/usr/local/lib/branchleft/break-glass/break-glass-grant.mjs",
+        "/var/lib/branchleft/backup-worker-exporter/branchleft_slot_image.prom",
+    )
+
+    def test_each_new_entry_passes_its_guard(self) -> None:
+        for path in self.NEW_SECRETS:
+            with self.subTest(path):
+                look.assert_read_only(look.SecretStat(path))
+        for path in self.NEW_STATS:
+            with self.subTest(path):
+                look.assert_read_only(look.Stat(path))
+        for directory in self.NEW_DIRECTORIES:
+            with self.subTest(directory):
+                look.assert_read_only(look.Names(directory))
+        for unit in self.NEW_UNITS:
+            with self.subTest(unit):
+                self.assertIn(unit, look.UNITS)
+
+    def test_a_planned_digest_the_guard_refuses_stays_refused(self) -> None:
+        for path in self.REFUSED_DIGESTS:
+            with self.subTest(path), self.assertRaises(look.NotReadOnly):
+                look.assert_digest_path(path)
+            with self.subTest(path), self.assertRaises(look.NotReadOnly):
+                look.assert_read_only(look.Digest(path))
+
+    def test_an_unlisted_path_beside_the_new_entries_is_refused(self) -> None:
+        for step in (
+            look.Stat("/var/lib/branchleft/support-access-exporter"),
+            look.Names("/var/lib/branchleft"),
+            look.SecretStat("/etc/branchleft/ntfy-pager.env.bak"),
+        ):
+            with self.subTest(step), self.assertRaises(look.NotReadOnly):
+                look.assert_read_only(step)
+
+    def test_the_new_paths_are_the_roles_paths(self) -> None:
+        def role_value(name: str, file: str, key: str) -> object:
+            text = (ROOT / "ansible/roles" / name / file).read_text(encoding="utf-8")
+            return yaml.safe_load(text)[key]
+
+        pins = (
+            ("demo1_build", "vars/main.yml", "demo1_build_dns_delivered_file", self.NEW_SECRETS[2]),
+            ("monitoring_stack", "vars/main.yml", "monitoring_stack_ntfy_env_file", self.NEW_SECRETS[0]),
+            (
+                "control_plane",
+                "vars/main.yml",
+                "control_plane_portal_support_password_file",
+                self.NEW_SECRETS[1],
+            ),
+            ("broker_deploy", "defaults/main.yml", "broker_deploy_state_dir", self.NEW_STATS[0]),
+            (
+                "breakglass_grant_host",
+                "vars/main.yml",
+                "breakglass_grant_host_textfile_dir",
+                self.NEW_DIRECTORIES[1],
+            ),
+            (
+                "edge_stack",
+                "vars/main.yml",
+                "edge_stack_entry_descriptor_dir",
+                self.NEW_DIRECTORIES[0],
+            ),
+            ("monitoring_stack", "vars/main.yml", "monitoring_stack_unit", self.NEW_UNITS[0]),
+        )
+        for name, file, key, expected in pins:
+            with self.subTest(key):
+                self.assertEqual(role_value(name, file, key), expected)
+        edge_entry = (ROOT / "ansible/roles/edge_entry/README.md").read_text(encoding="utf-8")
+        self.assertIn(self.NEW_STATS[1], edge_entry)
+
+
 def _journal_line(minute: int, ident: str, message: str) -> str:
     return f"2026-12-02T10:{minute:02d}:00+0000 ops1 {ident}[12]: {message}"
 
@@ -6781,18 +6878,38 @@ class FileStatTests(unittest.TestCase):
             self.by_path = by_path
 
         def file_stat(self, path: str) -> look.Raw:
-            return look.Raw(0, (self.by_path[path],))
+            # A path the test does not set is absent: the later STAT_PATHS entries are read by their own tests.
+            return look.Raw(0, (self.by_path.get(path, "absent none none none none none"),))
 
     TARGETS = "/etc/branchleft/edge-targets.json"
     DESCRIPTORS = "/var/lib/branchleft/edge-descriptors"
+    STATE_ROOT = "/var/lib/branchleft"
+    SUDOERS_EDGE_ENTRY = "/etc/sudoers.d/edge-entry"
 
     def run_with(self, targets: str, descriptors: str) -> tuple[str, dict[str, str]]:
-        files = self.Lines({self.TARGETS: targets, self.DESCRIPTORS: descriptors})
+        # The two later paths are absent in each of these tests; their own tests read them. The
+        # result keeps only the two edge keys these tests assert on.
+        absent = "absent none none none none none"
+        files = self.Lines(
+            {
+                self.TARGETS: targets,
+                self.DESCRIPTORS: descriptors,
+                self.STATE_ROOT: absent,
+                self.SUDOERS_EDGE_ENTRY: absent,
+            }
+        )
         raw_out = look.run_check("file-stat", hostile_runner, files)
-        return raw_out, dict(allowed_lines("file-stat", raw_out))
+        return raw_out, {
+            key: value
+            for key, value in allowed_lines("file-stat", raw_out)
+            if key.startswith("edge_")
+        }
 
-    def test_the_check_reads_exactly_the_two_paths(self) -> None:
-        self.assertEqual(set(look.STAT_PATHS), {self.TARGETS, self.DESCRIPTORS})
+    def test_the_check_reads_exactly_the_listed_paths(self) -> None:
+        self.assertEqual(
+            set(look.STAT_PATHS),
+            {self.TARGETS, self.DESCRIPTORS, self.STATE_ROOT, self.SUDOERS_EDGE_ENTRY},
+        )
         self.assertEqual(
             tuple(look.CHECKS["file-stat"]), tuple(look.Stat(path) for path in look.STAT_PATHS)
         )
