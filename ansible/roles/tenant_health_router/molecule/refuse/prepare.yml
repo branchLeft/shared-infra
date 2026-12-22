@@ -1,0 +1,57 @@
+---
+# The default scenario's fixtures, then a third claim whose router cannot bind: its health port,
+# 40010, is held by a listener on the bind address, so the router exits on every start (bind:
+# address in use). The claim is a fixture, not a tenant. The listener is a stand-in, as the
+# default scenario's Ghost pages are.
+- name: Prepare the fixtures
+  ansible.builtin.import_playbook: ../default/prepare.yml
+
+- name: Add a claim whose router cannot bind, and the listener that holds its health port
+  hosts: all
+  gather_facts: true
+  tasks:
+    - name: Create the fixture tenant group for the third claim
+      ansible.builtin.group:
+        name: fixture-three
+        gid: 30003
+        system: false
+
+    - name: Create the fixture tenant user for the third claim
+      ansible.builtin.user:
+        name: fixture-three
+        uid: 30003
+        group: fixture-three
+        shell: /usr/sbin/nologin
+        create_home: false
+        system: false
+
+    - name: Write the third claim marker
+      ansible.builtin.copy:
+        dest: /etc/branchleft/tenant-entry/fixture-three.json
+        owner: root
+        group: root
+        mode: '0600'
+        content: '{"uid": 30003, "port": 40008}'
+
+    - name: Write the listener that holds the third claim's health port
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/fixture-squatter-40010.service
+        owner: root
+        group: root
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Fixture listener that holds one claim's health port (not a tenant)
+
+          [Service]
+          ExecStart=/usr/bin/python3 -m http.server 40010 --bind {{ ansible_default_ipv4.address }} --directory /srv/fixture-ghost
+          Restart=no
+
+    - name: Load the listener unit
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+
+    - name: Start the listener
+      ansible.builtin.systemd_service:
+        name: fixture-squatter-40010.service
+        state: started

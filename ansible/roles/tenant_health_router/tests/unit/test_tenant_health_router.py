@@ -9,8 +9,35 @@ from pathlib import Path
 
 import yaml
 
+try:
+    from ansible.parsing.dataloader import DataLoader
+    from ansible.template import Templar, trust_as_template
+
+    HAVE_ANSIBLE = True
+except ImportError:  # the Ansible-free test environment: the string checks below still run
+    HAVE_ANSIBLE = False
+
 ROLE = Path(__file__).resolve().parents[2]
 PROGRAM = ROLE / "files" / "ghost-platform" / "demo-host" / "provision" / "health_router.py"
+APPT1 = ROLE.parents[1] / "playbooks" / "appt1.yml"
+SCENARIO_PLAY = ROLE / "molecule" / "refuse" / "_role_play.yml"
+# The four reason words the role sets (tasks/_install.yml), one refusal task each.
+REASONS = (
+    "address in use",
+    "address not available",
+    "bad setting",
+    "reason not named by the journal",
+)
+# Limits of a printed task name, held as constants. Sources:
+# github-workflows .github/actions/ssh-check-hosts/host_output_scan.py: NAME_LIMIT = 120 (a name is cut
+# to it), and UNSAFE_NAME = [^A-Za-z0-9 _./:;,()=-] (any other character is replaced by "?").
+# host_task_tail.py: HEADER = ^TASK \[(?P<name>.+)\] \*{3,}\s*$ (the name sits between the brackets).
+NAME_LIMIT = 120
+ALLOWED_NAME = r"^[A-Za-z0-9 _./:;,()=-]+$"
+# Ansible prints a task of a role given by path as "TASK [PATH : NAME]", with the path as the play gives it
+# (appt1 gives ../roles/tenant_health_router; the proof run printed exactly that prefix).
+ROLE_PREFIX = "../roles/tenant_health_router : "
+REFUSE_TASKS = ROLE / "tasks" / "_refuse.yml"
 
 
 def load_mapping(path: Path) -> dict[str, object]:
@@ -70,6 +97,133 @@ class TenantHealthRouterPins(unittest.TestCase):
         refusal = self._refusal("pin")
         self.assertIn("sha256", " ".join(str(item) for item in refusal["that"]))
 
+    # A router is started only when it is not active, and the start is never the reported change.
+    def _start_task(self) -> dict[str, object]:
+        tasks = yaml.safe_load((ROLE / "tasks" / "_install.yml").read_text(encoding="utf-8"))
+        found = [
+            task
+            for task in tasks
+            if isinstance(task, dict) and "ansible.builtin.systemd_service" in task
+        ]
+        starts = [task for task in found if "state" in task["ansible.builtin.systemd_service"]]
+        self.assertEqual(len(starts), 1, "expected exactly one start task in _install.yml")
+        return starts[0]
+
+    def test_a_router_is_started_only_when_it_is_not_active(self) -> None:
+        start = self._start_task()
+        self.assertIn("ActiveState=active", str(start["when"]))
+        self.assertIs(start["changed_when"], False)
+        self.assertIs(start["failed_when"], False)
+
+    # The refusal is the role's last include (tasks/_refuse.yml): one fail task per reason word, and the
+    # flush of handlers that runs before them only when a refusal is about to be raised.
+    def _refusal_tasks(self) -> list[dict[str, object]]:
+        tasks = yaml.safe_load(REFUSE_TASKS.read_text(encoding="utf-8"))
+        return [
+            task
+            for task in tasks
+            if isinstance(task, dict) and isinstance(task.get("ansible.builtin.fail"), dict)
+        ]
+
+    def test_the_role_has_no_refusal_handler(self) -> None:
+        handlers = yaml.safe_load((ROLE / "handlers" / "main.yml").read_text(encoding="utf-8"))
+        for handler in handlers:
+            self.assertNotIn("ansible.builtin.fail", handler, handler.get("name"))
+
+    def test_the_playbook_has_no_post_tasks(self) -> None:
+        play = yaml.safe_load(APPT1.read_text(encoding="utf-8"))[0]
+        self.assertNotIn("post_tasks", play)
+
+    def test_the_refusal_is_the_last_include_of_the_role(self) -> None:
+        main = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text(encoding="utf-8"))
+        self.assertEqual(main[-1]["ansible.builtin.include_tasks"], "_refuse.yml")
+
+    def test_the_flush_runs_only_when_a_refusal_is_about_to_be_raised(self) -> None:
+        tasks = yaml.safe_load(REFUSE_TASKS.read_text(encoding="utf-8"))
+        flush = tasks[0]
+        self.assertEqual(flush["ansible.builtin.meta"], "flush_handlers")
+        self.assertEqual(str(flush["when"]), "tenant_health_router_dead | default([]) | length > 0")
+
+    def test_each_reason_word_has_exactly_one_refusal_task_in_the_role(self) -> None:
+        names = [str(task["name"]) for task in self._refusal_tasks()]
+        self.assertEqual(len(names), len(REASONS))
+        for reason in REASONS:
+            matching = [name for name in names if name.endswith(", " + reason)]
+            self.assertEqual(len(matching), 1, reason)
+
+    def test_each_refusal_name_survives_the_header_limits_and_is_static(self) -> None:
+        for task in self._refusal_tasks():
+            name = str(task["name"])
+            printed = ROLE_PREFIX + name
+            self.assertLessEqual(len(printed), NAME_LIMIT, printed)
+            self.assertRegex(name, ALLOWED_NAME, name)
+            self.assertNotIn("{", name, name)
+            self.assertNotIn("]", name, name)
+            self.assertTrue(name.startswith("Refuse: a tenant health router will not stay up, "), name)
+
+    def test_each_refusal_task_is_gated_on_the_one_reason_word(self) -> None:
+        for task in self._refusal_tasks():
+            word = str(task["name"]).rsplit(", ", 1)[1]
+            self.assertEqual(
+                str(task["when"]),
+                f"tenant_health_router_refusal_reason | default('') == '{word}'",
+            )
+
+    def test_the_scenario_play_has_no_refusal_of_its_own(self) -> None:
+        play = yaml.safe_load(SCENARIO_PLAY.read_text(encoding="utf-8"))[0]
+        self.assertNotIn("post_tasks", play)
+        self.assertEqual(self._refusal_tasks_in(SCENARIO_PLAY), [])
+
+    def _refusal_tasks_in(self, path: Path) -> list[object]:
+        return [t for t in yaml.safe_load(path.read_text(encoding="utf-8"))[0]["tasks"] if "ansible.builtin.fail" in t]
+
+    def test_the_refusal_reason_words_are_the_ones_the_role_sets(self) -> None:
+        install = (ROLE / "tasks" / "_install.yml").read_text(encoding="utf-8")
+        for reason in REASONS:
+            if reason == "reason not named by the journal":
+                self.assertIn("'reason not named by the journal'", install)
+            else:
+                self.assertIn(f"'{reason}' if", install, reason)
+
+    def _reason_expression(self) -> str:
+        tasks = yaml.safe_load((ROLE / "tasks" / "_install.yml").read_text(encoding="utf-8"))
+        for task in tasks:
+            if isinstance(task, dict) and task.get("name") == "Hold the one reason word the refusal names":
+                return str(task["ansible.builtin.set_fact"]["tenant_health_router_refusal_reason"]).strip()
+        self.fail("no task holds the one reason word")
+
+    # A regular expression with a capture group is not used: its replacement is read by Ansible's own filter,
+    # which the string checks cannot see. This fails on the old form (regex_search) with or without Ansible.
+    def test_the_reason_word_is_chosen_without_a_regular_expression(self) -> None:
+        self.assertNotIn("regex_search", self._reason_expression())
+        self.assertNotIn("regex_findall", self._reason_expression())
+
+    # The same expression evaluated by Ansible's templating, where Ansible is installed (the repository's
+    # virtual environment has it). Each case gives a string: one of the four reason words.
+    @unittest.skipUnless(HAVE_ANSIBLE, "ansible-core is not installed in this environment")
+    def test_the_reason_word_evaluates_under_ansible_to_one_of_the_four_words(self) -> None:
+        expression = self._reason_expression()
+        cases = (
+            ("bind: Address already in use", "ActiveState=failed", "address in use"),
+            ("bind: Cannot assign requested address", "ActiveState=failed", "address not available"),
+            ("unrecognized arguments", "ExecMainStatus=2", "bad setting"),
+            ("Traceback (most recent call last):", "ExecMainStatus=1", "reason not named by the journal"),
+            ("", "ExecMainStatus=2", "reason not named by the journal"),
+        )
+        for journal, states, word in cases:
+            templar = Templar(
+                loader=DataLoader(),
+                variables={"tenant_health_router_journal_text": journal, "tenant_health_router_dead_states": states},
+            )
+            value = templar.template(trust_as_template(expression))
+            self.assertIsInstance(value, str, journal)
+            self.assertIn(value, REASONS)
+            self.assertEqual(value, word, journal)
+
+    def test_the_journal_read_is_bound_to_the_current_start(self) -> None:
+        install = (ROLE / "tasks" / "_install.yml").read_text(encoding="utf-8")
+        self.assertIn("--property=InvocationID", install)
+        self.assertIn("_SYSTEMD_INVOCATION_ID=", install)
 
 if __name__ == "__main__":
     unittest.main()
