@@ -622,6 +622,18 @@ a promotion (an operator's `--dest-dir`, not a fixed path), and a growing or kil
   entries of that volume's data by kind. Never a name or a content. A slot reset is seen as the
   counts before and after it. The one `docker volume` command is the listing of names (`VOLUME_LS_ARGV`),
   allowed by exact match; every other use of the word stays refused.
+- `container-health` prints `containers_node_env_checked` (containers that carry a `NODE_ENV`
+  entry; a container with none, a sidecar say, is not counted), `containers_node_env_production`
+  and `containers_node_env_production_all` (true only when at least one is checked and every
+  checked one is `NODE_ENV=production`). It reads through `NODE_ENV_FORMAT` alone: the range over
+  `.Config.Env` prints only the fixed words `env-key` and `env-production`, never an entry, a name
+  or a value. `INSPECT_FORMATS` is not widened; `{{.Config.Env}}` stays refused.
+- `unit-status` prints `tenant_routers_colour_a_answering` and `tenant_routers_colour_b_answering`
+  (counts of claims whose router answers 200 when each colour is named) and
+  `tenant_routers_no_colour_refused` (true only when there is a claim and every claim's router
+  answers 503 to a GET that names no colour; false with no claim or an unreadable one). Counts and
+  booleans only. The colour probe is `TenantColours`, which reads the same register as
+  `TenantRouters` (`_read_register`) and sends only GETs.
 - `container-health` also prints, for ops1's portal stack, `portal_stack_<service>_running` and
   `portal_stack_<service>_digest` for the four fixed containers `control-plane-<service>-1` (`portal`,
   `console`, `provisioning`, `zitadel`; `NamedContainers`, one `docker inspect` of the reference each was
