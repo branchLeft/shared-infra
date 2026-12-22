@@ -69,27 +69,31 @@ unit and the sudoers check are installed by the `deploy_tooling` role
 (`ansible/roles/deploy_tooling/README.md`) through the gated release on each host
 below. No step in this runbook installs them there.
 
-| Host  | Class      | Delivered by                                                                                           |
-| ----- | ---------- | ------------------------------------------------------------------------------------------------------ |
-| edge1 | `gateway`  | `ansible/playbooks/edge1.yml`                                                                          |
-| edget | `internal` | `ansible/playbooks/edget.yml`                                                                          |
-| db1   | `internal` | `ansible/playbooks/db1.yml`                                                                            |
-| dbt1  | `internal` | `ansible/playbooks/dbt1.yml`                                                                           |
-| appt1 | `internal` | `ansible/playbooks/appt1.yml`                                                                          |
-| ops1  | `internal` | `ansible/playbooks/ops1.yml`. Its firewall policy is installed by the control plane, not by this role. |
-| app1  | `app`      | `ansible/playbooks/app1.yml`, including the DOCKER-USER policy (section 6)                             |
+| Host  | Class      | Delivered by                                                                                                                                                                                                |
+| ----- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| edge1 | `gateway`  | `ansible/playbooks/edge1.yml`                                                                                                                                                                               |
+| edget | `internal` | `ansible/playbooks/edget.yml`                                                                                                                                                                               |
+| db1   | `internal` | `ansible/playbooks/db1.yml`                                                                                                                                                                                 |
+| dbt1  | `internal` | `ansible/playbooks/dbt1.yml`                                                                                                                                                                                |
+| appt1 | `internal` | `ansible/playbooks/appt1.yml`                                                                                                                                                                               |
+| ops1  | `internal` | `ansible/playbooks/ops1.yml`. Its firewall policy is installed by the control plane, not by this role.                                                                                                      |
+| app1  | `app`      | `ansible/playbooks/app1.yml`, including the DOCKER-USER policy (section 6)                                                                                                                                  |
+| mx1   | none       | `ansible/playbooks/mx1.yml`, gated pull. No `deploy_tooling` role and no wrapper: no CI stack deploy reaches it, so no deploy-tooling step.                                                                 |
+| demo1 | none       | `ansible/playbooks/demo1.yml`, the push route (`release.yml` `push-playbook`: a git bundle through edge1). No `deploy_tooling` role; nothing on demo1 calls `branchleft-deploy`, so no deploy-tooling step. |
 
 **How to see it was delivered.** The gated run on `main` shows the host in its
 apply job as applied or unchanged, and a second run of the same commit reports
 zero changes. On the host, `systemctl cat branchleft-compose@.service` prints the
 unit, and `test -x /usr/local/sbin/branchleft-deploy` succeeds.
 
-**Still by hand, until the host is delivered.** A host not in the table above, and
-micros1 (not enrolled yet), keeps the hand step: run
+**Still by hand, until the host is delivered.** micros1 (not enrolled yet), and any
+host whose playbook lists `deploy_tooling` but has no row above, keeps the hand step: run
 `30-install-deploy-tooling.sh` as in "Run the whole set", or step 3 of "Granting a
 stack its own deploy slot". The hand step ends for that host when the gated run
 shows the host with `deploy_tooling` applied, and a second run reports zero
-changes. Then add the host to the table above in the same change.
+changes. Then add the host to the table above in the same change. A host whose playbook
+does not list `deploy_tooling` and that no CI stack deploy reaches (mx1, demo1) has
+no deploy-tooling step at all; its row says so.
 
 The policy program on an app host is not a hand step on any host in the table.
 `app-host-isolation.sh` stays only for an app host whose playbook does not list
