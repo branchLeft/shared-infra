@@ -1,7 +1,7 @@
 """The SQL that makes the ActivityPub database on db-t1 and its two accounts.
 
-This module only builds text. It does not run it: the executor that sends these statements to the
-database container is the role's next change. Every value here comes from the ActivityPub contract
+This module only builds text. It does not run it: activitypub_db_executor.py sends these statements
+to the database container, one at a time. Every value here comes from the ActivityPub contract
 (ghost-platform scripts/activitypub-contract/CONTRACT.md, rows migrate.privilege_necessity,
 db.service_dml_only and db.pool_max_3), so the privilege sets are pinned by the contract, not chosen
 here.

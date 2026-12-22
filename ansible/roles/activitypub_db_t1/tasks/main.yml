@@ -1,10 +1,44 @@
 ---
-# The role manages nothing yet. The executor that sends the statements built by
-# files/activitypub_db_grants.py to db-t1 is a later part, and its playbook wiring
-# is owner-merged. This entry point exists so the role can be converged by the
-# harness; it changes nothing on any host.
-- name: Note that the ActivityPub database role has no executor yet
-  ansible.builtin.debug:
-    msg: >-
-      activitypub_db_t1 has no tasks yet; its statements are built by
-      files/activitypub_db_grants.py and nothing is applied to the database.
+# Order matters. The directory comes first, then the two programs it holds, then the run. The run
+# is the only task that changes the database, so it is skipped in check mode: a plan shows the
+# two files it would install and does not contact the container.
+#
+# The run's standard output holds the two passwords, the one hand-back of this role. It is
+# registered under no_log, so no task output, log or diff prints it, and it is never written to a
+# file. The program's refusals are exit codes, not messages with values.
+
+- name: Make the directory the ActivityPub database program is installed in, root's only
+  ansible.builtin.file:
+    path: '{{ activitypub_db_t1_program_directory }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+# Both files hold no value: the grants plan is SQL text with no password in it, and the executor
+# generates its passwords at run time. Read by root only through the run below, so the mode is
+# not wider than the one run needs.
+- name: Install the grants plan and the executor, root's and readable by root only
+  ansible.builtin.copy:
+    src: '{{ item }}'
+    dest: '{{ activitypub_db_t1_program_directory }}/{{ item }}'
+    owner: root
+    group: root
+    mode: '0600'
+  loop:
+    - activitypub_db_grants.py
+    - activitypub_db_executor.py
+
+# The run makes the database and both accounts when none of them exists, and prints each new
+# password once. Exit 0 is created; exit 3 is already present, which a repeat run reaches and
+# which is not a failure; anything else (busy, failed, partial, refused) fails the play.
+- name: Make the ActivityPub database and its two accounts, once, and hold each password for the hand-back
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - '{{ activitypub_db_t1_program_directory }}/activitypub_db_executor.py'
+  register: activitypub_db_t1_result
+  no_log: true
+  changed_when: activitypub_db_t1_result.rc == 0
+  failed_when: activitypub_db_t1_result.rc not in [0, 3]
+  when: not ansible_check_mode

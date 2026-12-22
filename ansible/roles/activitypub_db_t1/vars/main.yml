@@ -1,0 +1,3 @@
+---
+# Where the grants plan and the executor are installed on db-t1. Root's; not a secret.
+activitypub_db_t1_program_directory: /usr/local/libexec/branchleft-activitypub-db-t1

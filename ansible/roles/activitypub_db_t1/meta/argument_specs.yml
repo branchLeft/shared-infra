@@ -1,10 +1,11 @@
 ---
 argument_specs:
   main:
-    short_description: Hold the statements that make the ActivityPub database and its two accounts on the tenant database host
+    short_description: Make the ActivityPub database and its two accounts on the tenant database host, once
     description: >-
-      This role has no tasks yet. Its statements are built by files/activitypub_db_grants.py,
-      which takes the two passwords and the application host's private address at run time.
-      Nothing in the role reads or stores a secret, and it has no inputs with a default.
+      Installs files/activitypub_db_grants.py (the ordered SQL) and files/activitypub_db_executor.py,
+      then runs the executor once. The executor generates the two passwords on the host and prints
+      each once; the run registers that output under no_log. The role takes no input: the
+      application host's private address is fixed in the executor.
     author: branchLeft
     options: {}
