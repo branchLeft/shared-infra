@@ -1,5 +1,6 @@
-# One pass of the approvals relay: copy the API's new approvals into the controller's ledger, and its
-# owners file into the controller's inputs. Started by provisioning-controller-relay.path when either
+# One pass of the approvals relay: keep the controller's ledger in step with the API's approvals (add
+# the new ones, remove the ones the API no longer lists), and copy its owners file into the controller's
+# inputs. Started by provisioning-controller-relay.path when either
 # file changes, and once at boot (enabled by
 # the role, not started by it). Root runs it because only root may read the API's directory. It
 # writes the controller's ledger as the controller's account and nothing else.

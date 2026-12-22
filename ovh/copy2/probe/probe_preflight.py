@@ -14,10 +14,12 @@ from collections.abc import Callable, Mapping
 TOKEN_URL = "https://www.ovh.com/auth/oauth2/token"
 API_BASES: Mapping[str, str] = {"ovh-eu": "https://eu.api.ovh.com/v1"}
 PROJECT_ID = re.compile(r"[0-9a-f]{32}")
+OAUTH_ERROR_CODE = re.compile(r"[a-z_]{1,40}")
 TIMEOUT_SECONDS = 20
 
 # (method, url, headers, body) -> (HTTP status, body text). Raises OSError when
-# no answer came at all. The body is read only to find the token.
+# no answer came at all. The body is read only to find the token, or the error
+# code of a refused token request.
 Send = Callable[[str, str, Mapping[str, str], bytes | None], tuple[int, str]]
 
 _HINTS = {
@@ -40,7 +42,7 @@ def urllib_send(
         with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as answer:
             return answer.status, answer.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
-        return exc.code, ""
+        return exc.code, exc.read().decode("utf-8", "replace")
 
 
 def _token(body: str) -> str:
@@ -52,6 +54,19 @@ def _token(body: str) -> str:
     if not isinstance(token, str) or not token:
         raise PreflightError("OVHcloud's token answer held no access token")
     return token
+
+
+def _refusal_code(body: str) -> str:
+    """The OAuth error code of a refused token request, in brackets, or nothing.
+    Only a plain lower-case code is repeated, never the rest of the answer."""
+    try:
+        parsed = json.loads(body)
+    except ValueError:
+        return ""
+    code = parsed.get("error") if isinstance(parsed, dict) else None
+    if not isinstance(code, str) or not OAUTH_ERROR_CODE.fullmatch(code):
+        return ""
+    return f" ({code})"
 
 
 def check_role_read(
@@ -75,6 +90,8 @@ def check_role_read(
             "grant_type": "client_credentials",
             "client_id": client_id,
             "client_secret": client_secret,
+            # OVHcloud's documented request and its Go and Python clients send it.
+            "scope": "all",
         }
     ).encode("ascii")
     try:
@@ -93,7 +110,7 @@ def check_role_read(
         ) from exc
     if status != 200:
         raise PreflightError(
-            f"this credential cannot get an access token: {status}"
+            f"this credential cannot get an access token: {status}{_refusal_code(body)}"
         )
     token = _token(body)
 

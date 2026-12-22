@@ -22,7 +22,7 @@ describe('the backup spare bucket', () => {
     expect(rule).toEqual({
       id: 'multipart-cleanup',
       enabled: true,
-      abortIncompleteMultipartUpload: { daysAfterInitiation: BACKUP_SPARE_INCOMPLETE_UPLOAD_DAYS },
+      abortIncompleteMultipartUploadDays: BACKUP_SPARE_INCOMPLETE_UPLOAD_DAYS,
     });
     expect(JSON.stringify(rules)).not.toMatch(/expiration|noncurrentVersion|transition/i);
   });

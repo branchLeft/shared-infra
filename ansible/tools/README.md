@@ -412,7 +412,9 @@ which is the owner's decision.
 host's entry point, `entry_verb_<verb>_<done|failed|refused>` for each of its eight verbs; for the
 database host's, `db_entry_created`, `db_entry_created_undelivered` and `db_entry_refused`; for the
 approvals relay, `relay_runs_added`, `relay_approvals_added`, `relay_runs_unchanged` and
-`relay_runs_refused`. A line of another verb or result is counted nowhere.
+`relay_runs_refused`, plus `relay_runs_removed` (runs that removed at least one approval the source no
+longer lists) and `relay_approvals_removed` (the approvals removed). A line of another verb or result is
+counted nowhere.
 
 **The controller's run history.** `controller-pass` also reads one file on ops1, the controller's
 `/var/lib/branchleft/provisioning-controller/run-state.jsonl` (the named read `run-state`), for what
@@ -1698,7 +1700,9 @@ and cannot run: it is a skipped, listed role.
 
 - `journal-relay` (ops1) is the `journalctl -u provisioning-controller-relay.service -n 200` read, like
   the other journal checks, and prints the usual `journal_relay_*` counts. From the relay's own lines it
-  also prints `relay_runs_added`, `relay_approvals_added`, `relay_runs_unchanged` and `relay_runs_refused`
-  (as `controller-pass` does), and `relay_runs_departures_left_out` and `relay_departures_left_out`, the
+  also prints `relay_runs_added`, `relay_approvals_added`, `relay_runs_removed`, `relay_approvals_removed`,
+  `relay_runs_unchanged` and `relay_runs_refused` (as `controller-pass` does; the removed pair counts runs
+  that removed at least one approval the source no longer lists, and the approvals removed), and
+  `relay_runs_departures_left_out` and `relay_departures_left_out`, the
   count of `relay: N departure(s) left out of the ledger` lines and their total. Counts only: no approval,
   slug or address is read out.
