@@ -25,6 +25,7 @@ import yaml  # type: ignore[import-untyped]
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "host-look.yml"
 CHECK = "site-api-counts"
+BY_FILE = "site-api-counts-by-file"
 PID = "4242"
 SITE = "blog.branchleft.co.uk"
 OTHER_URI = "/ghost/api/content/posts/?key=1"
@@ -57,13 +58,13 @@ def entry(
     return (json.dumps(obj) + "\n").encode()
 
 
-def fields(text: str) -> dict[str, str]:
+def fields(text: str, check: str = CHECK) -> dict[str, str]:
     """The output as name and value, each line checked against the check's schema.
 
     Raises:
         AssertionError: a line is not an allowed field.
     """
-    schema = look.SCHEMAS[CHECK]
+    schema = look.SCHEMAS[check]
     pairs: dict[str, str] = {}
     for line in text.splitlines():
         name, separator, value = line.partition(": ")
@@ -115,13 +116,16 @@ class SiteApiTestCase(unittest.TestCase):
 class RegistrationTests(unittest.TestCase):
     def test_the_check_is_in_the_table_the_schema_and_the_formatters(self) -> None:
         self.assertEqual(tuple(look.CHECKS[CHECK]), (look.SiteApiLog(),))
-        self.assertIn(CHECK, look.SCHEMAS)
-        self.assertIn(CHECK, look.FORMATTERS)
+        self.assertEqual(tuple(look.CHECKS[BY_FILE]), (look.SiteApiLog(by_file=True),))
+        for check in (CHECK, BY_FILE):
+            self.assertIn(check, look.SCHEMAS)
+            self.assertIn(check, look.FORMATTERS)
 
     def test_the_check_is_one_of_the_workflow_choices(self) -> None:
         doc = yaml.safe_load(WORKFLOW.read_text())
         options = doc[True]["workflow_dispatch"]["inputs"]["check"]["options"]
         self.assertIn(CHECK, options)
+        self.assertIn(BY_FILE, options)
         self.assertEqual(options, sorted(look.CHECKS))
 
 
@@ -402,6 +406,72 @@ class VanishTests(SiteApiTestCase):
             got = self.counts()
         self.assertEqual(got["site_api_status"], "read")
         self.assertEqual(got["site_api_files_read"], "2")
+
+
+class ByFileTests(SiteApiTestCase):
+    """The same counts, going on past a file that cannot be read whole."""
+
+    ROLL = "access-2026-11-20T10-00-00.456-rotated.log"
+
+    def by_file(self) -> dict[str, str]:
+        return fields(look.run_check(BY_FILE, runner, look.Files()), BY_FILE)
+
+    def test_a_whole_log_gives_the_same_counts_and_no_file_not_read(self) -> None:
+        self.write("access.log", entry(at(2026, 11, 22)))
+        self.write_gz(self.ROLL + ".gz", entry(at(2026, 11, 20)) * 3)
+        got = self.by_file()
+        self.assertEqual(got.pop("site_api_files_not_read"), "0")
+        self.assertEqual(got, self.counts())
+        self.assertEqual(got["site_api_pages_total"], "4")
+
+    def test_a_roll_that_cannot_be_read_is_counted_and_the_rest_is_read(self) -> None:
+        self.write("access.log", entry(at(2026, 11, 22)))
+        os.mkfifo(self.logs / self.ROLL)
+        self.write("access-2026-11-21T10-00-00.456-rotated.log.gz", b"not gzip")
+        self.assertEqual(self.answer(), UNREADABLE)
+        got = self.by_file()
+        self.assertEqual(got["site_api_files_not_read"], "2")
+        self.assertEqual(got["site_api_files_read"], "1")
+        self.assertEqual(got["site_api_pages_total"], "1")
+
+    def test_what_was_counted_in_a_truncated_roll_stays(self) -> None:
+        self.write("access.log", entry(at(2026, 11, 22)))
+        lines = b"".join(entry(at(2026, 11, 20), ip=f"198.51.100.{n % 250}") for n in range(5000))
+        whole = gzip.compress(lines)
+        self.write(self.ROLL + ".gz", whole[: len(whole) // 2])
+        got = self.by_file()
+        self.assertEqual(got["site_api_files_not_read"], "1")
+        self.assertGreater(int(got["site_api_pages_total"]), 1)
+        self.assertLess(int(got["site_api_pages_total"]), 5001)
+
+    def test_it_has_fifteen_minutes_and_then_counts_the_files_left(self) -> None:
+        self.write("access.log", entry(at(2026, 11, 22)))
+        self.write(self.ROLL, entry(at(2026, 11, 20)))
+        with mock.patch("time.monotonic", side_effect=[0.0, 899.0] + [900.0] * 50):
+            got = self.by_file()
+        self.assertEqual(got["site_api_files_read"], "1")
+        self.assertEqual(got["site_api_files_not_read"], "1")
+        self.assertEqual(got["site_api_log_from"], "2026-11-22T12:00:00Z")
+
+    def test_a_roll_that_appears_during_the_read_is_a_file_not_read(self) -> None:
+        self.write("access.log", entry(at(2026, 11, 22)))
+        with mock.patch.object(
+            look, "_log_names", side_effect=[["access.log"], [self.ROLL, "access.log"]]
+        ):
+            got = self.by_file()
+        self.assertEqual(got["site_api_files_not_read"], "1")
+        self.assertEqual(got["site_api_pages_total"], "1")
+
+    def test_a_roll_compressed_during_the_read_is_not_a_second_file(self) -> None:
+        self.write("access.log", entry(at(2026, 11, 22)))
+        self.write(self.ROLL, entry(at(2026, 11, 20)))
+        names = [[self.ROLL, "access.log"], [self.ROLL + ".gz", "access.log"]]
+        with mock.patch.object(look, "_log_names", side_effect=names):
+            self.assertEqual(self.by_file()["site_api_files_not_read"], "0")
+
+    def test_no_live_log_is_still_unreadable(self) -> None:
+        self.write(self.ROLL, entry(at(2026, 11, 20)))
+        self.assertEqual(look.run_check(BY_FILE, runner, look.Files()), UNREADABLE)
 
 
 class LineTests(SiteApiTestCase):

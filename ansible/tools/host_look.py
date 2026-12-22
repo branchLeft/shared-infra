@@ -820,7 +820,13 @@ class SiteApiLog:
     live file and every roll of it, each read to its end. Only counts, UTC days and the fixed
     words of the answer are kept; an address, a path, a query, a key, a user agent and a file name
     are read into memory to be counted and are never printed. It answers `unreadable` rather than
-    a partial count."""
+    a partial count.
+
+    With `by_file` it has SITE_API_BY_FILE_SECONDS, and a file it cannot read whole does not end
+    the read: what was counted in it stays, and the file is one of `site_api_files_not_read`, so
+    a value above zero there means the counts may be low."""
+
+    by_file: bool = False
 
 
 Step = (
@@ -900,6 +906,7 @@ ROLLED_LOG: Final = re.compile(
     r"access-(\d{4})-(\d\d)-(\d\d)T(\d\d)-(\d\d)-(\d\d)\.(\d{3})-[a-z0-9_-]+\.log(\.gz)?\Z"
 )
 SITE_API_SECONDS: Final = 60
+SITE_API_BY_FILE_SECONDS: Final = 900
 SITE_API_LINE_BYTES: Final = 8 * 1024 * 1024
 SITE_API_CHUNK_BYTES: Final = 65536
 SITE_API_DEADLINE_LINES: Final = 1000
@@ -1291,6 +1298,7 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     "caddy-config": (CaddyConfig(),),
     # The request counts of one site's API, from the edge's access log (counts only).
     "site-api-counts": (SiteApiLog(),),
+    "site-api-counts-by-file": (SiteApiLog(by_file=True),),
     # The owner, group, mode and existence of each path of `STAT_PATHS`, and a digest of a file.
     "file-stat": tuple(Stat(path) for path in STAT_PATHS),
     # The listening sockets, and the host's way out: its default routes and its resolver.
@@ -2436,6 +2444,19 @@ def _stat_schema(prefix: str) -> dict[str, re.Pattern[str]]:
     }
 
 
+_SITE_API_FIELDS: Final[Mapping[str, re.Pattern[str]]] = {
+    "site_api_status": _enum("read", "unreadable"),
+    "site_api_log_from": _TS,
+    "site_api_log_to": _TS,
+    "site_api_files_read": _INT,
+    "site_api_lines_not_read": _INT,
+    **{f"site_api_{group}_total": _INT for group in SITE_API_GROUPS},
+    "site_api_other_callers": _INT,
+    "site_api_other_largest_bytes": _BYTES,
+    **{f"site_api_{group}_day_#": _DAY_LINE for group in ("pages", "search", "notices")},
+    "site_api_other_day_#": _OTHER_DAY_LINE,
+}
+
 SCHEMAS: Final[Mapping[str, Schema]] = {
     "delivery": _schema(
         {
@@ -2584,20 +2605,8 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "caddy_running_matches_host": _enum("yes", "no", "unknown"),
         }
     ),
-    "site-api-counts": _schema(
-        {
-            "site_api_status": _enum("read", "unreadable"),
-            "site_api_log_from": _TS,
-            "site_api_log_to": _TS,
-            "site_api_files_read": _INT,
-            "site_api_lines_not_read": _INT,
-            **{f"site_api_{group}_total": _INT for group in SITE_API_GROUPS},
-            "site_api_other_callers": _INT,
-            "site_api_other_largest_bytes": _BYTES,
-            **{f"site_api_{group}_day_#": _DAY_LINE for group in ("pages", "search", "notices")},
-            "site_api_other_day_#": _OTHER_DAY_LINE,
-        }
-    ),
+    "site-api-counts": _schema(_SITE_API_FIELDS),
+    "site-api-counts-by-file": _schema(_SITE_API_FIELDS, {"site_api_files_not_read": _INT}),
     "file-stat": _schema(
         *(_stat_schema(prefix) for prefix in STAT_PATHS.values()),
     ),
@@ -3540,13 +3549,13 @@ class _LogLine:
     site: bool
 
 
-def _site_budget(started: float) -> None:
-    """Refuse when the read has used up SITE_API_SECONDS.
+def _site_budget(deadline: float) -> None:
+    """Refuse when the read has used up its time.
 
     Raises:
         _SiteApiUnreadableError: the time is spent.
     """
-    if time.monotonic() - started >= SITE_API_SECONDS:
+    if time.monotonic() >= deadline:
         raise _SiteApiUnreadableError
 
 
@@ -3681,6 +3690,7 @@ class _SiteApiTally:
     def __init__(self) -> None:
         """Start an empty tally."""
         self.files_read = 0
+        self.files_not_read: int | None = None
         self.not_read = 0
         self.first: datetime | None = None
         self.latest: datetime | None = None
@@ -3759,6 +3769,8 @@ class _SiteApiTally:
             f"site_api_files_read: {self.files_read}",
             f"site_api_lines_not_read: {self.not_read}",
         ]
+        if self.files_not_read is not None:
+            lines.append(f"site_api_files_not_read: {self.files_not_read}")
         lines += [f"site_api_{group}_total: {self.totals[group]}" for group in SITE_API_GROUPS]
         lines.append(f"site_api_other_callers: {len(self.callers)}")
         lines.append(f"site_api_other_largest_bytes: {self.largest}")
@@ -3777,13 +3789,13 @@ class _SiteApiTally:
         return tuple(lines)
 
 
-def _read_stream(stream: BinaryIO, tally: _SiteApiTally, started: float, live: bool) -> None:
+def _read_stream(stream: BinaryIO, tally: _SiteApiTally, deadline: float, live: bool) -> None:
     """Count every line of one file. The live file's last line, if it has no newline yet, is the
     one being written now and is ignored; the first line of each file also gives the log's start."""
     first = True
     for count, line in enumerate(_log_lines(stream), start=1):
         if count % SITE_API_DEADLINE_LINES == 0:
-            _site_budget(started)
+            _site_budget(deadline)
         if live and not line.terminated:
             return
         if not line.overlong:
@@ -3840,7 +3852,7 @@ def _open_log(path: str) -> int:
     return os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
 
 
-def _read_one(directory: str, name: str, tally: _SiteApiTally, started: float) -> None:
+def _read_one(directory: str, name: str, tally: _SiteApiTally, deadline: float) -> None:
     """Read one log file to its end, counting its lines. A file that is gone is `vanished`; any
     file that is not a regular file, or cannot be read whole, is `unreadable`.
 
@@ -3867,15 +3879,15 @@ def _read_one(directory: str, name: str, tally: _SiteApiTally, started: float) -
             live = name == LIVE_LOG_NAME
             if name.endswith(".gz"):
                 with gzip.GzipFile(fileobj=handle, mode="rb") as stream:
-                    _read_stream(cast(BinaryIO, stream), tally, started, live)
+                    _read_stream(cast(BinaryIO, stream), tally, deadline, live)
             else:
-                _read_stream(handle, tally, started, live)
+                _read_stream(handle, tally, deadline, live)
         except (OSError, EOFError, ValueError, zlib.error):
             raise _SiteApiUnreadableError from None
     tally.files_read += 1
 
 
-def _read_site_api(directory: str, started: float) -> _SiteApiTally:
+def _read_site_api(directory: str, deadline: float) -> _SiteApiTally:
     """One whole read of the log directory: the files as listed, then the listing again, which
     must be the same, and at most MAX_ITEMS UTC days.
 
@@ -3886,8 +3898,8 @@ def _read_site_api(directory: str, started: float) -> _SiteApiTally:
     names = _log_names(directory)
     tally = _SiteApiTally()
     for name in names:
-        _site_budget(started)
-        _read_one(directory, name, tally, started)
+        _site_budget(deadline)
+        _read_one(directory, name, tally, deadline)
     if _log_names(directory) != names:
         raise _SiteApiVanishedError
     if len(tally.days) > MAX_ITEMS:
@@ -3895,11 +3907,44 @@ def _read_site_api(directory: str, started: float) -> _SiteApiTally:
     return tally
 
 
-def _site_api_log(runner: Runner) -> Raw:
+def _read_site_api_by_file(directory: str, deadline: float) -> _SiteApiTally:
+    """Each file in turn, going on past one that cannot be read whole, is gone, or is reached
+    after the deadline. A roll that appears during the read is a file not read too.
+
+    Raises:
+        _SiteApiUnreadableError: the directory cannot be listed, or has more days than MAX_ITEMS.
+        _SiteApiVanishedError: there is no live file at the start.
+    """
+    names = _log_names(directory)
+    tally = _SiteApiTally()
+    missed = 0
+    # Newest first, so that the oldest days are the ones missing when the time is spent.
+    for name in reversed(names):
+        try:
+            _site_budget(deadline)
+            _read_one(directory, name, tally, deadline)
+        except (_SiteApiUnreadableError, _SiteApiVanishedError):
+            missed += 1
+    try:
+        after = _log_names(directory)
+    except (_SiteApiUnreadableError, _SiteApiVanishedError):
+        after = names
+        missed += 1
+    # A roll read as `NAME` may be `NAME.gz` by now: the same file.
+    known = {name.removesuffix(".gz") for name in names}
+    missed += len({name.removesuffix(".gz") for name in after} - known)
+    if len(tally.days) > MAX_ITEMS:
+        raise _SiteApiUnreadableError
+    tally.files_not_read = missed
+    return tally
+
+
+def _site_api_log(runner: Runner, by_file: bool) -> Raw:
     """The request counts of the site's API, or code 1 (`unreadable`) when they cannot be given
     whole. The container is found with the fixed `docker ps`, its init pid with the fixed
     `docker inspect`; the logs are read through that pid's root."""
-    started = time.monotonic()
+    deadline = time.monotonic() + (SITE_API_BY_FILE_SECONDS if by_file else SITE_API_SECONDS)
+    read = _read_site_api_by_file if by_file else _read_site_api
     code, listing = runner(SITE_API_PS_ARGV, STEP_SECONDS)
     # Each listed line is `name<TAB>image<TAB>status`; only the name is compared.
     names = {line.split("\t", 1)[0].strip() for line in listing.splitlines()}
@@ -3912,7 +3957,7 @@ def _site_api_log(runner: Runner) -> Raw:
     directory = f"{PROC_ROOT}/{pid}/root{LOG_DIRECTORY_IN_CONTAINER}"
     for _attempt in range(SITE_API_READ_ATTEMPTS):
         try:
-            tally = _read_site_api(directory, started)
+            tally = read(directory, deadline)
         except _SiteApiVanishedError:
             continue
         except _SiteApiUnreadableError:
@@ -3927,7 +3972,7 @@ def run_step(step: Step, runner: Runner, files: Files) -> Raw:
     if isinstance(step, CaddyConfig):
         return _caddy_config(runner)
     if isinstance(step, SiteApiLog):
-        return _site_api_log(runner)
+        return _site_api_log(runner, step.by_file)
     if isinstance(step, Run):
         code, text = runner(step.argv, STEP_SECONDS)
         return Raw(code, tuple(text.splitlines()))
@@ -6186,6 +6231,7 @@ def fmt_site_api_counts(out: Out, results: Sequence[Raw]) -> None:
 FORMATTERS: Final[Mapping[str, Formatter]] = {
     "caddy-config": fmt_caddy_config,
     "site-api-counts": fmt_site_api_counts,
+    "site-api-counts-by-file": fmt_site_api_counts,
     "file-stat": fmt_file_stat,
     "delivery": fmt_delivery,
     "units": fmt_units,

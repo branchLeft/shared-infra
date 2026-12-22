@@ -1500,6 +1500,7 @@ class FieldSabotageTests(unittest.TestCase):
                 "secret-file-mode",
                 "caddy-config",
                 "site-api-counts",
+                "site-api-counts-by-file",
             ):
                 self.assertTrue(any(plant in raw_text for plant in PLANTS), check)
 

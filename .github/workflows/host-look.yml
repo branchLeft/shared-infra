@@ -73,6 +73,7 @@ on:
           - resources
           - secret-file-mode
           - site-api-counts
+          - site-api-counts-by-file
           - ssh-effective
           - status-uptime
           - tenant-routers

@@ -681,6 +681,12 @@ a promotion (an operator's `--dest-dir`, not a fixed path), and a growing or kil
   when the container or log cannot be read whole, when more than 60 days appear, or when its
   60-second budget is spent. The check is in the workflow's menu, so its change is merged by the
   owner.
+- `site-api-counts-by-file` (edge1) is the same counts, for a log too large or too damaged for the
+  check above, run by hand on the host. It has 15 minutes there; the workflow gives up on any check
+  after 150 seconds. It reads the newest file first and goes on past one it cannot read whole: what
+  it counted in that file stays, and `site_api_files_not_read` says how many files there were. A value above zero
+  there means the counts may be low. It still answers `unreadable` alone when the container or its
+  log directory cannot be read, or when more than 60 days appear.
 
 **Fourth batch: the health collector's journal (a new check name and two listed units).**
 
