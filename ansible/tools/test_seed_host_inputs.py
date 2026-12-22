@@ -16,6 +16,7 @@ import subprocess
 import tempfile
 import unittest
 from collections.abc import Mapping, Sequence
+from contextlib import AbstractContextManager
 from pathlib import Path
 from unittest import mock
 
@@ -222,6 +223,16 @@ class TableTests(unittest.TestCase):
         self.assertEqual([], table_problems(self.rows))
         for host, keys in tool.HOSTS.items():
             self.assertEqual(len(keys), len(set(keys)), host)
+
+    def test_the_generated_keys_of_the_tool_are_the_generated_class_of_the_loader(self) -> None:
+        classes = mapping_of(self.loader["host_inputs_class_by_host"])
+        generated = {
+            str(key)
+            for mapped in classes.values()
+            for key, value in mapping_of(mapped).items()
+            if value == "generated"
+        }
+        self.assertEqual(generated, set(tool.GENERATED_KEYS))
 
     def test_the_ledger_writer_key_is_typed_once_with_set_and_never_filled(self) -> None:
         """The control: a key the fill asks for, or a non-hidden source, goes red."""
@@ -1817,6 +1828,60 @@ class ProductionContextTests(unittest.TestCase):
 VALID_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + "B" * 43
 APPT1_KEY = VALID_KEY
 DBT1_KEY = VALID_KEY
+
+
+class GeneratedTests(unittest.TestCase):
+    """A generated input is made on the host, never asked for or shown, and never replaced.
+
+    The class is empty in production, so each test stands one edge1 input in for it.
+    """
+
+    KEY = "ntfy_pager_mx1_token"
+
+    def generated(self) -> AbstractContextManager[object]:
+        return mock.patch.object(tool, "GENERATED_KEYS", frozenset({self.KEY}))
+
+    def test_a_generated_input_is_made_on_the_host_and_never_asked_or_shown(self) -> None:
+        with self.generated():
+            rig = Rig(self)
+            rig.seed_edge1()
+            self.assertEqual(0, rig.run("--host", "edge1"))
+        self.assertFalse([p for p in rig.prompts if p.startswith(self.KEY)])
+        value = rig.document()[self.KEY]
+        self.assertIsInstance(value, str)
+        self.assertGreaterEqual(len(str(value)), 40)
+        self.assertNotIn(str(value), rig.everything)
+        self.assertIn(f"generated on the host (1): {self.KEY}", rig.stdout)
+
+    def test_a_fill_with_replace_keeps_the_value_the_host_already_holds(self) -> None:
+        with self.generated():
+            rig = Rig(self)
+            rig.seed_edge1()
+            rig.put(tool.DEST_NAME, json.dumps({**edge1_document(), self.KEY: "host-held-value"}))
+            self.assertEqual(0, rig.run("--host", "edge1", "--replace"))
+        self.assertEqual("host-held-value", rig.document()[self.KEY])
+        self.assertNotIn("host-held-value", rig.everything)
+
+    def test_set_refuses_a_generated_input_that_already_has_a_value(self) -> None:
+        with self.generated():
+            rig = Rig(self)
+            rig.put(tool.DEST_NAME, json.dumps(edge1_document()))
+            self.assertEqual(1, rig.run("--host", "edge1", "--set", self.KEY))
+        self.assertEqual(edge1_document(), rig.document())
+        self.assertEqual([], rig.prompts)
+        self.assertIn("never replaced", rig.everything)
+
+    def test_set_makes_a_generated_input_that_the_file_does_not_hold(self) -> None:
+        with self.generated():
+            rig = Rig(self)
+            rig.put(
+                tool.DEST_NAME,
+                json.dumps({k: v for k, v in edge1_document().items() if k != self.KEY}),
+            )
+            self.assertEqual(0, rig.run("--host", "edge1", "--set", self.KEY))
+        self.assertIsInstance(rig.document()[self.KEY], str)
+        self.assertEqual([], rig.prompts)
+        self.assertNotIn(str(rig.document()[self.KEY]), rig.everything)
 
 
 class TenantEntryInputTests(unittest.TestCase):

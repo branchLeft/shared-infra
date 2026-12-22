@@ -158,6 +158,13 @@ SET_ONLY: Final = frozenset(
     }
 )
 
+# The inputs the host makes for itself: class generated in vars/main.yml, held to this set by
+# TableTests. Empty today, because every input is escrowed (owner ruling, 18 Dec 2026) and an
+# escrowed input is never generated. A generated input is never asked for, never printed, and is
+# never replaced once the host holds a value for it.
+GENERATED_KEYS: Final[frozenset[str]] = frozenset()
+GENERATED_BYTES: Final = 32
+
 # The one table of live homes, by input: the files are in CONFIG_DIR and are tried in order. The
 # pager keys look in the pager's own file first (the unit loads it later, so it wins), then in
 # monitoring.env, where the hand runbook put them before the role wrote the pager's file.
@@ -280,6 +287,9 @@ MESSAGES: Final[dict[str, str]] = {
         "nothing was changed"
     ),
     "claims": "the volume program could not be run or did not list its claims",
+    "already-set": (
+        "that input already has a value on this host; a generated value is never replaced"
+    ),
 }
 REASONS: Final[dict[str, str]] = {
     "src-type": "not a regular file",
@@ -770,6 +780,27 @@ def ask_for(ctx: Context, key: str) -> Value | None:
     return answer
 
 
+def generated_value(existing: Mapping[str, Value], key: str) -> Value:
+    """The value of a generated input: the host's own value when it has one, else a new random one.
+
+    The random source is the operating system's (secrets), and the value is returned, never shown.
+    """
+    if key in existing:
+        return existing[key]
+    return secrets.token_urlsafe(GENERATED_BYTES)
+
+
+def existing_document(ctx: Context, host: str) -> dict[str, Value]:
+    """What the host's file holds now. Read only when a generated input could replace one of its
+    values; otherwise the fill never reads the old file, as before. An unreadable file is a refusal,
+    never an empty document, so a generated value can never overwrite one we could not read."""
+    if not (GENERATED_KEYS & set(HOSTS[host])):
+        return {}
+    if not os.path.lexists(ctx.config_dir / DEST_NAME):
+        return {}
+    return load_existing(ctx, host)
+
+
 @dataclass
 class Collected:
     values: dict[str, Value]
@@ -779,9 +810,10 @@ class Collected:
     problems: list[str]
     seeded: list[str] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
+    generated: list[str] = field(default_factory=list)
 
 
-def collect(ctx: Context, host: str) -> Collected:
+def collect(ctx: Context, host: str, existing: Mapping[str, Value] | None = None) -> Collected:
     live = Live(ctx)
     found: dict[str, Value] = {}
     from_live: list[str] = []
@@ -803,7 +835,12 @@ def collect(ctx: Context, host: str) -> Collected:
             pending.append(key)
     typed: list[str] = []
     missing: list[str] = []
+    generated: list[str] = []
     for key in pending:
+        if key in GENERATED_KEYS:
+            found[key] = generated_value(existing or {}, key)
+            generated.append(key)
+            continue
         answer = ask_for(ctx, key)
         if answer is None:
             missing.append(key)
@@ -811,7 +848,16 @@ def collect(ctx: Context, host: str) -> Collected:
             found[key] = answer
             typed.append(key)
     ordered = {key: found[key] for key in HOSTS[host] if key in found}
-    return Collected(ordered, from_live, typed, missing, live.problems, live.seeded, live.skipped)
+    return Collected(
+        ordered,
+        from_live,
+        typed,
+        missing,
+        live.problems,
+        live.seeded,
+        live.skipped,
+        generated,
+    )
 
 
 def check_ancestors(ctx: Context) -> None:
@@ -906,10 +952,14 @@ def run_fill(ctx: Context, host: str, replace: bool) -> int:
             file=ctx.out,
         )
         return 1
-    collected = collect(ctx, host)
+    collected = collect(ctx, host, existing_document(ctx, host))
     print(f"seed_host_inputs: {host}", file=ctx.out)
     print(f"filled from live ({len(collected.live)}): {names(collected.live)}", file=ctx.out)
     print(f"typed ({len(collected.typed)}): {names(collected.typed)}", file=ctx.out)
+    print(
+        f"generated on the host ({len(collected.generated)}): {names(collected.generated)}",
+        file=ctx.out,
+    )
     print(f"still missing ({len(collected.missing)}): {names(collected.missing)}", file=ctx.out)
     if collected.seeded or collected.skipped:
         print(
@@ -980,6 +1030,15 @@ def run_set(ctx: Context, host: str, key: str) -> int:
     if key not in HOSTS[host]:
         raise SeedError("bad-key")
     document = load_existing(ctx, host)
+    if key in GENERATED_KEYS:
+        if key in document:
+            raise SeedError("already-set")
+        document[key] = generated_value(document, key)
+        install(ctx, document, replace=True)
+        print(
+            f"generated {key} in {ctx.config_dir / DEST_NAME}; its value is not shown", file=ctx.out
+        )
+        return 0
     if SOURCES[key][0].kind == STACKS:
         value: Value | None = read_stacks(ctx, document.get(key))
     else:

@@ -56,6 +56,15 @@ starts with a code, so that a test can tell one from another:
 | `host_inputs[unknown-key]`  | the file holds a key outside the host's row (the key is not shown)     |
 | `host_inputs[missing-key]`  | an input of the row is missing or has no value (its name is given)     |
 
+### Classes of input
+
+`host_inputs_class_by_host` (in `vars/main.yml`) gives every input of a row one class:
+`generated` (the host makes a random value itself, never prompted, shown or replaced once set),
+`shared` (another host needs the same value, typed once per host), or `supplied` (a person or a
+supplier issues it, as before). `tests/unit/test_host_input_classes.py` fails when a key has no
+class. Counts today: 0 generated, 5 shared, 51 supplied (56 keys). No key is generated, because
+every key is escrowed (owner ruling, 18 Dec 2026), and an escrowed key is never generated.
+
 ### Optional inputs
 
 `host_inputs_optional_by_host` (in `vars/main.yml`) names inputs of a host's row that the

@@ -170,6 +170,82 @@ host_inputs_escrow_by_host:
     broker_deploy_owner_due_diligence_email: all
     export_bundler_controller_key: all
 
+# The class of each input of host_inputs_required_by_host, under its host, one line per row name and no
+# other (tests/unit/test_host_input_classes.py fails when they disagree). One of three:
+#   generated: a random value made on the host by seed_host_inputs.py, never prompted for, never printed,
+#              and never replaced once the host holds it. Only a key that nothing outside its host holds or
+#              checks, and that the owner does not escrow, may be generated. Every key is escrowed today
+#              (above), so none is generated.
+#   shared:    another host needs the same value, so the owner types it once per host from the same source.
+#   supplied:  a person or a supplier issues the value and the owner types or places it, as before.
+# Unsure is supplied. The counts are in the pull request that set this map.
+host_inputs_class_by_host:
+  edge1:
+    monitoring_stack_smtp_username: supplied
+    monitoring_stack_smtp_password: supplied
+    monitoring_stack_healthchecks_ping_url: supplied
+    monitoring_stack_alert_recipient_email: supplied
+    monitoring_stack_mailhost_ping_url: supplied
+    monitoring_stack_grafana_admin_password: supplied
+    monitoring_stack_snds_data_url: supplied
+    ntfy_pager_pager_token: supplied
+    ntfy_pager_watcher_token: supplied
+    ntfy_pager_owner_password_hash: supplied
+    ntfy_pager_machine_password_hash: supplied
+    ntfy_pager_mx1_token: shared
+    ci_jump_user: shared
+  edget:
+    ci_jump_user: shared
+    ci_jump_spool_user: supplied
+  ops1:
+    backup_worker_db_host: supplied
+    backup_worker_db_user: supplied
+    backup_worker_db_password: supplied
+    backup_worker_db_ca_pem: supplied
+    backup_worker_bucket: supplied
+    backup_worker_s3_endpoint: supplied
+    backup_worker_s3_region: supplied
+    backup_worker_s3_access_key_id: supplied
+    backup_worker_s3_secret_access_key: supplied
+    backup_worker_tenants: supplied
+    backup_restore_state_copy_recipient: supplied
+    backup_restore_state_copy_dest_access_key_id: supplied
+    backup_restore_state_copy_estate_bucket: supplied
+    backup_restore_state_copy_estate_endpoint: supplied
+    backup_restore_state_copy_estate_region: supplied
+    backup_restore_state_copy_estate_access_key_id: supplied
+    backup_restore_state_copy_tenant_bucket: supplied
+    backup_restore_state_copy_tenant_endpoint: supplied
+    backup_restore_state_copy_tenant_region: supplied
+    backup_restore_state_copy_tenant_access_key_id: supplied
+    control_plane_portal_support_smtp_password: supplied
+    provisioning_controller_host_edge1_jump_user: supplied
+    provisioning_controller_host_edget_jump_user: supplied
+    provisioning_controller_host_demo_tenant_owner_email: supplied
+    ring_controller_host_ledger_writer_key: supplied
+  db1:
+    db1_stack_exporter_password: supplied
+    db1_grants_tenants: supplied
+    db1_grants_ops1_host: supplied
+  app1:
+    website_app1_smtp_host: supplied
+    website_app1_smtp_port: supplied
+    website_app1_smtp_user: supplied
+    website_app1_smtp_password: supplied
+    deploy_slot_keys_slots: supplied
+  appt1:
+    tenant_entry_key: shared
+    tenant_entry_from: supplied
+    tenant_entry_bind_address: supplied
+  dbt1:
+    db_t1_tenant_entry_controller_key: shared
+    db_t1_tenant_entry_controller_address: supplied
+  mx1:
+    mx1_abuse_page_token: shared
+  demo1:
+    broker_deploy_owner_due_diligence_email: supplied
+    export_bundler_controller_key: supplied
+
 # The inputs of a row that the file may leave out. Each is a name from the same host's row above
 # (checks/test_host_inputs_registry.py), and each feeds a role that does nothing with it until the
 # owner turns that role on: the role refuses by itself when its switch is on and the input is
