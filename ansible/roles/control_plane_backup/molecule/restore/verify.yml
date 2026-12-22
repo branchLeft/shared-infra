@@ -114,6 +114,8 @@
 
     # Two databases in the shape of the stack's: a table with a row-level policy that names a
     # role (the restore must create that role), a second table, and a sign-in database.
+    # CREATE DATABASE cannot run inside a transaction block, and psql runs a multi-statement -c
+    # string as one, so each CREATE DATABASE and the CREATE ROLE is a call of its own.
     - name: Seed the databases the program takes
       ansible.builtin.command:
         argv:
@@ -133,7 +135,11 @@
           - '{{ item.sql }}'
       loop:
         - db: postgres
-          sql: 'CREATE DATABASE portal; CREATE DATABASE zitadel; CREATE ROLE app_reader NOLOGIN;'
+          sql: 'CREATE DATABASE portal;'
+        - db: postgres
+          sql: 'CREATE DATABASE zitadel;'
+        - db: postgres
+          sql: 'CREATE ROLE app_reader NOLOGIN;'
         - db: portal
           sql: >-
             CREATE TABLE members (id integer PRIMARY KEY, email text NOT NULL);
@@ -149,7 +155,6 @@
       changed_when: false
       loop_control:
         label: '{{ item.db }}'
-      no_log: true
 
     # The installed unit, as systemd runs it. Its ExecStart is the program's run command.
     - name: Run the installed backup unit, which takes, proves, seals and ships
@@ -271,7 +276,6 @@
           - '{{ control_plane_backup_restore_state_dir }}/decrypted.tar'
           - '{{ control_plane_backup_restore_backup_root }}/{{ control_plane_backup_restore_stamp }}.tar.age'
       changed_when: false
-      no_log: true
 
     - name: List the decrypted archive
       ansible.builtin.command:

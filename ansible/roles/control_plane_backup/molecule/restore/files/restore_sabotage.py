@@ -23,6 +23,7 @@ import json
 import pathlib
 import shutil
 import subprocess
+import sys
 from collections.abc import Callable, Iterator, Sequence
 from types import ModuleType
 from typing import Protocol, cast
@@ -90,6 +91,9 @@ def load_program(path: pathlib.Path) -> ModuleType:
     if spec is None or spec.loader is None:
         raise ProgramNotLoadedError
     module = importlib.util.module_from_spec(spec)
+    # Registered before it runs: a dataclass in the program resolves its own module by name
+    # while the class is built, and fails on a module that is not in sys.modules yet.
+    sys.modules[PROGRAM_NAME] = module
     spec.loader.exec_module(module)
     return module
 
