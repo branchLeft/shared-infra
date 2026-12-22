@@ -18,7 +18,7 @@
     name: '{{ deploy_tooling_policy_unit_name }}'
     enabled: true
   register: deploy_tooling_policy_unit_enabled
-  when: not (ansible_check_mode and deploy_tooling_app_files_written.changed)
+  when: not (ansible_check_mode and (deploy_tooling_app_files_written.changed or deploy_tooling_policy_dropin_written.changed))
 
 # The apply is the handler's restart, which runs the policy program. In check mode
 # no handler runs, so while the program, the unit or its enabled state would
@@ -27,7 +27,7 @@
 - name: Decide whether the firewall read-back must wait for the apply
   ansible.builtin.set_fact:
     deploy_tooling_apply_pending: >-
-      {{ ansible_check_mode and (deploy_tooling_app_files_written.changed
+      {{ ansible_check_mode and (deploy_tooling_app_files_written.changed or deploy_tooling_policy_dropin_written.changed
          or (deploy_tooling_policy_unit_enabled.changed | default(false))) }}
 
 - name: Say why the firewall read-back is skipped
@@ -58,6 +58,7 @@
           | map(attribute='program') | first)) }}
     variant: '{{ deploy_tooling_policy_variant }}'
     foreign_chain_allowlist: '{{ deploy_tooling_foreign_chain_allowlist }}'
+    policy_db_host: '{{ deploy_tooling_policy_db_host }}'
   check_mode: false
   register: deploy_tooling_chain_summary
   when: deploy_tooling_apply_pending
@@ -87,6 +88,7 @@
         reconciler_path: '{{ deploy_tooling_reconciler_path }}'
         variant: '{{ deploy_tooling_policy_variant }}'
         foreign_chain_allowlist: '{{ deploy_tooling_foreign_chain_allowlist }}'
+        policy_db_host: '{{ deploy_tooling_policy_db_host }}'
       check_mode: false
   rescue:
     # Skipped in check mode with a stated reason (ANS-10): a restart cannot be
@@ -106,4 +108,5 @@
         reconciler_path: '{{ deploy_tooling_reconciler_path }}'
         variant: '{{ deploy_tooling_policy_variant }}'
         foreign_chain_allowlist: '{{ deploy_tooling_foreign_chain_allowlist }}'
+        policy_db_host: '{{ deploy_tooling_policy_db_host }}'
       check_mode: false

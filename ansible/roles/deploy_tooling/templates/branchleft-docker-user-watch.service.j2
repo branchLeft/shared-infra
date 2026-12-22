@@ -9,7 +9,7 @@ After=docker.service branchleft-docker-user-policy.service
 [Service]
 Type=oneshot
 SyslogIdentifier=branchleft-docker-user-watch
-ExecStart=/usr/bin/python3 -I {{ deploy_tooling_watch_program_path }} --variant {{ deploy_tooling_policy_variant }} --reconciler {{ deploy_tooling_reconciler_path }}{% for name in deploy_tooling_foreign_chain_allowlist %} --allow {{ name | quote }}{% endfor %}
+ExecStart=/usr/bin/python3 -I {{ deploy_tooling_watch_program_path }} --variant {{ deploy_tooling_policy_variant }} --reconciler {{ deploy_tooling_reconciler_path }} --db-host {{ deploy_tooling_policy_db_host | quote }}{% for name in deploy_tooling_foreign_chain_allowlist %} --allow {{ name | quote }}{% endfor %}
 
 # Reads the firewall and needs no other privilege. No mount-namespace option (PrivateTmp,
 # ProtectSystem): the program writes nothing, and the test container has no capability to

@@ -88,6 +88,13 @@ options:
     type: list
     elements: str
     default: []
+  policy_db_host:
+    description:
+      - The database host the policy's one database accept is written for, as an IPv4 address.
+        Empty takes the policy program's own literal. The playbook gives a host of class app the
+        value its drop-in gives the program, so the read-back and the program agree.
+    type: str
+    default: ''
 attributes:
   check_mode:
     support: full
@@ -180,6 +187,7 @@ ARGUMENT_SPEC: dict[str, dict[str, object]] = {
     "reconciler_text": {"type": "str"},
     "variant": {"type": "str", "required": True, "choices": ["standard", "protected_no_db"]},
     "foreign_chain_allowlist": {"type": "list", "elements": "str", "default": []},
+    "policy_db_host": {"type": "str", "default": ""},
 }
 REQUIRED_IF = [
     ("mode", "check", ("reconciler_path",)),
@@ -336,11 +344,16 @@ class ParameterError(PolicyError):
 
 @dataclasses.dataclass(frozen=True)
 class Params:
-    """The module's parameters."""
+    """The module's parameters.
+
+    ``db_host`` is the database host this host was told to accept, or None when it was told
+    none and the program's own literal is what the chains must carry.
+    """
 
     reconciler_path: Path
     variant: Variant
     foreign_chain_allowlist: frozenset[str]
+    db_host: str | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -350,6 +363,7 @@ class SummaryParams:
     reconciler_text: str
     variant: Variant
     foreign_chain_allowlist: frozenset[str]
+    db_host: str | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1006,7 +1020,7 @@ def check_all(params: Params, runner: Runner) -> Result:
         raise ReconcilerUnreadableError(
             params.reconciler_path, error.strerror or "unreadable"
         ) from error
-    literals = read_literals(text)
+    literals = _with_db_host(read_literals(text), params.db_host)
     tables: dict[Family, Table] = {}
     owned = 0
     foreign = 0
@@ -1034,7 +1048,7 @@ def summarise(params: SummaryParams, runner: Runner) -> Summary:
     Raises:
         PolicyError: when the policy's text is not usable, as the read-back would fail.
     """
-    literals = read_literals(params.reconciler_text)
+    literals = _with_db_host(read_literals(params.reconciler_text), params.db_host)
     tables: dict[Family, Table | int] = {}
     chains: list[ChainSummary] = []
     for policy in policies(literals, params.variant):
@@ -1148,7 +1162,10 @@ def params_from_mapping(values: Mapping[str, object]) -> Params:
     if not isinstance(path, str):
         raise ParameterError("reconciler_path", str(path))
     return Params(
-        Path(path), _variant_from(values), _allowlist_from(values["foreign_chain_allowlist"])
+        Path(path),
+        _variant_from(values),
+        _allowlist_from(values["foreign_chain_allowlist"]),
+        _db_host_from(values),
     )
 
 
@@ -1162,8 +1179,45 @@ def summary_params_from_mapping(values: Mapping[str, object]) -> SummaryParams:
     if not isinstance(text, str):
         raise ParameterError("reconciler_text", type(text).__name__)
     return SummaryParams(
-        text, _variant_from(values), _allowlist_from(values["foreign_chain_allowlist"])
+        text,
+        _variant_from(values),
+        _allowlist_from(values["foreign_chain_allowlist"]),
+        _db_host_from(values),
     )
+
+
+def _db_host_from(values: Mapping[str, object]) -> str | None:
+    """Return the database host the parameters name, or None when they name none.
+
+    An empty value names none, so the program's own literal is what the chains must carry. A
+    value that is not one IPv4 address is refused: it is the destination the one database
+    accept is written for, and a wrong one would make the read-back and the program disagree.
+
+    Raises:
+        ParameterError: when the value is not an IPv4 address.
+    """
+    given = values.get("policy_db_host", "")
+    if given == "":
+        return None
+    if not isinstance(given, str) or not _is_ipv4(given):
+        raise ParameterError("policy_db_host", str(given))
+    return given
+
+
+def _is_ipv4(value: str) -> bool:
+    """Return whether ``value`` is one IPv4 address, as the policy program requires."""
+    try:
+        ipaddress.IPv4Address(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _with_db_host(literals: Literals, db_host: str | None) -> Literals:
+    """Return the literals with the database host the host was told, when it was told one."""
+    if db_host is None:
+        return literals
+    return dataclasses.replace(literals, db_host=db_host)
 
 
 def _variant_from(values: Mapping[str, object]) -> Variant:

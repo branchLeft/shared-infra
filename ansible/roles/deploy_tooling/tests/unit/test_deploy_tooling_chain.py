@@ -137,9 +137,10 @@ def check(
     v6: str | None = None,
     allowed: frozenset[str] = frozenset(),
     program: Path = PROGRAM,
+    db_host: str | None = None,
 ) -> chain.Result:
     """Run the whole check against listings, defaulting to the captured ones."""
-    params = chain.Params(program, variant, allowed)
+    params = chain.Params(program, variant, allowed, db_host)
     return chain.check_all(params, runner_for(v4 or listing(variant), v6))
 
 
@@ -311,6 +312,93 @@ class PassingTests(unittest.TestCase):
         no_chain = v6_listing(lambda lines: [line for line in lines if "DOCKER-USER" not in line])
         found = check(STANDARD, v6=no_chain)
         self.assertEqual((found.owned_rules, found.foreign_rules), (5 + 2 + 2, 1))
+
+
+TENANT_DB_HOST = "10.20.1.200"
+ESTATE_DB_HOST = "10.20.1.20"
+
+
+def tenant_listing() -> str:
+    """Return the standard IPv4 listing with its one database accept written for the tenant host."""
+    return listing(
+        STANDARD,
+        lambda lines: [
+            line.replace(f"-d {ESTATE_DB_HOST}/32 ", f"-d {TENANT_DB_HOST}/32 ") for line in lines
+        ],
+    )
+
+
+class TenantDatabaseHostTests(unittest.TestCase):
+    """A host of class app told the tenant ring's database host reads its chains against it."""
+
+    def test_the_tenant_chain_passes_when_told_the_tenant_host(self) -> None:
+        found = check(STANDARD, v4=tenant_listing(), db_host=TENANT_DB_HOST)
+        self.assertEqual((found.owned_rules, found.foreign_rules), (5 + 2 + 2 + 1, 2))
+
+    def test_the_tenant_chain_is_refused_when_told_nothing(self) -> None:
+        # Without the input the read-back expects the program's own literal, the production
+        # database host, so an accept written for the tenant host is a rule missing.
+        with self.assertRaises(chain.RuleMissingError) as caught:
+            check(STANDARD, v4=tenant_listing())
+        self.assertIn("database accept", str(caught.exception))
+
+    def test_the_estate_chain_passes_when_told_the_estate_host(self) -> None:
+        # app1's input is the program's own literal, so it reads the same chain as before.
+        told = check(STANDARD, db_host=ESTATE_DB_HOST)
+        untold = check(STANDARD)
+        self.assertEqual(
+            (told.owned_rules, told.foreign_rules), (untold.owned_rules, untold.foreign_rules)
+        )
+
+    def test_an_estate_accept_is_refused_on_a_host_told_the_tenant_host(self) -> None:
+        # The program that accepted the production host is not what this host was told.
+        with self.assertRaises(chain.PolicyError):
+            check(STANDARD, db_host=TENANT_DB_HOST)
+
+    def test_the_tenant_chain_without_the_metadata_drop_is_refused(self) -> None:
+        # The metadata drop is the control this change exists to hold on appt1. Removing it from
+        # the chain the program renders must be refused, and named.
+        metadata = "-A DOCKER-USER -d 169.254.169.254/32 -j DROP"
+        with self.assertRaises(chain.RuleMissingError) as caught:
+            check(STANDARD, v4=listing(STANDARD, without(metadata)), db_host=ESTATE_DB_HOST)
+        self.assertIn("metadata drop", str(caught.exception))
+        with self.assertRaises(chain.RuleMissingError) as caught_tenant:
+            check(STANDARD, v4=tenant_listing_without(metadata), db_host=TENANT_DB_HOST)
+        self.assertIn("metadata drop", str(caught_tenant.exception))
+
+    def test_a_db_host_that_is_not_an_address_is_refused_as_a_parameter(self) -> None:
+        for bad in ("10.20.1", "db1", "2001:db8::1"):
+            with self.subTest(bad=bad), self.assertRaises(chain.ParameterError):
+                chain.params_from_mapping(
+                    {
+                        "reconciler_path": str(PROGRAM),
+                        "variant": STANDARD,
+                        "foreign_chain_allowlist": [],
+                        "policy_db_host": bad,
+                    }
+                )
+
+    def test_an_empty_db_host_parameter_is_the_programs_own_literal(self) -> None:
+        params = chain.params_from_mapping(
+            {
+                "reconciler_path": str(PROGRAM),
+                "variant": STANDARD,
+                "foreign_chain_allowlist": [],
+                "policy_db_host": "",
+            }
+        )
+        self.assertIsNone(params.db_host)
+
+
+def tenant_listing_without(line: str) -> str:
+    """Return the tenant listing with one line taken out, which must be there."""
+    return listing(
+        STANDARD,
+        lambda lines: [
+            item.replace(f"-d {ESTATE_DB_HOST}/32 ", f"-d {TENANT_DB_HOST}/32 ")
+            for item in without(line)(lines)
+        ],
+    )
 
 
 class MissingRuleTests(unittest.TestCase):

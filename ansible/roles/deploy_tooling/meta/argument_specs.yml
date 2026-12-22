@@ -41,6 +41,14 @@ argument_specs:
           to it; the read-back fails when the host's chain is not the one named
           here. Required for class app (the role refuses not_applicable there) and
           ignored for classes gateway and internal.
+      deploy_tooling_policy_db_host:
+        type: str
+        description: >-
+          For a host of class app, the one database host (an IPv4 address) the policy's one
+          database accept is written for. The policy program takes it from a systemd drop-in
+          and the read-back and the watch are told the same value, so the three cannot disagree.
+          It has no default: a host of class app that names none is refused by the role, and
+          the value is ignored for classes gateway and internal.
       deploy_tooling_third_party_register:
         type: list
         elements: dict

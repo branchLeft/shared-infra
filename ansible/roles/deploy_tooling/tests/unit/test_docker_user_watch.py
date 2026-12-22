@@ -40,6 +40,8 @@ RETURN_RULE = "-A DOCKER-USER -j RETURN"
 FOREIGN_ADDRESS = "192.0.2.77"
 
 
+TENANT_DB_HOST = "10.20.1.200"
+
 class Outcome:
     """What one run of the watch returned and printed."""
 
@@ -277,6 +279,7 @@ class TestUnits(unittest.TestCase):
             "deploy_tooling_policy_variant": "standard",
             "deploy_tooling_reconciler_path": "/POLICY/program",
             "deploy_tooling_foreign_chain_allowlist": [],
+            "deploy_tooling_policy_db_host": TENANT_DB_HOST,
             **values,
         }
         return environment.from_string(template).render(context)
@@ -290,7 +293,7 @@ class TestUnits(unittest.TestCase):
         self.assertEqual(
             self.exec_start(self.service()),
             "ExecStart=/usr/bin/python3 -I /WATCH/program.py --variant standard "
-            "--reconciler /POLICY/program",
+            f"--reconciler /POLICY/program --db-host '{TENANT_DB_HOST}'",
         )
 
     def test_the_service_names_each_allowed_chain(self) -> None:

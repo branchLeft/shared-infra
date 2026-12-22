@@ -39,12 +39,30 @@
 # unit, the directories and the sudoers read. Only class app gets the policy program and
 # the watch (a timer that reads the firewall chains between runs); its files are checked
 # here with the rest.
+# Refused in these words before any write: a host of class app whose database host is not one
+# IPv4 address would have the program accept a host the plan did not name, or none at all.
+- name: Refuse an app host whose policy database host is not one IPv4 address
+  ansible.builtin.assert:
+    that:
+      - deploy_tooling_host_class != 'app' or (deploy_tooling_policy_db_host | default('')) is match('^[0-9]{1,3}(\.[0-9]{1,3}){3}$')
+    fail_msg: >-
+      A host of class app must name its policy database host: deploy_tooling_policy_db_host is
+      one IPv4 address, and is not set or is not one here.
+    quiet: true
+
 - name: Work out which files this host class gets
   ansible.builtin.set_fact:
     deploy_tooling_file_targets: >-
       {{ deploy_tooling_common_file_targets + deploy_tooling_rendered_file_targets
          + (deploy_tooling_app_file_targets + deploy_tooling_watch_file_targets
+            + deploy_tooling_app_rendered_targets
             if deploy_tooling_host_class == 'app' else []) }}
+
+- name: Work out which directories this host class gets
+  ansible.builtin.set_fact:
+    deploy_tooling_directory_targets_for_class: >-
+      {{ deploy_tooling_directory_targets
+         + (deploy_tooling_app_directory_targets if deploy_tooling_host_class == 'app' else []) }}
 
 # ----- The third-party image rows -----
 
@@ -81,7 +99,7 @@
   ansible.builtin.set_fact:
     deploy_tooling_parent_paths: >-
       {%- set ns = namespace(found=['/']) -%}
-      {%- for target in deploy_tooling_directory_targets + deploy_tooling_file_targets
+      {%- for target in deploy_tooling_directory_targets_for_class + deploy_tooling_file_targets
           + [{'path': deploy_tooling_sudoers_path}] -%}
       {%- set parts = target.path.split('/')[1:-1] -%}
       {%- for count in range(1, parts | length + 1) -%}
@@ -97,7 +115,7 @@
   ansible.builtin.set_fact:
     deploy_tooling_acl_paths: >-
       {{ (deploy_tooling_parent_paths
-          + (deploy_tooling_directory_targets + deploy_tooling_file_targets
+          + (deploy_tooling_directory_targets_for_class + deploy_tooling_file_targets
              + [{'path': deploy_tooling_sudoers_path}]) | map(attribute='path') | list)
          | unique | sort | list }}
 
@@ -114,7 +132,7 @@
     owner: root
     group: root
     mode: '{{ item.mode }}'
-  loop: '{{ deploy_tooling_directory_targets }}'
+  loop: '{{ deploy_tooling_directory_targets_for_class }}'
   loop_control:
     label: '{{ item.path }}'
 
@@ -238,6 +256,24 @@
     - Restart the watch timer
   when: deploy_tooling_host_class == 'app'
 
+# The database host drop-in of the policy unit: class app only, rendered from the input the
+# playbook gives. A change restarts the policy unit, which runs the program with the new host.
+- name: Render the policy database host drop-in
+  ansible.builtin.template:
+    src: '{{ item.template }}'
+    dest: '{{ item.path }}'
+    owner: root
+    group: root
+    mode: '{{ item.mode }}'
+  loop: '{{ deploy_tooling_app_rendered_targets }}'
+  loop_control:
+    label: '{{ item.path }}'
+  register: deploy_tooling_policy_dropin_written
+  notify:
+    - Reload systemd manager
+    - Restart the policy unit
+  when: deploy_tooling_host_class == 'app'
+
 # ----- What the targets are now -----
 
 # The third-party image rows, written with the other targets so the checks after cover them.
@@ -259,7 +295,7 @@
     get_checksum: false
     get_mime: false
     get_attributes: false
-  loop: '{{ deploy_tooling_directory_targets + deploy_tooling_file_targets }}'
+  loop: '{{ deploy_tooling_directory_targets_for_class + deploy_tooling_file_targets }}'
   loop_control:
     label: '{{ item.path }}'
   register: deploy_tooling_targets_after
