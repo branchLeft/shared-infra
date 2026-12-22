@@ -224,6 +224,7 @@ PINNED_PLAY_VARS = {
     "app1": (
         "    deploy_tooling_host_class: app\n    deploy_tooling_policy_variant: standard\n"
         "    deploy_tooling_policy_db_host: '10.20.1.20'\n"
+        "    wedding_website_app1_enabled: true\n"
     ),
     "ops1": "    deploy_tooling_host_class: internal\n",
     "db1": "    deploy_tooling_host_class: internal\n",
@@ -822,6 +823,7 @@ class HostRoleLists(unittest.TestCase):
                 "deploy_tooling_host_class": "app",
                 "deploy_tooling_policy_variant": "standard",
                 "deploy_tooling_policy_db_host": "10.20.1.20",
+                "wedding_website_app1_enabled": True,
             },
         )
         # The slots are private and the play must not carry them, nor tenant data of any kind.

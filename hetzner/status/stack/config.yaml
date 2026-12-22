@@ -105,6 +105,15 @@ endpoints:
     conditions:
       - '[CONNECTED] == true'
       - '[STATUS] < 300'
+  - name: robertandadele2026.co.uk
+    group: sites
+    url: https://robertandadele2026.co.uk
+    interval: 60s
+    client:
+      timeout: 10s
+    conditions:
+      - '[CONNECTED] == true'
+      - '[STATUS] < 300'
   - name: status.branchleft.co.uk
     group: sites
     url: https://status.branchleft.co.uk

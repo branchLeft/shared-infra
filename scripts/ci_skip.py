@@ -37,6 +37,7 @@ UNITS: dict[str, tuple[str, ...]] = {
         "hetzner/dns/zone.json",
         "hetzner/dns/publicpress.co.uk.json",
         "hetzner/dns/trypublicpress.co.uk.json",
+        "hetzner/dns/robertandadele2026.co.uk.json",
         "hetzner/status/stack/config.yaml",
         ".github/workflows/ci-config-validate.yml",
     ),

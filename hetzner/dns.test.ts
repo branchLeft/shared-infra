@@ -23,6 +23,7 @@ const zoneFiles = ZONE_FILES.map((zoneFile) => ({
 }));
 
 const DEMO_ZONE = 'trypublicpress.co.uk';
+const WEDDING_ZONE = 'robertandadele2026.co.uk';
 const DEMO_TOKEN = 'test-demo-dns-token';
 
 interface Registered {
@@ -100,13 +101,19 @@ describe('dns.ts, as Pulumi resolves it', () => {
       'branchleft.co.uk',
       'publicpress.co.uk',
       DEMO_ZONE,
+      WEDDING_ZONE,
     ]);
   });
 
   it('creates each zone as a primary zone, protected in Pulumi and, once adopted, at Hetzner', () => {
     const zones = registered.filter((r) => r.type === 'hcloud:index/zone:Zone');
     expect(zones.map((z) => z.name).sort()).toEqual(
-      ['branchleft-co-uk', 'publicpress-co-uk', 'trypublicpress-co-uk'].sort()
+      [
+        'branchleft-co-uk',
+        'publicpress-co-uk',
+        'trypublicpress-co-uk',
+        'robertandadele2026-co-uk',
+      ].sort()
     );
     for (const zone of zones) expect(zone.inputs).toMatchObject({ mode: 'primary' });
     for (const zone of zones.filter((z) => z.name !== 'trypublicpress-co-uk')) {
@@ -137,7 +144,7 @@ describe('dns.ts, as Pulumi resolves it', () => {
     const total = zoneFiles.reduce((sum, { data }) => sum + data.rrsets.length, 0);
     expect(rrsets).toHaveLength(total);
     expect(new Set(rrsets.map((r) => r.inputs.zone))).toEqual(
-      new Set(['branchleft.co.uk', 'publicpress.co.uk', DEMO_ZONE])
+      new Set(['branchleft.co.uk', 'publicpress.co.uk', DEMO_ZONE, WEDDING_ZONE])
     );
   });
 

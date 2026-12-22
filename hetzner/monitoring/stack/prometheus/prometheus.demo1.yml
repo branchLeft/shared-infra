@@ -115,6 +115,7 @@ scrape_configs:
           - https://id.publicpress.co.uk/.well-known/openid-configuration
           - https://ntfy.branchleft.co.uk
           - https://publicpress.co.uk
+          - https://robertandadele2026.co.uk
           - https://status.branchleft.co.uk
         labels: {host: edge1, expected_up: 'true'}
     relabel_configs:

@@ -188,6 +188,16 @@ keeps its own brute-force throttle on sign-in, so this zone is load shedding,
 not a login guard. It is not a measured figure: the measurement of a real
 session is filed, and the figure moves to what it shows.
 
+## Photo album throttle
+
+`EdgeSite.rateLimitEvents` gives one site its own figure in place of
+`RATE_LIMIT_EVENTS`. The wedding website sets 900. Its album page shows about
+200 photos, each its own request: scrolled from top to bottom, the page made
+223 requests inside one minute, so at 200 the last photos would be answered 429. 900 is four people doing that at once behind one home address. The photos
+end in an image extension, which CrowdSec's crawler scenario does not count.
+The site's sign-in form has its own limits in the site's login gate, so this
+zone is load shedding, not a login guard.
+
 ## Ban length
 
 What a ban costs. Every ban CrowdSec issues on this edge lasts

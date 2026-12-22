@@ -136,6 +136,13 @@ services:
     live: false
     route: release.yml:ansible-hosts
 
+  - id: wedding-website
+    purpose: The owner's private wedding website, a login gate in front of a private bucket of pages and photos.
+    hosts: [app1]
+    data: [personal-content, personal-identifiers, credentials, operational]
+    live: false
+    route: release.yml:ansible-hosts
+
   - id: mail-collector
     purpose: Drains each demo host's outbound mail spool and submits it; the spool volume is on the demo host.
     hosts: [ops1, demo1]

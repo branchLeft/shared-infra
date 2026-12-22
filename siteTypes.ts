@@ -51,6 +51,8 @@ export interface EdgeSite {
   webmentions?: 'refused';
   /** Maximum request body the edge accepts, as a Caddy size string in binary units (`MiB`, never `MB`). See siteTypes.comments.md, block 9. */
   requestBodyMaxSize?: string;
+  /** Requests a minute one address may make to this site, in place of the general figure. See siteTypes.comments.md, block 20. */
+  rateLimitEvents?: number;
   /** See siteTypes.comments.md, block 10. */
   discardRoute?: string;
   /** See siteTypes.comments.md, block 11. */

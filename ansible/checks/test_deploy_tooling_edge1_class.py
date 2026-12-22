@@ -86,6 +86,7 @@ class Edge1Class(unittest.TestCase):
                 CLASS_KEY: "app",
                 VARIANT_KEY: "standard",
                 "deploy_tooling_policy_db_host": "10.20.1.20",
+                "wedding_website_app1_enabled": True,
             },
         )
 

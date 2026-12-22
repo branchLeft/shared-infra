@@ -379,6 +379,31 @@ function staticSiteContent(site: StaticSite): string {
   return html;
 }
 
+/** The general throttle's budget where a site has its own. See posture.md, "Nextcloud throttle" and "Photo album throttle". */
+function siteRateLimit(site: EdgeSite): { rateLimitEvents?: number } {
+  const events = site.rateLimitEvents;
+  if (site.backend === 'nextcloud') {
+    if (events !== undefined) {
+      throw new Error(`site ${site.name} is a Nextcloud site, whose rateLimitEvents is fixed`);
+    }
+    return { rateLimitEvents: NEXTCLOUD_RATE_LIMIT_EVENTS };
+  }
+  if (events === undefined) {
+    return {};
+  }
+  if (
+    !Number.isInteger(events) ||
+    events <= RATE_LIMIT_EVENTS ||
+    events > NEXTCLOUD_RATE_LIMIT_EVENTS
+  ) {
+    throw new Error(
+      `site ${site.name} has rateLimitEvents ${events}, which is not a whole number above ` +
+        `${RATE_LIMIT_EVENTS} and up to ${NEXTCLOUD_RATE_LIMIT_EVENTS}`
+    );
+  }
+  return { rateLimitEvents: events };
+}
+
 function rateLimitDirective(zone: string, events: number = RATE_LIMIT_EVENTS): string[] {
   return [
     'rate_limit {',
@@ -1169,7 +1194,7 @@ function siteBlock(site: EdgeSite, hostnames: string[], posture: EdgePosture): B
     ...(pathRoute?.bodyCap ?? []).map((line) => `\t${line}`),
     ...protectionChain(posture, `${site.name}_per_ip`, {
       appsec: pathExemption ? 'except-authoring' : 'all',
-      ...(site.backend === 'nextcloud' ? { rateLimitEvents: NEXTCLOUD_RATE_LIMIT_EVENTS } : {}),
+      ...siteRateLimit(site),
       membersMagicLink: true,
       beforeAppsec: [
         ...(site.discardRoute === undefined ? [] : discardRouteResponses()),

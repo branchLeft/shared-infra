@@ -196,6 +196,11 @@ export const ZONE_FILES: readonly ZoneFile[] = [
     adopt: true,
     deleteProtection: false,
   },
+  {
+    file: 'robertandadele2026.co.uk.json',
+    zoneResource: 'robertandadele2026-co-uk',
+    rrsetPrefix: 'robertandadele2026-co-uk',
+  },
 ];
 
 /** The ID an import names the zone by: Hetzner takes the zone's name. */
