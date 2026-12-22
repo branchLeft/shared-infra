@@ -12,9 +12,17 @@ It holds no secret and reads none: the ledger and the state file hold identifier
 It prints identifiers, counts and exit codes, never the executor's output (the executor's streams
 go to the journal as they are). A refusal is a fixed code and a path.
 
-Exit status: 0 when every pending approval's run completed (or there was none, or the ledger does
-not exist yet), 1 when a run did not complete (the next pass takes it up again), 3 when an input
-file is refused, 4 when the executor could not be started.
+A run that exits 1 is not necessarily a failure: the executor exits 1 both when a step failed for
+good and when a step is only waiting for something outside the controller, such as an owner's
+first backup. The pass tells them apart from the state file the executor wrote during that run.
+The last record of the approval is `attempt-failed` and the step has waited no more than
+WAITING_LIMIT (36 hours), so the run is waiting. Any other last record, no new record at all, or a
+state file refused after the run, is stopped.
+
+Exit status: 0 when every pending approval's run completed, is only waiting, or there was none (or
+the ledger does not exist yet). 1 when a run has stopped (the next pass takes it up again), 3 when
+an input file is refused, 4 when the executor could not be started. An executor exit other than 0
+or 1 is a stopped run.
 """
 
 import argparse
@@ -26,9 +34,15 @@ import subprocess
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 
 EXIT_OK = 0
 EXIT_STOPPED = 1
+# How long a step may wait for something outside the controller before the pass counts it as
+# stopped. The first backup of a new tenant takes at most a day.
+WAITING_LIMIT = timedelta(hours=36)
+# The step key the executor writes is `TENANT/STEP`. Only a key of this shape is printed.
+STEP_KEY = re.compile(r"[A-Za-z0-9._-]{1,128}/[a-z0-9-]{1,64}\Z")
 EXIT_REFUSED = 3
 EXIT_NOT_STARTED = 4
 # The executor's own command line takes this shape of identifier and no other, so one that does
@@ -121,21 +135,21 @@ def recorded_approvals(path: str) -> list[str]:
     return ids
 
 
-def completed_approvals(path: str) -> set[str]:
-    """Return the approval ids the state file records as run to completion.
+def read_records(path: str) -> list[dict[str, object]]:
+    """Return the state file's records, in order. A missing file is an empty history.
 
     The file is one JSON record per line; a last line with no newline is a write that never
-    finished and is ignored, as the executor ignores it. A missing file is an empty history.
+    finished and is ignored, as the executor ignores it.
 
     Raises:
         RefusalError: when the file is unfit or a whole line is not a record with an approval id.
     """
     data = _read_regular(path, must_not_be_shared=True)
     if data is None:
-        return set()
+        return []
     lines = data.decode("utf-8", errors="replace").split("\n")
     lines.pop()
-    done: set[str] = set()
+    records: list[dict[str, object]] = []
     for line in lines:
         try:
             record = json.loads(line)
@@ -143,9 +157,13 @@ def completed_approvals(path: str) -> set[str]:
             raise RefusalError("E-STATE-FORM", path) from error
         if not isinstance(record, dict) or not isinstance(record.get("approvalId"), str):
             raise RefusalError("E-STATE-FORM", path)
-        if record.get("event") == "run-complete":
-            done.add(str(record["approvalId"]))
-    return done
+        records.append(record)
+    return records
+
+
+def completed_approvals(records: list[dict[str, object]]) -> set[str]:
+    """Return the approval ids the state records show as run to completion."""
+    return {str(r["approvalId"]) for r in records if r.get("event") == "run-complete"}
 
 
 def pending(settings: Settings) -> list[str]:
@@ -154,11 +172,75 @@ def pending(settings: Settings) -> list[str]:
     Raises:
         RefusalError: when either file is refused.
     """
-    done = completed_approvals(settings.state)
+    done = completed_approvals(read_records(settings.state))
     return [i for i in recorded_approvals(settings.approvals) if i not in done]
 
 
+def _stamp(value: object) -> datetime | None:
+    """Return a record's `at` as an aware time, or None when it is not one."""
+    if not isinstance(value, str):
+        return None
+    try:
+        stamp = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return stamp if stamp.tzinfo is not None else None
+
+
+def _waiting(mine: list[dict[str, object]], now: datetime) -> bool:
+    """Whether a run whose last record is `attempt-failed` is waiting rather than stopped.
+
+    The clock starts at the first `attempt-failed` for the same step key since the approval's last
+    `complete` or `not-applicable` record. A clock that cannot be read counts as stopped.
+    """
+    last = mine[-1]
+    key = last.get("key")
+    start = 0
+    for index, record in enumerate(mine):
+        if record.get("event") in ("complete", "not-applicable"):
+            start = index + 1
+    first = next(
+        (
+            r
+            for r in mine[start:]
+            if key is not None and r.get("event") == "attempt-failed" and r.get("key") == key
+        ),
+        None,
+    )
+    since = _stamp(first.get("at")) if first is not None else None
+    return since is not None and now - since <= WAITING_LIMIT
+
+
+def _printable_key(record: dict[str, object] | None) -> str | None:
+    """Return the record's step key when it has the printed shape, else None."""
+    key = record.get("key") if record is not None else None
+    if isinstance(key, str) and STEP_KEY.match(key):
+        return key
+    return None
+
+
+def _verdict(
+    records: list[dict[str, object]], approval_id: str, before: int, now: datetime
+) -> tuple[bool, dict[str, object] | None]:
+    """Return (waiting, last record) for an approval whose run exited 1.
+
+    `before` is how many records the approval had before the run; a run that wrote none is stopped.
+    """
+    mine = [r for r in records if r.get("approvalId") == approval_id]
+    if not mine or len(mine) == before:
+        return False, None
+    last = mine[-1]
+    if last.get("event") != "attempt-failed":
+        return False, last
+    return _waiting(mine, now), last
+
+
 Runner = Callable[[Sequence[str], dict[str, str]], int]
+
+
+def _utc_now() -> datetime:
+    """Return the current time, timezone-aware (UTC)."""
+    return datetime.now(UTC)
 
 
 def _run_executor(argv: Sequence[str], env: dict[str, str]) -> int:
@@ -173,10 +255,21 @@ def _run_executor(argv: Sequence[str], env: dict[str, str]) -> int:
     ).returncode
 
 
-def run_pass(settings: Settings, runner: Runner = _run_executor) -> int:
-    """Run the executor for each pending approval and return the exit status of the pass."""
+def run_pass(
+    settings: Settings,
+    runner: Runner = _run_executor,
+    clock: Callable[[], datetime] = _utc_now,
+) -> int:
+    """Run the executor for each pending approval and return the exit status of the pass.
+
+    A run that exits 1 is judged by the records it wrote (see `_verdict`); a waiting run ends the
+    pass with 0, and a stopped one with 1. The journal line names the step key when it is
+    printable, and the word waiting or stopped; the record's reason is never printed.
+    """
     try:
-        todo = pending(settings)
+        records = read_records(settings.state)
+        done = completed_approvals(records)
+        todo = [i for i in recorded_approvals(settings.approvals) if i not in done]
     except RefusalError as refusal:
         print(f"pass: refused {refusal}")
         return EXIT_REFUSED
@@ -184,15 +277,33 @@ def run_pass(settings: Settings, runner: Runner = _run_executor) -> int:
     env = {"PATH": FIXED_PATH}
     status = EXIT_OK
     for approval_id in todo:
+        before = sum(1 for r in records if r.get("approvalId") == approval_id)
         argv = [settings.program, "--config", settings.config, "--approval-id", approval_id]
         try:
             code = runner(argv, env)
-        except (OSError, subprocess.TimeoutExpired) as error:
+        except OSError as error:
             print(f"pass: approval {approval_id} not run ({type(error).__name__})")
-            status = max(status, EXIT_NOT_STARTED if isinstance(error, OSError) else EXIT_STOPPED)
+            status = max(status, EXIT_NOT_STARTED)
             continue
-        print(f"pass: approval {approval_id} executor exit {code}")
-        if code != 0:
+        except subprocess.TimeoutExpired as error:
+            print(f"pass: approval {approval_id} stopped ({type(error).__name__})")
+            status = max(status, EXIT_STOPPED)
+            continue
+        if code == 0:
+            print(f"pass: approval {approval_id} executor exit 0")
+            continue
+        try:
+            records = read_records(settings.state)
+            waiting, last = _verdict(records, approval_id, before, clock())
+        except RefusalError:
+            waiting, last = False, None
+        if code != 1:
+            waiting = False
+        word = "waiting" if waiting else "stopped"
+        key = _printable_key(last)
+        suffix = f" {word}" + (f" step {key}" if key is not None else "")
+        print(f"pass: approval {approval_id} executor exit {code}{suffix}")
+        if not waiting:
             status = max(status, EXIT_STOPPED)
     return status
 

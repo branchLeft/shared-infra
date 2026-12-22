@@ -366,6 +366,16 @@ a live stack and is not made here. `alert_rules_test.yml` holds a promtool case 
 each rule, including the single retry, a host not yet expected up and a unit that is
 not a compose instance.
 
+`ProvisioningRunStopped` (the last rule of this group) is `max_over_time` of the same
+`node_systemd_unit_state{state="failed"}` series, over twenty minutes, `== 1`, `for: 30m`,
+warning. It covers `provisioning-controller.service`,
+`provisioning-controller-relay.service` and `branchleft-enrol-tenant-backup.service`
+on ops1. Its window rides over the gaps while a run is going: the timer starts the next
+pass ten minutes after the last one ended, and the unit is `activating`, not `failed`,
+then. A plain `state == 1` would reset its wait at each gap, so it never fires. The
+unit exits 0 for a run that is only waiting (a first backup), so only a stopped run
+fails it.
+
 ## The `scanner` rule group
 
 Watches the upload scanner inside each tenant's Ghost process. The series are

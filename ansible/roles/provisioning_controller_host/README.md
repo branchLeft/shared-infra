@@ -198,7 +198,14 @@ approval, and refuses (naming a code and a path, never content) a ledger or stat
 link, not a regular file, too big, writable by others or damaged. The path unit
 `provisioning-controller.path` starts the service when `approvals.json` changes, and the timer
 (two minutes after boot, then ten minutes after each run ends) picks up a run that stopped part way
-or an approval written while the unit was off. A service run is the account's, never root's, with
+or an approval written while the unit was off. The executor exits 1 both when a step failed for good
+and when a step is only waiting for something (the first backup of a new tenant). The pass reads the
+state file again after a run that exits 1: a last record of `attempt-failed` for a step that has
+waited no more than 36 hours is waiting, and the pass ends 0; any other outcome, including a step
+that has waited longer, a `step-failed`, `run-halted` or `digest-mismatch` record, no new record, or
+a state file refused after the run, is stopped, and the pass ends 1. The journal line for a waiting
+or stopped run gives the word and the step key (`TENANT/STEP`, printed only when it has that shape),
+and never the record's reason. A service run is the account's, never root's, with
 `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome` and `PrivateTmp`; the one writable path is
 the state directory, and `PATH` is fixed.
 

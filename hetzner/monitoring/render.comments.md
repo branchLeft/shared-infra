@@ -598,3 +598,15 @@ only ever comes from a plain ping to its base URL, which nothing in
 this stack sends, by design -- an operator clears it once the
 underlying cause is fixed.
 ```
+
+## Block 54 (above `'      - alert: ProvisioningRunStopped',`)
+
+```text
+The provisioning controller's pass and relay, and the first-backup enrolment's run, read from
+the node exporter's systemd collector, which node-exporter.service now limits to those units as
+well as the compose instances. A run that stopped leaves its unit failed, and the timer starts
+the next run ten minutes after the last one ended; while a run is going the unit is activating,
+so the failed state has short gaps. The rule takes the maximum over 20 minutes, which rides over
+those gaps, and holds for 30 minutes, so a single failure that clears never fires. A run that is
+only waiting exits 0 and leaves the unit active. Warning, never page.
+```
