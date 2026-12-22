@@ -257,10 +257,11 @@ variables, so the two cannot disagree, and this role adds no second home for the
   counts are kept and printed, never a tenant's name) and refuses when any tenant of the installed file is
   absent from the new one, an empty list included. With no installed file, nothing is lost and the new
   file is written. The way out is to declare the tenants.
-- **A changed file reaches the portal and the console.** `copy` replaces the file by rename, and a
+- **A changed file reaches the applications.** `copy` replaces the file by rename, and a
   container that was started on the old file keeps it (Compose mounts the one file as a secret), so the role
-  restarts the portal and the console (`docker restart control-plane-portal-1 control-plane-console-1`)
-  when, and only when, the install changed the file. A repeat apply on the same identifiers restarts
+  restarts the portal and the console (`docker restart control-plane-portal-1 control-plane-console-1`), and
+  `control-plane-frontdoor-1` with them when the front door is not held. It does so when, and only when, the
+  install changed the file. A repeat apply on the same identifiers restarts
   nothing. If the restart fails, the failure is recorded like any other and the run ends red.
 - **No journey test user.** The reconciler creates no sign-in user and takes no password file; the
   journey test user was removed from production identity. A user left on the live instance by an earlier
@@ -362,6 +363,11 @@ secret files and nothing else: the identity outputs file and the prospect login'
   `control_plane[frontdoor-held]`, that names what is missing. When both are there the role writes
   `FRONTDOOR_SCALE=1` and the front door starts. No value is printed; only file attributes and the shape of the
   outputs text are read.
+- **Its inputs are delivered before it is.** The role reads the two inputs before the identity reconciler runs, so
+  an apply that first writes the prospect application into the outputs file starts the front door on the next
+  apply, not on its own. The release applies a host twice and refuses a second apply that changes anything, so the
+  outputs file must name the prospect application before a change that lets the front door start is delivered. The
+  `etc-branchleft` host look says whether it does.
 - **Still refused.** The credential file's group and mode are the one thing the role refuses outright: an apply
   stops before it writes anything, with `control_plane[frontdoor-credential-unsafe]`, when the file exists but is
   not group 1000 mode 0640. A plan only warns, because the database role earlier in the same apply sets the group

@@ -4,16 +4,18 @@ The reconciler runs in the gated apply, with the sign-in service's token as a mo
 itself. These tests read tasks/_identity.yml and fail when the rules that keep that safe are lost:
 the token is never read, passed or printed; drift and failure skip the install of the identifiers
 and are recorded so the run ends red after the other roles; a plan runs nothing; a changed
-identifiers file restarts the portal and the console and nothing else does; and the one include sits
+identifiers file restarts the applications that read it and nothing else does; and the one include sits
 where the stack is up and Nextcloud is not yet compared. The scenario `identity` proves the same by
 running the role.
 """
 
+import ast
 import re
 import unittest
 from collections.abc import Mapping
 from pathlib import Path
 
+from jinja2 import Environment, StrictUndefined
 from ruamel.yaml import YAML
 
 ROLE = Path(__file__).resolve().parents[2]
@@ -25,7 +27,7 @@ RUN = "Run the identity reconciler against the sign-in service on this host"
 DRIFT = "Refuse drift between the sign-in service and the committed configuration"
 FAILED = "Refuse a reconciler run that did not end clean"
 INSTALL = "Install the identifiers the stack reads"
-RESTART = "Restart the portal and the console on the identifiers, only when the file changed"
+RESTART = "Restart the applications on the identifiers, only when the file changed"
 TENANTS = "Refuse identifiers that would drop a tenant the installed identifiers name"
 RECORD = "Record that the identity step did not complete, so the run ends red after the other roles"
 INCLUDE = "Run the identity reconciler"
@@ -637,17 +639,23 @@ class KeepGoingTests(unittest.TestCase):
 
 
 class RestartTests(unittest.TestCase):
-    def test_the_restart_is_only_for_a_changed_file_and_names_the_two_containers(self) -> None:
+    def test_the_restart_is_only_for_a_changed_file_and_names_the_front_door_only_when_it_runs(
+        self,
+    ) -> None:
         restart = _by_name()[RESTART]
-        self.assertEqual(
-            _section(restart, "ansible.builtin.command")["argv"],
-            [
-                "docker",
-                "restart",
-                "{{ control_plane_portal_container }}",
-                "{{ control_plane_console_container }}",
-            ],
-        )
+        argv = str(_section(restart, "ansible.builtin.command")["argv"])
+        environment = Environment(undefined=StrictUndefined, autoescape=False)  # noqa: S701
+        environment.filters["ansible.builtin.bool"] = bool
+        applications = ["portal", "console"]
+        for held, names in ((True, applications), (False, [*applications, "frontdoor"])):
+            with self.subTest(held=held):
+                rendered = environment.from_string(argv).render(
+                    control_plane_portal_container="portal",
+                    control_plane_console_container="console",
+                    control_plane_frontdoor_container="frontdoor",
+                    control_plane_frontdoor_held=held,
+                )
+                self.assertEqual(ast.literal_eval(rendered), ["docker", "restart", *names])
         self.assertEqual(
             restart["when"], "control_plane_identity_installed is ansible.builtin.changed"
         )

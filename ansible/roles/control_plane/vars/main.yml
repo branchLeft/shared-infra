@@ -155,8 +155,7 @@ control_plane_project_env_disabled: |
 # The front door's line, appended to whichever of the two above applies. The front door runs only when both of
 # its inputs are there. Its newline is added by the copy task, not here: Jinja drops the trailing newline of a
 # templated value, which would join this line to the one before it.
-# Removed until switch-on (owner ruling): always 0, whatever the inputs.
-control_plane_project_env_frontdoor: 'FRONTDOOR_SCALE=0'
+control_plane_project_env_frontdoor: "FRONTDOOR_SCALE={{ '0' if (control_plane_frontdoor_held | ansible.builtin.bool) else '1' }}"
 
 # The Compose project of the stack: the `name:` of compose.yml, which the unit and
 # the deploy wrapper also use. The labels Compose puts on a container are read with it.
@@ -243,6 +242,7 @@ control_plane_db_container: control-plane-db-1
 # secret, which is a bind mount of that one file, and are restarted when the file changes.
 control_plane_portal_container: control-plane-portal-1
 control_plane_console_container: control-plane-console-1
+control_plane_frontdoor_container: control-plane-frontdoor-1
 
 # The files above whose diff the plan does not show: both set environment variables named
 # like passwords from other variables, which the plan's secret scan would withhold the whole

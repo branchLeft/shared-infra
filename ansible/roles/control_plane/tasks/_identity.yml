@@ -17,7 +17,8 @@
 #   control_plane_identity_problem and the roles after this one run; the play's last task (the host's
 #   playbook, where it ends the run) fails on that fact, so the run ends red and is seen.
 # - Identifiers that would drop a tenant the installed file names are refused, and never written.
-# - A changed identifiers file is the only reason the portal and the console are restarted, because
+# - A changed identifiers file is the only reason the applications are restarted here (the portal, the
+#   console, and the front door when it runs), because
 #   the file is replaced by rename and a running container keeps the file it was started with.
 # - A second run of one commit changes nothing: the reconciler reports `unchanged` for every object,
 #   the identifiers are byte-equal, and the scratch directory is made and removed with no change
@@ -370,13 +371,13 @@
         # The restart is the change this task reports.
         # A handler would run at the end of the play or at the next flush of a later role, not here, and a
         # recorded failure of the restart must be this step's.
-        - name: Restart the portal and the console on the identifiers, only when the file changed # noqa: no-handler
+        # The front door reads the same file. It is named only when this run did not hold it: a held front
+        # door has no container, and docker refuses to restart one that is not there.
+        - name: Restart the applications on the identifiers, only when the file changed # noqa: no-handler
           ansible.builtin.command:
-            argv:
-              - docker
-              - restart
-              - '{{ control_plane_portal_container }}'
-              - '{{ control_plane_console_container }}'
+            argv: >-
+              {{ ['docker', 'restart', control_plane_portal_container, control_plane_console_container]
+                 + ([] if (control_plane_frontdoor_held | ansible.builtin.bool) else [control_plane_frontdoor_container]) }}
           changed_when: true
           when: control_plane_identity_installed is ansible.builtin.changed
       always:
