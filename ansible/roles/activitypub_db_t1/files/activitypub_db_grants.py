@@ -10,9 +10,10 @@ Two accounts, both connect only from app-t1's private address:
 - the migration account holds the ten privileges the migrate image needs, on the one database;
 - the service account holds rows only (SELECT, INSERT, UPDATE, DELETE), on the one database.
 
-No statement grants on any other database, grants GRANT OPTION, or grants a global privilege. A
-password is only ever a quoted literal inside CREATE USER or ALTER USER; the character set of a
-password is restricted so that no quoting is needed.
+No statement grants on any other database, grants GRANT OPTION, or grants a global privilege. The
+plan only adds: it never revokes a grant, so a grant someone adds by hand stays. A password is only
+ever a quoted literal inside CREATE USER or ALTER USER; the character set of a password is
+restricted so that no quoting is needed.
 """
 
 from __future__ import annotations

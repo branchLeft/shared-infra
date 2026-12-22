@@ -6,7 +6,8 @@ argument_specs:
       Makes one password file per account on the host, only when the file is absent or empty, and
       never replaces a file that holds a value. Installs files/activitypub_db_grants.py (the ordered
       SQL) and files/activitypub_db_executor.py, then runs the executor, which reads the two files and
-      converges the database, both accounts and their grants to them on every run. No password is
+      converges the database and both accounts to them, and adds any grant that is missing, on every
+      run. No password is
       printed; every task that touches one is no_log. The role takes no input: the application host's
       private address is fixed in the executor, and the file paths are role variables.
     author: branchLeft

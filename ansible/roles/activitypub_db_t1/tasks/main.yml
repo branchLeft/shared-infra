@@ -1,13 +1,15 @@
 ---
 # Order matters. The program directory and the password directory come first, then the two
-# programs, then each account's password file (look, generate when empty, write when empty), then
-# the run. The run is the only task that changes the database, so it is skipped in check mode.
+# programs, then each account's password file (look, create it empty when absent, repair its owner
+# and mode, generate a value into it when it is empty), then the run. The run is the only task that
+# changes the database, so it is skipped in check mode.
 #
-# A password is made here, on the host, once: a file that holds a value is never replaced. Every
-# task that touches a password is no_log, and the run registers nothing, so no task output, log or
-# diff holds a value. The program's refusals are exit codes and fixed text, never values.
+# A password is made here, on the host, once: openssl writes it straight into the file, so no
+# Ansible variable holds it. A file that holds a value is never replaced. Every task that touches a
+# password file is no_log, and the run registers nothing, so no task output, log or diff holds a
+# value. The program's refusals are exit codes and fixed text, never values.
 
-- name: Make the directory the ActivityPub database program is installed in, root's only
+- name: Make the directory the ActivityPub database program is installed in, owned by root and not writable by anyone else
   ansible.builtin.file:
     path: '{{ activitypub_db_t1_program_directory }}'
     state: directory
@@ -36,8 +38,8 @@
     group: root
     mode: '0700'
 
-# The migration account's password. The same three steps as the service account's below: look at
-# the file, generate a value only when the file is absent or empty, then write that value once.
+# The migration account's password file. The look is taken before anything is written, so the
+# generate step below knows whether the file was absent or empty when this play began.
 - name: Look at the migration account's password file before anything is written
   ansible.builtin.stat:
     path: '{{ activitypub_db_t1_migrate_password_file }}'
@@ -45,25 +47,38 @@
   register: activitypub_db_t1_migrate_password_stat
   no_log: true
 
-- name: Generate the migration account's password on the host, once, when its file is absent or empty
-  ansible.builtin.command:
-    argv: ['openssl', 'rand', '-hex', '32']
-  register: activitypub_db_t1_migrate_password_generated
-  changed_when: true
-  # Runs in check mode too so the write task has a value to render; check mode writes nothing.
-  check_mode: false
-  diff: false
-  when: not activitypub_db_t1_migrate_password_stat.stat.exists or (activitypub_db_t1_migrate_password_stat.stat.size | default(0)) == 0
-  no_log: true
-
-- name: Write the migration account's password file once, root's and mode 0600, never over a value
+# Creates the file empty and root's, mode 0600, so the value is never in a file anyone else can read.
+# Never runs over a file that exists.
+- name: Create the migration account's password file empty, root's and mode 0600, when it is absent
   ansible.builtin.copy:
-    content: '{{ activitypub_db_t1_migrate_password_generated.stdout }}'
+    content: ''
     dest: '{{ activitypub_db_t1_migrate_password_file }}'
     owner: root
     group: root
     mode: '0600'
-    force: true
+    force: false
+  diff: false
+  when: not activitypub_db_t1_migrate_password_stat.stat.exists
+  no_log: true
+
+# A file that holds a value keeps its content. This only sets the owner and mode on a file that
+# exists, so a file made with the wrong owner or mode is corrected on the next run.
+- name: Set root's owner and mode 0600 on the migration account's password file, without touching its content
+  ansible.builtin.file:
+    path: '{{ activitypub_db_t1_migrate_password_file }}'
+    state: file
+    owner: root
+    group: root
+    mode: '0600'
+  when: activitypub_db_t1_migrate_password_stat.stat.exists
+  no_log: true
+
+# openssl writes the password into the file itself, so no variable holds it. It runs only when the
+# file was absent or empty when this play began, and never over a value.
+- name: Generate the migration account's password on the host into its file, once, when the file is absent or empty
+  ansible.builtin.command:
+    argv: ['openssl', 'rand', '-hex', '-out', '{{ activitypub_db_t1_migrate_password_file }}', '32']
+  changed_when: true
   diff: false
   when: not activitypub_db_t1_migrate_password_stat.stat.exists or (activitypub_db_t1_migrate_password_stat.stat.size | default(0)) == 0
   no_log: true
@@ -76,24 +91,32 @@
   register: activitypub_db_t1_service_password_stat
   no_log: true
 
-- name: Generate the service account's password on the host, once, when its file is absent or empty
-  ansible.builtin.command:
-    argv: ['openssl', 'rand', '-hex', '32']
-  register: activitypub_db_t1_service_password_generated
-  changed_when: true
-  check_mode: false
-  diff: false
-  when: not activitypub_db_t1_service_password_stat.stat.exists or (activitypub_db_t1_service_password_stat.stat.size | default(0)) == 0
-  no_log: true
-
-- name: Write the service account's password file once, root's and mode 0600, never over a value
+- name: Create the service account's password file empty, root's and mode 0600, when it is absent
   ansible.builtin.copy:
-    content: '{{ activitypub_db_t1_service_password_generated.stdout }}'
+    content: ''
     dest: '{{ activitypub_db_t1_service_password_file }}'
     owner: root
     group: root
     mode: '0600'
-    force: true
+    force: false
+  diff: false
+  when: not activitypub_db_t1_service_password_stat.stat.exists
+  no_log: true
+
+- name: Set root's owner and mode 0600 on the service account's password file, without touching its content
+  ansible.builtin.file:
+    path: '{{ activitypub_db_t1_service_password_file }}'
+    state: file
+    owner: root
+    group: root
+    mode: '0600'
+  when: activitypub_db_t1_service_password_stat.stat.exists
+  no_log: true
+
+- name: Generate the service account's password on the host into its file, once, when the file is absent or empty
+  ansible.builtin.command:
+    argv: ['openssl', 'rand', '-hex', '-out', '{{ activitypub_db_t1_service_password_file }}', '32']
+  changed_when: true
   diff: false
   when: not activitypub_db_t1_service_password_stat.stat.exists or (activitypub_db_t1_service_password_stat.stat.size | default(0)) == 0
   no_log: true
@@ -101,7 +124,8 @@
 # Runs on every apply. The program reads the two files, refuses any that is missing, empty or not a
 # 64-character lower-case hex value (changing nothing), and otherwise converges the database, both
 # accounts and their grants to the files' values. It exits non-zero on any failure, which fails the
-# play. Nothing is registered: its output is not kept.
+# play. Nothing is registered: its output is not kept. It is reported as unchanged because the
+# program converges and does not say whether anything changed.
 - name: Make the ActivityPub database and its two accounts from the two password files, on every run
   ansible.builtin.command:
     argv:
@@ -109,6 +133,6 @@
       - '{{ activitypub_db_t1_program_directory }}/activitypub_db_executor.py'
       - '{{ activitypub_db_t1_migrate_password_file }}'
       - '{{ activitypub_db_t1_service_password_file }}'
-  changed_when: true
+  changed_when: false
   no_log: true
   when: not ansible_check_mode

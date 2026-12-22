@@ -7,13 +7,14 @@ never makes a password and never prints one. It is not a general SQL runner: the
 from the grants plan, and nothing else.
 
 Arguments: two file paths, the migration account's password file and then the service account's.
-Each file must hold exactly 64 lower-case hex characters, with at most one trailing newline. A
-missing, empty, unreadable or malformed file is refused before the database is contacted, and
-nothing is changed.
+Each file must be a regular file that holds exactly 64 lower-case hex characters, with at most one
+trailing newline. A missing, linked, non-regular, empty, unreadable or malformed file is refused
+before the database is contacted, and nothing is changed.
 
-Every run converges: the database, both accounts and their grants are made to match the files,
-whether they already exist or not. A repeat run with the same files changes nothing in effect, and
-a run that stopped part way is completed by the next one.
+Every run converges: the database and both accounts are made to match the files, and each grant in
+the plan is made, whether it already exists or not. A grant that is missing is added; nothing is
+taken away, so a grant someone adds by hand stays. A repeat run with the same files changes nothing
+in effect, and a run that stopped part way is completed by the next one.
 
 The application host's private address is fixed in this file, the same address the tenant pattern
 uses for its application host (copied, see APP_HOST below). The root value is not read here: the
@@ -27,9 +28,11 @@ Exit status: 0 converged, 2 refused request or password file, 4 busy, 5 failed.
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import os
 import re
+import stat
 import subprocess
 import sys
 import syslog
@@ -40,16 +43,18 @@ from typing import IO, Final
 import activitypub_db_grants as grants
 
 # The application host's private address. A copy of TENANT_USER_HOST in db_t1_tenant_entry's
-# files/tenant_db_entry.py (ghost-platform hetzner-host/addressPlan.ts, TENANTS_HOST_IPS.appT1). This
-# role may not import from that role, so the value is held twice; a change to one is a change to both.
+# files/tenant_db_entry.py (ghost-platform hetzner-host/addressPlan.ts, TENANTS_HOST_IPS.appT1).
+# This role may not import from that role, so the value is held twice; a change to one is a change
+# to both.
 APP_HOST: Final = "10.20.1.201"
 
 # The two password files, as arguments: the migration account's first, then the service account's.
 ARGUMENT_COUNT: Final = 2
 
 # A password is 32 random bytes as 64 lower-case hex characters, the length the role writes. One
-# trailing newline is allowed, because the file may end with one.
-PASSWORD_PATTERN: Final = re.compile(r"[0-9a-f]{64}\n?")
+# trailing newline is allowed (a LF, never a CRLF), because the file may end with one. The check is
+# on bytes, so nothing is decoded before it has passed.
+PASSWORD_PATTERN: Final = re.compile(rb"[0-9a-f]{64}\n?")
 
 # Where the stack's database container is found: the compose project and service the db_t1 role
 # renders. Exactly one running container must match. A copy of the same constants in
@@ -98,28 +103,41 @@ class Passwords:
 Runner = Callable[[Sequence[str], str], "subprocess.CompletedProcess[str]"]
 
 
-def _password_refusal(account: str, why: str) -> RefusalError:
-    return RefusalError(f"password-file account={account} why={why}", EXIT_REFUSED)
+def _password_reason(account: str, why: str) -> str:
+    return f"password-file account={account} why={why}"
 
 
 def read_password_file(account: str, path: str) -> str:
     """The password in one file, without its trailing newline. The value is never reported.
 
+    The file is opened without following a symbolic link, and its type is checked on the open
+    descriptor, so a link or a directory in its place is refused and nothing is read from it.
+
     Raises:
-        RefusalError: the file is missing, unreadable, empty, or not 64 lower-case hex characters.
+        RefusalError: the file is missing, a symbolic link, not a regular file, unreadable, empty,
+            or not 64 lower-case hex characters with at most one trailing newline.
     """
     try:
-        with open(path, encoding="utf-8") as handle:
-            text = handle.read()
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     except FileNotFoundError as error:
-        raise _password_refusal(account, "missing") from error
-    except (OSError, UnicodeDecodeError) as error:
-        raise _password_refusal(account, "unreadable") from error
-    if text == "":
-        raise _password_refusal(account, "empty")
-    if PASSWORD_PATTERN.fullmatch(text) is None:
-        raise _password_refusal(account, "malformed")
-    return text.removesuffix("\n")
+        raise RefusalError(_password_reason(account, "missing"), EXIT_REFUSED) from error
+    except OSError as error:
+        why = "symlink" if error.errno == errno.ELOOP else "unreadable"
+        raise RefusalError(_password_reason(account, why), EXIT_REFUSED) from error
+    # The type is checked on the raw descriptor: a file object over a directory cannot be made.
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            os.close(descriptor)
+            raise RefusalError(_password_reason(account, "not-regular"), EXIT_REFUSED)
+        with os.fdopen(descriptor, "rb") as handle:
+            data = handle.read()
+    except OSError as error:
+        raise RefusalError(_password_reason(account, "unreadable"), EXIT_REFUSED) from error
+    if data == b"":
+        raise RefusalError(_password_reason(account, "empty"), EXIT_REFUSED)
+    if PASSWORD_PATTERN.fullmatch(data) is None:
+        raise RefusalError(_password_reason(account, "malformed"), EXIT_REFUSED)
+    return data.decode("ascii").removesuffix("\n")
 
 
 def run_command(argv: Sequence[str], stdin: str) -> subprocess.CompletedProcess[str]:
@@ -215,9 +233,12 @@ def _hold_lock(path: str) -> IO[str]:
     """One run at a time. The caller keeps the returned file open until it is done.
 
     Raises:
-        RefusalError: another run holds the lock.
+        RefusalError: the lock file cannot be opened, or another run holds the lock.
     """
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    except OSError as error:
+        raise RefusalError("lock-unavailable", EXIT_FAILED) from error
     handle = os.fdopen(descriptor, "w")
     try:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
