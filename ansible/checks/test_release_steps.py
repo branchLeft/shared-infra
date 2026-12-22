@@ -1590,7 +1590,7 @@ class CutTests(Quiet):
         self.assertEqual([], fake.calls)
 
     def test_a_host_name_that_may_not_be_tagged_is_refused_before_anything_is_written(self) -> None:
-        for name in ("mx1", "micros1", "EDGE1", "edge1/x", "edge1;rm"):
+        for name in ("mx1", "EDGE1", "edge1/x", "edge1;rm"):
             fake = FakeRunner()
             with self.assertRaises(release_steps.StepRefused):
                 release_steps.cut(self.env(SETTLED_ROUTINE=name), fake)

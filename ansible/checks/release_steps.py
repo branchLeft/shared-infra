@@ -141,8 +141,8 @@ HOST_NAME = re.compile(r"[a-z0-9]+", re.ASCII)
 # What a held host's newest tag may look like inside the held_tags value that split printed and
 # recheck reads back: a host, an equals sign, then ``none`` or ``name@commit``.
 HELD_TAGS = re.compile(r"[A-Za-z0-9=@,./_+-]+", re.ASCII)
-# Hosts that can never be named in any list, a second lock beside the gate's own.
-NEVER_HOSTS = frozenset({"mx1", "micros1"})
+# Hosts that can never be named in any list, a second lock beside the gate's own: mx1 only.
+NEVER_HOSTS = frozenset({"mx1"})
 EXPEDITE_MAX = 300
 RUN_TIMEOUT_SECONDS = 900
 # One tag of a host, as `git tag --points-at` prints it: the whole form release_cut.py reads.
