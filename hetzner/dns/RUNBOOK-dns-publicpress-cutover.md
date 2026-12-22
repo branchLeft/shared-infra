@@ -41,7 +41,7 @@ it absent from the four IONOS servers and present on the three Hetzner ones, and
 it resolves only once the nameservers are switched (step 8). A rollback to IONOS
 takes it off the air.
 
-`\*.sites` is the wildcard that gives every customer name under `sites` an
+`*.sites` is the wildcard that gives every customer name under `sites` an
 address (`<slug>.sites.publicpress.co.uk`). It is Hetzner only for the same
 reason, and the same rules apply to it. A name under `sites` with no record of
 its own is answered from it; a name with a record at or below it is not (see
@@ -271,7 +271,7 @@ stop: switch back under Rollback.
 
 ## Rollback
 
-1. Check the IONOS copy still holds all 12 registrar rrsets (every one but `start` and `\*.sites`), from a network that does not
+1. Check the IONOS copy still holds all 12 registrar rrsets (every one but `start` and `*.sites`), from a network that does not
    intercept port 53 (as in step 5). Every server is compared against the
    committed zone file, in step 5's shape: the four IONOS servers on the left,
    the three Hetzner servers on the right. The comparison needs two different

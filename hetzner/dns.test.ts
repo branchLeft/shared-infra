@@ -166,7 +166,9 @@ describe('dns.ts, as Pulumi resolves it', () => {
   it('declares the publicpress wildcard as one new record set, and imports none of it', () => {
     const publicpress = rrsetsOf('publicpress.co.uk');
     const wildcard = publicpress.filter((r) => r.name === '*.sites');
-    expect(wildcard).toEqual([{ name: '*.sites', type: 'A', ttl: 3600, values: ['94.130.108.53'] }]);
+    expect(wildcard).toEqual([
+      { name: '*.sites', type: 'A', ttl: 3600, values: ['94.130.108.53'] },
+    ]);
     const created = registered.filter(
       (r) => r.type === 'hcloud:index/zoneRrset:ZoneRrset' && r.inputs.zone === 'publicpress.co.uk'
     );
@@ -174,7 +176,10 @@ describe('dns.ts, as Pulumi resolves it', () => {
     expect(created.filter((r) => r.name === 'publicpress-co-uk-*.sites-a').length).toBe(1);
     for (const r of created) {
       expect(r.id).not.toBe(
-        rrsetImportId('publicpress.co.uk', { name: String(r.inputs.name), type: String(r.inputs.type) })
+        rrsetImportId('publicpress.co.uk', {
+          name: String(r.inputs.name),
+          type: String(r.inputs.type),
+        })
       );
     }
   });

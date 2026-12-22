@@ -149,7 +149,12 @@ describe('a wildcard address record', () => {
   it('is refused for a name at any depth below the wildcard, not only one label down', () => {
     expect(() =>
       validateZone(
-        zoneWith(wildcard, sitesHost, rr('y.sites', 'A', ['192.0.2.81']), rr('_dmarc.x.y.sites', 'TXT', [dmarc]))
+        zoneWith(
+          wildcard,
+          sitesHost,
+          rr('y.sites', 'A', ['192.0.2.81']),
+          rr('_dmarc.x.y.sites', 'TXT', [dmarc])
+        )
       )
     ).toThrow(/_dmarc\.x\.y\.sites TXT: .*hides the wildcard \*\.sites A/);
   });
@@ -157,7 +162,12 @@ describe('a wildcard address record', () => {
   it('passes once the customer name holds an address record of its own', () => {
     expect(() =>
       validateZone(
-        zoneWith(wildcard, sitesHost, rr('example.sites', 'A', ['192.0.2.80']), rr('_dmarc.example.sites', 'TXT', [dmarc]))
+        zoneWith(
+          wildcard,
+          sitesHost,
+          rr('example.sites', 'A', ['192.0.2.80']),
+          rr('_dmarc.example.sites', 'TXT', [dmarc])
+        )
       )
     ).not.toThrow();
   });
@@ -165,13 +175,20 @@ describe('a wildcard address record', () => {
   it('passes once the customer name holds a CNAME', () => {
     expect(() =>
       validateZone(
-        zoneWith(wildcard, sitesHost, rr('example.sites', 'CNAME', ['target.example.test.']), rr('_dmarc.example.sites', 'TXT', [dmarc]))
+        zoneWith(
+          wildcard,
+          sitesHost,
+          rr('example.sites', 'CNAME', ['target.example.test.']),
+          rr('_dmarc.example.sites', 'TXT', [dmarc])
+        )
       )
     ).not.toThrow();
   });
 
   it('passes a record at an underscore name under sites, which the wildcard never covers', () => {
-    expect(() => validateZone(zoneWith(wildcard, sitesHost, rr('_dmarc.sites', 'TXT', [dmarc])))).not.toThrow();
+    expect(() =>
+      validateZone(zoneWith(wildcard, sitesHost, rr('_dmarc.sites', 'TXT', [dmarc])))
+    ).not.toThrow();
   });
 
   it('passes with no wildcard, since nothing is then hidden', () => {
