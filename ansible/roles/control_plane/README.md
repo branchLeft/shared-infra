@@ -267,12 +267,20 @@ variables, so the two cannot disagree, and this role adds no second home for the
   run is not removed by this role.
 - **A scratch directory a killed run left behind** is removed at the next run; it is never reused.
 - **What a plan shows.** Without `control_plane_identity_check_supported`, a plan starts nothing and writes
-  nothing; it prints one line saying the reconciler would run (a debug line, not a change), and still refuses
-  missing hostnames. With it (the pin that has `--check`), a plan runs the reconciler's read-only `--check`:
-  the configuration goes on stdin, so no file is written to the host, the token is mounted read-only, and each
-  object prints as `as-wanted`, `would-create` or `differs` with its kind and name. Exit 3 (drift or an object to
-  create) fails the plan; any other non-zero exit fails it too. Nothing changes until both
-  `control_plane_identity_enabled` and `control_plane_identity_check_supported` are set.
+  nothing; it prints one line saying the reconciler would run (a debug line, not a change). With it (the pin
+  that has `--check`), a plan runs the reconciler's read-only `--check`: the configuration goes on stdin, so no
+  file is written to the host, the token is mounted read-only, and each object prints as `as-wanted`,
+  `would-create` or `differs` with its kind and name, then the summary, then one line `identity check exit N:`
+  with what N means (0 all as wanted; 3 something would be created or differs; 4 the sign-in service could not
+  be read; 2 the configuration is unusable; anything else `unexpected`).
+  - With `control_plane_identity_enabled` **unset**, nothing in the plan fails it or sets
+    `control_plane_identity_problem`: not drift, not a refused token file, not a missing hostname, not an image
+    that is absent. If a task of the check fails, the plan prints one plain line that the identity list could not
+    be read and names the failed task, and goes on. The failed task's own message is never printed.
+  - With `control_plane_identity_enabled` **set**, exit 3 fails the plan, and any other non-zero exit fails it
+    too, as the apply does.
+  - A plan with no hostname check, in the enabled case, refuses missing hostnames as before.
+  - Nothing changes in an apply for the unset case: with the switch off, the apply runs nothing from this file.
 - **The scratch directory** (`/var/lib/branchleft/control-plane/identity-work`, `1000:1000`, `0700`) is made
   and removed inside one run and reports no change, because it is not state of the host: a second apply
   would otherwise never report none. It holds the configuration and the outputs.

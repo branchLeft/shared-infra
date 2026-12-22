@@ -24,16 +24,21 @@
 #   reported (it is not state of the host).
 # - Check mode writes nothing and starts nothing, with one exception. When control_plane_identity_check_supported
 #   is set (the image has `--check`), a plan runs the reconciler's read-only check: it reads the instance,
-#   reads its configuration on stdin, writes no file to the host, and exit 3 (drift or an object to create)
-#   fails the plan. Without the switch a plan says that it would run, with a debug line that is not a change
-#   (README, "What a plan shows").
+#   reads its configuration on stdin, and writes no file to the host. With control_plane_identity_enabled
+#   set, exit 3 (drift or an object to create) fails the plan. With it unset, the plan only shows the check's
+#   lines and an exit-code line; nothing in that plan fails it or records a problem, and a task that fails
+#   there prints one plain line that the list could not be read (README, "What a plan shows").
+# - Without either switch a plan says that it would run, with a debug line that is not a change.
 #
 # The hostnames and the tenant list are the play's own variables in the
 # owner's file for the host (the names the control_plane_db role takes), so the two roles read one
-# value and cannot disagree. Off unless control_plane_identity_enabled is set.
+# value and cannot disagree. Off unless control_plane_identity_enabled is set, or
+# control_plane_identity_check_supported is set for a plan.
 
-- name: Run the identity reconciler when the host enables it
-  when: control_plane_identity_enabled | ansible.builtin.bool
+- name: Run the identity reconciler when the host enables it, or check it in a plan on a supported image
+  when: >-
+    control_plane_identity_enabled | ansible.builtin.bool
+    or (ansible_check_mode and control_plane_identity_check_supported | ansible.builtin.bool)
   vars:
     # Constants, not inputs. A block variable outranks an inventory or play variable of the same name
     # (only an extra variable beats it, which the pull route never passes).
@@ -79,6 +84,7 @@
          | select('match', control_plane_identity_check_pattern) | list }}
   block:
     - name: Refuse the identity configuration when a hostname is empty or not a hostname
+      when: control_plane_identity_enabled | ansible.builtin.bool
       ansible.builtin.assert:
         that:
           - control_plane_identity_hostnames_bad | length == 0
@@ -185,9 +191,21 @@
               ansible.builtin.debug:
                 msg: '{{ control_plane_identity_check_lines }}'
 
+            # With the switch off, the plan cannot fail on the check: its exit code is shown instead, with what
+            # the code means. A code the list does not name is "unexpected".
+            - name: Show the identity check's exit code and what it means, when the switch is off
+              ansible.builtin.debug:
+                msg: >-
+                  identity check exit {{ control_plane_identity_check.rc | default('none') }}:
+                  {{ {0: 'all as wanted', 3: 'something would be created or differs',
+                      4: 'the sign-in service could not be read', 2: 'the configuration is unusable'}
+                     .get(control_plane_identity_check.rc | default(-1), 'unexpected') }}
+              when: not control_plane_identity_enabled | ansible.builtin.bool
+
             # Exit 3 is drift: an object the reconciler would create, or one that differs. The plan reports it
             # and fails, so nobody approves a plan the check did not read as clean.
             - name: Refuse a plan that finds drift or an object the reconciler would create
+              when: control_plane_identity_enabled | ansible.builtin.bool
               ansible.builtin.assert:
                 that:
                   - control_plane_identity_check.rc | default(-1) != 3
@@ -198,6 +216,7 @@
                   {{ control_plane_identity_check_lines }}
 
             - name: Refuse a plan whose identity check did not run clean
+              when: control_plane_identity_enabled | ansible.builtin.bool
               ansible.builtin.assert:
                 that:
                   - control_plane_identity_check.rc | default(-1) == 0
@@ -403,7 +422,18 @@
           as it was. The other roles ran. Failed task: {{ ansible_failed_task.name | default('unknown') }}.
           {{ ansible_failed_result.msg | default('') }}
       diff: false
+      when: control_plane_identity_enabled | ansible.builtin.bool
 
     - name: Say now that the identity step did not complete
       ansible.builtin.debug:
         msg: '{{ control_plane_identity_problem }}'
+      when: control_plane_identity_enabled | ansible.builtin.bool
+
+    # A plan that only checks records nothing and never fails: it names the failed task in one plain line
+    # and goes on. The failed task's own message is not shown, because it may belong to a task with no_log.
+    - name: Say that the identity list could not be read, in a plan that does not enable the step
+      ansible.builtin.debug:
+        msg: >-
+          The identity check list could not be read: the task {{ ansible_failed_task.name | default('unknown') }}
+          did not complete. Nothing was changed, and the plan goes on.
+      when: not control_plane_identity_enabled | ansible.builtin.bool

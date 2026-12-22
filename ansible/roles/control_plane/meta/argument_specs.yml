@@ -105,5 +105,7 @@ argument_specs:
         description: >-
           Whether the image the stack runs has the reconciler's --check. On, a plan runs the read-only check
           on this host (the configuration on stdin, the token mounted read-only, no file written) and prints
-          the word and the kind and name of each object; drift or an object to create fails the plan. Off, a
+          the word and the kind and name of each object, then the exit code and what it means. With
+          control_plane_identity_enabled on, drift or an object to create fails the plan; with it off, the
+          check never fails the plan and records nothing. Off, a
           plan runs nothing. Set only with the pin that has --check. Not a secret.
