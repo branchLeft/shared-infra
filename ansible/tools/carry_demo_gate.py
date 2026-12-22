@@ -4,12 +4,15 @@
 Run by a workflow in the same job that wrote the `gh attestation verify --format json` file it
 reads, or by hand. It reads the fields of that file, which it does not verify itself: it refuses
 unless the fields name the demo-gate image, the digest asked for, the image workflow on main and
-the source commit, and unless the source checkout's HEAD is that commit (its one outside call,
-`git rev-parse HEAD`).
+the source commit.
+
+It then reads the three pinned files from the repository's objects at that commit. Working files
+are never read: a modified file in the checkout changes nothing. It refuses unless the commit is in
+the repository and each pinned path is a regular file at that commit.
 
 When every check has passed it writes four things that must agree: the image digest line in
 owner_vars/demo1.yml; the source commit and three sha256 values in the role's vars/main.yml; and
-the three pinned files, copied byte for byte from the checkout, under the role's
+the three pinned files, with the bytes read from the commit, under the role's
 files/ghost-platform. It never touches the role's defaults/main.yml. Prints a verdict and a
 reason code only.
 """
@@ -24,7 +27,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Final, NamedTuple, NoReturn
 
@@ -32,6 +35,9 @@ ANSIBLE_DIR: Final = Path(__file__).resolve().parents[1]
 ROLE_DEFAULT: Final = ANSIBLE_DIR / "roles" / "demo1_gate"
 OWNER_VARS_DEFAULT: Final = ANSIBLE_DIR / "owner_vars" / "demo1.yml"
 GIT: Final = "/usr/bin/git"
+GIT_TIMEOUT: Final = 60
+# A test sets this to run git with a fixed environment; None runs git with this process's own.
+GIT_ENVIRONMENT: Mapping[str, str] | None = None
 IMAGE_NAME: Final = "ghcr.io/branchleft/demo-gate"
 REPO_URI: Final = "https://github.com/branchLeft/ghost-platform"
 SIGNER_URI: Final = f"{REPO_URI}/.github/workflows/demo-gate-image.yml@refs/heads/main"
@@ -42,17 +48,23 @@ BUILD_TRIGGERS: Final = frozenset({"push", "workflow_dispatch"})
 DIGEST_ARGUMENT: Final = re.compile(r"sha256:[0-9a-f]{64}\Z")
 COMMIT_PATTERN: Final = re.compile(r"[0-9a-f]{40}\Z")
 OWNER_DIGEST_KEY: Final = "demo1_gate_image_digest:"
+OWNER_DIGEST_WORD: Final = re.compile(r"(?<!\w)demo1_gate_image_digest(?!\w)")
 OWNER_DIGEST_LINE: Final = re.compile(r"demo1_gate_image_digest: '(?:sha256:[0-9a-f]{64})?'\Z")
 VARS_RELATIVE: Final = "vars/main.yml"
 VARS_SOURCE_KEY: Final = "demo1_gate_source_sha:"
 VARS_SOURCE_LINE: Final = re.compile(r"demo1_gate_source_sha: [0-9a-f]{40}\Z")
 VARS_HASH_LINE: Final = re.compile(r"    sha256: [0-9a-f]{64}\Z")
 VENDORED_RELATIVE: Final = "files/ghost-platform"
-# The three files the role pins, by path in the ghost-platform checkout.
+# The three files the role pins, by path in the ghost-platform repository.
 PINNED_FILES: Final = (
     "demo-host/provision/demo_gate.py",
     "demo-host/provision/branchleft-demo-gate.service",
     "demo-host/provision/branchleft-demo-gate.tmpfiles",
+)
+REGULAR_MODES: Final = frozenset({"100644", "100755"})
+# One `git ls-tree -z` entry: mode, object type, object id, then the path.
+TREE_ENTRY: Final = re.compile(
+    r"(?P<mode>[0-7]{6}) (?P<kind>blob|tree|commit) [0-9a-f]{40}\t(?P<path>.+)\Z", re.DOTALL
 )
 MAX_VERIFIED: Final = 4 << 20
 MAX_SOURCE_FILE: Final = 16 << 20
@@ -160,29 +172,106 @@ def check_attestation(raw: bytes, digest_hex: str) -> str:
     return commit
 
 
-def git_head(root: Path) -> str:
-    """Return the commit the source checkout's HEAD names: the tool's only outside call.
+def run_git(source_root: Path, args: list[str]) -> subprocess.CompletedProcess[bytes]:
+    """Run git on a clone with a fixed argument list and return its result, unchecked.
 
     Raises:
-        RefusedError: if git cannot read the checkout.
+        RefusedError: `source_git_unreadable` if git cannot be started or does not finish in time.
     """
-    done: subprocess.CompletedProcess[str] = subprocess.CompletedProcess(
-        args=[], returncode=0, stdout="", stderr=""
+    done: subprocess.CompletedProcess[bytes] = subprocess.CompletedProcess(
+        args=[], returncode=0, stdout=b"", stderr=b""
     )
     try:
-        # Fixed argv, no shell; the checkout path is the caller's own directory.
+        # Fixed argv, no shell; the clone is the caller's own directory and the arguments are
+        # built here from validated values.
         done = subprocess.run(  # noqa: S603
-            [GIT, "-C", str(root), "rev-parse", "HEAD"],
+            [GIT, "-C", str(source_root), *args],
             capture_output=True,
-            text=True,
             check=False,
-            timeout=60,
+            timeout=GIT_TIMEOUT,
+            env=GIT_ENVIRONMENT,
         )
     except (OSError, subprocess.SubprocessError) as error:
-        raise RefusedError("source_head_unreadable") from error
+        raise RefusedError("source_git_unreadable") from error
+    return done
+
+
+def checked(done: subprocess.CompletedProcess[bytes]) -> bytes:
+    """Return the standard output of a git run that succeeded.
+
+    Raises:
+        RefusedError: `source_git_unreadable` if git exited non-zero.
+    """
     if done.returncode != 0:
-        raise RefusedError("source_head_unreadable")
-    return done.stdout.strip()
+        raise RefusedError("source_git_unreadable")
+    return done.stdout
+
+
+def git_commit_exists(source_root: Path, commit: str) -> bool:
+    """Return whether the clone holds this commit; git exiting 1 means it does not.
+
+    Raises:
+        RefusedError: `source_git_unreadable` if git cannot read the clone.
+    """
+    done = run_git(source_root, ["rev-parse", "--verify", "--quiet", f"{commit}^{{commit}}"])
+    if done.returncode == 1:
+        return False
+    checked(done)
+    return True
+
+
+def parse_entry(text: str) -> tuple[str, str, str]:
+    """Return the mode, object type and path of one tree entry, or blanks if it is not one."""
+    found = TREE_ENTRY.match(text)
+    if found is None:
+        return ("", "", "")
+    return found.group("mode"), found.group("kind"), found.group("path")
+
+
+def git_entry(source_root: Path, commit: str, path: str) -> tuple[str, str] | None:
+    """Return the mode and object type git records for a path at a commit, or None if absent.
+
+    Raises:
+        RefusedError: `source_git_unreadable` if git fails or its answer is not one entry for the
+        path.
+    """
+    output = checked(run_git(source_root, ["ls-tree", "-z", commit, "--", path])).decode(
+        "utf-8", "replace"
+    )
+    entries = [item for item in output.split("\0") if item]
+    if not entries:
+        return None
+    mode, kind, name = parse_entry(entries[0])
+    if len(entries) != 1 or name != path:
+        raise RefusedError("source_git_unreadable")
+    return mode, kind
+
+
+def git_blob(source_root: Path, commit: str, path: str) -> bytes:
+    """Return the bytes a path holds at a commit, read from the repository's objects.
+
+    Raises:
+        RefusedError: `source_git_unreadable` if git fails.
+    """
+    return checked(run_git(source_root, ["cat-file", "blob", f"{commit}:{path}"]))
+
+
+def committed_file(source_root: Path, commit: str, relative: str) -> bytes:
+    """Return the bytes of one pinned file at the commit, refusing it unless it is a regular file.
+
+    Raises:
+        RefusedError: `source_file_missing`, `source_file_not_regular` or `source_file_too_large`.
+    """
+    entry = git_entry(source_root, commit, relative)
+    mode, kind = entry if entry is not None else ("", "")
+    if entry is None:
+        raise RefusedError("source_file_missing")
+    if mode not in REGULAR_MODES or kind != "blob":
+        raise RefusedError("source_file_not_regular")
+    content = git_blob(source_root, commit, relative)
+    if len(content) > MAX_SOURCE_FILE:
+        raise RefusedError("source_file_too_large")
+    return content
 
 
 def safe_path(root: Path, relative: str, linked: str) -> Path:
@@ -226,7 +315,7 @@ def decode(content: bytes, kind: str) -> str:
     """Return the text of some bytes as UTF-8.
 
     Raises:
-        RefusedError: `<kind>_unreadable` when the bytes are not UTF-8.
+        RefusedError: `<kind>_not_utf8` when the bytes are not UTF-8.
     """
     text = ""
     try:
@@ -253,16 +342,38 @@ def sha256_hex(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
 
 
+def check_owner_shape(lines: list[str]) -> None:
+    """Refuse owner values with a document marker, or with the digest key in any other shape.
+
+    The key must stand alone at column 0 as `demo1_gate_image_digest: ...`; a quoted key, a space
+    before the colon, or an indented key would be a second answer beside the one the carry writes.
+
+    Raises:
+        RefusedError: `owner_vars_key_odd_shape`, `owner_vars_document_end` or
+        `owner_vars_second_document`.
+    """
+    for index, line in enumerate(lines):
+        if line.lstrip().startswith("#"):
+            continue
+        if OWNER_DIGEST_WORD.search(line) and not line.startswith(f"{OWNER_DIGEST_KEY} "):
+            raise RefusedError("owner_vars_key_odd_shape")
+        if line.rstrip() == "...":
+            raise RefusedError("owner_vars_document_end")
+        if index > 0 and line.rstrip() == "---":
+            raise RefusedError("owner_vars_second_document")
+
+
 def set_owner_digest(text: str, digest_hex: str) -> str:
     """Return the owner values with the digest line added, or replaced; every other byte kept.
 
     Raises:
-        RefusedError: if the file has no final newline, repeats the key, or the key's line is not
-        the shape the role reads.
+        RefusedError: if the file has no final newline, repeats the key, has a document marker, or
+        the key's line is not the shape the role reads.
     """
     if not text.endswith("\n"):
         raise RefusedError("owner_vars_no_final_newline")
     lines = text.split("\n")[:-1]
+    check_owner_shape(lines)
     heads = [index for index, line in enumerate(lines) if line.startswith(OWNER_DIGEST_KEY)]
     if len(heads) > 1:
         raise RefusedError("owner_vars_digest_repeated")
@@ -316,20 +427,23 @@ def replace_file(path: Path, content: bytes) -> None:
 
 
 def restore(done: list[Change]) -> None:
-    """Put back the files already changed, last first; a file that cannot be put back is refused.
+    """Put back each file already changed, last first, and go on past any that cannot be put back.
 
     Raises:
-        RefusedError: `rollback_failed` if a file cannot be put back. Earlier files may then still
-        hold their new bytes, and the reason says so.
+        RefusedError: `rollback_failed` after every file has been tried, if any could not be put
+        back. Earlier files may then still hold their new bytes, and the reason says so.
     """
+    failed = False
     for change in reversed(done):
         try:
             if change.original is None:
                 change.path.unlink(missing_ok=True)
             else:
                 replace_file(change.path, change.original)
-        except OSError as error:
-            raise RefusedError("rollback_failed") from error
+        except OSError:
+            failed = True
+    if failed:
+        raise RefusedError("rollback_failed")
 
 
 def apply(changes: list[Change]) -> None:
@@ -371,11 +485,9 @@ def carry(
     commit = check_attestation(
         read_under(verified.parent, verified.name, "verified", MAX_VERIFIED), digest_hex
     )
-    if git_head(source_root) != commit:
-        raise RefusedError("source_head_differs")
-    contents = {
-        name: read_under(source_root, name, "source_file", MAX_SOURCE_FILE) for name in PINNED_FILES
-    }
+    if not git_commit_exists(source_root, commit):
+        raise RefusedError("source_commit_absent")
+    contents = {name: committed_file(source_root, commit, name) for name in PINNED_FILES}
     pins = {name: sha256_hex(content) for name, content in contents.items()}
     owner_original = read_under(owner_vars.parent, owner_vars.name, "owner_vars", MAX_TEXT)
     vars_original = read_under(role, VARS_RELATIVE, "vars", MAX_TEXT)
@@ -417,7 +529,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="the output of `gh attestation verify --format json` for that digest",
     )
     parser.add_argument(
-        "--source-root", required=True, type=Path, help="a checkout of the attested commit"
+        "--source-root",
+        required=True,
+        type=Path,
+        help="a clone that holds the attested commit; only that commit's objects are read, "
+        "never its working files",
     )
     parser.add_argument(
         "--role-dir", type=Path, default=ROLE_DEFAULT, help="the role to carry into"
