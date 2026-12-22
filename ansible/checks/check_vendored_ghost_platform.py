@@ -1,4 +1,5 @@
-"""Check demo1's vendored files are the bytes ghost-platform has at the pinned commit.
+"""Check the vendored files of every role that carries ghost-platform files are the bytes
+ghost-platform has at the pinned commit.
 
 See check_vendored_ghost_platform.comments.md, block 1.
 """
@@ -11,21 +12,22 @@ import re
 import subprocess
 import sys
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import NoReturn
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 ROLES_DIR = Path("ansible/roles")
 VENDORED = Path("files/ghost-platform")
-# The roles that carry upstream files. The pin of each is `<role>_source_sha` in its defaults.
-ROLES = (
-    "demo1_build",
-    "demo1_egress_spool",
-    "demo1_gate",
-    "health_collector_host",
-    "provisioning_controller_host",
-)
+# A role is checked when it has a VENDORED folder. Its pin is `<role>_source_sha`, in defaults
+# or vars. A role named here is found but not compared; each reason says why. A name that is not
+# a role with the folder makes the check refuse, so this map cannot outlive the copy it excuses.
+EXEMPT_ROLES: dict[str, str] = {
+    "export_bundler": (
+        "its copy is a built artefact, not source files, so it cannot be compared with the "
+        "source tree byte for byte"
+    ),
+}
 UPSTREAM_URL = "https://github.com/branchLeft/ghost-platform.git"
 SHA_PATTERN = re.compile(r"[0-9a-f]{40}")
 GIT_TIMEOUT_SECONDS = 120
@@ -147,11 +149,34 @@ def fetch_commit(sha: str, url: str, into: Path) -> Path:
     return into
 
 
-def run_checks(root: Path, upstream: dict[str, Path], url: str) -> list[str]:
-    """Return every finding for both roles, fetching a commit unless ``upstream`` has a clone."""
+def discover_roles(root: Path) -> tuple[str, ...]:
+    """Return every role under ``root``'s roles directory that has a VENDORED folder, sorted."""
+    roles_dir = root / ROLES_DIR
+    if not roles_dir.is_dir():
+        return ()
+    return tuple(sorted(item.name for item in roles_dir.iterdir() if (item / VENDORED).is_dir()))
+
+
+def checked_roles(root: Path, exempt: Mapping[str, str] = EXEMPT_ROLES) -> tuple[str, ...]:
+    """Return the discovered roles that are compared, that is, not named in ``exempt``.
+
+    Raises:
+        VendoredCheckError: an exempt name is not a discovered role, so the exemption is stale.
+    """
+    discovered = discover_roles(root)
+    for name in sorted(exempt):
+        if name not in discovered:
+            refuse(f"exemption {name} names no role with a {VENDORED} folder; remove it")
+    return tuple(role for role in discovered if role not in exempt)
+
+
+def run_checks(
+    root: Path, roles: Sequence[str], upstream: dict[str, Path], url: str
+) -> list[str]:
+    """Return every finding for ``roles``, fetching a commit unless ``upstream`` has a clone."""
     findings: list[str] = []
     with tempfile.TemporaryDirectory(prefix="vendored-ghost-platform-") as scratch:
-        for role in ROLES:
+        for role in roles:
             role_dir = root / ROLES_DIR / role
             try:
                 repo = upstream.get(role) or fetch_commit(
@@ -163,16 +188,16 @@ def run_checks(root: Path, upstream: dict[str, Path], url: str) -> list[str]:
     return findings
 
 
-def parse_upstream(values: Sequence[str]) -> dict[str, Path]:
+def parse_upstream(values: Sequence[str], roles: Sequence[str]) -> dict[str, Path]:
     """Parse ``ROLE=DIR`` arguments. See check_vendored_ghost_platform.comments.md, block 6.
 
     Raises:
-        VendoredCheckError: an argument is not ROLE=DIR for one of the two roles."""
+        VendoredCheckError: an argument is not ROLE=DIR for one of the checked roles."""
     parsed: dict[str, Path] = {}
     for value in values:
         role, _, directory = value.partition("=")
-        if role not in ROLES or not directory:
-            refuse(f"--upstream wants ROLE=DIR with ROLE one of {ROLES}")
+        if role not in roles or not directory:
+            refuse(f"--upstream wants ROLE=DIR with ROLE one of {tuple(roles)}")
         parsed[role] = Path(directory)
     return parsed
 
@@ -187,7 +212,8 @@ def main(argv: Sequence[str]) -> int:
     )
     args = parser.parse_args(argv)
     try:
-        findings = run_checks(args.root, parse_upstream(args.upstream), args.url)
+        roles = checked_roles(args.root)
+        findings = run_checks(args.root, roles, parse_upstream(args.upstream, roles), args.url)
     except VendoredCheckError as error:
         findings = [str(error)]
     for finding in findings:
