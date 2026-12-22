@@ -109,11 +109,6 @@ What it does, in this order:
    temporary file is removed on any failure. An existing file is refused before anything is read
    unless `--replace` is given.
 
-A key of class `generated` (`GENERATED_KEYS`, held to `host_inputs_class_by_host` by a test) is
-never asked for and never printed: the tool makes it from `secrets.token_urlsafe` on the host. It
-never replaces a value the host already holds: a fill with `--replace` keeps that value, and
-`--set` on such a key refuses. The set is empty today, since every input is escrowed.
-
 `--host H --set KEY` changes one key of an existing file: the file must be regular, `root:root
 0600`, one JSON object with keys inside the row, and KEY must be in the row. The new value is
 asked with `getpass`; nothing else changes; the file is replaced atomically as above. It prints

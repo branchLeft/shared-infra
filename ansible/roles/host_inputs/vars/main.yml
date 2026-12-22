@@ -171,14 +171,11 @@ host_inputs_escrow_by_host:
     export_bundler_controller_key: all
 
 # The class of each input of host_inputs_required_by_host, under its host, one line per row name and no
-# other (tests/unit/test_host_input_classes.py fails when they disagree). One of three:
-#   generated: a random value made on the host by seed_host_inputs.py, never prompted for, never printed,
-#              and never replaced once the host holds it. Only a key that nothing outside its host holds or
-#              checks, and that the owner does not escrow, may be generated. Every key is escrowed today
-#              (above), so none is generated.
-#   shared:    another host needs the same value, so the owner types it once per host from the same source.
-#   supplied:  a person or a supplier issues the value and the owner types or places it, as before.
-# Unsure is supplied. The counts are in the pull request that set this map.
+# other (tests/unit/test_host_input_classes.py fails when they disagree). One of two:
+#   shared:   another host needs the same value, so the owner types it once per host from the same source.
+#   supplied: a person or a supplier issues the value and the owner types or places it, as before.
+# Unsure is supplied. No input is made on the host: the owner's ruling of 18 Dec 2026 escrows every
+# host secret, and an escrowed value is not generated there.
 host_inputs_class_by_host:
   edge1:
     monitoring_stack_smtp_username: supplied
