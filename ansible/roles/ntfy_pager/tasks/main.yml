@@ -29,8 +29,8 @@
 
 # The same check, for the form: when a token is given it must be tk_ followed by exactly 29
 # lowercase letters or digits (ntfy_pager_mx1_token_pattern in vars/main.yml). The message names
-# the form, never the value.
-- name: Check that the mail host token, when given, is in the form the server accepts
+# the form, never the value; so does the task name, which prints whatever no_log hides.
+- name: Refuse a mail host token that is not tk_ followed by exactly 29 lowercase letters or digits
   ansible.builtin.assert:
     that:
       - ntfy_pager_mx1_token_value | string | length == 0 or ntfy_pager_mx1_token_value | string is match(ntfy_pager_mx1_token_pattern)
