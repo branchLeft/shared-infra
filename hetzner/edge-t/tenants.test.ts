@@ -112,7 +112,8 @@ describe('the tenant site narrows the body cap on Ghost’s JSON routes', () => 
   });
 
   it('caps /ghost/api/* at eight mebibytes, excepting the upload routes and the import', () => {
-    const matcher = /\t@admin_json_body \{\n\t\tpath \/ghost\/api\/\*\n\t\tnot path (.+)\n\t\}/.exec(block);
+    const matcher =
+      /\t@admin_json_body \{\n\t\tpath \/ghost\/api\/\*\n\t\tnot path (.+)\n\t\}/.exec(block);
     expect(matcher, 'the @admin_json_body matcher').not.toBeNull();
     const exempt = (matcher?.[1] ?? '').split(' ');
     expect(exempt).toEqual(UPLOAD_EXEMPTIONS);
