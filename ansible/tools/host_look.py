@@ -454,6 +454,8 @@ SECRET_STAT_FILES: Final[tuple[tuple[str, str], ...]] = (
     ("broker_tunnel_key", "/etc/branchleft/broker-tunnel/id_ed25519"),  # ops1
     # demo1: the DNS token that pull_trigger's delivery brings, held for one apply (`demo1_build`).
     ("demo1_dns_token", "/run/pull-trigger-delivery/demo1-dns-token"),  # demo1
+    # ops1: made by the control_plane_db delivery
+    ("control_plane_prospect_url", "/etc/branchleft/control-plane/prospect-database-url"),  # ops1
 )
 SECRET_STAT_PATHS: Final[frozenset[str]] = frozenset(path for _slug, path in SECRET_STAT_FILES)
 # The only directories a digested file may sit in, and the file names never digested whatever the
@@ -591,6 +593,10 @@ FACT_FILES: Final[Mapping[str, tuple[str, ...]]] = {
     "backup-status": (BACKUP_METRICS_FILE, BACKUP_FAILED_FILE),
     # ops1: the 90-day uptime report, read whole and printed only as the fixed numbers below.
     "status-uptime": (STATUS_UPTIME_REPORT_FILE,),
+    # ops1: the sign-in settings the control_plane_db identity step writes. Read whole for whether
+    # the sign-up application's org and client ids are named and how many tenant ids it names; no
+    # id, name or other text of the file is printed (`_signin_settings`).
+    "signin-settings": ("/etc/branchleft/control-plane/identity-outputs.json",),
     # Any host: the memory file, then the root filesystem and the two directories' filesystems.
     # Each path is read by `statvfs` (totals and free bytes, never the path) and `/` is allowed for
     # this read alone (`assert_fact_path`). Free is the space an unprivileged user may use.
@@ -1208,7 +1214,11 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
         Commit(EXPORT_COMMIT_PATH),
         *(Document(path) for path in DOCUMENT_PATHS),
     ),
-    "etc-branchleft": (*(Names(directory) for directory in LIST_DIRECTORIES), Fact("owners")),
+    "etc-branchleft": (
+        *(Names(directory) for directory in LIST_DIRECTORIES),
+        Fact("owners"),
+        Fact("signin-settings"),
+    ),
     # The edge's Caddy: its state, image and directory mount; the digest of the Caddyfile its
     # running process reads and of the host's; and whether the two agree.
     "caddy-config": (CaddyConfig(),),
@@ -2163,6 +2173,13 @@ _STATUS_UPTIME_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "status_uptime_min_coverage_percent": re.compile(r"\d{1,3}\.\d{2}"),
 }
 
+_SIGNIN_SETTINGS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "signin_settings_status": _enum(*READ_STATUS, "malformed"),
+    "signin_settings_prospect_org": _BOOL,
+    "signin_settings_prospect_client": _BOOL,
+    "signin_settings_tenants": _INT,
+}
+
 _MIB_OR_ABSENT: Final = re.compile(r"\d{1,9}|absent")
 # An age X25519 public key: `age1` and 58 characters of bech32.
 _AGE_PUBLIC_KEY: Final = re.compile(r"age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}")
@@ -2467,6 +2484,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
         _dir_schema("edge_descriptors"),
         _dir_schema("support_access"),
         _OWNERS_SCHEMA,
+        _SIGNIN_SETTINGS_SCHEMA,
     ),
     "listeners": _schema(
         {
@@ -4015,9 +4033,37 @@ def _directory(out: Out, prefix: str, raw: Raw) -> None:
     )
 
 
+def _named_id(value: object) -> bool:
+    """Whether a value is a non-empty string, as the sign-in settings reader requires of an id."""
+    return isinstance(value, str) and value != ""
+
+
+def _signin_settings(out: Out, raw: Raw) -> None:
+    """Whether the sign-up application's org and client ids are named, and how many tenant ids the
+    sign-in settings name. Only these are printed: a file that is not an object with a tenant map
+    prints its state word alone. No id, name or other text of the file is printed."""
+    state = raw.lines[0] if raw.lines else "absent"
+    text = raw.lines[1] if len(raw.lines) > 1 else ""
+    document = _json_object(state, text)
+    tenants = document.get("tenantOrgIds") if document is not None else None
+    if document is None or not isinstance(tenants, dict):
+        status = "malformed" if state == "ok" else _pick(state, READ_STATUS, "unreadable")
+        out.put("signin_settings_status", status)
+        return
+    clients = document.get("clientIds")
+    out.put("signin_settings_status", "ok")
+    out.put("signin_settings_prospect_org", _named_id(document.get("prospectOrgId")))
+    out.put(
+        "signin_settings_prospect_client",
+        _named_id(clients.get("prospect")) if isinstance(clients, dict) else False,
+    )
+    out.put("signin_settings_tenants", len(tenants))
+
+
 def fmt_etc_branchleft(out: Out, results: Sequence[Raw]) -> None:
-    """The count of entries in seven directories, whether they are root-only, and three owners."""
-    *directories, owners = results
+    """The count of entries in seven directories, whether they are root-only, three owners, and
+    the sign-in settings' ids and tenant count."""
+    *directories, owners, signin = results
     for prefix, raw in zip(
         (
             "etc_branchleft",
@@ -4033,6 +4079,7 @@ def fmt_etc_branchleft(out: Out, results: Sequence[Raw]) -> None:
     ):
         _directory(out, prefix, raw)
     _owners(out, owners)
+    _signin_settings(out, signin)
 
 
 def _address_class(local: str) -> str:
