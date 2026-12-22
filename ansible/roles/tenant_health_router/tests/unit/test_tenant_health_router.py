@@ -1,5 +1,5 @@
 """Pins for the tenant_health_router role: off by default, the vendored bytes match the pin, the
-unit runs as the claim's uid, and no task reads vars from a file."""
+unit runs as an account the role creates, and no task reads vars from a file."""
 
 from __future__ import annotations
 
@@ -57,12 +57,24 @@ class TenantHealthRouterPins(unittest.TestCase):
         digest = hashlib.sha256(PROGRAM.read_bytes()).hexdigest()
         self.assertEqual(defaults["tenant_health_router_program_sha256"], digest)
 
-    def test_the_unit_runs_as_the_claims_uid_not_a_fixed_one(self) -> None:
+    def test_the_unit_runs_as_an_account_the_role_creates(self) -> None:
+        """No host has an account for a tenant's uid, and systemd refuses a unit whose user has none."""
         unit_path = ROLE / "templates" / "branchleft-tenant-health@.service.j2"
         unit = unit_path.read_text(encoding="utf-8")
-        self.assertIn("User=%i", unit)
-        self.assertIn("Group=%i", unit)
-        self.assertNotIn("User=3", unit)
+        self.assertIn("\nUser={{ tenant_health_router_user }}\n", unit)
+        self.assertNotIn("User=%i", unit)
+        self.assertNotIn("Group=%i", unit)
+        tasks = yaml.safe_load((ROLE / "tasks" / "_install.yml").read_text(encoding="utf-8"))
+        users = [task["ansible.builtin.user"] for task in tasks if "ansible.builtin.user" in task]
+        self.assertEqual([user["name"] for user in users], ["{{ tenant_health_router_user }}"])
+        self.assertIs(users[0]["system"], True)
+
+    def test_no_fixture_makes_an_account_for_a_tenants_uid(self) -> None:
+        """The fixtures once made these accounts, so the test passed where appt1 failed."""
+        for play in sorted((ROLE / "molecule").rglob("*.yml")):
+            text = play.read_text(encoding="utf-8")
+            for module in ("ansible.builtin.user:", "ansible.builtin.group:"):
+                self.assertNotIn(module, text, play.name)
 
     def test_no_task_reads_vars_from_a_file(self) -> None:
         for name in ("main.yml", "_install.yml"):

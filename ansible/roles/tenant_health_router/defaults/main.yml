@@ -12,6 +12,9 @@ tenant_health_router_program_dir: /usr/local/lib/branchleft-tenant-health
 tenant_health_router_program: '{{ tenant_health_router_program_dir }}/health_router.py'
 tenant_health_router_python: /usr/bin/python3
 
+# The locked system account every router runs as. Never a tenant's uid, which has no account.
+tenant_health_router_user: branchleft-tenant-health
+
 # The tenant entry point's register: one marker per claimed tenant, '<slug>.json', holding
 # its uid and its app port (the claim's port_a). The bind address file beside it is the host's
 # own private address, written by tenant_entry from this host's inputs.

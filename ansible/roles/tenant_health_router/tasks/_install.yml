@@ -59,6 +59,16 @@
     label: claim
   no_log: true
 
+# The routers' own account: no home, no login, no password. A tenant's uid has no account on the host
+# (it only owns the tenant's volumes), so a unit cannot run as it. One account serves every router:
+# a router holds no secret and no tenant data, and it is kept apart from every tenant's own process.
+- name: Create the account the routers run as
+  ansible.builtin.user:
+    name: '{{ tenant_health_router_user }}'
+    system: true
+    create_home: false
+    shell: /usr/sbin/nologin
+
 - name: Create the directory of the router program
   ansible.builtin.file:
     path: '{{ tenant_health_router_program_dir }}'
@@ -96,7 +106,7 @@
     mode: '0755'
 
 # Each router reads only its own ports and bind address. The instance name is the tenant's uid,
-# so each router runs as that uid, which the register allocated and no other tenant holds.
+# so no two routers share a name; the uid is only a name here, and no router runs as it.
 - name: Write each tenant's router env file
   ansible.builtin.copy:
     dest: '{{ tenant_health_router_env_dir }}/{{ item.uid }}.env'
@@ -121,7 +131,9 @@
     owner: root
     group: root
     mode: '0644'
-  notify: Reload systemd manager
+  notify:
+    - Reload systemd manager
+    - Restart the tenant health routers
 
 - name: Load queued changes before the routers are enabled
   ansible.builtin.meta: flush_handlers

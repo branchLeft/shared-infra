@@ -40,15 +40,16 @@ claim's health port, and the collector's header).
   before its state is read. The wait only makes a read later, never earlier.
 - In check mode nothing is started and nothing is read after a start. A plan reports each start or
   enable that an apply would make, and does not predict a start that would fail.
-- The unit runs as the claim's own uid (`User=%i`). The register allocated that uid, so no fixed
-  uid is used. The router needs no filesystem access, and the unit adds `NoNewPrivileges`,
-  `PrivateTmp`, `ProtectSystem=strict` and `ProtectHome`.
+- Every router runs as the role's own locked system account, `branchleft-tenant-health`. It does not run
+  as the claim's uid: that uid owns the tenant's volumes and has no account on the host, and systemd
+  refuses a unit whose user has none (exit status 217). The router needs no filesystem access, and the
+  unit adds `NoNewPrivileges`, `PrivateTmp`, `ProtectSystem=strict` and `ProtectHome`.
 
 Every apply also stops and disables the router of each tenant that is no longer claimed, and removes its
-env file. With the switch off, every router is stopped and disabled, and the unit file, the program and the
-env files are removed. So a customer who leaves loses their listener on the next apply, and switching off
-leaves nothing running. The role does not switch itself on; the switch is set by the owner in the playbook
-or an owner-merged vars file.
+env file. With the switch off, every router is stopped and disabled, and the unit file, the program, the
+env files and the routers' account are removed. So a customer who leaves loses their listener on the next
+apply, and switching off leaves nothing running. The role does not switch itself on; the switch is set by
+the owner in the playbook or an owner-merged vars file.
 
 ## How to see it
 
