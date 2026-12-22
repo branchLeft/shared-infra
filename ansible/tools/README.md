@@ -97,7 +97,8 @@ What it does, in this order:
    a host whose file already exists, add it once with `--set ci_jump_user`, see below). The
    mail host's publish-only token is typed twice, once on each host and with the same value: as
    `ntfy_pager_mx1_token` on edge1 (it becomes a token of the ntfy server) and as
-   `mx1_abuse_page_token` on mx1 (it is what the mail host presents). It is optional on both. A
+   `mx1_abuse_page_token` on mx1 (it is what the mail host presents). It is optional on both. The
+   value's form, and how to make one, are in `ansible/roles/ntfy_pager/README.md`, "Making the value of NTFY_MX1_TOKEN". A
    tenant stack is never asked for: `tenant_compose_stacks` that cannot be read live stays
    missing.
 4. If any key is missing, writes nothing, names the missing keys, and exits 1. A rerun then needs
