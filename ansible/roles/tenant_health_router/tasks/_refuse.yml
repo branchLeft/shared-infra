@@ -1,0 +1,42 @@
+---
+# The refusal of a tenant router that is not active a few seconds after its start. It is the last thing the
+# role does, so while a router is down the play stops here: a later role does not start in that release
+# (node_exporter, the only later role on appt1, keeps its installed version and settings, never half changed).
+# Restarts notified before the refusal still run, because the flush comes first. The flush runs only when a
+# refusal is about to be raised: ansible-core 2.21.6 evaluates `when` on `meta: flush_handlers`.
+#
+# One task per reason word. The task's name is the reason, and the release log prints it as
+# `TASK [tenant_health_router : NAME]`; its message is the host's own (private) output. Each name is static
+# and holds no tenant data. With the role off, or in check mode, or with no router down, no reason is held
+# and no task fires.
+- name: Run the restarts notified before a refusal
+  ansible.builtin.meta: flush_handlers
+  when: tenant_health_router_dead | default([]) | length > 0
+
+- name: 'Refuse: a tenant health router will not stay up, address in use'
+  ansible.builtin.fail:
+    msg: >-
+      tenant_health_router refused: a tenant's router is not active a few seconds after its start.
+      {{ tenant_health_router_refusal_text }} (rule: router-active)
+  when: tenant_health_router_refusal_reason | default('') == 'address in use'
+
+- name: 'Refuse: a tenant health router will not stay up, address not available'
+  ansible.builtin.fail:
+    msg: >-
+      tenant_health_router refused: a tenant's router is not active a few seconds after its start.
+      {{ tenant_health_router_refusal_text }} (rule: router-active)
+  when: tenant_health_router_refusal_reason | default('') == 'address not available'
+
+- name: 'Refuse: a tenant health router will not stay up, bad setting'
+  ansible.builtin.fail:
+    msg: >-
+      tenant_health_router refused: a tenant's router is not active a few seconds after its start.
+      {{ tenant_health_router_refusal_text }} (rule: router-active)
+  when: tenant_health_router_refusal_reason | default('') == 'bad setting'
+
+- name: 'Refuse: a tenant health router will not stay up, reason not named by the journal'
+  ansible.builtin.fail:
+    msg: >-
+      tenant_health_router refused: a tenant's router is not active a few seconds after its start.
+      {{ tenant_health_router_refusal_text }} (rule: router-active)
+  when: tenant_health_router_refusal_reason | default('') == 'reason not named by the journal'

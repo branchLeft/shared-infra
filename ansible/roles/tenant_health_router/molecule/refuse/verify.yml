@@ -9,11 +9,11 @@
       register: tenant_health_router_verify_handler
       failed_when: not tenant_health_router_verify_handler.stat.exists
 
-    - name: The work of the role's play after the refusal was done (the play went on past it)
+    - name: The later role's work did not start (the play stopped at the role's refusal)
       ansible.builtin.stat:
         path: /srv/fixture-after-routers
       register: tenant_health_router_verify_after
-      failed_when: not tenant_health_router_verify_after.stat.exists
+      failed_when: tenant_health_router_verify_after.stat.exists
 
     - name: Each healthy claim's router is active
       ansible.builtin.systemd_service:

@@ -21,16 +21,18 @@ claim's health port, and the collector's header).
   `branchleft-tenant-health@<uid>.service`.
 - It starts only a router that is not active. A start is reported as a change only when the read a few
   seconds later finds the router active. A router that is active but not enabled is enabled, not started.
-- A router that is not active a few seconds after its start does not stop the play. The rest of the
-  host's roles still run. The role records the result as facts only: how many routers are not active
+- A router that is not active a few seconds after its start stops the play at the end of this role. The
+  refusal is the role's last task, so a later role (on appt1, node_exporter) does not run in that release:
+  it keeps its installed version and settings and is never left half changed. Restarts notified before the
+  refusal still run, because the refusal first flushes the handlers. The role records the result as facts only: how many routers are not active
   and one fixed reason word, chosen by plain text tests over the journal lines read for this start, in a fixed order: `address in use`, `address not available`,
   `bad setting`, or `reason not named by the journal`. The reason comes from the journal lines of this
   start alone (the unit's invocation id), so an old line cannot name a new failure.
-- The refusal is raised by the playbook's post-tasks, after every role (`ansible/playbooks/appt1.yml`),
-  not by a handler. A handler is flushed by any later role's `flush_handlers` (node_exporter does), and
-  a refusal there would cut off that role's own restart and start. There is one post-task per reason
-  word, and each name is static and holds the reason, so the release log prints it, because the log
-  prints the name of a failed task. The post-task's message holds the router's place in the register,
+- The refusal is raised by `tasks/_refuse.yml`, the role's last include, not by a handler. A handler is
+  flushed by any later role's `flush_handlers` (node_exporter does), so a refusal there would not hold the
+  play. There is one refusal task per reason word, and each name is static and holds the reason, so the
+  release log prints it as `TASK [tenant_health_router : NAME]`, because the log prints the name of a
+  failed task. The refusal's message holds the router's place in the register,
   its systemd state and the reason, and no tenant uid, unit name, address or journal line. The release
   goes red for that host with this reason, and the next apply shows the same reason until the router is
   fixed. This names the cause; it does not cure it.

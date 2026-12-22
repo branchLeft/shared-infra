@@ -246,9 +246,8 @@
     and tenant_health_router_before.results[item].stdout is not search('(?m)^ActiveState=active$')
   no_log: true
 
-# A router not active after its start is recorded here as a fact. The refusal is raised by the
-# playbook's post-tasks after every role (see appt1.yml), not by a handler, so a later role's flush
-# of handlers cannot cut it off, and the post-task's name carries the reason to the release log.
+# A router not active after its start is recorded here as a fact. The refusal is raised by tasks/_refuse.yml,
+# the last include of this role, so the play stops there and a later role does not start in that release.
 - name: Hold the claims whose router is not active a few seconds after its start
   ansible.builtin.set_fact:
     tenant_health_router_dead: >-
@@ -318,7 +317,7 @@
   no_log: true
 
 # One fixed reason word, chosen in this order by plain 'in' tests. It is the default when no journal was
-# read (no invocation id, or a failed read) and when no test matches. This is the word the post-tasks name.
+# read (no invocation id, or a failed read) and when no test matches. This is the word the refusal tasks name.
 - name: Hold the one reason word the refusal names
   ansible.builtin.set_fact:
     tenant_health_router_refusal_reason: >-
@@ -331,7 +330,7 @@
 
 # The text the refusal prints: each router down by its place in the register and its systemd state, and
 # the one reason word. No uid, unit name, address or journal line.
-- name: Hold the refusal text for the playbook's post-tasks
+- name: Hold the refusal text for the refusal tasks
   ansible.builtin.set_fact:
     tenant_health_router_refusal_text: >-
       {% for i in tenant_health_router_dead %}Router {{ i + 1 }} of

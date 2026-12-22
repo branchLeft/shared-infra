@@ -34,6 +34,10 @@ REASONS = (
 # host_task_tail.py: HEADER = ^TASK \[(?P<name>.+)\] \*{3,}\s*$ (the name sits between the brackets).
 NAME_LIMIT = 120
 ALLOWED_NAME = r"^[A-Za-z0-9 _./:;,()=-]+$"
+# Ansible prints a task of a role given by path as "TASK [PATH : NAME]", with the path as the play gives it
+# (appt1 gives ../roles/tenant_health_router; the proof run printed exactly that prefix).
+ROLE_PREFIX = "../roles/tenant_health_router : "
+REFUSE_TASKS = ROLE / "tasks" / "_refuse.yml"
 
 
 def load_mapping(path: Path) -> dict[str, object]:
@@ -111,12 +115,13 @@ class TenantHealthRouterPins(unittest.TestCase):
         self.assertIs(start["changed_when"], False)
         self.assertIs(start["failed_when"], False)
 
-    # The refusal is raised by the playbook's post-tasks, after every role, one task per reason word.
-    def _refusal_tasks(self, playbook: Path) -> list[dict[str, object]]:
-        play = yaml.safe_load(playbook.read_text(encoding="utf-8"))[0]
+    # The refusal is the role's last include (tasks/_refuse.yml): one fail task per reason word, and the
+    # flush of handlers that runs before them only when a refusal is about to be raised.
+    def _refusal_tasks(self) -> list[dict[str, object]]:
+        tasks = yaml.safe_load(REFUSE_TASKS.read_text(encoding="utf-8"))
         return [
             task
-            for task in play["post_tasks"]
+            for task in tasks
             if isinstance(task, dict) and isinstance(task.get("ansible.builtin.fail"), dict)
         ]
 
@@ -125,35 +130,52 @@ class TenantHealthRouterPins(unittest.TestCase):
         for handler in handlers:
             self.assertNotIn("ansible.builtin.fail", handler, handler.get("name"))
 
-    def test_each_reason_word_has_exactly_one_refusal_task_in_the_playbook(self) -> None:
-        tasks = self._refusal_tasks(APPT1)
-        names = [str(task["name"]) for task in tasks]
+    def test_the_playbook_has_no_post_tasks(self) -> None:
+        play = yaml.safe_load(APPT1.read_text(encoding="utf-8"))[0]
+        self.assertNotIn("post_tasks", play)
+
+    def test_the_refusal_is_the_last_include_of_the_role(self) -> None:
+        main = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text(encoding="utf-8"))
+        self.assertEqual(main[-1]["ansible.builtin.include_tasks"], "_refuse.yml")
+
+    def test_the_flush_runs_only_when_a_refusal_is_about_to_be_raised(self) -> None:
+        tasks = yaml.safe_load(REFUSE_TASKS.read_text(encoding="utf-8"))
+        flush = tasks[0]
+        self.assertEqual(flush["ansible.builtin.meta"], "flush_handlers")
+        self.assertEqual(str(flush["when"]), "tenant_health_router_dead | default([]) | length > 0")
+
+    def test_each_reason_word_has_exactly_one_refusal_task_in_the_role(self) -> None:
+        names = [str(task["name"]) for task in self._refusal_tasks()]
         self.assertEqual(len(names), len(REASONS))
         for reason in REASONS:
             matching = [name for name in names if name.endswith(", " + reason)]
             self.assertEqual(len(matching), 1, reason)
 
     def test_each_refusal_name_survives_the_header_limits_and_is_static(self) -> None:
-        for task in self._refusal_tasks(APPT1):
+        for task in self._refusal_tasks():
             name = str(task["name"])
-            self.assertLessEqual(len(name), NAME_LIMIT, name)
+            printed = ROLE_PREFIX + name
+            self.assertLessEqual(len(printed), NAME_LIMIT, printed)
             self.assertRegex(name, ALLOWED_NAME, name)
             self.assertNotIn("{", name, name)
             self.assertNotIn("]", name, name)
             self.assertTrue(name.startswith("Refuse: a tenant health router will not stay up, "), name)
 
     def test_each_refusal_task_is_gated_on_the_one_reason_word(self) -> None:
-        for task in self._refusal_tasks(APPT1):
+        for task in self._refusal_tasks():
             word = str(task["name"]).rsplit(", ", 1)[1]
             self.assertEqual(
                 str(task["when"]),
                 f"tenant_health_router_refusal_reason | default('') == '{word}'",
             )
 
-    def test_the_scenario_play_names_the_same_refusal_tasks_as_the_playbook(self) -> None:
-        playbook = sorted(str(task["name"]) for task in self._refusal_tasks(APPT1))
-        scenario = sorted(str(task["name"]) for task in self._refusal_tasks(SCENARIO_PLAY))
-        self.assertEqual(playbook, scenario)
+    def test_the_scenario_play_has_no_refusal_of_its_own(self) -> None:
+        play = yaml.safe_load(SCENARIO_PLAY.read_text(encoding="utf-8"))[0]
+        self.assertNotIn("post_tasks", play)
+        self.assertEqual(self._refusal_tasks_in(SCENARIO_PLAY), [])
+
+    def _refusal_tasks_in(self, path: Path) -> list[object]:
+        return [t for t in yaml.safe_load(path.read_text(encoding="utf-8"))[0]["tasks"] if "ansible.builtin.fail" in t]
 
     def test_the_refusal_reason_words_are_the_ones_the_role_sets(self) -> None:
         install = (ROLE / "tasks" / "_install.yml").read_text(encoding="utf-8")

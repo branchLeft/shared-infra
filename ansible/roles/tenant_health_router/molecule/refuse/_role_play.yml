@@ -1,22 +1,16 @@
 ---
-# The role's own play. converge.yml runs it with ansible-playbook, because the refusal of a router
-# that stays down is raised after every role, in post_tasks, and only a separate run can read that
-# outcome and still let the molecule converge succeed. The post_tasks below are the appt1 playbook's
-# (ansible/playbooks/appt1.yml); a unit test holds their names equal. The play applies the role, then
-# another role's work the way node_exporter does it: a notify of its own handler, a flush_handlers, and
-# a later task. All of that must still happen while a router is down.
-- name: The tenant routers, then another role's work after them
+# The role's own play. converge.yml runs it with ansible-playbook, because the refusal of a router that
+# stays down is raised by the role's last task, and only a separate run can read that outcome and still
+# let the molecule converge succeed. The play: an earlier role's work that notifies a restart handler, the
+# role, then a later role's work. With a router down the play must stop at the role's end: the handler
+# still runs, and the later work does not start.
+- name: The tenant routers, with an earlier and a later role's work around them
   hosts: all
   gather_facts: false
   vars:
     tenant_health_router_enabled: true
   tasks:
-    - name: Apply the role
-      ansible.builtin.include_role:
-        # Molecule links the role under its namespace and name, from meta/main.yml.
-        name: branchleft.tenant_health_router
-
-    - name: Another role's work, which notifies a restart handler of its own
+    - name: An earlier role's work, which notifies a restart handler of its own
       ansible.builtin.copy:
         dest: /srv/fixture-marker
         owner: root
@@ -25,10 +19,12 @@
         content: marker
       notify: Record the fixture restart
 
-    - name: Another role's flush of handlers, as node_exporter makes it
-      ansible.builtin.meta: flush_handlers
+    - name: Apply the role
+      ansible.builtin.include_role:
+        # Molecule links the role under its namespace and name, from meta/main.yml.
+        name: branchleft.tenant_health_router
 
-    - name: Another role's work, after its flush
+    - name: A later role's work, which must not start while a router is down
       ansible.builtin.copy:
         dest: /srv/fixture-after-routers
         owner: root
@@ -44,29 +40,3 @@
         group: root
         mode: '0644'
         content: ran
-
-  post_tasks:
-    - name: 'Refuse: a tenant health router will not stay up, address in use'
-      ansible.builtin.fail:
-        msg: >-
-          tenant_health_router refused: a tenant's router is not active a few seconds after its start.
-          {{ tenant_health_router_refusal_text }} (rule: router-active)
-      when: tenant_health_router_refusal_reason | default('') == 'address in use'
-    - name: 'Refuse: a tenant health router will not stay up, address not available'
-      ansible.builtin.fail:
-        msg: >-
-          tenant_health_router refused: a tenant's router is not active a few seconds after its start.
-          {{ tenant_health_router_refusal_text }} (rule: router-active)
-      when: tenant_health_router_refusal_reason | default('') == 'address not available'
-    - name: 'Refuse: a tenant health router will not stay up, bad setting'
-      ansible.builtin.fail:
-        msg: >-
-          tenant_health_router refused: a tenant's router is not active a few seconds after its start.
-          {{ tenant_health_router_refusal_text }} (rule: router-active)
-      when: tenant_health_router_refusal_reason | default('') == 'bad setting'
-    - name: 'Refuse: a tenant health router will not stay up, reason not named by the journal'
-      ansible.builtin.fail:
-        msg: >-
-          tenant_health_router refused: a tenant's router is not active a few seconds after its start.
-          {{ tenant_health_router_refusal_text }} (rule: router-active)
-      when: tenant_health_router_refusal_reason | default('') == 'reason not named by the journal'
