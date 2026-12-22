@@ -2481,6 +2481,8 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
         {
             "relay_runs_added": _INT,
             "relay_approvals_added": _INT,
+            "relay_runs_removed": _INT,
+            "relay_approvals_removed": _INT,
             "relay_runs_unchanged": _INT,
             "relay_runs_refused": _INT,
             "relay_runs_departures_left_out": _INT,
@@ -2546,6 +2548,8 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "db_entry_refused": _INT,
             "relay_runs_added": _INT,
             "relay_approvals_added": _INT,
+            "relay_runs_removed": _INT,
+            "relay_approvals_removed": _INT,
             "relay_runs_unchanged": _INT,
             "relay_runs_refused": _INT,
             # The owner verb's first and last result on the app host, and the word for why.
@@ -4395,6 +4399,9 @@ _DB_ENTRY_RESULT: Final = re.compile(r"\]: (created-undelivered|created|refused)
 _RELAY_ADDED: Final = re.compile(r"\brelay: (\d{1,9}) new approval\(s\) added")
 _RELAY_UNCHANGED: Final = re.compile(r"\brelay: ledger up to date")
 _RELAY_REFUSED: Final = re.compile(r"\brelay refused:")
+_RELAY_REMOVED: Final = re.compile(
+    r"\brelay: (\d{1,9}) approval\(s\) no longer listed removed from the ledger"
+)
 _RELAY_DEPARTURES: Final = re.compile(r"\brelay: (\d{1,9}) departure\(s\) left out of the ledger")
 
 
@@ -4458,18 +4465,23 @@ def _db_entry_results(out: Out, raw: Raw) -> None:
 
 
 def _relay_results(out: Out, raw: Raw) -> None:
-    """Count the approvals relay's runs: those that added approvals, changed nothing, refused."""
+    """Count the approvals relay's runs: those that added approvals, removed approvals, changed
+    nothing, refused."""
     texts = [text for _, text in _journal_entries(raw)]
     added = [int(m[1]) for text in texts if (m := _RELAY_ADDED.search(text))]
     out.put("relay_runs_added", sum(1 for number in added if number > 0))
     out.put("relay_approvals_added", sum(added))
+    removed = [int(m[1]) for text in texts if (m := _RELAY_REMOVED.search(text))]
+    out.put("relay_runs_removed", sum(1 for number in removed if number > 0))
+    out.put("relay_approvals_removed", sum(removed))
     out.put("relay_runs_unchanged", sum(1 for text in texts if _RELAY_UNCHANGED.search(text)))
     out.put("relay_runs_refused", sum(1 for text in texts if _RELAY_REFUSED.search(text)))
 
 
 def fmt_journal_relay(out: Out, results: Sequence[Raw]) -> None:
-    """The approvals relay's journal as the usual counts, its add, unchange and refusal counts, and
-    how many departures it left out of the ledger (counts only; no slug or approval is read)."""
+    """The approvals relay's journal as the usual counts, its add, removal, unchange and refusal
+    counts, and how many departures it left out of the ledger (counts only; no slug or approval is
+    read)."""
     raw = results[0]
     _journal(out, "journal_relay", raw)
     _relay_results(out, raw)

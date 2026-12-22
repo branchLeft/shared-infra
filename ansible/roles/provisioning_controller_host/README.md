@@ -151,7 +151,7 @@ queue, so the relay checks a departure as it checks every entry, counts it in it
 (`N departure(s) left out of the ledger`, never which), and does not copy it: the other approvals
 still relay, and a departure alone writes nothing. Departures have their own route, which is not this
 program. A departure found in the ledger itself is refused as an entry of the wrong shape. The relay is on whatever
-the controller's digest says, because it only copies; the controller's pass stays held until the digest
+the controller's digest says, because it only keeps the ledger in step with the API's file; the controller's pass stays held until the digest
 is set. Its tests are `tests/unit/test_provisioning_controller_relay.py` and
 `test_provisioning_controller_relay_units.py`.
 
