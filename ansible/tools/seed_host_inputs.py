@@ -122,6 +122,7 @@ HOSTS: Final[dict[str, tuple[str, ...]]] = {
         "provisioning_controller_host_edget_jump_user",
         "provisioning_controller_host_demo_tenant_owner_email",
         "ring_controller_host_ledger_writer_key",
+        "demo_lifecycle_owner_email",
     ),
     "app1": (
         "website_app1_smtp_host",
@@ -155,6 +156,7 @@ SET_ONLY: Final = frozenset(
         "provisioning_controller_host_edget_jump_user",
         "provisioning_controller_host_demo_tenant_owner_email",
         "ring_controller_host_ledger_writer_key",
+        "demo_lifecycle_owner_email",
     }
 )
 
@@ -255,6 +257,8 @@ SOURCES: Final[dict[str, tuple[Source, ...]]] = {
     "provisioning_controller_host_edget_jump_user": (Source(TYPED, ""),),
     "provisioning_controller_host_demo_tenant_owner_email": (Source(TYPED, ""),),
     "broker_deploy_owner_due_diligence_email": (Source(TYPED, ""),),
+    # ops1's demo lifecycle due-diligence address: demo1's, typed once with --set.
+    "demo_lifecycle_owner_email": (Source(TYPED, ""),),
     # ops1's public key for demo1's export route: one ssh-ed25519 line, typed once with --set.
     "export_bundler_controller_key": (Source(KEYLINE, ""),),
     # The ledger writer key: one hidden line, the access key id and the secret key split by a space.

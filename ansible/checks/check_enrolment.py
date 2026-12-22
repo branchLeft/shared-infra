@@ -158,6 +158,11 @@ IDENTITY_HOSTNAME_NAMES = frozenset(("console", "portal", "frontdoor", "identity
 # forward. Text only: the demo lifecycle role holds the shape (a private IPv4 http URL), so only the
 # type is read here.
 DEMO_LIFECYCLE_BROKER_URL_KEY = "demo_lifecycle_broker_url"
+# The demo estate: what is the same for every demo, a mapping, public. Its owner value is not yet
+# set, so ops1's file may omit it. The owner's due-diligence address is NOT an owner_vars key: it is
+# an ops1 host input (host_inputs, typed once with seed_host_inputs.py --set), so this file never
+# holds it.
+DEMO_LIFECYCLE_ESTATE_KEY = "demo_lifecycle_estate"
 # Keys a host's file may omit, by host. Every other allowed key is required.
 OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
     "ops1": frozenset(
@@ -167,6 +172,7 @@ OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
             CONTROL_PLANE_IMAGE_KEY,
             CONTROL_PLANE_PROVISIONING_KEY,
             HEALTH_COLLECTOR_HOSTS_KEY,
+            DEMO_LIFECYCLE_ESTATE_KEY,
         )
     )
     | RING_CONTROLLER_OPTIONAL_TEXT_KEYS
@@ -231,7 +237,12 @@ _BASE_OWNER_KEYS = {
     | BROKER_TUNNEL_CLIENT_KEYS
     | MAIL_COLLECTOR_KEYS
     | frozenset(
-        (HEALTH_COLLECTOR_HOSTS_KEY, DEMO_LIFECYCLE_BROKER_URL_KEY, IDENTITY_HOSTNAMES_KEY)
+        (
+            HEALTH_COLLECTOR_HOSTS_KEY,
+            DEMO_LIFECYCLE_BROKER_URL_KEY,
+            DEMO_LIFECYCLE_ESTATE_KEY,
+            IDENTITY_HOSTNAMES_KEY,
+        )
     ),
 }
 OWNER_VARS_KEYS = {
@@ -1163,6 +1174,8 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
         doc[DEMO_LIFECYCLE_BROKER_URL_KEY], str
     ):
         problems.append(f"{DEMO_LIFECYCLE_BROKER_URL_KEY} must be text")
+    if DEMO_LIFECYCLE_ESTATE_KEY in doc and not isinstance(doc[DEMO_LIFECYCLE_ESTATE_KEY], dict):
+        problems.append(f"{DEMO_LIFECYCLE_ESTATE_KEY} must be a mapping")
     problems.extend(_mail_collector_problems(doc))
     if HEALTH_COLLECTOR_HOSTS_KEY in doc and not isinstance(doc[HEALTH_COLLECTOR_HOSTS_KEY], list):
         problems.append(f"{HEALTH_COLLECTOR_HOSTS_KEY} must be a list")

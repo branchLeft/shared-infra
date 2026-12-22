@@ -122,10 +122,11 @@ argument_specs:
         type: str
         default: ''
         description: >-
-          The address the demo lifecycle worker sends its due-diligence mail to. Public text, written
-          to the worker's environment file. Empty or one plain address (letters, digits and . _ + -
-          before the at sign, a dotted host after it), with no space, quote, backslash, dollar sign or
-          hash.
+          The address the demo lifecycle worker sends its due-diligence mail to. It is ops1's host input
+          (host_inputs), typed once on ops1 by the owner, the same address demo1 holds, so it is never
+          in owner_vars or in this repository. Written to the worker's environment file. Empty or one
+          plain address (letters, digits and . _ + - before the at sign, a dotted host after it), with
+          no space, quote, backslash, dollar sign or hash.
       demo_lifecycle_estate:
         type: dict
         default: {}
