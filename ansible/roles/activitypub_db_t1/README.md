@@ -16,7 +16,7 @@ accounts, from passwords the host makes itself. Wiring it into a play is a separ
      a file made with the wrong owner or mode is corrected;
    - when the file was absent or empty, has `openssl` write a new password straight into it. No
      Ansible variable holds the value.
-   A file that holds a value is never replaced.
+     A file that holds a value is never replaced.
 5. Runs the executor on every apply, with the two file paths. It is skipped in check mode, since it
    changes the database. It is reported as unchanged: the program converges, and does not say whether
    anything changed.
