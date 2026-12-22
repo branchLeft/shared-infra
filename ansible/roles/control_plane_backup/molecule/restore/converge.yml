@@ -1,0 +1,185 @@
+---
+# Apply the role, then stage what the program needs from the release it is pinned
+# to: the signing client and the module it loads, each held to its pinned sha256.
+# The test certificate, the throwaway age identity and the two environment files
+# are fixtures of this run. Everything below that runs a command is skipped in
+# check mode, because it creates the state the later tasks read.
+- name: Converge the control-plane backup and its stand-ins
+  hosts: all
+  gather_facts: false
+  vars_files:
+    - '{{ playbook_dir }}/../../../../backup_worker/defaults/main.yml'
+    - vars/restore.yml
+  tasks:
+    - name: Apply the role with its defaults
+      ansible.builtin.include_role:
+        name: branchleft.control_plane_backup
+
+    - name: Make the directory of the state-copy file and the deploy lock, as the host baseline does
+      ansible.builtin.file:
+        path: /etc/branchleft
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Make the directories of the test state, root only
+      ansible.builtin.file:
+        path: '{{ item }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+      loop:
+        - '{{ control_plane_backup_restore_state_dir }}'
+        - '{{ control_plane_backup_restore_cert_dir }}'
+        - '{{ control_plane_backup_restore_scratch }}'
+      loop_control:
+        label: '{{ item }}'
+
+    # The gateway's data directory is read and written by the gateway's own user, so it is
+    # not root only. It holds fixtures of this run and is removed with the platform.
+    - name: Make the gateway's data directory
+      ansible.builtin.file:
+        path: '{{ control_plane_backup_restore_s3_data }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    # The release files the program loads by path. The directories follow the release
+    # tree, because the signing client finds its sibling module three levels up from its own
+    # place. Each file is held to the checksum the backup_worker pins name.
+    - name: Make the directories of the staged release files
+      ansible.builtin.file:
+        path: '{{ control_plane_backup_restore_release_root }}/{{ item | dirname }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      loop: '{{ control_plane_backup_restore_staged_files }}'
+      loop_control:
+        label: '{{ item }}'
+
+    - name: Download the staged release files at their pinned checksums
+      ansible.builtin.get_url:
+        url: '{{ backup_worker_source_base_url }}/{{ item.path }}'
+        dest: '{{ control_plane_backup_restore_release_root }}/{{ item.path }}'
+        checksum: 'sha256:{{ item.sha256 }}'
+        owner: root
+        group: root
+        mode: '0644'
+      loop: '{{ backup_worker_release_files | selectattr("path", "in", control_plane_backup_restore_staged_files) | list }}'
+      loop_control:
+        label: '{{ item.path }}'
+
+    - name: Place the sabotage driver the verify step runs
+      ansible.builtin.copy:
+        src: files/restore_sabotage.py
+        dest: '{{ control_plane_backup_restore_sabotage }}'
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Create the test identity, its recipient and the test certificate
+      when: not ansible_check_mode
+      block:
+        # The identity is generated here and kept only in this run's state directory. The
+        # program never holds it: only the recipient is written to the state-copy file.
+        - name: Create the throwaway age identity
+          ansible.builtin.command:
+            argv: [age-keygen, -o, '{{ control_plane_backup_restore_identity }}']
+            creates: '{{ control_plane_backup_restore_identity }}'
+          no_log: true
+
+        - name: Set the identity's mode to owner only
+          ansible.builtin.file:
+            path: '{{ control_plane_backup_restore_identity }}'
+            owner: root
+            group: root
+            mode: '0600'
+
+        - name: Read the recipient of the throwaway identity
+          ansible.builtin.command:
+            argv: [age-keygen, -y, '{{ control_plane_backup_restore_identity }}']
+          register: control_plane_backup_restore_recipient
+          changed_when: false
+          no_log: true
+
+        - name: Create the test certificate for the gateway, valid for localhost only
+          ansible.builtin.command:
+            argv:
+              - openssl
+              - req
+              - -x509
+              - -newkey
+              - rsa:2048
+              - -nodes
+              - -days
+              - '1'
+              - -subj
+              - /CN=localhost
+              - -addext
+              - subjectAltName=DNS:localhost,IP:127.0.0.1
+              - -keyout
+              - '{{ control_plane_backup_restore_cert_dir }}/s3.key'
+              - -out
+              - '{{ control_plane_backup_restore_cert_dir }}/s3.crt'
+            creates: '{{ control_plane_backup_restore_cert_dir }}/s3.crt'
+
+        - name: Let the gateway read its key
+          ansible.builtin.file:
+            path: '{{ control_plane_backup_restore_cert_dir }}/s3.key'
+            mode: '0644'
+
+        # The program's client verifies TLS against the system store. The certificate is
+        # copied there only when it changed, so a second converge changes nothing.
+        - name: Trust the test certificate in the system store
+          ansible.builtin.copy:
+            src: '{{ control_plane_backup_restore_cert_dir }}/s3.crt'
+            dest: /usr/local/share/ca-certificates/control-plane-restore-proof.crt
+            remote_src: true
+            owner: root
+            group: root
+            mode: '0644'
+          notify: Rebuild the system store
+          register: control_plane_backup_restore_ca
+
+        # The state-copy file the program reads the recipient and the copy-1 destination
+        # from. Every value is a fixture of this run; the gateway's root key is the put key.
+        - name: Write the state-copy environment file of the test
+          ansible.builtin.copy:
+            dest: '{{ control_plane_backup_restore_env_file }}'
+            owner: root
+            group: root
+            mode: '0600'
+            content: |
+              STATE_COPY_RECIPIENT={{ control_plane_backup_restore_recipient.stdout }}
+              STATE_COPY_DEST_BUCKET={{ control_plane_backup_restore_bucket }}
+              STATE_COPY_DEST_ENDPOINT=localhost:{{ control_plane_backup_restore_s3_port }}
+              STATE_COPY_DEST_REGION={{ control_plane_backup_restore_region }}
+              STATE_COPY_DEST_ACCESS_KEY_ID={{ control_plane_backup_restore_s3_key_id }}
+              STATE_COPY_DEST_SECRET_ACCESS_KEY={{ control_plane_backup_restore_s3_secret }}
+          no_log: true
+
+        # The read key for offsite-check, in the restore-drill file format. It is the gateway's
+        # root key here, which can read what the put wrote.
+        - name: Write the read-only environment file of the test
+          ansible.builtin.copy:
+            dest: '{{ control_plane_backup_restore_read_env }}'
+            owner: root
+            group: root
+            mode: '0600'
+            content: |
+              BACKUP_DRILL_COPY_PRIMARY_BUCKET={{ control_plane_backup_restore_bucket }}
+              BACKUP_DRILL_COPY_PRIMARY_ENDPOINT=localhost:{{ control_plane_backup_restore_s3_port }}
+              BACKUP_DRILL_COPY_PRIMARY_REGION={{ control_plane_backup_restore_region }}
+              BACKUP_DRILL_COPY_PRIMARY_ACCESS_KEY_ID={{ control_plane_backup_restore_s3_key_id }}
+              BACKUP_DRILL_COPY_PRIMARY_SECRET_ACCESS_KEY={{ control_plane_backup_restore_s3_secret }}
+          no_log: true
+
+  handlers:
+    - name: Rebuild the system store
+      ansible.builtin.command:
+        argv: [update-ca-certificates]
+      changed_when: true

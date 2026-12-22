@@ -225,6 +225,8 @@ hook end to end: systemd reports the failure unit as the service's `OnFailure`, 
 for `docker.service` lets the real service start and fail, and the mark the failure unit
 leaves must be the one gauge line the alert rule reads, mode `0644`.
 
+The `restore` scenario (its own Molecule shard, privileged for a nested Docker daemon under ANS-15) proves the restore path on the installed unit. It starts a seeded PostgreSQL with the stack's image digest and labels and a TLS S3 gateway, runs the unit, and checks the proof mark, the sealed file, the object in the bucket byte for byte, the decryption with a throwaway identity, and the offsite check. Four sabotage cases then run the program's own functions: a dropped table and a deleted row, each with the comparison stubbed (red) and unchanged (green), and a prune that must keep the proven copy. The verify fails unless the stub lets the bad copy through and the unchanged program refuses it. The scenario proves what a real restore of these two dumps does; it does not prove the sign-in service starts on them, nor any object-store behaviour beyond the gateway's posix backend.
+
 ### What breaks which test
 
 One row per edit to the program or role, with the unit suite run over it and a restore

@@ -1,0 +1,26 @@
+---
+# Gate: start the nested Docker daemon and prove it answers.
+- name: Prepare the nested Docker daemon
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Install Docker and the tools the restore programs call
+      ansible.builtin.apt:
+        name:
+          - docker.io
+          - openssl
+          - curl
+        state: present
+        update_cache: true
+    - name: Start the nested Docker daemon
+      ansible.builtin.systemd_service:
+        name: docker
+        state: started
+        enabled: true
+    - name: Prove the nested daemon answers
+      ansible.builtin.command: docker info --format '{{ "{{" }}.ServerVersion{{ "}}" }}'
+      register: backup_restore_nested_docker
+      changed_when: false
+    - name: Show the nested daemon version
+      ansible.builtin.debug:
+        var: backup_restore_nested_docker.stdout
