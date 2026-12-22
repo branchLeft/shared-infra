@@ -170,9 +170,7 @@ def checked_roles(root: Path, exempt: Mapping[str, str] = EXEMPT_ROLES) -> tuple
     return tuple(role for role in discovered if role not in exempt)
 
 
-def run_checks(
-    root: Path, roles: Sequence[str], upstream: dict[str, Path], url: str
-) -> list[str]:
+def run_checks(root: Path, roles: Sequence[str], upstream: dict[str, Path], url: str) -> list[str]:
     """Return every finding for ``roles``, fetching a commit unless ``upstream`` has a clone."""
     findings: list[str] = []
     with tempfile.TemporaryDirectory(prefix="vendored-ghost-platform-") as scratch:
