@@ -2524,6 +2524,18 @@ class PlatformContractTests(EntryTestCase):
         written = jmap(self.document(), "services", "ghost-a", "environment")
         self.assertEqual(sorted(written), sorted(values))
 
+    def test_a_name_the_renderer_added_is_accepted_and_written_as_its_value(self) -> None:
+        # sendWelcomeEmail is in the contract; a false value reaches the compose text as "false".
+        self.assertIn("sendWelcomeEmail", contract_names())
+        environment = {"url": "https://blog.example.invalid", "sendWelcomeEmail": False}
+        self.assertEqual(
+            self.host.stack(**stack_parameters(environment=environment))[0], entry.EXIT_DONE
+        )
+        self.assertEqual(
+            jget(self.document(), "services", "ghost-a", "environment", "sendWelcomeEmail"),
+            "false",
+        )
+
     def test_a_name_the_platform_never_produces_is_refused_and_nothing_is_written(self) -> None:
         # Guard: the membership check. Each name is well formed, so only the set refuses it.
         for name in ("NODE_OPTIONS", "LD_PRELOAD", "url2", "Url", "database__connection__host2"):
