@@ -69,12 +69,12 @@ It does these, in order:
     reader when its token file exists, and otherwise holds it stopped and disabled. These tasks come
     after step 8, because the reader publishes a port that the isolation policy refuses to every
     source but the edge.
-9. Puts the mail sink reader on the host (see "The mail sink reader"): a group and an account at
-   fixed ids, the sink directory, the journey token's group, and a static unit file. It starts the
-   reader when its token file exists, and otherwise holds it stopped and disabled. These tasks come
-   after step 8, because the reader publishes a port that the isolation policy refuses to every
-   source but the edge.
-10. Puts the demo lifecycle worker on the host (see "The demo lifecycle worker"): an account at a
+11. Puts the mail sink reader on the host (see "The mail sink reader"): a group and an account at
+    fixed ids, the sink directory, the journey token's group, and a static unit file. It starts the
+    reader when its token file exists, and otherwise holds it stopped and disabled. These tasks come
+    after step 8, because the reader publishes a port that the isolation policy refuses to every
+    source but the edge.
+12. Puts the demo lifecycle worker on the host (see "The demo lifecycle worker"): an account at a
     fixed id, its configuration and state directories, its environment file and estate file from
     three public inputs, a second copy of the two secrets it reads, owned by its own uid, and a
     service and a timer as static files. It starts the timer only when the three inputs are set and
@@ -388,6 +388,7 @@ secret files and nothing else: the identity outputs file and the prospect login'
   and a stack is never rolled back over a probe. The pin the apply moves to must be an image that has it.
 - **The portal and the console are untouched by it.** The service adds a container and a secret mount of its own;
   neither the portal's nor the console's configuration changes, so Compose has no reason to recreate them for it.
+
 ### The demo lifecycle worker
 
 One container does one pass of the demo lifecycle each time its timer fires: it reads the control

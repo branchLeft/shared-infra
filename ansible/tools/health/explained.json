@@ -438,6 +438,13 @@
     {
       "host": "ops1",
       "kind": "unit",
+      "name": "branchleft-demo-lifecycle.service",
+      "reason": "off on ops1 until the owner's demo-lifecycle inputs and the files it reads exist: control_plane_lifecycle_ready in control_plane/vars/main.yml is false, so the timer is stopped and disabled and nothing else starts this one-pass service",
+      "file": "ansible/roles/control_plane/files/branchleft-demo-lifecycle.service"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
       "name": "branchleft-enrol-tenant-backup.timer",
       "reason": "off on ops1: tenant_backup_enrol_enabled defaults to false and owner_vars/ops1.yml does not set it, so the timer is not enabled",
       "file": "ansible/roles/tenant_backup_enrol/defaults/main.yml"
@@ -455,6 +462,13 @@
       "name": "enrol-tenant-backup.timer",
       "reason": "the role installs this template as branchleft-enrol-tenant-backup.timer (tenant_backup_enrol vars/main.yml), the name the list uses; this entry names the template's file",
       "file": "ansible/roles/tenant_backup_enrol/templates/enrol-tenant-backup.timer.j2"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-demo-lifecycle.timer",
+      "reason": "off on ops1 until the owner's demo-lifecycle inputs and the files it reads exist: control_plane_lifecycle_ready in control_plane/vars/main.yml is false, so the timer is stopped and disabled",
+      "file": "ansible/roles/control_plane/files/branchleft-demo-lifecycle.timer"
     }
   ]
 }
