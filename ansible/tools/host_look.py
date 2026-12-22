@@ -144,6 +144,10 @@ UNITS: Final[tuple[str, ...]] = (
     # policy unit, `ansible/roles/deploy_tooling/vars/main.yml`). A host without it reads
     # "inactive" or "not-found", as any absent unit does.
     "branchleft-docker-user-policy.service",
+    # The export bundler's seven-day sweep of finished bundles: installed only while its send verb
+    # is on (ansible/roles/export_bundler/tasks/_sweep.yml), so it reads "not-found" until then.
+    "branchleft-export-sweep.service",
+    "branchleft-export-sweep.timer",
     # Every other unit a role installs (ansible/roles/*/files or templates). A test holds this list
     # to the roles, so a role that adds a unit adds it here too; a failed one prints by name.
     "branchleft-abuse-page.service",

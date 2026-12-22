@@ -11,7 +11,7 @@ import json
 import os
 import stat
 import unittest.mock
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 
 import export_entry as entry
@@ -387,3 +387,40 @@ class Drained(Approved):
     def test_the_default_reader_refuses_until_a_real_reader_is_wired(self) -> None:
         self.paths = replace(self.paths, drained_check=entry.unread_is_not_drained)
         self.refused("not-drained", document(), attempt=ATTEMPT)
+
+
+class AnswerLine(Approved):
+    """The export's answer names the finished bundle's size and sha256, in a fixed golden line."""
+
+    def test_the_export_answer_line_is_golden(self) -> None:
+        import hashlib
+
+        payload = b"ciphertext-for-the-answer"
+
+        def run(argv: Sequence[str], env: Mapping[str, str]) -> int:
+            del argv, env
+            os.makedirs(os.path.join(self.paths.state_dir, "out"), exist_ok=True)
+            out = os.path.join(self.paths.state_dir, "out", "tenant-export-1.tar.age")
+            with open(out, "wb") as f:
+                f.write(payload)
+            return 0
+
+        answers: list[str] = []
+        status = entry.serve_approved(
+            {"SSH_ORIGINAL_COMMAND": COMMAND},
+            self.reader(document()),
+            self.paths,
+            run,
+            self.log.append,
+            lambda: NOW,
+            answers.append,
+        )
+        self.assertEqual(0, status)
+        digest = hashlib.sha256(payload).hexdigest()
+        self.assertEqual(
+            [
+                "export-finished slot=demo-3 attempt=attempt-0001 "
+                f"bundle_size={len(payload)} bundle_sha256={digest}"
+            ],
+            answers,
+        )
