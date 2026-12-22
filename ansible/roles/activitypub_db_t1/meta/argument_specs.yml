@@ -1,11 +1,13 @@
 ---
 argument_specs:
   main:
-    short_description: Make the ActivityPub database and its two accounts on the tenant database host, once
+    short_description: Make the ActivityPub database and its two accounts on the tenant database host, from passwords made on that host
     description: >-
-      Installs files/activitypub_db_grants.py (the ordered SQL) and files/activitypub_db_executor.py,
-      then runs the executor once. The executor generates the two passwords on the host and prints
-      each once; the run registers that output under no_log. The role takes no input: the
-      application host's private address is fixed in the executor.
+      Makes one password file per account on the host, only when the file is absent or empty, and
+      never replaces a file that holds a value. Installs files/activitypub_db_grants.py (the ordered
+      SQL) and files/activitypub_db_executor.py, then runs the executor, which reads the two files and
+      converges the database, both accounts and their grants to them on every run. No password is
+      printed; every task that touches one is no_log. The role takes no input: the application host's
+      private address is fixed in the executor, and the file paths are role variables.
     author: branchLeft
     options: {}

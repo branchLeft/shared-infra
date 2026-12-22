@@ -1,11 +1,11 @@
 ---
-# Order matters. The directory comes first, then the two programs it holds, then the run. The run
-# is the only task that changes the database, so it is skipped in check mode: a plan shows the
-# two files it would install and does not contact the container.
+# Order matters. The program directory and the password directory come first, then the two
+# programs, then each account's password file (look, generate when empty, write when empty), then
+# the run. The run is the only task that changes the database, so it is skipped in check mode.
 #
-# The run's standard output holds the two passwords, the one hand-back of this role. It is
-# registered under no_log, so no task output, log or diff prints it, and it is never written to a
-# file. The program's refusals are exit codes, not messages with values.
+# A password is made here, on the host, once: a file that holds a value is never replaced. Every
+# task that touches a password is no_log, and the run registers nothing, so no task output, log or
+# diff holds a value. The program's refusals are exit codes and fixed text, never values.
 
 - name: Make the directory the ActivityPub database program is installed in, root's only
   ansible.builtin.file:
@@ -15,9 +15,8 @@
     group: root
     mode: '0755'
 
-# Both files hold no value: the grants plan is SQL text with no password in it, and the executor
-# generates its passwords at run time. Read by root only through the run below, so the mode is
-# not wider than the one run needs.
+# Neither file holds a value: the grants plan is SQL text and the executor reads the passwords from
+# the files named below. Read by root only, so the mode is not wider than the one run needs.
 - name: Install the grants plan and the executor, root's and readable by root only
   ansible.builtin.copy:
     src: '{{ item }}'
@@ -29,16 +28,87 @@
     - activitypub_db_grants.py
     - activitypub_db_executor.py
 
-# The run makes the database and both accounts when none of them exists, and prints each new
-# password once. Exit 0 is created; exit 3 is already present, which a repeat run reaches and
-# which is not a failure; anything else (busy, failed, partial, refused) fails the play.
-- name: Make the ActivityPub database and its two accounts, once, and hold each password for the hand-back
+- name: Make the directory the password files are kept in, root's only
+  ansible.builtin.file:
+    path: '{{ activitypub_db_t1_secret_directory }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+# The migration account's password. The same three steps as the service account's below: look at
+# the file, generate a value only when the file is absent or empty, then write that value once.
+- name: Look at the migration account's password file before anything is written
+  ansible.builtin.stat:
+    path: '{{ activitypub_db_t1_migrate_password_file }}'
+    get_checksum: false
+  register: activitypub_db_t1_migrate_password_stat
+  no_log: true
+
+- name: Generate the migration account's password on the host, once, when its file is absent or empty
+  ansible.builtin.command:
+    argv: ['openssl', 'rand', '-hex', '32']
+  register: activitypub_db_t1_migrate_password_generated
+  changed_when: true
+  # Runs in check mode too so the write task has a value to render; check mode writes nothing.
+  check_mode: false
+  diff: false
+  when: not activitypub_db_t1_migrate_password_stat.stat.exists or (activitypub_db_t1_migrate_password_stat.stat.size | default(0)) == 0
+  no_log: true
+
+- name: Write the migration account's password file once, root's and mode 0600, never over a value
+  ansible.builtin.copy:
+    content: '{{ activitypub_db_t1_migrate_password_generated.stdout }}'
+    dest: '{{ activitypub_db_t1_migrate_password_file }}'
+    owner: root
+    group: root
+    mode: '0600'
+    force: true
+  diff: false
+  when: not activitypub_db_t1_migrate_password_stat.stat.exists or (activitypub_db_t1_migrate_password_stat.stat.size | default(0)) == 0
+  no_log: true
+
+# The service account's password, the same way.
+- name: Look at the service account's password file before anything is written
+  ansible.builtin.stat:
+    path: '{{ activitypub_db_t1_service_password_file }}'
+    get_checksum: false
+  register: activitypub_db_t1_service_password_stat
+  no_log: true
+
+- name: Generate the service account's password on the host, once, when its file is absent or empty
+  ansible.builtin.command:
+    argv: ['openssl', 'rand', '-hex', '32']
+  register: activitypub_db_t1_service_password_generated
+  changed_when: true
+  check_mode: false
+  diff: false
+  when: not activitypub_db_t1_service_password_stat.stat.exists or (activitypub_db_t1_service_password_stat.stat.size | default(0)) == 0
+  no_log: true
+
+- name: Write the service account's password file once, root's and mode 0600, never over a value
+  ansible.builtin.copy:
+    content: '{{ activitypub_db_t1_service_password_generated.stdout }}'
+    dest: '{{ activitypub_db_t1_service_password_file }}'
+    owner: root
+    group: root
+    mode: '0600'
+    force: true
+  diff: false
+  when: not activitypub_db_t1_service_password_stat.stat.exists or (activitypub_db_t1_service_password_stat.stat.size | default(0)) == 0
+  no_log: true
+
+# Runs on every apply. The program reads the two files, refuses any that is missing, empty or not a
+# 64-character lower-case hex value (changing nothing), and otherwise converges the database, both
+# accounts and their grants to the files' values. It exits non-zero on any failure, which fails the
+# play. Nothing is registered: its output is not kept.
+- name: Make the ActivityPub database and its two accounts from the two password files, on every run
   ansible.builtin.command:
     argv:
       - /usr/bin/python3
       - '{{ activitypub_db_t1_program_directory }}/activitypub_db_executor.py'
-  register: activitypub_db_t1_result
+      - '{{ activitypub_db_t1_migrate_password_file }}'
+      - '{{ activitypub_db_t1_service_password_file }}'
+  changed_when: true
   no_log: true
-  changed_when: activitypub_db_t1_result.rc == 0
-  failed_when: activitypub_db_t1_result.rc not in [0, 3]
   when: not ansible_check_mode
