@@ -16,6 +16,10 @@
     {
       "timer": "branchleft-demo-host-deny.timer",
       "service": "branchleft-demo-host-deny.service"
+    },
+    {
+      "timer": "branchleft-export-sweep.timer",
+      "service": "branchleft-export-sweep.service"
     }
   ],
   "compose": [
