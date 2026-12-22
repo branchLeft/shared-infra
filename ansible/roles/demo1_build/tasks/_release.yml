@@ -75,7 +75,9 @@
 
 - name: Show render_demo_site by its size and sha256, in place of its diff
   ansible.builtin.debug:
-    msg: '{{ demo1_build_render_demo_site_src }} {{ demo1_build_render_demo_site_local.stat.size }} bytes sha256 {{ demo1_build_render_demo_site_local.stat.checksum }}'
+    msg: >-
+      {{ demo1_build_render_demo_site_src }} {{ demo1_build_render_demo_site_local.stat.size }} bytes
+      sha256 {{ demo1_build_render_demo_site_local.stat.checksum }}
 
 - name: Copy each other vendored program into the release
   ansible.builtin.copy:
