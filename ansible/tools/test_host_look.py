@@ -533,7 +533,12 @@ class ExistingListEntryTests(unittest.TestCase):
 
         pins = (
             ("demo1_build", "vars/main.yml", "demo1_build_dns_delivered_file", self.NEW_SECRETS[2]),
-            ("monitoring_stack", "vars/main.yml", "monitoring_stack_ntfy_env_file", self.NEW_SECRETS[0]),
+            (
+                "monitoring_stack",
+                "vars/main.yml",
+                "monitoring_stack_ntfy_env_file",
+                self.NEW_SECRETS[0],
+            ),
             (
                 "control_plane",
                 "vars/main.yml",
@@ -6878,7 +6883,8 @@ class FileStatTests(unittest.TestCase):
             self.by_path = by_path
 
         def file_stat(self, path: str) -> look.Raw:
-            # A path the test does not set is absent: the later STAT_PATHS entries are read by their own tests.
+            # A path the test does not set is absent: the later STAT_PATHS entries are read by
+            # their own tests.
             return look.Raw(0, (self.by_path.get(path, "absent none none none none none"),))
 
     TARGETS = "/etc/branchleft/edge-targets.json"

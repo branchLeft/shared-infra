@@ -531,9 +531,9 @@ EDGE_ROUTES_DIR: Final = "/etc/branchleft/edge-tenants"
 EDGE_LIVE_COLOURS_FILE: Final = f"{EDGE_ROUTES_DIR}/live-colours.txt"
 # The paths the file-stat check reads the existence, kind, mode, owner and group names of, and the
 # SHA-256 of a regular file's content (never printed). One exact path each, printed under its
-# prefix. The first two are the tenant edge's entry program's (hetzner/edge-t/entry); a test pins them
-# to it. The other two are named by the role that makes them: the broker's state root (`broker_deploy`)
-# and the edge's entry grant on edget (`edge_entry`, its sudoers file).
+# prefix. The first two are the tenant edge's entry program's (hetzner/edge-t/entry); a test pins
+# them to it. The other two are named by the role that makes them: the broker's state root
+# (`broker_deploy`) and the edge's entry grant on edget (`edge_entry`, its sudoers file).
 STAT_PATHS: Final[Mapping[str, str]] = {
     "/etc/branchleft/edge-targets.json": "edge_targets",
     "/var/lib/branchleft/edge-descriptors": "edge_descriptors",
