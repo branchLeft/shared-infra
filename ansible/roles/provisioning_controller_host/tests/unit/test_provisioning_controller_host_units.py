@@ -814,8 +814,10 @@ def refuses(task: dict[str, object], scope: dict[str, object]) -> bool:
     first one that reads false refuses. A statement after a failed one is not evaluated.
     """
     env = jinja2.Environment(undefined=jinja2.StrictUndefined)  # noqa: S701 - text, not HTML
-    # Ansible's own test: a regular expression matched from the start, as re.match does.
-    env.tests["match"] = lambda value, pattern: re.match(str(pattern), str(value)) is not None
+    # Ansible's own test: a regular expression matched from the start, as re.match does. A value
+    # that is not text is not coerced: re.match raises on it, as Ansible's test does, so a check
+    # that lacks its `is string` line fails here rather than passing.
+    env.tests["match"] = lambda value, pattern: re.match(str(pattern), value) is not None
     when = task.get("when")
     if when is not None and not bool(env.compile_expression(str(when))(**scope)):
         return False
@@ -1080,10 +1082,47 @@ class CustomerStackRefusalTests(unittest.TestCase):
         bad = {
             PREFIX + "database_enabled": False,
             PREFIX + "customer_size": "huge",
+            PREFIX + "customer_database_host": "db 1",
+            PREFIX + "customer_database_port": 0,
             PREFIX + "customer_s3_region": "",
             PREFIX + "customer_s3_endpoint": "http://s3.example",
+            PREFIX + "customer_gateway_address": "http://gw.example",
+            PREFIX + "customer_gateway_region": "EU WEST",
+            PREFIX + "customer_media_address": "https://media.example/",
         }
         self.assertEqual([], self.refusing(self.scope(bad)))
+
+    def test_every_customer_check_is_written_to_run_only_while_the_switch_is_on(self) -> None:
+        found = customer_refusals()
+        self.assertEqual(8, len(found))
+        for task in found:
+            with self.subTest(name=task.get("name")):
+                self.assertEqual("provisioning_controller_host_database_enabled", task.get("when"))
+
+    def test_the_customer_checks_sit_beside_the_database_checks_before_any_change(self) -> None:
+        # The customer checks follow the database checks and come before the route inputs' count,
+        # and before the first task that changes the host, so a refusal costs nothing on the host.
+        all_tasks = tasks()
+        names = [str(task.get("name", "")) for task in all_tasks]
+        checks = [
+            index
+            for index, task in enumerate(all_tasks)
+            if "ansible.builtin.assert" in task and "customer" in names[index].lower()
+        ]
+        self.assertEqual(8, len(checks))
+        last_database_check = names.index(
+            "Refuse a database switch that is on with no database password file"
+        )
+        route_count = names.index("Count the route inputs that are set")
+        read_only = {"assert", "set_fact", "stat", "debug", "fail"}
+        first_change = min(
+            index for index, task in enumerate(all_tasks) if module_of(task) not in read_only
+        )
+        for index in checks:
+            with self.subTest(name=names[index]):
+                self.assertLess(last_database_check, index)
+                self.assertLess(index, route_count)
+                self.assertLess(index, first_change)
 
     def test_each_required_customer_value_empty_or_wrong_is_refused_and_named(self) -> None:
         cases: list[tuple[str, object]] = [
@@ -1100,6 +1139,11 @@ class CustomerStackRefusalTests(unittest.TestCase):
             (PREFIX + "customer_s3_endpoint", ""),
             (PREFIX + "customer_s3_endpoint", "http://s3.example"),
             (PREFIX + "customer_s3_endpoint", "https://s3.example/"),
+            # Not text at all: refused by name, not by an error from the pattern test.
+            (PREFIX + "customer_size", 5),
+            (PREFIX + "customer_database_host", 5),
+            (PREFIX + "customer_s3_region", 5),
+            (PREFIX + "customer_s3_endpoint", ["https://s3.example"]),
         ]
         for name, bad in cases:
             with self.subTest(name=name, value=bad):
@@ -1115,6 +1159,9 @@ class CustomerStackRefusalTests(unittest.TestCase):
             (PREFIX + "customer_gateway_address", "https://gw.example/path"),
             (PREFIX + "customer_gateway_region", "EU WEST"),
             (PREFIX + "customer_media_address", "https://media.example/"),
+            (PREFIX + "customer_gateway_address", 5),
+            (PREFIX + "customer_gateway_region", 5),
+            (PREFIX + "customer_media_address", 5),
         ]
         for name, bad in cases:
             with self.subTest(name=name, value=bad):
