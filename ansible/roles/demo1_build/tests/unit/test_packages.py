@@ -13,7 +13,7 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
-import yaml  # type: ignore[import-untyped]
+import yaml
 
 ROLE = Path(__file__).resolve().parent.parent.parent
 TASKS = ROLE / "tasks"
@@ -97,6 +97,23 @@ class PackagesTest(unittest.TestCase):
             raise NotATaskListError(PACKAGES.name)
         self.assertEqual(apt["name"], ["sudo"])
         self.assertEqual(apt["state"], "present")
+
+    def test_the_task_order_is_gather_install_gather_again_assert(self) -> None:
+        # The assert reads the package list, so the list must be read again after the install.
+        # Checked by position in the file: the first read, the install, the second read, the assert.
+        tasks = load_tasks(PACKAGES)
+        kinds: list[str] = []
+        for task in tasks:
+            if "ansible.builtin.package_facts" in task:
+                kinds.append("gather")
+            elif "ansible.builtin.apt" in task:
+                kinds.append("install")
+            elif "ansible.builtin.assert" in task:
+                kinds.append("assert")
+        self.assertEqual(kinds, ["gather", "install", "gather", "assert"])
+        install = next(t for t in tasks if "ansible.builtin.apt" in t)
+        second_gather = [t for t in tasks if "ansible.builtin.package_facts" in t][1]
+        self.assertEqual(second_gather["when"], install["when"])
 
     def test_main_includes_the_packages_before_the_grant_check(self) -> None:
         includes = [
