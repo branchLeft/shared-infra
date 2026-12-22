@@ -191,10 +191,12 @@ which is the case when the image could not be pulled; the database was not touch
 **Unknown:** a listing or an inspection that failed, or a container with no row; held, as a start that may
 have started. A container created by an earlier run and no longer present is not seen (named limit below).
 
-**The deploy wrapper's own rollback is not held by this role.** `hetzner/provision/branchleft_deploy.py`
-(`deploy()`) restores the previous image pin and restarts the unit itself when the new image's container is
-not up. That restart starts the previous version on the database before this role's rescue runs. Holding
-the rescue does not stop it. Closing that needs a change to the wrapper, which this role does not make.
+**The deploy wrapper's own rollback cannot start the previous sign-in version.** `deploy()` in
+`hetzner/provision/branchleft_deploy.py` puts back the portal's image pin and restarts the unit when the
+new portal image is not up. The sign-in service's version is a literal line in `compose.yml`, which the
+wrapper never writes, so that restart runs the version just delivered. A unit test holds the line literal.
+If only the portal failed and the wrapper's restart went through, the new sign-in version may be up and
+healthy when this role stops it: the role cannot tell the two cases apart. A stop then costs sign-ins until someone looks, and no data.
 
 **What pages.** A held start leaves the sign-in service down. The existing alert `BlackboxProbeFailed`
 (critical, five minutes, `hetzner/monitoring/render.ts`) probes `https://id.publicpress.co.uk/.well-known/openid-configuration`

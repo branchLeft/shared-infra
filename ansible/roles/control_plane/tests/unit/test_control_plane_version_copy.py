@@ -21,6 +21,7 @@ TASKS = ROLE / "tasks" / "main.yml"
 COPY = ROLE / "tasks" / "_version_copy.yml"
 UNDO = ROLE / "tasks" / "_version_undo.yml"
 VARS = ROLE / "vars" / "main.yml"
+COMPOSE = ROLE.parents[2] / "hetzner" / "control-plane" / "stack" / "compose.yml"
 BACKUP_VARS = ROLE.parent / "control_plane_backup" / "vars" / "main.yml"
 BACKUP_PROGRAM = (
     ROLE.parent / "control_plane_backup" / "files" / "branchleft_control_plane_backup.py"
@@ -616,6 +617,14 @@ class UndoStateTests(unittest.TestCase):
         self.assertIn("{{ control_plane_version_copy_stamp }}", message)
         self.assertTrue(_when_true(fail, control_plane_undo_held=True))
         self.assertFalse(_when_true(fail, control_plane_undo_held=False))
+
+    def test_the_sign_in_version_is_a_literal_pin_the_deploy_wrapper_cannot_put_back(self) -> None:
+        # The wrapper rolls back by rewriting IMAGE. A sign-in service that read it would start
+        # on its previous version there, before this role's rescue runs.
+        compose = cast(dict[str, Any], _load(COMPOSE))
+        image = str(compose["services"][_vars()["control_plane_zitadel_service"]]["image"])
+        self.assertRegex(image, r"^ghcr\.io/zitadel/zitadel:v[0-9.]+@sha256:[0-9a-f]{64}$")
+        self.assertNotIn("$", image)
 
 
 if __name__ == "__main__":
