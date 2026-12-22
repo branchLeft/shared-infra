@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 import unittest
 from collections.abc import Sequence
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import provisioning_controller_pass as program
@@ -39,8 +39,8 @@ def line(
 
 def at(hours: float) -> str:
     """Return the `at` stamp of a record written this many hours after 2026-01-01T00:00Z."""
-    stamp = datetime(2026, 1, 1, tzinfo=timezone.utc).timestamp() + hours * 3600
-    return datetime.fromtimestamp(stamp, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    stamp = datetime(2026, 1, 1, tzinfo=UTC).timestamp() + hours * 3600
+    return datetime.fromtimestamp(stamp, UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
 class Case(unittest.TestCase):
@@ -60,7 +60,7 @@ class Case(unittest.TestCase):
         # What the executor appends to the state file when it is run, by approval id.
         self.appends: dict[str, str] = {}
         # The pass's clock. A test moves it to set how long a step has waited.
-        self.now = datetime(2026, 1, 1, 1, 0, tzinfo=timezone.utc)
+        self.now = datetime(2026, 1, 1, 1, 0, tzinfo=UTC)
 
     def ledger(self, *ids: str, mode: int = 0o600) -> None:
         """Write a ledger holding these approvals."""
@@ -250,7 +250,7 @@ class WaitingTests(Case):
     def test_waiting_for_thirty_six_hours_is_still_waiting(self) -> None:
         self.waiting_step()
         self.codes["appr-1"] = 1
-        self.now = datetime(2026, 1, 2, 12, 0, tzinfo=timezone.utc)
+        self.now = datetime(2026, 1, 2, 12, 0, tzinfo=UTC)
         self.appends["appr-1"] = line(
             "appr-1", "attempt-failed", key="t1/create-database", at=at(36)
         )
@@ -259,7 +259,7 @@ class WaitingTests(Case):
     def test_waiting_for_37_hours_counts_as_stopped(self) -> None:
         self.waiting_step()
         self.codes["appr-1"] = 1
-        self.now = datetime(2026, 1, 2, 13, 0, tzinfo=timezone.utc)
+        self.now = datetime(2026, 1, 2, 13, 0, tzinfo=UTC)
         self.appends["appr-1"] = line(
             "appr-1", "attempt-failed", key="t1/create-database", at=at(37)
         )
@@ -273,9 +273,7 @@ class WaitingTests(Case):
             + line("appr-1", "complete", key="t1/create-database", at=at(-99))
         )
         self.codes["appr-1"] = 1
-        self.appends["appr-1"] = line(
-            "appr-1", "attempt-failed", key="t1/first-deploy", at=at(0)
-        )
+        self.appends["appr-1"] = line("appr-1", "attempt-failed", key="t1/first-deploy", at=at(0))
         self.assertEqual(self.run_pass(), program.EXIT_OK)
 
     def test_a_step_failed_last_record_ends_the_pass_with_one(self) -> None:
@@ -343,8 +341,12 @@ class WaitingTests(Case):
         self.history(line("appr-2", "attempt-failed", key="t2/create-database", at=at(0)))
         self.codes = {"appr-1": 1, "appr-2": 1}
         self.appends = {
-            "appr-1": line("appr-1", "step-failed", key="t1/create-database", at=at(1), reason=marker),
-            "appr-2": line("appr-2", "attempt-failed", key="t2/create-database", at=at(1), reason=marker),
+            "appr-1": line(
+                "appr-1", "step-failed", key="t1/create-database", at=at(1), reason=marker
+            ),
+            "appr-2": line(
+                "appr-2", "attempt-failed", key="t2/create-database", at=at(1), reason=marker
+            ),
         }
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
