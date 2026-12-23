@@ -1,0 +1,21 @@
+---
+argument_specs:
+  main:
+    short_description: Install the ops1 half or a far host's half of the tenants paths
+    description: >-
+      Runs on ops1, which listens locally and forwards each enabled row through the jump host, and on
+      any far host that a row names, which permits that row's key one port. The host's name in the play
+      (enrolled_host) chooses the half and stops the run on any other name. Nothing is printed; the
+      keys are made on ops1 and never shown.
+    author: branchLeft
+    options:
+      tenants_paths_jump_user:
+        type: str
+        required: false
+        default: ''
+        description: The jump account's name on the jump host. Written only into the ssh config files on ops1.
+      tenants_paths_jump_host_key:
+        type: str
+        required: false
+        default: ''
+        description: The jump host's public host key, one ssh-ed25519 line. Pinned by ops1.

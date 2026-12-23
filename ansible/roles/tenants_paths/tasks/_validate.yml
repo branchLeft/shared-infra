@@ -1,0 +1,29 @@
+---
+# The table's rules and the switch's, held on every host before anything is written. A duplicate name,
+# listen address, public key or private key file would let two rows share an instance, a loopback
+# listener or a key, so each is refused. A name in the switch that is no row is refused too.
+- name: Refuse a table whose rows break its rules
+  ansible.builtin.assert:
+    that:
+      - tenants_paths_targets | map(attribute='name') | list | unique | list | length == tenants_paths_targets | length
+      - tenants_paths_targets | map(attribute='listen') | list | unique | list | length == tenants_paths_targets | length
+      - tenants_paths_targets | rejectattr('public_key', 'equalto', '') | map(attribute='public_key') | list | unique | list | length == tenants_paths_targets | rejectattr('public_key', 'equalto', '') | list | length
+      - tenants_paths_targets | map(attribute='private_key_file') | list | unique | list | length == tenants_paths_targets | length
+      - tenants_paths_targets | map(attribute='private_key_file') | select('match', '^/etc/branchleft/[A-Za-z0-9/_.-]+\Z') | list | length == tenants_paths_targets | length
+      - tenants_paths_targets | map(attribute='name') | select('match', tenants_paths_name_pattern) | list | length == tenants_paths_targets | length
+      - tenants_paths_targets | map(attribute='listen') | select('match', tenants_paths_listen_pattern) | list | length == tenants_paths_targets | length
+      - tenants_paths_targets | map(attribute='far_host') | reject('equalto', tenants_paths_ops_host) | list | length == tenants_paths_targets | length
+    quiet: true
+    fail_msg: >-
+      TENANTS_PATHS_BAD_TABLE: a row of tenants_paths_targets breaks the table's rules (unique name, listen
+      address, public key and private key file; a name and a listen address of the right shape; a far host
+      other than ops1).
+
+- name: Refuse a switch that names no row
+  ansible.builtin.assert:
+    that:
+      - tenants_paths_enabled | difference(tenants_paths_targets | map(attribute='name') | list) | length == 0
+    quiet: true
+    fail_msg: >-
+      TENANTS_PATHS_UNKNOWN_ROW: tenants_paths_enabled names a row that is not in tenants_paths_targets. The names
+      are not shown here.
