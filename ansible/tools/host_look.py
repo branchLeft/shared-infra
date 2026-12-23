@@ -877,11 +877,18 @@ class SpoolQueue:
     opened read-only; nothing else."""
 
 
+@dataclass(frozen=True)
+class EdgeCertAsk:
+    """The certificate check's answer for one served name and one unserved name: a status word
+    each. No input; the served name is read from the descriptors here and never printed."""
+
+
 Step = (
     CaddyConfig
     | EdgeUpstreams
     | UptimeSamples
     | SpoolQueue
+    | EdgeCertAsk
     | Run
     | EachContainer
     | EachContainerRootfs
@@ -1258,6 +1265,61 @@ PORTAL_PLACEMENT_QUERY: Final = (
 PORTAL_PLACEMENT_ARGV: Final[tuple[str, ...]] = _portal_db_argv(
     PORTAL_PLACEMENT_QUERY, PORTAL_STATEMENT_MS
 )
+
+# The trial read (`portal-trial-states`): how many trials are in each state. A trial is a demo, and
+# its state is the `to_state` of its newest `demo_state_event` row (the highest sequence). The states
+# are the portal's DEMO_STATES (portal/data/src/demoStates.ts), in that order, then one count of any
+# state outside that list. Counts only: no demo id, label or address is read out.
+DEMO_STATES: Final[tuple[str, ...]] = (
+    "VERIFIED",
+    "WAITING",
+    "CLAIMED",
+    "PROVISIONING",
+    "LIVE",
+    "EXTENDED",
+    "EXPIRING",
+    "REBUILDING",
+    "PROMOTING",
+    "PROMOTED",
+    "FAILED",
+    "KILLED",
+    "FROZEN",
+    "PURGED",
+)
+_DEMO_STATE_LIST_SQL: Final = ", ".join(f"'{state}'" for state in DEMO_STATES)
+_TRIAL_COUNT_SQL: Final = (
+    " || '|' || ".join(
+        f"count(*) FILTER (WHERE to_state = '{state}')" for state in DEMO_STATES
+    )
+    + f" || '|' || count(*) FILTER (WHERE to_state NOT IN ({_DEMO_STATE_LIST_SQL}))"
+)
+PORTAL_TRIAL_STATES_QUERY: Final = (
+    "WITH latest AS (SELECT DISTINCT ON (demo_id) demo_id, to_state"  # noqa: S608 (constant)
+    " FROM portal.demo_state_event ORDER BY demo_id, sequence DESC)"
+    f" SELECT {_TRIAL_COUNT_SQL} FROM latest"
+)
+PORTAL_TRIAL_STATES_ARGV: Final[tuple[str, ...]] = _portal_db_argv(
+    PORTAL_TRIAL_STATES_QUERY, PORTAL_STATEMENT_MS
+)
+
+# The certificate check on the tenant edge (odask, the on-demand TLS ask). Its ask endpoint sits on
+# the edge's Compose network at `edge_stack_odask_address` (ansible/roles/edge_stack/vars/main.yml, a
+# test holds the two equal). The host sends one plain GET of `/?domain=NAME` and keeps only the
+# status code. The served name is the first tenant descriptor's own hostname, derived as render-core's
+# `servedHostnameOf` does for an `ours` name; it is never printed. The unserved name is fixed and
+# under `.invalid`, which no tenant can hold. A served name is never throttled; each unserved ask
+# spends one token of the service's miss bucket.
+EDGE_ODASK_ADDRESS: Final = "172.30.53.2"
+EDGE_ODASK_PORT: Final = 9000
+EDGE_ODASK_SECONDS: Final = 5
+EDGE_PLATFORM_ZONE: Final = "sites.publicpress.co.uk"
+EDGE_DESCRIPTOR_DIR: Final = "/var/lib/branchleft/edge-descriptors"
+EDGE_DESCRIPTOR_LIMIT: Final = 65536
+EDGE_UNSERVED_NAME: Final = "look-check.invalid"
+EDGE_LABEL: Final = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+EDGE_NAME: Final = re.compile(rf"(?:{EDGE_LABEL}\.){{1,20}}{EDGE_LABEL}")
+EDGE_SUB: Final = re.compile(EDGE_LABEL)
+EDGE_ASK_WORDS: Final[Mapping[int, str]] = {200: "200", 400: "400", 403: "403", 429: "429"}
 # The look login's read (`portal-db-look`): the portal database's migration level and counts,
 # as the read-only `look` login (control_plane_db_look_login). The login holds SELECT on the
 # migration table
@@ -1300,6 +1362,7 @@ PORTAL_DB_ARGVS: Final[frozenset[tuple[str, ...]]] = frozenset(
         PORTAL_DOCUMENTS_ARGV,
         PORTAL_CONTROLLER_GRANTS_ARGV,
         PORTAL_PLACEMENT_ARGV,
+        PORTAL_TRIAL_STATES_ARGV,
     }
 )
 _PORTAL_SETTINGS_LINE: Final = re.compile(
@@ -1458,6 +1521,8 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # The edge's Caddyfile on the host: each site block's label hash, and each reverse_proxy
     # upstream's host hash, port and TCP-connect word (`fmt_edge_upstreams`). Nothing is requested.
     "edget-caddy-upstreams": (EdgeUpstreams(),),
+    # The certificate check's answer for a served name and for an unserved one (`fmt_edge_cert_check`).
+    "edget-cert-check": (EdgeCertAsk(),),
     # The independent uptime collector's samples in the last day, its endpoint files and the newest
     # sample (`fmt_uptime_independent`). Counts and a time only.
     "uptime-independent-count": (UptimeSamples(),),
@@ -1533,6 +1598,8 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     "portal-controller-grants": (Run(PORTAL_CONTROLLER_GRANTS_ARGV),),
     # The allocated tenants' placement counts (`fmt_portal_placement`). Counts only, no names.
     "portal-placement": (Run(PORTAL_PLACEMENT_ARGV),),
+    # The trials' count in each demo state, counts only (`fmt_portal_trial_states`).
+    "portal-trial-states": (Run(PORTAL_TRIAL_STATES_ARGV),),
     "resources": (Fact("resources"),),
     "host-age-key": (Fact("host-age-public"),),
     "approval-signing-key": (Fact("approval-signing-public"),),
@@ -1668,7 +1735,7 @@ def assert_read_only(step: Step) -> None:
         for argv in (CADDY_INSPECT_ARGV, CADDY_PID_ARGV):
             _assert_command(argv)
         return
-    elif isinstance(step, EdgeUpstreams | UptimeSamples):
+    elif isinstance(step, EdgeUpstreams | UptimeSamples | EdgeCertAsk):
         return
     else:
         _assert_command(step.argv)
@@ -2457,6 +2524,18 @@ _PORTAL_CONTROLLER_GRANTS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "portal_controller_grants_within_expected": _BOOL,
 }
 
+_PORTAL_TRIAL_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "portal_trials_status": _enum("read", "unreadable"),
+    **{f"portal_trials_{state.lower()}": _INT for state in DEMO_STATES},
+    "portal_trials_other_state": _INT,
+}
+_EDGE_CERT_WORDS: Final = ("200", "400", "403", "429", "other", "unreachable")
+_EDGE_CERT_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "edget_cert_check_served": _enum(
+        *_EDGE_CERT_WORDS, "no-served-name", "no-descriptor-dir", "unreadable"
+    ),
+    "edget_cert_check_unserved": _enum(*_EDGE_CERT_WORDS, "unreadable"),
+}
 _PORTAL_PLACEMENT_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "portal_placement_status": _enum("read", "unreadable"),
     "portal_placement_tenants_allocated": _INT,
@@ -3005,6 +3084,8 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     "portal-documents": _schema(_PORTAL_DOCUMENTS_SCHEMA),
     "portal-controller-grants": _schema(_PORTAL_CONTROLLER_GRANTS_SCHEMA),
     "portal-placement": _schema(_PORTAL_PLACEMENT_SCHEMA),
+    "portal-trial-states": _schema(_PORTAL_TRIAL_SCHEMA),
+    "edget-cert-check": _schema(_EDGE_CERT_SCHEMA),
     "resources": _schema(_RESOURCES_SCHEMA),
     "host-age-key": _schema(_HOST_AGE_SCHEMA),
     "approval-signing-key": _schema(_APPROVAL_SIGNING_SCHEMA),
@@ -3376,6 +3457,14 @@ def _tcp_word(host: str, port: int, budget: list[int]) -> str:
 
 class Files:
     """The file-reading step kinds, on the real filesystem. A test supplies another."""
+
+    def edge_cert_ask(self) -> Raw:
+        """Two lines: `served WORD` for the served name and `unserved WORD` for the fixed unserved
+        name. WORD is an ask status (200, 400, 403, 429), `other`, or `unreachable`; the served line
+        may also read `no-served-name` or `no-descriptor-dir`. The served name is never returned."""
+        name, why = _served_name()
+        served = _ask_word(name) if name is not None else why
+        return Raw(0, (f"served {served}", f"unserved {_ask_word(EDGE_UNSERVED_NAME)}"))
 
     def edge_upstreams(self) -> Raw:
         """The Caddyfile's state word (code 1 absent, 2 unreadable, 3 not a regular file, 4 too
@@ -3771,6 +3860,62 @@ class Files:
         return _registry_file(path)
 
 
+def _tenant_served_name(text: str) -> str | None:
+    """The name a tenant descriptor serves, when it is an `ours` tenant with a plain label. Matches
+    render-core's `servedHostnameOf`: a demo serves nothing here. Returns None for any other shape."""
+    try:
+        descriptor = json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(descriptor, dict) or descriptor.get("kind") != "tenant":
+        return None
+    hostname = descriptor.get("hostname")
+    if not isinstance(hostname, dict) or hostname.get("kind") != "ours":
+        return None
+    sub = hostname.get("sub")
+    if not isinstance(sub, str) or EDGE_SUB.fullmatch(sub) is None:
+        return None
+    name = f"{sub}.{EDGE_PLATFORM_ZONE}"
+    return name if EDGE_NAME.fullmatch(name) is not None else None
+
+
+def _served_name() -> tuple[str | None, str]:
+    """A name the first tenant descriptor serves (in file-name order), with a word saying why there
+    is none: `no-descriptor-dir` when the directory cannot be listed, `no-served-name` when no file
+    gives one. The name goes to the caller only; it is never printed."""
+    try:
+        names = sorted(
+            path.name for path in Path(EDGE_DESCRIPTOR_DIR).iterdir() if path.name.endswith(".json")
+        )
+    except OSError:
+        return None, "no-descriptor-dir"
+    for file_name in names:
+        text = _read_small(f"{EDGE_DESCRIPTOR_DIR}/{file_name}", EDGE_DESCRIPTOR_LIMIT)
+        if not isinstance(text, str):
+            continue
+        name = _tenant_served_name(text)
+        if name is not None:
+            return name, "found"
+    return None, "no-served-name"
+
+
+def _ask_word(name: str) -> str:
+    """One GET of the ask endpoint for `name`, a checked hostname: its status as a closed word, or
+    `unreachable` for any failure. The response body (it echoes the name) is never read or kept, and
+    the error text is never kept either, so no name reaches the output."""
+    connection = http.client.HTTPConnection(
+        EDGE_ODASK_ADDRESS, EDGE_ODASK_PORT, timeout=EDGE_ODASK_SECONDS
+    )
+    try:
+        connection.request("GET", f"/?domain={name}")
+        status = connection.getresponse().status
+    except (OSError, http.client.HTTPException):
+        return "unreachable"
+    finally:
+        connection.close()
+    return EDGE_ASK_WORDS.get(status, "other")
+
+
 def _read_small(path: str, limit: int) -> Raw | str:
     """The text of one regular file no larger than `limit`, or the Raw that says why not (code 1
     absent, 2 unreadable, 3 not a regular file, 4 too large). A link counts as not regular."""
@@ -4033,6 +4178,8 @@ def run_step(step: Step, runner: Runner, files: Files) -> Raw:
         return files.media_trees()
     if isinstance(step, ExportManifest):
         return files.export_manifest()
+    if isinstance(step, EdgeCertAsk):
+        return files.edge_cert_ask()
     if isinstance(step, EdgeUpstreams):
         return files.edge_upstreams()
     if isinstance(step, UptimeSamples):
@@ -6412,6 +6559,45 @@ def fmt_mail_spool_queue(out: Out, results: Sequence[Raw]) -> None:
     out.put("mail_spool_oldest_undrained_hours", oldest)
 
 
+_PORTAL_TRIAL_LINE: Final = re.compile(r"\d{1,9}(?:\|\d{1,9})*")
+_EDGE_CERT_LINE: Final = re.compile(
+    r"(served|unserved) (" + "|".join(re.escape(w) for w in _EDGE_CERT_WORDS + (
+        "no-served-name", "no-descriptor-dir"
+    )) + r")"
+)
+
+
+def fmt_portal_trial_states(out: Out, results: Sequence[Raw]) -> None:
+    """How many trials are in each demo state, then the count of any other state. A failed or odd
+    answer prints `portal_trials_status: unreadable` and no count, so it never reads as a zero."""
+    answer = _single_answer(results[0])
+    counts = answer.split("|") if answer is not None else []
+    if answer is None or _PORTAL_TRIAL_LINE.fullmatch(answer) is None or (
+        len(counts) != len(DEMO_STATES) + 1
+    ):
+        out.put("portal_trials_status", "unreadable")
+        return
+    out.put("portal_trials_status", "read")
+    for state, count in zip(DEMO_STATES, counts, strict=False):
+        out.put(f"portal_trials_{state.lower()}", count)
+    out.put("portal_trials_other_state", counts[-1])
+
+
+def fmt_edge_cert_check(out: Out, results: Sequence[Raw]) -> None:
+    """The ask endpoint's status word for the served name and for the unserved name. A check that
+    could not be made, or an odd answer, prints `unreadable` for that line; a served name that could
+    not be found prints `no-served-name`, never a status. The name itself is never printed."""
+    (raw,) = results
+    words: dict[str, str] = {}
+    if raw.code == 0:
+        for line in raw.lines:
+            match = _EDGE_CERT_LINE.fullmatch(line)
+            if match is not None:
+                words[match[1]] = match[2]
+    out.put("edget_cert_check_served", words.get("served", "unreadable"))
+    out.put("edget_cert_check_unserved", words.get("unserved", "unreadable"))
+
+
 def fmt_status_uptime(out: Out, results: Sequence[Raw]) -> None:
     """The 90-day report's state, window and the lowest and highest figures across its endpoints.
 
@@ -6485,6 +6671,8 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "portal-documents": fmt_portal_documents,
     "portal-controller-grants": fmt_portal_controller_grants,
     "portal-placement": fmt_portal_placement,
+    "portal-trial-states": fmt_portal_trial_states,
+    "edget-cert-check": fmt_edge_cert_check,
     "resources": fmt_resources,
     "host-age-key": fmt_host_age_key,
     "approval-signing-key": fmt_approval_signing_key,

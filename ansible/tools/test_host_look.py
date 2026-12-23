@@ -1525,6 +1525,9 @@ class FieldSabotageTests(unittest.TestCase):
                 "edget-caddy-upstreams",
                 "uptime-independent-count",
                 "mail-spool-queue",
+                # Reads the tenant descriptors and the ask endpoint's status, not planted text. Its
+                # no-name property is in TrialAndCertTests (the served name is never printed).
+                "edget-cert-check",
             ):
                 self.assertTrue(any(plant in raw_text for plant in PLANTS), check)
 
@@ -8268,3 +8271,155 @@ class MailSpoolQueueTests(unittest.TestCase):
             look.SPOOL_DB_PATH.endswith("/branchleft-mail-spool-data/_data/spool.sqlite")
         )
         self.assertIn("mail-spool-queue", look.CHECKS)
+class _RefusedConnection:
+    """A stand-in connection whose request fails the way a refused connect does."""
+
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        self.args = args
+
+    def request(self, *args: object) -> None:
+        raise ConnectionRefusedError("connect refused by a name the output must never show")
+
+    def close(self) -> None:
+        return None
+
+
+class _StatusConnection(_RefusedConnection):
+    """A stand-in connection that answers with one fixed status and no body the look keeps."""
+
+    status = 200
+
+    def request(self, *args: object) -> None:
+        return None
+
+    def getresponse(self) -> object:
+        status = self.status
+
+        class _Response:
+            def __init__(self) -> None:
+                self.status = status
+
+        return _Response()
+
+
+class TrialAndCertTests(unittest.TestCase):
+    """The trials' state count on ops1 and the certificate check's answer on the tenant edge.
+
+    Both are fixed reads: one argument list into the portal database, and one GET of the ask
+    endpoint for a name the look holds itself. Neither prints a name, a demo id or an address. A
+    read that fails prints `unreadable`, never a zero or a pass.
+    """
+
+    def test_the_trial_read_is_a_fixed_read_only_argv_on_the_portal_database(self) -> None:
+        self.assertIn(look.PORTAL_TRIAL_STATES_ARGV, look.PORTAL_DB_ARGVS)
+        look.assert_read_only(look.Run(look.PORTAL_TRIAL_STATES_ARGV))
+        writes = re.compile(r"\b(insert|update|delete|create|alter|drop|grant|truncate)\b", re.I)
+        self.assertIsNone(writes.search(look.PORTAL_TRIAL_STATES_QUERY))
+
+    def test_the_trial_query_takes_each_demos_newest_state_and_the_list_is_the_portal_one(
+        self,
+    ) -> None:
+        self.assertIn("DISTINCT ON (demo_id)", look.PORTAL_TRIAL_STATES_QUERY)
+        self.assertIn("ORDER BY demo_id, sequence DESC", look.PORTAL_TRIAL_STATES_QUERY)
+        self.assertEqual(len(look.DEMO_STATES), 14)
+        self.assertEqual(look.DEMO_STATES[0], "VERIFIED")
+        self.assertEqual(look.DEMO_STATES[-1], "PURGED")
+
+    def test_a_good_answer_prints_one_count_per_state_and_the_other_count(self) -> None:
+        counts = ["3", "0", "2", "1", *["0"] * 10, "4"]
+        out = look.Out(look.SCHEMAS["portal-trial-states"])
+        look.fmt_portal_trial_states(out, [look.Raw(0, ("|".join(counts),))])
+        text = out.text()
+        self.assertIn("portal_trials_status: read\n", text)
+        self.assertIn("portal_trials_verified: 3\n", text)
+        self.assertIn("portal_trials_provisioning: 1\n", text)
+        self.assertIn("portal_trials_other_state: 4\n", text)
+        self.assertEqual(text.count("portal_trials_"), 1 + len(look.DEMO_STATES) + 1)
+
+    def test_an_unreadable_trial_read_prints_unreadable_and_no_count(self) -> None:
+        bad_answers = (
+            look.Raw(1),
+            look.Raw(1, ("ERROR:  relation does not exist",)),
+            look.Raw(0, ("ERROR:  relation does not exist",)),
+            look.Raw(0, ("1|2|3",)),
+            look.Raw(0, ("1|2|3", "4")),
+        )
+        for raw in bad_answers:
+            with self.subTest(raw=raw):
+                out = look.Out(look.SCHEMAS["portal-trial-states"])
+                look.fmt_portal_trial_states(out, [raw])
+                self.assertEqual(out.text(), "portal_trials_status: unreadable\n")
+
+    def test_the_served_name_is_a_tenant_ours_name_and_nothing_else(self) -> None:
+        ours = {"kind": "tenant", "hostname": {"kind": "ours", "sub": "acme"}}
+        self.assertEqual(
+            look._tenant_served_name(json.dumps(ours)),
+            "acme." + look.EDGE_PLATFORM_ZONE,
+        )
+        demo = {"kind": "demo", "hostname": {"kind": "ours", "sub": "acme"}}
+        theirs = {"kind": "tenant", "hostname": {"kind": "theirs", "fqdn": "example.org"}}
+        upper = {"kind": "tenant", "hostname": {"kind": "ours", "sub": "Acme"}}
+        for value in (demo, theirs, upper, [], "text"):
+            with self.subTest(value=value):
+                self.assertIsNone(look._tenant_served_name(json.dumps(value)))
+        self.assertIsNone(look._tenant_served_name("{not json"))
+
+    def test_the_status_words_come_from_the_ask_endpoint_and_a_failed_connect_is_unreachable(
+        self,
+    ) -> None:
+        with mock.patch.object(look.http.client, "HTTPConnection", _StatusConnection):
+            _StatusConnection.status = 200
+            self.assertEqual(look._ask_word("acme.example"), "200")
+            _StatusConnection.status = 403
+            self.assertEqual(look._ask_word("acme.example"), "403")
+            _StatusConnection.status = 500
+            self.assertEqual(look._ask_word("acme.example"), "other")
+        with mock.patch.object(look.http.client, "HTTPConnection", _RefusedConnection):
+            self.assertEqual(look._ask_word("acme.example"), "unreachable")
+
+    def test_the_check_prints_both_words_and_never_the_served_name(self) -> None:
+        served = "secret-tenant." + look.EDGE_PLATFORM_ZONE
+
+        def ask(name: str) -> str:
+            return "200" if name == served else "403"
+
+        with mock.patch.object(look, "_served_name", return_value=(served, "found")):
+            with mock.patch.object(look, "_ask_word", side_effect=ask):
+                text = _look("edget-cert-check", look.Files())
+        self.assertNotIn("secret-tenant", text)
+        self.assertIn("edget_cert_check_served: 200\n", text)
+        self.assertIn("edget_cert_check_unserved: 403\n", text)
+
+    def test_no_served_name_or_no_descriptor_dir_prints_that_word_never_a_status(self) -> None:
+        for why in ("no-served-name", "no-descriptor-dir"):
+            with self.subTest(why=why):
+                with mock.patch.object(look, "_served_name", return_value=(None, why)):
+                    with mock.patch.object(look, "_ask_word", return_value="403"):
+                        fields = _fields("edget-cert-check", look.Files())
+                self.assertEqual(fields["edget_cert_check_served"], why)
+                self.assertEqual(fields["edget_cert_check_unserved"], "403")
+
+    def test_a_check_that_cannot_be_read_prints_unreadable_for_each_line(self) -> None:
+        for raw in (look.Raw(1), look.Raw(0, ("garbage",))):
+            with self.subTest(raw=raw):
+                out = look.Out(look.SCHEMAS["edget-cert-check"])
+                look.fmt_edge_cert_check(out, [raw])
+                text = out.text()
+                self.assertIn("edget_cert_check_served: unreadable\n", text)
+                self.assertIn("edget_cert_check_unserved: unreadable\n", text)
+                self.assertNotIn(": 200", text)
+        # A served line that parsed keeps its own word; the missing unserved line is unreadable.
+        out = look.Out(look.SCHEMAS["edget-cert-check"])
+        look.fmt_edge_cert_check(out, [look.Raw(0, ("served 200",))])
+        self.assertEqual(
+            out.text(),
+            "edget_cert_check_served: 200\nedget_cert_check_unserved: unreadable\n",
+        )
+
+    def test_the_probe_address_and_zone_are_the_edge_stacks_own_values(self) -> None:
+        text = (ROOT / "ansible" / "roles" / "edge_stack" / "vars" / "main.yml").read_text()
+        self.assertIn(f"edge_stack_odask_address: {look.EDGE_ODASK_ADDRESS}\n", text)
+        self.assertIn(f"platformZone: {look.EDGE_PLATFORM_ZONE}\n", text)
+        address = look.ipaddress.IPv4Address(look.EDGE_ODASK_ADDRESS)
+        self.assertTrue(any(address in net for net in look.TENANT_BIND_NETWORKS))
+        self.assertTrue(look.EDGE_UNSERVED_NAME.endswith(".invalid"))
