@@ -292,8 +292,9 @@ CI now does steps 1 to 3 for the newest `broker-v` tag, but only when someone st
 `check_broker_attestation.py`, the dry run and the write. `push_carry_branch.py` then pushes the carried
 files to branch `broker-carry-VERSION` as one signed commit. The workflow opens no pull request: its
 summary holds the pull request text, and whoever starts the run opens the pull request. It refuses
-(and pushes nothing) unless the attestation names the release workflow and the tag. The owner still
-signs the tag. The steps below remain the manual route, for a release CI cannot carry.
+(and pushes nothing) unless the attestation names the release workflow and the tag, which
+ghost-platform's release job cuts. The steps below remain the manual route, for a release CI cannot
+carry.
 
 Order of the owner's steps (the broker runbook's section "Release artifact and how to verify it"
 holds the download and the attestation commands):
