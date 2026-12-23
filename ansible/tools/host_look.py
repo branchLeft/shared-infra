@@ -532,18 +532,29 @@ BACKUP_FAILED_FILE: Final = f"{BACKUP_METRICS_DIR}/control_plane_backup_failed.p
 STATUS_UPTIME_REPORT_FILE: Final = "/var/lib/branchleft/status-uptime/report.json"
 # The mail spool's queue: the shim's SQLite store, in the named volume the mail-spool stack mounts
 # at /data. Read by the sqlite3 module in read-only mode, never through a shell. Only the counts of
-# undelivered recipients and the age of the oldest one are printed.
+# the count of recipients in each status, the age of the newest batch, and the age of the oldest
+# recipient still to be drained are printed.
 SPOOL_DB_PATH: Final = "/var/lib/docker/volumes/branchleft-mail-spool-data/_data/spool.sqlite"
 SPOOL_TABLES: Final[tuple[str, ...]] = ("queue_batches", "queue_recipients")
-SPOOL_UNDELIVERED: Final[tuple[str, ...]] = ("pending", "held", "failed")
+# The statuses the shim writes (`QueueRecipientStatus` in services/mailgun-shim/src/store.ts). A
+# status outside this list is counted as `mail_spool_other`, never named.
+SPOOL_STATUSES: Final[tuple[str, ...]] = (
+    "pending",
+    "held",
+    "sent",
+    "delivered",
+    "failed",
+    "suppressed",
+)
 SPOOL_UNDRAINED: Final[tuple[str, ...]] = ("pending", "held")
 SPOOL_SECONDS_PER_HOUR: Final = 3600
-# The two fixed queries: the count of each undelivered status, and the creation time of the oldest
-# batch that still has a recipient to drain (the store's own `oldestUndrainedAgeSeconds` reads it).
-SPOOL_COUNT_SQL: Final = (
-    "SELECT status, COUNT(*) FROM queue_recipients"
-    " WHERE status IN ('pending', 'held', 'failed') GROUP BY status"
-)
+SPOOL_SECONDS_PER_MINUTE: Final = 60
+# The three fixed queries: the count of recipients in each status, the creation time of the newest
+# batch, and the creation time of the oldest batch that still has a recipient to drain (the store's
+# own `oldestUndrainedAgeSeconds` reads it). `created_at` is in Unix seconds: the shim stores
+# `Date.now() / 1000`.
+SPOOL_COUNT_SQL: Final = "SELECT status, COUNT(*) FROM queue_recipients GROUP BY status"
+SPOOL_NEWEST_SQL: Final = "SELECT MAX(created_at) FROM queue_batches"
 SPOOL_OLDEST_SQL: Final = (
     "SELECT MIN(queue_batches.created_at) FROM queue_recipients"
     " INNER JOIN queue_batches ON queue_batches.batch_id = queue_recipients.batch_id"
@@ -862,8 +873,9 @@ class UptimeSamples:
     """The independent uptime collector's sample files (`UPTIME_SAMPLES_DIR`): the count of samples
     in the last day, the number of endpoint files and the newest sample's time. Read to count."""
 class SpoolQueue:
-    """The mail spool's queue: the count of recipients in each undelivered status and the age of the
-    oldest one not yet drained. One fixed file (`SPOOL_DB_PATH`), opened read-only; nothing else."""
+    """The mail spool's queue: the count of recipients in each status, the age of the newest
+    batch and the age of the oldest recipient not yet drained. One fixed file (`SPOOL_DB_PATH`),
+    opened read-only; nothing else."""
 
 
 Step = (
@@ -1498,8 +1510,9 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # ops1: the 90-day uptime report's state, window, endpoint count and the lowest and highest
     # uptime and coverage across its endpoints. Its names are never printed.
     "status-uptime": (Fact("status-uptime"),),
-    # The mail spool's undelivered recipients by status, and the age in whole hours of the oldest
-    # recipient still to be drained (`spool_queue_summary`). One fixed file, no argument.
+    # The mail spool's recipients by status, the age in whole minutes of the newest batch, and the
+    # age in whole hours of the oldest recipient still to be drained (`spool_queue_summary`). One
+    # fixed file, no argument.
     "mail-spool-queue": (SpoolQueue(),),
     # Memory, swap and the three filesystems' totals and free space, from `FACT_FILES["resources"]`.
     # One named read, no command and no input.
@@ -2514,7 +2527,12 @@ _SPOOL_QUEUE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "mail_spool_state": _enum("ok", "absent", "unreadable", "not-regular"),
     "mail_spool_pending": _INT,
     "mail_spool_held": _INT,
+    "mail_spool_sent": _INT,
+    "mail_spool_delivered": _INT,
     "mail_spool_failed": _INT,
+    "mail_spool_suppressed": _INT,
+    "mail_spool_other": _INT,
+    "mail_spool_newest_batch_minutes": _INT_OR_NONE,
     "mail_spool_oldest_undrained_hours": _INT_OR_NONE,
 }
 _STATUS_UPTIME_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
@@ -3773,12 +3791,20 @@ def _read_small(path: str, limit: int) -> Raw | str:
         return Raw(2)
 
 
+def _whole_age(now: float, moment: float | None, unit_seconds: int) -> str:
+    """The age of `moment` at `now` in whole units, never negative; `none` when there is none."""
+    if moment is None:
+        return "none"
+    return str(max(0, int((now - float(moment)) // unit_seconds)))
+
+
 def spool_queue_summary(path: str, now: Callable[[], float] = time.time) -> Raw:
-    """The mail spool's queue as `ok` then the pending, held and failed counts and the oldest
-    undrained recipient's age in whole hours (`none` for no undrained recipient). Otherwise the
-    state word alone: `absent`, `not-regular` or `unreadable`. A file that is not a spool with the
-    two queue tables is `unreadable`, never zero. The database is opened read-only; no row is read
-    except as a count, a status word or a batch's creation time."""
+    """The mail spool's queue as `ok`, then the count of recipients in each shim status, the count
+    of recipients in any other status (`mail_spool_other`), the age of the newest batch in whole
+    minutes and the age of the oldest undrained recipient's batch in whole hours (`none` where
+    there is none). Otherwise the state word alone: `absent`, `not-regular` or `unreadable`. A file
+    that is not a spool with the two queue tables is `unreadable`, never zero. The database is
+    opened read-only; no row is read except as a count, a status word or a batch's creation time."""
     try:
         info = Path(path).lstat()
     except FileNotFoundError:
@@ -3801,18 +3827,27 @@ def spool_queue_summary(path: str, now: Callable[[], float] = time.time) -> Raw:
             if {row[0] for row in found} != set(SPOOL_TABLES):
                 return Raw(0, ("unreadable",))
             by_status = dict(connection.execute(SPOOL_COUNT_SQL).fetchall())
+            newest_row = connection.execute(SPOOL_NEWEST_SQL).fetchone()
             oldest_row = connection.execute(SPOOL_OLDEST_SQL).fetchone()
     except sqlite3.Error:
         return Raw(0, ("unreadable",))
     finally:
         connection.close()
+    current = now()
+    newest = newest_row[0] if newest_row else None
     oldest = oldest_row[0] if oldest_row else None
-    if oldest is None:
-        age = "none"
-    else:
-        age = str(max(0, int((now() - float(oldest)) // SPOOL_SECONDS_PER_HOUR)))
-    counts = [str(int(by_status.get(status, 0))) for status in SPOOL_UNDELIVERED]
-    return Raw(0, ("ok", *counts, age))
+    counts = [str(int(by_status.get(status, 0))) for status in SPOOL_STATUSES]
+    other = sum(int(n) for status, n in by_status.items() if status not in SPOOL_STATUSES)
+    return Raw(
+        0,
+        (
+            "ok",
+            *counts,
+            str(other),
+            _whole_age(current, newest, SPOOL_SECONDS_PER_MINUTE),
+            _whole_age(current, oldest, SPOOL_SECONDS_PER_HOUR),
+        ),
+    )
 
 
 def _pin_digest(path: str) -> Raw:
@@ -6359,21 +6394,23 @@ def fmt_uptime_independent(out: Out, results: Sequence[Raw]) -> None:
     )
     out.put("uptime_independent_newest", stamp)
 def fmt_mail_spool_queue(out: Out, results: Sequence[Raw]) -> None:
-    """The mail spool's queue: the state word, and only when it is `ok` the pending, held and failed
-    counts and the oldest undrained recipient's age in whole hours (or `none`). Any other state
-    prints that word alone, so an unreadable queue never reads as zero or as all clear."""
+    """The mail spool's queue: the state word, and only when it is `ok` the count of recipients in
+    each shim status, the count in any other status, the newest batch's age in whole minutes and
+    the oldest undrained recipient's age in whole hours (each `none` when there is none). Any other
+    state prints that word alone, so an unreadable queue never reads as zero or as all clear."""
     lines = results[0].lines
     state = lines[0] if lines else "unreadable"
-    if state == "ok" and len(lines) != 5:
+    if state == "ok" and len(lines) != 1 + len(SPOOL_STATUSES) + 3:
         state = "unreadable"
     out.put("mail_spool_state", _pick(state, ("ok", "absent", "not-regular"), "unreadable"))
     if state != "ok":
         return
-    pending, held, failed, age = lines[1:]
-    out.put("mail_spool_pending", pending)
-    out.put("mail_spool_held", held)
-    out.put("mail_spool_failed", failed)
-    out.put("mail_spool_oldest_undrained_hours", age)
+    *counts, other, newest, oldest = lines[1:]
+    for status, count in zip(SPOOL_STATUSES, counts, strict=True):
+        out.put(f"mail_spool_{status}", count)
+    out.put("mail_spool_other", other)
+    out.put("mail_spool_newest_batch_minutes", newest)
+    out.put("mail_spool_oldest_undrained_hours", oldest)
 
 
 def fmt_status_uptime(out: Out, results: Sequence[Raw]) -> None:

@@ -8172,38 +8172,80 @@ class MailSpoolQueueTests(unittest.TestCase):
     def tearDown(self) -> None:
         self._dir.cleanup()
 
-    def test_a_good_queue_prints_the_counts_and_the_oldest_undrained_age(self) -> None:
+    def test_a_good_queue_prints_the_counts_and_the_two_ages(self) -> None:
         database = self.root / "spool.sqlite"
         _make_spool(
             database,
             batches=[("b1", SPOOL_NOW - 7200), ("b2", SPOOL_NOW - 100)],
             recipients=[("b1", "pending"), ("b1", "held"), ("b1", "sent"), ("b2", "failed")],
         )
-        fields = _spool_fields(str(database))
         self.assertEqual(
-            fields,
+            _spool_fields(str(database)),
             {
                 "mail_spool_state": "ok",
                 "mail_spool_pending": "1",
                 "mail_spool_held": "1",
+                "mail_spool_sent": "1",
+                "mail_spool_delivered": "0",
                 "mail_spool_failed": "1",
+                "mail_spool_suppressed": "0",
+                "mail_spool_other": "0",
+                "mail_spool_newest_batch_minutes": "1",
                 "mail_spool_oldest_undrained_hours": "2",
             },
         )
 
-    def test_an_empty_queue_prints_zeros_and_no_age(self) -> None:
+    def test_a_delivered_email_shows_as_delivered_not_as_nothing(self) -> None:
         database = self.root / "spool.sqlite"
-        _make_spool(database, batches=[("b1", SPOOL_NOW - 50)], recipients=[("b1", "sent")])
+        _make_spool(database, batches=[("b1", SPOOL_NOW - 300)], recipients=[("b1", "delivered")])
         self.assertEqual(
             _spool_fields(str(database)),
             {
                 "mail_spool_state": "ok",
                 "mail_spool_pending": "0",
                 "mail_spool_held": "0",
+                "mail_spool_sent": "0",
+                "mail_spool_delivered": "1",
                 "mail_spool_failed": "0",
+                "mail_spool_suppressed": "0",
+                "mail_spool_other": "0",
+                "mail_spool_newest_batch_minutes": "5",
                 "mail_spool_oldest_undrained_hours": "none",
             },
         )
+
+    def test_an_empty_spool_prints_seven_zeros_and_none_twice(self) -> None:
+        database = self.root / "spool.sqlite"
+        _make_spool(database, batches=[], recipients=[])
+        self.assertEqual(
+            _spool_fields(str(database)),
+            {
+                "mail_spool_state": "ok",
+                "mail_spool_pending": "0",
+                "mail_spool_held": "0",
+                "mail_spool_sent": "0",
+                "mail_spool_delivered": "0",
+                "mail_spool_failed": "0",
+                "mail_spool_suppressed": "0",
+                "mail_spool_other": "0",
+                "mail_spool_newest_batch_minutes": "none",
+                "mail_spool_oldest_undrained_hours": "none",
+            },
+        )
+
+    def test_an_unknown_status_counts_as_other_and_its_word_is_never_printed(self) -> None:
+        database = self.root / "spool.sqlite"
+        _make_spool(database, batches=[("b1", SPOOL_NOW - 60)], recipients=[("b1", "zorblax")])
+        text = _look("mail-spool-queue", SpoolFiles(str(database)))
+        self.assertNotIn("zorblax", text)
+        fields = _spool_fields(str(database))
+        self.assertEqual(fields["mail_spool_other"], "1")
+        self.assertEqual(fields["mail_spool_pending"], "0")
+        self.assertEqual(fields["mail_spool_oldest_undrained_hours"], "none")
+
+    def test_the_six_statuses_are_the_shims_and_the_look_counts_exactly_those(self) -> None:
+        shim_statuses = ("pending", "held", "sent", "delivered", "failed", "suppressed")
+        self.assertEqual(look.SPOOL_STATUSES, shim_statuses)
 
     def test_an_unreadable_source_prints_its_state_and_never_a_count(self) -> None:
         garbage = self.root / "garbage.sqlite"
