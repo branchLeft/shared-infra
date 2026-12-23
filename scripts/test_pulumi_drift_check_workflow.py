@@ -31,7 +31,11 @@ STACKS = {
     "estate": ("hetzner-estate-plan", "hetzner-estate-apply"),
     "dns": ("hetzner-dns-plan", "hetzner-dns-apply"),
     "tenants": ("hetzner-tenants-plan", "hetzner-tenants-apply"),
+    "media": ("hetzner-media-plan", "hetzner-media-apply"),
 }
+# The one drift job that may run `pulumi config set`: the media plan job sets the stack's
+# configuration the same way, on the runner's stack file only. Every other job is refused it.
+CONFIG_SET_JOB = "media"
 MAIN_ONLY = "github.ref == 'refs/heads/main'"
 FULL_SHA = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
 # What must never run in a drift job: each writes state, config or a resource.
@@ -159,8 +163,17 @@ def problems(drift: Mapping, ci: Mapping, others: set[str] | None = None) -> lis
             found.append(f"{where}: not limited to main")
         text = run_text(job)
         for command in FORBIDDEN_COMMANDS:
+            if command == "pulumi config set" and stack == CONFIG_SET_JOB:
+                continue
             if command in text:
                 found.append(f"{where}: runs `{command}`")
+        if stack == CONFIG_SET_JOB:
+            # Its configuration is written to the stack named production, and nothing else.
+            if "pulumi config set" not in text:
+                found.append(f"{where}: sets no configuration, which its program reads")
+            for line in text.splitlines():
+                if "pulumi config set" in line and "--stack production" not in line:
+                    found.append(f"{where}: pulumi config set names no stack production")
         # The first preview of each step must refresh. The only second one is the plan saved
         # without a refresh, after a refused first, which writes no state either.
         previews = [
@@ -278,12 +291,12 @@ class DriftWorkflowTests(unittest.TestCase):
     def test_every_stack_with_a_plan_job_but_release_records_is_covered(self) -> None:
         plans = sorted(name for name in self.ci["jobs"] if name.endswith("-plan"))
         covered = sorted(plan for plan, _ in STACKS.values())
-        # The media stack has no drift check yet (a follow-up: it needs its own drift group and secrets).
         # The promotion-ledger plan is exempt, for the reason release-records' is: its plan writes the
         # stack's config values, can run `stack init`, and holds the bucket administrator's key.
+        # The media plan is covered: its drift job reads the salt and never runs `stack init`.
         self.assertEqual(
             sorted(set(plans) - set(covered)),
-            ["hetzner-media-plan", "hetzner-promotion-ledger-plan", "hetzner-release-records-plan"],
+            ["hetzner-promotion-ledger-plan", "hetzner-release-records-plan"],
         )
 
     def test_each_drift_group_is_its_own_plain_literal_and_no_apply_group(self) -> None:
@@ -425,6 +438,27 @@ class SabotageTests(unittest.TestCase):
             d["jobs"]["mail"]["steps"].append({"name": "Open", "run": "pulumi stack init production"})
 
         self.assertFound(change, "runs `pulumi stack init`")
+
+    def test_a_stack_init_in_the_media_job(self) -> None:
+        def change(d: Mapping) -> None:
+            d["jobs"]["media"]["steps"].append({"name": "Open", "run": "pulumi stack init production"})
+
+        self.assertFound(change, "job media: runs `pulumi stack init`")
+
+    def test_a_config_set_in_any_other_job(self) -> None:
+        def change(d: Mapping) -> None:
+            d["jobs"]["mail"]["steps"].append({"name": "Set", "run": "pulumi config set --stack production x y"})
+
+        self.assertFound(change, "job mail: runs `pulumi config set`")
+
+    def test_the_media_job_in_the_production_environment(self) -> None:
+        self.assertFound(lambda d: d["jobs"]["media"].update(environment="production"), "job media: environment is not")
+
+    def test_media_dropped_from_the_overview(self) -> None:
+        self.assertFound(
+            lambda d: d["jobs"]["overview"].update(needs=[s for s in d["jobs"]["overview"]["needs"] if s != "media"]),
+            "every stack job and the guard",
+        )
 
     def test_a_job_that_runs_off_main(self) -> None:
         self.assertFound(lambda d: d["jobs"]["dns"].update({"if": "true"}), "not limited to main")

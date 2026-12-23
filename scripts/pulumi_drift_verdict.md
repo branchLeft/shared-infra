@@ -7,7 +7,9 @@ it with `mypy --strict`.
 `guard` runs first, in a job with no credential and only `actions: read`. For each stack it reads
 the Actions API (through `gh`, with the job's own token) for queued, waiting and in-progress runs
 of the workflows that can apply or change that stack's state: `ci.yml` push runs for every stack,
-and for tenants also `tenants-preview.yml` and the re-key job of `tenants-state-rewrap.yml`. It
+and for tenants also `tenants-preview.yml` and the re-key job of `tenants-state-rewrap.yml`. The
+apply job each stack is watched by is named in `APPLY_JOB_NAMES` (for media,
+`Apply (hetzner media, pulumi up)`, the job of `hetzner-media-apply` in `ci.yml`). It
 writes, per stack, `<stack>=proceed|skipped|unreadable` and `<stack>_run=<workflow>:<run id>`.
 The decision is the pure function `guard_decision`:
 

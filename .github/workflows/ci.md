@@ -231,18 +231,21 @@ step `ci.yml`'s tenants jobs run, pinned equal by `scripts/test_tenants_preview_
 ### Drift check of the Pulumi stacks
 
 `pulumi-drift-check.yml` runs nightly (04:23 UTC) and on a manual run from `main`. It asks, for
-the mail, network, estate, dns and tenants stacks, what `pulumi preview --refresh` of the head of
+the mail, network, estate, dns, tenants and media stacks, what `pulumi preview --refresh` of the head of
 `main` would change, so a running system that differs from its code is noticed without anyone
 looking. The refresh reads each resource from the provider, so a change made by hand or by another
 tool shows up as a change. It applies nothing and has no apply environment; guardrail 1 is widened
 to this one scheduled read, on the default branch only.
 
 Each stack has a job of its own, a copy of that stack's plan job up to its preview: the same plan
-environment (`mail-plan`, `network-plan`, `estate-plan`, `dns-plan`, `tenants-plan`, each with no
-reviewer and deployments from `main` only), the same credentials and working directory, and no
-other. `scripts/test_pulumi_drift_check_workflow.py` pins all of this to `ci.yml`. The
+environment (`mail-plan`, `network-plan`, `estate-plan`, `dns-plan`, `tenants-plan`, `media-plan`, each
+with no reviewer and deployments from `main` only), the same credentials and working directory, and
+no other. `scripts/test_pulumi_drift_check_workflow.py` pins all of this to `ci.yml`. The
 release-records stack is left out: its plan job sets configuration, can initialise the stack and
-holds the bucket administrator's key.
+holds the bucket administrator's key. The media stack's job sets the same configuration, on the
+runner's stack file only, but it never initialises a stack: with no production stack in the state it
+fails, because the media plan job creates that stack. The media job is the only one the workflow
+test lets run `pulumi config set`.
 
 A check never shares a concurrency group with an apply. GitHub keeps one pending run per group and
 replaces an older pending run with a newer one, so a check in an apply's group could cancel a
