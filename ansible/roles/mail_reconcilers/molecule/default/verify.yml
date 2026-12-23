@@ -912,7 +912,7 @@
 
         - name: Hold the zone document whose sites record is the key on this server, split as the zone form splits it
           ansible.builtin.set_fact:
-            verify_zone_same:
+            mail_reconcilers_verify_zone_same:
               rrsets:
                 - name: bl._domainkey.sites
                   type: TXT
@@ -922,7 +922,7 @@
 
         - name: Make the zone file whose sites record is the key on this server
           ansible.builtin.copy:
-            content: "{{ verify_zone_same | to_nice_json }}"
+            content: "{{ mail_reconcilers_verify_zone_same | to_nice_json }}"
             dest: /var/tmp/zone-same.json
             mode: '0644'
 
