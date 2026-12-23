@@ -39,7 +39,7 @@
       - '{{ mail_reconcilers_install_dir }}/{{ mail_reconcilers_wrappers.collector }}'
   environment: '{{ mail_reconcilers_program_environment }}'
   register: mail_reconcilers_run
-  changed_when: true
+  changed_when: "mail_reconcilers_run.stdout_lines | select('match', mail_reconcilers_collector_write_pattern) | list | length > 0"
   failed_when: false
   no_log: true
   when: not ansible_check_mode

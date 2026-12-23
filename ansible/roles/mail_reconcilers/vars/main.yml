@@ -146,6 +146,10 @@ mail_reconcilers_program_environment:
 # refusal words. An API failure line (which echoes the error body) matches none of these.
 mail_reconcilers_refusal_line_pattern: '^[a-z_]+: (REFUSED, nothing written|WARNING --|DRY RUN, nothing written)'
 
+# The lines of the collector's real run that report a write. Any one of them makes the step changed;
+# a repeat run prints none of them and reports no change. A unit test holds each to the program's text.
+mail_reconcilers_collector_write_pattern: '^provision_collector_submission_credential: (set |created the account |created the credential )'
+
 # Those lines of the last program run's output, each cut to 200 characters.
 mail_reconcilers_shown_lines: >-
   {{ (mail_reconcilers_run.stdout_lines + mail_reconcilers_run.stderr_lines)

@@ -227,6 +227,31 @@ class CollectorGateTests(unittest.TestCase):
         self.assertIn("the collector dry run phase did not end clean", _text("_collector.yml"))
         self.assertIn("the collector real run phase did not store", _text("_collector.yml"))
 
+    def test_collector_is_changed_only_by_a_line_that_reports_a_write(self) -> None:
+        """The pattern is held to the program's own print lines: a reworded one turns this red."""
+        pattern = re.compile(str(_vars()["mail_reconcilers_collector_write_pattern"]))
+        program = (PROGRAMS / "provision_collector_submission_credential.py").read_text(
+            encoding="utf-8"
+        )
+        prefix = "provision_collector_submission_credential: "
+        for phrase in ("set ", "created the account ", "created the credential for "):
+            self.assertIn(prefix + phrase, program, phrase)
+        for line in (
+            prefix + "set MtaStageMail.isSenderAllowed",
+            prefix + "set MtaStageAuth.mustMatchSender",
+            prefix + "created the account info@example.test",
+            prefix + "created the credential for info@example.test, recorded under 'x'",
+        ):
+            self.assertIsNotNone(pattern.match(line), line)
+        for line in (
+            prefix + "credential already provisioned, no-op",
+            prefix + "restarted stalwart to apply changes",
+            prefix + "sender scope stored -- info@example.test may send only",
+            prefix + "DRY RUN, nothing written; would change nothing",
+        ):
+            self.assertIsNone(pattern.match(line), line)
+        self.assertIn("mail_reconcilers_collector_write_pattern", _text("_collector.yml"))
+
 
 class PreconditionTests(unittest.TestCase):
     def test_every_step_checks_the_preconditions_before_it_runs_a_program(self) -> None:
