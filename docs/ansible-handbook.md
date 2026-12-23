@@ -54,7 +54,7 @@ The harness prints one line per step, with the reason beneath each failed step. 
 
 CHANGE_ROLE_INTRO_TEXT
 
-Under `ansible/`, these paths are owner-only in `.github/CODEOWNERS`: `ansible/trust/`, `ansible/playbooks/includes/require_signers.yml`, `ansible/playbooks/mx1.yml`, `ansible/owner_vars/mx1.yml` and `ansible/roles/deploy_verifier/files/trusted_root.jsonl` (with the image verifier beside it). Everything else, `ansible/checks/`, `ansible/harness/`, `ansible/pyproject.toml`, `.ansible-lint`, the roles, the loader directories and the hash-locked pins `ansible/requirements.in`, `ansible/requirements.txt` and `ansible/requirements.yml`, merges on the reviewer App's approval and green CI (the pin check, `ansible/checks/check_pins.py`, holds the pins).
+Under `ansible/`, these paths are owner-only in `.github/CODEOWNERS`: `ansible/trust/`, `ansible/playbooks/includes/require_signers.yml`, `ansible/playbooks/mx1.yml`, `ansible/owner_vars/mx1.yml`, `ansible/roles/host_age_identity/files/sealed/` (encrypted, so no reviewer can read what a file holds) and `ansible/roles/deploy_verifier/files/trusted_root.jsonl` (with the image verifier beside it). Everything else, `ansible/checks/`, `ansible/harness/`, `ansible/pyproject.toml`, `.ansible-lint`, the roles, the loader directories and the hash-locked pins `ansible/requirements.in`, `ansible/requirements.txt` and `ansible/requirements.yml`, merges on the reviewer App's approval and green CI (the pin check, `ansible/checks/check_pins.py`, holds the pins).
 
 ## The gate
 

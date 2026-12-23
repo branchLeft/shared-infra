@@ -439,6 +439,13 @@ class CodeownersTests(unittest.TestCase):
     def test_a_new_file_in_a_trust_directory_is_owned_before_it_is_listed(self) -> None:
         self.assert_owned(["ansible/trust/newhost.yml"])
 
+    def test_a_value_sealed_to_any_host_is_owned_before_one_is_committed(self) -> None:
+        # A sealed value is ciphertext, so no reviewer can read what a host would install.
+        sealed = "ansible/roles/host_age_identity/files/sealed"
+        self.assert_owned([f"{sealed}/{host}/a-value.age" for host in ("ops1", "a_new_host")])
+        # The rest of the role is legible, so it stays with the reviewer App.
+        self.assert_unowned(["ansible/roles/host_age_identity/tasks/main.yml"])
+
     def test_the_checks_directory_is_owned_whole(self) -> None:
         # Derived from the checkout: every non-Markdown file under ansible/checks/ is the owner's,
         # including a new one, so removing the directory line turns this red for each file.
