@@ -695,9 +695,7 @@ def hold_always(decisions: Sequence[HostDecision]) -> list[HostDecision]:
     An at-target reason keeps AT_TARGET_DETAIL whole: release_steps reads that sentence back.
     """
     return [
-        replace(d, place=HELD, reason=_owner_reason(d.reason))
-        if d.host in ALWAYS_HELD_HOSTS
-        else d
+        replace(d, place=HELD, reason=_owner_reason(d.reason)) if d.host in ALWAYS_HELD_HOSTS else d
         for d in decisions
     ]
 

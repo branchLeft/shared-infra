@@ -3030,7 +3030,6 @@ def bad_endings(
     return result
 
 
-
 # ---- mx1: the steps' own lock, proved on its own --------------------------------------------
 
 ALWAYS_TAG = f"mx1={'mx1/2026.12.01.1'}@{SHA}"
@@ -3056,9 +3055,11 @@ COMMITS_HELD = AT_TARGET_HELD.replace(
     "reason_mx1=held: already at the target, nothing to read; class proof;",
     "reason_mx1=held: 2 commit(s) since its tag; who merged them was not read; class proof;",
 )
-OTHER_HELD_AT_TARGET = AT_TARGET_HELD.replace("held_hosts=mx1", "held_hosts=ops1").replace(
-    f"held_tags={ALWAYS_TAG}", "held_tags=ops1=ops1/2026.12.01.1@" + SHA
-).replace("reason_mx1=", "reason_ops1=")
+OTHER_HELD_AT_TARGET = (
+    AT_TARGET_HELD.replace("held_hosts=mx1", "held_hosts=ops1")
+    .replace(f"held_tags={ALWAYS_TAG}", "held_tags=ops1=ops1/2026.12.01.1@" + SHA)
+    .replace("reason_mx1=", "reason_ops1=")
+)
 
 
 def _refused_by_steps(text: str) -> bool:
@@ -3125,15 +3126,19 @@ def _probe(label: str, check: Callable[[], str | None]) -> tuple[str, Callable[[
 STEPS_PROBES: list[tuple[str, Callable[[], str | None]]] = [
     _probe(
         "an always-held host in the routine list is refused",
-        lambda: None
-        if _refused_by_steps(ROUTINE_MX1)
-        else "an always-held host in the routine list was accepted",
+        lambda: (
+            None
+            if _refused_by_steps(ROUTINE_MX1)
+            else "an always-held host in the routine list was accepted"
+        ),
     ),
     _probe(
         "an always-held host in the later list is refused",
-        lambda: None
-        if _refused_by_steps(LATER_MX1)
-        else "an always-held host in the later list was accepted",
+        lambda: (
+            None
+            if _refused_by_steps(LATER_MX1)
+            else "an always-held host in the later list was accepted"
+        ),
     ),
     _probe(
         "the routine cut refuses an always-held host that is settled but not held",
@@ -3149,27 +3154,33 @@ STEPS_PROBES: list[tuple[str, Callable[[], str | None]]] = [
     ),
     _probe(
         "an always-held host held at its target is unchanged",
-        lambda: None
-        if release_steps.unchanged(release_steps.parse_split(AT_TARGET_HELD))
-        else "held mx1 at its target made the run a change",
+        lambda: (
+            None
+            if release_steps.unchanged(release_steps.parse_split(AT_TARGET_HELD))
+            else "held mx1 at its target made the run a change"
+        ),
     ),
     _probe(
         "an always-held host with commits since its tag is a change",
-        lambda: None
-        if not release_steps.unchanged(release_steps.parse_split(COMMITS_HELD))
-        else "held mx1 with commits since its tag was called unchanged",
+        lambda: (
+            None
+            if not release_steps.unchanged(release_steps.parse_split(COMMITS_HELD))
+            else "held mx1 with commits since its tag was called unchanged"
+        ),
     ),
     _probe(
         "a held host that is not always-held is a change, even at its target",
-        lambda: None
-        if not release_steps.unchanged(release_steps.parse_split(OTHER_HELD_AT_TARGET))
-        else "a held host outside the always-held list was called unchanged",
+        lambda: (
+            None
+            if not release_steps.unchanged(release_steps.parse_split(OTHER_HELD_AT_TARGET))
+            else "a held host outside the always-held list was called unchanged"
+        ),
     ),
 ]
 
 # Each broken mechanism, and the probes that must turn red under it: the steps' list is emptied,
 # or its at-target sentence match accepts anything.
-STEPS_MECHANISMS: dict[str, Callable[[], AbstractContextManager[None]]] = {
+STEPS_MECHANISMS: dict[str, Callable[[], AbstractContextManager[object]]] = {
     "the steps' own list of always-held hosts": lambda: mock.patch.object(
         release_steps, "ALWAYS_HELD_HOSTS", frozenset()
     ),
