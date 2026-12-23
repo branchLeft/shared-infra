@@ -10,6 +10,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -69,6 +70,17 @@ EXPECTED_FAILURE = (
     "    def test_known_broken(self) -> None:\n"
     "        self.assertEqual(1, 2)\n"
 )
+
+
+def sleeping(seconds: float) -> str:
+    """A suite whose one test takes the given time, to show how roles overlap and are timed."""
+    return (
+        "import time\nimport unittest\n\n\n"
+        "class Sleeping(unittest.TestCase):\n"
+        "    def test_sleeps(self) -> None:\n"
+        f"        time.sleep({seconds})\n"
+        "        self.assertTrue(True)\n"
+    )
 
 
 def write(path: Path, text: str) -> None:
@@ -223,6 +235,38 @@ class RoleUnitTestScript(unittest.TestCase):
         result = run_script(self.ansible)
         self.assert_red(result)
         self.assertIn("test_library_value", result.stdout)
+
+    def test_roles_overlap_in_time(self) -> None:
+        role_with_test(self.ansible, "one", sleeping(1.0))
+        role_with_test(self.ansible, "two", sleeping(1.0))
+        started = time.monotonic()
+        result = run_script(self.ansible)
+        elapsed = time.monotonic() - started
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        # Run one after the other, two 1s suites take over 2s; side by side they take about 1s.
+        self.assertLess(elapsed, 1.8, result.stdout)
+
+    def test_each_roles_log_is_printed_whole_and_in_role_order(self) -> None:
+        role_with_test(self.ansible, "alpha", sleeping(0.3))
+        role_with_test(self.ansible, "beta", sleeping(0.0))
+        result = run_script(self.ansible)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        out = result.stdout
+        alpha_start = out.index("::group::alpha unit tests")
+        beta_start = out.index("::group::beta unit tests")
+        alpha_verdict = out.index("alpha: 1 unit tests passed")
+        self.assertLess(alpha_start, alpha_verdict)
+        self.assertLess(alpha_verdict, beta_start)
+        self.assertIn("::endgroup::", out[alpha_verdict:beta_start])
+
+    def test_role_seconds_are_printed_slowest_first(self) -> None:
+        role_with_test(self.ansible, "quick", sleeping(0.0))
+        role_with_test(self.ansible, "slow", sleeping(0.8))
+        result = run_script(self.ansible)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn("Role seconds, slowest first:", result.stdout)
+        tail = result.stdout[result.stdout.index("Role seconds, slowest first:") :]
+        self.assertLess(tail.index("slow "), tail.index("quick "))
 
     def test_an_unset_python_aborts_and_names_the_variable(self) -> None:
         role_with_test(self.ansible, "alpha", PASSING)

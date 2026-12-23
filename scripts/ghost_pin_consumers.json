@@ -6,7 +6,7 @@
       "host": "db1",
       "commit": {
         "file": "ansible/roles/db1_backup_timers/vars/main.yml",
-        "key": "db1_backup_timers_ghost_commit"
+        "key": "db1_backup_timers_source_sha"
       },
       "sources": [
         {

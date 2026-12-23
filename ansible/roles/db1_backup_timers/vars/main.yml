@@ -11,8 +11,8 @@ db1_backup_timers_unit_dir: /etc/systemd/system
 # ghost-platform at one pinned commit, the full 40-character sha, so a branch or tag
 # cannot move under the role. Each fetch is checked against the digest below. Keeping
 # one home for a program (ghost-platform) is the reuse rule; the role only names it.
-db1_backup_timers_ghost_commit: ab87e94c230e1f168ac8ad109d45bf90f11344de
-db1_backup_timers_ghost_raw_base: 'https://raw.githubusercontent.com/branchLeft/ghost-platform/{{ db1_backup_timers_ghost_commit }}'
+db1_backup_timers_source_sha: ab87e94c230e1f168ac8ad109d45bf90f11344de
+db1_backup_timers_ghost_raw_base: 'https://raw.githubusercontent.com/branchLeft/ghost-platform/{{ db1_backup_timers_source_sha }}'
 
 # The programs the units run, and the modules they import from the same
 # directory: the closure of dump_nightly, ship_binlogs, prune_backups,

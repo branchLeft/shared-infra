@@ -11,7 +11,10 @@ On a **plain apply** it makes `/root/mail-provision` (root, 0755) and places twe
 from `mail/provision/` in it, each root-owned with mode 0755. It runs none of them, and a
 second plain apply reports no change. On a **step request** it runs one program by its wrapper:
 `configure` runs `40`, `mailboxes` runs `50`, `mint` runs one of `60`, `61`, `62`, `64`, `66`,
-`68` and `69`, and `collector` runs `67 --dry-run` and then `67`.
+`68` and `69`, and `collector` runs `67 --dry-run` and then `67`. The `mailboxes` step also creates `outcomes@` on
+`trypublicpress.co.uk` when that domain exists; when it is absent (a from-scratch host, before
+`provision_sending_domain.py`) it logs one line, creates nothing there, and the step goes on. Run it
+again once the domain exists.
 
 The programs hold the logic and its idempotence, so the role writes no marker and holds no
 secret. It decides whether a program may run, from what, and what is shown if it fails. It makes
