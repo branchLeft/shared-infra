@@ -3,12 +3,15 @@
 The reconcile tests run against an in-memory stand-in for Stalwart's registry
 that applies the script's own /set calls, so a second run is checked against real state.
 """
+import base64
 import contextlib
 import copy
+import hashlib
 import io
 import itertools
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -48,6 +51,13 @@ def _key(key_id, domain_id, selector, stage="active", key_type=KEY_TYPE, public_
         "publicKey": public_key,
         "privateKey": {"@type": "Text", "secret": "****"},
     }
+
+
+def _fake_spki_b64(seed: str) -> str:
+    """A well-formed 2048-bit RSA public key, as Stalwart returns one: the fake's keys must convert."""
+    modulus = bytearray(hashlib.sha256(seed.encode()).digest() * 8)
+    modulus[0] |= 0x80
+    return base64.b64encode(psd.RSA_SPKI_HEAD + bytes(modulus) + psd.RSA_SPKI_TAIL).decode("ascii")
 
 
 class FakeStalwart:
@@ -96,7 +106,7 @@ class FakeStalwart:
                             "selector": obj["selector"],
                             "stage": "active",
                             "@type": obj["@type"],
-                            "publicKey": f"PUB-{new_id}",
+                            "publicKey": _fake_spki_b64(new_id),
                         }
                     )
                     created[cid] = {"id": new_id}
@@ -545,6 +555,180 @@ class ReadOnlyMainTests(unittest.TestCase):
             code = psd.main(["demo.example", "--read-only"])
         self.assertEqual(code, 1)
         self.assertIn("could not reach", err.getvalue())
+
+
+SSH_LINE_RE = re.compile(r"^ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ[A-Za-z0-9+/]{342}$")
+
+
+def _key_files(directory: str, bits: int = 2048) -> str:
+    path = os.path.join(directory, f"key{bits}.pem")
+    subprocess.run(
+        ["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", f"rsa_keygen_bits:{bits}", "-out", path],
+        check=True, capture_output=True,
+    )
+    os.chmod(path, 0o600)
+    return path
+
+
+def _spki_b64(path: str) -> str:
+    der = subprocess.run(["openssl", "rsa", "-in", path, "-pubout", "-outform", "DER"],
+                         check=True, capture_output=True).stdout
+    return base64.b64encode(der).decode("ascii")
+
+
+def _private_integers(path: str) -> list[bytes]:
+    """The private-only integers of a key (exponent and both primes), read from openssl's text."""
+    text = subprocess.run(["openssl", "pkey", "-in", path, "-noout", "-text"],
+                          check=True, capture_output=True, text=True).stdout
+    found: list[list[int]] = []
+    current: list[int] | None = None
+    for line in text.splitlines():
+        if line.startswith(("privateExponent:", "prime1:", "prime2:")):
+            current = []
+            found.append(current)
+        elif current is not None and line.startswith(" ") and ":" in line:
+            current.extend(int(b, 16) for b in line.strip().split(":") if b)
+        else:
+            current = None
+    return [bytes(v).lstrip(b"\x00") for v in found]
+
+
+def _leak_needles(path: str) -> tuple[list[bytes], list[str]]:
+    """Binary windows of the private integers, and text lines of the PEM body from its private part.
+
+    The windows must not appear in any base64 that is printed; the lines must not appear as text.
+    """
+    windows: list[bytes] = []
+    for number in _private_integers(path):
+        windows += [number[0:16], number[len(number) // 2 : len(number) // 2 + 16]]
+    with open(path, encoding="ascii") as f:
+        body = [line for line in f.read().splitlines() if line and not line.startswith("-----")]
+    return windows, [line[:40] for line in body[10:] if len(line) >= 40]
+
+
+def _decoded_runs(text: str) -> list[bytes]:
+    """Every base64-looking run of the text, decoded at each of its four alignments."""
+    decoded: list[bytes] = []
+    for run in re.findall(r"[A-Za-z0-9+/]{16,}={0,2}", text):
+        for offset in range(4):
+            body = run[offset:]
+            body = body[: len(body) // 4 * 4]
+            try:
+                decoded.append(base64.b64decode(body))
+            except ValueError:
+                pass
+    return decoded
+
+
+class SshPublicKeyTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("ssh-keygen") and shutil.which("openssl"), "ssh-keygen or openssl missing")
+    def test_twenty_keys_give_the_line_ssh_keygen_and_openssl_give(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for i in range(20):
+                path = os.path.join(tmp, f"k{i}.pem")
+                subprocess.run(["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt",
+                                "rsa_keygen_bits:2048", "-out", path], check=True, capture_output=True)
+                os.chmod(path, 0o600)
+                expected = subprocess.run(["ssh-keygen", "-y", "-f", path],
+                                          check=True, capture_output=True, text=True).stdout.strip()
+                self.assertEqual(psd.ssh_public_key(_spki_b64(path)), expected)
+                self.assertRegex(expected, SSH_LINE_RE)
+                self.assertEqual(len(expected.split(" ")), 2, "no comment after the key")
+
+    def test_the_line_has_the_pattern_the_role_checks_for_and_no_padding(self):
+        der = psd.RSA_SPKI_HEAD + bytes([0x80]) + bytes(255) + psd.RSA_SPKI_TAIL
+        line = psd.ssh_public_key(base64.b64encode(der).decode("ascii"))
+        self.assertRegex(line, SSH_LINE_RE)
+        self.assertEqual(len(line), len("ssh-rsa ") + 372)
+        self.assertFalse(line.endswith("="))
+
+    def test_a_pkcs8_private_key_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(_key_files(tmp), encoding="ascii") as f:
+                pem = f.read()
+        der = base64.b64decode("".join(pem.split("\n")[1:-2]))
+        with self.assertRaises(Refused):
+            psd.ssh_public_key(base64.b64encode(der).decode("ascii"))
+
+    @unittest.skipUnless(shutil.which("openssl"), "openssl missing")
+    def test_other_sizes_are_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for bits in (1024, 3072, 4096):
+                with self.subTest(bits=bits):
+                    with self.assertRaises(Refused):
+                        psd.ssh_public_key(_spki_b64(_key_files(tmp, bits)))
+
+    def test_every_fixed_byte_and_the_top_bit_is_checked(self):
+        good = bytearray(psd.RSA_SPKI_HEAD + bytes([0x80]) + bytes(255) + psd.RSA_SPKI_TAIL)
+        psd.ssh_public_key(base64.b64encode(bytes(good)).decode("ascii"))
+        positions = list(range(33)) + list(range(289, 294)) + [33]
+        for pos in positions:
+            with self.subTest(pos=pos):
+                bad = bytearray(good)
+                bad[pos] ^= 0x01 if pos != 33 else 0x80
+                with self.assertRaises(Refused):
+                    psd.ssh_public_key(base64.b64encode(bytes(bad)).decode("ascii"))
+        with self.assertRaises(Refused):
+            psd.ssh_public_key(base64.b64encode(bytes(good[:-1])).decode("ascii"))
+        with self.assertRaises(Refused):
+            psd.ssh_public_key(base64.b64encode(bytes(good) + b"\x00").decode("ascii"))
+
+    def test_text_that_is_not_base64_is_refused(self):
+        for text in ("", "!!!!", "not base64 at all"):
+            with self.subTest(text=text), self.assertRaises(Refused):
+                psd.ssh_public_key(text)
+
+
+class PublicHalfOnlyTests(unittest.TestCase):
+    """Only the public half may come out of a run: no private integer, no PEM line, in any output."""
+
+    def _run(self, argv, fake, pem):
+        out, err = io.StringIO(), io.StringIO()
+        with _against(fake, pem=pem), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = psd.main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    @unittest.skipUnless(shutil.which("openssl"), "openssl missing")
+    def test_no_private_material_in_json_or_text_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _key_files(tmp)
+            with open(path, encoding="ascii") as f:
+                pem = f.read()
+            windows, lines = _leak_needles(path)
+            self.assertEqual(len(windows), 6, "the private integers were not read")
+            for argv in (["sites.example", "--dkim-only", "--json"], ["sites.example", "--dkim-only"]):
+                with self.subTest(argv=argv):
+                    code, out, err = self._run(argv, FakeStalwart(), pem)
+                    self.assertEqual(code, 0)
+                    self.assertNotIn("PRIVATE KEY", out + err)
+                    for line in lines:
+                        self.assertNotIn(line, out + err)
+                    for blob in _decoded_runs(out + err):
+                        for window in windows:
+                            self.assertNotIn(window, blob)
+
+    def test_the_answer_carries_the_key_only_when_there_is_one(self):
+        fake = FakeStalwart()
+        code, out, _ = self._run(["sites.example", "--json"], fake, FAKE_PEM)
+        parsed = json.loads(out)
+        self.assertEqual(code, 0)
+        self.assertEqual(psd.ssh_public_key(fake.keys[0]["publicKey"]), parsed["ssh_public_key"])
+        code, out, _ = self._run(
+            ["sites.example", "--json", "--read-only"],
+            FakeStalwart(domains=[_domain("a", "sites.example", "Manual")]),
+            FAKE_PEM,
+        )
+        self.assertEqual(code, 0)
+        self.assertNotIn("ssh_public_key", json.loads(out))
+
+    def test_a_key_that_is_not_rsa_2048_refuses_the_run_and_prints_nothing(self):
+        bad = _key("k1", "d1", "bl", public_key="MIIEvQIBADANBgkqhkiG9w0BAQEFAASC")
+        fake = FakeStalwart(domains=[_domain("d1", "sites.example", "Manual")], keys=[bad])
+        code, out, err = self._run(["sites.example", "--json"], fake, FAKE_PEM)
+        self.assertEqual(code, 2)
+        self.assertEqual(out, "")
+        self.assertIn("refused", err)
+
 
 
 if __name__ == "__main__":

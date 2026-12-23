@@ -37,6 +37,22 @@ DKIM_KEY_TAGS = {"Dkim1RsaSha256": "rsa", "Dkim1Ed25519Sha256": "ed25519"}
 # needs its own authorisation record (RFC 7489 section 7.1), a separate change.
 DMARC_VALUE = "v=DMARC1; p=none; rua=mailto:rob@branchleft.co.uk; adkim=s; aspf=s"
 
+# An RSA-2048 SubjectPublicKeyInfo with exponent 65537 is one fixed 294-byte layout. The
+# first 33 bytes end with the zero that pads the modulus, which is 256 bytes.
+RSA_SPKI_HEAD = (
+    bytes.fromhex("30820122")  # SEQUENCE, 290 bytes
+    + bytes.fromhex("300d06092a864886f70d0101010500")  # rsaEncryption, NULL parameters
+    + bytes.fromhex("0382010f00")  # BIT STRING, 271 bytes, no unused bits
+    + bytes.fromhex("3082010a")  # SEQUENCE, 266 bytes: the modulus and the exponent
+    + bytes.fromhex("0282010100")  # INTEGER, 257 bytes: the zero, then the modulus
+)
+RSA_SPKI_TAIL = bytes.fromhex("0203010001")
+SSH_RSA_PREFIX = (
+    b"\x00\x00\x00\x07ssh-rsa"  # the key type, as an SSH string
+    b"\x00\x00\x00\x03\x01\x00\x01"  # the exponent 65537, as an mpint
+    b"\x00\x00\x01\x01"  # the modulus field's length: 257 bytes, with its zero
+)
+
 _LABEL = r"(?!-)[a-z0-9-]{1,63}(?<!-)"
 _DOMAIN_RE = re.compile(rf"^(?:{_LABEL}\.)+[a-z]{{2,63}}$")
 _SELECTOR_RE = re.compile(rf"^{_LABEL}(?:\.{_LABEL})*$")
@@ -149,6 +165,24 @@ def build_set_calls(name: str, selector: str, plan: Plan, private_key_pem: str) 
     return calls
 
 
+def ssh_public_key(public_key_b64: str) -> str:
+    """The public half, as the one `ssh-rsa` line OpenSSH reads. Anything that is not an RSA-2048
+    key with exponent 65537 is refused: a private key, a PKCS#8 blob, or any other size."""
+    try:
+        der = base64.b64decode(public_key_b64, validate=True)
+    except ValueError:
+        raise Refused("the DKIM public key is not base64") from None
+    if len(der) != len(RSA_SPKI_HEAD) + 256 + len(RSA_SPKI_TAIL):
+        raise Refused("the DKIM public key is not an RSA-2048 key with exponent 65537")
+    if der[: len(RSA_SPKI_HEAD)] != RSA_SPKI_HEAD or der[-len(RSA_SPKI_TAIL) :] != RSA_SPKI_TAIL:
+        raise Refused("the DKIM public key is not an RSA-2048 key with exponent 65537")
+    if der[len(RSA_SPKI_HEAD)] < 0x80:
+        raise Refused("the DKIM public key's modulus is not 2048 bits")
+    modulus_field = der[len(RSA_SPKI_HEAD) - 1 : -len(RSA_SPKI_TAIL)]
+    blob = SSH_RSA_PREFIX + modulus_field
+    return "ssh-rsa " + base64.b64encode(blob).decode("ascii")
+
+
 def _txt_strings(value: str) -> str:
     """A TXT value as zone-file strings, split at DNS's 255-byte limit."""
     chunks = [value[i : i + 255] for i in range(0, len(value), 255)] or [""]
@@ -253,18 +287,27 @@ def _read_state(auth: tuple[str, str]) -> tuple[list[dict[str, Any]], list[dict[
 def reconcile(
     name: str, selector: str, dkim_only: bool, read_only: bool = False
 ) -> tuple[Plan, list[dict[str, str]]]:
+    plan, records, _ = reconcile_with_key(name, selector, dkim_only, read_only)
+    return plan, records
+
+
+def reconcile_with_key(
+    name: str, selector: str, dkim_only: bool, read_only: bool = False
+) -> tuple[Plan, list[dict[str, str]], str | None]:
     """Plan, and make it unless read_only. A read-only run that would change anything
-    returns no records: the record needs the key, and a key is made only by a write."""
+    returns no records and no key: the record needs the key, and a key is made only by a write.
+    The key is the public half only, as an ssh line; a key that does not convert is refused."""
     auth = _load_credentials()
     domains, signatures = _read_state(auth)
     plan = plan_sending_domain(name, selector, domains, signatures)
     if read_only and not plan.is_noop:
-        return plan, []
+        return plan, [], None
     if not plan.is_noop:
         _jmap(auth, build_set_calls(name, selector, plan, generate_private_key()))
         domains, signatures = _read_state(auth)
     key = find_key(name, selector, domains, signatures)
-    return plan, dns_records(name, selector, key, MAIL_HOST, dkim_only)
+    records = dns_records(name, selector, key, MAIL_HOST, dkim_only)
+    return plan, records, ssh_public_key(key["publicKey"])
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -279,7 +322,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         name = validate_domain(args.domain)
         selector = validate_selector(args.selector)
-        plan, records = reconcile(name, selector, args.dkim_only, read_only=args.read_only)
+        plan, records, ssh_key = reconcile_with_key(name, selector, args.dkim_only, read_only=args.read_only)
     except Refused as exc:
         print(f"provision_sending_domain: refused, nothing written: {exc}", file=sys.stderr)
         return 2
@@ -288,7 +331,10 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     if args.json:
-        print(json.dumps({"domain": name, "selector": selector, "changed": not plan.is_noop, "records": records}, indent=2))
+        answer: dict[str, Any] = {"domain": name, "selector": selector, "changed": not plan.is_noop, "records": records}
+        if ssh_key is not None:
+            answer["ssh_public_key"] = ssh_key
+        print(json.dumps(answer, indent=2))
     else:
         if plan.create_domain:
             verb = "created the domain and its DKIM key"

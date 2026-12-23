@@ -25,6 +25,15 @@ Stalwart will not generate a key for a Manual domain, so this script does:
 API call. The private key is never written to disk, printed or logged, and
 never leaves the host. Stalwart redacts it on every read.
 
+## `--json` and the public half
+
+With `--json`, an answer that has a key also has `ssh_public_key`: the same public value as the
+record, written as one `ssh-rsa` line that OpenSSH reads. It is made only from an RSA-2048 key with
+exponent 65537; any other key, and any value that is not a public key in that exact layout (a
+PKCS#8 private key among them), is refused with exit 2 and nothing is printed. The line is 372
+characters after `ssh-rsa `, with no comment. The role writes it to a root-owned file for the zone's
+check.
+
 ## `--read-only`
 
 Reads and plans exactly as a normal run does, and writes nothing. If the domain and its key are
