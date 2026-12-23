@@ -616,6 +616,16 @@ describe('the rendered alert rules', () => {
     expect(block).toContain('{{ if eq $labels.scope "family" }}');
   });
 
+  it('also fires TenantBackupAgeHigh for a tenant set up for backup that has never had one -- see alert_rules_test.yml for the promtool proof beside a healthy tenant', () => {
+    const start = rendered.indexOf('alert: TenantBackupAgeHigh');
+    const end = rendered.indexOf('- alert:', start + 1);
+    const block = rendered.slice(start, end === -1 ? undefined : end);
+    expect(block).toContain(
+      'or label_replace(backup_worker_tenant_configured unless on(tenant) backup_worker_last_success_timestamp_seconds, "scope", "never", "", "")'
+    );
+    expect(block).toContain('{{ else if eq $labels.scope "never" }}');
+  });
+
   it('alerts when the release watcher has not polled for 24 hours, or its gauge is absent, as a warning that never pages -- see alert_rules_test.yml for the promtool proof', () => {
     const start = rendered.indexOf('- alert: ReleaseWatcherStale');
     expect(start).toBeGreaterThan(-1);
