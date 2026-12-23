@@ -1281,6 +1281,14 @@
                       else ('was accepted' if control_plane_stack_restart.rc == 0
                             else 'was refused (control_plane_stack_restart rc ' ~ control_plane_stack_restart.rc ~ '), look at the host'))
                    ~ '.') }}
+          {{ ('This run was changing the sign-in service from digest ' ~ (control_plane_zitadel_running_digest | default('', true) or 'none')
+              ~ ' to digest ' ~ (control_plane_zitadel_pinned_digest or 'none') ~ '. The new version may already have changed the database, and the '
+              ~ 'previous version was started on it again. Check that people can sign in. If they cannot, the copy taken before this change is '
+              ~ (control_plane_version_copy_stamp | default('not known', true)) ~ ', and the way back is the restore in the private runbook.')
+             if (control_plane_version_copy_needed | default(false) | ansible.builtin.bool)
+                and (control_plane_stack_start_failed | ansible.builtin.bool)
+                and (control_plane_start_units | ansible.builtin.bool)
+             else '' }}
           Read the failed task above. On a first deploy there were none to put back, and the delivered
           files stay on disk.
 

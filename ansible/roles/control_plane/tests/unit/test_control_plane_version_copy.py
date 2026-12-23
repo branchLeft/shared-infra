@@ -69,6 +69,7 @@ MARKER_DIR = "Make the directory the version hold lives in"
 WRITE_MARKER = "Add the running version to the version hold, before the compose files are delivered"
 RESTORE_FACT = "Work out whether the version list must go back to what it was before this run"
 PUT_BACK = "Put the version list back as it was before this run"
+REFUSE_UNDONE = "Refuse the delivery after the kept access rules were put back"
 REMOVE_NEW = "Remove the version list, which was not there before this run"
 SNAPSHOT = (
     "Keep the version list as it was before this run, so that a start never made can put it back"
@@ -664,7 +665,7 @@ class VersionHoldTests(unittest.TestCase):
     """The version hold is a list of versions that must not start on the changed database: one
     digest per line, each the version that was running before a change whose start is not yet seen
     healthy. It is written before anything is delivered, an apply refuses a pin that is on the list
-    (unless the proven switch is true), and it is removed only when the new version has started
+    whatever the switch says, and it is removed only when the new version has started
     healthy or the new version's container is seen never to have started."""
 
     def setUp(self) -> None:
@@ -673,7 +674,6 @@ class VersionHoldTests(unittest.TestCase):
         self.copy_tasks = _tasks(COPY)
         self.main_block = _by_name(_tasks(TASKS))[DELIVERY_BLOCK]["block"]
         self.main = _by_name(self.main_block)
-        self.proven = False  # these tests are of a version change that has no rehearsal
         self.list_template = _fact(self.copy[LIST_MARKER], "control_plane_hold_marker_digests")
         self.additions_template = _fact(self.copy[ADDITIONS], "control_plane_hold_marker_additions")
         self.refuse_expression = self._refuse_expression()
@@ -700,13 +700,14 @@ class VersionHoldTests(unittest.TestCase):
         )
         return cast(list[str], ast.literal_eval(rendered))
 
-    def _refused(self, *, content: str | None, pinned: str, proven: bool) -> bool:
+    def _refused(self, *, content: str | None, pinned: str) -> bool:
+        # The switch is given as true throughout: it must never lift a hold.
         return not _true(
             "{{ " + self.refuse_expression + " }}",
             control_plane_hold_marker_stat={"stat": {"exists": content is not None}},
             control_plane_hold_marker_digests=self._listed(content),
             control_plane_zitadel_pinned_digest=pinned,
-            control_plane_previous_version_proven_on_changed_database=proven,
+            control_plane_previous_version_proven_on_changed_database=True,
         )
 
     def _additions(self, listed: list[str], running: str) -> list[str]:
@@ -731,42 +732,35 @@ class VersionHoldTests(unittest.TestCase):
     # --- the seven cases the coordinator named ---
 
     def test_killed_mid_run_then_a_revert_to_the_old_pin_is_refused(self) -> None:
-        self.assertTrue(
-            self._refused(content=f"{DIGEST_OLD}\n", pinned=DIGEST_OLD, proven=self.proven)
-        )
+        self.assertTrue(self._refused(content=f"{DIGEST_OLD}\n", pinned=DIGEST_OLD))
 
     def test_held_then_a_newer_pin_is_allowed(self) -> None:
-        self.assertFalse(
-            self._refused(content=f"{DIGEST_OLD}\n", pinned=DIGEST_NEW, proven=self.proven)
-        )
+        self.assertFalse(self._refused(content=f"{DIGEST_OLD}\n", pinned=DIGEST_NEW))
 
     def test_held_newer_fails_too_then_a_revert_to_either_older_pin_is_refused(self) -> None:
         listed = f"{DIGEST_OLD}\n{DIGEST_NEW}\n"
-        self.assertTrue(self._refused(content=listed, pinned=DIGEST_OLD, proven=self.proven))
-        self.assertTrue(self._refused(content=listed, pinned=DIGEST_NEW, proven=self.proven))
+        self.assertTrue(self._refused(content=listed, pinned=DIGEST_OLD))
+        self.assertTrue(self._refused(content=listed, pinned=DIGEST_NEW))
 
     def test_the_same_new_pin_again_is_allowed_when_only_the_old_version_is_listed(self) -> None:
-        self.assertFalse(
-            self._refused(content=f"{DIGEST_OLD}\n", pinned=DIGEST_NEW, proven=self.proven)
-        )
+        self.assertFalse(self._refused(content=f"{DIGEST_OLD}\n", pinned=DIGEST_NEW))
 
     def test_a_fix_forward_to_a_third_pin_is_allowed(self) -> None:
         listed = f"{DIGEST_OLD}\n{DIGEST_NEW}\n"
-        self.assertFalse(self._refused(content=listed, pinned=DIGEST_THIRD, proven=self.proven))
+        self.assertFalse(self._refused(content=listed, pinned=DIGEST_THIRD))
 
     def test_a_junk_marker_refuses_every_pin(self) -> None:
         for content in ("junk\n", ""):
             for pinned in (DIGEST_OLD, DIGEST_NEW, DIGEST_THIRD):
                 with self.subTest(content=content, pinned=pinned):
-                    self.assertTrue(
-                        self._refused(content=content, pinned=pinned, proven=self.proven)
-                    )
+                    self.assertTrue(self._refused(content=content, pinned=pinned))
 
-    def test_the_switch_true_allows_any_pin(self) -> None:
-        self.assertFalse(self._refused(content=f"{DIGEST_OLD}\n", pinned=DIGEST_OLD, proven=True))
+    def test_a_held_version_is_refused_even_when_its_own_change_was_rehearsed(self) -> None:
+        rehearsed = _vars()["control_plane_rehearsed_sign_in_digest"]
+        self.assertTrue(self._refused(content=f"{rehearsed}\n", pinned=rehearsed))
 
     def test_no_marker_refuses_nothing(self) -> None:
-        self.assertFalse(self._refused(content=None, pinned=DIGEST_OLD, proven=self.proven))
+        self.assertFalse(self._refused(content=None, pinned=DIGEST_OLD))
 
     # --- what is written, before anything is delivered ---
 
@@ -927,7 +921,7 @@ class VersionHoldTests(unittest.TestCase):
         # was running. NEW1's start reached the database, so the list stays as the write left it.
         self.assertEqual(self._additions([], DIGEST_OLD), [DIGEST_OLD])
         self.assertFalse(self._restore(changed=True, candidate=True, state="started"))
-        self.assertTrue(self._refused(content=f"{DIGEST_OLD}\n", pinned=DIGEST_OLD, proven=False))
+        self.assertTrue(self._refused(content=f"{DIGEST_OLD}\n", pinned=DIGEST_OLD))
         # Step 2: a newer pin (NEW2) is applied. The list before this run is [OLD]; NEW1 is running.
         # The write adds NEW1, so the list is [OLD, NEW1], and NEW2's container never starts.
         before_present, before_text = self._before(exists=True, content=f"{DIGEST_OLD}\n")
@@ -939,7 +933,26 @@ class VersionHoldTests(unittest.TestCase):
         # The list goes back to exactly [OLD], and a revert to OLD is refused, not allowed.
         restored = self._put_back(before_text)
         self.assertEqual(restored, f"{DIGEST_OLD}\n")
-        self.assertTrue(self._refused(content=restored, pinned=DIGEST_OLD, proven=False))
+        self.assertTrue(self._refused(content=restored, pinned=DIGEST_OLD))
+
+    # --- what the run says when the previous version was started again by itself ---
+
+    def test_an_automatic_way_back_names_the_versions_the_copy_and_the_restore(self) -> None:
+        message = _value(self.rescue[REFUSE_UNDONE], "ansible.builtin.fail", "msg")
+        change: dict[str, object] = {
+            "control_plane_stack_start_failed": True,
+            "control_plane_start_units": True,
+            "control_plane_stack_restart": {"rc": 0},
+            "control_plane_version_copy_needed": True,
+            "control_plane_zitadel_running_digest": DIGEST_OLD,
+            "control_plane_zitadel_pinned_digest": DIGEST_NEW,
+            "control_plane_version_copy_stamp": "20261222T190000Z",
+        }
+        said = _render(message, **change)
+        for part in (DIGEST_OLD, DIGEST_NEW, "20261222T190000Z", "restore in the private runbook"):
+            self.assertIn(part, said)
+        no_change = _render(message, **{**change, "control_plane_version_copy_needed": False})
+        self.assertNotIn("sign-in service", no_change)
 
     # --- the undo's removal of the list, replaced by the restore above ---
 

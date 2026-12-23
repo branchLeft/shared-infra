@@ -178,7 +178,9 @@ through is handled by `tasks/_version_undo.yml`, included first in the delivery 
 used to put the previous compose files back and start the unit on them at once. That starts the previous
 version on a database the new version may already have changed. The previous version is started that way only
 for a version change ghost-platform's rehearsal (pull request 1689) has run, and in which the previous version
-ran correctly on the changed database. The rehearsal has shown this for the change from 4.19.4 to 4.23.2.
+ran correctly on the changed database. The rehearsal has shown this for the change from 4.19.4 to 4.23.2, after 4.23.2 had started and finished its
+changes. It did not stop 4.23.2 part of the way through them, so the run's last message says the database may have
+been changed, and names the copy and the restore.
 For any other change, when the new version's start may have reached the database, the role stops the sign-in
 container by name, leaves it down, keeps the database up, and ends the run red with
 `control_plane[version-start-failed]`. The sign-in container is stopped with `docker stop` because the
@@ -219,8 +221,8 @@ new pin again, is allowed, so a fix forward needs no restore. A marker that exis
 every pin. A failure after the write and before the start keeps the list: the new compose file may already be on disk.
 When the new version's container is seen never to have started, the rescue first puts the earlier compose files back,
 then the list goes back to exactly what it was before the run, or is removed if there was none. It is cleared once the
-new version has started healthy. An unknown state keeps it. The private runbook clears this hold, and the switch
-`control_plane_previous_version_proven_on_changed_database` lifts the refusal while it is true.
+new version has started healthy. An unknown state keeps it. The private runbook clears this hold.
+The switch does not lift it: a list on the host was written by a change nobody has rehearsed, whatever is pinned now.
 
 **The first apply after the directory mount ships** is the one that recreates the `db`
 container: the compose file's mount line changed, so Compose recreates it once, on the new
