@@ -1250,13 +1250,15 @@ class AlwaysHeldReads(WorldCase):
         )
         self.assertIn("edge1", done.routine_hosts)
 
-    def test_a_read_that_fails_for_a_commit_only_mx1_has_holds_mx1_alone(self) -> None:
+    def test_an_unreadable_commit_only_mx1_has_changes_nothing_for_the_others(self) -> None:
+        clean, _ = self.run_with_many_mx1_commits()
         done, _ = self.run_with_many_mx1_commits(
             unreadable=[rg.commit_pulls_path(rg.REPOSITORY, MANY[0])]
         )
+        self.assertEqual(clean.held_hosts, done.held_hosts)
+        self.assertIn("mx1", done.held_hosts)
         self.assertIn("edge1", done.routine_hosts)
         self.assertIn("db1", done.routine_hosts)
-        self.assertEqual(("mx1",), done.held_hosts)
 
 
 class Target(WorldCase):
