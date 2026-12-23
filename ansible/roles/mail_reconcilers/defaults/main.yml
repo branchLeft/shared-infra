@@ -3,3 +3,7 @@
 # A step request sets both on the command line, never in an inventory.
 mail_reconcilers_step: ''
 mail_reconcilers_credential: ''
+# Switches a plain apply reads. Off by default: a plain apply runs them only when the owner's
+# variables turn one on, and never in check mode.
+mail_reconcilers_sites_key_enabled: false
+mail_reconcilers_collector_enabled: false

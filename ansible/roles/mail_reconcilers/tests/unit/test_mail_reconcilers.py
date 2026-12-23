@@ -9,6 +9,7 @@ Each fails when the text it reads changes, so a sabotaged copy of the role goes 
 """
 
 import fnmatch
+import json
 import re
 import unittest
 from pathlib import Path
@@ -459,7 +460,7 @@ class SecretHandlingTests(unittest.TestCase):
                 seen += 1
                 self.assertIs(task.get("no_log"), True, f"{name}: {task['name']}")
                 self.assertIs(task.get("failed_when"), False, f"{name}: {task['name']}")
-        self.assertEqual(seen, 6)
+        self.assertEqual(seen, 7)
 
     def test_the_role_never_reads_or_writes_a_secret_itself(self) -> None:
         for name, task in _all_tasks():
@@ -627,6 +628,180 @@ class SystemMailboxTests(unittest.TestCase):
             r"(?m)^RETURN_PATH_DOMAIN = COLLECTOR_ACCOUNT_DOMAIN$",
             msg="return path domain",
         )
+
+
+def _ansible_holds(conditions: list[str], **context: object) -> bool:
+    """Return whether every condition holds, with the two Ansible filters and test the step uses."""
+    environment = Environment(autoescape=select_autoescape())
+    environment.filters["from_json"] = json.loads
+    environment.tests["match"] = lambda value, pattern: (
+        isinstance(value, str) and re.match(str(pattern), value) is not None
+    )
+    environment.tests["search"] = lambda value, pattern: (
+        isinstance(value, str) and re.search(str(pattern), value) is not None
+    )
+    return all(bool(environment.compile_expression(c)(**context)) for c in conditions)
+
+
+GOOD_VALUE = "v=DKIM1; k=rsa; h=sha256; p=MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQC"
+
+
+def _answer(**changes: object) -> dict[str, object]:
+    """Return the program's JSON answer for the sites domain, with the given fields changed."""
+    answer: dict[str, object] = {
+        "domain": "sites.publicpress.co.uk",
+        "selector": "bl",
+        "changed": True,
+        "records": [
+            {"name": "bl._domainkey.sites.publicpress.co.uk", "type": "TXT", "value": GOOD_VALUE}
+        ],
+    }
+    answer.update(changes)
+    return answer
+
+
+class SitesKeyTests(unittest.TestCase):
+    def _context(self, stdout: str, rc: int = 0) -> dict[str, object]:
+        constants = _vars()
+        return {
+            "mail_reconcilers_run": {"rc": rc, "stdout": stdout},
+            "mail_reconcilers_sites_key_domain": constants["mail_reconcilers_sites_key_domain"],
+            "mail_reconcilers_sites_key_selector": constants["mail_reconcilers_sites_key_selector"],
+            "mail_reconcilers_sites_key_record_name": constants[
+                "mail_reconcilers_sites_key_record_name"
+            ],
+            "mail_reconcilers_sites_key_value_pattern": constants[
+                "mail_reconcilers_sites_key_value_pattern"
+            ],
+        }
+
+    def _answer_holds(self, stdout: str, rc: int = 0) -> bool:
+        conditions = _that(_assert_named("_sites_key.yml", "Refuse a sites_key answer that"))
+        return _ansible_holds(conditions, **self._context(stdout, rc))
+
+    def _record_holds(self, record: dict[str, object]) -> bool:
+        conditions = _that(_assert_named("_sites_key.yml", "Refuse a sites_key record that"))
+        answer = json.dumps(_answer(records=[record]))
+        return _ansible_holds(conditions, **self._context(answer))
+
+    def test_the_program_answer_passes_only_as_the_one_record_for_the_constant_domain(self) -> None:
+        self.assertTrue(self._answer_holds(json.dumps(_answer())))
+        self.assertTrue(self._answer_holds(json.dumps(_answer(changed=False))))
+        for wrong in (
+            _answer(domain="other.example.test"),
+            _answer(selector="other"),
+            _answer(changed="yes"),
+            _answer(changed=1),
+            _answer(records=[]),
+            _answer(records=[_answer()["records"][0]] * 2),  # type: ignore[index]
+            {**_answer(), "extra": 1},
+        ):
+            self.assertFalse(self._answer_holds(json.dumps(wrong)), wrong)
+        self.assertFalse(self._answer_holds(json.dumps(_answer()), rc=1))
+        self.assertFalse(self._answer_holds("[]"))
+
+    def test_output_that_is_not_json_is_refused_and_is_not_read_as_json(self) -> None:
+        # The conditions are in order, so the parse is reached only after the shape check passes.
+        for text in ("", "provision_sending_domain: refused, nothing written", "{not json"):
+            self.assertFalse(self._answer_holds(text), text)
+
+    def test_the_record_passes_only_as_the_closed_name_type_and_whole_value(self) -> None:
+        good = _answer()["records"][0]  # type: ignore[index]
+        self.assertTrue(self._record_holds(good))  # type: ignore[arg-type]
+        for changes in (
+            {"name": "other._domainkey.sites.publicpress.co.uk"},
+            {"type": "CNAME"},
+            {"value": GOOD_VALUE + " trailing"},
+            {"value": GOOD_VALUE + "\n"},
+            {"value": GOOD_VALUE.replace("k=rsa", "k=ed25519")},
+            {"value": "v=DKIM1; k=rsa; h=sha256; p="},
+        ):
+            self.assertFalse(self._record_holds({**good, **changes}), changes)  # type: ignore[arg-type]
+
+    def test_changed_when_reads_no_json_and_is_true_only_for_a_program_that_reports_a_change(
+        self,
+    ) -> None:
+        run = next(t for t in _tasks("_sites_key.yml") if _module(t) == "command")
+        expression = str(run["changed_when"])
+        self.assertTrue(_ansible_holds([expression], **self._context(json.dumps(_answer()))))
+        self.assertFalse(
+            _ansible_holds([expression], **self._context(json.dumps(_answer(changed=False))))
+        )
+        self.assertFalse(_ansible_holds([expression], **self._context("not json")))
+        self.assertFalse(_ansible_holds([expression], **self._context(json.dumps(_answer()), 1)))
+
+    def test_the_switches_are_untagged_plain_apply_imports_never_in_check_mode(self) -> None:
+        main = _tasks("main.yml")
+        for file, switch in (
+            ("_sites_key.yml", "mail_reconcilers_sites_key_enabled"),
+            ("_collector.yml", "mail_reconcilers_collector_enabled"),
+        ):
+            found = [t for t in main if t.get("ansible.builtin.import_tasks") == file]
+            self.assertEqual(len(found), 2 if file == "_collector.yml" else 1, file)
+            switched = found[-1]
+            self.assertNotIn("tags", switched, file)
+            self.assertEqual(
+                switched["when"],
+                f"mail_reconcilers_step == '' and not ansible_check_mode and {switch}",
+                file,
+            )
+        previews = [t for t in main if _module(t) == "debug"]
+        self.assertEqual(
+            sorted(str(t["when"]) for t in previews),
+            sorted(
+                f"mail_reconcilers_step == '' and ansible_check_mode and {switch}"
+                for switch in (
+                    "mail_reconcilers_sites_key_enabled",
+                    "mail_reconcilers_collector_enabled",
+                )
+            ),
+        )
+
+    def test_both_switches_default_to_off_and_are_declared_bool(self) -> None:
+        defaults = cast(dict[str, object], _load(ROLE / "defaults" / "main.yml"))
+        self.assertIs(defaults["mail_reconcilers_sites_key_enabled"], False)
+        self.assertIs(defaults["mail_reconcilers_collector_enabled"], False)
+        spec = (ROLE / "meta" / "argument_specs.yml").read_text(encoding="utf-8")
+        for switch in ("mail_reconcilers_sites_key_enabled", "mail_reconcilers_collector_enabled"):
+            self.assertRegex(spec, rf"{switch}:\n\s+type: bool\n\s+default: false\n", switch)
+
+    def test_the_sites_key_switch_checks_the_preconditions_before_its_program(self) -> None:
+        tasks = _tasks("_sites_key.yml")
+        self.assertEqual(tasks[0]["ansible.builtin.import_tasks"], "_preconditions.yml")
+        self.assertLess(0, next(i for i, t in enumerate(tasks) if _module(t) == "command"))
+
+    def test_the_run_is_the_placed_program_with_the_constants_and_is_skipped_in_check_mode(
+        self,
+    ) -> None:
+        run = next(t for t in _tasks("_sites_key.yml") if _module(t) == "command")
+        argv = cast(dict[str, list[str]], run["ansible.builtin.command"])["argv"]
+        self.assertEqual(argv[0], "{{ mail_reconcilers_install_dir }}/{{ mail_reconcilers_sites_key_program }}")
+        self.assertEqual(argv[1], "{{ mail_reconcilers_sites_key_domain }}")
+        self.assertIn("{{ mail_reconcilers_sites_key_selector }}", argv)
+        self.assertIn("--dkim-only", argv)
+        self.assertIn("--json", argv)
+        self.assertEqual(run["when"], "not ansible_check_mode")
+        self.assertIs(run.get("no_log"), True)
+
+    def test_the_constants_name_the_one_domain_selector_and_record(self) -> None:
+        constants = _vars()
+        self.assertEqual(constants["mail_reconcilers_sites_key_domain"], "sites.publicpress.co.uk")
+        self.assertEqual(constants["mail_reconcilers_sites_key_selector"], "bl")
+        self.assertEqual(
+            constants["mail_reconcilers_sites_key_record_name"],
+            "bl._domainkey.sites.publicpress.co.uk",
+        )
+        self.assertEqual(constants["mail_reconcilers_sites_key_program"], "provision_sending_domain.py")
+
+    def test_the_answer_shape_and_key_tag_are_held_to_the_program_text(self) -> None:
+        program = (PROGRAMS / "provision_sending_domain.py").read_text(encoding="utf-8")
+        for text in (
+            'f"{selector}._domainkey.{name}"',
+            "v=DKIM1; k={tag}; h=sha256; p={public_key}",
+            '"Dkim1RsaSha256": "rsa"',
+            '{"domain": name, "selector": selector, "changed": not plan.is_noop, "records": records}',
+        ):
+            self.assertIn(text, program, text)
 
 
 if __name__ == "__main__":

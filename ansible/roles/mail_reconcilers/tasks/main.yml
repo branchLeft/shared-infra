@@ -76,3 +76,25 @@
   ansible.builtin.import_tasks: _collector.yml
   when: mail_reconcilers_step == 'collector'
   tags: [never, mail_reconcilers_collector]
+
+# The switches run on a plain apply only, after the programs are placed, and never in check mode:
+# a dry run may find the programs absent or an old version, and the preconditions would stop it.
+# They carry no tag, so a step request (--tags) skips them. A static import hands its when to
+# every task in the file, so each file's own checks run under the same condition.
+- name: Show what the sites_key switch would do in a real run
+  ansible.builtin.debug:
+    msg: 'sites_key: a real run would make the sites sending domain and its one DKIM key, and print the DNS line to publish.'
+  when: mail_reconcilers_step == '' and ansible_check_mode and mail_reconcilers_sites_key_enabled
+
+- name: Show what the collector switch would do in a real run
+  ansible.builtin.debug:
+    msg: 'collector: a real run would run the collector dry run, then the real run that creates its credential and sender scope.'
+  when: mail_reconcilers_step == '' and ansible_check_mode and mail_reconcilers_collector_enabled
+
+- name: Make the sites sending domain and its DKIM key, when the sites_key switch is on
+  ansible.builtin.import_tasks: _sites_key.yml
+  when: mail_reconcilers_step == '' and not ansible_check_mode and mail_reconcilers_sites_key_enabled
+
+- name: Run the collector, when the collector switch is on
+  ansible.builtin.import_tasks: _collector.yml
+  when: mail_reconcilers_step == '' and not ansible_check_mode and mail_reconcilers_collector_enabled

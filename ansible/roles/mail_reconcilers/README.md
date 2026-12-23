@@ -1,8 +1,9 @@
 # mail_reconcilers
 
-This role places the mail host's reconciler programs on it and runs four of them on request:
+This role places the mail host's reconciler programs on it and runs four steps on request:
 reconcile Stalwart's settings, create the mailboxes, create one submission credential, and
-create the mail collector's credential with its sender scope. It follows the order the
+create the mail collector's credential with its sender scope. Two switches, read by a plain
+apply, run the collector and make the sites sending domain's DKIM key. It follows the order the
 standard sets for a role README (ANS-14).
 
 ## What the role does, and what it does not
@@ -15,6 +16,23 @@ second plain apply reports no change. On a **step request** it runs one program 
 `trypublicpress.co.uk` when that domain exists; when it is absent (a from-scratch host, before
 `provision_sending_domain.py`) it logs one line, creates nothing there, and the step goes on. Run it
 again once the domain exists.
+
+## The switches
+
+Two inputs, both `bool` and `false` by default, are read by a **plain apply** only, after the
+programs are placed:
+
+- `mail_reconcilers_sites_key_enabled` runs `provision_sending_domain.py` for the one sites domain
+  and selector held in `vars/main.yml`, with `--dkim-only --json`. It makes the domain and its one
+  DKIM key if they are absent, and a second run makes no write and reports no change. It prints
+  one line on every run, starting `DNS LINE TO PUBLISH: `, the record in zone form for the owner to
+  copy. The private half never leaves Stalwart.
+- `mail_reconcilers_collector_enabled` runs the collector's dry run and then its real run, as the
+  `collector` step does.
+
+Neither switch has a tag, so a step request skips them, and neither runs in check mode: a dry run
+may find the programs absent or an old version. In check mode each enabled switch prints one line
+saying what a real run would do.
 
 The programs hold the logic and its idempotence, so the role writes no marker and holds no
 secret. It decides whether a program may run, from what, and what is shown if it fails. It makes
@@ -30,6 +48,8 @@ sender-scope checks (they probe SMTP), place a file the stack role owns, or wire
 and both are set on a request's command line, never in an inventory.
 
 - `mail_reconcilers_step`: `configure`, `mailboxes`, `mint` or `collector`.
+- `mail_reconcilers_sites_key_enabled` and `mail_reconcilers_collector_enabled`: the switches
+  above, for a plain apply only.
 - `mail_reconcilers_credential`: for `mint` only, `website`, `blog`, `shim`, `alerting`,
   `nextcloud`, `zitadel` or `portal`.
 
@@ -83,7 +103,11 @@ request, with an id pattern ending `\Z` so a trailing line break is refused; the
 a rotation, the administrator or the collector. `collector` runs the program's dry run first
 under `check_mode: false`, and starts the real run only if the dry run exited 0 and printed
 `DRY RUN, nothing written`; the real run is skipped in check mode and must print
-`sender scope stored`. Every task that runs a program has `no_log: true`; on failure a separate
+`sender scope stored`. The collector reports changed only when its real run prints a line that
+reports a write (`set `, `created the account`, `created the credential`); the pattern is in
+`vars/main.yml`, and a repeat run reports no change. The sites switch refuses unless the answer
+is JSON with exactly the program's four keys, the constant domain and selector, a boolean
+`changed`, and one record whose name, type and whole value are the closed ones. Every task that runs a program has `no_log: true`; on failure a separate
 task shows only output lines matching a closed refusal pattern, cut to 200 characters. The
 programs echo an API error body on failure; that line matches nothing and is withheld.
 

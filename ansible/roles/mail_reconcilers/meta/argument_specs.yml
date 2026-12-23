@@ -20,6 +20,18 @@ argument_specs:
           on a plain apply. The closed list is in vars/main.yml, not here. A value outside it,
           or a step tag named without this value equal to its id, is refused. Not set in an
           inventory or a play, which would defeat the second key.
+      mail_reconcilers_sites_key_enabled:
+        type: bool
+        default: false
+        description: >-
+          On a plain apply, makes the sites sending domain and its one DKIM key and prints the one
+          DNS line to publish. Off by default; never run in check mode.
+      mail_reconcilers_collector_enabled:
+        type: bool
+        default: false
+        description: >-
+          On a plain apply, runs the collector's dry run and then its real run, as the collector
+          step does. Off by default; never run in check mode.
       mail_reconcilers_credential:
         type: str
         default: ''
