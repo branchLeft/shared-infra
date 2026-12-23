@@ -1,12 +1,12 @@
-"""Unit tests for provisioning_controller_host_gateway_key, the module that makes the storage-gateway admin key.
+"""Tests of provisioning_controller_host_gateway_key, which makes the storage-gateway admin key.
 
 The key is a throwaway made by each test in a temporary directory; the real key is never read. The
-module is a copy of the ring controller's key module (same PKCS8 Ed25519 PEM, same safety rules) with
-the owner changed: the key belongs to the controller's account, the directory to root. The pins at
-the end hold the copy's shared code equal to the ring copy's, and the role's constants equal the
-module's. The sabotage control, red when the key mode is loosened, is recorded in the pull request:
-test_a_new_key_is_the_accounts_0400_in_a_root_directory is run against a copy with KEY_MODE 0o444.
-The README gives the command, with the library directory on PYTHONPATH.
+module is a copy of the ring controller's key module (same PKCS8 Ed25519 PEM, same safety rules)
+with the owner changed: the key belongs to the controller's account, the directory to root. The
+pins at the end hold the copy's shared code equal to the ring copy's, and the role's constants
+equal the module's. The sabotage control, red when the key mode is loosened, is recorded in the
+pull request: test_a_new_key_is_the_accounts_0400_in_a_root_directory is run against a copy with
+KEY_MODE 0o444. The README gives the command, with the library directory on PYTHONPATH.
 """
 
 import ast
@@ -30,7 +30,9 @@ from cryptography.hazmat.primitives.serialization import (
 from ruamel.yaml import YAML
 
 ROLE = Path(__file__).resolve().parents[2]
-RING_MODULE = ROLE.parent / "ring_controller_host" / "library" / "ring_controller_host_record_key.py"
+RING_MODULE = (
+    ROLE.parent / "ring_controller_host" / "library" / "ring_controller_host_record_key.py"
+)
 PREFIX = "provisioning_controller_host_"
 ACCOUNT = "provisioning-controller"
 

@@ -546,9 +546,7 @@ def check_public_matches(settings: Settings, public: bytes) -> None:
         raise RefusalError(E_PUB_MISMATCH, path)
 
 
-def _write_new_file(
-    dfd: int, name: str, mode: int, data: bytes, owner: tuple[int, int]
-) -> None:
+def _write_new_file(dfd: int, name: str, mode: int, data: bytes, owner: tuple[int, int]) -> None:
     """Make a new file in the directory, refusing an existing name or a link, and sync it.
 
     The file is created with its final mode, so it is never readable by anyone else for even a

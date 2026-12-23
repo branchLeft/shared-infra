@@ -1,18 +1,17 @@
-"""The storage gateway's inputs, configuration section and tasks: off by default, and refused when wrong.
+"""The storage gateway's inputs, configuration section and tasks: off by default.
 
-The role writes the controller's `storageGateway` section only when the two inputs are set. These tests
-hold: with both empty the rendered configuration is byte-for-byte the one the role rendered before the
-section existed (pinned by sha256 below, taken from the template as it was before this change); with
-both set the section names the admin origin, the CA file, the controller's key file and the ceiling;
-the shapes the inputs must have are refused by the same patterns the tasks use; and the tasks refuse
-what the controller would refuse at start.
+The role writes the controller's `storageGateway` section only when the two inputs are set. These
+tests hold: with both empty the rendered configuration is byte-for-byte the one the role rendered
+before the section existed (pinned by sha256 below, taken from the template as it was before this
+change); with both set the section names the admin origin, the CA file, the controller's key file
+and the ceiling; the shapes the inputs must have are refused by the same patterns the tasks use;
+and the tasks refuse what the controller would refuse at start.
 """
 
 import hashlib
 import json
 import re
 import unittest
-from pathlib import Path
 from typing import cast
 
 import jinja2
@@ -84,9 +83,7 @@ class SectionOn(unittest.TestCase):
     """With both inputs set, the section is rendered with the values the controller reads."""
 
     def setUp(self) -> None:
-        self.config = cast(
-            dict[str, object], json.loads(rendered_text(on_values()))
-        )
+        self.config = cast(dict[str, object], json.loads(rendered_text(on_values())))
 
     def test_the_section_holds_exactly_the_four_keys_the_controller_reads(self) -> None:
         section = cast(dict[str, object], self.config["storageGateway"])
@@ -150,7 +147,7 @@ class InputShapes(unittest.TestCase):
 
 
 class TaskTests(unittest.TestCase):
-    """The tasks refuse the inputs, make the key held and hidden, and write the files the controller reads."""
+    """The tasks refuse bad inputs, keep the key hidden, and write the controller's files."""
 
     @staticmethod
     def task_named(text: str) -> dict[str, object]:
@@ -214,7 +211,11 @@ class PinnedBundle(unittest.TestCase):
         that = str(cast(dict[str, object], task["ansible.builtin.assert"])["that"])
         env = jinja2.Environment(undefined=jinja2.StrictUndefined)  # noqa: S701
         env.filters["bool"] = bool  # the values given here are already booleans
-        values = {URL: url, CA: CERT if url else "", PREFIX + "storage_gateway_supported": supported}
+        values = {
+            URL: url,
+            CA: CERT if url else "",
+            PREFIX + "storage_gateway_supported": supported,
+        }
         return env.from_string("{{ " + that + " }}").render(**values) == "True"
 
     def test_the_inputs_are_refused_until_the_pinned_bundle_reads_the_section(self) -> None:
@@ -233,7 +234,10 @@ class LibraryIsOwnCopy(unittest.TestCase):
         names = sorted(p.name for p in library.glob("*.py"))
         self.assertEqual(
             names,
-            ["provisioning_controller_host_gateway_key.py", "provisioning_controller_host_ssh_key.py"],
+            [
+                "provisioning_controller_host_gateway_key.py",
+                "provisioning_controller_host_ssh_key.py",
+            ],
         )
 
 
