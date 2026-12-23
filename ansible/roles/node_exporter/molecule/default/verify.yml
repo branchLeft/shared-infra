@@ -74,3 +74,36 @@
           - node_exporter_verify_unit.status.UnitFileState == 'enabled'
         quiet: true
         fail_msg: The node_exporter service is not active and enabled.
+
+    # On a host the timer starts this service 30 seconds after the role, while the health gate looks:
+    # a first run that fails there sends the release back. So it is run here as systemd runs it.
+    - name: Run the tenant metrics reader as its timer does
+      ansible.builtin.systemd_service:
+        name: branchleft-tenant-metrics-reader.service
+        state: started
+
+    - name: Ask systemd for the reader's service and timer
+      ansible.builtin.systemd_service:
+        name: '{{ item }}'
+      loop:
+        - branchleft-tenant-metrics-reader.service
+        - branchleft-tenant-metrics-reader.timer
+      register: node_exporter_verify_reader
+
+    - name: Read the reader's heartbeat
+      ansible.builtin.slurp:
+        src: /var/lib/branchleft/tenant-metrics-exporter/reader.prom
+      register: node_exporter_verify_heartbeat
+
+    - name: Assert the reader ran clean with no Docker on the host, and its timer is on
+      ansible.builtin.assert:
+        that:
+          - node_exporter_verify_reader.results[0].status.Result == 'success'
+          - node_exporter_verify_reader.results[0].status.ExecMainStatus == '0'
+          - node_exporter_verify_reader.results[1].status.ActiveState == 'active'
+          - node_exporter_verify_reader.results[1].status.UnitFileState == 'enabled'
+          - >-
+            node_exporter_verify_heartbeat.content | b64decode
+            is search('(?m)^branchleft_tenant_metrics_reader_run_timestamp_seconds [0-9]')
+        quiet: true
+        fail_msg: The tenant metrics reader did not run clean under systemd, or its timer is not active and enabled.
