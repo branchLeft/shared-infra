@@ -17,6 +17,22 @@
     quiet: true
     fail_msg: spool_path_account_spool_port must be a whole number from 1 to 65535.
 
+# --- The values given as variables. Both or neither: one without the other is refused before anything
+# is read, so a half-given account never reads as set up. A value is never shown (ANS-16).
+- name: Refuse one of the two values given without the other
+  ansible.builtin.assert:
+    that:
+      - (spool_path_account_public_key | length > 0) == (spool_path_account_from_address | length > 0)
+    quiet: true
+    fail_msg: >-
+      spool_path_account_public_key and spool_path_account_from_address must both be given, or
+      neither. No value is shown.
+  no_log: true
+
+- name: Note whether both values are given as variables
+  ansible.builtin.set_fact:
+    spool_path_account_by_value: '{{ spool_path_account_public_key | length > 0 }}'
+
 # --- Which inputs are there. No checksum, no mime type and no attributes are asked for: a result
 # that fails an assert is printed whole, and a checksum of an address is the address.
 - name: Look at the inputs directory's parent and the inputs directory
@@ -75,6 +91,21 @@
       {{ (spool_path_account_input_stats.results | selectattr('stat', 'defined') | selectattr('stat.exists') | list | length)
       if spool_path_account_dir_stats.results[1].stat.exists else 0 }}
 
+# Both ways at once is refused by name: the values and the files would disagree about the key.
+- name: Refuse the values and the input files given together
+  ansible.builtin.assert:
+    that:
+      - not (spool_path_account_by_value | bool and spool_path_account_present | int > 0)
+    quiet: true
+    fail_msg: >-
+      The values are given as variables and the input files are also placed. Give one way only:
+      remove the files or the variables. No value is shown.
+  no_log: true
+
+- name: Note whether the account is set up, by values or by files
+  ansible.builtin.set_fact:
+    spool_path_account_active: '{{ (spool_path_account_present | int > 0) or (spool_path_account_by_value | bool) }}'
+
 # One without the other is a half-set account: refused, so it never reads as set up.
 - name: Refuse one input without the other
   ansible.builtin.assert:
@@ -105,7 +136,7 @@
   loop:
     - '{{ spool_path_account_sshd_dropin }}'
     - '{{ spool_path_account_authorized_keys_file }}'
-  when: spool_path_account_present | int == 0
+  when: not (spool_path_account_active | bool)
   notify: Reload sshd
 
 # --- Set up: read the inputs, never show them.
@@ -118,7 +149,7 @@
   check_mode: false
   when: spool_path_account_present | int > 0
 
-- name: Hold the inputs by name for this run
+- name: Hold the inputs by name for this run, read from the files
   ansible.builtin.set_fact:
     spool_path_account_in: >-
       {{ dict(spool_path_account_input_names
@@ -126,13 +157,21 @@
   no_log: true
   when: spool_path_account_present | int > 0
 
+- name: Hold the inputs by name for this run, when given as variables
+  ansible.builtin.set_fact:
+    spool_path_account_in:
+      from_address: '{{ spool_path_account_from_address }}'
+      public_key: '{{ spool_path_account_public_key }}'
+  no_log: true
+  when: spool_path_account_by_value | bool
+
 - name: Refuse a from address that is not one IPv4 address
   ansible.builtin.assert:
     that:
       - spool_path_account_in.from_address is match(spool_path_account_ipv4_pattern)
     quiet: true
     fail_msg: The from address must be one IPv4 address. It is not shown here.
-  when: spool_path_account_present | int > 0
+  when: spool_path_account_active | bool
   no_log: true
 
 - name: Refuse a public key that is not one ed25519 line
@@ -141,7 +180,7 @@
       - spool_path_account_in.public_key is match(spool_path_account_key_pattern)
     quiet: true
     fail_msg: The public key must be one line, 'ssh-ed25519 <base64>' with an optional comment. It is not shown here.
-  when: spool_path_account_present | int > 0
+  when: spool_path_account_active | bool
   no_log: true
 
 # The load-bearing control: the drain port listens on this host's loopback address and nowhere
@@ -152,7 +191,7 @@
     port: '{{ spool_path_account_spool_port }}'
     loopback: '{{ spool_path_account_loopback }}'
   register: spool_path_account_listener
-  when: spool_path_account_present | int > 0
+  when: spool_path_account_active | bool
 
 - name: Refuse a drain port that does not listen on the loopback address only
   ansible.builtin.assert:
@@ -161,7 +200,7 @@
       - spool_path_account_listener.others | length == 0
     quiet: true
     fail_msg: The drain port is not listening on the loopback address only. The path rests on that bind, so the run stops before the account gets a key.
-  when: spool_path_account_present | int > 0
+  when: spool_path_account_active | bool
 
 - name: Look up the account
   ansible.builtin.command:
@@ -170,7 +209,7 @@
   changed_when: false
   failed_when: spool_path_account_passwd.rc not in [0, 2]
   check_mode: false
-  when: spool_path_account_present | int > 0
+  when: spool_path_account_active | bool
 
 # A shell the role did not give is never changed silently: the role refuses.
 - name: Refuse an existing account that has a login shell
@@ -179,7 +218,7 @@
       - spool_path_account_passwd.rc == 2 or (spool_path_account_passwd.stdout.split(':') | last) == spool_path_account_nologin
     quiet: true
     fail_msg: The account already exists with a login shell. The role does not change an existing account's shell.
-  when: spool_path_account_present | int > 0
+  when: spool_path_account_active | bool
 
 - name: Create the account with no login shell and no password
   ansible.builtin.user:
@@ -189,7 +228,7 @@
     home: /nonexistent
     shell: '{{ spool_path_account_nologin }}'
     password_lock: true
-  when: spool_path_account_present | int > 0
+  when: spool_path_account_active | bool
 
 - name: Look at the sshd drop-in directory
   ansible.builtin.stat:
@@ -200,7 +239,7 @@
     get_attributes: false
   register: spool_path_account_dropin_dir
   check_mode: false
-  when: spool_path_account_present | int > 0
+  when: spool_path_account_active | bool
 
 - name: Refuse a host without the sshd drop-in directory
   ansible.builtin.assert:
@@ -209,7 +248,7 @@
       - spool_path_account_dropin_dir.stat.isdir
     quiet: true
     fail_msg: The sshd drop-in directory is missing. Is OpenSSH installed on this host?
-  when: spool_path_account_present | int > 0
+  when: spool_path_account_active | bool
 
 - name: Make the directory of the account's key file
   ansible.builtin.file:
@@ -218,7 +257,7 @@
     owner: root
     group: root
     mode: '0755'
-  when: spool_path_account_present | int > 0
+  when: spool_path_account_active | bool
 
 # The key file holds the from address, so no diff is shown (ANS-16) and no checksum is asked for.
 # Both files are written, then the whole sshd configuration is checked with them in place. If sshd
@@ -226,7 +265,7 @@
 # cannot log in, which is the closed state. The check does not run in check mode, so a bad file shows
 # as a change in a plan and fails only at apply (ANS-10).
 - name: Write the account's key and sshd settings, and take them back out if sshd refuses them
-  when: spool_path_account_present | int > 0
+  when: spool_path_account_active | bool
   block:
     - name: Write the account's key with its restrictions
       ansible.builtin.template:
