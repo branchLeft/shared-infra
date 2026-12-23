@@ -290,8 +290,8 @@ What reads this result is a limit, not a feature: see "Named limits".
   pair alone. A host whose Docker made no IPv6 chain is checked
   without it.
 - **The mail range is matched by source, not by bridge.** Each mail spool network is a /29 out
-  of `10.231.204.0/23`, and its bridge's name is not fixed in advance, so a rule on one bridge
-  name would miss the others. The host refuses every packet from the range that does not belong to
+  of `DEFAULT_MAIL_RANGE` in the policy program, and its bridge's name is not fixed in advance, so
+  a rule on one bridge name would miss the others. The host refuses every packet from the range that does not belong to
   a connection already set up, on any bridge. The accept takes ESTABLISHED and RELATED, so it
   also passes replies to connections the host opened itself. The order of the IPv4 `INPUT` rules after a first run
   is: the range's established accept, the range's drop, the bridge's established accept, the
