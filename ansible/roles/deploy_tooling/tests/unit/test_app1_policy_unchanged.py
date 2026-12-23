@@ -2,7 +2,8 @@
 them only through the input the playbook gives.
 
 The digests are pinned here: a change to either file is a change to what app1 runs, and it has to
-be made on purpose, with its digest.
+be made on purpose, with its digest. The program's current change is on purpose: it also refuses
+what the mail range sends to the host, and app1 runs the program too.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ ROLE = Path(__file__).resolve().parents[2]
 FILES = ROLE / "files"
 TEMPLATES = ROLE / "templates"
 
-PROGRAM_SHA256 = "3f5594a9b92a0f151d2325bbeb5f33cff437bf00abc7efd0808a1386d6bf5259"
+PROGRAM_SHA256 = "4f9a47e00cafcc1fddd962192e11bc3581d67fde8d7ba79feba636dd5b4d1600"
 UNIT_SHA256 = "93b11b8a84d62d3102d570f1cf61e412807614b0f8d490e3f4f37367e8796e27"
 ESTATE_DB_HOST = "10.20.1.20"
 TENANT_DB_HOST = "10.20.1.200"

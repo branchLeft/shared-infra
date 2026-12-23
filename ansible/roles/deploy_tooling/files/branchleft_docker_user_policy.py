@@ -3,7 +3,9 @@
 
 Every container's forwarded reach is limited to db1:3306 (skipped on a host that
 is not a Ghost tenant host), and everything a container on the mail spool's
-drain bridge opens is refused, over IPv4 and IPv6. On ops1 alone the published
+drain bridge opens is refused, over IPv4 and IPv6. Over IPv4 the host itself refuses
+every packet from the mail spool's address range that does not belong to a connection
+already set up, whichever bridge it comes in on. On ops1 alone the published
 control-plane ports 8300, 8301, 8302, 8303, 8304 and 8305 are also refused to every source
 but the gateway. Installed as /usr/local/sbin/branchleft-docker-user-policy by
 the deploy_tooling role and re-run at boot by its unit, with no arguments and
@@ -63,6 +65,9 @@ DEFAULT_PROTECTED_PORTS = "8300 8301 8302 8303 8304 8305"
 # can match it. The spool opens no connection of its own, so everything it opens
 # off this bridge is refused.
 DEFAULT_MAIL_SPOOL_BRIDGE = "br-mailspool"
+# The range every mail spool network is a /29 out of, on any bridge. Matched by source, because
+# the spool's bridges are not named in advance: a host rule on one bridge name would miss the rest.
+DEFAULT_MAIL_RANGE = "10.231.204.0/23"
 # The metadata service's own address: the provider's, not the estate's.
 METADATA_ADDRESS = "169.254.169.254"
 
@@ -93,6 +98,7 @@ class Settings:
     protected_address: str
     protected_ports: tuple[str, ...]
     mail_spool_bridge: str
+    mail_range: str
 
 
 def is_address(value: str) -> bool:
@@ -118,6 +124,21 @@ def is_port(value: str) -> bool:
     return PORT_NUMBER.fullmatch(value) is not None and 0 < int(value) < 65536  # noqa: PLR2004
 
 
+def is_mail_range(value: str, subnet: str) -> bool:
+    """Whether a value is a network written as itself, not /0, and clear of the estate.
+
+    A range with host bits set is not the network it names, and a /0 would refuse the whole
+    internet. A range that overlaps the estate's subnet would cut the host off from its own
+    services.
+    """
+    try:
+        network = ipaddress.IPv4Network(value)
+        estate = ipaddress.IPv4Network(subnet)
+    except ValueError:
+        return False
+    return "/" in value and network.prefixlen > 0 and not network.overlaps(estate)
+
+
 def read_settings(environment: Mapping[str, str]) -> Settings:
     """Return the settings, with an unset or empty value taking the estate's own.
 
@@ -134,6 +155,7 @@ def read_settings(environment: Mapping[str, str]) -> Settings:
     gateway_ip = value("GATEWAY_IP", DEFAULT_GATEWAY_PRIVATE_IP)
     protected_address = value("PROTECTED_ADDRESS", DEFAULT_PROTECTED_ADDRESS)
     bridge = value("MAIL_SPOOL_BRIDGE", DEFAULT_MAIL_SPOOL_BRIDGE)
+    mail_range = value("MAIL_RANGE", DEFAULT_MAIL_RANGE)
     no_db = tuple(value("NO_DB_EXCEPTION_ADDRESSES", DEFAULT_NO_DB_EXCEPTION_ADDRESSES).split())
     ports = tuple(value("PROTECTED_PORTS", DEFAULT_PROTECTED_PORTS).split())
     db_host = environment.get(ENVIRONMENT_PREFIX + "DB_HOST")
@@ -144,6 +166,7 @@ def read_settings(environment: Mapping[str, str]) -> Settings:
         ("GATEWAY_IP", gateway_ip, is_address(gateway_ip)),
         ("PROTECTED_ADDRESS", protected_address, is_address(protected_address)),
         ("MAIL_SPOOL_BRIDGE", bridge, BRIDGE_NAME.fullmatch(bridge) is not None),
+        ("MAIL_RANGE", mail_range, is_mail_range(mail_range, subnet)),
         ("DB_HOST", db_host or "", db_host is None or db_host == "" or is_address(db_host)),
         *(("NO_DB_EXCEPTION_ADDRESSES", address, is_address(address)) for address in no_db),
         *(("PROTECTED_PORTS", port, is_port(port)) for port in ports),
@@ -160,6 +183,7 @@ def read_settings(environment: Mapping[str, str]) -> Settings:
         protected_address=protected_address,
         protected_ports=ports,
         mail_spool_bridge=bridge,
+        mail_range=mail_range,
     )
 
 
@@ -293,6 +317,19 @@ def ensure_spool_rules(tool: str, forward_position: int, bridge: str) -> None:
     ensure_rule_at(tool, 1, "INPUT", "-i", bridge, *CONNTRACK_REPLIES)
 
 
+def ensure_mail_range_input(mail_range: str) -> None:
+    """Accept replies from the mail range on the host, and refuse the rest of what it sends.
+
+    The accept goes in first, at the top, and the drop under it. A run that stops between the two
+    leaves an accept with no drop, which cuts nothing; the other order would drop replies until a
+    rerun. Both sit above the bridge pair, so a packet from the range on any bridge is tested here.
+    """
+    accept = ("-s", mail_range, *CONNTRACK_REPLIES)
+    drop = ("-s", mail_range, "-j", "DROP")
+    for position, rule in ((1, accept), (2, drop)):
+        ensure_rule_at("iptables", position, "INPUT", *rule)
+
+
 def apply(settings: Settings) -> None:
     """Check the host is an app host with an iptables DOCKER-USER chain, then insert the rules."""
     # Debian ships no iptables in the cloud image; it arrives as a dependency of docker-ce.
@@ -378,6 +415,7 @@ def apply(settings: Settings) -> None:
             insert(2, *port_drop(settings, port))
 
     ensure_spool_rules("iptables", 2, settings.mail_spool_bridge)
+    ensure_mail_range_input(settings.mail_range)
     ensure_spool_rules("ip6tables", 1, settings.mail_spool_bridge)
     print(f"{PREFIX}: app-host isolation applied in DOCKER-USER")
 

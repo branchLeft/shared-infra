@@ -54,6 +54,9 @@ with open(os.environ["@LOG@"], "a", encoding="utf-8") as handle:
     handle.write(args + "\\n")
 if os.environ.get("FAKE_HANG") and os.environ["FAKE_HANG"] in args:
     os.execvp("sleep", ["sleep", "60"])
+fail = os.environ.get("FAKE_FAIL_INSERT")
+if fail and " -I " in args and fail in args:
+    sys.exit(1)
 if "-S DOCKER-USER" in args:
     sys.exit(int(os.environ.get("@DOCKER_USER_EXIT@", "1")))
 state_path = os.environ.get("FAKE_STATE")
@@ -124,6 +127,12 @@ INPUT_RULES = [
     "-i br-mailspool -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
     "-i br-mailspool -j DROP",
 ]
+# IPv4 INPUT: the mail range's pair sits above the bridge pair.
+MAIL_RANGE_INPUT_RULES = [
+    "-s 10.231.204.0/23 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
+    "-s 10.231.204.0/23 -j DROP",
+]
+IPV4_INPUT_RULES = [*MAIL_RANGE_INPUT_RULES, *INPUT_RULES]
 FORWARD_DROP = "-i br-mailspool ! -o br-mailspool -j DROP"
 PORT_8300 = (
     "-p tcp -m conntrack --ctorigdst 10.20.1.50 --ctorigdstport 8300 ! -s 10.20.1.10 -j DROP"
@@ -242,6 +251,7 @@ class PolicyCase(unittest.TestCase):
         ip6_docker_user_exit: str | None = None,
         ip_exit: str = "0",
         program: Path = PROGRAM,
+        fail_insert: str | None = None,
     ) -> subprocess.CompletedProcess[str]:
         """Run the program as a host would, as a separate process."""
         if drop_iptables:
@@ -256,6 +266,8 @@ class PolicyCase(unittest.TestCase):
             extra["FAKE_ABSENT"] = absent
         if stateful:
             extra["FAKE_STATE"] = str(self.state_path)
+        if fail_insert is not None:
+            extra["FAKE_FAIL_INSERT"] = fail_insert
         env = self.environment(
             addresses,
             docker_user=docker_user,
@@ -313,7 +325,7 @@ class OrderTests(PolicyCase):
         result = self.run_program()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.final_chain_order(), SPOOL_RULES)
-        self.assertEqual(self.final_chain_order("INPUT"), INPUT_RULES)
+        self.assertEqual(self.final_chain_order("INPUT"), IPV4_INPUT_RULES)
 
     def test_a_rerun_on_a_host_with_the_policy_gives_the_same_order_as_a_boot(self) -> None:
         # Only the spool rules are missing: the forward drop must land at position 2,
@@ -390,6 +402,60 @@ class OrderTests(PolicyCase):
         self.assertEqual(len(drops), 2)
         self.assertTrue(any("10.20.1.0/24" in call for call in drops))
         self.assertTrue(any("169.254.169.254" in call for call in drops))
+
+
+class MailRangeTests(PolicyCase):
+    """The host refuses what the mail range sends, except replies, on any bridge."""
+
+    def test_the_range_accept_is_written_before_its_drop(self) -> None:
+        # A stop between the two must leave an accept with no drop, never the other way round.
+        self.run_program()
+        calls = [c for c in self.inserted_into("INPUT") if "10.231.204.0/23" in c]
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(calls[0].endswith("-j ACCEPT"), calls[0])
+        self.assertTrue(calls[1].endswith("-j DROP"), calls[1])
+
+    def test_a_second_run_adds_no_range_rule(self) -> None:
+        first = self.run_program(stateful=True)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        before = len(self.inserted_into("INPUT"))
+        second = self.run_program(stateful=True)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(len(self.inserted_into("INPUT")), before)
+
+    def test_a_run_stopped_before_the_drop_leaves_the_accept_and_no_drop(self) -> None:
+        result = self.run_program(stateful=True, fail_insert="-s 10.231.204.0/23 -j DROP")
+        self.assertNotEqual(result.returncode, 0)
+        rules = json.loads(self.state_path.read_text(encoding="utf-8"))["iptables INPUT"]
+        self.assertEqual(rules[0], MAIL_RANGE_INPUT_RULES[0])
+        self.assertNotIn(MAIL_RANGE_INPUT_RULES[1], rules)
+        self.assertEqual(rules[1:], INPUT_RULES)
+
+    def test_a_range_the_host_is_told_is_the_one_its_rules_name(self) -> None:
+        result = self.run_program(policy_env={"MAIL_RANGE": "10.250.0.0/24"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.inserted_into("INPUT")
+        self.assertEqual(len([c for c in calls if " -s 10.250.0.0/24 " in c]), 2)
+        self.assertFalse(any("10.231.204.0/23" in c for c in calls))
+
+    def test_a_range_that_is_not_usable_is_refused_before_any_rule(self) -> None:
+        for value in (
+            "10.231.204.0",
+            "10.231.204.1/23",
+            "0.0.0.0/0",
+            "10.20.0.0/16",
+            "10.20.1.0/24",
+            "not-a-range",
+        ):
+            with self.subTest(value=value):
+                self.iptables_log.unlink(missing_ok=True)
+                result = self.run_program(policy_env={"MAIL_RANGE": value})
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f"{policy.ENVIRONMENT_PREFIX}MAIL_RANGE", result.stderr)
+                self.assertEqual(self.iptables_calls(), [])
+
+    def test_the_default_range_is_the_mail_spool_range(self) -> None:
+        self.assertEqual(policy.DEFAULT_MAIL_RANGE, "10.231.204.0/23")
 
 
 class IpSixTests(PolicyCase):
@@ -470,16 +536,20 @@ class SpoolBridgeTests(PolicyCase):
         # accepted ahead of the blanket drop for the bridge.
         self.run_program()
         order = self.final_chain_order("INPUT")
-        self.assertEqual(len(order), 2)
-        self.assertIn("--ctstate ESTABLISHED,RELATED -j ACCEPT", order[0])
-        self.assertEqual(order[1], "-i br-mailspool -j DROP")
+        self.assertEqual(len(order), 4)
+        self.assertIn("--ctstate ESTABLISHED,RELATED -j ACCEPT", order[2])
+        self.assertEqual(order[3], "-i br-mailspool -j DROP")
 
     def test_every_spool_rule_matches_the_spool_bridge_interface_alone(self) -> None:
-        # The rules reach into INPUT, so each must name the one interface: an unscoped INPUT
-        # drop would cut the host off.
+        # The rules reach into INPUT, so each must name one interface or the mail range: an
+        # unscoped INPUT drop would cut the host off.
         self.run_program()
         for call in self.inserted_into("INPUT"):
-            self.assertIn("-i br-mailspool", call)
+            if "10.231.204.0/23" in call:
+                self.assertIn(" -s 10.231.204.0/23 ", call)
+                self.assertNotIn(" -i ", call)
+            else:
+                self.assertIn("-i br-mailspool", call)
         for call in self.inserted():
             if "br-mailspool" in call:
                 self.assertIn(" -i br-mailspool", call)
@@ -699,15 +769,16 @@ class VariantTests(PolicyCase):
         result = self.run_program(OPS1_ADDRESSES)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(any("--dport" in call for call in self.inserted()))
-        # 6 as for any host with no db1 exception, plus the six port drops.
-        self.assertEqual(len(self.inserted()), 12)
+        # 8 as for any host with no db1 exception (the mail range's two rules included), plus
+        # the six port drops.
+        self.assertEqual(len(self.inserted()), 14)
 
     def test_explicit_db_host_override_wins_over_self_identification(self) -> None:
         # Self-identification is a default, not a lock.
         result = self.run_program(OPS1_ADDRESSES, policy_env={"DB_HOST": "10.20.1.20"})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(any("10.20.1.20" in call for call in self.inserted()))
-        self.assertEqual(len(self.inserted()), 13)
+        self.assertEqual(len(self.inserted()), 15)
 
     def test_ordinary_app_host_is_not_self_identified_as_non_tenant(self) -> None:
         # app1's own address must not trip the default meant for ops1, or every Ghost tenant
@@ -715,7 +786,7 @@ class VariantTests(PolicyCase):
         result = self.run_program(APP_HOST_ADDRESSES)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(any("10.20.1.20" in call for call in self.inserted()))
-        self.assertEqual(len(self.inserted()), 7)
+        self.assertEqual(len(self.inserted()), 9)
 
     def test_db_host_and_port_are_overridable_for_testing(self) -> None:
         result = self.run_program(policy_env={"DB_HOST": "10.20.1.99", "DB_PORT": "3307"})
@@ -729,7 +800,7 @@ class VariantTests(PolicyCase):
         result = self.run_program(policy_env={"DB_HOST": ""})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(any("--dport" in call for call in self.inserted()))
-        self.assertEqual(len(self.inserted()), 6)
+        self.assertEqual(len(self.inserted()), 8)
         # The two drops and the conntrack accept still land: the host still needs its own
         # reply traffic to work.
         self.assertTrue(any("10.20.1.0/24" in call for call in self.inserted()))
@@ -740,7 +811,7 @@ class VariantTests(PolicyCase):
         result = self.run_program(policy_env={"NO_DB_EXCEPTION_ADDRESSES": "10.20.1.100"})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(any("--dport" in call for call in self.inserted()))
-        self.assertEqual(len(self.inserted()), 6)
+        self.assertEqual(len(self.inserted()), 8)
 
     def test_subnet_is_overridable_for_testing(self) -> None:
         result = self.run_program(policy_env={"SUBNET": "10.30.1.0/24"})
@@ -751,7 +822,8 @@ class VariantTests(PolicyCase):
         result = self.run_program(rule_present=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.inserted(), [])
-        self.assertEqual(len([c for c in self.iptables_calls() if " -C " in c]), 7)
+        # One check per rule the program names: the nine IPv4 rules of an app host with db1.
+        self.assertEqual(len([c for c in self.iptables_calls() if " -C " in c]), 9)
 
     def test_fails_when_a_rule_cannot_be_inserted(self) -> None:
         # A host that half-applied its rules has to exit non-zero rather than print its
@@ -781,7 +853,7 @@ class IdempotenceTests(PolicyCase):
                 self.assertEqual(first.returncode, 0, first.stderr)
                 state = json.loads(self.state_path.read_text(encoding="utf-8"))
                 self.assertEqual(state["iptables DOCKER-USER"], chain)
-                self.assertEqual(state["iptables INPUT"], INPUT_RULES)
+                self.assertEqual(state["iptables INPUT"], IPV4_INPUT_RULES)
                 self.assertEqual(state["ip6tables DOCKER-USER"], [FORWARD_DROP])
                 self.iptables_log.unlink()
                 self.ip6tables_log.unlink()
@@ -996,6 +1068,11 @@ class ProgramFileTests(unittest.TestCase):
             ("DB_HOST", policy.DEFAULT_DB_HOST, policy.is_address),
             ("DB_PORT", policy.DEFAULT_DB_PORT, policy.is_port),
             ("MAIL_SPOOL_BRIDGE", policy.DEFAULT_MAIL_SPOOL_BRIDGE, policy.BRIDGE_NAME.fullmatch),
+            (
+                "MAIL_RANGE",
+                policy.DEFAULT_MAIL_RANGE,
+                lambda value: policy.is_mail_range(value, policy.DEFAULT_SUBNET),
+            ),
         ):
             with self.subTest(name=name):
                 self.assertTrue(check(default))
