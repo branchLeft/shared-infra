@@ -15,6 +15,7 @@ import hashlib
 import re
 import unittest
 from pathlib import Path
+from typing import cast
 
 import jinja2
 import yaml
@@ -28,6 +29,7 @@ NOLOGIN = "/usr/sbin/nologin"
 HOP_SOURCE = "10.20.1.210"
 JUMP_USER = "example-jump"
 OWN_KEY_FILE = "/etc/branchleft/provisioning-controller/ssh/id_ed25519"
+AUTHORIZED_KEYS_FILE = "/etc/ssh/branchleft-tenants-path/authorized_keys"
 NON_MODULE_KEYS = frozenset(
     {
         "name",
@@ -70,12 +72,19 @@ def made_up_key(label: str) -> str:
 
 
 def shipped_row() -> dict[str, object]:
-    """The first row, read from the role's own table."""
+    """The first row, read from the role's own table.
+
+    Raises:
+        ValueError: the table does not hold exactly one row.
+        TypeError: the row is not a mapping.
+    """
     document = yaml.safe_load((ROLE / "vars" / "main.yml").read_text(encoding="utf-8"))
     rows = document["tenants_paths_targets"]
-    assert isinstance(rows, list) and len(rows) == 1
+    if not (isinstance(rows, list) and len(rows) == 1):
+        raise ValueError("table-not-one-row")
     row = rows[0]
-    assert isinstance(row, dict)
+    if not isinstance(row, dict):
+        raise TypeError("row-not-mapping")
     return dict(row)
 
 
@@ -100,7 +109,7 @@ def two_rows() -> list[dict[str, object]]:
 
 
 def environment() -> jinja2.Environment:
-    return jinja2.Environment(
+    return jinja2.Environment(  # noqa: S701 - plain text, not HTML
         undefined=jinja2.StrictUndefined, keep_trailing_newline=True, trim_blocks=True
     )
 
@@ -133,7 +142,7 @@ def drop_in(rows: list[dict[str, object]], host: str) -> str:
         "sshd-drop-in.conf.j2",
         {
             "tenants_paths_user": "tenantspath",
-            "tenants_paths_authorized_keys_file": "/etc/ssh/branchleft-tenants-path/authorized_keys",
+            "tenants_paths_authorized_keys_file": AUTHORIZED_KEYS_FILE,
             "tenants_paths_far_rows": far_rows(rows, host),
             "tenants_paths_nologin": NOLOGIN,
         },
@@ -196,9 +205,14 @@ def task_files() -> list[Path]:
 
 
 def load_tasks(path: Path) -> list[dict[str, object]]:
-    """The tasks of a file, with the tasks inside each block, rescue and always section, at any depth."""
+    """The tasks of a file, including those inside any block, rescue or always section.
+
+    Raises:
+        TypeError: the file is not a list.
+    """
     document = yaml.safe_load(path.read_text(encoding="utf-8"))
-    assert isinstance(document, list)
+    if not isinstance(document, list):
+        raise TypeError(f"not-list:{path}")
     return _nested(document)
 
 
@@ -265,7 +279,8 @@ class RenderedArtifacts(unittest.TestCase):
         exec_line = [line for line in text.splitlines() if line.startswith("ExecStart=")]
         self.assertEqual(
             [
-                "ExecStart=/usr/bin/ssh -F /etc/branchleft/tenants-paths/%i.ssh_config -N -T tenants-target"
+                "ExecStart=/usr/bin/ssh -F /etc/branchleft/tenants-paths/%i.ssh_config "
+                "-N -T tenants-target"
             ],
             exec_line,
         )
@@ -333,7 +348,7 @@ class TaskShape(unittest.TestCase):
             task
             for task in tasks
             if module_of(task) == "ansible.builtin.systemd_service"
-            and "enabled" in task[module_of(task)]
+            and "enabled" in cast(dict[str, object], task[module_of(task)])
         ]
         self.assertEqual(1, len(starts))
         self.assertIn("tenants_paths_enabled", str(starts[0]["when"]))
@@ -380,9 +395,9 @@ class DropInDirectives(unittest.TestCase):
     """The sshd drop-in holds each directive of the role's read-back table, with the same value."""
 
     def test_each_table_entry_is_written_in_the_drop_in(self) -> None:
-        variables = {
+        variables: dict[str, object] = {
             "tenants_paths_user": "tenantspath",
-            "tenants_paths_authorized_keys_file": "/etc/ssh/branchleft-tenants-path/authorized_keys",
+            "tenants_paths_authorized_keys_file": AUTHORIZED_KEYS_FILE,
             "tenants_paths_far_rows": two_rows(),
             "tenants_paths_nologin": NOLOGIN,
         }

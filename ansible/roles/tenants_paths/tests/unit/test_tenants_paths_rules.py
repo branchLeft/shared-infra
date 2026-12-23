@@ -1,8 +1,9 @@
-"""Tests of the role's assert rules, run as the task files write them, and of the task order they rely on.
+"""Tests of the role's assert rules, and of the task order they rely on.
 
-Each rule is an assert task of the role, evaluated by tenants_paths_expressions with the inputs a real run
-gives it. A case that the rule must refuse is a broken input with the rule's own name in the test; the
-good case is the input the role itself writes. The keys are made up and have no private half.
+Each rule is an assert task of the role, run as the task files write it. The expressions
+module evaluates it with the inputs a real run gives. A case the rule must refuse is a broken
+input, named for the rule in the test. The good case is the input the role itself writes.
+The keys are made up and have no private half.
 """
 
 from __future__ import annotations
@@ -166,7 +167,7 @@ class KeyLinesHeldToTheirRows(unittest.TestCase):
     def test_a_line_with_another_key_is_refused(self) -> None:
         self.assertFalse(
             self._passes(
-                self.good.replace(self.rows[0]["public_key"].split(" ")[1], "AAAAother", 1)
+                self.good.replace(str(self.rows[0]["public_key"]).split(" ")[1], "AAAAother", 1)
             )
         )
 
@@ -183,14 +184,19 @@ class KeyLinesHeldToTheirRows(unittest.TestCase):
 
 
 class TableRowAddressesAndPorts(unittest.TestCase):
-    """A row's address is on 10.20.1.0/24, its port a whole number from 1 to 65535 other than 22, and no two rows share both."""
+    """A row's address is on 10.20.1.0/24, its port a whole number from 1 to 65535 but not 22.
+
+    No two rows share both.
+    """
 
     def setUp(self) -> None:
         self.task = expressions.find_task(
             expressions.load_yaml_list(TASKS / "_validate.yml"), "address, port or pair"
         )
-        self.good = expressions.role_variables()["tenants_paths_targets"]
-        self.first = cast(dict[str, Value], cast(list[dict[str, Value]], self.good)[0])
+        self.good = cast(
+            list[dict[str, Value]], expressions.role_variables()["tenants_paths_targets"]
+        )
+        self.first = self.good[0]
 
     def _passes(self, rows: list[dict[str, Value]]) -> bool:
         return expressions.passes(
@@ -285,7 +291,9 @@ class TheArgumentSpecNamesTheSwitch(unittest.TestCase):
 
 
 class TheConfigDirectoryIsMadeFirst(unittest.TestCase):
-    """The ssh config directory exists before any row writes into it, and only the path account can enter it."""
+    """The ssh config directory exists before any row writes into it, and only the path account
+    can enter it.
+    """
 
     def test_it_is_made_after_the_account_and_before_the_rows(self) -> None:
         names = [
@@ -311,7 +319,9 @@ class TheConfigDirectoryIsMadeFirst(unittest.TestCase):
 
 
 class TheFarHalfKeepsItsFilesAndRollsBack(unittest.TestCase):
-    """The far half reads the files it replaces before it writes, and puts them back when sshd refuses the new ones."""
+    """The far half reads the files it replaces before it writes, and puts them back when sshd
+    refuses the new ones.
+    """
 
     def test_the_previous_files_are_kept_before_the_block_writes_anything(self) -> None:
         names = [
@@ -327,7 +337,7 @@ class TheFarHalfKeepsItsFilesAndRollsBack(unittest.TestCase):
         includes = [str(item.get("ansible.builtin.include_tasks", "")) for item in rescue]
         self.assertIn("_far_rollback.yml", includes)
         failures = [
-            str(item.get("ansible.builtin.fail", {}).get("msg", ""))
+            str(cast(dict[str, Value], item["ansible.builtin.fail"]).get("msg", ""))
             for item in rescue
             if "ansible.builtin.fail" in item
         ]
@@ -361,7 +371,7 @@ def task_names(path: Path) -> list[str]:
 
 
 class TheStaleRowsAreFoundByFileName(unittest.TestCase):
-    """The installed rows the switch does not name are taken from the files on the host, not the table."""
+    """The installed rows the switch does not name come from the host's files, not the table."""
 
     def setUp(self) -> None:
         self.task = expressions.find_task(
@@ -402,7 +412,9 @@ class TheStaleRowsAreFoundByFileName(unittest.TestCase):
 
 
 class TheTurnOffOrder(unittest.TestCase):
-    """A row is stopped before it is disabled and before its files go; a far host's files go before its account."""
+    """A row is stopped before it is disabled and before its files go; a far host's files go
+    before its account.
+    """
 
     def test_ops1_turns_off_before_it_writes_the_rows(self) -> None:
         names = task_names(TASKS / "_ops1.yml")

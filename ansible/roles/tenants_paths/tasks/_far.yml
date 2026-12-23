@@ -211,7 +211,8 @@
           vars:
             tenants_paths_keys_lines: '{{ (tenants_paths_keys_on_disk.content | b64decode).splitlines() }}'
             tenants_paths_expected_key_line: >-
-              restrict,port-forwarding,permitopen="{{ item.address }}:{{ item.port }}",from="{{ tenants_paths_hop_source }}",command="{{ tenants_paths_nologin }}"
+              {{ 'restrict,port-forwarding,permitopen="' ~ item.address ~ ':' ~ item.port ~ '",'
+              ~ 'from="' ~ tenants_paths_hop_source ~ '",command="' ~ tenants_paths_nologin ~ '"' }}
               {{ item.public_key.split(' ')[0] }} {{ item.public_key.split(' ')[1] }}
 
       rescue:

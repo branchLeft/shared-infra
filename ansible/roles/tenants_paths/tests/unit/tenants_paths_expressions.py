@@ -1,8 +1,9 @@
 """Evaluates the role's own Ansible expressions with jinja2, for the unit tests.
 
-The assert tasks, loops and variables are read from the role's task files and run as written. Only the
-filters and tests the role's rules use are supplied, with the meaning Ansible gives them. Anything else
-is an error, so a rule that starts to rely on another filter fails loudly instead of passing.
+The assert tasks, loops and variables are read from the role's task files and run as written.
+Only the filters and tests the role's rules use are supplied, with the meaning Ansible gives them.
+Anything else is an error, so a rule that starts to rely on another filter fails loudly
+instead of passing.
 """
 
 from __future__ import annotations
@@ -68,7 +69,7 @@ def _basename(value: str) -> str:
 
 def environment() -> jinja2.Environment:
     """A strict jinja2 environment with the Ansible filters and tests the role uses."""
-    env = jinja2.Environment(undefined=jinja2.StrictUndefined)
+    env = jinja2.Environment(undefined=jinja2.StrictUndefined)  # noqa: S701 - an expression, not HTML
     env.tests["match"] = _match
     env.tests["search"] = _search
     env.filters.update(
@@ -89,14 +90,14 @@ def environment() -> jinja2.Environment:
 def load_yaml_mapping(path: Path) -> dict[str, Value]:
     document = cast(object, yaml.safe_load(path.read_text(encoding="utf-8")))
     if not isinstance(document, dict):
-        raise TypeError(f"{path} is not a mapping")
+        raise TypeError(f"not-mapping:{path}")
     return cast(dict[str, Value], document)
 
 
 def load_yaml_list(path: Path) -> list[dict[str, Value]]:
     document = cast(object, yaml.safe_load(path.read_text(encoding="utf-8")))
     if not isinstance(document, list):
-        raise TypeError(f"{path} is not a list")
+        raise TypeError(f"not-list:{path}")
     return [cast(dict[str, Value], task) for task in document if isinstance(task, dict)]
 
 
@@ -127,7 +128,7 @@ def _render_tree(value: Value, env: jinja2.Environment, context: Context) -> Val
 
 def role_variables(overrides: Context | None = None) -> Context:
     """The role's defaults and constants, with the templated values rendered as Ansible would."""
-    env = jinja2.Environment(undefined=jinja2.Undefined)
+    env = jinja2.Environment(undefined=jinja2.Undefined)  # noqa: S701 - plain text, not HTML
     raw: Context = {}
     raw.update(load_yaml_mapping(ROLE / "defaults" / "main.yml"))
     raw.update(load_yaml_mapping(ROLE / "vars" / "main.yml"))
@@ -140,7 +141,11 @@ def role_variables(overrides: Context | None = None) -> Context:
 
 
 def find_task(tasks: list[dict[str, Value]], fragment: str) -> dict[str, Value]:
-    """The first task, at any depth of block, whose name holds the fragment."""
+    """The first task, at any depth of block, whose name holds the fragment.
+
+    Raises:
+        LookupError: no task at any depth holds the fragment.
+    """
     for task in tasks:
         if fragment in str(task.get("name", "")):
             return task
@@ -188,7 +193,7 @@ def loop_items(env: jinja2.Environment, task: dict[str, Value], context: Context
         return [None]
     values = value_of(env, loop, context)
     if not isinstance(values, Iterable) or isinstance(values, str):
-        raise TypeError("a loop is not a list")
+        raise TypeError("loop-not-list")
     return list(values)
 
 
@@ -200,11 +205,14 @@ def assertion_results(task: dict[str, Value], context: Context) -> Iterator[Valu
     """Each `that` expression of an assert task, for each loop item, in order, one at a time.
 
     Ansible stops at the first condition that does not hold, so a later one may rely on it.
+
+    Raises:
+        TypeError: the task is not an assert.
     """
     env = environment()
     assertion = task.get("ansible.builtin.assert")
     if not isinstance(assertion, dict):
-        raise TypeError("the task is not an assert")
+        raise TypeError("not-an-assert")
     expressions = cast(list[str], cast(dict[str, Value], assertion)["that"])
     for item in loop_items(env, task, context):
         local: Context = {**context, "item": item}
@@ -214,10 +222,14 @@ def assertion_results(task: dict[str, Value], context: Context) -> Iterator[Valu
 
 
 def set_fact_value(task: dict[str, Value], name: str, context: Context) -> Value:
-    """The value a set_fact task gives one of its facts."""
+    """The value a set_fact task gives one of its facts.
+
+    Raises:
+        TypeError: the task is not a set_fact.
+    """
     facts = task.get("ansible.builtin.set_fact")
     if not isinstance(facts, dict):
-        raise TypeError("the task is not a set_fact")
+        raise TypeError("not-a-set-fact")
     return value_of(environment(), cast(dict[str, Value], facts)[name], context)
 
 
@@ -237,7 +249,7 @@ def made_up_key(label: str) -> str:
 
 def render_template(name: str, context: Context) -> str:
     """A template of the role, rendered with the settings Ansible uses for templates."""
-    env = jinja2.Environment(
+    env = jinja2.Environment(  # noqa: S701 - plain text, not HTML
         undefined=jinja2.StrictUndefined, keep_trailing_newline=True, trim_blocks=True
     )
     source = (ROLE / "templates" / name).read_text(encoding="utf-8")

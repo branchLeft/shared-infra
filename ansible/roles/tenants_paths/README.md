@@ -7,10 +7,10 @@ passes.
 
 One role, two halves, chosen by the host's name in the play (`enrolled_host`):
 
-| Host | Half | What it does |
-| ---- | ---- | ------------ |
-| `ops1` | `tasks/_ops1.yml` | Makes the path account, installs the template unit, and for each enabled row writes its ssh config and pinned host keys and starts its instance. |
-| a far host named by a row (`far_host`) | `tasks/_far.yml` | Writes one restricted key line per row that has a public key, and one sshd drop-in. Checks, reloads and reads sshd back. |
+| Host                                   | Half              | What it does                                                                                                                                     |
+| -------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `ops1`                                 | `tasks/_ops1.yml` | Makes the path account, installs the template unit, and for each enabled row writes its ssh config and pinned host keys and starts its instance. |
+| a far host named by a row (`far_host`) | `tasks/_far.yml`  | Writes one restricted key line per row that has a public key, and one sshd drop-in. Checks, reloads and reads sshd back.                         |
 
 Any other host name stops the run with `TENANTS_PATHS_HOST_NOT_ENROLLED`. The jump host has no half here.
 
@@ -24,12 +24,12 @@ The table `tenants_paths_targets` in `vars/main.yml` holds one row per target. A
 row and nothing else. The switch is `tenants_paths_enabled` in `defaults/main.yml`: the list of row names
 whose unit ops1 runs, `[]` by default. A name that is no row is refused.
 
-| Input | Where | What it is |
-| ----- | ----- | ---------- |
-| `tenants_paths_targets` | `vars/main.yml` | The rows: `name`, `far_host`, `address`, `port`, `listen`, `host_key_var`, `public_key`, `private_key_file`. |
-| `tenants_paths_enabled` | `defaults/main.yml` | The row names to run. Set in `ansible/owner_vars/ops1.yml`. |
-| `tenants_paths_jump_user` | `defaults/main.yml` | The jump account's name, from the host input `provisioning_controller_host_edget_jump_user`. Never printed. |
-| `tenants_paths_jump_host_key` | `defaults/main.yml` | The jump host's public host key, from the variable the provisioning controller already loads. |
+| Input                         | Where               | What it is                                                                                                   |
+| ----------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `tenants_paths_targets`       | `vars/main.yml`     | The rows: `name`, `far_host`, `address`, `port`, `listen`, `host_key_var`, `public_key`, `private_key_file`. |
+| `tenants_paths_enabled`       | `defaults/main.yml` | The row names to run. Set in `ansible/owner_vars/ops1.yml`.                                                  |
+| `tenants_paths_jump_user`     | `defaults/main.yml` | The jump account's name, from the host input `provisioning_controller_host_edget_jump_user`. Never printed.  |
+| `tenants_paths_jump_host_key` | `defaults/main.yml` | The jump host's public host key, from the variable the provisioning controller already loads.                |
 
 `public_key` is public and empty until the far end is ready; empty means that far end holds no key line.
 `private_key_file` is required: the key's path on ops1, made by `tunnel_keys`. The role never reads it;
