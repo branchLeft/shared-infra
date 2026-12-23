@@ -299,6 +299,8 @@ LOOK_UNIT_STATES: Final = frozenset(
 # key type and the key of the first line are printed; the comment is dropped.
 LOOK_SSH_PUBLIC_KEY_PATHS: Final = frozenset(
     {
+        # The public half of a tunnel key made on ops1, for a tunnel to a private host.
+        "/etc/branchleft/tunnel-keys/tenants-db/id_ed25519.pub",
         "/etc/branchleft/provisioning-controller/ssh.pub",
         "/etc/branchleft/broker-tunnel/id_ed25519.pub",
         "/etc/ssh/ssh_host_ed25519_key.pub",

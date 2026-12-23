@@ -69,6 +69,7 @@
 /ansible/roles/host_baseline/                                @branchLeft/branchleft-admin
 /ansible/roles/pull_trigger/                                 @branchLeft/branchleft-admin
 /ansible/roles/tunnel_account/                               @branchLeft/branchleft-admin
+/ansible/roles/tunnel_keys/                                  @branchLeft/branchleft-admin
 /ansible/service_register.yml                                @branchLeft/branchleft-admin
 /ansible/tools/service_register.py                           @branchLeft/branchleft-admin
 /ansible/trust/                                              @branchLeft/branchleft-admin
@@ -97,6 +98,7 @@ branchleft-verify-image*                                     @branchLeft/branchl
 /ansible/roles/host_baseline/**/*.md
 /ansible/roles/pull_trigger/**/*.md
 /ansible/roles/tunnel_account/**/*.md
+/ansible/roles/tunnel_keys/**/*.md
 /ansible/trust/**/*.md
 /hetzner/dns/**/*.md
 /mail/**/*.md

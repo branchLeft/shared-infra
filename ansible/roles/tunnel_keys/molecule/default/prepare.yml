@@ -1,0 +1,40 @@
+---
+# Test scaffolding, not role tasks. host_inputs makes /etc/branchleft first on ops1; this
+# stands in for it.
+- name: Prepare
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Make /etc/branchleft as host_inputs does
+      ansible.builtin.file:
+        path: /etc/branchleft
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    # The role makes the keypairs with the host's own ssh-keygen, which ops1 has.
+    - name: Install ssh-keygen, as ops1 has it
+      ansible.builtin.apt:
+        name: openssh-client
+        update_cache: true
+        cache_valid_time: 3600
+
+    # A check run on a fresh host: the role must report what it would do, change nothing and
+    # not fail. The directory it would make must not exist afterwards.
+    - name: Run the role in check mode on a fresh host
+      ansible.builtin.include_role:
+        name: branchleft.tunnel_keys
+      check_mode: true
+
+    - name: Look for the tunnel keys' directory after the check run
+      ansible.builtin.stat:
+        path: /etc/branchleft/tunnel-keys
+      register: tunnel_keys_after_check
+
+    - name: Require that the check run made nothing
+      ansible.builtin.assert:
+        that:
+          - not tunnel_keys_after_check.stat.exists
+        quiet: true
+        fail_msg: A check run on a fresh host made /etc/branchleft/tunnel-keys.

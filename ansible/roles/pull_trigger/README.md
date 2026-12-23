@@ -593,6 +593,10 @@ the status page writes, which is public by design. A unit's reply that is not a 
 is `unknown`, and the text is dropped. The whole look has 120 seconds, a unit 10 and a `GET` 5,
 and a stop request ends it (`skipped-time`).
 
+The same `ssh_public_key` kind also reads `/etc/branchleft/tunnel-keys/tenants-db/id_ed25519.pub`,
+the public half of a tunnel key ops1 makes once, for a tunnel to a private host added later. The
+private half beside it is never on the list, and a request for it is refused.
+
 How an agent uses it: add a fact for the issue to `ansible/tools/look/facts.json` in the change
 that delivers the behaviour (or in a later one), merge it like any change, wait for the gated
 delivery of that commit, then read the next plan or nightly drift run's job summary at a commit

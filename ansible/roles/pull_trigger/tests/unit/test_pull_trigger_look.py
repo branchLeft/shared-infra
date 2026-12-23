@@ -1278,6 +1278,7 @@ class SshPublicKeyTests(unittest.TestCase):
         self.assertEqual(
             frozenset(
                 {
+                    "/etc/branchleft/tunnel-keys/tenants-db/id_ed25519.pub",
                     "/etc/branchleft/provisioning-controller/ssh.pub",
                     "/etc/branchleft/broker-tunnel/id_ed25519.pub",
                     "/etc/ssh/ssh_host_ed25519_key.pub",
