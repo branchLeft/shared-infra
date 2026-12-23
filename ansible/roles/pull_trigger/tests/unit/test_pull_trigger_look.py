@@ -1358,8 +1358,9 @@ class SshPublicKeyTests(unittest.TestCase):
                 self.assertEqual(f"ansible/playbooks/{host}.yml", declared[0].playbook)
                 self.assertEqual("/etc/ssh/ssh_host_ed25519_key.pub", declared[0].path)
         keyed = [f for f in facts if f.kind is trigger.LookKind.SSH_PUBLIC_KEY]
-        # The eight host keys, the provisioning controller's key and ops1's broker tunnel key.
-        self.assertEqual(len(hosts) + 2, len(keyed))
+        # The eight host keys, the provisioning controller's key, ops1's broker tunnel key and
+        # ops1's key for a tunnel to a private host.
+        self.assertEqual(len(hosts) + 3, len(keyed))
 
 
 UPTIME_FACT = {
