@@ -242,6 +242,7 @@ class CollectorGateTests(unittest.TestCase):
             prefix + "set MtaStageAuth.mustMatchSender",
             prefix + "created the account info@example.test",
             prefix + "created the credential for info@example.test, recorded under 'x'",
+            prefix + "restarted stalwart to finish an earlier run's changes",
         ):
             self.assertIsNotNone(pattern.match(line), line)
         for line in (

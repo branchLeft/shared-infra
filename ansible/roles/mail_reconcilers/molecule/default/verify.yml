@@ -33,8 +33,19 @@
         Account:
           a1: { id: a1, name: info, domainId: d1 }
           a2: { id: a2, name: blog, domainId: d1 }
+      # The collector's new version refuses unless the sites domain, its key and the shipped
+      # signing rule are already held; the rule is Stalwart's shipped default expression.
       collector:
-        Domain: { d2: { id: d2, name: trypublicpress.co.uk } }
+        Domain:
+          d2: { id: d2, name: trypublicpress.co.uk }
+          d4: { id: d4, name: sites.publicpress.co.uk, dkimManagement: { '@type': Manual } }
+        DkimSignature:
+          k4: { id: k4, '@type': Dkim1RsaSha256, domainId: d4, selector: bl, stage: active, publicKey: THROWAWAYPUBLICHALF0123456789abcdefABCDEF }
+        SenderAuth:
+          singleton: { id: singleton, dkimSignDomain: { match: { '0': { if: 'is_local_domain(sender_domain) && !is_empty(authenticated_as)', then: sender_domain } }, else: 'false' } }
+      sites:
+        Domain: { d3: { id: d3, name: sites.publicpress.co.uk, dkimManagement: { '@type': Manual } } }
+        DkimSignature: { k3: { id: k3, '@type': Dkim1RsaSha256, domainId: d3, selector: bl, stage: active, publicKey: THROWAWAYPUBLICHALF0123456789abcdefABCDEF } }
     verify_labels:
       website: info-website-submission
       blog: blog-ghost-smtp
@@ -50,6 +61,11 @@
       file_list: 'REFUSED: mail_reconcilers_credential_files is not the role'
       bootstrap: 'REFUSED: Stalwart is in bootstrap mode, so configure would finish the bootstrap'
       untold: 'REFUSED: whether Stalwart is in bootstrap mode could not be told'
+      sites_refused: 'REFUSED: the sites_key program did not answer'
+      unreachable: 'provision_sending_domain: could not reach the Stalwart API'
+    # The sites_key key the stand-in answers with, and the one line a run prints for it.
+    verify_sites_public: THROWAWAYPUBLICHALF0123456789abcdefABCDEF
+    verify_sites_line: 'bl._domainkey.sites.publicpress.co.uk. 3600 IN TXT'
     # Cases: tag (or tags), the step and credential sent with -e, and what to expect.
     verify_guard_cases:
       - { name: no confirmation, tag: collector, text: tripwire }
@@ -311,6 +327,290 @@
               - (mail_reconcilers_verify_calls | map(attribute='jmap') | list).index('x:MtaStageMail/set') > 3
             quiet: true
             fail_msg: The real run did not store the scope once, restart once and create one credential after the dry run.
+
+    # 6b. The sites_key switch, through a plain apply. Both switches off makes nothing; on
+    # makes the one domain and key and prints the one DNS line; a second run changes nothing;
+    # check mode calls nothing; a failing API refuses and leaves what was there; a step
+    # request runs none of it; the private key sent is in no output and no log.
+    - name: The sites_key switch
+      when: verify_sections | length == 0 or 'sites' in verify_sections
+      block:
+        - name: Reset with no domain, and run a plain apply with both switches off
+          ansible.builtin.include_tasks: tasks/reset.yml
+          vars:
+            reset_files: '{{ verify_file_sets.admin }}'
+            reset_state: '{{ verify_states.none }}'
+
+        - name: Run a plain apply with both switches off
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: both switches off
+            plain_extra: { mail_reconcilers_sites_key_enabled: false, mail_reconcilers_collector_enabled: false }
+
+        - name: Read the stand-in's calls
+          ansible.builtin.include_tasks: tasks/calls.yml
+
+        - name: Assert both switches off finished clean, made no call and printed no DNS line
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - mail_reconcilers_verify_calls | length == 0
+              - "'DNS LINE TO PUBLISH' not in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)"
+            quiet: true
+            fail_msg: With both switches off a plain apply did not finish clean, made a call, or printed a DNS line.
+
+        - name: Reset with no domain, and run a plain apply with sites_key on
+          ansible.builtin.include_tasks: tasks/reset.yml
+          vars:
+            reset_files: '{{ verify_file_sets.admin }}'
+            reset_state: '{{ verify_states.none }}'
+
+        - name: Run a plain apply with sites_key on
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: sites_key on, no domain
+            plain_extra: { mail_reconcilers_sites_key_enabled: true, mail_reconcilers_collector_enabled: false }
+
+        - name: Read the stand-in's calls
+          ansible.builtin.include_tasks: tasks/calls.yml
+
+        - name: Keep the first run's output and calls, the state it left, and the private key it sent
+          ansible.builtin.set_fact:
+            sites_first_out: '{{ mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr }}'
+            sites_first_calls: '{{ mail_reconcilers_verify_calls }}'
+          no_log: true
+
+        - name: Look at the state the first run left
+          ansible.builtin.slurp:
+            src: /var/tmp/stand-in/state.json
+          register: mail_reconcilers_verify_sites_state
+
+        - name: Look at the private key the stand-in was sent
+          ansible.builtin.slurp:
+            src: /var/tmp/stand-in/sent-key
+          register: mail_reconcilers_verify_sites_sent
+          no_log: true
+
+        - name: Hold one line of that private key as a needle
+          ansible.builtin.set_fact:
+            verify_sites_needle: '{{ (mail_reconcilers_verify_sites_sent.content | ansible.builtin.b64decode).splitlines()[5] }}'
+          no_log: true
+
+        - name: Assert the first run made one domain and one key, and printed the one DNS line
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - "sites_first_out is search('DNS LINE TO PUBLISH: ')"
+              - "sites_first_out | regex_findall('DNS LINE TO PUBLISH: ') | length == 1"
+              - verify_sites_line in sites_first_out
+              - sites_first_calls | map(attribute='jmap') | select('search', '/set$') | list == ['x:Domain/set', 'x:DkimSignature/set']
+              - (mail_reconcilers_verify_sites_state.content | ansible.builtin.b64decode | from_json).Domain.values() | selectattr('name', 'eq', 'sites.publicpress.co.uk') | list | length == 1
+              - (mail_reconcilers_verify_sites_state.content | ansible.builtin.b64decode | from_json).DkimSignature | length == 1
+            quiet: true
+            fail_msg: The first sites_key run did not make one domain and one key, or did not print the one DNS line.
+          no_log: true
+
+        - name: Assert the private key the program sent is in no output of the run
+          ansible.builtin.assert:
+            that:
+              - verify_sites_needle not in sites_first_out
+            quiet: true
+            fail_msg: The private key the program sent appeared in the output of the run.
+          no_log: true
+
+        - name: Write the private key's needle to a file on the controller
+          ansible.builtin.copy:
+            content: "{{ verify_sites_needle }}\n"
+            dest: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/sites_needle.txt"
+            mode: '0600'
+          delegate_to: localhost
+          no_log: true
+
+        - name: Search the controller's log of every run for the private key's needle
+          ansible.builtin.command:
+            argv:
+              - grep
+              - -c
+              - -F
+              - -f
+              - "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/sites_needle.txt"
+              - "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/ansible.log"
+          delegate_to: localhost
+          register: mail_reconcilers_verify_sites_log
+          changed_when: false
+          failed_when: mail_reconcilers_verify_sites_log.rc not in [0, 1]
+          no_log: true
+
+        - name: Assert no line of the log holds the private key
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_sites_log.rc == 1
+            quiet: true
+            fail_msg: The private key the program sent is in the log of the run.
+          no_log: true
+
+        - name: Run the plain apply with sites_key on again, with no reset
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: sites_key on, second run
+            plain_extra: { mail_reconcilers_sites_key_enabled: true, mail_reconcilers_collector_enabled: false }
+
+        - name: Read the stand-in's calls, which now include the second run's
+          ansible.builtin.include_tasks: tasks/calls.yml
+
+        - name: Assert the second run changed nothing, wrote nothing and printed the same DNS line
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - "'changed=0' in mail_reconcilers_verify_plain.stdout"
+              - "'failed=0' in mail_reconcilers_verify_plain.stdout"
+              - "(mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr) | regex_findall('DNS LINE TO PUBLISH: ') | length == 1"
+              - verify_sites_line in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)
+              - mail_reconcilers_verify_calls | length == (sites_first_calls | length) + 2
+              - mail_reconcilers_verify_calls | map(attribute='jmap') | select('search', '/set$') | list | length == 2
+            quiet: true
+            fail_msg: The second sites_key run changed something, wrote, or did not print the same DNS line.
+
+        - name: Reset with no domain, and run a plain check-mode apply with sites_key on
+          ansible.builtin.include_tasks: tasks/reset.yml
+          vars:
+            reset_files: '{{ verify_file_sets.admin }}'
+            reset_state: '{{ verify_states.none }}'
+
+        - name: Run a plain check-mode apply with sites_key on
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: sites_key on in check mode
+            plain_extra: { mail_reconcilers_sites_key_enabled: true, mail_reconcilers_collector_enabled: false }
+            plain_check: true
+
+        - name: Read the stand-in's calls
+          ansible.builtin.include_tasks: tasks/calls.yml
+
+        - name: Look at the state after the check-mode run
+          ansible.builtin.slurp:
+            src: /var/tmp/stand-in/state.json
+          register: mail_reconcilers_verify_check_state
+
+        - name: Assert check mode made no call, wrote nothing, and said what a real run would do
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - mail_reconcilers_verify_calls | length == 0
+              - (mail_reconcilers_verify_check_state.content | ansible.builtin.b64decode | from_json) == {}
+              - "'sites_key: a real run would make' in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)"
+            quiet: true
+            fail_msg: Check mode with sites_key on made a call, wrote state, or did not say what a real run would do.
+
+        - name: Reset with the sites domain and its key present, and make the stand-in refuse every request
+          ansible.builtin.include_tasks: tasks/reset.yml
+          vars:
+            reset_files: '{{ verify_file_sets.admin }}'
+            reset_state: '{{ verify_states.sites }}'
+
+        - name: Make the stand-in answer every request with a 500
+          ansible.builtin.copy:
+            content: 'unavailable'
+            dest: /var/tmp/stand-in/fail
+            owner: root
+            group: root
+            mode: '0644'
+
+        - name: Run a plain apply with sites_key on while the API fails
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: sites_key on while the API fails
+            plain_extra: { mail_reconcilers_sites_key_enabled: true, mail_reconcilers_collector_enabled: false }
+
+        - name: Read the stand-in's calls
+          ansible.builtin.include_tasks: tasks/calls.yml
+
+        - name: Look for a call to docker
+          ansible.builtin.stat:
+            path: /var/tmp/stand-in/docker.calls
+          register: mail_reconcilers_verify_sites_docker
+
+        - name: Look at the state the failing run left
+          ansible.builtin.slurp:
+            src: /var/tmp/stand-in/state.json
+          register: mail_reconcilers_verify_fail_state
+
+        - name: Assert a failing API refused at the read, wrote nothing, and left the domain and key
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc != 0
+              - verify_texts.sites_refused in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)
+              - verify_texts.unreachable in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)
+              - mail_reconcilers_verify_calls | length == 1
+              - mail_reconcilers_verify_calls[0].jmap == 'x:Domain/get'
+              - not mail_reconcilers_verify_sites_docker.stat.exists
+              - (mail_reconcilers_verify_fail_state.content | ansible.builtin.b64decode | from_json) == verify_states.sites
+            quiet: true
+            fail_msg: A failing API did not refuse at the read, or wrote, called docker, or changed the domain and key.
+
+        - name: Reset with no domain, the API answering, before the step request
+          ansible.builtin.include_tasks: tasks/reset.yml
+          vars:
+            reset_files: '{{ verify_file_sets.admin }}'
+            reset_state: '{{ verify_states.none }}'
+
+        - name: Request a step with sites_key on, so the switch must run nothing
+          ansible.builtin.include_tasks: tasks/ask.yml
+          vars:
+            ask_name: the collector step with sites_key on
+            ask_tags: mail_reconcilers_collector
+            ask_extra: { mail_reconcilers_step: collector, mail_reconcilers_sites_key_enabled: true }
+
+        - name: Read the stand-in's calls
+          ansible.builtin.include_tasks: tasks/calls.yml
+
+        - name: Assert the step request ran no sites_key call and printed no DNS line
+          ansible.builtin.assert:
+            that:
+              - "'DNS LINE TO PUBLISH' not in (mail_reconcilers_verify_ask.stdout ~ mail_reconcilers_verify_ask.stderr)"
+              - mail_reconcilers_verify_calls | map(attribute='jmap') | select('search', 'Domain/set|DkimSignature/set') | list | length == 0
+            quiet: true
+            fail_msg: A step request ran the sites_key switch.
+
+        # Collector on twice: the second run reports nothing changed.
+        - name: Reset with the collector's domain, sites domain and signing rule present
+          ansible.builtin.include_tasks: tasks/reset.yml
+          vars:
+            reset_files: '{{ verify_file_sets.admin }}'
+            reset_state: '{{ verify_states.collector }}'
+
+        - name: Run a plain apply with the collector switch on
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: collector on, first run
+            plain_extra: { mail_reconcilers_sites_key_enabled: false, mail_reconcilers_collector_enabled: true }
+
+        - name: Run a plain apply with the collector switch on, again
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: collector on, second run
+            plain_extra: { mail_reconcilers_sites_key_enabled: false, mail_reconcilers_collector_enabled: true }
+
+        - name: Assert the collector's second run finished clean and changed nothing
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - "'changed=0' in mail_reconcilers_verify_plain.stdout"
+              - "'failed=0' in mail_reconcilers_verify_plain.stdout"
+            quiet: true
+            fail_msg: The collector switch's second run did not finish clean with nothing changed.
+
+        - name: Look for the restart-owed marker the collector leaves only when a restart failed
+          ansible.builtin.stat:
+            path: /root/.stalwart-collector-restart-owed
+          register: mail_reconcilers_verify_owed
+
+        - name: Assert a good collector run left no restart owed
+          ansible.builtin.assert:
+            that:
+              - not mail_reconcilers_verify_owed.stat.exists
+            quiet: true
+            fail_msg: A good collector run left the restart-owed marker behind.
 
     # 7. A failing call's body, which the programs echo, reaches no output.
     - name: The leak control

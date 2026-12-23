@@ -41,7 +41,7 @@
     fail_msg: >-
       REFUSED: the sites_key program did not answer with the one record for
       {{ mail_reconcilers_sites_key_domain }} (exit {{ mail_reconcilers_run.rc }}). The program's
-      output is withheld; nothing else in the run was changed by this switch.
+      output is withheld except its refusal lines: {{ mail_reconcilers_shown_lines }}
   when: not ansible_check_mode
 
 # The one record is held whole: its name, its type, and a value that ends where the key ends.
