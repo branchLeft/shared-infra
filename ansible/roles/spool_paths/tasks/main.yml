@@ -98,6 +98,23 @@
 
 # --- The directory and the unit. Both are harmless with no path: the directory is where the owner
 # places keys, and a template unit with no instance does nothing.
+- name: Look at the role's directory without following a link
+  ansible.builtin.stat:
+    path: '{{ spool_paths_dir }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: spool_paths_dir_stat
+  check_mode: false
+
+- name: Refuse the role's directory when it is anything but a real directory or missing
+  ansible.builtin.assert:
+    that:
+      - not spool_paths_dir_stat.stat.exists or (spool_paths_dir_stat.stat.isdir and not spool_paths_dir_stat.stat.islnk)
+    quiet: true
+    fail_msg: The role's directory is a link or another kind of file. The role does not replace it.
+
 - name: Make the role's directory, closed to everyone but root
   ansible.builtin.file:
     path: '{{ spool_paths_dir }}'
@@ -106,20 +123,16 @@
     group: root
     mode: '{{ spool_paths_dir_mode }}'
 
-# The keypair of each keyed host, made once and never replaced: regenerate is never, so a key that
-# is already there is left alone and never shown. Its public half is the only part another host is
-# given. Under --check it makes nothing and reports that it would. The key's path is the same one
-# the unit reads, so a made key starts nothing: the start list below leaves out a key made in this
-# run, and a later run starts the path.
+# The key pair of each keyed host is made once and never replaced by the path_key module (library/):
+# a key that is already there keeps its bytes, and only its owner, mode and public half are
+# corrected. The module runs in check mode too and then reports what it would do. Its state is
+# made only when this run made the pair. Nothing of the key is shown (no_log, diff false).
 - name: Make the keypair of each keyed host on this host, once
-  community.crypto.openssh_keypair:
+  path_key:
     path: '{{ spool_paths_dir }}/{{ item }}{{ spool_paths_key_suffix }}'
-    type: ed25519
     comment: '{{ spool_paths_keyed_comment }}'
-    owner: root
-    group: root
-    mode: '0600'
-    regenerate: never
+    uid: 0
+    gid: 0
   loop: '{{ spool_paths_keyed_hosts }}'
   loop_control:
     label: '{{ item }}'
@@ -133,7 +146,7 @@
   loop: '{{ spool_paths_keys_made.results }}'
   loop_control:
     label: '{{ item.item }}'
-  when: ansible_check_mode and item.changed
+  when: ansible_check_mode and item.state == 'would-make'
 
 - name: Install the path unit
   ansible.builtin.copy:
@@ -314,7 +327,7 @@
       {%- set own = (path.slug ~ spool_paths_key_suffix) in names -%}
       {%- set jump_files = (path.slug ~ spool_paths_jump_key_suffix) in names and (path.slug ~ spool_paths_jump_user_suffix) in names -%}
       {%- set hop = (not path.jump) or (path.slug in spool_paths_keyed_hosts) or jump_files -%}
-      {%- set made = path.slug in (spool_paths_keys_made.results | selectattr('changed') | map(attribute='item') | list) -%}
+      {%- set made = path.slug in (spool_paths_keys_made.results | selectattr('state', 'equalto', 'made') | map(attribute='item') | list) -%}
       {%- if own and hop and not made -%}{%- set ns.ready = ns.ready + [path.slug] -%}{%- endif -%}
       {%- endfor -%}
       {{ ns.ready | to_json }}
