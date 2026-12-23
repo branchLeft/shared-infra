@@ -193,6 +193,8 @@ UNITS: Final[tuple[str, ...]] = (
     "branchleft-slot-image-textfile.service",
     "branchleft-slot-image-textfile.timer",
     "branchleft-sweego-drain-rule.service",
+    "branchleft-tenant-metrics-reader.service",
+    "branchleft-tenant-metrics-reader.timer",
     "branchleft-tenant-scrape.service",
     "content-safety.service",
     "mail-collector.service",
