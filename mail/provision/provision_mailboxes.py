@@ -16,6 +16,8 @@ import urllib.parse
 import urllib.request
 from typing import Any, Callable
 
+from provision_collector_submission_credential import COLLECTOR_ACCOUNT_DOMAIN
+
 BASE_URL = os.environ.get("STALWART_BASE_URL", "http://127.0.0.1:8080")
 ADMIN_CREDENTIALS_PATH = os.environ.get(
     "STALWART_CREDENTIALS_PATH", "/root/.stalwart-admin-credentials"
@@ -27,6 +29,12 @@ MAIL_DOMAIN = os.environ.get("MAIL_DOMAIN", "branchleft.co.uk")
 
 # Real mailboxes this script provisions. See provision_mailboxes.comments.md, block 2.
 MAILBOXES = ("rob", "contact", "info", "sales", "complaints", "abuse", "blog", "acme", "alerts", "noreply", "psl", "dmarc")
+
+# The return-path mailbox for delivery-outcome notices. The collector may send only as a domain in
+# COLLECTOR_SENDING_DOMAINS, so the return path must sit on that domain: it is created there, from
+# the same domain the collector's own account uses. It gets no copy-forward (not in ROLE_ADDRESSES).
+RETURN_PATH_MAILBOX = "outcomes"
+RETURN_PATH_DOMAIN = COLLECTOR_ACCOUNT_DOMAIN
 
 # The ones that get a copy-forward to rob@ -- rob@ itself gets no script.
 # Exactly one `redirect` each, never two: a second is dropped at delivery while
@@ -197,12 +205,16 @@ def _record_mailbox_secret(local: str, secret: str) -> None:
     os.chmod(MAILBOX_CREDENTIALS_PATH, 0o600)
 
 
+class DomainAbsent(RuntimeError):
+    """The named domain has no Domain object on the server yet."""
+
+
 def _get_domain_id(auth: tuple[str, str], domain_name: str) -> str:
     domains = _jmap_call(auth, "x:Domain/get", {})["list"]
     for domain in domains:
         if domain["name"] == domain_name:
             return domain["id"]
-    raise RuntimeError(
+    raise DomainAbsent(
         f"no Domain object named {domain_name!r} -- expected configure_stalwart.py's "
         "bootstrap/reconciliation to have already created it"
     )
@@ -366,6 +378,19 @@ def main(target: tuple[str, str] | None = None) -> int:
     domain_id = _get_domain_id(auth, MAIL_DOMAIN)
 
     account_ids = _reconcile_accounts(auth, domain_id)
+
+    # The return path's domain is created by provision_sending_domain.py, which is run by hand.
+    # On a from-scratch host it is absent here: say so, create nothing there, and go on, so the
+    # forwards and the later steps still run. Run this step again once the domain exists.
+    try:
+        return_path_domain_id = _get_domain_id(auth, RETURN_PATH_DOMAIN)
+    except DomainAbsent:
+        print(
+            f"provision_mailboxes: skipped {RETURN_PATH_MAILBOX}@{RETURN_PATH_DOMAIN}: the domain "
+            "does not exist yet (provision_sending_domain.py creates it); run this step again after it"
+        )
+    else:
+        _reconcile_accounts(auth, return_path_domain_id, (RETURN_PATH_MAILBOX,), RETURN_PATH_DOMAIN)
 
     changed = False
     for local in ROLE_ADDRESSES:

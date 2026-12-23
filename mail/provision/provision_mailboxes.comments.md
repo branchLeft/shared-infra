@@ -29,7 +29,12 @@ credential authenticates into and sends as, see
 mail/RUNBOOK-mx1-provision.md#nextcloud-submission-credential
 -- and for psl@ -- the role contact published in the Public Suffix List
 entry for sites.publicpress.co.uk, which the list's maintainers email and
-expect answered within 30 days, see mail/RUNBOOK-mx1-provision.md#mailbox-provisioning).
+expect answered within 30 days, see mail/RUNBOOK-mx1-provision.md#mailbox-provisioning)
+-- and for outcomes@ on trypublicpress.co.uk -- the return path for delivery-outcome
+notices. The collector may send only as a domain in COLLECTOR_SENDING_DOMAINS, so the return
+path must sit on that domain. It is a plain mailbox with no copy-forward to rob@. The domain is
+created by provision_sending_domain.py, run by hand; while it is absent the run logs one skip line
+and creates nothing there.
 ```
 
 ## Block 3 (source lines 56-61)
