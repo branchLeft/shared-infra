@@ -176,13 +176,23 @@
         - /var/lib/branchleft/provisioning-controller
         - /var/lib/branchleft/provisioning-controller/inputs
 
+    # The controller's configuration folder and its record, as provisioning_controller_host writes
+    # them: the record is root's, and the controller's group reads it.
+    - name: Make the controller's configuration folder, root's
+      ansible.builtin.file:
+        path: /etc/branchleft/provisioning-controller
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
     - name: Write the controller's record of the deployed tenants (one entry for each slug)
       ansible.builtin.copy:
         src: stack.json
-        dest: /var/lib/branchleft/provisioning-controller/inputs/stack.json
-        owner: provisioning-controller
+        dest: /etc/branchleft/provisioning-controller/stack.json
+        owner: root
         group: provisioning-controller
-        mode: '0600'
+        mode: '0640'
 
     # What host_age_identity writes on the real host, and what the role reads: the owner's sealed storage
     # key, root's alone. The values are made up. That role's own scenario proves the sealing.

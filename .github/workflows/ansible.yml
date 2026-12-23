@@ -571,6 +571,18 @@ jobs:
       # runs zero tests, and when any test fails. Its own checks, and the pin that
       # keeps this the only copy, run in the "Test the checks" step above and in
       # scripts/test_merge_group_triggers.py.
+      # host_age_identity's byte test skips when age and age-keygen are not on PATH, and a skip
+      # fails this leg (run_role_unit_tests.py). The runner image has neither, so the distro
+      # package is installed at its exact version. The Docker test in tenant_entry runs with
+      # BRANCHLEFT_TENANT_ENTRY_DOCKER=1 below, for the same reason: a skip fails this leg.
+      - name: Install age for the role unit tests
+        if: matrix.part == 'units'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends age=1.1.1-1ubuntu0.24.04.3
+          age --version
+          command -v age-keygen
+
       - name: Run every role's unit tests
         if: matrix.part == 'units'
         # tenant_entry's container test skips without this, and a skip fails this leg (run_role_unit_tests.py).

@@ -64,7 +64,10 @@ class RealBootstraps(unittest.TestCase):
         return sorted((ROOT / "ansible" / "playbooks" / "bootstrap").glob("*.yml"))
 
     def test_the_hosts_that_have_a_bootstrap(self) -> None:
-        self.assertEqual([path.stem for path in self._bootstraps()], ["appt1", "dbt1", "micros1"])
+        self.assertEqual(
+            [path.stem for path in self._bootstraps()],
+            ["app1", "appt1", "dbt1", "micros1", "ops1"],
+        )
 
     def test_a_bootstrap_applies_the_two_pull_roles_and_no_service_role(self) -> None:
         for path in self._bootstraps():

@@ -59,10 +59,10 @@ COVERAGE_BY_DIR = {
     },
 }
 
-# A step op containing either word destroys, or schedules the destruction of,
-# the resource. Matching words avoids enumerating every op name, so a new op
-# must actively avoid both words to slip through.
-DESTRUCTIVE_SUBSTRINGS = ("delete", "replace")
+# Step kinds that leave the resource in place. Every other kind on a protected
+# type is reported, including kinds this list has never heard of: the gate
+# denies by default, so a new Pulumi op name cannot pass unseen.
+HARMLESS_OPS = frozenset({"same", "create", "update", "read", "refresh", "import"})
 
 
 def _split_urn(urn: str) -> tuple[str, str]:
@@ -94,7 +94,7 @@ def destructive_steps(plan: dict) -> list[tuple[str, str]]:
         urn = step.get("urn")
         if not isinstance(op, str) or not isinstance(urn, str):
             raise ValueError(f"step missing op/urn: {step!r}")
-        if not any(word in op for word in DESTRUCTIVE_SUBSTRINGS):
+        if op in HARMLESS_OPS:
             continue
         type_token, name = _split_urn(urn)
         if type_token in PROTECTED_TYPES:
@@ -307,6 +307,21 @@ def self_test() -> int:
         ("no-op plan", _plan(("same", _URN_MX1), ("same", _URN_FIREWALL)), []),
         ("updating the firewall's rules is not a destroy", _plan(("update", _URN_FIREWALL)), []),
         ("outright delete", _plan(("delete", _URN_MX1)), [("mx1", "delete")]),
+        (
+            "a step kind this gate has never seen, on a protected type",
+            _plan(("zz-unknown-kind", _URN_MX1)),
+            [("mx1", "zz-unknown-kind")],
+        ),
+        (
+            "dropping a protected resource from state, which names neither 'delete' nor 'replace'",
+            _plan(("discard", _URN_MX1)),
+            [("mx1", "discard")],
+        ),
+        (
+            "a step kind this gate has never seen, on an unprotected type, is an ordinary apply",
+            _plan(("zz-unknown-kind", _URN_ROUTE)),
+            [],
+        ),
         (
             "replacement, which a regex gate keyed on '(delete)' would miss",
             _plan(("replace", _URN_NETWORK)),

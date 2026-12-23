@@ -206,7 +206,13 @@ group-by needed. The rule's own `or label_replace(absent(...))` branch covers th
 failure shape: the whole metric family gone (exporter down, textfile
 deleted), which no per-tenant series can ever be stale enough to represent
 on its own. That branch is tagged `scope="family"` and renders a summary
-without a tenant name. Warning, never page: a stale backup is a chore on its own
+without a tenant name. A third branch, tagged `scope="never"`, covers the tenant
+that has never had a successful backup while others have: it has no series to be
+stale, and the family is not absent. The nightly run writes
+`backup_worker_tenant_configured` for every tenant it is set up to back up, before
+anything that can stop the run, so the branch is that gauge `unless on(tenant)` the
+success gauge. Until the worker on `ops1` writes that gauge the branch matches
+nothing. Warning, never page: a stale backup is a chore on its own
 timescale, not an outage, and this estate has no page register entry for
 it by design -- routing carries no `notify: on-host` label either, since
 the producer host is not mx1, so this reaches the same off-host email
@@ -365,6 +371,17 @@ the follow-up is a mount of the bus socket into that container, which is a chang
 a live stack and is not made here. `alert_rules_test.yml` holds a promtool case for
 each rule, including the single retry, a host not yet expected up and a unit that is
 not a compose instance.
+
+`ProvisioningRunStopped` and `ProvisioningRelayStopped` (the last two rules of this group)
+are warnings. `ProvisioningRunStopped` covers `provisioning-controller.service` and
+`branchleft-enrol-tenant-backup.service` on ops1; `ProvisioningRelayStopped` covers
+`provisioning-controller-relay.service`. Each fires when a unit has been `failed` at some
+point in the last three hours and has had no clean end (`inactive`) in the last 40 minutes,
+for 15 minutes. The window rides over the gaps while a run is going: the timer starts the
+next pass ten minutes after the last one ended, and the unit is `activating`, not `failed`,
+then. A run that is only waiting (a first backup) exits 0, so only a stopped run fails the
+unit. The relay has its own rule because no timer starts it: it runs again only when the
+approvals or owners file changes, or after a reboot.
 
 ## The `scanner` rule group
 

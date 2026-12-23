@@ -181,6 +181,16 @@ class CredentialTableTests(unittest.TestCase):
         for wrapper in table.values():
             self.assertTrue((PROGRAMS / wrapper).is_file(), wrapper)
 
+    def test_the_spec_description_names_exactly_the_table_credentials(self) -> None:
+        spec = cast(dict[str, object], _load(ROLE / "meta" / "argument_specs.yml"))
+        main = cast(dict[str, object], cast(dict[str, object], spec["argument_specs"])["main"])
+        options = cast(dict[str, dict[str, str]], main["options"])
+        description = options["mail_reconcilers_credential"]["description"]
+        segment = description.split("one of ", 1)[1].split(".", 1)[0]
+        named = {word for word in re.findall(r"[a-z]+", segment) if word != "and"}
+        table = cast(dict[str, str], _vars()["mail_reconcilers_credential_rows"])
+        self.assertEqual(named, set(table))
+
     def test_mint_refuses_a_credential_outside_the_table_before_anything_else(self) -> None:
         first = _tasks("_mint.yml")[0]
         self.assertEqual(
@@ -560,6 +570,48 @@ class InstallListTests(unittest.TestCase):
             if re.fullmatch(r"6\d-.*credential\.sh", step):
                 self.assertIn(step, ROWS.values(), f"{step} is a credential step outside the role")
         self.assertEqual(sorted(numbers - covered), ["00", "10", "20", "30", "63", "65", "70"])
+
+
+class SystemMailboxTests(unittest.TestCase):
+    """The mailboxes step creates alerts@, outcomes@ and noreply@ through the program, and only
+    off check mode. The program's own create-when-missing logic is tested beside it."""
+
+    SYSTEM = ("alerts", "noreply")
+
+    def _run_task(self) -> Task:
+        found = [t for t in _tasks("_mailboxes.yml") if t.get("name") == "Run mailboxes"]
+        self.assertEqual(len(found), 1)
+        return found[0]
+
+    def test_the_mailboxes_step_runs_the_mailboxes_wrapper_and_no_other(self) -> None:
+        run = self._run_task()
+        argv = cast(dict[str, list[str]], run["ansible.builtin.command"])["argv"]
+        self.assertEqual(
+            argv, ["{{ mail_reconcilers_install_dir }}/{{ mail_reconcilers_wrappers.mailboxes }}"]
+        )
+
+    def test_the_mailboxes_run_is_skipped_in_check_mode_and_its_output_is_hidden(self) -> None:
+        run = self._run_task()
+        self.assertEqual(run["when"], "not ansible_check_mode")
+        self.assertIs(run.get("no_log"), True)
+
+    def test_the_program_provisions_each_system_mailbox(self) -> None:
+        program = (PROGRAMS / "provision_mailboxes.py").read_text(encoding="utf-8")
+        match = re.search(r"^MAILBOXES = \((.*?)\)$", program, flags=re.MULTILINE)
+        if match is None:
+            self.fail("MAILBOXES is not a tuple literal in provision_mailboxes.py")
+        names = re.findall(r'"([a-z]+)"', match.group(1))
+        for system in self.SYSTEM:
+            self.assertIn(system, names)
+        # outcomes@ is created on the collector's domain, from the collector's own constant.
+        self.assertRegex(
+            program, r'(?m)^RETURN_PATH_MAILBOX = "outcomes"$', msg="return path mailbox"
+        )
+        self.assertRegex(
+            program,
+            r"(?m)^RETURN_PATH_DOMAIN = COLLECTOR_ACCOUNT_DOMAIN$",
+            msg="return path domain",
+        )
 
 
 if __name__ == "__main__":

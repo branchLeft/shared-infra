@@ -128,6 +128,11 @@ applies the role, and then makes real ssh connections with the controller's thro
 - the role refuses a key with options in front, of another type, cut short, doubled, empty or absent,
   and a program that is missing, writable by its group or not root's, each by name, changing nothing;
   and it does nothing when it is switched off;
+- the provisioning controller's own client gets through: the release bundle ops1 is pinned to,
+  with the run configuration, ssh configuration and host-key file its role renders, publishes a tenant
+  through a jump account and withdraws it, leaving both directories as they were. A second tenant sent
+  with a key the entry account does not hold, a body the program does not take and a host whose key is
+  not the pinned one each stop the step and write nothing (`tasks/controller_client.yml`);
 - no key body is in the Ansible log, with a canary showing the log was read.
 
 The control is proven by sabotage, recorded on the pull request that added the role: the key line
@@ -140,8 +145,8 @@ The controller's key is public and already in this repository: it is the second 
 `ci_jump_keys` in `ansible/owner_vars/edget.yml` (and edge1's), the key the ops1 provisioning
 controller generates for itself. Nothing is copied to the host by a person. The role takes it as
 `edge_entry_key`, which the host's playbook reads from `owner_vars/edget.yml`, a file the gated
-delivery already carries to edge-t. Making that entry is the owner-merged wiring change ("Owner
-steps"); this role has no host in its list until then.
+delivery already carries to edge-t. The role runs on edge-t and does nothing until
+`edge_entry_enabled` is `true`.
 
 ## How it is delivered
 
@@ -157,19 +162,14 @@ where an apply may still refuse it.
 
 ## Owner steps
 
-The role is in no host's list. The wiring is the owner's because it edits `ansible/checks/` (the host
-role list, the owner-variable allow-list), which only the owner merges (`.github/CODEOWNERS`):
+The role is in edge-t's host list (`ansible/checks/host_roles/edget.yml`) and playbook
+(`ansible/playbooks/edget.yml`), and it is switched on: `edge_entry_enabled` is `true` in
+`ansible/owner_vars/edget.yml` (the role's default is `false`). Changes to `ansible/checks/` (the host
+role list, the owner-variable allow-list) and to `ansible/owner_vars/mx1.yml` are the owner's to merge
+(`.github/CODEOWNERS`); other owner variables, such as `owner_vars/edget.yml`, merge on the reviewer
+App's approval and green CI.
 
-1. **Wire it to edge-t.** Add `edge_entry` to `ansible/checks/host_roles/edget.yml` after `edge_stack`,
-   add it to `ansible/playbooks/edget.yml`, and add `edge_entry_enabled: false` and `edge_entry_key`
-   (the controller's public key, the same line as its `ci_jump_keys` entry) to
-   `ansible/owner_vars/edget.yml`, with the two names allowed by the enrolment check.
-   _Done when:_ the plan for edge-t lists the role and every one of its tasks as skipped.
-2. **Turn it on.** Set `edge_entry_enabled: true` in `owner_vars/edget.yml` in the same change that
-   turns `edge_stack_enabled` on, or after it. The role refuses by name while the program is absent.
-   _Done when:_ the apply reports the account, sudoers and key tasks changed and a second run changes
-   nothing.
-3. **Look.** From the controller, `ssh edge-entry@EDGE_T publish SLUG` with a descriptor on standard
+1. **Look.** From the controller, `ssh edge-entry@EDGE_T publish SLUG` with a descriptor on standard
    input, then the listing of `/var/lib/branchleft/edge-descriptors` on edge-t, then `withdraw SLUG`
    and the listing again; and a request with any other first word refused.
 
@@ -190,7 +190,9 @@ role list, the owner-variable allow-list), which only the owner merges (`.github
   into a public repository (the same reason `tenant_scrape_tunnel` gives). The network layer, the
   restricted key and the program are the layers.
 - **The container is not edge-t.** The scenario's sshd runs without PAM or systemd. The first live
-  request is the evidence for the rest (see "Owner steps", 3).
+  request is the evidence for the rest (see "Owner steps", 1). The controller's client runs in the same
+  container, so the network between ops1, edge1 and edge-t and the real key are not proven here. The app
+  host's answer about its ports is a stand-in.
 - **The key's reach is not here.** Which hosts the controller's key may connect to is the jump lists'
   (`ansible/owner_vars/edge1.yml`, `ci_jump`); this role adds no reach.
 - **The sudoers file is not validated in a plan** (above).

@@ -234,6 +234,32 @@ import for; 443 is part of the target rule set that runbook's step 6 applies.
 If the import has not run at all, 443 lands in the same `pulumi up` that opens
 25/465/587/993.
 
+### Which challenge mx1 uses today, and `_acme-challenge.mx1`
+
+**Read from main:** the challenge type mx1 is configured to use is TLS-ALPN-01.
+`mail/provision/configure_stalwart.py` sets `"challengeType": "TlsAlpn01"` in
+`ACME_PROVIDER_TARGET` (lines 125-132), and `_reconcile_acme_provider` (lines
+518-531) corrects the live provider to that value on each run. The directory is
+Let's Encrypt production (`ACME_DIRECTORY`, line 124).
+
+**Not verified here:** the live server was not read for this record. The
+reconcile step named above runs only when the configure program is run, and that
+happens on request, not on a schedule (`ansible/roles/mail_reconcilers/README.md`).
+So the live server matches main only as of the last configure run: a change merged
+to main, or a change made by hand, stays as it is until the next one.
+
+**`_acme-challenge.mx1`:** under the TLS-ALPN-01 configuration above, the
+challenge is answered on port 443 and reads no `_acme-challenge` TXT record, so
+this name is not needed by mx1's issuance. `hetzner/dns/zone.json` defines no
+record called `_acme-challenge.mx1`. The name appears only in that file's
+`probe_names` list (line 195). Adding or removing that name therefore cannot break
+mx1's issuance, as long as main's configuration is what runs. Issuance still
+depends on the zone in two other ways: the certificate authority finds mx1 through
+its address records (A and AAAA), and it checks any CAA record that applies to the
+name (`zone.json` holds none today). A zone change that alters either can stop a
+renewal. The separate port-80 HTTP-01 issuer for the shim is a different
+certificate; see "ACME coexistence" below.
+
 ## Mailbox provisioning script: design notes
 
 Provisions branchLeft's own mailboxes on Stalwart:
@@ -272,7 +298,7 @@ mail/RUNBOOK-mx1-provision.md.
 
 `50-provision-mailboxes.sh` runs `provision_mailboxes.py`, which creates real
 mailbox accounts — `rob@`, `contact@`, `info@`, `sales@`, `complaints@`,
-`abuse@`, `blog@`, `acme@`, `alerts@`, `noreply@`, `psl@` and `dmarc@` at `branchleft.co.uk` (`MAILBOXES`) — each with
+`abuse@`, `blog@`, `acme@`, `alerts@`, `noreply@`, `psl@` and `dmarc@` at `branchleft.co.uk` (`MAILBOXES`), and the delivery-outcome return path `outcomes@trypublicpress.co.uk` on the collector's domain (`RETURN_PATH_MAILBOX`, no forward; created only once that domain exists, which `provision_sending_domain.py` creates by hand, and until then the run logs a skip and the step is run again) — each with
 its own storage, not an alias, and gives each role address (not `rob@`;
 `ROLE_ADDRESSES`) a per-mailbox Sieve script that copies inbound mail to
 `rob@` without suppressing the original delivery. `blog@` gets a mailbox and

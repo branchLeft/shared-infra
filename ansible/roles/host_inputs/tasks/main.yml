@@ -22,6 +22,18 @@
 
 # ----- The ground the file stands on -----
 
+# A host whose every input is optional may run without the file: an absent input is not set,
+# and its role refuses by itself when switched on (README, "Optional inputs"). A host with one
+# required input still stops here, before anything else is read. The names come from this
+# host's row, so no value is shown.
+- name: Work out whether this host reads no required input (no value is shown)
+  ansible.builtin.set_fact:
+    host_inputs_file_may_be_absent: >-
+      {{ (host_inputs_required_by_host[enrolled_host]
+      | difference(host_inputs_optional_by_host[enrolled_host] | default([]))) | length == 0 }}
+  no_log: true
+  diff: false
+
 # Only as safe as every directory above it: whoever can write one can rename the
 # directory below it and put a file of their own in the place.
 - name: Look at each directory above the file
@@ -37,6 +49,9 @@
 # The good directories are picked out, and every other one is bad, so a directory
 # that is missing, a link (not a directory when not followed), not root's, or
 # writable by its group or by others cannot slip past a test that did not run.
+# The one exception: a directory that is missing is not bad on a host that may run
+# without the file. The file lies inside those directories, so none of them can hold
+# it, and the loader reads nothing; the role that writes the directory makes it later.
 - name: Find the directories above the file that are not root-only real directories
   ansible.builtin.set_fact:
     host_inputs_bad_dirs: >-
@@ -44,7 +59,9 @@
       | selectattr('stat.exists') | selectattr('stat.isdir')
       | selectattr('stat.uid', 'equalto', host_inputs_owner_uid)
       | rejectattr('stat.wgrp') | rejectattr('stat.woth')
-      | map(attribute='item') | list) }}
+      | map(attribute='item') | list)
+      | difference(host_inputs_ancestor_stats.results | rejectattr('stat.exists')
+      | map(attribute='item') | list if host_inputs_file_may_be_absent else []) }}
   no_log: true
   diff: false
 
@@ -69,18 +86,6 @@
     get_mime: false
     get_attributes: false
   register: host_inputs_file_stat
-
-# A host whose every input is optional may run without the file: an absent input is not set,
-# and its role refuses by itself when switched on (README, "Optional inputs"). A host with one
-# required input still stops here, before anything else is read. The names come from this
-# host's row, so no value is shown.
-- name: Work out whether this host reads no required input (no value is shown)
-  ansible.builtin.set_fact:
-    host_inputs_file_may_be_absent: >-
-      {{ (host_inputs_required_by_host[enrolled_host]
-      | difference(host_inputs_optional_by_host[enrolled_host] | default([]))) | length == 0 }}
-  no_log: true
-  diff: false
 
 - name: Refuse a host with no inputs file unless every input of its row is optional
   ansible.builtin.assert:

@@ -5,6 +5,9 @@ same checks run on real links and modes without faking root. The enrolment progr
 fake runner that returns the exit code and receipt the test chooses.
 """
 
+import contextlib
+import dataclasses
+import io
 import json
 import os
 import stat
@@ -483,16 +486,19 @@ class ScriptResolution(Tree):
             self.run_process(runner)
         self.assert_nothing_ran(runner)
 
-    def test_a_record_path_through_a_link_is_refused(self) -> None:
+    def test_a_record_path_through_a_link_is_refused_with_an_alert(self) -> None:
         real = self.p("real-inputs")
         self.mkdir(real)
         os.rename(os.path.dirname(self.paths.stack), self.p("moved-inputs"))
         os.symlink(real, os.path.dirname(self.paths.stack))
         self.request("demo-tenant")
         runner = done(0, receipt("demo-tenant"))
-        with self.assertRaises(entry.FatalError):
-            self.run_process(runner)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = self.run_process(runner)
         self.assert_nothing_ran(runner)
+        self.assertEqual(code, 4)
+        self.assertIn("ALERT: enrolment of demo-tenant stopped at copy-record", err.getvalue())
 
 
 class RecordAtRequestTime(Tree):
@@ -521,6 +527,50 @@ class RecordAtRequestTime(Tree):
         self.run_process(runner)
         self.assertEqual(runner.calls, [])
         self.assertEqual(self.result("demo-tenant")["status"], "incomplete")
+
+
+class RecordOwnedByRoot(Tree):
+    """The controller's record is root's to read: the controller's account is not its owner. Root is
+    stood in for by `root_uid`, the controller by the test user. A record the root side cannot read
+    or accept raises (step copy-record) and the run alerts and exits 4; the ordinary not-ready
+    cases stay silent."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.mkdir(self.paths.candidate_dir, 0o700)
+
+    def test_a_record_owned_by_another_account_is_refused(self) -> None:
+        paths = dataclasses.replace(self.paths, root_uid=self.uid + 1)
+        with self.assertRaises(OSError):
+            entry.copy_record(paths, "demo-tenant", ID, self.uid)
+
+    def test_a_record_owned_by_root_is_copied(self) -> None:
+        candidate = entry.copy_record(self.paths, "demo-tenant", ID, self.uid + 1)
+        self.assertIsNotNone(candidate)
+        with open(str(candidate), "rb") as handle:
+            self.assertEqual(handle.read(), open(self.paths.stack, "rb").read())
+
+    def test_a_missing_record_gives_the_alert_line_and_a_failing_exit(self) -> None:
+        os.unlink(self.paths.stack)
+        self.request("demo-tenant")
+        runner = done(0, receipt("demo-tenant"))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = self.run_process(runner)
+        self.assert_nothing_ran(runner)
+        self.assertEqual(code, 4)
+        self.assertIn(
+            "ALERT: enrolment of demo-tenant stopped at copy-record: missing", err.getvalue()
+        )
+        self.assertEqual(self.result("demo-tenant")["status"], "incomplete")
+
+    def test_an_ordinary_not_ready_run_stays_quiet_and_exits_zero(self) -> None:
+        self.request("demo-tenant")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = self.run_process(done(5))
+        self.assertEqual(code, 0)
+        self.assertNotIn("ALERT", err.getvalue())
 
 
 class ResultsAreWrittenAtomically(Tree):

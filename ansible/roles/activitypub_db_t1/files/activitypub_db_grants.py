@@ -1,7 +1,7 @@
 """The SQL that makes the ActivityPub database on db-t1 and its two accounts.
 
-This module only builds text. It does not run it: the executor that sends these statements to the
-database container is the role's next change. Every value here comes from the ActivityPub contract
+This module only builds text. It does not run it: activitypub_db_executor.py sends these statements
+to the database container, one at a time. Every value here comes from the ActivityPub contract
 (ghost-platform scripts/activitypub-contract/CONTRACT.md, rows migrate.privilege_necessity,
 db.service_dml_only and db.pool_max_3), so the privilege sets are pinned by the contract, not chosen
 here.
@@ -10,9 +10,10 @@ Two accounts, both connect only from app-t1's private address:
 - the migration account holds the ten privileges the migrate image needs, on the one database;
 - the service account holds rows only (SELECT, INSERT, UPDATE, DELETE), on the one database.
 
-No statement grants on any other database, grants GRANT OPTION, or grants a global privilege. A
-password is only ever a quoted literal inside CREATE USER or ALTER USER; the character set of a
-password is restricted so that no quoting is needed.
+No statement grants on any other database, grants GRANT OPTION, or grants a global privilege. The
+plan only adds: it never revokes a grant, so a grant someone adds by hand stays. A password is only
+ever a quoted literal inside CREATE USER or ALTER USER; the character set of a password is
+restricted so that no quoting is needed.
 """
 
 from __future__ import annotations
@@ -125,6 +126,12 @@ def database_statement() -> str:
     )
 
 
+def create_user_statement(spec: AccountSpec) -> str:
+    """Create one account if absent. The first of its statements; a test may compare against it."""
+    who = f"{_quote_literal(spec.name)}@{_quote_literal(spec.host)}"
+    return f"CREATE USER IF NOT EXISTS {who} IDENTIFIED BY {_quote_literal(spec.password)};"
+
+
 def account_statements(spec: AccountSpec) -> list[str]:
     """Create or re-set one account, then grant it its privileges on the one database.
 
@@ -135,19 +142,17 @@ def account_statements(spec: AccountSpec) -> list[str]:
     target = f"{_quote_identifier(DATABASE)}.*"
     privileges = ", ".join(spec.privileges)
     return [
-        f"CREATE USER IF NOT EXISTS {who} IDENTIFIED BY {_quote_literal(spec.password)};",
+        create_user_statement(spec),
         f"ALTER USER {who} IDENTIFIED BY {_quote_literal(spec.password)} "
         f"WITH MAX_USER_CONNECTIONS {spec.max_connections};",
         f"GRANT {privileges} ON {target} TO {who};",
     ]
 
 
-def build_plan(migrate_password: str, service_password: str, app_host: str) -> list[str]:
-    """The full ordered statements: the database, then the migration and service accounts.
-
-    Raises:
-        PlanError: an input is refused; no statement is returned.
-    """
+def account_specs(
+    migrate_password: str, service_password: str, app_host: str
+) -> tuple[AccountSpec, AccountSpec]:
+    """The migration and service accounts, validated. Raises PlanError on a refused input."""
     migrate = account_spec(
         MIGRATE_ACCOUNT,
         app_host,
@@ -162,4 +167,14 @@ def build_plan(migrate_password: str, service_password: str, app_host: str) -> l
         SERVICE_PRIVILEGES,
         SERVICE_MAX_CONNECTIONS,
     )
+    return migrate, service
+
+
+def build_plan(migrate_password: str, service_password: str, app_host: str) -> list[str]:
+    """The full ordered statements: the database, then the migration and service accounts.
+
+    Raises:
+        PlanError: an input is refused; no statement is returned.
+    """
+    migrate, service = account_specs(migrate_password, service_password, app_host)
     return [database_statement(), *account_statements(migrate), *account_statements(service)]

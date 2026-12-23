@@ -19,7 +19,18 @@ follows the order the standard sets for a role README (ANS-14).
    and then writes one line per key, `NTFY_PAGER_TOKEN`, `NTFY_WATCHER_TOKEN`,
    `NTFY_OWNER_PASSWORD_HASH` and `NTFY_MACHINE_PASSWORD_HASH`, with the values
    the caller gives. A fifth line, `NTFY_MX1_TOKEN`, is the mail host's
-   publish-only token: it is written when the optional input
+   publish-only token. It is the token of the pager's `mx1` machine user, whose only
+   grant is write-only on the abuse topic (`hetzner/monitoring/stack/ntfy/server.yml.tmpl`,
+   `auth-access` and `auth-tokens`). The server reads the value from its own config,
+   so the value is made by whoever gives it to this role. Its form is `tk_` plus 29
+   lowercase letters or digits, 32 characters in all (`hetzner/monitoring/stack/render_alertmanager_config.py`,
+   `NTFY_TOKEN_PATTERN`). The role checks only that the value is one line; the form is
+   checked by the renderer at render time. A malformed value, or one equal to another
+   token, does not stop the pager: the renderer drops that one line from the rendered
+   config and names `NTFY_MX1_TOKEN` on standard error, so the mail host can then
+   publish nothing (`hetzner/monitoring/stack/render_alertmanager_config.md`, "The mail
+   host's publish token is optional"). An absent value drops the line too, and nothing
+   is printed for it. The line is written when the optional input
    `ntfy_pager_mx1_token` is given and removed when it is not, so a token that is
    no longer supplied stops being a grant. Any other line in the file is left in place. The file is
    this role's alone: `/etc/branchleft/monitoring.env` is written by
@@ -110,6 +121,27 @@ one with a line break, naming the key and never the value.
 The values are not in this repository, not in a playbook, and not in a test. The
 `host_inputs` loader sets them from the host's root-only file, and the role must not
 be given a default for them.
+
+### Making the value of NTFY_MX1_TOKEN
+
+The value is made by the person who gives it, once, with the two blocks below. No
+command runs on the ntfy server: the server reads the value from its own config.
+The first block makes the value in a shell variable and prints only its length; it
+does not print the value. The printed line must be `32`.
+
+```sh
+NTFY_MX1_TOKEN="tk_$(LC_ALL=C tr -dc 'a-z0-9' < /dev/urandom | head -c 29)" && echo ${#NTFY_MX1_TOKEN}
+```
+
+The second block copies the value to the clipboard without printing it, then clears
+the variable. `pbcopy` is the macOS clipboard command: the blocks are written for a Mac.
+Save the value at once: nothing else keeps it. The same value is the one typed at the
+hidden prompt on edge1 and on mx1, as `ansible/tools/README.md` describes. Once it is
+saved and typed, copy something else, so the value does not stay on the clipboard.
+
+```sh
+printf %s "$NTFY_MX1_TOKEN" | pbcopy && unset NTFY_MX1_TOKEN
+```
 
 ## Requirements
 

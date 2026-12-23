@@ -294,12 +294,25 @@ EDGE_BLOCKED_PAGE_EOF 403
 		path /ghost/api/admin/themes/upload /ghost/api/admin/themes/upload/ /ghost/api/admin/themes/install /ghost/api/admin/themes/install/ /ghost/api/*/admin/themes/upload /ghost/api/*/admin/themes/upload/ /ghost/api/*/admin/themes/install /ghost/api/*/admin/themes/install/
 	}
 	@break_glass_strip expression `{http.request.orig_uri}.matches('^[^?]*[?](?:[^&]*&)*(?:b|%62)(?:l|%6[Cc])(?:_|%5[Ff])(?:b|%62)(?:r|%72)(?:e|%65)(?:a|%61)(?:k|%6[Bb])(?:_|%5[Ff])(?:g|%67)(?:l|%6[Cc])(?:a|%61)(?:s|%73)(?:s|%73)(?:=|&|$)') && (!{http.request.orig_uri}.matches('^/ghost(?:[/?]|$)') || {http.request.orig_uri}.matches('^[^?]*(?:[.]|%2[Ee])(?:[.]|%2[Ee])'))`
+	@members_body {
+		path /members/*
+	}
+	@admin_json_body {
+		path /ghost/api/*
+		not path /ghost/api/admin/images/upload* /ghost/api/admin/media/upload* /ghost/api/admin/files/upload* /ghost/api/admin/themes/upload* /ghost/api/admin/members/upload* /ghost/api/admin/db*
+	}
 	route {
 		header Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		header >X-Content-Type-Options "nosniff"
 		uri @break_glass_strip query -bl_break_glass
 		request_body {
 			max_size 64MiB
+		}
+		request_body @members_body {
+			max_size 1MiB
+		}
+		request_body @admin_json_body {
+			max_size 8MiB
 		}
 		rate_limit {
 			zone tenant_per_ip {
@@ -396,6 +409,8 @@ EDGE_BLOCKED_PAGE_EOF 403
 		}
 	}
 	route {
+		header >X-Content-Type-Options "nosniff"
+		header >Content-Security-Policy "default-src 'none'; sandbox"
 		rate_limit {
 			zone media_per_ip {
 				key {http.request.remote.host}
@@ -420,8 +435,6 @@ EDGE_BLOCKED_PAGE_EOF 403
 			}
 			@media_known expression `false`
 			handle @media_known {
-				header >X-Content-Type-Options "nosniff"
-				header >Content-Security-Policy "default-src 'none'; sandbox"
 				reverse_proxy 127.0.0.1:18081 {
 					header_up Host {media_shard}.media-shard.invalid
 					header_up -Cookie
@@ -430,6 +443,42 @@ EDGE_BLOCKED_PAGE_EOF 403
 					transport http {
 						dial_timeout 1s
 						response_header_timeout 25s
+					}
+					@media_unchanged status 304
+					handle_response @media_unchanged {
+						copy_response
+					}
+					@media_inline_0 header Content-Type image/jpeg
+					handle_response @media_inline_0 {
+						copy_response
+					}
+					@media_inline_1 header Content-Type image/png
+					handle_response @media_inline_1 {
+						copy_response
+					}
+					@media_inline_2 header Content-Type image/gif
+					handle_response @media_inline_2 {
+						copy_response
+					}
+					@media_inline_3 header Content-Type image/webp
+					handle_response @media_inline_3 {
+						copy_response
+					}
+					@media_inline_4 header Content-Type image/avif
+					handle_response @media_inline_4 {
+						copy_response
+					}
+					@media_inline_5 header Content-Type image/x-icon
+					handle_response @media_inline_5 {
+						copy_response
+					}
+					@media_inline_6 header Content-Type image/vnd.microsoft.icon
+					handle_response @media_inline_6 {
+						copy_response
+					}
+					handle_response {
+						header >Content-Disposition "attachment"
+						copy_response
 					}
 				}
 			}

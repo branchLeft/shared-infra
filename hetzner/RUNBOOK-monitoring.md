@@ -200,31 +200,24 @@ ssh -i ~/.ssh/id_ed25519_hetzner root@"$EDGE1_IPV4" \
 
 ## 2. Provision the Alertmanager submission credential
 
-`mail/` needed one change for this story, and only one: the mailbox. Its
-credential tooling is genuinely generic -- but
-`provision_website_submission_credential.py` authenticates into an _existing_
-account, and `provision_mailboxes.py`'s `MAILBOXES` is a hardcoded tuple with
-no environment override, so `alerts@` had to be added there and provisioned on
-mx1 before any of this works.
-`mail/provision/provision_website_submission_credential.py` provisions one
-submission-only SMTP credential per invocation, parameterised by
+**The `alerts@` mailbox is created by the `mail_reconcilers` role, not by
+hand.** Its `mailboxes` step runs `provision_mailboxes.py` on mx1 and creates
+`alerts@branchleft.co.uk` if it is missing, with its copy-forward to `rob@`.
+An existing mailbox is left as it is. See
+`ansible/roles/mail_reconcilers/README.md` ("The guard") for how the step is
+requested.
+
+The credential is still a hand step. `mail/provision/provision_website_submission_credential.py`
+provisions one submission-only SMTP credential per invocation, parameterised by
 `SEND_AS_LOCAL`, `CREDENTIAL_LABEL` and `APP_PASSWORD_DESCRIPTION` (see
 `mail/provision/61-provision-blog-submission-credential.sh` for the pattern
-this follows). It authenticates into an _existing_ mailbox restricted to send
-as that address -- provision an `alerts` mailbox first via
-`mail/provision/provision_mailboxes.py` if one does not already exist, per
-`mail/RUNBOOK-mx1-provision.md`.
-
-Both steps are `run-all.sh` entries, so a rebuilt host restores them without a
-runbook: `50-provision-mailboxes.sh` creates the mailbox and its copy-forward
-to `rob@`, and `64-provision-alerting-submission-credential.sh` provisions the
-credential itself.
+this follows). It authenticates into the `alerts@` mailbox, so that mailbox
+must exist first, which the role's `mailboxes` step ensures.
 
 ```bash
 scp -i ~/.ssh/id_ed25519_hetzner -r mail/provision/. root@mx1.branchleft.co.uk:/root/mail-provision
 ssh -i ~/.ssh/id_ed25519_hetzner root@mx1.branchleft.co.uk '
   chmod +x /root/mail-provision/*.sh /root/mail-provision/*.py &&
-  /root/mail-provision/50-provision-mailboxes.sh &&
   /root/mail-provision/64-provision-alerting-submission-credential.sh'
 ```
 

@@ -83,3 +83,8 @@ ansible/checks/return_never_sample.json
 # back to pin the key facts Caddy derives from the front Caddyfile. A formatter would change the
 # record of what Caddy produced.
 ansible/roles/tenant_entry/tests/unit/golden/front_caddy_18083_18081.adapted.json
+
+# The approvals file as branchLeft/ghost-platform's provisioning service writes it, byte for
+# byte (SOURCE.md beside them records the commit and each sha256). The relay's contract test
+# checks those sums, so no formatter may touch them.
+ansible/roles/provisioning_controller_host/tests/unit/fixtures/provisioning-service-approvals/*.json

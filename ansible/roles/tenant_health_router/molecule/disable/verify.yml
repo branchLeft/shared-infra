@@ -41,6 +41,18 @@
           - not tenant_health_router_verify_dir.stat.exists
         quiet: true
 
+    - name: Look for the routers' account after the switch is off
+      ansible.builtin.getent:
+        database: passwd
+        key: branchleft-tenant-health
+        fail_key: false
+
+    - name: The routers' account is gone
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.getent_passwd['branchleft-tenant-health'] is none
+        quiet: true
+
     - name: Each claim's router unit is not active
       ansible.builtin.systemd_service:
         name: 'branchleft-tenant-health@{{ item }}.service'

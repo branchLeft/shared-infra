@@ -208,6 +208,15 @@ provisioning_controller_host_email_pattern: '^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9]
 # One ed25519 host key as ssh writes it: the type, a space, 68 base64 characters, no comment. The
 # first 24 are the fixed start of every ed25519 key blob.
 provisioning_controller_host_host_key_pattern: '^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA[A-Za-z0-9+/]{44}\Z'
+# The customer stack's shapes (the controller's customerStack, which it reads from the same file). A size is
+# one of its three words. A host is a host name or an address. A region is a short lower-case word.
+provisioning_controller_host_customer_size_pattern: '^(small|standard|large)\Z'
+provisioning_controller_host_customer_host_pattern: '^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?\Z'
+provisioning_controller_host_customer_region_pattern: '^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?\Z'
+# An https address with no path, for the gateway and the media address.
+provisioning_controller_host_customer_origin_pattern: '^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?\Z'
+# The object store's https address: a path is allowed, a trailing slash is not.
+provisioning_controller_host_customer_endpoint_pattern: '^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?(/[A-Za-z0-9._~/+-]*[A-Za-z0-9._~+-])?\Z'
 
 # The tenant's secrets template: the key names the app host's secrets program fills, no value.
 # It is the render core's own output for the one slot the register names (branchLeft/ghost-platform,

@@ -12,9 +12,10 @@ import unittest
 from pathlib import Path
 
 from check_pins import load_yaml
-from check_vendored_ghost_platform import ROLES as VENDORED_ROLES
+from check_vendored_ghost_platform import checked_roles
 
 ROOT = Path(__file__).resolve().parents[2]
+VENDORED_ROLES = checked_roles(ROOT)
 PLAYBOOK = ROOT / "ansible" / "playbooks" / "demo1.yml"
 HOST_ROLES = ROOT / "ansible" / "checks" / "host_roles" / "demo1.yml"
 GATE = "demo1_gate"

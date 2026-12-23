@@ -84,3 +84,10 @@ export_bundler_release_files:
 # step 2). Both are root's and closed to everyone else.
 export_bundler_dir: /root/export-bundler
 export_bundler_state_dir: /root/export-bundler-state
+
+# The seven-day sweep of finished bundles (the send-bundle verb's clean-up). Off until the owner
+# turns the send verb on: with it off, no timer is installed and the program's own switch refuses
+# the send and discard verbs.
+export_bundler_send_enabled: false
+export_bundler_sweep_service_path: /etc/systemd/system/branchleft-export-sweep.service
+export_bundler_sweep_timer_path: /etc/systemd/system/branchleft-export-sweep.timer

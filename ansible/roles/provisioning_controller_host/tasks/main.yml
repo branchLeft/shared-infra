@@ -182,6 +182,88 @@
     fail_msg: provisioning_controller_host_database_password_file must be set while provisioning_controller_host_database_enabled is on.
   when: provisioning_controller_host_database_enabled
 
+# The customer stack the configuration names with the switch on (config.json.j2). The three required
+# text values and the size must match their shapes, so an empty one is refused by name too. The
+# optional ones are checked only when set. Values are public text; each message names its input only.
+- name: Refuse a customer stack size that is not small, standard or large
+  ansible.builtin.assert:
+    that:
+      - provisioning_controller_host_customer_size is string
+      - provisioning_controller_host_customer_size is match(provisioning_controller_host_customer_size_pattern)
+    quiet: true
+    fail_msg: provisioning_controller_host_customer_size must be small, standard or large while the switch is on.
+  when: provisioning_controller_host_database_enabled
+
+- name: Refuse a customer stack host that is not a host name or address
+  ansible.builtin.assert:
+    that:
+      - provisioning_controller_host_customer_database_host is string
+      - provisioning_controller_host_customer_database_host is match(provisioning_controller_host_customer_host_pattern)
+    quiet: true
+    fail_msg: provisioning_controller_host_customer_database_host must be a host name or address while the switch is on.
+  when: provisioning_controller_host_database_enabled
+
+- name: Refuse a customer stack port that is not a port number
+  ansible.builtin.assert:
+    that:
+      - provisioning_controller_host_customer_database_port is integer
+      - provisioning_controller_host_customer_database_port >= 1
+      - provisioning_controller_host_customer_database_port <= 65535
+    quiet: true
+    fail_msg: provisioning_controller_host_customer_database_port must be a port number from 1 to 65535 while the switch is on.
+  when: provisioning_controller_host_database_enabled
+
+- name: Refuse a customer stack object storage region that is not set or has the wrong shape
+  ansible.builtin.assert:
+    that:
+      - provisioning_controller_host_customer_s3_region is string
+      - provisioning_controller_host_customer_s3_region is match(provisioning_controller_host_customer_region_pattern)
+    quiet: true
+    fail_msg: provisioning_controller_host_customer_s3_region must be set to a lower-case region while the switch is on.
+  when: provisioning_controller_host_database_enabled
+
+- name: Refuse a customer stack object storage address that is not set or has the wrong shape
+  ansible.builtin.assert:
+    that:
+      - provisioning_controller_host_customer_s3_endpoint is string
+      - provisioning_controller_host_customer_s3_endpoint is match(provisioning_controller_host_customer_endpoint_pattern)
+    quiet: true
+    fail_msg: provisioning_controller_host_customer_s3_endpoint must be an https address with no trailing slash while the switch is on.
+  when: provisioning_controller_host_database_enabled
+
+- name: Refuse a customer stack gateway address that is set and has the wrong shape
+  ansible.builtin.assert:
+    that:
+      - provisioning_controller_host_customer_gateway_address is string
+      - >-
+        provisioning_controller_host_customer_gateway_address | length == 0
+        or provisioning_controller_host_customer_gateway_address is match(provisioning_controller_host_customer_origin_pattern)
+    quiet: true
+    fail_msg: provisioning_controller_host_customer_gateway_address must be empty or an https address with no path.
+  when: provisioning_controller_host_database_enabled
+
+- name: Refuse a customer stack gateway region that is set and has the wrong shape
+  ansible.builtin.assert:
+    that:
+      - provisioning_controller_host_customer_gateway_region is string
+      - >-
+        provisioning_controller_host_customer_gateway_region | length == 0
+        or provisioning_controller_host_customer_gateway_region is match(provisioning_controller_host_customer_region_pattern)
+    quiet: true
+    fail_msg: provisioning_controller_host_customer_gateway_region must be empty or a lower-case region.
+  when: provisioning_controller_host_database_enabled
+
+- name: Refuse a customer stack media address that is set and has the wrong shape
+  ansible.builtin.assert:
+    that:
+      - provisioning_controller_host_customer_media_address is string
+      - >-
+        provisioning_controller_host_customer_media_address | length == 0
+        or provisioning_controller_host_customer_media_address is match(provisioning_controller_host_customer_origin_pattern)
+    quiet: true
+    fail_msg: provisioning_controller_host_customer_media_address must be empty or an https address with no path.
+  when: provisioning_controller_host_database_enabled
+
 # How many of the six route inputs are set. Only the count is held, never a value.
 - name: Count the route inputs that are set
   ansible.builtin.set_fact:

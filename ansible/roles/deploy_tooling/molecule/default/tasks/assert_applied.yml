@@ -51,6 +51,7 @@
   deploy_tooling_chain:
     reconciler_path: '{{ deploy_tooling_reconciler_path }}'
     variant: '{{ chain_variant }}'
+    policy_db_host: '{{ "10.20.1.20" if chain_variant == "standard" else "" }}'
 
 - name: Read the watch timer's state
   ansible.builtin.command:

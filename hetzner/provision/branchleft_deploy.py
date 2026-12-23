@@ -78,6 +78,9 @@ ATTESTED_IMAGES: dict[str, str] = {
     # The website image, built and attested by branchLeft/website's own CI workflow.
     "ghcr.io/branchleft/website": "branchLeft/website/.github/workflows/ci.yml",
     "ghcr.io/branchleft/mysqld-exporter": f"{ATTESTED_REPO}/.github/workflows/mysqld-exporter-image.yml",
+    # The two ActivityPub images, both pushed and attested by one workflow in ghost-platform.
+    "ghcr.io/branchleft/activitypub": f"{ATTESTED_REPO}/.github/workflows/activitypub-image.yml",
+    "ghcr.io/branchleft/activitypub-migrate": f"{ATTESTED_REPO}/.github/workflows/activitypub-image.yml",
 }
 
 # Reviewed exemptions: image names a stack may deploy unattested, because no workflow attests them yet.
@@ -962,40 +965,67 @@ def write_image_env(path: str, image: str) -> None:
         raise
 
 
-# Statuses `docker ps` reports for a container that is not usably up:
-# exited, restart-looping, never started, mid-removal, or failing its own
-# healthcheck. Matched against the whole status string rather than its
-# prefix alone because "(unhealthy)" is a suffix on an otherwise-"Up" line.
-_CONTAINER_NOT_UP = re.compile(r"^(?:Exited|Restarting|Created|Removal)|\(unhealthy\)")
+# Health words `docker inspect` may report for a container that counts as up:
+# no healthcheck, still in its start period, or passing. Any other word,
+# including "unhealthy", is not up; the state is only up when it is "running".
+_UP_HEALTH_WORDS = frozenset({"none", "starting", "healthy"})
 
 
 def pinned_image_is_up(stack: str, image: str, *, run=subprocess.run) -> bool | None:
-    """Whether a container running the image just pinned is up and not unhealthy.
+    """Whether every container running the image just pinned is running and not unhealthy.
 
     See branchleft_deploy.md, "pinned_image_is_up".
     """
-    result = run(
+    listing = run(
         [
             "docker",
             "ps",
             "--all",
+            "--quiet",
+            "--no-trunc",
             "--filter",
             f"label=com.docker.compose.project={stack}",
             "--filter",
             f"ancestor={image}",
-            "--format",
-            "{{.Status}}",
         ],
         check=False,
         capture_output=True,
         text=True,
     )
-    if result.returncode != 0:
+    if listing.returncode != 0:
         return None
-    statuses = [line for line in result.stdout.splitlines() if line.strip()]
-    if not statuses:
+    ids = [line for line in listing.stdout.splitlines() if line.strip()]
+    if not ids:
         return False
-    return not any(_CONTAINER_NOT_UP.search(status) for status in statuses)
+    states = run(
+        [
+            "docker",
+            "inspect",
+            "--type",
+            "container",
+            "--format",
+            "{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}",
+            *ids,
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    # A container can vanish between the two calls: that is no evidence either way.
+    if states.returncode != 0:
+        return None
+    lines = [line for line in states.stdout.splitlines() if line.strip()]
+    if len(lines) != len(ids):
+        return None
+    up = True
+    for line in lines:
+        words = line.split()
+        if len(words) != 2:
+            return None
+        status, health = words
+        if status != "running" or health not in _UP_HEALTH_WORDS:
+            up = False
+    return up
 
 
 # See branchleft_deploy.md, "Restart diagnosis".
@@ -1422,7 +1452,7 @@ def deploy(
             raise DeployError(
                 f"branchleft-compose@{stack} restart reported failure, and "
                 "whether the newly pinned image itself came up could not be "
-                "checked (`docker ps` failed); the pin was left in place rather "
+                "checked (`docker ps` or `docker inspect` failed); the pin was left in place rather "
                 "than rolled back on a guess. Check `docker compose -p "
                 f"{stack} ps` by hand before deciding anything"
             )

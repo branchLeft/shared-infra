@@ -54,10 +54,12 @@ on:
           - demo-export-manifest
           - docker-user-chain
           - edge-live-colour
+          - edget-caddy-upstreams
           - etc-branchleft
           - file-stat
           - files-sha256
           - host-age-key
+          - identity-counts
           - image-digests
           - journal-broker
           - journal-deploy
@@ -68,14 +70,20 @@ on:
           - journal-ssh
           - journal-ssh-keys
           - listeners
+          - portal-billing
+          - portal-controller-grants
           - portal-db-look
+          - portal-documents
+          - portal-placement
           - portal-settings
           - resources
           - secret-file-mode
           - ssh-effective
           - status-uptime
+          - tenant-routers
           - unit-status
           - units
+          - uptime-independent-count
 
 permissions:
   contents: read

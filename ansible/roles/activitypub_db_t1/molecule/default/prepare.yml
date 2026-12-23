@@ -1,0 +1,47 @@
+---
+# Test setup only, never part of the role. It makes the instance look as the tenant database host
+# does before the role runs: python3 and openssl, which the role's program and its password step
+# run; the directory the executor's lock file is held in; and a stand-in for docker in place of the
+# real one. The stand-in answers the two calls the executor makes, accepts the statements it is sent
+# and prints nothing it was given. It keeps no database; each exec appends one line, with no
+# statement text, so verify can see that the program ran.
+- name: Prepare the instance
+  hosts: all
+  gather_facts: false
+  vars:
+    record_directory: /var/lib/activitypub-db-t1-test
+  tasks:
+    # The image is not known here to carry these, so they are named and installed; apt is a no-op
+    # when they are already present.
+    - name: Install python3 and openssl, which the role's program and password step run
+      ansible.builtin.apt:
+        name:
+          - python3
+          - openssl
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Make the directory the executor's lock file is held in
+      ansible.builtin.file:
+        path: /run/lock
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Make the directory the stand-in appends its exec log to
+      ansible.builtin.file:
+        path: '{{ record_directory }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Put the stand-in for docker in place
+      ansible.builtin.copy:
+        src: fake_docker.py
+        dest: /usr/bin/docker
+        owner: root
+        group: root
+        mode: '0755'

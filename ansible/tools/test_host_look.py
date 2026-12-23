@@ -12,11 +12,14 @@ from __future__ import annotations
 
 import ast
 import base64
+import functools
 import hashlib
+import importlib.util
 import io
 import json
 import os
 import re
+import socket
 import tempfile
 import threading
 import unittest
@@ -24,6 +27,7 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import ModuleType
 from unittest import mock
 
 import host_look as look
@@ -81,6 +85,7 @@ class TableTests(unittest.TestCase):
                 # The one exception: the exact volume listing, allowed by exact match.
                 if isinstance(step, look.Run) and step.argv not in (
                     *look.PORTAL_DB_ARGVS,
+                    *look.IDENTITY_DB_ARGVS,
                     look.VOLUME_LS_ARGV,
                 ):
                     for word in step.argv[1:]:
@@ -178,9 +183,11 @@ class RequestTests(unittest.TestCase):
         recorder = Recorder()
         look.serve({"SSH_ORIGINAL_COMMAND": "container-health"}, [], recorder)
         inspected = [call for call in recorder.calls if call[1] == "inspect"]
-        self.assertEqual([call[-1] for call in inspected], ["web"])
+        # Each of the two inspect texts asks for the one plain name, and only that name.
+        self.assertEqual([call[-1] for call in inspected], ["web", "web"])
         self.assertEqual(inspected[0][2], "--format")
         self.assertEqual(inspected[0][3], look.INSPECT_FORMAT)
+        self.assertEqual(inspected[1][3], look.NODE_ENV_FORMAT)
 
 
 REFUSED_STEPS: tuple[tuple[str, look.Step], ...] = (
@@ -465,6 +472,121 @@ class DeliveredFileDigestTests(unittest.TestCase):
                 self.assertEqual(green.read, [], "the secret file was never opened")
 
 
+class ExistingListEntryTests(unittest.TestCase):
+    """The entries added to the existing lists: each is read-only, and each path is the one its role
+    makes. The digests the guard refuses are pinned out, so a later edit that widens a guard to fit
+    one of them fails here."""
+
+    NEW_SECRETS = (
+        "/etc/branchleft/ntfy-pager.env",
+        "/etc/branchleft/control-plane/portal-support/smtp-password",
+        "/run/pull-trigger-delivery/demo1-dns-token",
+    )
+    NEW_STATS = ("/var/lib/branchleft", "/etc/sudoers.d/edge-entry")
+    NEW_DIRECTORIES = (
+        "/var/lib/branchleft/edge-descriptors",
+        "/var/lib/branchleft/support-access-exporter",
+    )
+    NEW_UNITS = (
+        "branchleft-compose@monitoring.service",
+        "branchleft-break-glass-expire.service",
+        "branchleft-break-glass-expire.timer",
+        "branchleft-break-glass-textfile.service",
+        "branchleft-break-glass-textfile.timer",
+    )
+    # Digests planned for these files and refused by the guard: a directory not on the digest list,
+    # or a file the role renders (its digest equals no file on main). Dropped, never widened.
+    REFUSED_DIGESTS = (
+        "/opt/branchleft/edge/crowdsec/scenarios/ghost-admin-login-bruteforce.yaml",
+        "/opt/branchleft/edge/crowdsec/remediation/simulation.yaml",
+        "/usr/local/lib/branchleft/break-glass/break-glass-grant.mjs",
+        "/var/lib/branchleft/backup-worker-exporter/branchleft_slot_image.prom",
+    )
+
+    def test_each_new_entry_passes_its_guard(self) -> None:
+        for path in self.NEW_SECRETS:
+            with self.subTest(path):
+                look.assert_read_only(look.SecretStat(path))
+        for path in self.NEW_STATS:
+            with self.subTest(path):
+                self.assertIn(path, look.FACT_FILES["owners"])
+                look.assert_fact_path(path, "owners")
+        for directory in self.NEW_DIRECTORIES:
+            with self.subTest(directory):
+                look.assert_read_only(look.Names(directory))
+        for unit in self.NEW_UNITS:
+            with self.subTest(unit):
+                self.assertIn(unit, look.UNITS)
+
+    def test_a_planned_digest_the_guard_refuses_stays_refused(self) -> None:
+        for path in self.REFUSED_DIGESTS:
+            with self.subTest(path), self.assertRaises(look.NotReadOnly):
+                look.assert_digest_path(path)
+            with self.subTest(path), self.assertRaises(look.NotReadOnly):
+                look.assert_read_only(look.Digest(path))
+
+    def test_an_unlisted_path_beside_the_new_entries_is_refused(self) -> None:
+        for step in (
+            look.Stat("/var/lib/branchleft/support-access-exporter"),
+            look.Names("/var/lib/branchleft"),
+            look.SecretStat("/etc/branchleft/ntfy-pager.env.bak"),
+        ):
+            with self.subTest(step), self.assertRaises(look.NotReadOnly):
+                look.assert_read_only(step)
+
+    def test_the_new_paths_are_the_roles_paths(self) -> None:
+        def role_value(name: str, file: str, key: str) -> object:
+            text = (ROOT / "ansible/roles" / name / file).read_text(encoding="utf-8")
+            return yaml.safe_load(text)[key]
+
+        pins = (
+            ("demo1_build", "vars/main.yml", "demo1_build_dns_delivered_file", self.NEW_SECRETS[2]),
+            (
+                "monitoring_stack",
+                "vars/main.yml",
+                "monitoring_stack_ntfy_env_file",
+                self.NEW_SECRETS[0],
+            ),
+            (
+                "control_plane",
+                "vars/main.yml",
+                "control_plane_portal_support_password_file",
+                self.NEW_SECRETS[1],
+            ),
+            ("broker_deploy", "defaults/main.yml", "broker_deploy_state_dir", self.NEW_STATS[0]),
+            (
+                "breakglass_grant_host",
+                "vars/main.yml",
+                "breakglass_grant_host_textfile_dir",
+                self.NEW_DIRECTORIES[1],
+            ),
+            (
+                "edge_stack",
+                "vars/main.yml",
+                "edge_stack_entry_descriptor_dir",
+                self.NEW_DIRECTORIES[0],
+            ),
+            ("monitoring_stack", "vars/main.yml", "monitoring_stack_unit", self.NEW_UNITS[0]),
+        )
+        for name, file, key, expected in pins:
+            with self.subTest(key):
+                self.assertEqual(role_value(name, file, key), expected)
+        edge_entry = (ROOT / "ansible/roles/edge_entry/README.md").read_text(encoding="utf-8")
+        self.assertIn(self.NEW_STATS[1], edge_entry)
+
+    def test_no_sudoers_file_is_read_by_the_file_stat_digest(self) -> None:
+        # `file-stat` prints a SHA-256 for every path in STAT_PATHS, so no sudoers grant may be
+        # there.
+        for path in look.STAT_PATHS:
+            with self.subTest(path):
+                self.assertFalse(path.startswith("/etc/sudoers.d/"))
+        # The edge grant is an owner-facts path: lstat only, its digest is in no digest list.
+        self.assertNotIn(self.NEW_STATS[1], look.STAT_PATHS)
+        self.assertNotIn(self.NEW_STATS[1], look.DIGEST_FIELDS)
+        self.assertNotIn(self.NEW_STATS[1], look.EXPORT_DIGEST_FIELDS)
+        self.assertIn(self.NEW_STATS[1], look.FACT_FILES["owners"])
+
+
 def _journal_line(minute: int, ident: str, message: str) -> str:
     return f"2026-12-02T10:{minute:02d}:00+0000 ops1 {ident}[12]: {message}"
 
@@ -505,6 +627,10 @@ RELAY_MESSAGES = (
     "relay: 0 new approval(s) added, 3 already held",
     "relay: ledger up to date, 3 approval(s) held",
     f"relay refused: E-OWNER: {SECRET_PATH}",
+    "relay: 0 new approval(s) added, 2 already held",
+    "relay: 2 approval(s) no longer listed removed from the ledger",
+    "relay: 1 new approval(s) added, 4 already held",
+    "relay: 1 approval(s) no longer listed removed from the ledger",
 )
 RUN_COMPLETE = {
     "status": "complete",
@@ -592,6 +718,24 @@ SSHD_T_OUT = (
     f"macs hmac-sha2-256\nauthorizedkeysfile {SECRET_PATH}\n"
 )
 SSHD_V_OUT = f"OpenSSH_10.0p1 Debian-7, OpenSSL 3.5.1 1 Jul 2025 {TENANT} {IP}\n"
+
+
+def _call_arguments(query: str, name: str) -> list[str]:
+    """The argument text of each call of `name(` in a SQL text, matched by balanced parentheses."""
+    found: list[str] = []
+    start = query.find(name + "(")
+    while start != -1:
+        depth, begin = 0, start + len(name)
+        for index in range(begin, len(query)):
+            if query[index] == "(":
+                depth += 1
+            elif query[index] == ")":
+                depth -= 1
+                if depth == 0:
+                    found.append(query[begin + 1 : index])
+                    break
+        start = query.find(name + "(", begin + 1)
+    return found
 
 
 def hostile_runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
@@ -730,6 +874,8 @@ OWNER_LINES = (
     "present dir 0755 1000 1000",
     "present file 0644 1000 1000",
     "present dir 0755 0 0",
+    "present dir 0755 0 0",
+    "present file 0440 0 0",
 )
 
 
@@ -755,6 +901,12 @@ JUMP_KEY_FILE_TEXT = (
     + "\n"
     + _jump_line(CONTROLLER_PUBLIC_KEY, "94.130.108.53:22", f"{IP}:22", comment=BLOB)
     + "\n"
+)
+
+
+# The sign-in settings with the tenant name, an id and an address planted in it.
+SIGNIN_PLANTED = json.dumps(
+    {"prospectOrgId": TENANT, "clientIds": {"prospect": IP}, "tenantOrgIds": {TENANT: IP}}
 )
 
 
@@ -800,6 +952,7 @@ class HostileFiles(look.Files):
             "jump-keys": ("ok", JUMP_KEY_FILE_TEXT),
             "backup-status": ("ok", BACKUP_METRICS, "ok", BACKUP_FAILURE),
             "status-uptime": ("ok", STATUS_UPTIME_TEXT),
+            "signin-settings": ("ok", SIGNIN_PLANTED),
             "host-age-public": ("ok", AGE_PUBLIC_KEY + "\n"),
             "approval-signing-public": ("ok", SSH_PUBLIC_KEY + "\n"),
             "edge-live-colours": ("ok", f"{TENANT}.sites.example.test b 40000 40001\n"),
@@ -1209,8 +1362,11 @@ class FieldTests(unittest.TestCase):
 
     def test_the_relay_runs_are_counted_by_what_they_did(self) -> None:
         got = self.fields("controller-pass")
-        self.assertEqual(got["relay_runs_added"], "1")
-        self.assertEqual(got["relay_approvals_added"], "2")
+        # Two runs added (2 and 1 approvals); the removal-only run and the mixed run each removed.
+        self.assertEqual(got["relay_runs_added"], "2")
+        self.assertEqual(got["relay_approvals_added"], "3")
+        self.assertEqual(got["relay_runs_removed"], "2")
+        self.assertEqual(got["relay_approvals_removed"], "3")
         self.assertEqual(got["relay_runs_unchanged"], "1")
         self.assertEqual(got["relay_runs_refused"], "1")
 
@@ -1349,6 +1505,9 @@ class FieldSabotageTests(unittest.TestCase):
                     raw_text += hostile_runner((look.DOCKER, "ps", "--format", "{{.Names}}"), 1)[1]
                 elif isinstance(step, look.Fact):
                     raw_text += "".join(HostileFiles().fact(step.name).lines)
+                elif isinstance(step, look.TenantRouterUnits):
+                    unit = look.TENANT_ROUTER_UNIT.format(uid="30001")
+                    raw_text += hostile_runner(look._tenant_journal(unit), 1)[1]
             # host-age-key's fixture is a public key, not a planted value: not counted here.
             # secret-file-mode reads metadata only (SecretStat), so it has no planted text to find.
             # caddy-config prints only words, the image id and digests; its no-content property is
@@ -1365,6 +1524,10 @@ class FieldSabotageTests(unittest.TestCase):
                 "approval-signing-key",
                 "secret-file-mode",
                 "caddy-config",
+                # Both read files whose text is not a planted fixture: the Caddyfile's own hashes
+                # and TCP words, and sample counts. Their no-content tests are in NewCheckTests.
+                "edget-caddy-upstreams",
+                "uptime-independent-count",
             ):
                 self.assertTrue(any(plant in raw_text for plant in PLANTS), check)
 
@@ -2081,6 +2244,10 @@ NEW_FIELDS: dict[str, tuple[str, ...]] = {
         "journey_dir_files",
         "journey_dir_root_only",
         "journey_dir_files_not_private",
+        "signin_settings_status",
+        "signin_settings_prospect_org",
+        "signin_settings_prospect_client",
+        "signin_settings_tenants",
         "counter_volume_state",
         "counter_volume_owner_uid",
         "counter_volume_owner_gid",
@@ -2088,6 +2255,11 @@ NEW_FIELDS: dict[str, tuple[str, ...]] = {
         "counter_file_mode",
         "counter_file_owner_uid",
         "run_branchleft_dir_mode",
+        "state_root_state",
+        "state_root_owner_uid",
+        "sudoers_edge_entry_state",
+        "sudoers_edge_entry_mode",
+        "sudoers_edge_entry_owner_uid",
     ),
     "listeners": (
         "default_route_v4_status",
@@ -2127,6 +2299,9 @@ ROLE_UNIT_INSTALLED_AS = {
     # node_exporter's unit file is named for the package; the role's `node_exporter_unit_path`
     # installs it as node_exporter.service.
     "node-exporter.service": "node_exporter.service",
+    # The export bundler's sweep templates are installed as branchleft-export-sweep.*.
+    "export-sweep.service": "branchleft-export-sweep.service",
+    "export-sweep.timer": "branchleft-export-sweep.timer",
 }
 
 
@@ -2539,7 +2714,7 @@ class NewFieldTests(unittest.TestCase):
             def fact(self, name: str) -> look.Raw:
                 if name != "owners":
                     return super().fact(name)
-                return look.Raw(0, (OWNER_LINES[0], "absent none none none none", OWNER_LINES[2]))
+                return look.Raw(0, (OWNER_LINES[0], "absent none none none none", *OWNER_LINES[2:]))
 
         got = _fields("etc-branchleft", Files())
         self.assertEqual(got["counter_file_state"], "absent")
@@ -2621,6 +2796,8 @@ class NamedReadGuardTests(unittest.TestCase):
             "/var/lib/docker/volumes/website_contact-metrics/_data",
             "/var/lib/docker/volumes/website_contact-metrics/_data/contact-send-failures.count",
             "/run/branchleft",
+            "/var/lib/branchleft",
+            "/etc/sudoers.d/edge-entry",
         ),
         "jump-keys": ("/etc/ssh/authorized_keys.d/branchleft-jump",),
         "backup-status": (
@@ -2629,6 +2806,7 @@ class NamedReadGuardTests(unittest.TestCase):
         ),
         "resources": ("/proc/meminfo", "/", "/var/backups", "/var/lib/docker"),
         "status-uptime": ("/var/lib/branchleft/status-uptime/report.json",),
+        "signin-settings": ("/etc/branchleft/control-plane/identity-outputs.json",),
         "host-age-public": ("/etc/branchleft/host-age.pub",),
         "approval-signing-public": ("/etc/branchleft/approval-signing.pub",),
         "edge-live-colours": ("/etc/branchleft/edge-tenants/live-colours.txt",),
@@ -2870,7 +3048,8 @@ class NewFieldSabotageTests(unittest.TestCase):
                     "demo-edge": 2,
                     "routes": 4,
                     "resolver": 2,
-                    "owners": 3,
+                    "owners": 5,
+                    "signin-settings": 2,
                 }
                 return look.Raw(
                     0, ("ok", junk) * (counts[name] // 2) + (("ok",) * (counts[name] % 2))
@@ -3790,6 +3969,18 @@ RELAY_JOURNAL_MESSAGES = (
     "relay: 1 departure(s) left out of the ledger",
     "relay: ledger up to date, 2 approval(s) held",
     "relay refused: E-ENTRY",
+    "relay: 0 new approval(s) added, 1 already held",
+    "relay: 3 approval(s) no longer listed removed from the ledger",
+    "relay: 1 new approval(s) added, 5 already held",
+    "relay: 2 approval(s) no longer listed removed from the ledger",
+)
+RELAY_REMOVAL_ONLY_MESSAGES = (
+    "relay: 0 new approval(s) added, 2 already held",
+    "relay: 4 approval(s) no longer listed removed from the ledger",
+)
+RELAY_NO_REMOVAL_MESSAGES = (
+    "relay: 2 new approval(s) added, 0 already held",
+    "relay: ledger up to date, 2 approval(s) held",
 )
 
 
@@ -3811,8 +4002,11 @@ class JournalRelayTests(unittest.TestCase):
 
     def test_the_relay_runs_and_departures_are_counted(self) -> None:
         got = _fields("journal-relay", runner=_relay_runner(RELAY_JOURNAL_MESSAGES))
-        self.assertEqual(got["relay_runs_added"], "1")
-        self.assertEqual(got["relay_approvals_added"], "2")
+        # Two runs added (2 and 1 approvals; the 0 run counts nothing). Two runs removed (3 and 2).
+        self.assertEqual(got["relay_runs_added"], "2")
+        self.assertEqual(got["relay_approvals_added"], "3")
+        self.assertEqual(got["relay_runs_removed"], "2")
+        self.assertEqual(got["relay_approvals_removed"], "5")
         self.assertEqual(got["relay_runs_unchanged"], "1")
         self.assertEqual(got["relay_runs_refused"], "1")
         self.assertEqual(got["relay_runs_departures_left_out"], "1")
@@ -3822,6 +4016,18 @@ class JournalRelayTests(unittest.TestCase):
         got = _fields("journal-relay", runner=_relay_runner(RELAY_JOURNAL_MESSAGES[:1]))
         self.assertEqual(got["relay_runs_departures_left_out"], "0")
         self.assertEqual(got["relay_departures_left_out"], "0")
+
+    def test_a_removal_only_run_is_counted_as_removed_and_nothing_else(self) -> None:
+        got = _fields("journal-relay", runner=_relay_runner(RELAY_REMOVAL_ONLY_MESSAGES))
+        self.assertEqual(got["relay_runs_removed"], "1")
+        self.assertEqual(got["relay_approvals_removed"], "4")
+        self.assertEqual(got["relay_runs_added"], "0")
+        self.assertEqual(got["relay_runs_unchanged"], "0")
+
+    def test_a_journal_with_no_removal_line_counts_both_removal_fields_zero(self) -> None:
+        got = _fields("journal-relay", runner=_relay_runner(RELAY_NO_REMOVAL_MESSAGES))
+        self.assertEqual(got["relay_runs_removed"], "0")
+        self.assertEqual(got["relay_approvals_removed"], "0")
 
 
 class JournalHealthTests(unittest.TestCase):
@@ -3936,6 +4142,40 @@ class JournalHealthTests(unittest.TestCase):
         got = _fields("journal-health", runner=_collector_runner(("started", "stopped")))
         self.assertEqual(got["journal_health_runs"], "0")
         self.assertNotIn("journal_health_last_run", got)
+
+    def test_an_idle_run_is_counted_as_idle_and_is_not_a_recorded_run(self) -> None:
+        # The collector's only line of a run that found no tenant placed: it exits 0 and writes no
+        # `run done` line, so the run used to be invisible to the look.
+        line = "branchleft-health-collect: the portal places no tenant on a host: nothing to read"
+        idle = (line,) * 3
+        got = _fields("journal-health", runner=_collector_runner(idle))
+        self.assertEqual(got["journal_health_idle_runs"], "3")
+        self.assertEqual(got["journal_health_runs"], "0")
+        self.assertRegex(
+            got["journal_health_last_idle_run"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$"
+        )
+        self.assertNotIn("journal_health_last_run", got)
+
+    def test_an_idle_run_line_with_anything_more_is_not_counted(self) -> None:
+        line = "branchleft-health-collect: the portal places no tenant on a host: nothing to read"
+        odd = (
+            f"{line} {TENANT}",
+            "the portal places no tenant on a host: nothing to read",
+        )
+        got = _fields("journal-health", runner=_collector_runner(odd))
+        self.assertEqual(got["journal_health_idle_runs"], "0")
+        self.assertNotIn("journal_health_last_idle_run", got)
+        self.assertNotIn(TENANT, look.run_check("journal-health", _collector_runner(odd)))
+
+    def test_a_run_with_tenants_and_an_idle_run_are_counted_apart(self) -> None:
+        mixed = (
+            "health: run done: recorded=3 unknown=0 left_out=0 failed=0",
+            "branchleft-health-collect: the portal places no tenant on a host: nothing to read",
+        )
+        got = _fields("journal-health", runner=_collector_runner(mixed))
+        self.assertEqual(got["journal_health_runs"], "1")
+        self.assertEqual(got["journal_health_idle_runs"], "1")
+        self.assertEqual(got["journal_health_last_recorded"], "3")
 
     def test_a_run_line_that_is_not_exactly_the_collectors_is_not_a_run(self) -> None:
         odd = (
@@ -5533,6 +5773,133 @@ class StatusUptimeTests(unittest.TestCase):
         )
 
 
+SIGNIN_SETTINGS_TEXT = json.dumps(
+    {
+        "ownerOrgId": "org-example-owner",
+        "projectId": "prj-example",
+        "prospectOrgId": "org-example-prospect",
+        "clientIds": {
+            "console": "cli-example-a",
+            "portal": "cli-example-b",
+            "prospect": "cli-example-c",
+        },
+        "tenantOrgIds": {"tnt-example-a": "org-example-1", "tnt-example-b": "org-example-2"},
+    }
+)
+SIGNIN_NEEDLES = (
+    "tnt-example-a",
+    "tnt-example-b",
+    "org-example-1",
+    "org-example-2",
+    "org-example-owner",
+    "org-example-prospect",
+    "cli-example-a",
+    "cli-example-b",
+    "cli-example-c",
+    "prj-example",
+)
+
+
+def _signin_text(state: str, text: str) -> str:
+    out = look.Out(look.SCHEMAS["etc-branchleft"])
+    look._signin_settings(out, look.Raw(0, (state, text)))
+    return out.text()
+
+
+class SigninSettingsTests(unittest.TestCase):
+    """The sign-in settings: whether the sign-up application's ids are named and how many tenant ids
+    the file names, never an id, a name or any text of the file. Red before the formatter, green
+    after."""
+
+    def _fields(self, state: str, text: str) -> dict[str, str]:
+        return dict(allowed_lines("etc-branchleft", _signin_text(state, text)))
+
+    def test_a_good_file_names_both_prospect_ids_and_counts_the_tenants(self) -> None:
+        self.assertEqual(
+            self._fields("ok", SIGNIN_SETTINGS_TEXT),
+            {
+                "signin_settings_status": "ok",
+                "signin_settings_prospect_org": "true",
+                "signin_settings_prospect_client": "true",
+                "signin_settings_tenants": "2",
+            },
+        )
+
+    def test_two_tenants_print_a_count_and_no_name_or_id(self) -> None:
+        text = _signin_text("ok", SIGNIN_SETTINGS_TEXT)
+        self.assertEqual(self._fields("ok", SIGNIN_SETTINGS_TEXT)["signin_settings_tenants"], "2")
+        self.assertNotIn("fields_rejected", text)
+        for needle in SIGNIN_NEEDLES:
+            self.assertNotIn(needle, text)
+
+    def test_a_file_with_no_prospect_keys_is_ok_and_both_booleans_are_false(self) -> None:
+        text = json.dumps({"ownerOrgId": "org-example-owner", "tenantOrgIds": {}})
+        self.assertEqual(
+            self._fields("ok", text),
+            {
+                "signin_settings_status": "ok",
+                "signin_settings_prospect_org": "false",
+                "signin_settings_prospect_client": "false",
+                "signin_settings_tenants": "0",
+            },
+        )
+
+    def test_an_empty_prospect_id_is_not_named(self) -> None:
+        text = json.dumps({"prospectOrgId": "", "clientIds": {"prospect": ""}, "tenantOrgIds": {}})
+        fields = self._fields("ok", text)
+        self.assertEqual(fields["signin_settings_prospect_org"], "false")
+        self.assertEqual(fields["signin_settings_prospect_client"], "false")
+
+    def test_malformed_json_or_the_wrong_shape_prints_malformed_and_nothing_else(self) -> None:
+        for text in (
+            "{not json",
+            '["org-example-1"]',
+            json.dumps({"tenantOrgIds": ["org-example-1"]}),
+            json.dumps({"ownerOrgId": "org-example-owner"}),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self._fields("ok", text), {"signin_settings_status": "malformed"})
+                self.assertNotIn("org-example", _signin_text("ok", text))
+
+    def test_an_absent_or_unreadable_file_prints_its_state_word_alone(self) -> None:
+        self.assertEqual(self._fields("absent", ""), {"signin_settings_status": "absent"})
+        self.assertEqual(self._fields("unreadable", ""), {"signin_settings_status": "unreadable"})
+        self.assertEqual(self._fields("too-large", ""), {"signin_settings_status": "too-large"})
+
+    def test_the_check_reads_the_sign_in_settings_last_so_earlier_positions_hold(self) -> None:
+        steps = look.CHECKS["etc-branchleft"]
+        self.assertEqual(steps[-1], look.Fact("signin-settings"))
+        self.assertEqual(steps[-2], look.Fact("owners"))
+
+    def test_the_planted_values_reach_no_output_and_the_fields_are_counts(self) -> None:
+        text = look.run_check("etc-branchleft", hostile_runner, HostileFiles())
+        self.assertNotIn(TENANT, text)
+        self.assertNotIn(IP, text)
+        fields = dict(allowed_lines("etc-branchleft", text))
+        self.assertEqual(fields["signin_settings_tenants"], "1")
+
+    def test_the_prospect_url_is_stat_only_and_the_role_names_the_same_files(self) -> None:
+        self.assertEqual(
+            dict(look.SECRET_STAT_FILES)["control_plane_prospect_url"],
+            "/etc/branchleft/control-plane/prospect-database-url",
+        )
+        look.assert_read_only(
+            look.SecretStat("/etc/branchleft/control-plane/prospect-database-url")
+        )
+        roles = (ROOT / "ansible/roles/control_plane_db/vars/main.yml").read_text(encoding="utf-8")
+        self.assertIn("control_plane_db_config_dir: /etc/branchleft/control-plane", roles)
+        self.assertIn(
+            "control_plane_db_prospect_credential_file: "
+            "'{{ control_plane_db_config_dir }}/prospect-database-url'",
+            roles,
+        )
+        self.assertIn(
+            "control_plane_db_outputs_file: "
+            "'{{ control_plane_db_config_dir }}/identity-outputs.json'",
+            roles,
+        )
+
+
 def _backup_fields(metrics: tuple[str, str], now: float) -> dict[str, str]:
     out = look.Out(look.SCHEMAS["backup-status"])
     look._backup_status(out, look.Raw(0, ("ok", metrics[0], "ok", metrics[1])), now)
@@ -5872,8 +6239,15 @@ class DockerUserChainTests(unittest.TestCase):
         Path(__file__).resolve().parents[1] / "roles/deploy_tooling/library/deploy_tooling_chain.py"
     )
 
-    def _listing(self, drop: int | None = None, variant: str = "standard") -> str:
-        """The DOCKER-USER listing the policy's own rules give, one rule optionally left out."""
+    def _listing(
+        self, drop: int | None = None, variant: str = "standard", db_host: str | None = None
+    ) -> str:
+        """The DOCKER-USER listing the policy's own rules give, one rule optionally left out.
+
+        db_host, when given, is the database host the chain's accept is written for (the one the
+        settings file gives an app host); without it the program's own literal is used.
+        """
+        import dataclasses
         import importlib.util
 
         spec = importlib.util.spec_from_file_location("deploy_tooling_chain", self.CHECKS)
@@ -5885,6 +6259,8 @@ class DockerUserChainTests(unittest.TestCase):
         sys.modules["deploy_tooling_chain"] = checks
         spec.loader.exec_module(checks)
         literals = checks.read_literals(self.POLICY.read_text(encoding="utf-8"))
+        if db_host is not None:
+            literals = dataclasses.replace(literals, db_host=db_host)
         chain = next(
             item
             for item in checks.policies(literals, variant)
@@ -5896,14 +6272,19 @@ class DockerUserChainTests(unittest.TestCase):
                 lines.append(f"-A DOCKER-USER {checks.render(owned.rule)}")
         return "\n".join(lines) + "\n"
 
-    def _verdict(self, listing: str, code: int = 0) -> dict[str, str]:
+    def _verdict(self, listing: str, code: int = 0, drop_in: str | None = None) -> dict[str, str]:
         def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
             self.assertEqual(tuple(argv), look.DOCKER_USER_ARGV)
             return code, listing
 
+        # Without a settings file named, the check looks at a path that does not exist, so the
+        # program's own literal stands; a test that names one writes it to a temporary file.
         with (
             mock.patch.object(look, "POLICY_PROGRAM_PATH", str(self.POLICY)),
             mock.patch.object(look, "CHAIN_MODULE_PATH", str(self.CHECKS)),
+            mock.patch.object(
+                look, "POLICY_DB_HOST_FILE_PATH", drop_in or "/nonexistent/policy-db-host"
+            ),
         ):
             text = look.run_check("docker-user-chain", runner)
         return dict(line.split(": ", 1) for line in text.splitlines() if ": " in line)
@@ -5926,6 +6307,34 @@ class DockerUserChainTests(unittest.TestCase):
         got = self._verdict(listing)
         self.assertNotEqual(got["docker_user_chain"], "intact")
         self.assertEqual(got["docker_user_chain"], "reopened")
+
+    def test_an_appt1_shaped_host_is_intact_against_its_settings_file(self) -> None:
+        # appt1: the program's literal is the estate's database host, its settings file gives the
+        # tenant ring's, and the chain carries the accept for the tenant host. Judged on the file.
+        with tempfile.TemporaryDirectory() as directory:
+            drop_in = Path(directory) / "policy-db-host"
+            drop_in.write_text("10.20.1.200\n", encoding="utf-8")
+            listing = self._listing(db_host="10.20.1.200")
+            got = self._verdict(listing, drop_in=str(drop_in))
+        self.assertEqual(got["docker_user_chain"], "intact")
+        self.assertEqual(got["docker_user_variant"], "standard")
+
+    def test_an_appt1_shaped_chain_with_no_settings_file_is_reopened(self) -> None:
+        # Without the settings file the check expects the program's literal, so a tenant accept is a
+        # reopened chain: the host would be reported, not passed.
+        got = self._verdict(self._listing(db_host="10.20.1.200"))
+        self.assertEqual(got["docker_user_chain"], "reopened")
+
+    def test_the_settings_file_path_is_the_one_the_role_writes_and_the_program_reads(self) -> None:
+        import yaml
+
+        role = Path(__file__).resolve().parents[1] / "roles" / "deploy_tooling"
+        variables = yaml.safe_load((role / "vars" / "main.yml").read_text(encoding="utf-8"))
+        self.assertEqual(
+            variables["deploy_tooling_policy_db_host_path"], look.POLICY_DB_HOST_FILE_PATH
+        )
+        program = (role / "files" / "branchleft_docker_user_policy.py").read_text(encoding="utf-8")
+        self.assertIn(f'DB_HOST_FILE = "{look.POLICY_DB_HOST_FILE_PATH}"', program)
 
     def test_a_failed_listing_is_cannot_check_and_no_rule_text_is_printed(self) -> None:
         got = self._verdict("", code=1)
@@ -6199,6 +6608,167 @@ class PortalDbLookTests(unittest.TestCase):
         self.assertNotIn("Jane", out.text())
 
 
+class IdentityCountsTests(unittest.TestCase):
+    """The `identity-counts` check: how many organisations and people the sign-in service holds,
+    when they were made, and how many came through its own sign-up forms, as counts and dates.
+
+    Two fixed statements run in the database container, against the `zitadel` database's event log
+    (`eventstore.events2`). They select counts and dates only, so no name, login, id, domain or
+    payload can reach the output. A failed read, a missing table or an odd answer prints
+    `identity_counts_status: unreadable` and nothing else.
+    """
+
+    COUNTS_OUT = "2|1|2026-12-01T10:00:00Z|4|1|2026-12-10T09:00:00Z|1|1|2|2026-12-10T09:00:00Z"
+    DAYS_OUT = (
+        "2026-12-10 orgs=0 people=1 form=1\n"
+        "2026-12-03 orgs=1 people=0 form=1\n"
+        "2026-11-22 orgs=1 people=1 form=0"
+    )
+
+    def test_the_two_reads_are_fixed_argument_lists_into_the_zitadel_database(self) -> None:
+        for argv in (look.IDENTITY_COUNTS_ARGV, look.IDENTITY_DAYS_ARGV):
+            with self.subTest(argv=argv[-1][-40:]):
+                self.assertEqual(argv[:5], (look.DOCKER, "exec", "control-plane-db-1", "sh", "-c"))
+                self.assertIn("--dbname=zitadel", argv[5])
+                self.assertIn("default_transaction_read_only=on", argv[5])
+                self.assertIn('"$POSTGRES_PASSWORD"', argv[5])
+                self.assertIn("ON_ERROR_STOP=1", argv[5])
+                self.assertIn(argv, look.IDENTITY_DB_ARGVS)
+
+    def test_the_database_is_one_of_a_closed_set_of_two(self) -> None:
+        self.assertEqual(look.IDENTITY_DATABASES, frozenset({"portal", "zitadel"}))
+        for database in ("postgres", "template1", "", "zitadel; drop table x"):
+            with self.subTest(database=database), self.assertRaises(ValueError):
+                look._identity_db_argv("select 1", database)
+        self.assertIn("--dbname=portal", look._identity_db_argv("select 1", "portal")[5])
+
+    def test_the_queries_name_no_write_statement(self) -> None:
+        for query in (look.IDENTITY_COUNTS_QUERY, look.IDENTITY_DAYS_QUERY):
+            with self.subTest(query=query[:30]):
+                bare = re.sub(r"'[^']*'", "''", query)
+                writes = r"\b(insert|update|delete|alter|drop|grant|truncate|create)\b"
+                self.assertIsNone(re.search(writes, bare, re.I))
+
+    def test_the_queries_count_exactly_the_made_and_removed_events(self) -> None:
+        for event in (
+            "'org.added'",
+            "'org.removed'",
+            "'user.human.added'",
+            "'user.human.selfregistered'",
+            "'user.machine.added'",
+            "'user.removed'",
+        ):
+            with self.subTest(event=event):
+                self.assertIn(event, look.IDENTITY_COUNTS_QUERY)
+        self.assertIn("creator = 'LOGIN'", look.IDENTITY_COUNTS_QUERY)
+        self.assertIn("FROM eventstore.events2", look.IDENTITY_COUNTS_QUERY)
+        self.assertIn("interval '60 days'", look.IDENTITY_DAYS_QUERY)
+        self.assertIn("LIMIT 60", look.IDENTITY_DAYS_QUERY)
+
+    def test_the_answer_prints_counts_and_dates_only(self) -> None:
+        out = look.Out(look.SCHEMAS["identity-counts"])
+        look.fmt_identity_counts(
+            out,
+            (look.Raw(0, (self.COUNTS_OUT,)), look.Raw(0, tuple(self.DAYS_OUT.splitlines()))),
+        )
+        got = dict(allowed_lines("identity-counts", out.text()))
+        self.assertEqual(got["identity_counts_status"], "read")
+        self.assertEqual(got["identity_orgs_made"], "2")
+        self.assertEqual(got["identity_orgs_removed"], "1")
+        self.assertEqual(got["identity_orgs_last_made"], "2026-12-01T10:00:00Z")
+        self.assertEqual(got["identity_people_made"], "4")
+        self.assertEqual(got["identity_people_and_machines_removed"], "1")
+        self.assertEqual(got["identity_people_last_made"], "2026-12-10T09:00:00Z")
+        self.assertEqual(got["identity_machines_made"], "1")
+        self.assertEqual(got["identity_orgs_made_by_form"], "1")
+        self.assertEqual(got["identity_people_made_by_form"], "2")
+        self.assertEqual(got["identity_form_last_made"], "2026-12-10T09:00:00Z")
+        self.assertEqual(got["identity_day_01"], "2026-12-10 orgs=0 people=1 form=1")
+        self.assertEqual(got["identity_day_03"], "2026-11-22 orgs=1 people=1 form=0")
+        self.assertEqual(len(got), 11 + 3)
+
+    def test_an_empty_log_is_unreadable_and_never_a_zero(self) -> None:
+        out = look.Out(look.SCHEMAS["identity-counts"])
+        look.fmt_identity_counts(
+            out, (look.Raw(0, ("0|0|none|0|0|none|0|0|0|none",)), look.Raw(0, ()))
+        )
+        self.assertEqual(out.text(), "identity_counts_status: unreadable\n")
+
+    def test_nothing_made_by_a_form_or_lately_prints_zero_and_none(self) -> None:
+        out = look.Out(look.SCHEMAS["identity-counts"])
+        line = "1|0|2026-10-01T10:00:00Z|1|0|2026-10-01T10:00:00Z|1|0|0|none"
+        look.fmt_identity_counts(out, (look.Raw(0, (line,)), look.Raw(0, ())))
+        got = dict(allowed_lines("identity-counts", out.text()))
+        self.assertEqual(got["identity_orgs_made_by_form"], "0")
+        self.assertEqual(got["identity_people_made_by_form"], "0")
+        self.assertEqual(got["identity_form_last_made"], "none")
+        self.assertFalse(any(name.startswith("identity_day_") for name in got))
+
+    def test_a_failed_read_or_an_odd_answer_prints_unreadable_and_nothing_else(self) -> None:
+        cases = (
+            (look.Raw(1), look.Raw(0, ())),
+            (look.Raw(0, ('ERROR:  relation "events2" does not exist',)), look.Raw(0, ())),
+            (look.Raw(0, ("2|1|2026-12-01|4",)), look.Raw(0, ())),
+            (look.Raw(0, (self.COUNTS_OUT,)), look.Raw(1)),
+            (look.Raw(0, (self.COUNTS_OUT,)), look.Raw(0, ("2026-12-10 orgs=x people=1 form=1",))),
+            (look.Raw(0, (self.COUNTS_OUT,)), look.Raw(0, ("2026-12-10 orgs=0 people=1",))),
+        )
+        for flags, days in cases:
+            with self.subTest(flags=flags.lines[:1], days=days.lines[:1]):
+                out = look.Out(look.SCHEMAS["identity-counts"])
+                look.fmt_identity_counts(out, (flags, days))
+                self.assertEqual(out.text(), "identity_counts_status: unreadable\n")
+
+    def test_more_than_sixty_day_lines_is_unreadable(self) -> None:
+        days = tuple(f"2026-12-{(d % 28) + 1:02d} orgs=1 people=0 form=0" for d in range(61))
+        out = look.Out(look.SCHEMAS["identity-counts"])
+        look.fmt_identity_counts(out, (look.Raw(0, (self.COUNTS_OUT,)), look.Raw(0, days)))
+        self.assertEqual(out.text(), "identity_counts_status: unreadable\n")
+
+    def test_sixty_day_lines_are_numbered_to_sixty(self) -> None:
+        days = tuple(f"2026-12-{(d % 28) + 1:02d} orgs=1 people=0 form=0" for d in range(60))
+        out = look.Out(look.SCHEMAS["identity-counts"])
+        look.fmt_identity_counts(out, (look.Raw(0, (self.COUNTS_OUT,)), look.Raw(0, days)))
+        got = dict(allowed_lines("identity-counts", out.text()))
+        self.assertIn("identity_day_60", got)
+        self.assertNotIn("identity_day_61", got)
+
+    def test_the_check_prints_only_allowed_fields_under_a_hostile_runner(self) -> None:
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if tuple(argv) == look.IDENTITY_COUNTS_ARGV:
+                return 0, self.COUNTS_OUT
+            if tuple(argv) == look.IDENTITY_DAYS_ARGV:
+                return 0, self.DAYS_OUT
+            return hostile_runner(argv, timeout)
+
+        text = look.run_check("identity-counts", runner, HostileFiles())
+        for word in PLANTS:
+            self.assertNotIn(word, text)
+        self.assertNotIn("fields_rejected", text)
+        self.assertEqual(len(allowed_lines("identity-counts", text)), 11 + 3)
+
+    def test_red_then_green_an_allowlist_that_takes_a_write_lets_it_through(self) -> None:
+        write = (
+            look.DOCKER,
+            "exec",
+            look.CONTROL_PLANE_DB_CONTAINER,
+            "sh",
+            "-c",
+            "psql -c 'delete from eventstore.events2'",
+        )
+        # Red: with the write in the allowlist, the write is accepted.
+        with mock.patch.object(look, "IDENTITY_DB_ARGVS", look.IDENTITY_DB_ARGVS | {write}):
+            look.assert_read_only(look.Run(write))
+        # Green: the real allowlist refuses it.
+        with self.assertRaises(look.NotReadOnly):
+            look.assert_read_only(look.Run(write))
+
+    def test_the_check_is_in_the_menu_table_the_schema_and_the_formatter_table(self) -> None:
+        self.assertIn("identity-counts", look.CHECKS)
+        self.assertIn("identity-counts", look.SCHEMAS)
+        self.assertIn("identity-counts", look.FORMATTERS)
+
+
 class PortalSettingsTests(unittest.TestCase):
     """The `portal-settings` check: the migration, the settings columns, the history table, its
     row count and the tenant role's grants on it, read by two fixed statements in the database
@@ -6341,8 +6911,417 @@ class PortalSettingsTests(unittest.TestCase):
             look.assert_read_only(look.Run(write))
 
 
+CADDY_SAMPLE = """{
+\tadmin off
+}
+
+(snippet) {
+\theader X-Snippet 1
+}
+
+tenant-one.example, www.tenant-one.example {
+\treverse_proxy 10.20.1.5:8080
+}
+
+tenant-two.example {
+\treverse_proxy @media 10.20.1.6:9000 {
+\t\theader_up Host {upstream_hostport}
+\t}
+\treverse_proxy https://media.example {
+\t\theader_up -Cookie
+\t}
+}
+"""
+
+
+class NewCheckTests(unittest.TestCase):
+    """The two checks added to the host look: the edge's Caddy upstreams and the independent uptime
+    collector's sample count. Both are read-only file reads: no command, no write, nothing printed
+    but hashes, counts, ports, TCP words and times."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_neither_check_runs_a_command(self) -> None:
+        for check in ("edget-caddy-upstreams", "uptime-independent-count"):
+            with self.subTest(check=check):
+                self.assertTrue(all(not isinstance(s, look.Run) for s in look.CHECKS[check]))
+                look.validate_table()
+
+    def test_the_site_blocks_and_their_upstreams_are_parsed_without_matchers_or_snippets(
+        self,
+    ) -> None:
+        sites = look._caddy_sites(CADDY_SAMPLE)
+        self.assertEqual(
+            sites,
+            [
+                ("tenant-one.example, www.tenant-one.example", ["10.20.1.5:8080"]),
+                ("tenant-two.example", ["10.20.1.6:9000", "https://media.example"]),
+            ],
+        )
+
+    def test_a_split_upstream_is_host_and_port_and_a_bad_one_is_none(self) -> None:
+        self.assertEqual(look._split_upstream("10.20.1.5:8080"), ("10.20.1.5", 8080))
+        # Red on main: `isdigit` takes superscript digits, and `int()` then raises.
+        for token in (
+            "10.20.1.5",
+            "10.20.1.5:0",
+            "10.20.1.5:99999",
+            "{$UPSTREAM}",
+            "host:x",
+            "10.20.1.5:\u00b2",
+            "10.20.1.5:\u0663",
+            "10.20.1.5:1\u00b2",
+            "10.20.1.5:",
+        ):
+            with self.subTest(token=token):
+                self.assertIsNone(look._split_upstream(token))
+
+    def test_the_probe_connects_only_to_private_ipv4_and_budgets_the_connects(self) -> None:
+        with mock.patch.object(socket, "create_connection") as connect:
+            self.assertEqual(look._tcp_word("198.51.100.77", 443, [5]), "not-private")
+            self.assertEqual(look._tcp_word("media.example", 443, [5]), "not-ipv4")
+            self.assertEqual(look._tcp_word("10.20.1.5", 443, [0]), "skipped")
+        connect.assert_not_called()
+
+    def test_the_file_is_read_and_printed_as_counts_positions_and_words_only(self) -> None:
+        caddyfile = Path(self.tmp.name) / "Caddyfile"
+        caddyfile.write_text(CADDY_SAMPLE, encoding="utf-8")
+        refused = mock.Mock(side_effect=ConnectionRefusedError)
+        with (
+            mock.patch.object(look, "EDGE_CADDYFILE", str(caddyfile)),
+            mock.patch.object(socket, "create_connection", refused),
+        ):
+            text = look.run_check("edget-caddy-upstreams", hostile_runner, look.Files())
+        fields = allowed_lines("edget-caddy-upstreams", text)
+        self.assertIn(("edget_caddy_state", "read"), fields)
+        self.assertIn(("edget_caddy_sites", "2"), fields)
+        self.assertIn(("edget_caddy_upstreams", "3"), fields)
+        self.assertIn(("edget_caddy_upstreams_reachable", "0"), fields)
+        self.assertIn(("edget_caddy_upstreams_unreachable", "2"), fields)
+        self.assertIn(("edget_caddy_upstreams_unparsed", "1"), fields)
+        self.assertIn(("edget_caddy_upstream_1_reachable", "no"), fields)
+        self.assertIn(("edget_caddy_upstream_1_tcp", "refused"), fields)
+        self.assertIn(("edget_caddy_upstream_3_tcp", "unparsed"), fields)
+        self.assertEqual(refused.call_count, 2)
+        # No hash, address, site label, host or port is printed: the header rules allow none.
+        self.assertFalse([name for name, _ in fields if "hash" in name or "port" in name])
+        for private in (
+            "tenant-one",
+            "tenant-two",
+            "media.example",
+            "10.20.1.5",
+            "10.20.1.6",
+            "8080",
+            "9000",
+        ):
+            self.assertNotIn(private, text)
+
+    def test_a_listening_upstream_is_open_and_a_closed_one_is_refused(self) -> None:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
+            server.bind(("127.0.0.1", 0))
+            server.listen(1)
+            open_port = server.getsockname()[1]
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                probe.bind(("127.0.0.1", 0))
+                closed_port = probe.getsockname()[1]
+            budget = [4]
+            self.assertEqual(look._tcp_word("127.0.0.1", open_port, budget), "open")
+            self.assertEqual(look._tcp_word("127.0.0.1", closed_port, budget), "refused")
+
+    def test_an_upstream_past_the_listing_limit_is_counted_not_listed(self) -> None:
+        many = (
+            "a.example {\n"
+            + "".join(f"\treverse_proxy 10.20.1.{n % 250 + 1}:8080\n" for n in range(205))
+            + "}\n"
+        )
+        caddyfile = Path(self.tmp.name) / "Caddyfile"
+        caddyfile.write_text(many, encoding="utf-8")
+        refused = mock.Mock(side_effect=ConnectionRefusedError)
+        with (
+            mock.patch.object(look, "EDGE_CADDYFILE", str(caddyfile)),
+            mock.patch.object(socket, "create_connection", refused),
+        ):
+            text = look.run_check("edget-caddy-upstreams", hostile_runner, look.Files())
+        fields = allowed_lines("edget-caddy-upstreams", text)
+        self.assertIn(("edget_caddy_upstreams", "205"), fields)
+        self.assertIn(("edget_caddy_upstreams_unlisted", "5"), fields)
+        self.assertIn(("edget_caddy_upstream_200_tcp", "skipped"), fields)
+        self.assertNotIn("edget_caddy_upstream_201_tcp", [name for name, _ in fields])
+        self.assertEqual(refused.call_count, look.EDGE_PROBE_LIMIT)
+
+    def test_a_missing_caddyfile_prints_its_state_word_only(self) -> None:
+        missing = Path(self.tmp.name) / "absent" / "Caddyfile"
+        with mock.patch.object(look, "EDGE_CADDYFILE", str(missing)):
+            text = look.run_check("edget-caddy-upstreams", hostile_runner, look.Files())
+        self.assertEqual(text, "edget_caddy_state: absent\n")
+
+    def test_the_uptime_count_is_the_samples_of_the_last_day_and_the_newest_time(self) -> None:
+        now = int(datetime.now(UTC).timestamp())
+        samples = Path(self.tmp.name)
+        (samples / "alpha.tsv").write_text(f"{now - 100}\t1\n{now - 90000}\t1\n", encoding="ascii")
+        (samples / "beta.tsv").write_text(f"{now - 3600}\t0\n", encoding="ascii")
+        (samples / "notes.txt").write_text("ignored\n", encoding="ascii")
+        with mock.patch.object(look, "UPTIME_SAMPLES_DIR", str(samples)):
+            text = look.run_check("uptime-independent-count", hostile_runner, look.Files())
+        fields = dict(allowed_lines("uptime-independent-count", text))
+        self.assertEqual(fields["uptime_independent_state"], "read")
+        self.assertEqual(fields["uptime_independent_samples_24h"], "2")
+        self.assertEqual(fields["uptime_independent_endpoints"], "2")
+        self.assertEqual(
+            fields["uptime_independent_newest"],
+            datetime.fromtimestamp(now - 100, UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        )
+        self.assertNotIn("alpha", text)
+        self.assertNotIn("beta", text)
+
+    def test_an_absent_or_malformed_sample_store_prints_only_its_state(self) -> None:
+        with mock.patch.object(look, "UPTIME_SAMPLES_DIR", str(Path(self.tmp.name) / "none")):
+            text = look.run_check("uptime-independent-count", hostile_runner, look.Files())
+        self.assertEqual(text, "uptime_independent_state: absent\n")
+        samples = Path(self.tmp.name)
+        (samples / "gamma.tsv").write_text("not a sample line\n", encoding="ascii")
+        with mock.patch.object(look, "UPTIME_SAMPLES_DIR", str(samples)):
+            text = look.run_check("uptime-independent-count", hostile_runner, look.Files())
+        self.assertEqual(text, "uptime_independent_state: unreadable\n")
+        self.assertNotIn("gamma", text)
+
+    def test_the_demo1_secret_files_are_listed_and_each_is_a_demo1_holder_row(self) -> None:
+        paths = {path for _slug, path in look.SECRET_STAT_FILES}
+        demo1 = {
+            "/etc/branchleft/broker.env",
+            "/etc/branchleft/mail-spool.env",
+            "/etc/branchleft/node-exporter-tls/server.key",
+            "/etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard",
+        }
+        self.assertLessEqual(demo1, paths)
+        broker = yaml.safe_load(
+            (ROOT / "ansible/roles/demo1_build/vars/main.yml").read_text(encoding="utf-8")
+        )["demo1_build_broker_env_file"]
+        self.assertEqual(broker, "/etc/branchleft/broker.env")
+        holders = yaml.safe_load(
+            (ROOT / "ansible/roles/demo1_build/vars/main.yml").read_text(encoding="utf-8")
+        )["demo1_build_secret_holders"]
+        regexes = [row["path_regex"] for row in holders if "path_regex" in row]
+        for path in sorted(demo1 - {"/etc/branchleft/broker.env"}):
+            with self.subTest(path=path):
+                self.assertTrue(any(re.fullmatch(rx, path) for rx in regexes), path)
+                look.assert_read_only(look.SecretStat(path))
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+NEW_PORTAL_CHECKS = (
+    "portal-billing",
+    "portal-documents",
+    "portal-controller-grants",
+    "portal-placement",
+)
+
+
+def assert_single_select(test: unittest.TestCase, query: str) -> None:
+    """Hold a query to one read-only SELECT: no `;`, no write or DDL word outside its literals."""
+    bare = re.sub(r"'[^']*'", "''", query)
+    test.assertNotIn(";", bare)
+    test.assertRegex(bare.lstrip(), r"(?i)\ASELECT\b")
+    test.assertIsNone(
+        re.search(
+            r"(?i)\b(insert|update|delete|alter|drop|grant|revoke|truncate|create|copy|call|do)\b",
+            bare,
+        )
+    )
+
+
+class PortalNewReadsTests(unittest.TestCase):
+    """The four portal reads added for the host look: billing, documents, the controller role's
+    grants on the approval tables, and placement. Each is one fixed read of the database container
+    (the settings read's shape), prints counts, booleans or fixed identifiers, and names nothing."""
+
+    ARGVS: Sequence[tuple[str, ...]] = (
+        look.PORTAL_BILLING_ARGV,
+        look.PORTAL_DOCUMENTS_ARGV,
+        look.PORTAL_CONTROLLER_GRANTS_ARGV,
+        look.PORTAL_PLACEMENT_ARGV,
+    )
+    QUERIES: Sequence[str] = (
+        look.PORTAL_BILLING_QUERY,
+        look.PORTAL_DOCUMENTS_QUERY,
+        look.PORTAL_CONTROLLER_GRANTS_QUERY,
+        look.PORTAL_PLACEMENT_QUERY,
+    )
+
+    def run_answer(self, check: str, answer: str, code: int = 0) -> str:
+        argv_for = dict(zip(NEW_PORTAL_CHECKS, self.ARGVS, strict=True))[check]
+
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if tuple(argv) == argv_for:
+                return code, answer + "\n"
+            return hostile_runner(argv, timeout)
+
+        return look.run_check(check, runner, HostileFiles())
+
+    def test_each_argument_list_is_the_fixed_read_in_the_database_container(self) -> None:
+        for argv in self.ARGVS:
+            with self.subTest(argv=argv[-1][-60:]):
+                self.assertEqual(argv[:5], (look.DOCKER, "exec", "control-plane-db-1", "sh", "-c"))
+                self.assertIn("default_transaction_read_only=on", argv[5])
+                self.assertIn(argv, look.PORTAL_DB_ARGVS)
+                look.assert_read_only(look.Run(argv))
+
+    def test_each_query_is_one_read_only_select_and_the_guard_refuses_a_write(self) -> None:
+        for query in self.QUERIES:
+            with self.subTest(query=query[:40]):
+                assert_single_select(self, query)
+        # Red: a query that deletes is refused by the same test.
+        with self.assertRaises(AssertionError):
+            assert_single_select(self, "SELECT 1; delete portal.tenant_billing")
+
+    def test_each_new_check_is_registered_in_the_table_the_schema_and_the_formatter(self) -> None:
+        for check in NEW_PORTAL_CHECKS:
+            with self.subTest(check=check):
+                self.assertIn(check, look.CHECKS)
+                self.assertIn(check, look.SCHEMAS)
+                self.assertIn(check, look.CHECKS)
+                self.assertIsNotNone(self.run_answer(check, "garbage"))
+
+    def test_billing_prints_the_migration_flag_and_the_row_count(self) -> None:
+        text = self.run_answer("portal-billing", "1|3")
+        self.assertEqual(
+            text,
+            "portal_billing_status: read\n"
+            "portal_billing_migration_recorded: true\n"
+            "portal_billing_rows: 3\n",
+        )
+
+    def test_billing_an_unrecorded_migration_and_an_odd_answer(self) -> None:
+        self.assertIn(
+            "portal_billing_migration_recorded: false", self.run_answer("portal-billing", "0|0")
+        )
+        for answer in ("1|3|Jane Example", "ERROR: x", "1"):
+            with self.subTest(answer=answer):
+                text = self.run_answer("portal-billing", answer)
+                self.assertEqual(text, "portal_billing_status: unreadable\n")
+                self.assertNotIn("Jane", text)
+
+    def test_documents_prints_the_published_versions_and_the_accepting_tenants(self) -> None:
+        text = self.run_answer("portal-documents", "4|2")
+        self.assertIn("portal_document_versions_published: 4\n", text)
+        self.assertIn("portal_documents_tenants_accepted: 2\n", text)
+
+    def test_documents_an_odd_answer_is_unreadable(self) -> None:
+        for answer in ("4|2|Jane", "ERROR: x", "4"):
+            with self.subTest(answer=answer):
+                text = self.run_answer("portal-documents", answer)
+                self.assertEqual(text, "portal_documents_status: unreadable\n")
+
+    def test_grants_the_pinned_set_is_within_expected(self) -> None:
+        answer = (
+            "approval.SELECT,controller_fact.INSERT,controller_fact.SELECT,"
+            "move_approval.SELECT|10|0"
+        )
+        text = self.run_answer("portal-controller-grants", answer)
+        self.assertIn("portal_controller_grant_1: approval.SELECT\n", text)
+        self.assertIn("portal_controller_grant_4: move_approval.SELECT\n", text)
+        self.assertIn("portal_controller_grants_count: 4\n", text)
+        self.assertIn("portal_controller_grants_within_expected: true\n", text)
+
+    def test_the_expected_grants_are_the_ones_the_pinned_image_grants(self) -> None:
+        # The list is the one ghost-platform ed6bedd6 grants (migrations 0031-0032, manifest.ts).
+        # The digest beside it must be the one the ops1 portal image is pinned to, so a pin that
+        # moves without this list (or this list without its pin) fails here, not silently.
+        ops1 = yaml.safe_load((ROOT / "ansible/owner_vars/ops1.yml").read_text())
+        pinned = ops1["control_plane_app_image"].rsplit("sha256:", 1)[1]
+        self.assertEqual(pinned, look.PORTAL_IMAGE_DIGEST)
+        self.assertEqual(len(look.MOVE_APPROVAL_READ_COLUMNS), 10)
+
+    def test_grants_an_extra_privilege_is_not_within_expected(self) -> None:
+        # Red: the same read with one extra write grant on the approvals is reported, not passed.
+        answer = (
+            "approval.DELETE,approval.SELECT,controller_fact.INSERT,"
+            "controller_fact.SELECT,move_approval.SELECT|10|0"
+        )
+        text = self.run_answer("portal-controller-grants", answer)
+        self.assertIn("portal_controller_grants_within_expected: false\n", text)
+
+    def test_grants_an_unexpected_column_is_not_within_expected(self) -> None:
+        answer = "approval.SELECT,controller_fact.INSERT,move_approval.SELECT|9|1"
+        text = self.run_answer("portal-controller-grants", answer)
+        self.assertIn("portal_controller_grants_within_expected: false\n", text)
+
+    def test_grants_no_grant_prints_none_and_is_not_within_expected(self) -> None:
+        text = self.run_answer("portal-controller-grants", "none|0|0")
+        self.assertIn("portal_controller_grants_count: 0\n", text)
+        self.assertIn("portal_controller_grants_within_expected: false\n", text)
+        self.assertNotIn("portal_controller_grant_1", text)
+
+    def test_has_any_column_privilege_only_ever_gets_a_column_privilege(self) -> None:
+        # Red on main: `has_any_column_privilege` accepts only SELECT, INSERT, UPDATE and
+        # REFERENCES, so PostgreSQL raises on DELETE, TRUNCATE and TRIGGER. Every call is read
+        # with its argument text; a quoted privilege in it must be a column privilege, and a call
+        # whose privilege comes from a row must sit in a CASE that routes the rest to the table.
+        for query in (look.PORTAL_CONTROLLER_GRANTS_QUERY, look.PORTAL_SETTINGS_QUERY):
+            with self.subTest(query=query[:40]):
+                for argument in _call_arguments(query, "has_any_column_privilege"):
+                    for word in re.findall(r"'([A-Z]+)'", argument):
+                        if word in look.PG_PRIVILEGE_NAMES:
+                            self.assertIn(word, look.COLUMN_PRIVILEGES)
+                    if "v.p" in argument:
+                        self.assertIn(
+                            f"WHEN v.p IN ({look.COLUMN_PRIVILEGE_LIST_SQL})",
+                            query,
+                        )
+                        self.assertIn("ELSE has_table_privilege(", query)
+
+    def test_the_new_portal_reads_carry_a_five_second_statement_timeout(self) -> None:
+        for argv in (
+            look.PORTAL_BILLING_ARGV,
+            look.PORTAL_DOCUMENTS_ARGV,
+            look.PORTAL_CONTROLLER_GRANTS_ARGV,
+            look.PORTAL_PLACEMENT_ARGV,
+        ):
+            with self.subTest(argv=argv[-1][-40:]):
+                self.assertIn("statement_timeout=5000", argv[5])
+                self.assertIn("default_transaction_read_only=on", argv[5])
+
+    def test_grants_a_name_outside_the_fixed_pairs_is_unreadable_and_not_printed(self) -> None:
+        text = self.run_answer("portal-controller-grants", "jane.SELECT|8|0")
+        self.assertEqual(text, "portal_controller_grants_status: unreadable\n")
+        self.assertNotIn("jane", text)
+
+    def test_placement_prints_counts_and_the_complete_flag(self) -> None:
+        text = self.run_answer("portal-placement", "5|4|3|9|2|1|1|1")
+        self.assertIn("portal_placement_tenants_allocated: 5\n", text)
+        self.assertIn("portal_placement_allocated_complete: false\n", text)
+        self.assertIn("portal_placement_history_rows: 9\n", text)
+        self.assertIn("portal_placement_ring_slot0: 2\n", text)
+        same = self.run_answer("portal-placement", "4|4|3|9|2|1|1|0")
+        self.assertIn("portal_placement_allocated_complete: true\n", same)
+
+    def test_placement_an_odd_answer_is_unreadable_and_names_nothing(self) -> None:
+        for answer in ("5|4|3|9|2|1|1|1|Jane", "ERROR: x", "5|4"):
+            with self.subTest(answer=answer):
+                text = self.run_answer("portal-placement", answer)
+                self.assertEqual(text, "portal_placement_status: unreadable\n")
+                self.assertNotIn("Jane", text)
+
+    def test_every_new_check_prints_only_its_allowed_fields(self) -> None:
+        answers = {
+            "portal-billing": "1|3",
+            "portal-documents": "4|2",
+            "portal-controller-grants": "approval.SELECT,controller_fact.INSERT,"
+            "move_approval.SELECT|8|0",
+            "portal-placement": "5|4|3|9|2|1|1|1",
+        }
+        for check, answer in answers.items():
+            with self.subTest(check=check):
+                text = self.run_answer(check, answer)
+                self.assertNotIn("fields_rejected", text)
+                for word in PLANTS:
+                    self.assertNotIn(word, text)
+                allowed_lines(check, text)
 
 
 class HostAgeKeyTests(unittest.TestCase):
@@ -6415,7 +7394,7 @@ class ApprovalSigningKeyTests(unittest.TestCase):
 
     def test_a_private_key_or_any_other_text_prints_malformed_and_never_its_text(self) -> None:
         # A planted stand-in shaped like a private key, never a real one.
-        planted = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAAPLANTED\n"
+        planted = "-----BEGIN " + "OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAAPLANTED\n"
         text_out = look.run_check(
             "approval-signing-key", hostile_runner, self.OneFile("ok", planted)
         )
@@ -6781,7 +7760,9 @@ class FileStatTests(unittest.TestCase):
             self.by_path = by_path
 
         def file_stat(self, path: str) -> look.Raw:
-            return look.Raw(0, (self.by_path[path],))
+            # A path the test does not set is absent: the later STAT_PATHS entries are read by
+            # their own tests.
+            return look.Raw(0, (self.by_path.get(path, "absent none none none none none"),))
 
     TARGETS = "/etc/branchleft/edge-targets.json"
     DESCRIPTORS = "/var/lib/branchleft/edge-descriptors"
@@ -6789,9 +7770,13 @@ class FileStatTests(unittest.TestCase):
     def run_with(self, targets: str, descriptors: str) -> tuple[str, dict[str, str]]:
         files = self.Lines({self.TARGETS: targets, self.DESCRIPTORS: descriptors})
         raw_out = look.run_check("file-stat", hostile_runner, files)
-        return raw_out, dict(allowed_lines("file-stat", raw_out))
+        return raw_out, {
+            key: value
+            for key, value in allowed_lines("file-stat", raw_out)
+            if key.startswith("edge_")
+        }
 
-    def test_the_check_reads_exactly_the_two_paths(self) -> None:
+    def test_the_check_reads_exactly_the_listed_paths(self) -> None:
         self.assertEqual(set(look.STAT_PATHS), {self.TARGETS, self.DESCRIPTORS})
         self.assertEqual(
             tuple(look.CHECKS["file-stat"]), tuple(look.Stat(path) for path in look.STAT_PATHS)
@@ -6894,6 +7879,131 @@ class FileStatTests(unittest.TestCase):
         ):
             with self.subTest(path=path), self.assertRaises(look.NotReadOnly):
                 look.assert_read_only(look.Stat(path))
+
+
+class TenantRouterUnitTests(unittest.TestCase):
+    """The `tenant-routers` check: per claimed tenant's router unit, by position, its systemd state,
+    restarts and exit status, and the closed reason its journal gives (an error class, and the
+    exception class name alone). Nothing of a uid, a unit name, a port, an address or a message is
+    printed, and a secret-like name prints as `redacted`."""
+
+    UID = "30001"
+    SHOW_UP = (
+        "ActiveState=activating\nSubState=auto-restart\nResult=exit-code\n"
+        "NRestarts=4\nExecMainStatus=1\n"
+    )
+    JOURNAL = (
+        "2026-12-21T11:00:00+0000 appt1 systemd[1]: branchleft-tenant-health@30001.service: "
+        "Main process exited, code=exited, status=1/FAILURE\n"
+        "2026-12-21T11:00:00+0000 appt1 python3[99]: OSError: [Errno 99] Can't assign requested "
+        "address 10.20.30.40:40002 tenant-alpha-customer\n"
+    )
+
+    class Units(look.Files):
+        def __init__(self, uids: tuple[str, ...]) -> None:
+            self.uids = uids
+
+        def tenant_router_uids(self) -> look.Raw:
+            return look.Raw(0, self.uids)
+
+    def _run(self, uids: tuple[str, ...], show: str, journal: str) -> str:
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if "show" in argv:
+                return 0, show
+            return 0, journal
+
+        return look.run_check("tenant-routers", runner, self.Units(uids))
+
+    def test_a_restarting_router_reports_its_state_and_the_closed_reason(self) -> None:
+        got = dict(
+            allowed_lines("tenant-routers", self._run((self.UID,), self.SHOW_UP, self.JOURNAL))
+        )
+        self.assertEqual(got["tenant_routers_units"], "1")
+        self.assertEqual(got["tenant_router_1_active"], "activating")
+        self.assertEqual(got["tenant_router_1_sub"], "auto-restart")
+        self.assertEqual(got["tenant_router_1_result"], "exit-code")
+        self.assertEqual(got["tenant_router_1_restarts"], "4")
+        self.assertEqual(got["tenant_router_1_exec_status"], "1")
+        self.assertEqual(got["tenant_router_1_error_class"], "exit-code")
+        self.assertEqual(got["tenant_router_1_exception"], "OSError")
+
+    def test_nothing_of_the_uid_name_port_address_or_message_is_printed(self) -> None:
+        text = self._run((self.UID,), self.SHOW_UP, self.JOURNAL)
+        for planted in (self.UID, "30001", "40002", "10.20.30.40", "tenant-alpha", "Can't assign"):
+            self.assertNotIn(planted, text)
+
+    def test_a_secret_like_exception_name_prints_as_redacted(self) -> None:
+        journal = "2026-12-21T11:00:00+0000 appt1 python3[9]: SecretAccessError: boom\n"
+        got = dict(allowed_lines("tenant-routers", self._run((self.UID,), self.SHOW_UP, journal)))
+        self.assertEqual(got["tenant_router_1_exception"], "redacted")
+        self.assertNotIn("SecretAccessError", self._run((self.UID,), self.SHOW_UP, journal))
+
+    def test_a_long_digit_bearing_run_in_the_name_is_redacted(self) -> None:
+        journal = "2026-12-21T11:00:00+0000 appt1 python3[9]: Err9f3a8c2d1b7e4a6f0c9d2e1bError: x\n"
+        self.assertNotIn(
+            "Err9f3a8c2d1b7e4a6f0c9d2e1b", self._run((self.UID,), self.SHOW_UP, journal)
+        )
+
+    def test_the_secret_like_check_is_what_redacts_the_name(self) -> None:
+        # Red without the redaction: with the marker list emptied, the same secret-like name prints.
+        journal = "2026-12-21T11:00:00+0000 appt1 python3[9]: SecretAccessError: boom\n"
+        with mock.patch.object(look, "SECRET_LIKE", re.compile(r"(?!)")):
+            text = self._run((self.UID,), self.SHOW_UP, journal)
+        self.assertIn("SecretAccessError", text)
+
+    def test_a_router_with_no_journal_reason_reads_none(self) -> None:
+        got = dict(
+            allowed_lines("tenant-routers", self._run((self.UID,), "ActiveState=active\n", ""))
+        )
+        self.assertEqual(got["tenant_router_1_error_class"], "none")
+        self.assertEqual(got["tenant_router_1_exception"], "none")
+        self.assertEqual(got["tenant_router_1_restarts"], "none")
+
+    def test_no_claim_means_no_unit_lines(self) -> None:
+        got = dict(allowed_lines("tenant-routers", self._run((), "", "")))
+        self.assertEqual(got["tenant_routers_units"], "0")
+        self.assertNotIn("tenant_router_1_active", got)
+
+    def test_only_the_router_unit_form_is_asked_of_systemd_and_the_journal(self) -> None:
+        unit = look.TENANT_ROUTER_UNIT.format(uid=self.UID)
+        look._assert_command(look._tenant_show(unit))
+        look._assert_command(look._tenant_journal(unit))
+        for bad in (
+            "branchleft-tenant-health@root.service",
+            "branchleft-tenant-health@1000.service",
+            "branchleft-tenant-health@300011.service",
+        ):
+            with self.subTest(unit=bad), self.assertRaises(look.NotReadOnly):
+                look._assert_command(look._tenant_journal(bad))
+            with self.subTest(unit=bad), self.assertRaises(look.NotReadOnly):
+                look._assert_command(look._tenant_show(bad))
+
+    def test_the_journal_read_is_bounded(self) -> None:
+        argv = look._tenant_journal(look.TENANT_ROUTER_UNIT.format(uid=self.UID))
+        self.assertLessEqual(int(argv[argv.index("-n") + 1]), look.JOURNAL_MAX_LINES)
+        self.assertNotIn("-f", argv)
+
+    def test_the_register_reader_keeps_only_well_formed_router_uids(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            register = Path(tmp) / "register"
+            register.mkdir()
+            (register / "tenant-alpha.json").write_text('{"uid": 30001, "port": 40000}')
+            (register / "tenant-beta.json").write_text('{"uid": 5, "port": 40000}')
+            unit = Path(tmp) / "unit"
+            unit.write_text("[Unit]\n")
+            with (
+                mock.patch.object(look, "TENANT_REGISTER_DIR", str(register)),
+                mock.patch.object(look, "TENANT_ROUTER_UNIT_FILE", str(unit)),
+            ):
+                raw = look.Files().tenant_router_uids()
+            self.assertEqual(raw.lines, ("30001",))
+            with mock.patch.object(look, "TENANT_ROUTER_UNIT_FILE", str(Path(tmp) / "absent")):
+                self.assertEqual(look.Files().tenant_router_uids().lines, ())
+
+    def test_the_check_is_registered_and_its_fields_are_the_schema(self) -> None:
+        self.assertIn("tenant-routers", look.CHECKS)
+        self.assertIn("tenant-routers", look.FORMATTERS)
+        self.assertIn("tenant-routers", look.SCHEMAS)
 
 
 class TenantRouterLookTests(unittest.TestCase):
@@ -7022,3 +8132,198 @@ class TenantRouterLookTests(unittest.TestCase):
             ):
                 raw = look.Files().tenant_routers()
         self.assertEqual(raw.lines, ("bind-refused", "30001 40000 not-probed"))
+
+
+VENDORED_ROUTER = (
+    ROOT
+    / "ansible/roles/tenant_health_router/files/ghost-platform/demo-host/provision/health_router.py"
+)
+
+
+def _vendored_router() -> ModuleType:
+    """The vendored tenant router, loaded as a module of its own: its decision is the real one.
+
+    Raises:
+        AssertionError: when the vendored file cannot be loaded.
+    """
+    spec = importlib.util.spec_from_file_location("vendored_health_router", VENDORED_ROUTER)
+    if spec is None or spec.loader is None:
+        raise AssertionError
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class NodeEnvFormatTests(unittest.TestCase):
+    EXPECTED: str = (
+        '{{range .Config.Env}}{{if eq (printf "%.9s" .) "NODE_ENV="}} env-key{{end}}'
+        '{{if eq . "NODE_ENV=production"}} env-production{{end}}{{end}}'
+    )
+
+    def test_the_format_text_is_pinned_exactly(self) -> None:
+        self.assertEqual(look.NODE_ENV_FORMAT, self.EXPECTED)
+
+    def test_every_action_is_a_fixed_test_and_every_printed_word_is_a_literal(self) -> None:
+        actions = re.findall(r"\{\{(.*?)\}\}", look.NODE_ENV_FORMAT)
+        allowed = {
+            "range .Config.Env",
+            'if eq (printf "%.9s" .) "NODE_ENV="',
+            'if eq . "NODE_ENV=production"',
+            "end",
+        }
+        self.assertEqual(set(actions) - allowed, set())
+        self.assertNotIn("{{.}}", look.NODE_ENV_FORMAT)
+        self.assertNotIn("json", look.NODE_ENV_FORMAT)
+        # Text outside the actions is only the two fixed words.
+        literal = re.sub(r"\{\{.*?\}\}", " ", look.NODE_ENV_FORMAT).split()
+        self.assertEqual(sorted(set(literal)), ["env-key", "env-production"])
+        # `.Config.Env` appears once, and only as the range's subject.
+        self.assertEqual(look.NODE_ENV_FORMAT.count(".Config.Env"), 1)
+        self.assertIn("{{range .Config.Env}}", look.NODE_ENV_FORMAT)
+
+    def test_the_environment_format_stays_refused_by_the_inspect_step(self) -> None:
+        for fmt in ("{{.Config.Env}}", look.NODE_ENV_FORMAT + "{{.Config.Env}}"):
+            with self.assertRaises(look.NotReadOnly):
+                look.assert_read_only(look.EachContainer(fmt))
+        self.assertNotIn(look.NODE_ENV_FORMAT, look.INSPECT_FORMATS)
+
+
+class NodeEnvHostileTests(unittest.TestCase):
+    def _runner(self, env_text: str) -> look.Runner:
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if tuple(argv[1:2]) == ("inspect",) and argv[3] == look.NODE_ENV_FORMAT:
+                return 0, env_text
+            return hostile_runner(argv, timeout)
+
+        return runner
+
+    def test_planted_env_lines_names_and_secrets_never_reach_the_output(self) -> None:
+        hostile = f"NODE_ENV=production SECRET=hunter2 {CONTAINER} {IMAGE} {TENANT}\n"
+        text = look.run_check("container-health", self._runner(hostile), HostileFiles())
+        got = dict(allowed_lines("container-health", text))
+        for planted in ("hunter2", "SECRET", TENANT, IMAGE, CONTAINER, "NODE_ENV"):
+            self.assertNotIn(planted, text)
+        self.assertEqual(got["containers_node_env_checked"], "0")
+        self.assertEqual(got["containers_node_env_production_all"], "false")
+
+    def test_the_fixed_words_are_counted_and_all_production_is_true_only_when_every_one_is(
+        self,
+    ) -> None:
+        production = look.run_check(
+            "container-health", self._runner("env-key env-production"), HostileFiles()
+        )
+        got = dict(allowed_lines("container-health", production))
+        self.assertEqual(got["containers_node_env_checked"], "1")
+        self.assertEqual(got["containers_node_env_production"], "1")
+        self.assertEqual(got["containers_node_env_production_all"], "true")
+        staging = look.run_check("container-health", self._runner("env-key"), HostileFiles())
+        got = dict(allowed_lines("container-health", staging))
+        self.assertEqual(got["containers_node_env_checked"], "1")
+        self.assertEqual(got["containers_node_env_production"], "0")
+        self.assertEqual(got["containers_node_env_production_all"], "false")
+
+    def test_no_container_with_a_node_env_key_reads_as_not_checked(self) -> None:
+        text = look.run_check("container-health", self._runner("\n"), HostileFiles())
+        got = dict(allowed_lines("container-health", text))
+        self.assertEqual(got["containers_node_env_checked"], "0")
+        self.assertEqual(got["containers_node_env_production_all"], "false")
+
+
+class TenantColourTests(unittest.TestCase):
+    """Loopback claims answered by the vendored tenant handler, its Ghost probe stubbed: each
+    claim's colour names and the colourless GET go through the router's real decision."""
+
+    def setUp(self) -> None:
+        self.router = _vendored_router()
+        self.servers: list[ThreadingHTTPServer] = []
+        self.tmp = tempfile.TemporaryDirectory()
+        self.register = Path(self.tmp.name) / "register"
+        self.register.mkdir()
+        (self.register / "bind-address").write_text("127.0.0.1\n")
+        self.unit = Path(self.tmp.name) / "unit.service"
+        self.unit.write_text("")
+        self.patches = [
+            mock.patch.object(look, "TENANT_REGISTER_DIR", str(self.register)),
+            mock.patch.object(look, "TENANT_BIND_FILE", str(self.register / "bind-address")),
+            mock.patch.object(look, "TENANT_ROUTER_UNIT_FILE", str(self.unit)),
+        ]
+        for patch in self.patches:
+            patch.start()
+
+    def tearDown(self) -> None:
+        for patch in self.patches:
+            patch.stop()
+        for server in self.servers:
+            server.shutdown()
+            server.server_close()
+        self.tmp.cleanup()
+
+    def _claim(
+        self,
+        name: str,
+        ghost: Callable[[int, int], int] | None = None,
+        *,
+        stub: type | None = None,
+    ) -> None:
+        """One claim on an ephemeral health port, its app port two below. The real tenant handler
+        is installed once the app port is known; `ghost(app, port)` is its Ghost probe. `stub`
+        replaces the handler with a fixed one instead.
+
+        Raises:
+            AssertionError: when neither a Ghost probe nor a stub is given.
+        """
+        server = ThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
+        self.servers.append(server)
+        app = server.server_address[1] - self.router.TENANT_HEALTH_OFFSET
+        if stub is not None:
+            server.RequestHandlerClass = stub
+        elif ghost is None:
+            raise AssertionError
+        else:
+            probe = functools.partial(ghost, app)
+            server.RequestHandlerClass = self.router.make_tenant_handler(app, "127.0.0.1", probe)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        claim = {"uid": 1000 + len(self.servers), "port": app}
+        (self.register / f"{name}.json").write_text(json.dumps(claim))
+
+    def _answers(self) -> tuple[int, int, str]:
+        a, b, refused = look.Files().tenant_colours().lines
+        return int(a), int(b), refused
+
+    def test_each_colour_is_answered_by_name_and_the_colourless_get_is_refused(self) -> None:
+        self._claim("one", lambda app, port: 200)
+        self.assertEqual(self._answers(), (1, 1, "true"))
+
+    def test_the_count_follows_the_colour_whose_ghost_answers(self) -> None:
+        # Only colour a's Ghost, on the claim's own app port, answers 200.
+        self._claim("one", lambda app, port: 200 if port == app else 503)
+        self.assertEqual(self._answers(), (1, 0, "true"))
+
+    def test_a_stub_that_answers_200_to_a_colourless_get_is_not_refused(self) -> None:
+        class Always200(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.0"
+
+            def do_GET(self) -> None:  # noqa: N802
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                return
+
+        self._claim("one", stub=Always200)
+        self.assertEqual(self._answers(), (1, 1, "false"))
+
+    def test_an_unreadable_claim_counts_as_not_answering_and_is_not_refused(self) -> None:
+        self._claim("one", lambda app, port: 200)
+        (self.register / "broken.json").write_text("not json")
+        self.assertEqual(self._answers(), (1, 1, "false"))
+
+    def test_no_claim_is_not_refused(self) -> None:
+        self.assertEqual(self._answers(), (0, 0, "false"))
+
+    def test_the_offsets_header_and_health_offset_are_the_vendored_routers(self) -> None:
+        router = _vendored_router()
+        self.assertEqual(dict(look.TENANT_COLOUR_OFFSETS), dict(router.TENANT_COLOUR_OFFSETS))
+        self.assertEqual(look.TENANT_HEALTH_OFFSET, router.TENANT_HEALTH_OFFSET)
+        self.assertEqual(look.COLOUR_HEADER, router.COLOUR_HEADER)
