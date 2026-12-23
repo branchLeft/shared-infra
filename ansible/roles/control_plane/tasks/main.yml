@@ -321,6 +321,58 @@
   when:
     - ansible_check_mode
     - control_plane_frontdoor_unsafe | default([]) | length > 0
+# ----- The demo lifecycle worker's inputs, settled before anything is written -----
+# Each of the three is empty until the owner sets it. A set value is refused here, with nothing
+# written, unless it has the shape the worker's environment file and estate file can carry. The
+# argument spec coerces a wrong type and is never read against a play variable, so these refuse
+# the type as well. Each input has its own task, so a refusal names the one input at fault, and
+# no message holds a value (ANS-16).
+- name: Refuse a broker address that is set and is not an http address of a private IPv4 address
+  ansible.builtin.assert:
+    that:
+      - demo_lifecycle_broker_url is string
+      - demo_lifecycle_broker_url | length == 0 or demo_lifecycle_broker_url is match(control_plane_lifecycle_broker_url_pattern)
+    quiet: true
+    fail_msg: >-
+      control_plane[demo-lifecycle-broker-url]: demo_lifecycle_broker_url must be empty or an http
+      address whose host is a private IPv4 address (10/8, 172.16/12 or 192.168/16), with an optional
+      port and an optional path of plain characters, no login, query or fragment. A loopback address
+      or a name is refused: the worker runs in a container. Nothing was written.
+
+- name: Refuse an owner address that is set and is not one plain address
+  ansible.builtin.assert:
+    that:
+      - (demo_lifecycle_owner_email | default('')) is string
+      - >-
+        (demo_lifecycle_owner_email | default('')) | length == 0
+        or (demo_lifecycle_owner_email | default('')) is match(control_plane_lifecycle_owner_email_pattern)
+    quiet: true
+    fail_msg: >-
+      control_plane[demo-lifecycle-owner-email]: demo_lifecycle_owner_email must be empty or one plain address
+      (letters, digits and . _ + - before the at sign, a dotted host after it), with no space, quote,
+      backslash, dollar sign or hash. Nothing was written.
+
+- name: Refuse an image digest that is set and is not sha256 and 64 lower-case hex digits
+  ansible.builtin.assert:
+    that:
+      - demo_lifecycle_image_digest is string
+      - demo_lifecycle_image_digest | length == 0 or demo_lifecycle_image_digest is match(control_plane_lifecycle_image_digest_pattern)
+    quiet: true
+    fail_msg: >-
+      control_plane[demo-lifecycle-image-digest]: demo_lifecycle_image_digest must be empty or sha256: and
+      64 lower-case hex digits. Nothing was written.
+
+# The demo host's address is not an input. It is the one the collector dials to drain the demo host
+# (mail_collector_hosts), so the worker's descriptors and the collector can never name two. More than
+# one demo host is refused: the estate has one, and a second would need a design, not a pick.
+- name: Refuse a drain list that names more than one demo host
+  ansible.builtin.assert:
+    that:
+      - control_plane_lifecycle_demo_hosts | length <= 1
+    quiet: true
+    fail_msg: >-
+      control_plane[demo-lifecycle-demo-host]: mail_collector_hosts names more than one host of kind
+      demo, and the demo lifecycle worker's estate has one. Nothing was written.
 
 - name: Create the host configuration directories of the control plane
   ansible.builtin.file:
@@ -1266,6 +1318,11 @@
 # reader is held off on a host that declares no journey test user.
 - name: Put the mail sink reader on the host
   ansible.builtin.import_tasks: _sink_reader.yml
+# The demo lifecycle worker, after the reader's tasks, which make the group and the sink directory it
+# shares. Nothing in the file starts the worker with an input or a file missing: its timer is held off.
+- name: Put the demo lifecycle worker on the host
+  ansible.builtin.import_tasks: _demo_lifecycle_worker.yml
+
 # The identity reconciler (its own file holds every rule) runs with the stack up, only where enabled.
 - name: Run the identity reconciler
   ansible.builtin.import_tasks: _identity.yml

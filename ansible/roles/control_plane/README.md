@@ -70,6 +70,12 @@ It does these, in order:
     reader when its token file exists, and otherwise holds it stopped and disabled. These tasks come
     after step 8, because the reader publishes a port that the isolation policy refuses to every
     source but the edge.
+11. Puts the demo lifecycle worker on the host (see "The demo lifecycle worker"): an account at a
+    fixed id, its configuration and state directories, its environment file and estate file from
+    three public inputs, a second copy of the two secrets it reads, owned by its own uid, and a
+    service and a timer as static files. It starts the timer only when the three inputs are set and
+    every file one pass reads is there; otherwise it holds it stopped and disabled. These tasks come
+    after the reader's.
 
 The role never removes a volume, an environment file, a master key or a container, and
 removes one file only: the access rules at their old place, once the stack runs on the
@@ -421,6 +427,93 @@ secret files and nothing else: the identity outputs file and the prospect login'
 - **The portal and the console are untouched by it.** The service adds a container and a secret mount of its own;
   neither the portal's nor the console's configuration changes, so Compose has no reason to recreate them for it.
 
+### The demo lifecycle worker
+
+One container does one pass of the demo lifecycle each time its timer fires: it reads the control
+plane's database, calls the broker, writes to the sink directory and mails the owner. This role puts
+its host side in place; it does not build or pull its image.
+
+- **Account.** `demo-lifecycle` (uid 10102), a system account, no login shell, no home, with
+  `mailsink` (gid 10100, made for the reader) as its primary group. It shares the sink directory
+  with the reader through that group and nothing else: every file the worker needs for itself is
+  owned by its own uid, so no file is made readable to the group. A name or an id already held by
+  something else stops the run (`control_plane[lifecycle-id-held]`) and nothing is moved.
+- **Its two secrets, as copies.** The worker runs as its own uid, which can read neither original:
+  the database login address (`/etc/branchleft/control-plane/provisioner-database-url`, made by the
+  `control_plane_db` role as `root:root 0600` and, by that role's control C27, never mounted into a
+  container) and the owner-copy mail login (`/etc/branchleft/control-plane/portal-support/smtp-password`,
+  `root:1000 0440`). The role copies each, on the host (`remote_src`, `no_log`, no diff), to
+  `/etc/branchleft/demo-lifecycle/database-url` and `smtp-password`, owned by `demo-lifecycle` at
+  mode `0400`, group `root`, in a directory that is `root:root 0700`, so only root can enter it. The copy is made only while the
+  original exists and holds a value, and again whenever the original's content changes; owner, group
+  and mode are set on every run. The unit mounts the copies and never the originals. **The originals
+  stay root-only, and C27 holds for them.** This is a deliberate second copy of the insert-only
+  provisioner credential and of the mail login, for the one process that uses each; a change to either
+  original reaches the worker at the next run of this role. An original that is emptied or removed
+  leaves the old copy in place (the timer is held to the copy's existence, not to the original's).
+- **The broker signing key** is an input the work that opens the tunnel provides at
+  `/etc/branchleft/demo-lifecycle/broker-signing-key`. This role neither makes, changes nor
+  re-owns it. The unit has a `ConditionPathExists=` on it and the timer is held until it exists. For
+  the pass to read it, that work must make it owned by uid 10102 at a mode of `0400`; nothing here
+  can see that.
+- **The three inputs** are in "Inputs". The role writes the environment file (no secret; it holds
+  the owner's own address, so it is `root:root 0600`) and `estate.json` only when all three are set
+  and the drain list names the demo host. The estate file is not typed: see "The demo estate".
+- **The unit** (`branchleft-demo-lifecycle.service`, one pass, started by
+  `branchleft-demo-lifecycle.timer` every minute) joins the stack's network, publishes nothing, and
+  mounts the database address copy, the signing key, the estate file and the mail login copy
+  (read only), and the sink and its own state directory (writable). It is started with `--pull never`
+  and `--no-healthcheck` (the image's baked health check probes a port this process does not serve).
+- **When the timer runs.** One expression, `control_plane_lifecycle_ready` in `vars/main.yml`: the
+  three inputs are set and every file and directory in `control_plane_lifecycle_required_paths`
+  exists (the signing key, the two copies, the estate file and the sink directory). Then the timer is
+  enabled and started; otherwise it is stopped and disabled, so a file that has not arrived yet
+  leaves the worker inert and not failing every minute.
+- **Static units.** The service and the timer in `files/` are copied byte for byte and never
+  templated. They restate the paths and ids in `vars/main.yml`, and a unit test holds the two equal.
+  The image is the one in `/etc/branchleft/control-plane.image.env`. Neither has a line the plan's
+  secret scan withholds, so both show their diff.
+
+### The demo estate
+
+The estate file is what is the same for every demo: where the demos live and the posture each is held
+to. Nothing in it is typed for this host. `control_plane_lifecycle_estate` in `vars/main.yml` builds
+it from the places the repository already holds each field, so a change there reaches the worker at
+the next apply and the two cannot disagree:
+
+| Field                                                               | Read from                                                                                                                     |
+| ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `zones` (demo zone, platform zone, owned domains, demo mail domain) | `roles/broker_deploy/templates/broker.env.j2`, the file the demo host's broker is installed from                              |
+| `uidBase`                                                           | `UID_BASE` in the demo host's slot program, `roles/demo1_build/files/ghost-platform/demo-host/provision/branchleft_slot.py`   |
+| `appPortBase`, `healthPortBase`                                     | `APP_PORT_BASE` and `HEALTH_PORT_BASE` in the same directory's `health_router.py`                                             |
+| `image`                                                             | the name is `SLOT_IMAGE_NAME` in the slot program; the digest is the input `demo_lifecycle_image_digest`                      |
+| `appHostIp`                                                         | the `app_host_ip` of the one `kind: demo` entry of `mail_collector_hosts`, the address the collector dials to drain that host |
+
+The reads are lookups of repository files, made only when the files are written; a field the file
+does not hold stops the run, never a default. No demo host named in `mail_collector_hosts` is the
+safe state: the worker is not ready and its timer stays off.
+
+Fields with no file to read are constants in `vars/main.yml`, each with where its value is written:
+the mail ceilings (20 per slot, 100 for the estate, the mail collector's own defaults for a demo), the
+data and spool roots (`/data`, `/var/spool`), the caps (one CPU, 512 shares, 256 processes, 4096 open
+files) and the limits (no member or staff cap for now, both `null`). The roots and the caps are the
+posture of the demo that was started by hand first, in the platform repository's `slot0Descriptor.ts`.
+
+### Blocked on
+
+The timer stays off until four things exist. Until then the rest of this role is delivered and idle,
+which is the safe state:
+
+1. **The owner's address**, typed once on ops1 with the seed tool (`demo_lifecycle_owner_email`).
+2. **The image digest** (`demo_lifecycle_image_digest`). It has no source yet.
+3. **A `kind: demo` entry in `mail_collector_hosts`**, the demo host the mail collector drains.
+4. **The broker signing key**, at `/etc/branchleft/demo-lifecycle/broker-signing-key`, owned by uid
+   10102 at mode `0400`. The work that opens the tunnel provides it; this role does not.
+
+The broker's address is set. The role refuses a broker address that is not an `http` address of a
+private IPv4 address, so a loopback address or a name is refused, because a loopback address inside
+the worker's container is the container itself.
+
 ### What the role does not do
 
 - It does not generate the secrets. The runbook generated them on the host with
@@ -505,11 +598,31 @@ Nextcloud's containers hold credentials there.
 `control_plane_app_image` (a digest-pinned reference, not a secret),
 `control_plane_env_content` and `control_plane_masterkey` (secrets, `no_log: true`).
 Two switches, `control_plane_bring_up` and `control_plane_start_units`, default to
-`true`. `vars/main.yml` holds the paths of the stack. They are not inputs.
+`true`. `vars/main.yml` holds the paths of the stack. They are not inputs. The demo lifecycle worker adds
+three more, empty by default (`demo_lifecycle_broker_url`, `demo_lifecycle_owner_email`,
+`demo_lifecycle_image_digest`). The owner's address is a host input; the other two are the owner's
+variables for the host.
 
 ### Inputs
 
 An empty string counts as not given.
+
+- **The demo lifecycle worker's three inputs** are not secrets. `demo_lifecycle_broker_url` is an
+  `http` address whose host is a private IPv4 address (10/8, 172.16/12 or 192.168/16), with an
+  optional port and an optional path of plain characters, and no login, query or fragment. It is
+  never `127.0.0.1` and never a name: the worker runs in a container, where a loopback address is the
+  container itself (see "Blocked on"). `demo_lifecycle_owner_email` is one address with a plain
+  local part and a dotted host; it is the owner's own address, so it is a **host input** of ops1
+  (`host_inputs`, optional, typed once with the seed tool) and never a value in this repository.
+  `demo_lifecycle_image_digest` is `sha256:` and 64 lower-case hex digits. The two strings go into an
+  environment file that Docker reads as plain lines, so a value with a space, a quote, a backslash,
+  a dollar sign or a hash is refused. A bad value stops the run before anything is written, with
+  `control_plane[demo-lifecycle-broker-url]`, `control_plane[demo-lifecycle-owner-email]` or
+  `control_plane[demo-lifecycle-image-digest]`, naming the input and never its value. The estate is
+  not an input (see "The demo estate"); a drain list that names two demo hosts is refused with
+  `control_plane[demo-lifecycle-demo-host]`. Empty is allowed: the files are not written and the timer is held off
+  until all three are set. The names are the worker's own, so the lint rule that asks for this
+  role's prefix is waived on each default.
 
 - **The portal's support mail** (Professional enquiries). Its addresses and the mx1 host are
   literals in `compose.yml`, which the role copies; the test
@@ -647,6 +760,15 @@ keeps the running image unless `control_plane_app_image` is given. On ops1 that 
 - `/etc/systemd/system/branchleft-sink-reader.service` (`0644`), then a daemon reload; the reader
   is enabled (and started on that run), or stopped and disabled, as in "The mail sink reader". A change to the
   unit restarts it only where it is meant to run.
+- The account `demo-lifecycle` (10102), created if absent and never changed or removed.
+- `/etc/branchleft/demo-lifecycle` (`root:root 0700`) and `/var/lib/branchleft/demo-lifecycle`
+  (`demo-lifecycle:mailsink`, `0755`); when the three inputs are set, `lifecycle.env` and
+  `estate.json` in the first (`root`, `0644`, public values only; the environment file is `0600`); and,
+  while the originals exist and
+  hold a value, `database-url` and `smtp-password` in the first (`demo-lifecycle:root`, `0400`).
+- `/etc/systemd/system/branchleft-demo-lifecycle.service` and `branchleft-demo-lifecycle.timer`
+  (`0644`), then a daemon reload; the timer is started and enabled, or stopped and disabled, as in
+  "The demo lifecycle worker".
 
 ### Writing a secret without an exposure window
 
@@ -732,6 +854,12 @@ converge is the idempotence step. `verify.yml` checks:
   group, with no login shell; the sink directory (`root:mailsink`, `2770`); the token
   (`root:mailsink 0440`) in a journey directory that stays `root:root 0700`; and the unit file
   byte-equal to its source;
+- the demo lifecycle worker's host side: the account at its fixed id, in the shared group, with no
+  login shell; the two unit files byte-equal to their sources; the environment file and the estate
+  file, the estate read from the repository and the drain list; and a run given a broker address with
+  a space in it stopping with
+  `control_plane[demo-lifecycle-broker-url]`, naming the input and not the value, and writing
+  nothing. The secret copies are not exercised there: no original exists in the container;
 - that no throwaway value, from any apply, appears in the run's log.
 
 The module's tests run from the role's directory with the module on the path:
@@ -763,6 +891,26 @@ broken, and every sabotage asserts its change landed):
 The same file holds the account's fixed ids and the id-held refusal, the order of the tasks (after
 the isolation policy), the handler's conditions, and that the unit restates the constants of
 `vars/main.yml`. The helpers it shares are in `tests/unit/sink_support.py`.
+
+`tests/unit/test_demo_lifecycle_worker.py` proves the worker's controls the same way:
+
+1. the timer is held off when any one input is unset or any one file in the required list is
+   missing, and a file left out of the list, a count that no longer needs every file, or inputs that
+   no longer count turn it red;
+2. the worker mounts the database address copy, the signing key, the estate file, the mail login
+   copy, the sink directory and its state directory with the right write bits, publishes nothing, and
+   never names an original; each mount added, removed or made writable turns it red;
+3. each copy is owned by the worker's uid, group `root`, mode `0400`, made on the host with `no_log`
+   and no diff, and only from an original that exists and holds a value; the sink group, group or
+   world read, the reader's account as owner, a copy that prints or shows its content, a task that
+   writes an original or the signing key, and a unit that mounts an original each turn it red;
+4. the broker address is an `http` address of a private IPv4 address and nothing else: loopback
+   addresses, names, public addresses, addresses outside the ranges, octets over 255, credentials,
+   queries, fragments and each of space, quote, backslash, dollar sign and hash are refused, and a
+   pattern that admits a loopback or a dollar sign turns the check red.
+
+The same file holds the account's fixed ids and its id-held refusal, the input shapes, the
+environment file's text, the estate file's sorted JSON, the task order and the handlers.
 
 The container does not run Docker, so the bring-up tasks, the stack's health, the
 reload and the isolation policy's effect on the firewall are not proven by this scenario.
@@ -819,6 +967,24 @@ with `control_plane_db`.
   dead-man alert for a reader that should run and does not is a separate change.
 - **The sink directory is writable by the reader.** A compromised reader could plant a symlink in
   it; whether anything that reads the directory follows links is the application's code.
+
+- **The worker's secrets are held in two places.** The copies make the database login address
+  and the mail login readable by uid 10102, in a directory only root can enter. A change to an
+  original reaches the worker at the next run of this role, not before, and a removed or emptied
+  original leaves a stale copy until someone removes it by hand.
+- **The signing key's owner is not checked.** If the work that provides it makes it root-only, the
+  timer starts (the file exists) and every pass fails at its first read, every minute. The key must
+  be owned by uid 10102 (see "Blocked on").
+- **A plan shows the timer held off on a fresh host.** In check mode the role has not yet written the
+  files whose existence starts the timer, so the plan shows "hold", and the apply starts it.
+- **Nothing is removed when an input is cleared.** An input set back to empty stops the timer (the
+  inputs are one of its conditions) but leaves the environment file and the estate file where they
+  are.
+- **The worker's unit is not started in the test.** That a pass runs, and that the timer starts it
+  once the tunnel's address exists, are the first live run's proof.
+- **The directory `/etc/branchleft/demo-lifecycle` is this role's.** The tunnel work that puts the
+  signing key in it must create the directory the same way (`root:root 0700`) or the two will
+  disagree.
 
 - **The Docker bring-up is not exercised.** No container of the stack is started
   in the test, and the reads of the running stack are answered by a stand-in, so
