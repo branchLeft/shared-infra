@@ -176,12 +176,12 @@ makes itself when it is absent. The name is public, unlike the first account's: 
 port on one private host, and no pipeline uses it. `test_ci_jump_pins.py` holds it apart from every
 name in `ci_jump_owned_accounts`, so it can never be the pipeline's `ansible-ci`.
 
-| Variable                     | Default | Meaning                                                                                        |
-| ---------------------------- | ------- | ---------------------------------------------------------------------------------------------- |
+| Variable                     | Default | Meaning                                                                                                      |
+| ---------------------------- | ------- | ------------------------------------------------------------------------------------------------------------ |
 | `ci_jump_spool_manage_keys`  | `false` | `false`: the second account is not looked at. `true`: guards, make account, write, check, reload, read-back. |
-| `ci_jump_spool_destinations` | `[]`    | The spool hosts' private IPv4 addresses, no port, written plainly. The role adds the port.     |
-| `ci_jump_spool_port`         | `22`    | The one port every spool destination is opened on: the far host's sshd port.                   |
-| `ci_jump_spool_keys`         | `[]`    | `{key}` entries: public keys, one per entry. Read only when the flag is on.                    |
+| `ci_jump_spool_destinations` | `[]`    | The spool hosts' private IPv4 addresses, no port, written plainly. The role adds the port.                   |
+| `ci_jump_spool_port`         | `22`    | The one port every spool destination is opened on: the far host's sshd port.                                 |
+| `ci_jump_spool_keys`         | `[]`    | `{key}` entries: public keys, one per entry. Read only when the flag is on.                                  |
 
 A destination must be the exact text the runner's `ssh` sends for the host: sshd matches `permitopen`
 and `PermitOpen` literally, so a name in the list and an address on the command line do not match each
