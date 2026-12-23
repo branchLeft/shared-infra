@@ -8,7 +8,7 @@
 # drain-sidecar, versitygw). The proof therefore covers those images, not whatever
 # the host is configured with.
 backup_restore_proof_script_path: infra/provisioning/scripts/prove-restore-drill.sh
-backup_restore_proof_script_sha256: 3b0b7abf5ee09fdfa4de6b574f47ee63e1bf76288b745e2ec1f71cb48f194d69
+backup_restore_proof_script_sha256: 14145e785dbac83f82760a522764a6061ee468d8718e1bd936e780d9308bbd41
 backup_restore_proof_script_url: '{{ backup_worker_source_base_url }}/{{ backup_restore_proof_script_path }}'
 
 # Where the release tree and the proof's own state live, in the container only.
