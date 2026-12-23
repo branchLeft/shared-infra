@@ -45,6 +45,33 @@
           singleton:
             id: singleton
             dkimSignDomain: { match: { '0': { if: 'is_local_domain(sender_domain) && !is_empty(authenticated_as)', then: sender_domain } }, else: 'false' }
+      # The delivery report mailboxes: the two return-path domains, and the outcomes accounts a case holds.
+      return_path:
+        Domain:
+          d2: { id: d2, name: trypublicpress.co.uk }
+          d3: { id: d3, name: sites.publicpress.co.uk, dkimManagement: { '@type': Manual } }
+      return_path_one_domain:
+        Domain:
+          d2: { id: d2, name: trypublicpress.co.uk }
+      return_path_one_made:
+        Domain:
+          d2: { id: d2, name: trypublicpress.co.uk }
+          d3: { id: d3, name: sites.publicpress.co.uk, dkimManagement: { '@type': Manual } }
+        Account:
+          a5: { id: a5, name: outcomes, domainId: d2, quotas: { maxDiskQuota: 209715200, maxEmails: 20000 } }
+      return_path_both_made:
+        Domain:
+          d2: { id: d2, name: trypublicpress.co.uk }
+          d3: { id: d3, name: sites.publicpress.co.uk, dkimManagement: { '@type': Manual } }
+        Account:
+          a5: { id: a5, name: outcomes, domainId: d2, quotas: { maxDiskQuota: 209715200, maxEmails: 20000 } }
+          a6: { id: a6, name: outcomes, domainId: d3, quotas: { maxDiskQuota: 209715200, maxEmails: 20000 } }
+      return_path_no_quota:
+        Domain:
+          d2: { id: d2, name: trypublicpress.co.uk }
+          d3: { id: d3, name: sites.publicpress.co.uk, dkimManagement: { '@type': Manual } }
+        Account:
+          a5: { id: a5, name: outcomes, domainId: d2 }
       sites:
         Domain: { d3: { id: d3, name: sites.publicpress.co.uk, dkimManagement: { '@type': Manual } } }
         DkimSignature:
@@ -546,7 +573,9 @@
               - "'DNS LINE TO PUBLISH' not in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)"
               - "'sites_key: a real run would make' in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)"
               - "'changed=0' not in mail_reconcilers_verify_plain.stdout"
-              - "'TASK [The sites signing key is not made yet]' in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)"
+              - >-
+                (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)
+                is search('(?m)^TASK \\[The sites signing key is not made yet\\] \\*+$\n' ~ '(?:(?!TASK )[^\n]*\n)*?changed: \\[')
             quiet: true
             fail_msg: The plan with the key absent wrote, printed a DNS line, said nothing a real run would make, or reported no change.
 
@@ -587,7 +616,9 @@
               - mail_reconcilers_verify_calls | length == 1
               - mail_reconcilers_verify_calls[0].jmap == 'x:Domain/get'
               - not mail_reconcilers_verify_plan_docker.stat.exists
-              - "'TASK [The sites signing key could not be read]' in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)"
+              - >-
+                (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)
+                is search('(?m)^TASK \\[The sites signing key could not be read\\] \\*+$\n' ~ '(?:(?!TASK )[^\n]*\n)*?changed: \\[')
               - "'changed=0' not in mail_reconcilers_verify_plain.stdout"
             quiet: true
             fail_msg: A plan whose API was not reached failed, wrote, called docker, did not show the program's line, or read as clean.
@@ -733,10 +764,314 @@
               - >-
                 'sites_key: not read, because the program or the credential file is not in place yet' in (mail_reconcilers_verify_plain.stdout ~
                 mail_reconcilers_verify_plain.stderr)
-              - "'TASK [The sites signing key could not be read]' in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)"
+              - >-
+                (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)
+                is search('(?m)^TASK \\[The sites signing key could not be read\\] \\*+$\n' ~ '(?:(?!TASK )[^\n]*\n)*?changed: \\[')
               - "'changed=0' not in mail_reconcilers_verify_plain.stdout"
             quiet: true
             fail_msg: A plan read mx1 with a program that is not the repository's, did not say it did not read, or read as clean.
+
+    # 6d. The delivery report mailboxes: an outcomes account is made only where its domain is present and the
+    # account is absent, with the quota; a second run reads and writes nothing; a plan names what a run
+    # would make, under a fixed name, and writes nothing. Each new password is a needle for the output and the log.
+    - name: The delivery report mailboxes switch
+      when: verify_sections | length == 0 or 'return_path' in verify_sections
+      block:
+        - name: Reset with both domains and no outcomes account, and run a plain apply with the switch on
+          ansible.builtin.include_tasks: tasks/reset.yml
+          vars:
+            reset_files: '{{ verify_file_sets.admin }}'
+            reset_state: '{{ verify_states.return_path }}'
+
+        - name: Run a plain apply with the delivery report switch on
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: delivery report, both domains, none made
+            plain_extra: { mail_reconcilers_sites_key_enabled: false, mail_reconcilers_collector_enabled: false, mail_reconcilers_return_path_enabled: true }
+
+        - name: Read the stand-in's calls
+          ansible.builtin.include_tasks: tasks/calls.yml
+
+        - name: Look at the stand-in's state, the credential file and its mode after the run
+          ansible.builtin.slurp:
+            src: '{{ item }}'
+          loop:
+            - /var/tmp/stand-in/state.json
+            - '{{ verify_mailbox }}'
+          register: mail_reconcilers_verify_rp_slurp
+          no_log: true
+
+        - name: Look at the mode of the credential file
+          ansible.builtin.stat:
+            path: '{{ verify_mailbox }}'
+            get_checksum: false
+          register: mail_reconcilers_verify_rp_stat
+
+        - name: Hold the state, the credential lines and their new passwords as needles
+          ansible.builtin.set_fact:
+            mail_reconcilers_verify_rp_state: >-
+              {{ mail_reconcilers_verify_rp_slurp.results[0].content | ansible.builtin.b64decode | from_json }}
+            mail_reconcilers_verify_rp_lines: >-
+              {{ mail_reconcilers_verify_rp_slurp.results[1].content | ansible.builtin.b64decode | trim | split("\n") }}
+            mail_reconcilers_verify_rp_needles: >-
+              {{ mail_reconcilers_verify_rp_slurp.results[1].content | ansible.builtin.b64decode | trim | split("\n")
+                 | map("regex_replace", "^[^:]*:", "") | list }}
+          no_log: true
+
+        - name: Assert both mailboxes were made, one on each domain with the quota, and no other call was made
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - >-
+                mail_reconcilers_verify_calls | map(attribute='jmap') | list
+                == ['x:Domain/get', 'x:Account/get', 'x:Account/set', 'x:Domain/get', 'x:Account/get', 'x:Account/set']
+              - >-
+                mail_reconcilers_verify_rp_state.Account.values() | selectattr('name', 'eq', 'outcomes')
+                | map(attribute='domainId') | sort | list == ['d2', 'd3']
+              - >-
+                mail_reconcilers_verify_rp_state.Account.values() | selectattr('name', 'eq', 'outcomes')
+                | map(attribute='quotas') | unique | list == [{'maxDiskQuota': 209715200, 'maxEmails': 20000}]
+              - mail_reconcilers_verify_rp_lines | length == 2
+              - >-
+                mail_reconcilers_verify_rp_lines | map('regex_replace', ':.*$', '') | sort | list
+                == ['outcomes@sites.publicpress.co.uk', 'outcomes@trypublicpress.co.uk']
+              - mail_reconcilers_verify_rp_stat.stat.mode == '0600'
+              - mail_reconcilers_verify_rp_stat.stat.pw_name == 'root'
+            quiet: true
+            fail_msg: The delivery report mailboxes were not made one per domain with the quota, or another call or credential line was made.
+          no_log: true
+
+        - name: Assert no new password is in the output of that run
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_rp_needles | length == 2
+              - >-
+                mail_reconcilers_verify_rp_needles
+                | select('in', mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr) | list | length == 0
+            quiet: true
+            fail_msg: A new delivery report password is in the output of the run, so a task that handles it is missing no_log.
+          no_log: true
+
+        - name: Keep the new passwords for the log search at the end
+          ansible.builtin.set_fact:
+            mail_reconcilers_verify_rp_all: '{{ (mail_reconcilers_verify_rp_all | default([])) + mail_reconcilers_verify_rp_needles }}'
+          no_log: true
+
+        - name: Run the plain apply with the switch on again, with no reset
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: delivery report, second run
+            plain_extra: { mail_reconcilers_sites_key_enabled: false, mail_reconcilers_collector_enabled: false, mail_reconcilers_return_path_enabled: true }
+
+        - name: Read the stand-in's calls, which now include the second run's
+          ansible.builtin.include_tasks: tasks/calls.yml
+
+        - name: Assert the second run changed nothing and only read the two domains and their accounts
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - "'changed=0' in mail_reconcilers_verify_plain.stdout"
+              - mail_reconcilers_verify_calls[6:] | map(attribute='jmap') | list == ['x:Domain/get', 'x:Account/get', 'x:Domain/get', 'x:Account/get']
+            quiet: true
+            fail_msg: The second delivery report run reported a change, or made a call that is not a read.
+
+        - name: Reset with the trypublicpress domain only, and run a plain apply with the switch on
+          ansible.builtin.include_tasks: tasks/reset.yml
+          vars:
+            reset_files: '{{ verify_file_sets.admin }}'
+            reset_state: '{{ verify_states.return_path_one_domain }}'
+
+        - name: Run a plain apply with the delivery report switch on, the sites domain absent
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: delivery report, sites domain absent
+            plain_extra: { mail_reconcilers_sites_key_enabled: false, mail_reconcilers_collector_enabled: false, mail_reconcilers_return_path_enabled: true }
+
+        - name: Read the stand-in's calls
+          ansible.builtin.include_tasks: tasks/calls.yml
+
+        - name: Assert the trypublicpress mailbox was made, the sites one was named absent, and no call was made for the sites domain
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - "'domain-absent' in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)"
+              - mail_reconcilers_verify_calls | map(attribute='jmap') | list == ['x:Domain/get', 'x:Account/get', 'x:Account/set', 'x:Domain/get']
+            quiet: true
+            fail_msg: With the sites domain absent the delivery report run did not name it absent, or made a call for it.
+
+        - name: Reset with the trypublicpress domain only, and both switches on, so the sites key makes the sites domain first
+          ansible.builtin.include_tasks: tasks/reset.yml
+          vars:
+            reset_files: '{{ verify_file_sets.admin }}'
+            reset_state: '{{ verify_states.return_path_one_domain }}'
+
+        - name: Run one plain apply with the sites key and the delivery report both on
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: sites key and delivery report on, sites domain absent
+            plain_extra: { mail_reconcilers_sites_key_enabled: true, mail_reconcilers_collector_enabled: false, mail_reconcilers_return_path_enabled: true }
+
+        - name: Read the stand-in's calls
+          ansible.builtin.include_tasks: tasks/calls.yml
+
+        - name: Look at the stand-in's state and the credential file after that one run
+          ansible.builtin.slurp:
+            src: '{{ item }}'
+          loop:
+            - /var/tmp/stand-in/state.json
+            - '{{ verify_mailbox }}'
+          register: mail_reconcilers_verify_both_slurp
+          no_log: true
+
+        - name: Hold the new passwords of that run as needles
+          ansible.builtin.set_fact:
+            mail_reconcilers_verify_both_state: '{{ mail_reconcilers_verify_both_slurp.results[0].content | ansible.builtin.b64decode | from_json }}'
+            mail_reconcilers_verify_both_needles: >-
+              {{ mail_reconcilers_verify_both_slurp.results[1].content | ansible.builtin.b64decode | trim | split("\n")
+                 | map("regex_replace", "^[^:]*:", "") | list }}
+          no_log: true
+
+        - name: Assert one run made the sites domain, its key, and both outcomes accounts
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - mail_reconcilers_verify_both_state.Domain.values() | selectattr('name', 'eq', 'sites.publicpress.co.uk') | list | length == 1
+              - mail_reconcilers_verify_both_state.DkimSignature | length == 1
+              - mail_reconcilers_verify_both_state.Account.values() | selectattr('name', 'eq', 'outcomes') | list | length == 2
+              - mail_reconcilers_verify_both_needles | length == 2
+              - >-
+                mail_reconcilers_verify_both_needles
+                | select('in', mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr) | list | length == 0
+            quiet: true
+            fail_msg: One run with both switches on did not make the sites domain, its key and both outcomes accounts, or printed a new password.
+          no_log: true
+
+        - name: Keep the passwords of that run for the log search at the end
+          ansible.builtin.set_fact:
+            mail_reconcilers_verify_rp_all: '{{ (mail_reconcilers_verify_rp_all | default([])) + mail_reconcilers_verify_both_needles }}'
+          no_log: true
+
+        - name: Reset with both outcomes accounts made, and run a plan with the switch on
+          ansible.builtin.include_tasks: tasks/reset.yml
+          vars:
+            reset_files: '{{ verify_file_sets.admin }}'
+            reset_state: '{{ verify_states.return_path_both_made }}'
+
+        - name: Run a plan with the delivery report switch on, both mailboxes present
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: delivery report plan, both present
+            plain_extra: { mail_reconcilers_sites_key_enabled: false, mail_reconcilers_collector_enabled: false, mail_reconcilers_return_path_enabled: true }
+            plain_check: true
+
+        - name: Read the stand-in's calls
+          ansible.builtin.include_tasks: tasks/calls.yml
+
+        - name: Assert the plan with both present changed nothing and made only reads
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - "'changed=0' in mail_reconcilers_verify_plain.stdout"
+              - mail_reconcilers_verify_calls | map(attribute='jmap') | select('search', '/set$') | list | length == 0
+            quiet: true
+            fail_msg: The plan with both delivery report mailboxes present reported a change, or made a write call.
+
+        - name: Reset with one outcomes account made, and run a plan with the switch on
+          ansible.builtin.include_tasks: tasks/reset.yml
+          vars:
+            reset_files:
+              - { path: '{{ verify_admin }}', kind: file, mode: '0600' }
+              - { path: '{{ verify_mailbox }}', kind: file, mode: '0600' }
+            reset_state: '{{ verify_states.return_path_one_made }}'
+
+        - name: Run a plan with the delivery report switch on, one mailbox absent
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: delivery report plan, one mailbox absent
+            plain_extra: { mail_reconcilers_sites_key_enabled: false, mail_reconcilers_collector_enabled: false, mail_reconcilers_return_path_enabled: true }
+            plain_check: true
+
+        - name: Read the stand-in's calls
+          ansible.builtin.include_tasks: tasks/calls.yml
+
+        - name: Look at the credential file after the plan
+          ansible.builtin.slurp:
+            src: '{{ verify_mailbox }}'
+          register: mail_reconcilers_verify_plan_mailbox
+          no_log: true
+
+        - name: Assert the plan named the absent mailbox as a change, made no write call, and left the credential file as it was
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - >-
+                (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)
+                is search('(?m)^TASK \\[A delivery report mailbox is not made yet\\] \\*+$\n' ~ '(?:(?!TASK )[^\n]*\n)*?changed: \\[')
+              - mail_reconcilers_verify_calls | map(attribute='jmap') | select('search', '/set$') | list | length == 0
+              - (mail_reconcilers_verify_plan_mailbox.content | ansible.builtin.b64decode) == 'old-label:APPSECRET-' ~ scenario_run ~ '\n'
+            quiet: true
+            fail_msg: The plan with one mailbox absent did not name it as a change, or wrote, or touched the credential file.
+          no_log: true
+
+        - name: Reset with the trypublicpress domain only, and run a plan
+          ansible.builtin.include_tasks: tasks/reset.yml
+          vars:
+            reset_files: '{{ verify_file_sets.admin }}'
+            reset_state: '{{ verify_states.return_path_one_domain }}'
+
+        - name: Run a plan with the delivery report switch on, a domain absent
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: delivery report plan, domain absent
+            plain_extra: { mail_reconcilers_sites_key_enabled: false, mail_reconcilers_collector_enabled: false, mail_reconcilers_return_path_enabled: true }
+            plain_check: true
+
+        - name: Read the stand-in's calls
+          ansible.builtin.include_tasks: tasks/calls.yml
+
+        - name: Assert the plan named the mailbox that waits for its domain as a change, and made no write call
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - >-
+                (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)
+                is search('(?m)^TASK \\[A delivery report mailbox waits for its domain\\] \\*+$\n' ~ '(?:(?!TASK )[^\n]*\n)*?changed: \\[')
+              - mail_reconcilers_verify_calls | map(attribute='jmap') | select('search', '/set$') | list | length == 0
+            quiet: true
+            fail_msg: The plan with a domain absent did not name the mailbox that waits for its domain as a change, or wrote.
+
+        - name: Reset with an outcomes account that has no quota, and the sites domain present, and run a plain apply
+          ansible.builtin.include_tasks: tasks/reset.yml
+          vars:
+            reset_files: '{{ verify_file_sets.admin }}'
+            reset_state: '{{ verify_states.return_path_no_quota }}'
+
+        - name: Run a plain apply with the delivery report switch on, the account without a quota present
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: delivery report, account without a quota
+            plain_extra: { mail_reconcilers_sites_key_enabled: false, mail_reconcilers_collector_enabled: false, mail_reconcilers_return_path_enabled: true }
+
+        - name: Read the stand-in's calls
+          ansible.builtin.include_tasks: tasks/calls.yml
+
+        - name: Look at the stand-in's state after the run
+          ansible.builtin.slurp:
+            src: /var/tmp/stand-in/state.json
+          register: mail_reconcilers_verify_noq_slurp
+          no_log: true
+
+        - name: Assert the account without a quota got no write, and the sites one was the only write
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - mail_reconcilers_verify_calls | map(attribute='jmap') | select('search', '/set$') | list == ['x:Account/set']
+              - >-
+                (mail_reconcilers_verify_noq_slurp.content | ansible.builtin.b64decode | from_json).Account.a5
+                == {'id': 'a5', 'name': 'outcomes', 'domainId': 'd2'}
+            quiet: true
+            fail_msg: An outcomes account that was already there got a write, or the sites one was not the only write.
+          no_log: true
 
     # 7. A failing call's body, which the programs echo, reaches no output.
     - name: The leak control
@@ -777,7 +1112,7 @@
       block:
         - name: Write the throwaways to a file on the controller
           ansible.builtin.copy:
-            content: "{{ scenario_needles | join('\n') }}\n"
+            content: "{{ (scenario_needles + (mail_reconcilers_verify_rp_all | default([]))) | join('\n') }}\n"
             dest: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/needles.txt"
             mode: '0600'
           delegate_to: localhost
@@ -925,7 +1260,9 @@
             that:
               - mail_reconcilers_verify_plain.rc == 0
               - mail_reconcilers_verify_folder_plan.results | map(attribute='stat.exists') | select | list | length == 0
-              - "'TASK [Write the public half of the sites key, one ssh line]' in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)"
+              - >-
+                (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)
+                is search('(?m)^TASK \\[Write the public half of the sites key, one ssh line\\] \\*+$\n' ~ '(?:(?!TASK )[^\n]*\n)*?changed: \\[')
               - "'Destination directory' not in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)"
               - "'failed=0' in mail_reconcilers_verify_plain.stdout"
             quiet: true
