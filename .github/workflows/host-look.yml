@@ -59,6 +59,7 @@ on:
           - file-stat
           - files-sha256
           - host-age-key
+          - identity-counts
           - image-digests
           - journal-broker
           - journal-deploy

@@ -1257,6 +1257,94 @@ _PORTAL_DB_LINE: Final = re.compile(
     r"(\d{1,9})\|(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z|none)\|([01])\|([01])\|([01])\Z"
 )
 
+# The sign-in service's counts and dates (`identity-counts`): how many organisations and people it
+# holds, when they were made, and how many came through its own sign-up forms. They come from its
+# event log, `eventstore.events2` in the `zitadel` database of the same container. The log keeps an
+# entry after a deletion, and its table name does not change between versions. Both reads run as the
+# database administrator in a read-only session, and select counts and dates only: no row value (a
+# name, a login, an id, a domain or a payload) is read. A sign-up form's entry has creator `LOGIN`,
+# or is `user.human.selfregistered`. `user.removed` covers machine users as well as people.
+IDENTITY_DATABASES: Final[frozenset[str]] = frozenset({"portal", "zitadel"})
+
+
+def _identity_db_argv(query: str, database: str) -> tuple[str, ...]:
+    """The fixed exec of one read in a database of the closed set: the portal reads' shape.
+
+    Raises:
+        ValueError: the database is not in the closed set.
+    """
+    if database not in IDENTITY_DATABASES:
+        raise ValueError("database-not-in-closed-set")
+    script = (
+        'PGOPTIONS="-c default_transaction_read_only=on" PGPASSWORD="$POSTGRES_PASSWORD" '
+        f"psql --username=postgres --dbname={database} --no-password --no-psqlrc -X -q -t -A "
+        f'--set=ON_ERROR_STOP=1 --command="{query}"'
+    )
+    return (DOCKER, "exec", CONTROL_PLANE_DB_CONTAINER, "sh", "-c", script)
+
+
+_ORG_MADE: Final = "event_type = 'org.added'"
+_PERSON_MADE: Final = "event_type IN ('user.human.added', 'user.human.selfregistered')"
+_MADE: Final = f"(event_type = 'org.added' OR {_PERSON_MADE})"
+_ORG_FORM: Final = f"({_ORG_MADE} AND creator = 'LOGIN')"
+_PERSON_FORM: Final = (
+    "(event_type = 'user.human.selfregistered'"
+    " OR (event_type = 'user.human.added' AND creator = 'LOGIN'))"
+)
+_FORM_MADE: Final = f"({_ORG_FORM} OR {_PERSON_FORM})"
+
+
+def _latest_utc(condition: str) -> str:
+    """The latest entry meeting the condition, as the check prints it: UTC time, or `none`."""
+    latest = f"max(created_at) FILTER (WHERE {condition})"
+    return (
+        f"coalesce(to_char(({latest}) AT TIME ZONE 'UTC', 'YYYY-MM-DD')"
+        f" || 'T' || to_char(({latest}) AT TIME ZONE 'UTC', 'HH24:MI:SS') || 'Z', 'none')"
+    )
+
+
+# One line, `|`-separated: organisations made, removed, the latest made; people made, removed, the
+# latest made; machine users made; organisations and people made through a sign-up form; the latest
+# made through a form. Every count is over the whole log, so a count of zero is a read, not a guess.
+IDENTITY_COUNTS_QUERY: Final = (
+    "SELECT count(*) FILTER (WHERE event_type = 'org.added')"  # noqa: S608 (constants only)
+    " || '|' || count(*) FILTER (WHERE event_type = 'org.removed')"
+    f" || '|' || {_latest_utc(_ORG_MADE)}"
+    f" || '|' || count(*) FILTER (WHERE {_PERSON_MADE})"
+    " || '|' || count(*) FILTER (WHERE event_type = 'user.removed')"
+    f" || '|' || {_latest_utc(_PERSON_MADE)}"
+    " || '|' || count(*) FILTER (WHERE event_type = 'user.machine.added')"
+    f" || '|' || count(*) FILTER (WHERE {_ORG_FORM})"
+    f" || '|' || count(*) FILTER (WHERE {_PERSON_FORM})"
+    f" || '|' || {_latest_utc(_FORM_MADE)}"
+    " FROM eventstore.events2"
+)
+# One line per UTC day, latest first, for the last 60 days that have any made entry:
+# `YYYY-MM-DD orgs=N people=N form=N`. At most 60 lines, so the check's indexed fields are bounded.
+IDENTITY_DAYS_QUERY: Final = (
+    "SELECT to_char(day_utc::timestamp, 'YYYY-MM-DD') || ' orgs=' || orgs"  # noqa: S608 (constants only)
+    " || ' people=' || people || ' form=' || form"
+    " FROM (SELECT (created_at AT TIME ZONE 'UTC')::date AS day_utc,"
+    " count(*) FILTER (WHERE event_type = 'org.added') AS orgs,"
+    f" count(*) FILTER (WHERE {_PERSON_MADE}) AS people,"
+    f" count(*) FILTER (WHERE {_FORM_MADE}) AS form"
+    " FROM eventstore.events2"
+    f" WHERE {_MADE} AND created_at >= now() - interval '60 days'"
+    " GROUP BY day_utc) AS days"
+    " ORDER BY day_utc DESC LIMIT 60"
+)
+IDENTITY_COUNTS_ARGV: Final[tuple[str, ...]] = _identity_db_argv(IDENTITY_COUNTS_QUERY, "zitadel")
+IDENTITY_DAYS_ARGV: Final[tuple[str, ...]] = _identity_db_argv(IDENTITY_DAYS_QUERY, "zitadel")
+IDENTITY_DB_ARGVS: Final[frozenset[tuple[str, ...]]] = frozenset(
+    {IDENTITY_COUNTS_ARGV, IDENTITY_DAYS_ARGV}
+)
+_IDENTITY_SUMMARY_LINE: Final = re.compile(
+    r"(\d{1,9})\|(\d{1,9})\|(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z|none)\|(\d{1,9})\|(\d{1,9})\|"
+    r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z|none)\|(\d{1,9})\|(\d{1,9})\|(\d{1,9})\|"
+    r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z|none)\Z"
+)
+_IDENTITY_DAY: Final = re.compile(r"\d{4}-\d{2}-\d{2} orgs=\d{1,9} people=\d{1,9} form=\d{1,9}")
+
 
 SHOW_PROPERTY_FLAG: Final = (
     "--property=LoadState,ActiveState,SubState,UnitFileState,Result,NRestarts,ActiveEnterTimestamp,"
@@ -1477,6 +1565,10 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # The allocated tenants' placement counts (`fmt_portal_placement`). Counts only, no names.
     "portal-placement": (Run(PORTAL_PLACEMENT_ARGV),),
     "resources": (Fact("resources"),),
+    # The sign-in service's counts and dates (`fmt_identity_counts`): organisations and people it
+    # holds, when made, and how many through its sign-up forms. Two fixed reads of the one container
+    # and the zitadel database; counts and dates only, no row value.
+    "identity-counts": (Run(IDENTITY_COUNTS_ARGV), Run(IDENTITY_DAYS_ARGV)),
     "host-age-key": (Fact("host-age-public"),),
     "approval-signing-key": (Fact("approval-signing-public"),),
     # The app host's DOCKER-USER chain read back against the isolation policy: one verdict word, the
@@ -1613,7 +1705,7 @@ def assert_read_only(step: Step) -> None:
 def _assert_command(argv: Sequence[str]) -> None:
     if not argv or not argv[0].startswith("/"):
         raise NotReadOnly("a-command-starts-with-an-absolute-path")
-    if tuple(argv) in PORTAL_DB_ARGVS:
+    if tuple(argv) in PORTAL_DB_ARGVS or tuple(argv) in IDENTITY_DB_ARGVS:
         # The one `docker exec`: the fixed database read above, by exact match. Any other exec, any
         # other script, or the same script with one more word, is refused below.
         return
@@ -2418,6 +2510,21 @@ _PORTAL_SETTINGS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "portal_tenant_history_delete": _BOOL,
 }
 
+_IDENTITY_COUNTS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "identity_counts_status": _enum("read", "unreadable"),
+    "identity_orgs_made": _INT,
+    "identity_orgs_removed": _INT,
+    "identity_orgs_last_made": _UTC_TIME_OR_NONE,
+    "identity_people_made": _INT,
+    "identity_people_and_machines_removed": _INT,
+    "identity_people_last_made": _UTC_TIME_OR_NONE,
+    "identity_machines_made": _INT,
+    "identity_orgs_made_by_form": _INT,
+    "identity_people_made_by_form": _INT,
+    "identity_form_last_made": _UTC_TIME_OR_NONE,
+    "identity_day_#": _IDENTITY_DAY,
+}
+
 _BACKUP_STATUS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "backup_metrics_status": _enum(*READ_STATUS),
     "backup_shipped_offsite_last": _TS,
@@ -2921,6 +3028,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     "portal-controller-grants": _schema(_PORTAL_CONTROLLER_GRANTS_SCHEMA),
     "portal-placement": _schema(_PORTAL_PLACEMENT_SCHEMA),
     "resources": _schema(_RESOURCES_SCHEMA),
+    "identity-counts": _schema(_IDENTITY_COUNTS_SCHEMA),
     "host-age-key": _schema(_HOST_AGE_SCHEMA),
     "approval-signing-key": _schema(_APPROVAL_SIGNING_SCHEMA),
     "secret-file-mode": _schema(_SECRET_STAT_SCHEMA),
@@ -5546,6 +5654,57 @@ def fmt_portal_settings(out: Out, results: Sequence[Raw]) -> None:
         out.put("portal_history_status", "unreadable")
 
 
+def fmt_identity_counts(out: Out, results: Sequence[Raw]) -> None:
+    """The sign-in service's counts and dates: how many organisations and people it holds, when they
+    were made, and how many came through its sign-up forms, with one line per recent day.
+
+    Both reads must exit 0 and be exactly the expected shape, and the log must hold at least one
+    organisation: a running service always has its first, so none means the wrong place was read.
+    Otherwise the check prints `identity_counts_status: unreadable` and nothing else.
+    """
+    summary, days = results
+    match = (
+        _IDENTITY_SUMMARY_LINE.fullmatch(summary.lines[0])
+        if summary.code == 0 and len(summary.lines) == 1
+        else None
+    )
+    day_lines = tuple(line for line in days.lines if line) if days.code == 0 else None
+    if (
+        match is None
+        or int(match.group(1)) == 0
+        or day_lines is None
+        or len(day_lines) > MAX_ITEMS
+        or not all(_IDENTITY_DAY.fullmatch(line) for line in day_lines)
+    ):
+        out.put("identity_counts_status", "unreadable")
+        return
+    (
+        orgs_made,
+        orgs_removed,
+        orgs_last,
+        people_made,
+        people_removed,
+        people_last,
+        machines,
+        orgs_form,
+        people_form,
+        form_last,
+    ) = match.groups()
+    out.put("identity_counts_status", "read")
+    out.put("identity_orgs_made", orgs_made)
+    out.put("identity_orgs_removed", orgs_removed)
+    out.put("identity_orgs_last_made", orgs_last)
+    out.put("identity_people_made", people_made)
+    out.put("identity_people_and_machines_removed", people_removed)
+    out.put("identity_people_last_made", people_last)
+    out.put("identity_machines_made", machines)
+    out.put("identity_orgs_made_by_form", orgs_form)
+    out.put("identity_people_made_by_form", people_form)
+    out.put("identity_form_last_made", form_last)
+    for index, line in enumerate(day_lines, start=1):
+        out.put(f"identity_day_{index:02d}", line)
+
+
 _EDGE_LIVE_LIMIT: Final = 999
 
 
@@ -6273,6 +6432,7 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "portal-controller-grants": fmt_portal_controller_grants,
     "portal-placement": fmt_portal_placement,
     "resources": fmt_resources,
+    "identity-counts": fmt_identity_counts,
     "host-age-key": fmt_host_age_key,
     "approval-signing-key": fmt_approval_signing_key,
     "secret-file-mode": fmt_secret_file_mode,
