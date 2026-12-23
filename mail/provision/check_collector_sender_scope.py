@@ -26,13 +26,15 @@ ACCEPT_SENDERS = (
     f"scope-check-accept@{collector.COLLECTOR_SENDING_DOMAINS[0]}",
     f"scope-check-accept@scope-check.{collector.COLLECTOR_PARENT_DOMAIN}",
 )
-# Names the rule must refuse: the main domain, the platform domain, and a look-alike of the parent.
-REFUSE_SENDERS = (
-    f"scope-check-refuse@{collector.MAIN_DOMAIN}",
-    f"scope-check-refuse@{collector.PLATFORM_DOMAIN}",
-    f"scope-check-refuse@{collector.COLLECTOR_PARENT_DOMAIN}.invalid",
+# Names the rule must refuse: the main domain, the platform domain, and two look-alikes of the
+# parent. The `x` one passes only if the rule's suffix has lost its leading dot.
+REFUSE_DOMAINS = (
+    collector.MAIN_DOMAIN,
+    collector.PLATFORM_DOMAIN,
+    f"{collector.COLLECTOR_PARENT_DOMAIN}.invalid",
+    f"x{collector.COLLECTOR_PARENT_DOMAIN}",
 )
-REFUSE_DOMAINS = (collector.MAIN_DOMAIN, collector.PLATFORM_DOMAIN, f"{collector.COLLECTOR_PARENT_DOMAIN}.invalid")
+REFUSE_SENDERS = tuple(f"scope-check-refuse@{domain}" for domain in REFUSE_DOMAINS)
 
 
 def verdict(accepts: list[tuple[int, int, int]], refuses: list[int]) -> tuple[bool, str]:

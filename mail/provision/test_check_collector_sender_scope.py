@@ -56,7 +56,8 @@ class SendersTests(unittest.TestCase):
 
         self.assertEqual(
             domains,
-            [check.collector.MAIN_DOMAIN, "publicpress.co.uk", "sites.publicpress.co.uk.invalid"],
+            [check.collector.MAIN_DOMAIN, "publicpress.co.uk", "sites.publicpress.co.uk.invalid",
+             "xsites.publicpress.co.uk"],
         )
 
     def test_recipient_is_local_to_the_main_domain(self):

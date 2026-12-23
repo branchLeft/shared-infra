@@ -194,7 +194,8 @@ secret, and runs two transactions.
    only a different address can show the rule is active. The script refuses
    to run with the account's own address.
 2. **Refuse:** `MAIL FROM` an address in the main domain, in
-   `publicpress.co.uk`, and in the look-alike `sites.publicpress.co.uk.invalid`.
+   `publicpress.co.uk`, and in two look-alikes, `sites.publicpress.co.uk.invalid` and
+   `xsites.publicpress.co.uk`.
    Each must return a permanent `5xx`. A `4xx` is a deferral, not a refusal,
    and fails the check.
 
