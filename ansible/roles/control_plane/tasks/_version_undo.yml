@@ -113,25 +113,16 @@
     - control_plane_undo_held | ansible.builtin.bool
     - (control_plane_hba_delivery | default({})).backup_file | default('', true) | length > 0
 
-# The hold's marker: the pin this held start was made with. tasks/_version_copy.yml refuses any other pin while it stands,
-# so a revert of the pin cannot start the older version on the changed database. Written before the message below ends the run.
-- name: Make the directory the version hold marker lives in
+# The version hold is written before anything is delivered (tasks/_version_copy.yml), not here. It is removed here only
+# when the new version's container is seen never to have started: the database is then unchanged and the old version is
+# put back below. "Unknown" is not "never started", so the hold stays.
+- name: Remove the version hold, because the new version's container never started
   ansible.builtin.file:
-    path: '{{ control_plane_version_hold_marker | ansible.builtin.dirname }}'
-    state: directory
-    owner: root
-    group: root
-    mode: '0755'
-  when: control_plane_undo_held | ansible.builtin.bool
-
-- name: Record the version hold, so a later apply refuses a pin other than the held version
-  ansible.builtin.copy:
-    content: '{{ control_plane_zitadel_pinned_digest }}'
-    dest: '{{ control_plane_version_hold_marker }}'
-    owner: root
-    group: root
-    mode: '0600'
-  when: control_plane_undo_held | ansible.builtin.bool
+    path: '{{ control_plane_version_hold_marker }}'
+    state: absent
+  when:
+    - control_plane_undo_candidate | ansible.builtin.bool
+    - control_plane_zitadel_start_state == 'never'
 
 # The message names the stamp of the copy and the way back, and no command or path. The steps are in the private runbook.
 - name: Hold the change and end the run red, with the sign-in service down and the database up

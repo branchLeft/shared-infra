@@ -18,43 +18,46 @@
 # once, and the proof check decides which happened. A proof finished after this task began is still a copy taken
 # before anything here changes the stack, so it holds the database as the running version left it.
 
-# The version hold (tasks/_version_undo.yml) leaves a marker holding the digest its held start was made with. While the
-# marker names a different pin, this apply stops before anything is delivered, so a plain revert of the pin cannot start
-# the older version on the changed database. The one rule: refuse while the marker is there and its digest is not the
-# pin now in the compose file, unless control_plane_previous_version_proven_on_changed_database is true. A marker with no
-# readable digest refuses every pin. The marker is cleared only after the held pin has started (tasks/main.yml).
+# The version hold is a list of versions that must not start on the changed database: one digest per line. Each line is
+# the version that was running before a sign-in version change whose start has not yet been seen healthy. It is written
+# below, after the copy is proven and before anything is delivered, and no listed line is dropped. The one rule: refuse
+# while the list holds the pin now in the compose file, unless control_plane_previous_version_proven_on_changed_database
+# is true. A marker that exists but holds no readable digest refuses every pin. A newer pin, or the same new pin again,
+# may go ahead, so a fix forward needs no restore. The list is removed only in tasks/main.yml (the new version started
+# healthy) or tasks/_version_undo.yml (the new version's container never started).
 - name: Look at the version hold marker before anything is delivered
   ansible.builtin.stat:
     path: '{{ control_plane_version_hold_marker }}'
     get_checksum: false
   register: control_plane_hold_marker_stat
 
-- name: Read the held version from the version hold marker
+- name: Read the versions the version hold lists
   ansible.builtin.slurp:
     src: '{{ control_plane_version_hold_marker }}'
   register: control_plane_hold_marker_content
   when: control_plane_hold_marker_stat.stat.exists
 
-- name: Take the held pin's digest from the version hold marker
+- name: Take the versions the version hold lists, one digest per line
   ansible.builtin.set_fact:
-    control_plane_hold_marker_digest: >-
-      {{ ((control_plane_hold_marker_content.content | default('') | ansible.builtin.b64decode) | trim)
-         | ansible.builtin.regex_search('sha256:[0-9a-f]{64}\Z') | default('', true) }}
+    control_plane_hold_marker_digests: >-
+      {{ (control_plane_hold_marker_content.content | default('') | ansible.builtin.b64decode).splitlines()
+         | map('trim') | select('match', '^sha256:[0-9a-f]{64}$') | list }}
 
-- name: Refuse a sign-in version change while the version hold stands for another pin
+- name: Refuse a sign-in version change while the version hold lists the pin
   ansible.builtin.assert:
     that:
       - >-
         (not (control_plane_hold_marker_stat.stat.exists | default(false) | ansible.builtin.bool))
         or (control_plane_previous_version_proven_on_changed_database | ansible.builtin.bool)
-        or ((control_plane_hold_marker_digest | default('') | length) > 0
-            and control_plane_hold_marker_digest == control_plane_zitadel_pinned_digest)
+        or ((control_plane_hold_marker_digests | default([]) | length) > 0
+            and control_plane_zitadel_pinned_digest not in control_plane_hold_marker_digests)
     quiet: true
     fail_msg: >-
       control_plane[version-held]: a sign-in service version change was held on this host, and the pin in the stack's
-      compose file is not the version the hold was made with. Nothing was delivered, and the stack still runs the version
-      it ran. The previous version must not start on the changed database. The sign-in service's own log and the restore
-      in the private runbook come first. That runbook clears this hold; only then can the pin be set back.
+      compose file is a version that must not start on the changed database. Nothing was delivered, and the stack still
+      runs the version it ran. The sign-in service's own log and the restore in the private runbook come first, and the private
+      runbook clears this hold; only then can the pin be set back.
+
 
 - name: Look for the sign-in service's container of the stack
   ansible.builtin.command:
@@ -256,6 +259,45 @@
   when:
     - control_plane_version_copy_needed | ansible.builtin.bool
     - not ansible_check_mode
+
+# The version hold after this change: the list, with the running version added when it is not already on it. Nothing
+# listed is dropped. The write below is made before anything is delivered, once the copy is proven, and never in a plan.
+- name: Work out the versions the version hold lists after this change
+  ansible.builtin.set_fact:
+    control_plane_hold_marker_additions: >-
+      {{ (control_plane_hold_marker_digests | default([]))
+         + ([control_plane_zitadel_running_digest]
+            if ((control_plane_zitadel_running_digest | default('') | length) > 0
+                and control_plane_zitadel_running_digest not in (control_plane_hold_marker_digests | default([])))
+            else []) }}
+
+- name: Make the directory the version hold lives in
+  ansible.builtin.file:
+    path: '{{ control_plane_version_hold_marker | ansible.builtin.dirname }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when:
+    - control_plane_version_copy_needed | ansible.builtin.bool
+    - not ansible_check_mode
+    - not (control_plane_previous_version_proven_on_changed_database | ansible.builtin.bool)
+    - control_plane_version_copy_stamp | default('') | length > 0
+    - control_plane_hold_marker_additions | length > 0
+
+- name: Add the running version to the version hold, before anything is delivered
+  ansible.builtin.copy:
+    content: '{{ (control_plane_hold_marker_additions | join(control_plane_newline)) ~ control_plane_newline }}'
+    dest: '{{ control_plane_version_hold_marker }}'
+    owner: root
+    group: root
+    mode: '0600'
+  when:
+    - control_plane_version_copy_needed | ansible.builtin.bool
+    - not ansible_check_mode
+    - not (control_plane_previous_version_proven_on_changed_database | ansible.builtin.bool)
+    - control_plane_version_copy_stamp | default('') | length > 0
+    - control_plane_hold_marker_additions | length > 0
 
 # The stamp of the copy, in one line, so whoever goes back knows which copy to use. It names no value.
 - name: Show the stamp of the proven copy taken before the sign-in service's version changes

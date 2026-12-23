@@ -9,14 +9,15 @@ broken. Nothing here starts a container, a unit or a program.
 """
 
 import ast
+import base64
 import re
 import unittest
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, cast
 
-from ansible.parsing.dataloader import DataLoader  # type: ignore[import-untyped]
-from ansible.template import Templar, trust_as_template  # type: ignore[import-untyped]
+from ansible.parsing.dataloader import DataLoader
+from ansible.template import Templar, trust_as_template
 from ruamel.yaml import YAML
 
 ROLE = Path(__file__).resolve().parents[2]
@@ -59,12 +60,17 @@ STOP_SIGN_IN = (
     "Stop the sign-in service and leave it down, because the database may have been changed"
 )
 FAIL_HELD = "Hold the change and end the run red, with the sign-in service down and the database up"
-HOLD_MARKER = "Record the version hold, so a later apply refuses a pin other than the held version"
-REFUSE_HELD = "Refuse a sign-in version change while the version hold stands for another pin"
-CLEAR_MARKER = "Clear the version hold once the held version has started healthy"
 LOOK_MARKER = "Look at the version hold marker before anything is delivered"
-READ_MARKER = "Read the held version from the version hold marker"
+READ_MARKER = "Read the versions the version hold lists"
+LIST_MARKER = "Take the versions the version hold lists, one digest per line"
+REFUSE_HELD = "Refuse a sign-in version change while the version hold lists the pin"
+ADDITIONS = "Work out the versions the version hold lists after this change"
+MARKER_DIR = "Make the directory the version hold lives in"
+WRITE_MARKER = "Add the running version to the version hold, before anything is delivered"
+UNDO_REMOVE = "Remove the version hold, because the new version's container never started"
+CLEAR_MARKER = "Clear the version hold once the held version has started healthy"
 STACK_ACTIVE = "Refuse a stack unit that is not active after the deploy"
+DIGEST_THIRD = "sha256:" + "c" * 64
 
 DIGEST_OLD = "sha256:" + "a" * 64
 DIGEST_NEW = "sha256:" + "b" * 64
@@ -498,9 +504,7 @@ class UndoStateTests(unittest.TestCase):
     ) -> str:
         inspect_context = inspect or {}
         # The rows are the role's own expression, rendered by ansible-core on the inspection output.
-        rows = ast.literal_eval(
-            _render(self.rows, control_plane_undo_inspect=inspect_context)
-        )
+        rows = ast.literal_eval(_render(self.rows, control_plane_undo_inspect=inspect_context))
         return _render(
             self.state,
             control_plane_undo_candidate=candidate,
@@ -631,103 +635,206 @@ class UndoStateTests(unittest.TestCase):
 
 
 class VersionHoldTests(unittest.TestCase):
-    """A held start leaves a marker. While the marker names another pin, a later apply stops before
-    anything is delivered, so an older pin is never started on the changed database. The marker is
-    cleared once the held version has started healthy."""
+    """The version hold is a list of versions that must not start on the changed database: one
+    digest per line, each the version that was running before a change whose start is not yet seen
+    healthy. It is written before anything is delivered, an apply refuses a pin that is on the list
+    (unless the proven switch is true), and it is removed only when the new version has started
+    healthy or the new version's container is seen never to have started."""
 
     def setUp(self) -> None:
         self.undo = _by_name(_tasks(UNDO))
         self.copy = _by_name(_tasks(COPY))
+        self.copy_tasks = _tasks(COPY)
         self.main_block = _by_name(_tasks(TASKS))[DELIVERY_BLOCK]["block"]
         self.main = _by_name(self.main_block)
         self.proven = _vars()["control_plane_previous_version_proven_on_changed_database"]
+        self.list_template = _fact(self.copy[LIST_MARKER], "control_plane_hold_marker_digests")
+        self.additions_template = _fact(self.copy[ADDITIONS], "control_plane_hold_marker_additions")
+        self.refuse_expression = self._refuse_expression()
 
-    def test_the_hold_writes_the_marker_with_the_held_pin_before_it_fails(self) -> None:
-        names = [str(task.get("name")) for task in _tasks(UNDO)]
-        self.assertIn(HOLD_MARKER, names)
-        self.assertLess(names.index(HOLD_MARKER), names.index(FAIL_HELD))
-        marker = self.undo[HOLD_MARKER]
-        self.assertEqual(
-            _value(marker, "ansible.builtin.copy", "dest"),
-            "{{ control_plane_version_hold_marker }}",
-        )
-        self.assertEqual(
-            _value(marker, "ansible.builtin.copy", "content"),
-            "{{ control_plane_zitadel_pinned_digest }}",
-        )
-        self.assertTrue(
-            _when_true(marker, control_plane_undo_held=True)
-        )
-        self.assertFalse(
-            _when_true(marker, control_plane_undo_held=False)
-        )
+    def _refuse_expression(self) -> str:
+        that = self.copy[REFUSE_HELD]["ansible.builtin.assert"]["that"]
+        return str(that[0]) if isinstance(that, list) else str(that)
 
-    def test_the_marker_path_is_a_constant_in_the_role_vars(self) -> None:
-        self.assertEqual(
-            _vars()["control_plane_version_hold_marker"],
-            "/var/lib/branchleft/control-plane/version-hold",
+    def _listed(self, content: str | None) -> list[str]:
+        """The digests the role's own list expression reads from the marker's content."""
+        if content is None:
+            return []
+        encoded = base64.b64encode(content.encode("utf-8")).decode("ascii")
+        rendered = _render(
+            self.list_template,
+            control_plane_hold_marker_content={"content": encoded},
         )
+        return cast(list[str], ast.literal_eval(rendered))
 
-    def test_the_marker_is_read_before_anything_is_delivered(self) -> None:
-        names = [str(task.get("name")) for task in _tasks(COPY)]
-        self.assertIn(LOOK_MARKER, names)
-        self.assertIn(READ_MARKER, names)
-        self.assertLess(names.index(READ_MARKER), names.index(REFUSE_HELD))
-        include = _by_name(_tasks(TASKS))[INCLUDE_COPY]
-        self.assertEqual(include["ansible.builtin.include_tasks"], "_version_copy.yml")
-
-    def _refused(self, *, exists: bool, held: str, pinned: str, proven: bool) -> bool:
-        refuse = self.copy[REFUSE_HELD]
-        that = refuse["ansible.builtin.assert"]["that"]
-        expression = str(that[0]) if isinstance(that, list) else str(that)
+    def _refused(self, *, content: str | None, pinned: str, proven: bool) -> bool:
         return not _true(
-            "{{ " + expression + " }}",
-            control_plane_hold_marker_stat={"stat": {"exists": exists}},
-            control_plane_hold_marker_digest=held,
+            "{{ " + self.refuse_expression + " }}",
+            control_plane_hold_marker_stat={"stat": {"exists": content is not None}},
+            control_plane_hold_marker_digests=self._listed(content),
             control_plane_zitadel_pinned_digest=pinned,
             control_plane_previous_version_proven_on_changed_database=proven,
         )
 
-    def test_a_marker_for_another_pin_refuses_an_apply(self) -> None:
+    def _additions(self, listed: list[str], running: str) -> list[str]:
+        rendered = _render(
+            self.additions_template,
+            control_plane_hold_marker_digests=listed,
+            control_plane_zitadel_running_digest=running,
+        )
+        return cast(list[str], ast.literal_eval(rendered))
+
+    # --- the list is read one digest per line, and junk is not a digest ---
+
+    def test_the_marker_lists_one_digest_per_line_and_ignores_what_is_not_a_digest(self) -> None:
+        self.assertEqual(
+            self._listed(f"{DIGEST_OLD}\n{DIGEST_NEW}\n"),
+            [DIGEST_OLD, DIGEST_NEW],
+        )
+        self.assertEqual(self._listed(f"  {DIGEST_OLD}  \njunk\n"), [DIGEST_OLD])
+        self.assertEqual(self._listed("junk\n"), [])
+        self.assertEqual(self._listed(""), [])
+
+    # --- the seven cases the coordinator named ---
+
+    def test_killed_mid_run_then_a_revert_to_the_old_pin_is_refused(self) -> None:
         self.assertTrue(
-            self._refused(exists=True, held=DIGEST_NEW, pinned=DIGEST_OLD, proven=self.proven)
+            self._refused(content=f"{DIGEST_OLD}\n", pinned=DIGEST_OLD, proven=self.proven)
         )
 
-    def test_the_held_pin_itself_is_applied_as_before(self) -> None:
+    def test_held_then_a_newer_pin_is_allowed(self) -> None:
         self.assertFalse(
-            self._refused(exists=True, held=DIGEST_NEW, pinned=DIGEST_NEW, proven=self.proven)
+            self._refused(content=f"{DIGEST_OLD}\n", pinned=DIGEST_NEW, proven=self.proven)
         )
+
+    def test_held_newer_fails_too_then_a_revert_to_either_older_pin_is_refused(self) -> None:
+        listed = f"{DIGEST_OLD}\n{DIGEST_NEW}\n"
+        self.assertTrue(self._refused(content=listed, pinned=DIGEST_OLD, proven=self.proven))
+        self.assertTrue(self._refused(content=listed, pinned=DIGEST_NEW, proven=self.proven))
+
+    def test_the_same_new_pin_again_is_allowed_when_only_the_old_version_is_listed(self) -> None:
+        self.assertFalse(
+            self._refused(content=f"{DIGEST_OLD}\n", pinned=DIGEST_NEW, proven=self.proven)
+        )
+
+    def test_a_fix_forward_to_a_third_pin_is_allowed(self) -> None:
+        listed = f"{DIGEST_OLD}\n{DIGEST_NEW}\n"
+        self.assertFalse(self._refused(content=listed, pinned=DIGEST_THIRD, proven=self.proven))
+
+    def test_a_junk_marker_refuses_every_pin(self) -> None:
+        for content in ("junk\n", ""):
+            for pinned in (DIGEST_OLD, DIGEST_NEW, DIGEST_THIRD):
+                with self.subTest(content=content, pinned=pinned):
+                    self.assertTrue(
+                        self._refused(content=content, pinned=pinned, proven=self.proven)
+                    )
+
+    def test_the_switch_true_allows_any_pin(self) -> None:
+        self.assertFalse(self._refused(content=f"{DIGEST_OLD}\n", pinned=DIGEST_OLD, proven=True))
 
     def test_no_marker_refuses_nothing(self) -> None:
-        self.assertFalse(
-            self._refused(exists=False, held="", pinned=DIGEST_OLD, proven=self.proven)
-        )
+        self.assertFalse(self._refused(content=None, pinned=DIGEST_OLD, proven=self.proven))
 
-    def test_the_proven_switch_lets_an_older_pin_through(self) -> None:
-        self.assertFalse(
-            self._refused(exists=True, held=DIGEST_NEW, pinned=DIGEST_OLD, proven=True)
-        )
+    # --- what is written, before anything is delivered ---
 
-    def test_a_marker_with_no_readable_digest_refuses_any_pin(self) -> None:
-        self.assertTrue(
-            self._refused(exists=True, held="", pinned=DIGEST_NEW, proven=self.proven)
-        )
-
-    def test_the_refusal_says_plainly_what_to_do_and_names_no_path_or_command(self) -> None:
-        refuse = self.copy[REFUSE_HELD]
-        message = str(refuse["ansible.builtin.assert"]["fail_msg"])
-        self.assertTrue(message.lstrip().startswith("control_plane[version-held]"))
-        literal = re.sub(r"\{\{.*?\}\}", "", message, flags=re.S)
-        self.assertIn("Nothing was delivered", literal)
-        self.assertIn("restore", literal)
-        self.assertNotIn("/", literal)
-        self.assertNotIn("docker", literal)
-
-    def test_the_marker_is_cleared_only_after_the_held_version_has_started_healthy(self) -> None:
-        clear = self.main[CLEAR_MARKER]
+    def test_the_running_version_is_added_and_no_listed_line_is_dropped(self) -> None:
+        self.assertEqual(self._additions([], DIGEST_OLD), [DIGEST_OLD])
+        self.assertEqual(self._additions([DIGEST_OLD], DIGEST_NEW), [DIGEST_OLD, DIGEST_NEW])
         self.assertEqual(
-            _value(clear, "ansible.builtin.file", "state"), "absent"
+            self._additions([DIGEST_OLD, DIGEST_NEW], DIGEST_NEW),
+            [DIGEST_OLD, DIGEST_NEW],
         )
+        self.assertEqual(self._additions([DIGEST_OLD], DIGEST_OLD), [DIGEST_OLD])
+        self.assertEqual(self._additions([DIGEST_OLD], ""), [DIGEST_OLD])
+
+    def test_the_marker_file_holds_one_digest_per_line(self) -> None:
+        write = self.copy[WRITE_MARKER]
+        content = _value(write, "ansible.builtin.copy", "content")
+        newline = _vars()["control_plane_newline"]
+        self.assertEqual(newline, "\n")
+        rendered = _render(
+            content,
+            control_plane_hold_marker_additions=[DIGEST_OLD, DIGEST_NEW],
+            control_plane_newline=newline,
+        )
+        self.assertEqual(rendered.splitlines(), [DIGEST_OLD, DIGEST_NEW])
+        self.assertEqual(
+            _render(
+                content,
+                control_plane_hold_marker_additions=[DIGEST_OLD],
+                control_plane_newline=newline,
+            ),
+            DIGEST_OLD,
+        )
+
+    def test_the_write_comes_after_the_proof_and_before_anything_is_delivered(self) -> None:
+        names = [str(task.get("name")) for task in self.copy_tasks]
+        self.assertLess(names.index(STOP_UNPROVEN), names.index(WRITE_MARKER))
+        self.assertLess(names.index(READ_MARKER), names.index(REFUSE_HELD))
+        self.assertLess(names.index(REFUSE_HELD), names.index(WRITE_MARKER))
+        self.assertLess(names.index(MARKER_DIR), names.index(WRITE_MARKER))
+
+    def test_the_write_is_made_only_for_a_version_change_with_a_proof_and_the_switch_off(
+        self,
+    ) -> None:
+        write = self.copy[WRITE_MARKER]
+        ok = {
+            "control_plane_version_copy_needed": True,
+            "ansible_check_mode": False,
+            "control_plane_previous_version_proven_on_changed_database": False,
+            "control_plane_version_copy_stamp": "20261222T190000Z",
+            "control_plane_hold_marker_additions": [DIGEST_OLD],
+        }
+        self.assertTrue(_when_true(write, **ok))
+        self.assertFalse(_when_true(write, **{**ok, "control_plane_hold_marker_additions": []}))
+        self.assertFalse(_when_true(write, **{**ok, "control_plane_version_copy_needed": False}))
+        self.assertFalse(_when_true(write, **{**ok, "ansible_check_mode": True}))
+        proven = {**ok, "control_plane_previous_version_proven_on_changed_database": True}
+        self.assertFalse(_when_true(write, **proven))
+        self.assertFalse(_when_true(write, **{**ok, "control_plane_version_copy_stamp": ""}))
+
+    def test_the_directory_of_the_marker_is_made_before_it_is_written(self) -> None:
+        directory = self.copy[MARKER_DIR]
+        self.assertEqual(_value(directory, "ansible.builtin.file", "state"), "directory")
+
+    # --- the undo writes nothing, and removes the marker only when the container never started ---
+
+    def test_the_undo_no_longer_writes_the_marker(self) -> None:
+        for task in _tasks(UNDO):
+            for module in ("ansible.builtin.copy", "ansible.builtin.file"):
+                section = task.get(module)
+                if isinstance(section, Mapping) and section.get("dest", section.get("path")) == (
+                    "{{ control_plane_version_hold_marker }}"
+                ):
+                    self.assertEqual(section.get("state"), "absent", task.get("name"))
+
+    def test_the_marker_is_removed_only_when_the_new_container_never_started(self) -> None:
+        remove = self.undo[UNDO_REMOVE]
+        self.assertEqual(_value(remove, "ansible.builtin.file", "state"), "absent")
+        self.assertEqual(
+            _value(remove, "ansible.builtin.file", "path"),
+            "{{ control_plane_version_hold_marker }}",
+        )
+        self.assertTrue(
+            _when_true(
+                remove, control_plane_undo_candidate=True, control_plane_zitadel_start_state="never"
+            )
+        )
+        for candidate, state in ((True, "unknown"), (True, "started"), (False, "never")):
+            with self.subTest(candidate=candidate, state=state):
+                self.assertFalse(
+                    _when_true(
+                        remove,
+                        control_plane_undo_candidate=candidate,
+                        control_plane_zitadel_start_state=state,
+                    )
+                )
+
+    # --- clearing, after the new version has started healthy ---
+
+    def test_the_marker_is_cleared_when_the_wrapper_exits_clean_for_any_pin(self) -> None:
+        clear = self.main[CLEAR_MARKER]
+        self.assertEqual(_value(clear, "ansible.builtin.file", "state"), "absent")
         self.assertEqual(
             _value(clear, "ansible.builtin.file", "path"),
             "{{ control_plane_version_hold_marker }}",
@@ -736,19 +843,33 @@ class VersionHoldTests(unittest.TestCase):
             "control_plane_start_units": True,
             "ansible_check_mode": False,
             "control_plane_wrapper_start": {"rc": 0},
-            "control_plane_hold_marker_digest": DIGEST_NEW,
-            "control_plane_zitadel_pinned_digest": DIGEST_NEW,
         }
         self.assertTrue(_when_true(clear, **started))
         self.assertFalse(_when_true(clear, **{**started, "control_plane_wrapper_start": {"rc": 1}}))
-        self.assertFalse(
-            _when_true(clear, **{**started, "control_plane_hold_marker_digest": DIGEST_OLD})
-        )
         self.assertFalse(_when_true(clear, **{**started, "ansible_check_mode": True}))
+        self.assertFalse(_when_true(clear, **{**started, "control_plane_start_units": False}))
 
     def test_the_clear_runs_after_the_stack_unit_is_seen_active(self) -> None:
         names = [str(task.get("name")) for task in self.main_block]
         self.assertLess(names.index(STACK_ACTIVE), names.index(CLEAR_MARKER))
+
+    # --- the refusal's message and the path ---
+
+    def test_the_refusal_says_plainly_what_to_do_and_that_the_runbook_clears_the_hold(self) -> None:
+        message = str(self.copy[REFUSE_HELD]["ansible.builtin.assert"]["fail_msg"])
+        self.assertTrue(message.lstrip().startswith("control_plane[version-held]"))
+        literal = re.sub(r"\{\{.*?\}\}", "", message, flags=re.S)
+        self.assertIn("Nothing was delivered", literal)
+        self.assertIn("restore", literal)
+        self.assertIn("the private runbook clears this hold", literal)
+        self.assertNotIn("/", literal)
+        self.assertNotIn("docker", literal)
+
+    def test_the_marker_path_is_a_constant_in_the_role_vars(self) -> None:
+        self.assertEqual(
+            _vars()["control_plane_version_hold_marker"],
+            "/var/lib/branchleft/control-plane/version-hold",
+        )
 
 
 if __name__ == "__main__":

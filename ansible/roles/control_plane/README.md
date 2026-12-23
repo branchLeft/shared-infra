@@ -209,6 +209,14 @@ Going back needs the previous pin and the database restored from the copy taken 
 owner does the restore, because it needs a root session on the host. The steps are in the private runbook,
 and the rehearsal in ghost-platform (pull request 1689) runs the same ones.
 
+**The version hold.** Before a sign-in version change is delivered, the role adds the running version's digest to
+`control_plane_version_hold_marker` (`/var/lib/branchleft/control-plane/version-hold`), one digest per line, and keeps
+every line already there. While the list holds the pin now in the compose file, the apply stops before anything is
+delivered. A newer pin, or the same new pin again, is allowed, so a fix forward needs no restore. A marker that exists
+but holds no readable digest refuses every pin. The list is removed when the new version has started healthy, or when
+its container is seen never to have started. An unknown state keeps it. The private runbook clears this hold, and the
+switch `control_plane_previous_version_proven_on_changed_database` lifts the refusal once it is true.
+
 **The first apply after the directory mount ships** is the one that recreates the `db`
 container: the compose file's mount line changed, so Compose recreates it once, on the new
 mount, with its `db-data` volume untouched. Every apply after that only reloads. Compose may

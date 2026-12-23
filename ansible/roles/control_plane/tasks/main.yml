@@ -1047,8 +1047,8 @@
         - control_plane_start_units | ansible.builtin.bool
         - not ansible_check_mode
 
-    # The held pin has started healthy (the wrapper exited clean and the unit is active): the version hold no longer
-    # stands for an older pin, so its marker is cleared. A hold whose pin has not started stays in place.
+    # The new version has started healthy (the wrapper exited clean and the unit is active), for whatever pin it
+    # runs: the version hold is removed. The other case that removes it is in tasks/_version_undo.yml.
     - name: Clear the version hold once the held version has started healthy
       ansible.builtin.file:
         path: '{{ control_plane_version_hold_marker }}'
@@ -1057,8 +1057,6 @@
         - control_plane_start_units | ansible.builtin.bool
         - not ansible_check_mode
         - (control_plane_wrapper_start.rc | default(1)) == 0
-        - (control_plane_hold_marker_digest | default('') | length) > 0
-        - control_plane_hold_marker_digest == control_plane_zitadel_pinned_digest
 
     # The database reads pg_hba.conf only when told to. The file reaches the container through
     # a directory mount, so a delivered file is visible at once, but the server still holds the
