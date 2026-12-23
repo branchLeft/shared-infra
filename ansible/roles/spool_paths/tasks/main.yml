@@ -106,6 +106,35 @@
     group: root
     mode: '{{ spool_paths_dir_mode }}'
 
+# The keypair of each keyed host, made once and never replaced: regenerate is never, so a key that
+# is already there is left alone and never shown. Its public half is the only part another host is
+# given. Under --check it makes nothing and reports that it would. The key's path is the same one
+# the unit reads, so a made key starts nothing: the start list below leaves out a key made in this
+# run, and a later run starts the path.
+- name: Make the keypair of each keyed host on this host, once
+  community.crypto.openssh_keypair:
+    path: '{{ spool_paths_dir }}/{{ item }}{{ spool_paths_key_suffix }}'
+    type: ed25519
+    comment: '{{ spool_paths_keyed_comment }}'
+    owner: root
+    group: root
+    mode: '0600'
+    regenerate: never
+  loop: '{{ spool_paths_keyed_hosts }}'
+  loop_control:
+    label: '{{ item }}'
+  no_log: true
+  diff: false
+  register: spool_paths_keys_made
+
+- name: Say which keys a plan would make, never their values
+  ansible.builtin.debug:
+    msg: 'a key for {{ item.item }} would be made on the first apply; no value is shown'
+  loop: '{{ spool_paths_keys_made.results }}'
+  loop_control:
+    label: '{{ item.item }}'
+  when: ansible_check_mode and item.changed
+
 - name: Install the path unit
   ansible.builtin.copy:
     src: '{{ spool_paths_unit }}'
@@ -186,7 +215,7 @@
     owner: root
     group: root
     mode: '0755'
-  loop: '{{ spool_paths_plan_result.paths | selectattr("jump") | list }}'
+  loop: '{{ spool_paths_plan_result.paths | selectattr("jump") | rejectattr("slug", "in", spool_paths_keyed_hosts) | list }}'
   loop_control:
     label: '{{ item.slug }}'
 
@@ -197,17 +226,19 @@
     owner: root
     group: root
     mode: '0644'
-  loop: '{{ spool_paths_plan_result.paths | selectattr("jump") | list }}'
+  loop: '{{ spool_paths_plan_result.paths | selectattr("jump") | rejectattr("slug", "in", spool_paths_keyed_hosts) | list }}'
   loop_control:
     label: '{{ item.slug }}'
   register: spool_paths_jump_written
   notify: Reload systemd manager
 
-- name: Remove the jump conditions of each path that no longer goes through a jump host
+- name: Remove the jump conditions of each path that no longer goes through a jump host, or is keyed
   ansible.builtin.file:
     path: '{{ spool_paths_unit_dir }}/{{ spool_paths_instance_prefix }}{{ item.slug }}{{ spool_paths_instance_suffix }}.d/jump.conf'
     state: absent
-  loop: '{{ spool_paths_plan_result.paths | rejectattr("jump") | list }}'
+  loop: >-
+    {{ (spool_paths_plan_result.paths | rejectattr("jump") | list)
+      + (spool_paths_plan_result.paths | selectattr("jump") | selectattr("slug", "in", spool_paths_keyed_hosts) | list) }}
   loop_control:
     label: '{{ item.slug }}'
   notify: Reload systemd manager
@@ -281,8 +312,10 @@
       {%- set ns = namespace(ready=[]) -%}
       {%- for path in spool_paths_plan_result.paths -%}
       {%- set own = (path.slug ~ spool_paths_key_suffix) in names -%}
-      {%- set hop = (not path.jump) or ((path.slug ~ spool_paths_jump_key_suffix) in names and (path.slug ~ spool_paths_jump_user_suffix) in names) -%}
-      {%- if own and hop -%}{%- set ns.ready = ns.ready + [path.slug] -%}{%- endif -%}
+      {%- set jump_files = (path.slug ~ spool_paths_jump_key_suffix) in names and (path.slug ~ spool_paths_jump_user_suffix) in names -%}
+      {%- set hop = (not path.jump) or (path.slug in spool_paths_keyed_hosts) or jump_files -%}
+      {%- set made = path.slug in (spool_paths_keys_made.results | selectattr('changed') | map(attribute='item') | list) -%}
+      {%- if own and hop and not made -%}{%- set ns.ready = ns.ready + [path.slug] -%}{%- endif -%}
       {%- endfor -%}
       {{ ns.ready | to_json }}
     spool_paths_changed: >-

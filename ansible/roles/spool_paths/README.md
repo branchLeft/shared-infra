@@ -35,8 +35,11 @@ The role:
 
 What it does not do, each on purpose:
 
-- It never creates, reads, hashes, writes or removes a private key, or the file that names a jump
-  account. The owner places them (The owner's files).
+- It never reads, hashes, writes or removes a private key except the one keypair it makes for a host
+  on its fixed list (`spool_paths_keyed_hosts`, `vars/main.yml`), once, and never replaces it. For
+  every other host the owner places the key and, through a jump host, the jump files (The owner's
+  files). A keyed host's jump hop uses its own key and the public account `spool-jump`, so it needs
+  no file placed.
 - It does not open a port, add a firewall rule or change any other host. The far host's side is the
   `spool_path_account` role.
 - It does not install `ssh` or change the network manager's own setup.
@@ -101,13 +104,15 @@ changes nothing but the empty directory and the template unit.
 
 ## The owner's files
 
-The role never handles these. They are in `/etc/branchleft/spool-paths`, root's, `0600`:
+The role makes only the keypair of a keyed host (`<slug>.key` and `<slug>.key.pub`, once, root's,
+`0600`). Every other host's files are in `/etc/branchleft/spool-paths`, placed by the owner, root's,
+`0600`, and the role never touches them:
 
 | File               | Meaning                                                                         |
 | ------------------ | ------------------------------------------------------------------------------- |
-| `<slug>.key`       | The private key for the far host. One for each host, used for nothing else      |
-| `<slug>.jump.key`  | A path through a jump host only: the key for the jump host                      |
-| `<slug>.jump.user` | A path through a jump host only: one line, `User NAME`, naming the jump account |
+| `<slug>.key`       | The private key for the far host. One for each host, used for nothing else. Made by the role for a keyed host |
+| `<slug>.jump.key`  | A path through a jump host only, for a host not keyed: the key for the jump host |
+| `<slug>.jump.user` | A path through a jump host only, for a host not keyed: one line, `User NAME`, naming the jump account |
 
 The jump account's name is held out of this repository, so it comes from the owner's file and the
 configuration `Include`s it. The unit starts only when the files its path needs are present: a
