@@ -473,7 +473,7 @@ class SecretHandlingTests(unittest.TestCase):
             self.assertNotIn(
                 _module(task), {"slurp", "lineinfile", "blockinfile", "template"}, name
             )
-            if _module(task) == "copy" and name != "Write the public half of the sites key, one ssh line":
+            if _module(task) == "copy" and task.get("name") != "Write the public half of the sites key, one ssh line":
                 self.assertIn("mail_reconcilers_programs_dir", str(task), name)
         for step in STEPS:
             self.assertNotRegex(

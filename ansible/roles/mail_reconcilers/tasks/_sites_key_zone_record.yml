@@ -25,7 +25,9 @@
 - name: Say that the zone's sites DKIM record is the key this mail server shows
   ansible.builtin.debug:
     msg: 'sites DKIM record: the zone''s code publishes the key this mail server shows.'
-  when: mail_reconcilers_sites_key_record is defined and mail_reconcilers_zone_sites_values | length > 0 and mail_reconcilers_sites_key_record.value in mail_reconcilers_zone_sites_values
+  when: >-
+    mail_reconcilers_sites_key_record is defined and mail_reconcilers_zone_sites_values | length > 0
+    and mail_reconcilers_sites_key_record.value in mail_reconcilers_zone_sites_values
 
 - name: Say that the zone is not compared, because this run did not read the sites key
   ansible.builtin.debug:
@@ -37,4 +39,6 @@
     msg: >-
       REFUSED: the DNS record for the sites signing key in the zone's code is not the key on this mail
       server. Correct the record from the public key this mail server shows.
-  when: mail_reconcilers_sites_key_record is defined and mail_reconcilers_zone_sites_values | length > 0 and mail_reconcilers_sites_key_record.value not in mail_reconcilers_zone_sites_values
+  when: >-
+    mail_reconcilers_sites_key_record is defined and mail_reconcilers_zone_sites_values | length > 0
+    and mail_reconcilers_sites_key_record.value not in mail_reconcilers_zone_sites_values

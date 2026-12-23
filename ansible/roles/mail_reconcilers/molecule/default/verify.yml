@@ -64,8 +64,16 @@
       sites_refused: 'REFUSED: the sites_key program did not answer'
       unreachable: 'provision_sending_domain: could not reach the Stalwart API'
     # The sites_key key the stand-in answers with, and the one line a run prints for it.
-    verify_sites_public: MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyHE2D0GDrHJ/7lX0qIhpjijWRDQW8KCpGCIRzxXcv8UGaXl3YGS6fC0wSa/QZIm+FohDlPyoDUdkPCq5TQ+cMa0iikQXgwZ0CVDn1mS1x5dc7ESc09HqvLLG1fiRqiqsVtg+R9hKP1kwK72yUpu6s+OzP1yNy7F0dXpfStCpkXEI/MTGpRRcpUeVpZqAcVq4w5s+0v+YaRRoKQBJdIFnvApVoEytxTlMkZ1P86v5t5HQVbt4guX4WqT4UX1fLSnVkITS/vkIGhbmkifTsxqOUFjp4Fi3z5yIUgPqpD7ESTRZ6QYPXnx6mHl4/0JF0OASHIvtRkeTj1da50MM3av9gwIDAQAB
-    verify_sites_ssh: 'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQDIcTYPQYOscn/uVfSoiGmOKNZENBbwoKkYIhHPFdy/xQZpeXdgZLp8LTBJr9Bkib4WiEOU/KgNR2Q8KrlND5wxrSKKRBeDBnQJUOfWZLXHl1zsRJzT0eq8ssbV+JGqKqxW2D5H2Eo/WTArvbJSm7qz47M/XI3LsXR1el9K0KmRcQj8xMalFFylR5WlmoBxWrjDmz7S/5hpFGgpAEl0gWe8ClWgTK3FOUyRnU/zq/m3kdBVu3iC5fhapPhRfV8tKdWQhNL++QgaFuaSJ9OzGo5QWOngWLfPnIhSA+qkPsRJNFnpBg9efHqYeXj/QkXQ4BIci+1GR5OPV1rnQwzdq/2D'
+    verify_sites_public_0: MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyHE2D0GDrHJ/7lX0qIhpjijWRDQW8KCpGCIRzxXcv8UGaXl3YGS6fC0wSa/QZIm+FohDlPyoDUdk
+    verify_sites_public_1: PCq5TQ+cMa0iikQXgwZ0CVDn1mS1x5dc7ESc09HqvLLG1fiRqiqsVtg+R9hKP1kwK72yUpu6s+OzP1yNy7F0dXpfStCpkXEI/MTGpRRcpUeVpZqAcVq4w5s+
+    verify_sites_public_2: 0v+YaRRoKQBJdIFnvApVoEytxTlMkZ1P86v5t5HQVbt4guX4WqT4UX1fLSnVkITS/vkIGhbmkifTsxqOUFjp4Fi3z5yIUgPqpD7ESTRZ6QYPXnx6mHl4/0JF
+    verify_sites_public_3: 0OASHIvtRkeTj1da50MM3av9gwIDAQAB
+    verify_sites_public: '{{ verify_sites_public_0 }}{{ verify_sites_public_1 }}{{ verify_sites_public_2 }}{{ verify_sites_public_3 }}'
+    verify_sites_ssh_0: 'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQDIcTYPQYOscn/uVfSoiGmOKNZENBbwoKkYIhHPFdy/xQZpeXdgZLp8LTBJr9Bkib4WiEOU/KgNR2Q8KrlN'
+    verify_sites_ssh_1: 'D5wxrSKKRBeDBnQJUOfWZLXHl1zsRJzT0eq8ssbV+JGqKqxW2D5H2Eo/WTArvbJSm7qz47M/XI3LsXR1el9K0KmRcQj8xMalFFylR5WlmoBxWrjDmz7S/5hp'
+    verify_sites_ssh_2: 'FGgpAEl0gWe8ClWgTK3FOUyRnU/zq/m3kdBVu3iC5fhapPhRfV8tKdWQhNL++QgaFuaSJ9OzGo5QWOngWLfPnIhSA+qkPsRJNFnpBg9efHqYeXj/QkXQ4BIc'
+    verify_sites_ssh_3: 'i+1GR5OPV1rnQwzdq/2D'
+    verify_sites_ssh: '{{ verify_sites_ssh_0 }}{{ verify_sites_ssh_1 }}{{ verify_sites_ssh_2 }}{{ verify_sites_ssh_3 }}'
     verify_sites_value: 'v=DKIM1; k=rsa; h=sha256; p={{ verify_sites_public }}'
     verify_sites_line: 'bl._domainkey.sites.publicpress.co.uk. 3600 IN TXT'
     # Cases: tag (or tags), the step and credential sent with -e, and what to expect.
@@ -887,7 +895,12 @@
           ansible.builtin.include_tasks: tasks/plain.yml
           vars:
             plain_name: zone with no sites record
-            plain_extra: { mail_reconcilers_sites_key_enabled: true, mail_reconcilers_collector_enabled: false, mail_reconcilers_zone_file: /var/tmp/zone-absent.json }
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: true,
+                mail_reconcilers_collector_enabled: false,
+                mail_reconcilers_zone_file: /var/tmp/zone-absent.json,
+              }
 
         - name: Assert an absent zone record passes and says it is not published yet
           ansible.builtin.assert:
@@ -897,9 +910,19 @@
             quiet: true
             fail_msg: An absent sites record in the zone's code did not pass as not published yet.
 
-        - name: Make the zone file whose sites record is the key on this server, split as the zone form splits it
+        - name: Hold the zone document whose sites record is the key on this server, split as the zone form splits it
+          ansible.builtin.set_fact:
+            verify_zone_same:
+              rrsets:
+                - name: bl._domainkey.sites
+                  type: TXT
+                  ttl: 3600
+                  values:
+                    - '"{{ verify_sites_value[:255] }}" "{{ verify_sites_value[255:] }}"'
+
+        - name: Make the zone file whose sites record is the key on this server
           ansible.builtin.copy:
-            content: "{{ {'rrsets': [{'name': 'bl._domainkey.sites', 'type': 'TXT', 'ttl': 3600, 'values': ['\"' ~ verify_sites_value[:255] ~ '\" \"' ~ verify_sites_value[255:] ~ '\"']}]} | to_nice_json }}"
+            content: "{{ verify_zone_same | to_nice_json }}"
             dest: /var/tmp/zone-same.json
             mode: '0644'
 
@@ -907,7 +930,12 @@
           ansible.builtin.include_tasks: tasks/plain.yml
           vars:
             plain_name: zone with the same sites record
-            plain_extra: { mail_reconcilers_sites_key_enabled: true, mail_reconcilers_collector_enabled: false, mail_reconcilers_zone_file: /var/tmp/zone-same.json }
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: true,
+                mail_reconcilers_collector_enabled: false,
+                mail_reconcilers_zone_file: /var/tmp/zone-same.json,
+              }
 
         - name: Assert the same record passes and says the zone publishes the key
           ansible.builtin.assert:
@@ -927,13 +955,20 @@
           ansible.builtin.include_tasks: tasks/plain.yml
           vars:
             plain_name: zone with a different sites record
-            plain_extra: { mail_reconcilers_sites_key_enabled: true, mail_reconcilers_collector_enabled: false, mail_reconcilers_zone_file: /var/tmp/zone-different.json }
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: true,
+                mail_reconcilers_collector_enabled: false,
+                mail_reconcilers_zone_file: /var/tmp/zone-different.json,
+              }
 
         - name: Assert a different record refuses in words, after the rest of the role ran
           ansible.builtin.assert:
             that:
               - mail_reconcilers_verify_plain.rc != 0
-              - "'REFUSED: the DNS record for the sites signing key in the zone' in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)"
+              - >-
+                'REFUSED: the DNS record for the sites signing key in the zone'
+                in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)
               - (mail_reconcilers_verify_public_fixed.content | ansible.builtin.b64decode) == verify_sites_ssh ~ "\n"
             quiet: true
             fail_msg: A different sites record in the zone's code did not refuse in words, or the refusal changed the public half.
