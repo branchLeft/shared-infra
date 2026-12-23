@@ -95,7 +95,7 @@ its per-slot lock, `/var/lib/docker/volumes` is what a reset empties, and `/var/
 one small record for each demo in use. Without the first, a
 start fails with `[Errno 30] Read-only file system` (found on demo1, 30 Nov). `/run` and
 `/var/lib/docker` stay read-only, and file permissions still stop the broker's own process
-writing either directory.
+writing any of them.
 
 The lock directory must exist before the unit's namespace is built, and must be root's: the
 wrapper opens a lock file in it for writing, as root, so a directory the broker owned would let
