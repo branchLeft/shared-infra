@@ -130,7 +130,7 @@ class PinTests(unittest.TestCase):
         # provision_tenant_db.py has one home here; if the other role ever pins it too, the two must agree.
         if "provision_tenant_db.py" in theirs:
             self.assertEqual(ours["provision_tenant_db.py"], theirs["provision_tenant_db.py"])
-        self.assertEqual(VARS["db1_grants_source_commit"], yaml.safe_load(SIBLING_VARS.read_text())["db1_backup_timers_ghost_commit"])
+        self.assertEqual(VARS["db1_grants_source_commit"], yaml.safe_load(SIBLING_VARS.read_text())["db1_backup_timers_source_sha"])
 
 
 class ProgramRuleTests(unittest.TestCase):
