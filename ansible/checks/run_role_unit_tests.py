@@ -101,28 +101,29 @@ def summarise(name: str, status: int, output: str) -> tuple[bool, str]:
     return True, f"{name}: {ran} unit tests passed."
 
 
-def run_role(unit: Path, python: str) -> tuple[bool, str]:
-    """Runs one role's unit suites; returns whether the role failed, and its log.
+def run_role(unit: Path, python: str) -> tuple[bool, str, float]:
+    """Runs one role's unit suites; returns whether the role failed, its log, and its seconds.
 
     The log is returned, not printed, so the caller can print the logs in role order.
     """
     role = unit.parent.parent
     name = role.name
+    started = time.monotonic()
     log = [f"::group::{name} unit tests"]
     if not unit.is_dir():
         log.append(f"{name}: tests/unit is not a directory, so its tests would not run.")
         log.append("::endgroup::")
-        return True, "\n".join(log)
+        return True, "\n".join(log), time.monotonic() - started
     if not sorted(unit.glob("test_*.py")):
         log.append(f"{name}: tests/unit holds no test_*.py, so nothing would be tested.")
         log.append("::endgroup::")
-        return True, "\n".join(log)
+        return True, "\n".join(log), time.monotonic() - started
     status, output = run_suites(role, python)
     log.append(output)
     passed, message = summarise(name, status, output)
     log.append(message)
     log.append("::endgroup::")
-    return not passed, "\n".join(log)
+    return not passed, "\n".join(log), time.monotonic() - started
 
 
 def main(argv: list[str]) -> int:
@@ -152,13 +153,19 @@ def main(argv: list[str]) -> int:
     # roles have finished, so the output reads the same as a serial run. A role's verdict is its
     # own.
     failed = 0
+    seconds: list[tuple[float, str]] = []
     with ThreadPoolExecutor(max_workers=len(units)) as pool:
         results = [pool.submit(run_role, unit, python) for unit in units]
-        for result in results:
-            role_failed, log = result.result()
+        for unit, result in zip(units, results, strict=True):
+            role_failed, log, role_seconds = result.result()
             print(log)
+            seconds.append((role_seconds, unit.parent.parent.name))
             if role_failed:
                 failed += 1
+    # Where the step's time went: the slowest role is the one that sets the step's length.
+    print("Role seconds, slowest first:")
+    for role_seconds, name in sorted(seconds, reverse=True):
+        print(f"  {name} {role_seconds:.2f}s")
     if failed:
         print(f"{failed} role unit suite(s) failed or did not run.")
         return 1
