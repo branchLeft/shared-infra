@@ -287,10 +287,13 @@ release. This tool makes that one commit's content from a release tarball the ow
 It runs on a workstation with the system `/usr/bin/python3` and the standard library only (no
 PyYAML, no virtualenv, no pip), never on a host, and reads no network.
 
-CI now does steps 1 to 3 for the newest `broker-v` tag: `.github/workflows/broker-carry.yml` runs the
-attestation through `check_broker_attestation.py`, the dry run, then the write, and opens a pull request.
-It refuses (and opens nothing) unless the attestation names the release workflow and the tag. The
-owner still signs the tag. The steps below remain the manual route, for a release CI cannot carry.
+CI now does steps 1 to 3 for the newest `broker-v` tag, but only when someone starts
+`.github/workflows/broker-carry.yml` by hand on main. It runs the attestation through
+`check_broker_attestation.py`, the dry run and the write. `push_carry_branch.py` then pushes the carried
+files to branch `broker-carry-VERSION` as one signed commit. The workflow opens no pull request: its
+summary holds the pull request text, and whoever starts the run opens the pull request. It refuses
+(and pushes nothing) unless the attestation names the release workflow and the tag. The owner still
+signs the tag. The steps below remain the manual route, for a release CI cannot carry.
 
 Order of the owner's steps (the broker runbook's section "Release artifact and how to verify it"
 holds the download and the attestation commands):
