@@ -412,8 +412,10 @@ control_plane_zitadel_inspect_format: '{% raw %}{{.Config.Image}} {{.State.Start
 # in every case: the previous compose files go back and the unit starts the previous version at once.
 control_plane_previous_version_proven_on_changed_database: false
 
-# The version hold's list (tasks/_version_copy.yml writes and reads it before anything is delivered; tasks/main.yml and
-# tasks/_version_undo.yml remove it). One digest per line, each a version that must not start on the changed database.
+# The version hold's list (tasks/_version_copy.yml reads it and keeps its content from before the run; tasks/main.yml
+# writes it first in the delivery block; tasks/_version_undo.yml puts it back as it was, or removes it, when no start
+# reached the database; tasks/main.yml clears it once the new version has started healthy). One digest per line, each a
+# version that must not start on the changed database.
 # Rule, in one line: an apply stops before anything is delivered when the pin in the compose file is on the list, unless
 # the switch above is true; a newer pin may go ahead, and a marker with no readable digest refuses every pin.
 control_plane_version_hold_marker: /var/lib/branchleft/control-plane/version-hold

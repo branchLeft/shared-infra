@@ -891,6 +891,38 @@
 # block never reaches the rescue (README).
 - name: Deliver the access rules, and undo the delivery if a step after it fails
   block:
+    # The version list is written first in this block, before any start, once the copy is proven
+    # (tasks/_version_copy.yml). A failure in this block reaches the rescue, which puts the list back as it was before
+    # this run when no start was made, or the new version never started (tasks/_version_undo.yml).
+    - name: Make the directory the version hold lives in
+      ansible.builtin.file:
+        path: '{{ control_plane_version_hold_marker | ansible.builtin.dirname }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      when:
+        - control_plane_version_copy_needed | ansible.builtin.bool
+        - not ansible_check_mode
+        - not (control_plane_previous_version_proven_on_changed_database | ansible.builtin.bool)
+        - control_plane_version_copy_stamp | default('') | length > 0
+        - control_plane_hold_marker_additions | length > 0
+
+    - name: Add the running version to the version hold, before anything is delivered
+      ansible.builtin.copy:
+        content: '{{ (control_plane_hold_marker_additions | join(control_plane_newline)) ~ control_plane_newline }}'
+        dest: '{{ control_plane_version_hold_marker }}'
+        owner: root
+        group: root
+        mode: '0600'
+      register: control_plane_hold_marker_write
+      when:
+        - control_plane_version_copy_needed | ansible.builtin.bool
+        - not ansible_check_mode
+        - not (control_plane_previous_version_proven_on_changed_database | ansible.builtin.bool)
+        - control_plane_version_copy_stamp | default('') | length > 0
+        - control_plane_hold_marker_additions | length > 0
+
     # The backup is a file beside the rules in the mounted directory, which the server never
     # reads (it reads the one file it is told to). It exists only when this run changed the
     # rules, and the last task of the block removes it, so a run that changes nothing makes no

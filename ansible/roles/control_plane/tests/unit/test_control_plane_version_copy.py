@@ -67,7 +67,13 @@ REFUSE_HELD = "Refuse a sign-in version change while the version hold lists the 
 ADDITIONS = "Work out the versions the version hold lists after this change"
 MARKER_DIR = "Make the directory the version hold lives in"
 WRITE_MARKER = "Add the running version to the version hold, before anything is delivered"
-UNDO_REMOVE = "Remove the version hold, because the new version's container never started"
+RESTORE_FACT = "Work out whether the version list must go back to what it was before this run"
+PUT_BACK = "Put the version list back as it was before this run"
+REMOVE_NEW = "Remove the version list, which was not there before this run"
+SNAPSHOT = (
+    "Keep the version list as it was before this run, so that a start never made can put it back"
+)
+DELIVER_HBA = "Deliver the access rules, keeping the rules they replace"
 CLEAR_MARKER = "Clear the version hold once the held version has started healthy"
 STACK_ACTIVE = "Refuse a stack unit that is not active after the deploy"
 DIGEST_THIRD = "sha256:" + "c" * 64
@@ -105,6 +111,12 @@ def _render(template: object, **context: object) -> str:
     """Render a playbook expression with ansible-core's own templating, as a trusted template."""
     templar = Templar(loader=DataLoader(), variables=dict(context))
     return str(templar.template(trust_as_template(str(template)))).strip()
+
+
+def _render_raw(template: object, **context: object) -> str:
+    """Render without stripping, for a value whose line breaks matter."""
+    templar = Templar(loader=DataLoader(), variables=dict(context))
+    return str(templar.template(trust_as_template(str(template))))
 
 
 def _true(template: object, **context: object) -> bool:
@@ -651,6 +663,10 @@ class VersionHoldTests(unittest.TestCase):
         self.list_template = _fact(self.copy[LIST_MARKER], "control_plane_hold_marker_digests")
         self.additions_template = _fact(self.copy[ADDITIONS], "control_plane_hold_marker_additions")
         self.refuse_expression = self._refuse_expression()
+        self.snapshot = self.copy[SNAPSHOT]
+        self.restore_expression = _fact(
+            self.undo[RESTORE_FACT], "control_plane_hold_marker_restore"
+        )
 
     def _refuse_expression(self) -> str:
         that = self.copy[REFUSE_HELD]["ansible.builtin.assert"]["that"]
@@ -747,12 +763,46 @@ class VersionHoldTests(unittest.TestCase):
         self.assertEqual(self._additions([DIGEST_OLD], DIGEST_OLD), [DIGEST_OLD])
         self.assertEqual(self._additions([DIGEST_OLD], ""), [DIGEST_OLD])
 
+    def _before(self, *, exists: bool, content: str | None) -> tuple[bool, str]:
+        """The snapshot of the list before this run, as the role's own set_fact renders it."""
+        stat = {"stat": {"exists": exists}}
+        slurped = (
+            {} if content is None else {"content": base64.b64encode(content.encode()).decode()}
+        )
+        present = _render(
+            _fact(self.snapshot, "control_plane_hold_marker_before_present"),
+            control_plane_hold_marker_stat=stat,
+            control_plane_hold_marker_content=slurped,
+        )
+        text = _render_raw(
+            _fact(self.snapshot, "control_plane_hold_marker_before_text"),
+            control_plane_hold_marker_content=slurped,
+        )
+        return present == "True", text
+
+    def _restore(
+        self, *, changed: bool, wrapper: dict[str, int], candidate: bool, state: str
+    ) -> bool:
+        return _true(
+            self.restore_expression,
+            control_plane_hold_marker_write={"changed": changed},
+            control_plane_wrapper_start=wrapper,
+            control_plane_undo_candidate=candidate,
+            control_plane_zitadel_start_state=state,
+        )
+
+    def _put_back(self, before_text: str) -> str:
+        return _render_raw(
+            _value(self.undo[PUT_BACK], "ansible.builtin.copy", "content"),
+            control_plane_hold_marker_before_text=before_text,
+        )
+
     def test_the_marker_file_holds_one_digest_per_line(self) -> None:
-        write = self.copy[WRITE_MARKER]
+        write = self.main[WRITE_MARKER]
         content = _value(write, "ansible.builtin.copy", "content")
         newline = _vars()["control_plane_newline"]
         self.assertEqual(newline, "\n")
-        rendered = _render(
+        rendered = _render_raw(
             content,
             control_plane_hold_marker_additions=[DIGEST_OLD, DIGEST_NEW],
             control_plane_newline=newline,
@@ -767,17 +817,17 @@ class VersionHoldTests(unittest.TestCase):
             DIGEST_OLD,
         )
 
-    def test_the_write_comes_after_the_proof_and_before_anything_is_delivered(self) -> None:
-        names = [str(task.get("name")) for task in self.copy_tasks]
-        self.assertLess(names.index(STOP_UNPROVEN), names.index(WRITE_MARKER))
-        self.assertLess(names.index(READ_MARKER), names.index(REFUSE_HELD))
-        self.assertLess(names.index(REFUSE_HELD), names.index(WRITE_MARKER))
-        self.assertLess(names.index(MARKER_DIR), names.index(WRITE_MARKER))
+    def test_the_write_is_first_in_the_delivery_block_and_before_the_first_delivery(self) -> None:
+        names = [str(task.get("name")) for task in self.main_block]
+        self.assertEqual(names.index(MARKER_DIR), 0)
+        self.assertEqual(names.index(WRITE_MARKER), 1)
+        self.assertLess(names.index(WRITE_MARKER), names.index(DELIVER_HBA))
+        self.assertNotIn(WRITE_MARKER, [str(task.get("name")) for task in self.copy_tasks])
 
     def test_the_write_is_made_only_for_a_version_change_with_a_proof_and_the_switch_off(
         self,
     ) -> None:
-        write = self.copy[WRITE_MARKER]
+        write = self.main[WRITE_MARKER]
         ok = {
             "control_plane_version_copy_needed": True,
             "ansible_check_mode": False,
@@ -794,41 +844,100 @@ class VersionHoldTests(unittest.TestCase):
         self.assertFalse(_when_true(write, **{**ok, "control_plane_version_copy_stamp": ""}))
 
     def test_the_directory_of_the_marker_is_made_before_it_is_written(self) -> None:
-        directory = self.copy[MARKER_DIR]
+        directory = self.main[MARKER_DIR]
         self.assertEqual(_value(directory, "ansible.builtin.file", "state"), "directory")
 
-    # --- the undo writes nothing, and removes the marker only when the container never started ---
+    # --- what the list was before this run, and putting it back exactly ---
 
-    def test_the_undo_no_longer_writes_the_marker(self) -> None:
-        for task in _tasks(UNDO):
-            for module in ("ansible.builtin.copy", "ansible.builtin.file"):
-                section = task.get(module)
-                if isinstance(section, Mapping) and section.get("dest", section.get("path")) == (
-                    "{{ control_plane_version_hold_marker }}"
-                ):
-                    self.assertEqual(section.get("state"), "absent", task.get("name"))
+    def test_the_list_before_this_run_is_kept_exactly_or_its_absence_is(self) -> None:
+        self.assertEqual(
+            self._before(exists=True, content=f"{DIGEST_OLD}\n"), (True, f"{DIGEST_OLD}\n")
+        )
+        self.assertEqual(self._before(exists=False, content=None), (False, ""))
 
-    def test_the_marker_is_removed_only_when_the_new_container_never_started(self) -> None:
-        remove = self.undo[UNDO_REMOVE]
+    def test_a_first_hold_that_never_started_leaves_no_file(self) -> None:
+        present, _text = self._before(exists=False, content=None)
+        self.assertFalse(present)
+        self.assertTrue(
+            self._restore(changed=True, wrapper={"rc": 1}, candidate=True, state="never")
+        )
+        remove = self.undo[REMOVE_NEW]
         self.assertEqual(_value(remove, "ansible.builtin.file", "state"), "absent")
         self.assertEqual(
             _value(remove, "ansible.builtin.file", "path"),
             "{{ control_plane_version_hold_marker }}",
         )
-        self.assertTrue(
-            _when_true(
-                remove, control_plane_undo_candidate=True, control_plane_zitadel_start_state="never"
-            )
+        restore_flag = {
+            "control_plane_hold_marker_restore": True,
+            "control_plane_hold_marker_before_present": False,
+        }
+        self.assertTrue(_when_true(remove, **restore_flag))
+        self.assertFalse(_when_true(self.undo[PUT_BACK], **restore_flag))
+
+    def test_a_failure_right_after_the_write_puts_the_earlier_list_back(self) -> None:
+        # The failure comes after the write and before any start: the wrapper never ran.
+        present, text = self._before(exists=True, content=f"{DIGEST_OLD}\n")
+        self.assertTrue(self._restore(changed=True, wrapper={}, candidate=False, state="never"))
+        restore_flag = {
+            "control_plane_hold_marker_restore": True,
+            "control_plane_hold_marker_before_present": True,
+        }
+        self.assertTrue(_when_true(self.undo[PUT_BACK], **restore_flag))
+        self.assertFalse(_when_true(self.undo[REMOVE_NEW], **restore_flag))
+        self.assertEqual(self._put_back(text), f"{DIGEST_OLD}\n")
+        self.assertTrue(present)
+
+    def test_the_restore_is_made_only_when_no_start_reached_the_database(self) -> None:
+        cases: tuple[tuple[str, bool, dict[str, int], bool, str, bool], ...] = (
+            ("write not made", False, {}, False, "never", False),
+            ("no start, wrapper never ran", True, {}, False, "never", True),
+            (
+                "started and the new version is seen running",
+                True,
+                {"rc": 0},
+                True,
+                "started",
+                False,
+            ),
+            ("new version never started", True, {"rc": 1}, True, "never", True),
+            ("state unknown: kept", True, {"rc": 1}, True, "unknown", False),
+            ("new version started, the start failed", True, {"rc": 1}, True, "started", False),
         )
-        for candidate, state in ((True, "unknown"), (True, "started"), (False, "never")):
-            with self.subTest(candidate=candidate, state=state):
-                self.assertFalse(
-                    _when_true(
-                        remove,
-                        control_plane_undo_candidate=candidate,
-                        control_plane_zitadel_start_state=state,
-                    )
+        for label, changed, wrapper, candidate, state, expected in cases:
+            with self.subTest(label):
+                self.assertIs(
+                    self._restore(
+                        changed=changed, wrapper=wrapper, candidate=candidate, state=state
+                    ),
+                    expected,
                 )
+
+    def test_the_high_case_a_revert_to_the_old_pin_is_refused_after_a_newer_pin_never_started(
+        self,
+    ) -> None:
+        # Step 1: the new version (NEW1) is held. No list was there before; the old version (OLD)
+        # was running. NEW1's start reached the database, so the list stays as the write left it.
+        self.assertEqual(self._additions([], DIGEST_OLD), [DIGEST_OLD])
+        self.assertFalse(
+            self._restore(changed=True, wrapper={"rc": 1}, candidate=True, state="started")
+        )
+        self.assertTrue(self._refused(content=f"{DIGEST_OLD}\n", pinned=DIGEST_OLD, proven=False))
+        # Step 2: a newer pin (NEW2) is applied. The list before this run is [OLD]; NEW1 is running.
+        # The write adds NEW1, so the list is [OLD, NEW1], and NEW2's container never starts.
+        before_present, before_text = self._before(exists=True, content=f"{DIGEST_OLD}\n")
+        self.assertTrue(before_present)
+        self.assertEqual(
+            self._additions(self._listed(f"{DIGEST_OLD}\n"), DIGEST_NEW), [DIGEST_OLD, DIGEST_NEW]
+        )
+        self.assertTrue(
+            self._restore(changed=True, wrapper={"rc": 1}, candidate=True, state="never")
+        )
+        # The list goes back to exactly [OLD], and a revert to OLD is refused, not allowed.
+        restored = self._put_back(before_text)
+        self.assertEqual(restored, f"{DIGEST_OLD}\n")
+        self.assertTrue(self._refused(content=restored, pinned=DIGEST_OLD, proven=False))
+
+    # --- the undo's removal of the list, replaced by the restore above ---
 
     # --- clearing, after the new version has started healthy ---
 
@@ -862,6 +971,11 @@ class VersionHoldTests(unittest.TestCase):
         self.assertIn("Nothing was delivered", literal)
         self.assertIn("restore", literal)
         self.assertIn("the private runbook clears this hold", literal)
+        self.assertIn(
+            "If the held version's container never started, the private runbook clears the hold "
+            "without a restore.",
+            literal,
+        )
         self.assertNotIn("/", literal)
         self.assertNotIn("docker", literal)
 
