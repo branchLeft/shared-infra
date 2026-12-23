@@ -294,10 +294,11 @@ CONTROLLER_HOPS = (
     "provisioning_controller_host_edge1_address",
     "provisioning_controller_host_edget_address",
 )
-CONTROLLER_TARGETS = (
-    "provisioning_controller_host_app_t1_address",
-    "provisioning_controller_host_db_t1_address",
-)
+# Each target's address variable, and its host's name in the address plan.
+CONTROLLER_TARGETS = {
+    "provisioning_controller_host_app_t1_address": "appT1",
+    "provisioning_controller_host_db_t1_address": "dbT1",
+}
 
 
 def _controller_destinations(values: dict[str, object]) -> list[str]:
@@ -314,6 +315,7 @@ def _controller_destinations(values: dict[str, object]) -> list[str]:
 def _controller_route_findings(root: Path) -> list[str]:
     """Each hop of the ops1 controller's route is one the previous hop's controller key permits:
     edge1 permits the controller's hop 2 (edge-t) and edge-t permits its hop 3 (app-t1, db-t1).
+    Each target is its own host's address in the plan: the key may permit another host too.
     The addresses are the role's vars, its one home for the route."""
     role = _mapping(_document(root / ROLE_VARS))
     hops = [str(role.get(name) or "") for name in CONTROLLER_HOPS]
@@ -334,6 +336,10 @@ def _controller_route_findings(root: Path) -> list[str]:
                 f"controller route: hop 3 is {target}, which edge-t's controller key does not "
                 f"permit ({edget_permits})"
             )
+    planned = tenants_host_ips(root)
+    for (name, host), target in zip(CONTROLLER_TARGETS.items(), targets, strict=True):
+        if target != planned.get(host):
+            found.append(f"{ROLE_VARS}: {name} is {target}, which is not {host} in {ADDRESS_PLAN}")
     return found
 
 
@@ -573,6 +579,15 @@ class Sabotage(unittest.TestCase):
             "provisioning_controller_host_app_t1_address: 10.20.1.203",
         )
         self._expect("hop 3 is 10.20.1.203")
+
+    def test_a_controller_target_at_another_permitted_host_s_address_is_red(self) -> None:
+        # The jump permits micros1's address, so only the address plan refuses it here.
+        self._edit(
+            ROLE_VARS,
+            "provisioning_controller_host_app_t1_address: 10.20.1.201",
+            "provisioning_controller_host_app_t1_address: 10.20.1.202",
+        )
+        self._expect("app_t1_address is 10.20.1.202, which is not appT1")
 
     def test_dropping_the_role_from_edget_is_red(self) -> None:
         self._edit(

@@ -72,20 +72,20 @@ def made_up_key(label: str) -> str:
 
 
 def shipped_row() -> dict[str, object]:
-    """The first row, read from the role's own table.
+    """The tenants-db row, read from the role's own table.
 
     Raises:
-        ValueError: the table does not hold exactly one row.
-        TypeError: the row is not a mapping.
+        ValueError: the table does not hold exactly one row of that name.
+        TypeError: the table is not a list of mappings.
     """
     document = yaml.safe_load((ROLE / "vars" / "main.yml").read_text(encoding="utf-8"))
     rows = document["tenants_paths_targets"]
-    if not (isinstance(rows, list) and len(rows) == 2):
-        raise ValueError("table-not-two-rows")
-    row = rows[0]
-    if not isinstance(row, dict):
-        raise TypeError("row-not-mapping")
-    return dict(row)
+    if not (isinstance(rows, list) and all(isinstance(row, dict) for row in rows)):
+        raise TypeError("table-not-mappings")
+    named = [row for row in rows if row["name"] == "tenants-db"]
+    if len(named) != 1:
+        raise ValueError("not-one-tenants-db-row")
+    return dict(named[0])
 
 
 def second_row() -> dict[str, object]:
