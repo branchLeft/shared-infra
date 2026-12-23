@@ -275,6 +275,14 @@ CONTRACT_DOES_NOT_REACH: dict[str, str] = {
         "posture the host depends on, so the health signal of the service is "
         "declared in that repository and nothing here reads it."
     ),
+    "mail-spool-for-all-tenant-sites": (
+        "An instance of the template on the app host appt1: its Compose text is rendered by "
+        "branchLeft/ghost-platform's render-core and committed there as a golden file, never here. "
+        "The ansible/roles/tenant_mail_spool role of this repository holds a pinned copy of that "
+        "golden inside the role and checks the posture the host depends on; its read-back asks for "
+        "a healthy container, so the health signal of the service is declared in that repository "
+        "and nothing here reads it."
+    ),
     "status": (
         "Not an instance of the template: `/opt/branchleft/status` is the project "
         "directory of the Gatus status page, which the ansible/roles/status_page "

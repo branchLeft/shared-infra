@@ -3,6 +3,14 @@
   hosts: all
   gather_facts: false
   tasks:
+    # Phase 0: a check-mode run on a host where the second account does not exist yet. The plan must
+    # pass, judge the inputs, and make nothing: the account is not made in check mode.
+    - name: Plan the role in check mode before the second account exists
+      ansible.builtin.include_tasks:
+        file: tasks/apply_role.yml
+        apply:
+          check_mode: true
+
     - name: Apply the role with both accounts
       ansible.builtin.include_tasks: tasks/apply_role.yml
 

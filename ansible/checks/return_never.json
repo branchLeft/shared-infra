@@ -561,6 +561,11 @@
       "kind": "kernel",
       "why": "uses a module or command a container cannot exercise (found by the task scan)"
     },
+    "tenant_mail_spool": {
+      "class": "never",
+      "kind": "store",
+      "why": "the mail spool's queue volume of queued customer mail, and the container that holds it on the tenant app host"
+    },
     "tenant_onboarding": {
       "class": "never",
       "kind": "store",

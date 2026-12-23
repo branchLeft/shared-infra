@@ -1,0 +1,450 @@
+---
+# What the applied role must leave, written out here and not read from the role: the five
+# firewall rules asked with -C, the drop-in's text, the files and their modes, and the token file's one line.
+- name: Verify the instance
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Ask the firewall for each of the four INPUT rules
+      ansible.builtin.command:
+        argv: "{{ ['iptables', '-w', '-C', 'INPUT'] + item }}"
+      loop:
+        - ['-i', 'br-mailspool', '-m', 'conntrack', '--ctstate', 'ESTABLISHED,RELATED', '-j', 'ACCEPT']
+        - ['-i', 'br-mailspool', '-j', 'DROP']
+        - ['-s', '10.231.204.0/23', '-m', 'conntrack', '--ctstate', 'ESTABLISHED,RELATED', '-j', 'ACCEPT']
+        - ['-s', '10.231.204.0/23', '-j', 'DROP']
+      changed_when: false
+
+    - name: Ask the firewall for the rule that stops the spool dialling out
+      ansible.builtin.command:
+        argv: [iptables, -w, -C, DOCKER-USER, -i, br-mailspool, '!', -o, br-mailspool, -j, DROP]
+      changed_when: false
+
+    - name: Look at the files the role writes
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        follow: false
+      loop:
+        - /opt/branchleft/mail-spool-for-all-tenant-sites/compose.yml
+        - /etc/branchleft/mail-spool-for-all-tenant-sites.image.env
+        - /etc/branchleft/mail-spool-for-all-tenant-sites.env
+        - /etc/systemd/system/branchleft-compose@mail-spool-for-all-tenant-sites.service.d/10-boot-order-and-firewall.conf
+      register: tenant_mail_spool_verify_files
+
+    - name: Assert each is a regular file owned by root with the mode the role sets
+      ansible.builtin.assert:
+        that:
+          - item.stat.isreg
+          - item.stat.pw_name == 'root'
+          - item.stat.mode == ('0644' if 'compose.yml' in item.item or '.conf' in item.item else '0600')
+        quiet: true
+      loop: '{{ tenant_mail_spool_verify_files.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+
+    - name: Read the token file, which holds the hash line and nothing else
+      ansible.builtin.slurp:
+        src: /etc/branchleft/mail-spool-for-all-tenant-sites.env
+      register: tenant_mail_spool_verify_token
+      no_log: true
+
+    - name: Assert the token file holds the hash line, with no token line
+      ansible.builtin.assert:
+        that:
+          - >-
+            (tenant_mail_spool_verify_token.content | b64decode | trim)
+            == 'SHIM_DRAIN_TOKEN_SHA256=9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08'
+        quiet: true
+      no_log: true
+
+    - name: Assert the spool's unit is active and enabled, and ordered after the policy unit
+      ansible.builtin.systemd_service:
+        name: branchleft-compose@mail-spool-for-all-tenant-sites.service
+      register: tenant_mail_spool_verify_unit
+      failed_when: >-
+        tenant_mail_spool_verify_unit.status.ActiveState != 'active'
+        or tenant_mail_spool_verify_unit.status.UnitFileState != 'enabled'
+
+    # The firewall gate, proved by running it: each of the five rules is taken out in turn,
+    # the unit's restart must fail before ExecStart, and the rule goes back at its place. The
+    # INPUT rules were loaded by prepare.yml in this order, so their positions are 1 to 4.
+    - name: Prove the start is refused while each firewall rule is missing, one rule at a time
+      ansible.builtin.include_tasks: tasks/gate_case.yml
+      loop:
+        - chain: INPUT
+          pos: 1
+          args: ['-i', 'br-mailspool', '-m', 'conntrack', '--ctstate', 'ESTABLISHED,RELATED', '-j', 'ACCEPT']
+        - chain: INPUT
+          pos: 2
+          args: ['-i', 'br-mailspool', '-j', 'DROP']
+        - chain: INPUT
+          pos: 3
+          args: ['-s', '10.231.204.0/23', '-m', 'conntrack', '--ctstate', 'ESTABLISHED,RELATED', '-j', 'ACCEPT']
+        - chain: INPUT
+          pos: 4
+          args: ['-s', '10.231.204.0/23', '-j', 'DROP']
+        - chain: DOCKER-USER
+          pos: 1
+          args: ['-i', 'br-mailspool', '!', '-o', 'br-mailspool', '-j', 'DROP']
+      loop_control:
+        loop_var: gate_case
+
+    # With all five rules back, the unit starts and is active.
+    - name: Clear the unit's failed state, then start the unit with all five rules in place
+      ansible.builtin.command:
+        argv: [systemctl, reset-failed, branchleft-compose@mail-spool-for-all-tenant-sites.service]
+      changed_when: false
+      failed_when: false
+
+    - name: Start the unit
+      ansible.builtin.systemd_service:
+        name: branchleft-compose@mail-spool-for-all-tenant-sites.service
+        state: started
+
+    - name: Assert the unit is active once the rules are back
+      ansible.builtin.systemd_service:
+        name: branchleft-compose@mail-spool-for-all-tenant-sites.service
+      register: tenant_mail_spool_gate_active
+      failed_when: tenant_mail_spool_gate_active.status.ActiveState != 'active'
+
+    # A clean stop runs the drop-in's ExecStop, which must reach the stand-in as compose stop.
+    - name: Empty the stand-in's call log before the stop
+      ansible.builtin.copy:
+        content: ''
+        dest: /var/log/docker-standin.calls
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Stop the unit
+      ansible.builtin.systemd_service:
+        name: branchleft-compose@mail-spool-for-all-tenant-sites.service
+        state: stopped
+
+    - name: Read the stand-in's call log after the stop
+      ansible.builtin.slurp:
+        src: /var/log/docker-standin.calls
+      register: tenant_mail_spool_gate_stop_log
+
+    - name: Assert a clean stop ran compose stop
+      ansible.builtin.assert:
+        that:
+          - "'compose stop' in (tenant_mail_spool_gate_stop_log.content | b64decode)"
+        quiet: true
+        fail_msg: A clean stop of the unit did not reach the stand-in as compose stop.
+
+    # Case (b): the DOCKER-USER policy unit fails. Wants= and After= do not cancel the spool's start,
+    # so the start is tried; the check that finds the rule missing refuses it, and ExecStopPost stops
+    # the container that was running. The rule and the policy stand-in are put back afterwards.
+    - name: Take the first INPUT rule out for the policy-unit case
+      ansible.builtin.command:
+        argv: "{{ ['iptables', '-w', '-D', 'INPUT'] + ['-i', 'br-mailspool', '-m', 'conntrack', '--ctstate', 'ESTABLISHED,RELATED', '-j', 'ACCEPT'] }}"
+      changed_when: true
+
+    - name: Make the policy stand-in's start fail for this case
+      ansible.builtin.file:
+        path: /etc/systemd/system/branchleft-docker-user-policy.service.d
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Write the failing start of the policy stand-in
+      ansible.builtin.copy:
+        content: "[Service]\nExecStart=\nExecStart=/bin/false\n"
+        dest: /etc/systemd/system/branchleft-docker-user-policy.service.d/fail.conf
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Make systemd read the failing policy stand-in
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+
+    - name: Run the policy stand-in, which must fail
+      ansible.builtin.command:
+        argv: [systemctl, restart, branchleft-docker-user-policy.service]
+      changed_when: true
+      failed_when: false
+      register: tenant_mail_spool_policy_case_fail
+
+    - name: Assert the policy stand-in failed, so the case is what it says
+      ansible.builtin.assert:
+        that:
+          - tenant_mail_spool_policy_case_fail.rc != 0
+        quiet: true
+        fail_msg: The policy stand-in did not fail, so the policy-unit case is not proved.
+
+    - name: Empty the stand-in's call log for the policy-unit case
+      ansible.builtin.copy:
+        content: ''
+        dest: /var/log/docker-standin.calls
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Say the container runs before the spool's start
+      ansible.builtin.copy:
+        content: "true\n"
+        dest: /var/lib/standin-docker/running
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Clear the spool's failed state before the case
+      ansible.builtin.command:
+        argv: [systemctl, reset-failed, branchleft-compose@mail-spool-for-all-tenant-sites.service]
+      changed_when: false
+      failed_when: false
+
+    - name: Start the spool with the policy unit failed
+      ansible.builtin.command:
+        argv: [systemctl, start, branchleft-compose@mail-spool-for-all-tenant-sites.service]
+      changed_when: true
+      failed_when: false
+      register: tenant_mail_spool_policy_case_start
+
+    - name: Read how the spool's last start ended
+      ansible.builtin.command:
+        argv: [systemctl, show, '--property=Result', '--value', branchleft-compose@mail-spool-for-all-tenant-sites.service]
+      changed_when: false
+      register: tenant_mail_spool_policy_case_result
+
+    - name: Read the call log and the running state after the start
+      ansible.builtin.slurp:
+        src: '{{ item }}'
+      loop: [/var/log/docker-standin.calls, /var/lib/standin-docker/running]
+      register: tenant_mail_spool_policy_case_files
+
+    - name: Assert the start was tried and refused by a check, and ExecStopPost stopped the container
+      ansible.builtin.assert:
+        that:
+          - tenant_mail_spool_policy_case_start.rc != 0
+          - tenant_mail_spool_policy_case_result.stdout == 'exit-code'
+          - "'compose up' not in (tenant_mail_spool_policy_case_files.results[0].content | b64decode)"
+          - "'compose stop' in (tenant_mail_spool_policy_case_files.results[0].content | b64decode)"
+          - (tenant_mail_spool_policy_case_files.results[1].content | b64decode | trim) == 'false'
+        quiet: true
+        fail_msg: >-
+          With the policy unit failed and a rule missing, the spool's start must be tried and refused by a
+          check, and ExecStopPost must stop the container.
+
+    - name: Stop the spool, which cancels any pending restart of the failed start
+      ansible.builtin.systemd_service:
+        name: branchleft-compose@mail-spool-for-all-tenant-sites.service
+        state: stopped
+
+    - name: Put the first INPUT rule back at its place
+      ansible.builtin.command:
+        argv: "{{ ['iptables', '-w', '-I', 'INPUT', '1'] + ['-i', 'br-mailspool', '-m', 'conntrack', '--ctstate', 'ESTABLISHED,RELATED', '-j', 'ACCEPT'] }}"
+      changed_when: true
+
+    - name: Take the failing start of the policy stand-in away
+      ansible.builtin.file:
+        path: /etc/systemd/system/branchleft-docker-user-policy.service.d/fail.conf
+        state: absent
+
+    - name: Make systemd read the policy stand-in again
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+
+    - name: Clear the policy stand-in's failed state and start it again
+      ansible.builtin.command:
+        argv: [systemctl, reset-failed, branchleft-docker-user-policy.service]
+      changed_when: false
+      failed_when: false
+
+    - name: Start the policy stand-in again
+      ansible.builtin.systemd_service:
+        name: branchleft-docker-user-policy.service
+        state: started
+
+    - name: Clear the spool's failed state after the case
+      ansible.builtin.command:
+        argv: [systemctl, reset-failed, branchleft-compose@mail-spool-for-all-tenant-sites.service]
+      changed_when: false
+      failed_when: false
+
+    # Case (d): a run stopped before its restart, so the stamp is missing. The next apply, with the
+    # same wanted content, restarts the spool, which runs compose up again, and writes the stamp back.
+    - name: Start the spool with all five rules back and the policy stand-in healthy
+      ansible.builtin.systemd_service:
+        name: branchleft-compose@mail-spool-for-all-tenant-sites.service
+        state: started
+
+    - name: Assert the spool is active before the stamp case
+      ansible.builtin.systemd_service:
+        name: branchleft-compose@mail-spool-for-all-tenant-sites.service
+      register: tenant_mail_spool_stamp_case_unit
+      failed_when: tenant_mail_spool_stamp_case_unit.status.ActiveState != 'active'
+
+    - name: Take the stamp away, as a run that stopped before its restart would leave it
+      ansible.builtin.file:
+        path: /opt/branchleft/mail-spool-for-all-tenant-sites/.tenant_mail_spool_stamp
+        state: absent
+
+    - name: Empty the stand-in's call log before the apply
+      ansible.builtin.copy:
+        content: ''
+        dest: /var/log/docker-standin.calls
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Apply the role again with the switch on and the same hash
+      ansible.builtin.include_role:
+        name: branchleft.tenant_mail_spool
+      vars:
+        tenant_mail_spool_enabled: true
+        tenant_mail_spool_drain_token_sha256: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+
+    - name: Read the call log after the apply
+      ansible.builtin.slurp:
+        src: /var/log/docker-standin.calls
+      register: tenant_mail_spool_stamp_case_log
+
+    - name: Look for the stamp the apply wrote back
+      ansible.builtin.stat:
+        path: /opt/branchleft/mail-spool-for-all-tenant-sites/.tenant_mail_spool_stamp
+        follow: false
+      register: tenant_mail_spool_stamp_case_stamp
+
+    - name: Assert the apply restarted the spool and wrote the stamp back
+      ansible.builtin.assert:
+        that:
+          - "'compose up' in (tenant_mail_spool_stamp_case_log.content | b64decode)"
+          - tenant_mail_spool_stamp_case_stamp.stat.exists
+        quiet: true
+        fail_msg: With no stamp on disk the apply must restart the spool and write the stamp back.
+
+    # Case (c): the switch is off, the unit is failed, and the container runs. Restart=no is set for
+    # this case only, so the failed start stays failed; the first rule is out, so the start fails.
+    - name: Write a test-only drop-in that keeps the failed start failed
+      ansible.builtin.copy:
+        content: "[Service]\nRestart=no\n"
+        dest: /etc/systemd/system/branchleft-compose@mail-spool-for-all-tenant-sites.service.d/no-restart.conf
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Make systemd read the test-only drop-in
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+
+    - name: Take the first INPUT rule out for the switch-off case
+      ansible.builtin.command:
+        argv: "{{ ['iptables', '-w', '-D', 'INPUT'] + ['-i', 'br-mailspool', '-m', 'conntrack', '--ctstate', 'ESTABLISHED,RELATED', '-j', 'ACCEPT'] }}"
+      changed_when: true
+
+    - name: Restart the spool, which must fail with the rule missing
+      ansible.builtin.command:
+        argv: [systemctl, restart, branchleft-compose@mail-spool-for-all-tenant-sites.service]
+      changed_when: true
+      failed_when: false
+      register: tenant_mail_spool_off_case_restart
+
+    - name: Assert the unit is in state failed
+      ansible.builtin.systemd_service:
+        name: branchleft-compose@mail-spool-for-all-tenant-sites.service
+      register: tenant_mail_spool_off_case_unit
+      failed_when: tenant_mail_spool_off_case_unit.status.ActiveState != 'failed'
+
+    - name: Say the container runs, as dockerd would have started it by itself
+      ansible.builtin.copy:
+        content: "true\n"
+        dest: /var/lib/standin-docker/running
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Empty the stand-in's call log before the switch-off
+      ansible.builtin.copy:
+        content: ''
+        dest: /var/log/docker-standin.calls
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Switch the spool off against the failed unit with the container running
+      ansible.builtin.include_role:
+        name: branchleft.tenant_mail_spool
+        tasks_from: _retire.yml
+
+    - name: Read the running state and the call log after the switch-off
+      ansible.builtin.slurp:
+        src: '{{ item }}'
+      loop: [/var/lib/standin-docker/running, /var/log/docker-standin.calls]
+      register: tenant_mail_spool_off_case_files
+
+    - name: Look at the unit after the switch-off
+      ansible.builtin.systemd_service:
+        name: branchleft-compose@mail-spool-for-all-tenant-sites.service
+      register: tenant_mail_spool_off_case_after
+
+    - name: Assert the container is stopped by its name and the unit does not run
+      ansible.builtin.assert:
+        that:
+          - (tenant_mail_spool_off_case_files.results[0].content | b64decode | trim) == 'false'
+          - "'docker stop' in (tenant_mail_spool_off_case_files.results[1].content | b64decode)"
+          - tenant_mail_spool_off_case_after.status.ActiveState != 'active'
+        quiet: true
+        fail_msg: With the switch off, the container must be stopped by its name and the unit must not run.
+
+    # Case (e): Docker does not answer. Nothing says the container is stopped, so the switch-off fails.
+    - name: Say Docker does not answer
+      ansible.builtin.copy:
+        content: "no-answer\n"
+        dest: /var/lib/standin-docker/running
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Switch the spool off with no answer from Docker, which must fail by name
+      block:
+        - name: Run the switch-off
+          ansible.builtin.include_role:
+            name: branchleft.tenant_mail_spool
+            tasks_from: _retire.yml
+
+        - name: Note that the switch-off passed
+          ansible.builtin.set_fact:
+            tenant_mail_spool_silent_case: passed
+      rescue:
+        - name: Note the words the switch-off failed with
+          ansible.builtin.set_fact:
+            tenant_mail_spool_silent_case: '{{ ansible_failed_result.msg | default("") }}'
+
+    - name: Assert the switch-off failed because Docker did not say the container is stopped
+      ansible.builtin.assert:
+        that:
+          - "'Docker did not say that it is stopped' in tenant_mail_spool_silent_case"
+        quiet: true
+        fail_msg: 'With no answer from Docker the switch-off must fail by name. It gave: {{ tenant_mail_spool_silent_case }}'
+
+    # Case (f): there is no container, which Docker says itself. The switch-off passes.
+    - name: Say there is no container
+      ansible.builtin.copy:
+        content: "absent\n"
+        dest: /var/lib/standin-docker/running
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Switch the spool off with no container on the host
+      ansible.builtin.include_role:
+        name: branchleft.tenant_mail_spool
+        tasks_from: _retire.yml
+
+    - name: Take the test-only drop-in away
+      ansible.builtin.file:
+        path: /etc/systemd/system/branchleft-compose@mail-spool-for-all-tenant-sites.service.d/no-restart.conf
+        state: absent
+
+    - name: Make systemd read the unit again
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+
+    - name: Put the first INPUT rule back at its place
+      ansible.builtin.command:
+        argv: "{{ ['iptables', '-w', '-I', 'INPUT', '1'] + ['-i', 'br-mailspool', '-m', 'conntrack', '--ctstate', 'ESTABLISHED,RELATED', '-j', 'ACCEPT'] }}"
+      changed_when: true

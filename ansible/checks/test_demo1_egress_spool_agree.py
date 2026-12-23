@@ -172,6 +172,16 @@ def facts(root: Path = ROOT) -> dict[str, object]:
     }
 
 
+def names_path(path: str, text: str) -> bool:
+    """Say whether ``text`` names ``path`` as a whole path.
+
+    A path followed by a character a file name can go on with names another path: the owned
+    directory is not named by ``/opt/branchleft/mail-spool-for-all-tenant-sites``. A slash after it,
+    a quote, a space, a full stop that ends a sentence, or the end of the text still names it.
+    """
+    return re.search(re.escape(path) + r"(?![A-Za-z0-9_-]|\.[A-Za-z0-9_-])", text) is not None
+
+
 def disagreements(f: dict[str, object]) -> list[str]:
     """Return one line for each way the roles and the playbook disagree."""
     found: list[str] = []
@@ -181,7 +191,7 @@ def disagreements(f: dict[str, object]) -> list[str]:
         found.extend(
             f"{role} names {path!r}, which {ROLE} owns ({key})"
             for key, path in owned.items()
-            if path in text
+            if names_path(path, text)
         )
     # demo1_build does not pin the egress program or its unit, so this role is their only pin.
     found.extend(
@@ -269,6 +279,38 @@ class SpoolAgreeTest(unittest.TestCase):
                 others = dict(
                     cast("dict[str, str]", base["others"]), host_baseline=f"dest: {path}\n"
                 )
+                found = disagreements(dict(base, others=others))
+                self.assertTrue(
+                    any(key in line and "host_baseline" in line for line in found), found
+                )
+
+    def test_another_name_that_only_begins_with_the_owned_path_is_not_named(self) -> None:
+        base = facts()
+        owned = cast("dict[str, str]", base["owned"])
+        for key, path in owned.items():
+            with self.subTest(key=key):
+                others = dict(
+                    cast("dict[str, str]", base["others"]),
+                    host_baseline=f"dest: {path}-for-all-tenant-sites\n",
+                )
+                found = disagreements(dict(base, others=others))
+                self.assertFalse(
+                    any(key in line and "host_baseline" in line for line in found), found
+                )
+
+    def test_the_owned_directory_followed_by_a_slash_quote_or_stop_is_named(self) -> None:
+        base = facts()
+        key = "demo1_egress_spool_project_dir"
+        path = cast("dict[str, str]", base["owned"])[key]
+        for text in (
+            f"dest: {path}/compose.yml\n",
+            f"dest: '{path}'\n",
+            f"note: the spool lives in {path}.\n",
+            f"note: the spool lives in {path} here\n",
+            f"dest: {path}",
+        ):
+            with self.subTest(text=text):
+                others = dict(cast("dict[str, str]", base["others"]), host_baseline=text)
                 found = disagreements(dict(base, others=others))
                 self.assertTrue(
                     any(key in line and "host_baseline" in line for line in found), found

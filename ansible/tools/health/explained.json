@@ -490,6 +490,13 @@
       "name": "branchleft-export-sweep.service",
       "reason": "off on app1: the export_bundler role installs branchleft-export-sweep.service and .timer only while export_bundler_send_enabled is on, and it is off by default, so the units are absent and nothing runs",
       "file": "ansible/roles/export_bundler/tasks/_sweep.yml"
+    },
+    {
+      "host": "appt1",
+      "kind": "compose",
+      "name": "mail-spool-for-all-tenant-sites",
+      "reason": "off on appt1: ansible/owner_vars/appt1.yml sets tenant_mail_spool_enabled to false, the role's own default, so the role starts no stack and writes its files only when the switch is on",
+      "file": "ansible/roles/tenant_mail_spool/defaults/main.yml"
     }
   ]
 }

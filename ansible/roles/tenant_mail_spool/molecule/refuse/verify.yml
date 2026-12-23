@@ -1,0 +1,23 @@
+---
+# Nothing was written: the token file, the Compose file and the drop-in are absent.
+- name: Verify nothing was written
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Look at the files the role would write
+      ansible.builtin.stat:
+        path: '{{ item }}'
+      loop:
+        - /etc/branchleft/mail-spool-for-all-tenant-sites.env
+        - /opt/branchleft/mail-spool-for-all-tenant-sites/compose.yml
+        - /etc/systemd/system/branchleft-compose@mail-spool-for-all-tenant-sites.service.d/10-boot-order-and-firewall.conf
+      register: tenant_mail_spool_refuse_files
+
+    - name: Assert none of them exists
+      ansible.builtin.assert:
+        that:
+          - not item.stat.exists
+        quiet: true
+      loop: '{{ tenant_mail_spool_refuse_files.results }}'
+      loop_control:
+        label: '{{ item.item }}'

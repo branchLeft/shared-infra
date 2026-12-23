@@ -1,0 +1,78 @@
+---
+# Internal to the role, run only with the switch off. If the spool's drop-in is on the host, the
+# unit is stopped and disabled, and the spool's container is stopped by its name whatever state the
+# unit is in, then read back: the role fails by name unless Docker says it is stopped or absent. The files, the
+# queue volume and the queue are kept. With no drop-in on the host there is nothing to do. In a plan,
+# what an apply would stop is said, and nothing is stopped.
+- name: Look at the spool's drop-in
+  ansible.builtin.stat:
+    path: '{{ tenant_mail_spool_dropin_dest }}'
+    follow: false
+  register: tenant_mail_spool_retire_dropin
+  check_mode: false
+
+- name: Stop and disable the spool's unit, keeping its files, the queue volume and the queue
+  ansible.builtin.systemd_service:
+    name: '{{ tenant_mail_spool_compose_unit }}'
+    state: stopped
+    enabled: false
+  when: tenant_mail_spool_retire_dropin.stat.exists
+
+# A unit in state failed is not stopped by the step above, and a container that dockerd started by
+# itself belongs to no unit state: so the container is asked for by its name, whatever the unit did.
+# A missing container is nothing to stop. A Docker that does not answer is caught by the read-back.
+- name: Read whether the spool's container runs
+  ansible.builtin.command:
+    argv: ['{{ tenant_mail_spool_docker }}', inspect, '--format', '{{ "{{.State.Running}}" }}', '{{ tenant_mail_spool_container }}']
+  register: tenant_mail_spool_retire_running
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: tenant_mail_spool_retire_dropin.stat.exists
+
+- name: Say what an apply would stop in a plan
+  ansible.builtin.debug:
+    msg: 'The container {{ tenant_mail_spool_container }} runs; an apply would stop it by its name. A plan stops nothing.'
+  when:
+    - tenant_mail_spool_retire_dropin.stat.exists
+    - ansible_check_mode
+    - (tenant_mail_spool_retire_running.stdout | default('')) == 'true'
+
+- name: Stop the spool's container by its name, with the grace period the golden names
+  ansible.builtin.command:
+    argv: ['{{ tenant_mail_spool_docker }}', stop, '-t', '{{ tenant_mail_spool_stop_timeout }}', '{{ tenant_mail_spool_container }}']
+  register: tenant_mail_spool_retire_stop
+  changed_when: true
+  when:
+    - tenant_mail_spool_retire_dropin.stat.exists
+    - not ansible_check_mode
+    - (tenant_mail_spool_retire_running.stdout | default('')) == 'true'
+
+# Read back after the stop. Only Docker's own word counts, stopped or no such container: with no
+# answer from Docker the container could start by itself when Docker returns, so that fails the play.
+- name: Read back whether the spool's container runs after the stop
+  ansible.builtin.command:
+    argv: ['{{ tenant_mail_spool_docker }}', inspect, '--format', '{{ "{{.State.Running}}" }}', '{{ tenant_mail_spool_container }}']
+  register: tenant_mail_spool_retire_after
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when:
+    - tenant_mail_spool_retire_dropin.stat.exists
+    - not ansible_check_mode
+
+- name: Refuse a spool whose container still runs after the switch is off
+  ansible.builtin.assert:
+    that:
+      - tenant_mail_spool_retire_stopped
+    quiet: true
+    fail_msg: >-
+      The container {{ tenant_mail_spool_container }} still runs after the switch is off, or Docker did not
+      say that it is stopped. The next apply tries again.
+  vars:
+    tenant_mail_spool_retire_stopped: >-
+      {{ (tenant_mail_spool_retire_after.stdout | default('')) == 'false'
+      or (tenant_mail_spool_retire_after.stderr | default('')) is search('(?i)no such object') }}
+  when:
+    - tenant_mail_spool_retire_dropin.stat.exists
+    - not ansible_check_mode
