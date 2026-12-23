@@ -86,6 +86,7 @@ RULE_CONDITIONS = (
     "mail_reconcilers_plan_admin_stat.stat.mode == '0600'",
 )
 
+
 def _tasks(name: str) -> list[Task]:
     """Return every task of a tasks file, with the tasks of its blocks, in file order."""
     found: list[Task] = []
@@ -116,6 +117,11 @@ def _module(task: Task) -> str:
     return next(
         (k.rsplit(".", 1)[-1] for k in map(str, task) if k.startswith("ansible.builtin.")), ""
     )
+
+
+def _args(task: Task, module: str) -> dict[str, object]:
+    """Return the arguments a task gives the named built-in module."""
+    return cast(dict[str, object], task[f"ansible.builtin.{module}"])
 
 
 def _that(task: Task) -> list[str]:
@@ -475,8 +481,10 @@ class SecretHandlingTests(unittest.TestCase):
                 seen += 1
                 self.assertIs(task.get("no_log"), True, f"{name}: {task['name']}")
                 self.assertIs(task.get("failed_when"), False, f"{name}: {task['name']}")
-        # The plan's read, and its two fixed-name reports, which run nothing but carry the same rules.
-        # The delivery report switch adds its real run, its plan's read and its three fixed-name reports.
+        # The plan's read, and its two fixed-name reports, which run nothing but carry the same
+        # rules.
+        # The delivery report switch adds its real run, its plan's read and its three fixed-name
+        # reports.
         self.assertEqual(seen, 15)
 
     def test_the_role_never_reads_or_writes_a_secret_itself(self) -> None:
@@ -484,7 +492,10 @@ class SecretHandlingTests(unittest.TestCase):
             self.assertNotIn(
                 _module(task), {"slurp", "lineinfile", "blockinfile", "template"}, name
             )
-            if _module(task) == "copy" and task.get("name") != "Write the public half of the sites key, one ssh line":
+            if (
+                _module(task) == "copy"
+                and task.get("name") != "Write the public half of the sites key, one ssh line"
+            ):
                 self.assertIn("mail_reconcilers_programs_dir", str(task), name)
         for step in STEPS:
             self.assertNotRegex(
@@ -642,7 +653,8 @@ class SystemMailboxTests(unittest.TestCase):
         )
         self.assertRegex(
             program,
-            r'(?m)^RETURN_PATH_DOMAINS = \(COLLECTOR_ACCOUNT_DOMAIN, "sites\.publicpress\.co\.uk"\)$',
+            r"(?m)^RETURN_PATH_DOMAINS = "
+            r'\(COLLECTOR_ACCOUNT_DOMAIN, "sites\.publicpress\.co\.uk"\)$',
             msg="return path domains",
         )
 
@@ -725,7 +737,7 @@ class SitesKeyTests(unittest.TestCase):
 
     def test_the_record_passes_only_as_the_closed_name_type_and_whole_value(self) -> None:
         good = _answer()["records"][0]  # type: ignore[index]
-        self.assertTrue(self._record_holds(good))  # type: ignore[arg-type]
+        self.assertTrue(self._record_holds(good))
         for changes in (
             {"name": "other._domainkey.sites.publicpress.co.uk"},
             {"type": "CNAME"},
@@ -734,7 +746,7 @@ class SitesKeyTests(unittest.TestCase):
             {"value": GOOD_VALUE.replace("k=rsa", "k=ed25519")},
             {"value": "v=DKIM1; k=rsa; h=sha256; p="},
         ):
-            self.assertFalse(self._record_holds({**good, **changes}), changes)  # type: ignore[arg-type]
+            self.assertFalse(self._record_holds({**good, **changes}), changes)
 
     def test_changed_when_reads_no_json_and_is_true_only_for_a_program_that_reports_a_change(
         self,
@@ -766,19 +778,26 @@ class SitesKeyTests(unittest.TestCase):
         previews = [t for t in main if _module(t) == "debug"]
         self.assertEqual(
             [str(t["when"]) for t in previews],
-            ["mail_reconcilers_step == '' and ansible_check_mode and mail_reconcilers_collector_enabled"],
+            [
+                "mail_reconcilers_step == '' and ansible_check_mode "
+                "and mail_reconcilers_collector_enabled"
+            ],
         )
         plans = [t for t in main if t.get("ansible.builtin.import_tasks") == "_sites_key_plan.yml"]
         self.assertEqual(
             [str(t["when"]) for t in plans],
-            ["mail_reconcilers_step == '' and ansible_check_mode and mail_reconcilers_sites_key_enabled"],
+            [
+                "mail_reconcilers_step == '' and ansible_check_mode "
+                "and mail_reconcilers_sites_key_enabled"
+            ],
         )
 
     def test_the_plan_reads_with_the_read_only_flag_and_the_real_run_never_does(self) -> None:
         plan = [
             t
             for t in _tasks("_sites_key_plan.yml")
-            if _module(t) == "command" and "--read-only" in cast(dict[str, list[str]], t["ansible.builtin.command"])["argv"]
+            if _module(t) == "command"
+            and "--read-only" in cast(dict[str, list[str]], t["ansible.builtin.command"])["argv"]
         ]
         self.assertEqual(len(plan), 1)
         argv = cast(dict[str, list[str]], plan[0]["ansible.builtin.command"])["argv"]
@@ -787,14 +806,20 @@ class SitesKeyTests(unittest.TestCase):
         self.assertIs(plan[0].get("no_log"), True)
         self.assertIs(plan[0].get("failed_when"), False)
         real = next(t for t in _tasks("_sites_key.yml") if _module(t) == "command")
-        self.assertNotIn("--read-only", cast(dict[str, list[str]], real["ansible.builtin.command"])["argv"])
+        self.assertNotIn(
+            "--read-only", cast(dict[str, list[str]], real["ansible.builtin.command"])["argv"]
+        )
 
-    def test_the_plan_reads_only_a_placed_program_that_is_the_repositorys_byte_for_byte(self) -> None:
+    def test_the_plan_reads_only_a_placed_program_that_is_the_repositorys_byte_for_byte(
+        self,
+    ) -> None:
         text = _text("_plan_program_ready.yml")
         self.assertIn("checksum_algorithm: sha256", text)
         self.assertIn("rstrip=False", text)
         self.assertIn("| hash('sha256')", text)
-        ready = next(t for t in _tasks("_plan_program_ready.yml") if t.get("ansible.builtin.set_fact"))
+        ready = next(
+            t for t in _tasks("_plan_program_ready.yml") if t.get("ansible.builtin.set_fact")
+        )
         for condition in RULE_CONDITIONS:
             self.assertIn(condition, str(ready["ansible.builtin.set_fact"]))
 
@@ -806,9 +831,15 @@ class SitesKeyTests(unittest.TestCase):
                 self.assertNotEqual(_module(task), "fail", when)
 
     def test_a_plan_that_did_not_read_reports_a_change_under_a_fixed_name(self) -> None:
-        named = [t for t in _tasks("_sites_key_plan.yml") if t.get("name") == "The sites signing key could not be read"]
+        named = [
+            t
+            for t in _tasks("_sites_key_plan.yml")
+            if t.get("name") == "The sites signing key could not be read"
+        ]
         self.assertEqual(len(named), 1)
-        self.assertIs(named[0].get("changed_when") is True or named[0].get("changed_when") == "true", True)
+        self.assertIs(
+            named[0].get("changed_when") is True or named[0].get("changed_when") == "true", True
+        )
         self.assertIs(named[0].get("check_mode"), False)
         when = [str(named[0]["when"])]
         unread = {"mail_reconcilers_plan_ready": False}
@@ -819,18 +850,28 @@ class SitesKeyTests(unittest.TestCase):
         self.assertFalse(_ansible_holds(when, **read))
 
     def test_a_key_that_would_be_made_reports_a_change_under_its_fixed_name(self) -> None:
-        named = [t for t in _tasks("_sites_key_plan.yml") if t.get("name") == "The sites signing key is not made yet"]
+        named = [
+            t
+            for t in _tasks("_sites_key_plan.yml")
+            if t.get("name") == "The sites signing key is not made yet"
+        ]
         self.assertEqual(len(named), 1)
         when = str(named[0]["when"])
         absent = json.dumps({"changed": True, "records": [], "domain": "x", "selector": "bl"})
         present = json.dumps(_answer())
-        context = {"mail_reconcilers_plan_ready": True, "mail_reconcilers_run": {"rc": 0, "stdout": absent}}
+        context = {
+            "mail_reconcilers_plan_ready": True,
+            "mail_reconcilers_run": {"rc": 0, "stdout": absent},
+        }
         self.assertTrue(_ansible_holds([when], **context))
         context["mail_reconcilers_run"] = {"rc": 0, "stdout": present}
         self.assertFalse(_ansible_holds([when], **context))
 
     def test_the_fixed_names_have_no_template_and_the_real_run_has_neither(self) -> None:
-        for name in ("The sites signing key could not be read", "The sites signing key is not made yet"):
+        for name in (
+            "The sites signing key could not be read",
+            "The sites signing key is not made yet",
+        ):
             self.assertNotIn("{{", name)
             for file in ("_sites_key.yml", "_sites_key_answer.yml", "main.yml"):
                 self.assertNotIn(name, _text(file), file)
@@ -859,7 +900,9 @@ class SitesKeyTests(unittest.TestCase):
     ) -> None:
         run = next(t for t in _tasks("_sites_key.yml") if _module(t) == "command")
         argv = cast(dict[str, list[str]], run["ansible.builtin.command"])["argv"]
-        self.assertEqual(argv[0], "{{ mail_reconcilers_install_dir }}/{{ mail_reconcilers_sites_key_program }}")
+        self.assertEqual(
+            argv[0], "{{ mail_reconcilers_install_dir }}/{{ mail_reconcilers_sites_key_program }}"
+        )
         self.assertEqual(argv[1], "{{ mail_reconcilers_sites_key_domain }}")
         self.assertIn("{{ mail_reconcilers_sites_key_selector }}", argv)
         self.assertIn("--dkim-only", argv)
@@ -875,7 +918,9 @@ class SitesKeyTests(unittest.TestCase):
             constants["mail_reconcilers_sites_key_record_name"],
             "bl._domainkey.sites.publicpress.co.uk",
         )
-        self.assertEqual(constants["mail_reconcilers_sites_key_program"], "provision_sending_domain.py")
+        self.assertEqual(
+            constants["mail_reconcilers_sites_key_program"], "provision_sending_domain.py"
+        )
 
     def test_the_answer_shape_and_key_tag_are_held_to_the_program_text(self) -> None:
         program = (PROGRAMS / "provision_sending_domain.py").read_text(encoding="utf-8")
@@ -883,7 +928,8 @@ class SitesKeyTests(unittest.TestCase):
             'f"{selector}._domainkey.{name}"',
             "v=DKIM1; k={tag}; h=sha256; p={public_key}",
             '"Dkim1RsaSha256": "rsa"',
-            '{"domain": name, "selector": selector, "changed": not plan.is_noop, "records": records}',
+            '{"domain": name, "selector": selector, '
+            '"changed": not plan.is_noop, "records": records}',
         ):
             self.assertIn(text, program, text)
 
@@ -897,7 +943,7 @@ RP_FIXED_NAMES = (
 
 
 def _rp_stdout(*statuses: str) -> str:
-    return json.dumps(dict(zip(RP_ADDRESSES, statuses)))
+    return json.dumps(dict(zip(RP_ADDRESSES, statuses, strict=False)))
 
 
 def _rp_named(file: str, name: str) -> Task:
@@ -908,7 +954,7 @@ def _rp_named(file: str, name: str) -> Task:
 
 
 class ReturnPathTests(unittest.TestCase):
-    """The delivery report mailboxes switch: its switch, its order, its real run and its three plan names."""
+    """The delivery report switch: its default, its order, its real run, its three plan names."""
 
     def _real_holds(self, stdout: str, rc: int = 0) -> bool:
         conditions = _that(_assert_named("_return_path.yml", "Refuse a delivery report answer"))
@@ -939,11 +985,13 @@ class ReturnPathTests(unittest.TestCase):
         self.assertNotIn("tags", plan[0])
         self.assertEqual(
             real[0]["when"],
-            "mail_reconcilers_step == '' and not ansible_check_mode and mail_reconcilers_return_path_enabled",
+            "mail_reconcilers_step == '' and not ansible_check_mode "
+            "and mail_reconcilers_return_path_enabled",
         )
         self.assertEqual(
             plan[0]["when"],
-            "mail_reconcilers_step == '' and ansible_check_mode and mail_reconcilers_return_path_enabled",
+            "mail_reconcilers_step == '' and ansible_check_mode "
+            "and mail_reconcilers_return_path_enabled",
         )
 
     def test_the_order_is_sites_key_then_return_path_then_collector(self) -> None:
@@ -992,7 +1040,7 @@ class ReturnPathTests(unittest.TestCase):
             _rp_stdout("would-create", "present"),
             _rp_stdout("present"),
             json.dumps({"outcomes@other.example.test": "present", RP_ADDRESSES[1]: "present"}),
-            _rp_stdout("present", "present") .replace("present", "PRESENT"),
+            _rp_stdout("present", "present").replace("present", "PRESENT"),
             json.dumps({**json.loads(_rp_stdout("present", "present")), "extra@x.test": "present"}),
             "",
             "provision_mailboxes: refused, nothing written",
@@ -1020,10 +1068,18 @@ class ReturnPathTests(unittest.TestCase):
         when = str(_rp_named("_return_path_plan.yml", RP_FIXED_NAMES[0])["when"])
         ready = {"mail_reconcilers_plan_ready": True}
         self.assertTrue(
-            _ansible_holds([when], **ready, mail_reconcilers_run={"rc": 0, "stdout": _rp_stdout("would-create", "present")})
+            _ansible_holds(
+                [when],
+                **ready,
+                mail_reconcilers_run={"rc": 0, "stdout": _rp_stdout("would-create", "present")},
+            )
         )
         self.assertFalse(
-            _ansible_holds([when], **ready, mail_reconcilers_run={"rc": 0, "stdout": _rp_stdout("present", "domain-absent")})
+            _ansible_holds(
+                [when],
+                **ready,
+                mail_reconcilers_run={"rc": 0, "stdout": _rp_stdout("present", "domain-absent")},
+            )
         )
         self.assertFalse(_ansible_holds([when], mail_reconcilers_plan_ready=False))
 
@@ -1033,17 +1089,29 @@ class ReturnPathTests(unittest.TestCase):
         self.assertNotIn("mail_reconcilers_sites_key_enabled", when)
         context = {"mail_reconcilers_plan_ready": True}
         self.assertTrue(
-            _ansible_holds([when], **context, mail_reconcilers_run={"rc": 0, "stdout": _rp_stdout("present", "domain-absent")})
+            _ansible_holds(
+                [when],
+                **context,
+                mail_reconcilers_run={"rc": 0, "stdout": _rp_stdout("present", "domain-absent")},
+            )
         )
         self.assertFalse(
-            _ansible_holds([when], **context, mail_reconcilers_run={"rc": 0, "stdout": _rp_stdout("created", "present")})
+            _ansible_holds(
+                [when],
+                **context,
+                mail_reconcilers_run={"rc": 0, "stdout": _rp_stdout("created", "present")},
+            )
         )
 
     def test_a_plan_that_did_not_read_names_the_could_not_read_task(self) -> None:
         when = str(_rp_named("_return_path_plan.yml", RP_FIXED_NAMES[2])["when"])
         self.assertTrue(_ansible_holds([when], mail_reconcilers_plan_ready=False))
         self.assertTrue(
-            _ansible_holds([when], mail_reconcilers_plan_ready=True, mail_reconcilers_run={"rc": 1, "stdout": ""})
+            _ansible_holds(
+                [when],
+                mail_reconcilers_plan_ready=True,
+                mail_reconcilers_run={"rc": 1, "stdout": ""},
+            )
         )
         self.assertFalse(
             _ansible_holds(
@@ -1058,16 +1126,33 @@ class ReturnPathTests(unittest.TestCase):
         fails = [t for t in _tasks("_return_path_plan.yml") if _module(t) == "fail"]
         self.assertEqual(len(fails), 1)
         when = str(fails[0]["when"])
-        ready = {"mail_reconcilers_plan_ready": True, "mail_reconcilers_return_path_addresses": RP_ADDRESSES}
-        self.assertTrue(_ansible_holds([f"not ({when})"], **ready, mail_reconcilers_run={"rc": 0, "stdout": _rp_stdout("present", "would-create")}))
-        self.assertTrue(_ansible_holds([when], **ready, mail_reconcilers_run={"rc": 2, "stdout": ""}))
-        self.assertTrue(_ansible_holds([when], **ready, mail_reconcilers_run={"rc": 0, "stdout": "junk"}))
-        self.assertFalse(_ansible_holds([when], **ready, mail_reconcilers_run={"rc": 1, "stdout": ""}))
+        ready = {
+            "mail_reconcilers_plan_ready": True,
+            "mail_reconcilers_return_path_addresses": RP_ADDRESSES,
+        }
+        self.assertTrue(
+            _ansible_holds(
+                [f"not ({when})"],
+                **ready,
+                mail_reconcilers_run={"rc": 0, "stdout": _rp_stdout("present", "would-create")},
+            )
+        )
+        self.assertTrue(
+            _ansible_holds([when], **ready, mail_reconcilers_run={"rc": 2, "stdout": ""})
+        )
+        self.assertTrue(
+            _ansible_holds([when], **ready, mail_reconcilers_run={"rc": 0, "stdout": "junk"})
+        )
+        self.assertFalse(
+            _ansible_holds([when], **ready, mail_reconcilers_run={"rc": 1, "stdout": ""})
+        )
         self.assertTrue(names)
 
     def test_the_plan_shows_when_the_sites_switch_expects_the_domain(self) -> None:
         debugs = [t for t in _tasks("_return_path_plan.yml") if _module(t) == "debug"]
-        self.assertTrue(any("mail_reconcilers_sites_key_enabled" in str(t.get("when")) for t in debugs))
+        self.assertTrue(
+            any("mail_reconcilers_sites_key_enabled" in str(t.get("when")) for t in debugs)
+        )
 
 
 def _module_task(file: str, module: str) -> Task:
@@ -1087,9 +1172,15 @@ def _sites_context(stdout: str, rc: int = 0) -> dict[str, object]:
         "mail_reconcilers_run": {"rc": rc, "stdout": stdout},
         "mail_reconcilers_sites_key_domain": constants["mail_reconcilers_sites_key_domain"],
         "mail_reconcilers_sites_key_selector": constants["mail_reconcilers_sites_key_selector"],
-        "mail_reconcilers_sites_key_record_name": constants["mail_reconcilers_sites_key_record_name"],
-        "mail_reconcilers_sites_key_value_pattern": constants["mail_reconcilers_sites_key_value_pattern"],
-        "mail_reconcilers_sites_key_public_pattern": constants["mail_reconcilers_sites_key_public_pattern"],
+        "mail_reconcilers_sites_key_record_name": constants[
+            "mail_reconcilers_sites_key_record_name"
+        ],
+        "mail_reconcilers_sites_key_value_pattern": constants[
+            "mail_reconcilers_sites_key_value_pattern"
+        ],
+        "mail_reconcilers_sites_key_public_pattern": constants[
+            "mail_reconcilers_sites_key_public_pattern"
+        ],
     }
 
 
@@ -1105,20 +1196,34 @@ def _ssh_keys(bits: int, count: int) -> list[str]:
     with tempfile.TemporaryDirectory() as tmp:
         for i in range(count):
             path = Path(tmp) / f"key{bits}-{i}.pem"
-            subprocess.run(
-                ["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", f"rsa_keygen_bits:{bits}", "-out", str(path)],
+            subprocess.run(  # noqa: S603 - fixed argv, a path of this test's own
+                [  # noqa: S607 - the test is skipped where the tool is missing
+                    "openssl",
+                    "genpkey",
+                    "-algorithm",
+                    "RSA",
+                    "-pkeyopt",
+                    f"rsa_keygen_bits:{bits}",
+                    "-out",
+                    str(path),
+                ],
                 check=True,
                 capture_output=True,
             )
             path.chmod(0o600)
-            done = subprocess.run(["ssh-keygen", "-y", "-f", str(path)], check=True, capture_output=True, text=True)
+            done = subprocess.run(  # noqa: S603 - fixed argv, a path of this test's own
+                ["ssh-keygen", "-y", "-f", str(path)],  # noqa: S607 - skipped where missing
+                check=True,
+                capture_output=True,
+                text=True,
+            )
             lines.append(done.stdout.strip())
     return lines
 
 
 class PublicHalfTests(unittest.TestCase):
     """The public half of the sites key reaches a file once, checked as one ssh line, and the zone's
-    record is compared last. Only the public half is named here: nothing private is read by the role."""
+    record is compared last. Only the public half is named here: the role reads nothing private."""
 
     def test_the_answer_check_names_the_public_key_with_the_other_four_fields(self) -> None:
         conditions = _that(_assert_named("_sites_key_answer.yml", "Refuse a sites_key answer that"))
@@ -1129,7 +1234,9 @@ class PublicHalfTests(unittest.TestCase):
         extra = json.dumps({**_answer(ssh_public_key=FAKE_SSH_LINE), "private": "x"})
         self.assertFalse(_ansible_holds(conditions, **_sites_context(extra)))
 
-    @unittest.skipUnless(shutil.which("ssh-keygen") and shutil.which("openssl"), "ssh-keygen or openssl missing")
+    @unittest.skipUnless(
+        shutil.which("ssh-keygen") and shutil.which("openssl"), "ssh-keygen or openssl missing"
+    )
     def test_the_pattern_passes_a_2048_bit_key_line_and_refuses_every_other_shape(self) -> None:
         pattern = str(_vars()["mail_reconcilers_sites_key_public_pattern"])
         for line in _ssh_keys(2048, 3):
@@ -1153,20 +1260,24 @@ class PublicHalfTests(unittest.TestCase):
         modules = [_module(t) for t in tasks]
         self.assertEqual(modules, ["file", "assert", "copy"])
         directory, check, write = tasks
-        self.assertEqual(directory["ansible.builtin.file"]["mode"], "0755")
-        self.assertEqual(directory["ansible.builtin.file"]["state"], "directory")
-        self.assertEqual(directory["ansible.builtin.file"]["owner"], "root")
-        copy = write["ansible.builtin.copy"]
+        self.assertEqual(_args(directory, "file")["mode"], "0755")
+        self.assertEqual(_args(directory, "file")["state"], "directory")
+        self.assertEqual(_args(directory, "file")["owner"], "root")
+        copy = _args(write, "copy")
         self.assertEqual(copy["mode"], "0444")
         self.assertEqual(copy["owner"], "root")
         self.assertEqual(copy["group"], "root")
         self.assertEqual(copy["dest"], "{{ mail_reconcilers_sites_key_public_file }}")
-        self.assertEqual(copy["content"], "{{ (mail_reconcilers_run.stdout | from_json).ssh_public_key }}\n")
+        self.assertEqual(
+            copy["content"], "{{ (mail_reconcilers_run.stdout | from_json).ssh_public_key }}\n"
+        )
         self.assertIs(write.get("no_log"), True)
         self.assertIs(check.get("no_log"), True)
         self.assertIs(directory.get("no_log", False), False)
 
-    @unittest.skipUnless(shutil.which("ssh-keygen") and shutil.which("openssl"), "ssh-keygen or openssl missing")
+    @unittest.skipUnless(
+        shutil.which("ssh-keygen") and shutil.which("openssl"), "ssh-keygen or openssl missing"
+    )
     def test_the_check_before_the_write_holds_for_a_real_line_only(self) -> None:
         check = _assert_named("_sites_key_public.yml", "Refuse a sites public key")
         conditions = _that(check)
@@ -1175,13 +1286,17 @@ class PublicHalfTests(unittest.TestCase):
         bad = json.dumps(_answer(ssh_public_key=_ssh_keys(4096, 1)[0]))
         self.assertFalse(_ansible_holds(conditions, **_sites_context(bad)))
 
-    def test_the_public_file_task_is_reached_by_the_answer_for_both_the_plan_and_the_real_run(self) -> None:
+    def test_the_public_file_task_is_reached_by_the_answer_for_both_the_plan_and_the_real_run(
+        self,
+    ) -> None:
         last = _tasks("_sites_key_answer.yml")[-1]
         self.assertEqual(last.get("ansible.builtin.import_tasks"), "_sites_key_public.yml")
 
     def test_the_public_file_and_its_directory_are_the_fixed_constants(self) -> None:
         constants = _vars()
-        self.assertEqual(constants["mail_reconcilers_sites_key_public_dir"], "/etc/branchleft/mail-sending")
+        self.assertEqual(
+            constants["mail_reconcilers_sites_key_public_dir"], "/etc/branchleft/mail-sending"
+        )
         self.assertEqual(
             constants["mail_reconcilers_sites_key_public_file"],
             "/etc/branchleft/mail-sending/sites-dkim.pub",
@@ -1201,9 +1316,9 @@ class PublicHalfTests(unittest.TestCase):
         refusals = [t for t in tasks if _module(t) == "fail"]
         self.assertEqual(len(refusals), 1)
         self.assertIn(
-            "REFUSED: the DNS record for the sites signing key in the zone's code is not the key on this "
-            "mail server. Correct the record from the public key this mail server shows.",
-            str(refusals[0]["ansible.builtin.fail"]["msg"]),
+            "REFUSED: the DNS record for the sites signing key in the zone's code is not the key "
+            "on this mail server. Correct the record from the public key this mail server shows.",
+            str(_args(refusals[0], "fail")["msg"]),
         )
 
     def test_the_zone_refusal_fires_only_for_a_published_value_that_differs(self) -> None:
@@ -1211,45 +1326,75 @@ class PublicHalfTests(unittest.TestCase):
         conditions = _when(refusal)
         record = {"name": SITES_ZONE_NAME, "type": "TXT", "value": "v=DKIM1; k=rsa; p=GOOD"}
         self.assertTrue(
-            _holds(conditions, mail_reconcilers_sites_key_record=record, mail_reconcilers_zone_sites_values=["v=DKIM1; k=rsa; p=OLD"])
+            _holds(
+                conditions,
+                mail_reconcilers_sites_key_record=record,
+                mail_reconcilers_zone_sites_values=["v=DKIM1; k=rsa; p=OLD"],
+            )
         )
         self.assertFalse(
-            _holds(conditions, mail_reconcilers_sites_key_record=record, mail_reconcilers_zone_sites_values=[])
+            _holds(
+                conditions,
+                mail_reconcilers_sites_key_record=record,
+                mail_reconcilers_zone_sites_values=[],
+            )
         )
         self.assertFalse(
-            _holds(conditions, mail_reconcilers_sites_key_record=record, mail_reconcilers_zone_sites_values=["v=DKIM1; k=rsa; p=GOOD"])
+            _holds(
+                conditions,
+                mail_reconcilers_sites_key_record=record,
+                mail_reconcilers_zone_sites_values=["v=DKIM1; k=rsa; p=GOOD"],
+            )
         )
 
-    def test_a_second_record_beside_the_right_one_is_refused_and_never_called_the_same(self) -> None:
+    def test_a_second_record_beside_the_right_one_is_refused_and_never_called_the_same(
+        self,
+    ) -> None:
         tasks = _tasks("_sites_key_zone_record.yml")
         refusal = next(t for t in tasks if _module(t) == "fail")
-        same = next(t for t in tasks if _module(t) == "debug" and "publishes the key" in str(t["ansible.builtin.debug"]))
+        same = next(
+            t
+            for t in tasks
+            if _module(t) == "debug" and "publishes the key" in str(t["ansible.builtin.debug"])
+        )
         record = {"name": SITES_ZONE_NAME, "type": "TXT", "value": "v=DKIM1; k=rsa; p=GOOD"}
         good, wrong = "v=DKIM1; k=rsa; p=GOOD", "v=DKIM1; k=rsa; p=OLD"
         for values in ([good, wrong], [wrong, good], [good, good]):
             with self.subTest(values=values):
-                context = {"mail_reconcilers_sites_key_record": record, "mail_reconcilers_zone_sites_values": values}
+                context = {
+                    "mail_reconcilers_sites_key_record": record,
+                    "mail_reconcilers_zone_sites_values": values,
+                }
                 self.assertTrue(_holds(_when(refusal), **context))
                 self.assertFalse(_holds(_when(same), **context))
 
     def test_the_dns_line_holds_the_whole_value_in_quoted_strings_of_255(self) -> None:
-        task = next(t for t in _tasks("_sites_key_answer.yml") if "DNS LINE" in str(t.get("ansible.builtin.debug")))
+        task = next(
+            t
+            for t in _tasks("_sites_key_answer.yml")
+            if "DNS LINE" in str(t.get("ansible.builtin.debug"))
+        )
         message = str(cast(dict[str, str], task["ansible.builtin.debug"])["msg"])
-        # Ansible reads a backslash inside a template and inside a condition differently, so none is used.
+        # Ansible reads a backslash inside a template and inside a condition differently, so none
+        # is used.
         self.assertNotIn("\\", message)
         environment = Environment(autoescape=False)  # noqa: S701 (a DNS line, not a web page)
         environment.filters["regex_findall"] = lambda value, pattern: re.findall(pattern, value)
         value = "v=DKIM1; k=rsa; h=sha256; p=" + "A" * 391 + "B"
         shown = environment.from_string(message).render(
-            mail_reconcilers_sites_key_record={"name": "bl._domainkey.sites.publicpress.co.uk", "value": value}
+            mail_reconcilers_sites_key_record={
+                "name": "bl._domainkey.sites.publicpress.co.uk",
+                "value": value,
+            }
         )
         self.assertEqual(
-            f'DNS LINE TO PUBLISH: bl._domainkey.sites.publicpress.co.uk. 3600 IN TXT "{value[:255]}" "{value[255:]}"',
+            "DNS LINE TO PUBLISH: bl._domainkey.sites.publicpress.co.uk. 3600 IN TXT "
+            f'"{value[:255]}" "{value[255:]}"',
             shown,
         )
 
     def test_the_container_test_never_reads_the_real_zone(self) -> None:
-        """The key of the container test is not the real one, so a published record would turn it red."""
+        """The container test's key is not the real one: a published record would turn it red."""
         scenario = ROLE / "molecule" / "default"
         converge = cast(list[dict[str, dict[str, str]]], _load(scenario / "converge.yml"))
         zone = converge[0].get("vars", {}).get("mail_reconcilers_zone_file")
@@ -1258,14 +1403,25 @@ class PublicHalfTests(unittest.TestCase):
 
     def test_the_not_published_line_is_said_only_for_no_record_with_a_key(self) -> None:
         notice = next(
-            t for t in _tasks("_sites_key_zone_record.yml")
-            if _module(t) == "debug" and "not published yet" in str(t["ansible.builtin.debug"]["msg"])
+            t
+            for t in _tasks("_sites_key_zone_record.yml")
+            if _module(t) == "debug" and "not published yet" in str(_args(t, "debug")["msg"])
         )
         conditions = _when(notice)
         record = {"name": SITES_ZONE_NAME, "type": "TXT", "value": "v=DKIM1; k=rsa; p=GOOD"}
-        self.assertTrue(_holds(conditions, mail_reconcilers_sites_key_record=record, mail_reconcilers_zone_sites_values=[]))
+        self.assertTrue(
+            _holds(
+                conditions,
+                mail_reconcilers_sites_key_record=record,
+                mail_reconcilers_zone_sites_values=[],
+            )
+        )
         self.assertFalse(
-            _holds(conditions, mail_reconcilers_sites_key_record=record, mail_reconcilers_zone_sites_values=["x"])
+            _holds(
+                conditions,
+                mail_reconcilers_sites_key_record=record,
+                mail_reconcilers_zone_sites_values=["x"],
+            )
         )
 
     def test_the_zone_file_default_is_the_real_zone_in_the_checkout(self) -> None:
@@ -1286,7 +1442,7 @@ class PublicHalfTests(unittest.TestCase):
 
 
 class PlanReadinessTests(unittest.TestCase):
-    """The readiness rule of a plan is one task file both plans import, with the program's name as its
+    """The readiness rule of a plan is one file both plans import, with the program's name as its
     variable, so a change to the rule turns both plans' tests red together."""
 
     def test_both_plans_import_the_one_readiness_file_with_their_own_program(self) -> None:
@@ -1297,7 +1453,9 @@ class PlanReadinessTests(unittest.TestCase):
         for plan, variable in main_plans.items():
             with self.subTest(plan=plan):
                 imported = next(
-                    t for t in _tasks(plan) if t.get("ansible.builtin.import_tasks") == "_plan_program_ready.yml"
+                    t
+                    for t in _tasks(plan)
+                    if t.get("ansible.builtin.import_tasks") == "_plan_program_ready.yml"
                 )
                 self.assertEqual(
                     cast(dict[str, object], imported["vars"])["plan_program"],
@@ -1322,7 +1480,9 @@ class PlanReadinessTests(unittest.TestCase):
             with self.subTest(plan=plan):
                 self.assertNotIn("checksum_algorithm", _text(plan))
                 self.assertNotIn("stat.checksum", _text(plan))
-                self.assertNotIn("mail_reconcilers_plan_ready:", _text(plan))  # the definition only; the plans read it
+                self.assertNotIn(
+                    "mail_reconcilers_plan_ready:", _text(plan)
+                )  # the definition only; the plans read it
 
 
 if __name__ == "__main__":
