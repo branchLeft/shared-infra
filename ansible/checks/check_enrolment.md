@@ -180,6 +180,10 @@ is not loaded there.
   The `health_collector_host` role adds one, `health_collector_host_hosts` (a list), allowed on ops1 only
   and optional, since an empty list is the role's inert default. Each entry is a host's name and private address
   (the estate's tenant hosts, never a tenant); what they may look like is the role's rule alone.
+  The `host_age_identity` role adds two, both optional and allowed on the hosts that apply the role
+  (`HOST_AGE_IDENTITY_HOSTS`: app1, db1, edge1 and ops1): `host_age_identity_enabled`, a bool, and
+  `host_age_identity_sealed`, a list. A list that is not empty needs the bool to be true, since the role skips the
+  list while the switch is off. What an entry holds is the role's rule alone.
   The `host_tls_identity` role adds one, `host_tls_identity_peer_cert`, text, allowed on the hosts that
   apply the role (`HOST_TLS_HOSTS`: demo1 and edge1) and required there; it is empty until the owner has read the peer's
   public certificate off its host. The role holds every shape rule for it (one certificate, self-signed, the use,
