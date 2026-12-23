@@ -56,11 +56,15 @@ class RealTree(unittest.TestCase):
     def test_the_real_tree_passes(self) -> None:
         self.assertEqual(check(ROOT), [])
 
-    def test_mx1_file_as_committed_turns_the_sites_key_on_and_the_collector_off(self) -> None:
+    def test_mx1_file_as_committed_turns_the_sites_key_and_return_path_on_and_the_collector_off(self) -> None:
         doc = yaml.safe_load((ROOT / "ansible" / "owner_vars" / "mx1.yml").read_text(encoding="utf-8"))
         self.assertEqual(
             doc,
-            {"mail_reconcilers_sites_key_enabled": True, "mail_reconcilers_collector_enabled": False},
+            {
+                "mail_reconcilers_sites_key_enabled": True,
+                "mail_reconcilers_collector_enabled": False,
+                "mail_reconcilers_return_path_enabled": True,
+            },
         )
 
 
@@ -1980,13 +1984,22 @@ class Sabotage(unittest.TestCase):
 
     MX1_SITES = "mail_reconcilers_sites_key_enabled"
     MX1_COLLECTOR = "mail_reconcilers_collector_enabled"
+    MX1_RETURN_PATH = "mail_reconcilers_return_path_enabled"
 
     def _write_mx1(self, text: str) -> None:
         self._write("owner_vars/mx1.yml", text)
 
-    def test_r10_mx1_must_hold_both_switches(self) -> None:
+    def test_r10_mx1_must_hold_all_three_switches(self) -> None:
         self._write_mx1(f"{self.MX1_SITES}: true\n")
         self._assert_one("R10 owner_vars/mx1.yml: must hold exactly")
+        self._write_mx1(f"{self.MX1_SITES}: true\n{self.MX1_COLLECTOR}: false\n")
+        self._assert_one("R10 owner_vars/mx1.yml: must hold exactly")
+
+    def test_r10_mx1_return_path_switch_is_a_bool(self) -> None:
+        self._write_mx1(
+            f"{self.MX1_SITES}: true\n{self.MX1_COLLECTOR}: false\n{self.MX1_RETURN_PATH}: 'true'\n"
+        )
+        self._assert_one(f"R10 owner_vars/mx1.yml: {self.MX1_RETURN_PATH} must be a bool")
 
     def test_r10_mx1_may_not_hold_another_key(self) -> None:
         self._write_mx1(

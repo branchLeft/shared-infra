@@ -7,3 +7,5 @@ mail_reconcilers_sites_key_enabled: true
 # It also stays off until the return address the collector uses is one under sites.publicpress.co.uk
 # for customers on our address, because this server signs by the return address.
 mail_reconcilers_collector_enabled: false
+# The delivery report mailboxes: on. outcomes@ on each return-path domain, made only when absent, after the sites_key switch.
+mail_reconcilers_return_path_enabled: true
