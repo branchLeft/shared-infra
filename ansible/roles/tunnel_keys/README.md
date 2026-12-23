@@ -38,8 +38,8 @@ are no inputs.
 
 ## The keys, and how the look reads them
 
-For each name the paths are `/etc/branchleft/tunnel-keys/NAME/id_ed25519` (private, `root:root`
-`0600`) and `id_ed25519.pub`. The public half of each name's key is the look fact listed in
+For each name the paths are `/etc/branchleft/tunnel-keys/NAME/id_ed25519` and `id_ed25519.pub`, both
+`root:root` `0600`: the task's mode is applied to both files. The public half of each name's key is the look fact listed in
 [`ansible/tools/look/facts.json`](../../tools/look/facts.json); `pull_trigger` prints only that one
 file, never the private half.
 
@@ -71,7 +71,7 @@ half, scans the run's log for a private key header, and requires the role to ref
 | `/etc/branchleft/tunnel-keys`                     | root  | `0700` | The directory of the names  |
 | `/etc/branchleft/tunnel-keys/NAME`                | root  | `0700` | One directory per name      |
 | `/etc/branchleft/tunnel-keys/NAME/id_ed25519`     | root  | `0600` | The private half, made once |
-| `/etc/branchleft/tunnel-keys/NAME/id_ed25519.pub` | root  | `0644` | The public half, made once  |
+| `/etc/branchleft/tunnel-keys/NAME/id_ed25519.pub` | root  | `0600` | The public half, made once  |
 
 It installs nothing else and enables nothing.
 

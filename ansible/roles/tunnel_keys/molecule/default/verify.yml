@@ -40,7 +40,7 @@
         get_checksum: false
       register: tk_public
 
-    - name: Require the private half root's 0600 and the public half present
+    - name: Require both halves root's 0600 and the public half present
       ansible.builtin.assert:
         that:
           - tk_private.stat.isreg
@@ -48,10 +48,10 @@
           - tk_private.stat.pw_name == 'root'
           - tk_private.stat.gr_name == 'root'
           - tk_public.stat.isreg
-          - tk_public.stat.mode == '0644'
+          - tk_public.stat.mode == '0600'
           - tk_public.stat.pw_name == 'root'
         quiet: true
-        fail_msg: The tenants-db private half is not root's 0600, or its public half is missing.
+        fail_msg: The tenants-db keypair's two halves are not both root's 0600, or its public half is missing.
 
     # The public half is compared, never printed. The second converge must leave it as it is.
     - name: Read the public half once, for the comparison only
