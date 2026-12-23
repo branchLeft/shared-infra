@@ -23,6 +23,7 @@ It is built from the `monitoring_stack` role and the patterns under `ansible/pat
 | `/var/lib/branchleft/`                            | root        | 0755                  | none                                                                         |
 | `/var/lib/branchleft/broker-slots/`               | broker      | 0755                  | none                                                                         |
 | `/var/lib/branchleft/broker-slots/admin-keys/`    | broker      | 0700                  | none                                                                         |
+| `/var/lib/branchleft/demo-occupancy/`             | root        | 0700                  | none                                                                         |
 | `/opt/branchleft/broker/releases/<version>/`      | root        | dirs 0755, files 0644 | the pinned release files, `broker_deploy_release_dir`                        |
 | `/opt/branchleft/broker/current` (link)           | root        | link                  | the release directory                                                        |
 | `/etc/branchleft/broker-verify-key.bin`           | root:broker | 0640                  | the 32 raw bytes of `files/broker-verify-key.hex`, held to a sha256          |
@@ -88,9 +89,10 @@ nothing).
 
 The unit runs the broker under `ProtectSystem=strict`. `sudo -n` keeps the unit's mount
 namespace, so the slot wrapper, though it runs as root, can write only the paths under
-`ReadWritePaths=`: `/opt/branchleft`, `/etc/branchleft`, the slots directory, and two that the
+`ReadWritePaths=`: `/opt/branchleft`, `/etc/branchleft`, the slots directory, and three that the
 wrapper needs and nothing else does. `/run/branchleft` is where every start, stop and reset takes
-its per-slot lock, and `/var/lib/docker/volumes` is what a reset empties. Without the first, a
+its per-slot lock, `/var/lib/docker/volumes` is what a reset empties, and `/var/lib/branchleft/demo-occupancy` holds
+one small record for each demo in use. Without the first, a
 start fails with `[Errno 30] Read-only file system` (found on demo1, 30 Nov). `/run` and
 `/var/lib/docker` stay read-only, and file permissions still stop the broker's own process
 writing either directory.
@@ -104,8 +106,11 @@ unit cannot make it itself: `ReadWritePaths=` needs the directory before the nam
 a real boot). The unit orders after `systemd-tmpfiles-setup.service`. `RuntimeDirectory=` is not used,
 because it would make the directory the broker's.
 `/var/lib/docker/volumes` must exist, as Docker makes it; a host without it fails the unit at
-start with status 226, as the upstream unit documents. `tests/unit/test_broker_deploy_sandbox.py`
-holds the list, its parents, and the wrapper's own two constants.
+start with status 226, as the upstream unit documents. `/var/lib/branchleft/demo-occupancy` is made
+by this role, root's and 0700, before it writes the unit. If it is ever missing, the broker does not
+start: systemd stops it with status 226, names the missing path in the journal, tries six times in all
+and leaves the unit failed. `tests/unit/test_broker_deploy_sandbox.py` holds the list, its parents, and
+the wrapper's own three constants.
 
 ## Inputs
 
