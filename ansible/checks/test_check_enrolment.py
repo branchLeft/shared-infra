@@ -56,8 +56,12 @@ class RealTree(unittest.TestCase):
     def test_the_real_tree_passes(self) -> None:
         self.assertEqual(check(ROOT), [])
 
-    def test_mx1_file_as_committed_turns_the_sites_key_and_return_path_on_and_the_collector_off(self) -> None:
-        doc = yaml.safe_load((ROOT / "ansible" / "owner_vars" / "mx1.yml").read_text(encoding="utf-8"))
+    def test_mx1_file_as_committed_turns_the_switches_on_and_the_collector_off(
+        self,
+    ) -> None:
+        doc = yaml.safe_load(
+            (ROOT / "ansible" / "owner_vars" / "mx1.yml").read_text(encoding="utf-8")
+        )
         self.assertEqual(
             doc,
             {

@@ -92,7 +92,9 @@ EDGE_ENTRY_SWITCH_KEY = "edge_entry_enabled"
 MX1_SITES_SWITCH_KEY = "mail_reconcilers_sites_key_enabled"
 MX1_COLLECTOR_SWITCH_KEY = "mail_reconcilers_collector_enabled"
 MX1_RETURN_PATH_SWITCH_KEY = "mail_reconcilers_return_path_enabled"
-MX1_SWITCH_KEYS = frozenset((MX1_SITES_SWITCH_KEY, MX1_COLLECTOR_SWITCH_KEY, MX1_RETURN_PATH_SWITCH_KEY))
+MX1_SWITCH_KEYS = frozenset(
+    (MX1_SITES_SWITCH_KEY, MX1_COLLECTOR_SWITCH_KEY, MX1_RETURN_PATH_SWITCH_KEY)
+)
 EDGE_ENTRY_KEY_KEY = "edge_entry_key"
 APPS_IMAGE_KEY = "control_plane_db_apps_image"
 # See check_enrolment.comments.md, block 4.
