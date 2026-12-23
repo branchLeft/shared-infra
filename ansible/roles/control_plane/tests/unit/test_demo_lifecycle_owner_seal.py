@@ -64,10 +64,13 @@ class SealedOwnerOrderTests(unittest.TestCase):
 class SealedOwnerReadTests(unittest.TestCase):
     def test_the_file_is_read_whenever_it_is_a_regular_file(self) -> None:
         # Read also when the host's inputs give an address: the list must hold the sealed one then.
-        when = _when(_task(SEAL_READ))
-        self.assertNotIn("owner_email", when)
-        self.assertIn("control_plane_sealed_owner_email_stat.stat.exists", when)
-        self.assertIn("control_plane_sealed_owner_email_stat.stat.isreg", when)
+        self.assertEqual(
+            _task(SEAL_READ).get("when"),
+            [
+                "control_plane_sealed_owner_email_stat.stat.exists | default(false)",
+                "control_plane_sealed_owner_email_stat.stat.isreg | default(false)",
+            ],
+        )
 
     def test_the_read_and_the_take_never_show_a_value(self) -> None:
         for name in (SEAL_STAT, SEAL_RESET, SEAL_READ, SEAL_TAKE, SEAL_COPY):
@@ -120,18 +123,6 @@ class SealedOwnerMatchTests(unittest.TestCase):
         self.assertNotIn("content", str(debug["msg"]))
         when = _when(task)
         self.assertIn("is not match(control_plane_lifecycle_owner_email_pattern)", when)
-
-    def test_no_assert_is_reached_with_a_bad_sealed_value(self) -> None:
-        # Every assert before the worker's refusals must not depend on the sealed value. The owner
-        # refusal only sees an address set from the inputs, and the seal sets only a matching one.
-        for task in _main_tasks():
-            if "ansible.builtin.assert" in task:
-                self.assertNotIn(
-                    "sealed", str(task.get("name")).lower(), "an assert names the sealed value"
-                )
-        refusal = _task(REFUSE_OWNER)
-        assertion = _mapping(refusal["ansible.builtin.assert"])
-        self.assertIn("(demo_lifecycle_owner_email | default('')) | length == 0", str(assertion))
 
     def test_sabotage_the_pattern_check_is_missing(self) -> None:
         """Take the pattern out of the take task: the set would then accept any value. Shown red by

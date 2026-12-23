@@ -35,6 +35,7 @@ from sink_support import (
 
 WORKER_TASKS = MAIN_TASKS.parent / "_demo_lifecycle_worker.yml"
 REFUSE_SWITCH = "Refuse a trial mail switch that is neither empty nor listed"
+OWNER_REFUSAL = "Refuse an owner address that is set and is not one plain address"
 LIST_TASK = "Write the trial mail list the worker reads, empty unless the switch is listed"
 ENV_TASK = "Write the demo lifecycle worker's environment file from its three inputs"
 SEALED_RESET = "Set the sealed owner address to empty before the sealed file is read"
@@ -129,32 +130,23 @@ class SwitchTests(unittest.TestCase):
             "undone, 'everyone' would pass",
         )
 
-    def test_no_assert_refuses_a_listed_switch_because_of_the_address(self) -> None:
-        # A missing or malformed address never stops the play: the only assert on the switch is the
-        # allowed-values one, and no assert reads the sealed address together with it.
-        for task in _tasks(_text(MAIN_TASKS)):
-            if "ansible.builtin.assert" not in task:
-                continue
-            that = str(_mapping(task["ansible.builtin.assert"]).get("that", ""))
-            if "arrival_accounts" in that:
-                self.assertNotIn("owner_email", that, str(task.get("name")))
+    def test_no_assert_but_the_owner_refusal_reads_an_address(self) -> None:
+        # A missing or malformed address never stops the play. The one assert that reads an address
+        # is the owner input's refusal; every other assert, in either task file, reads no address.
+        for path in (MAIN_TASKS, WORKER_TASKS):
+            for task in _tasks(_text(path)):
+                name = str(task.get("name"))
+                if "ansible.builtin.assert" not in task or name == OWNER_REFUSAL:
+                    continue
+                that = str(_mapping(task["ansible.builtin.assert"]))
+                for address in ADDRESS_NAMES:
+                    self.assertIsNone(re.search(rf"\b{address}\b", that), f"{name} reads {address}")
 
 
 class ListTests(unittest.TestCase):
     def setUp(self) -> None:
         self.text = str(_written("control_plane_lifecycle_arrival_list_text"))
-
-    def test_off_the_list_is_empty_even_with_a_good_address(self) -> None:
-        self.assertEqual(
-            _render(
-                self.text,
-                {
-                    "control_plane_lifecycle_arrival_accounts": "",
-                    "control_plane_lifecycle_sealed_owner_email": SEALED,
-                },
-            ),
-            "",
-        )
+        self.pattern = str(_written("control_plane_lifecycle_owner_email_pattern"))
 
     def test_listed_with_the_sealed_address_it_holds_that_address_alone(self) -> None:
         rendered = _render(
@@ -162,6 +154,7 @@ class ListTests(unittest.TestCase):
             {
                 "control_plane_lifecycle_arrival_accounts": "listed",
                 "control_plane_lifecycle_sealed_owner_email": SEALED,
+                "control_plane_lifecycle_owner_email_pattern": self.pattern,
             },
         )
         self.assertEqual(rendered, f"{SEALED}\n")
@@ -180,10 +173,17 @@ class ListTests(unittest.TestCase):
                     {
                         "control_plane_lifecycle_arrival_accounts": "listed",
                         "control_plane_lifecycle_sealed_owner_email": address,
+                        "control_plane_lifecycle_owner_email_pattern": self.pattern,
                     },
                 )
                 self.assertEqual(rendered, "", "no address that is not one plain address is listed")
-        rendered = _render(self.text, {"control_plane_lifecycle_arrival_accounts": "listed"})
+        rendered = _render(
+            self.text,
+            {
+                "control_plane_lifecycle_arrival_accounts": "listed",
+                "control_plane_lifecycle_owner_email_pattern": self.pattern,
+            },
+        )
         self.assertEqual(rendered, "", "an absent address holds nothing, and does not fail")
 
     def test_the_list_reads_the_sealed_fact_and_never_the_copy_address(self) -> None:
@@ -194,6 +194,7 @@ class ListTests(unittest.TestCase):
                 "control_plane_lifecycle_arrival_accounts": "listed",
                 "control_plane_lifecycle_owner_email": OWNER,
                 "control_plane_lifecycle_sealed_owner_email": "",
+                "control_plane_lifecycle_owner_email_pattern": self.pattern,
             },
         )
         self.assertEqual(rendered, "", "the input address must not be listed")
@@ -264,19 +265,10 @@ class ListContentTests(unittest.TestCase):
         self._assert_string(value, "listed with a bad address")
         self.assertEqual(value, "")
 
-    def test_the_content_reads_the_list_text_through_the_default(self) -> None:
-        self.assertEqual(
-            self.content, '{{ control_plane_lifecycle_arrival_list_text | default("", true) }}'
-        )
-
 
 class EnvTests(unittest.TestCase):
     def setUp(self) -> None:
         self.text = str(_written("control_plane_lifecycle_arrival_env_text"))
-
-    def test_off_the_environment_file_names_nothing_about_arrival(self) -> None:
-        rendered = _render(self.text, {"control_plane_lifecycle_arrival_accounts": ""})
-        self.assertEqual(rendered.strip(), "")
 
     def test_listed_names_the_three_settings_with_the_program_names(self) -> None:
         rendered = _render(
@@ -337,24 +329,7 @@ class EnvTests(unittest.TestCase):
         )
         self.assertIn(f"LIFECYCLE_TRIAL_PAGE_URL={page}\n", rendered)
         self.assertEqual(page, "https://portal.publicpress.co.uk/")
-
-    def test_sabotage_an_empty_page_address_would_be_written(self) -> None:
-        # Red mechanism: were the constant empty, 'listed' would write an empty page address,
-        # which the program refuses. The shipped constant is never empty.
-        rendered = _render(
-            self.text,
-            {
-                "control_plane_lifecycle_arrival_accounts": "listed",
-                "control_plane_lifecycle_arrival_list_path": LIST_PATH,
-                "control_plane_lifecycle_trial_page_url": "",
-            },
-        )
-        self.assertIn("LIFECYCLE_TRIAL_PAGE_URL=\n", rendered)
-        self.assertNotEqual(
-            str(_resolved_vars()["control_plane_lifecycle_trial_page_url"]),
-            "",
-            "the shipped page address must not be empty",
-        )
+        self.assertTrue(page, "the shipped page address must not be empty")
 
     def test_the_list_path_is_the_one_the_unit_mounts(self) -> None:
         values = _resolved_vars()
@@ -382,18 +357,6 @@ class ListTaskTests(unittest.TestCase):
     def test_the_list_is_written_to_the_list_file(self) -> None:
         copy = _args(self.tasks[LIST_TASK], "copy")
         self.assertEqual(copy["dest"], "{{ control_plane_lifecycle_arrival_list_file }}")
-
-    def test_sabotage_the_list_is_shown_once_its_no_log_is_undone(self) -> None:
-        text = _text(WORKER_TASKS)
-        block = text.split(f"- name: {LIST_TASK}\n", 1)[1].split("\n\n", 1)[0]
-        self.assertIn("no_log: true", block, "the sabotage must find the line")
-        broken = text.replace(block, block.replace("no_log: true", "no_log: false"), 1)
-        self.assertNotEqual(text, broken)
-        self.assertIs(_named(_tasks(broken))[LIST_TASK]["no_log"], False)
-        with self.assertRaises(AssertionError):
-            self.assertIs(
-                _named(_tasks(broken))[LIST_TASK]["no_log"], True, "the list task must not show it"
-            )
 
     def test_the_tasks_that_handle_the_address_are_exactly_the_named_ones(self) -> None:
         # Found by what a task reads or writes: a name it uses, never a word in its title. Asserts

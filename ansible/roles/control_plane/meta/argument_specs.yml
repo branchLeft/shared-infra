@@ -129,9 +129,9 @@ argument_specs:
           default and not required: it is never in the repository, and is written to the worker's
           environment file, which only root reads. Unset or empty, or one plain address (letters, digits and . _
           + - before the at sign, a dotted host after it), with no space, quote, backslash, dollar
-          sign or hash. It is also the one address the trial mail list may hold when the switch
-          control_plane_lifecycle_arrival_accounts is listed (vars/main.yml); a value that is not one plain
-          address gives an empty list, never a stopped play.
+          sign or hash; a value that is not one plain address stops the play before anything is written.
+          It is the address the worker's copy uses, and it is not the trial mail list's: the list holds
+          only the sealed address (control_plane_lifecycle_sealed_owner_email), never this input.
       control_plane_lifecycle_own_key_enabled:
         type: bool
         default: false

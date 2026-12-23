@@ -527,9 +527,12 @@ which is the safe state:
 
 1. **The owner's address** (`demo_lifecycle_owner_email`). It comes either from the host's inputs, or
    sealed: a root-only, one-line file at `/etc/branchleft/sealed/demo-lifecycle-owner-email`, made by
-   the `host_age_identity` role earlier in the same play. The file is read only when the inputs give
-   no address, and an address given there wins. A sealed value that is not one plain address does
-   not stop the play: the worker stays off, a debug line says so, and the value is never printed.
+   the `host_age_identity` role earlier in the same play. The sealed file is read whenever it exists as a
+   regular file, also when the inputs give an address. The worker's copy uses the input when one is
+   given, else the sealed address. The trial mail list holds only the sealed address, never the input.
+   A sealed value that is not one plain address does not stop the play: it is not used, a debug line
+   says so, and the value is never printed. Where the sealed address is missing or bad and no input
+   is given, the worker stays off.
 2. **The image digest** (`demo_lifecycle_image_digest`). It has no source yet.
 3. **A `kind: demo` entry in `mail_collector_hosts`**, the demo host the mail collector drains.
 4. **The broker signing key**, at `/etc/branchleft/demo-lifecycle/broker-signing-key`, owned by uid
