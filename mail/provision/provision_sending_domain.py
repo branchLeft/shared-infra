@@ -250,10 +250,16 @@ def _read_state(auth: tuple[str, str]) -> tuple[list[dict[str, Any]], list[dict[
     return responses[0][1]["list"], responses[1][1]["list"]
 
 
-def reconcile(name: str, selector: str, dkim_only: bool) -> tuple[Plan, list[dict[str, str]]]:
+def reconcile(
+    name: str, selector: str, dkim_only: bool, read_only: bool = False
+) -> tuple[Plan, list[dict[str, str]]]:
+    """Plan, and make it unless read_only. A read-only run that would change anything
+    returns no records: the record needs the key, and a key is made only by a write."""
     auth = _load_credentials()
     domains, signatures = _read_state(auth)
     plan = plan_sending_domain(name, selector, domains, signatures)
+    if read_only and not plan.is_noop:
+        return plan, []
     if not plan.is_noop:
         _jmap(auth, build_set_calls(name, selector, plan, generate_private_key()))
         domains, signatures = _read_state(auth)
@@ -267,12 +273,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--selector", default=DEFAULT_SELECTOR)
     parser.add_argument("--dkim-only", action="store_true")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--read-only", action="store_true")
     args = parser.parse_args(argv)
 
     try:
         name = validate_domain(args.domain)
         selector = validate_selector(args.selector)
-        plan, records = reconcile(name, selector, args.dkim_only)
+        plan, records = reconcile(name, selector, args.dkim_only, read_only=args.read_only)
     except Refused as exc:
         print(f"provision_sending_domain: refused, nothing written: {exc}", file=sys.stderr)
         return 2
@@ -289,9 +296,12 @@ def main(argv: list[str] | None = None) -> int:
             verb = "domain present, created its DKIM key"
         else:
             verb = "already present, no-op"
+        if args.read_only and not plan.is_noop:
+            verb = verb.replace("created", "would create", 1)
         print(f"provision_sending_domain: {name} (selector {selector}): {verb}")
-        print("provision_sending_domain: records to publish:")
-        print(format_zone(records))
+        if records:
+            print("provision_sending_domain: records to publish:")
+            print(format_zone(records))
     return 0
 
 

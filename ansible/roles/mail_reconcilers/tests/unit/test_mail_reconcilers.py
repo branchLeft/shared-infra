@@ -461,7 +461,8 @@ class SecretHandlingTests(unittest.TestCase):
                 seen += 1
                 self.assertIs(task.get("no_log"), True, f"{name}: {task['name']}")
                 self.assertIs(task.get("failed_when"), False, f"{name}: {task['name']}")
-        self.assertEqual(seen, 7)
+        # The plan's read, and its two fixed-name reports, which run nothing but carry the same rules.
+        self.assertEqual(seen, 10)
 
     def test_the_role_never_reads_or_writes_a_secret_itself(self) -> None:
         for name, task in _all_tasks():
@@ -677,11 +678,11 @@ class SitesKeyTests(unittest.TestCase):
         }
 
     def _answer_holds(self, stdout: str, rc: int = 0) -> bool:
-        conditions = _that(_assert_named("_sites_key.yml", "Refuse a sites_key answer that"))
+        conditions = _that(_assert_named("_sites_key_answer.yml", "Refuse a sites_key answer that"))
         return _ansible_holds(conditions, **self._context(stdout, rc))
 
     def _record_holds(self, record: dict[str, object]) -> bool:
-        conditions = _that(_assert_named("_sites_key.yml", "Refuse a sites_key record that"))
+        conditions = _that(_assert_named("_sites_key_answer.yml", "Refuse a sites_key record that"))
         answer = json.dumps(_answer(records=[record]))
         return _ansible_holds(conditions, **self._context(answer))
 
@@ -748,15 +749,81 @@ class SitesKeyTests(unittest.TestCase):
             )
         previews = [t for t in main if _module(t) == "debug"]
         self.assertEqual(
-            sorted(str(t["when"]) for t in previews),
-            sorted(
-                f"mail_reconcilers_step == '' and ansible_check_mode and {switch}"
-                for switch in (
-                    "mail_reconcilers_sites_key_enabled",
-                    "mail_reconcilers_collector_enabled",
-                )
-            ),
+            [str(t["when"]) for t in previews],
+            ["mail_reconcilers_step == '' and ansible_check_mode and mail_reconcilers_collector_enabled"],
         )
+        plans = [t for t in main if t.get("ansible.builtin.import_tasks") == "_sites_key_plan.yml"]
+        self.assertEqual(
+            [str(t["when"]) for t in plans],
+            ["mail_reconcilers_step == '' and ansible_check_mode and mail_reconcilers_sites_key_enabled"],
+        )
+
+    def test_the_plan_reads_with_the_read_only_flag_and_the_real_run_never_does(self) -> None:
+        plan = [
+            t
+            for t in _tasks("_sites_key_plan.yml")
+            if _module(t) == "command" and "--read-only" in cast(dict[str, list[str]], t["ansible.builtin.command"])["argv"]
+        ]
+        self.assertEqual(len(plan), 1)
+        argv = cast(dict[str, list[str]], plan[0]["ansible.builtin.command"])["argv"]
+        self.assertIn("--read-only", argv)
+        self.assertIs(plan[0].get("check_mode"), False)
+        self.assertIs(plan[0].get("no_log"), True)
+        self.assertIs(plan[0].get("failed_when"), False)
+        real = next(t for t in _tasks("_sites_key.yml") if _module(t) == "command")
+        self.assertNotIn("--read-only", cast(dict[str, list[str]], real["ansible.builtin.command"])["argv"])
+
+    def test_the_plan_reads_only_a_placed_program_that_is_the_repositorys_byte_for_byte(self) -> None:
+        text = _text("_sites_key_plan.yml")
+        self.assertIn("checksum_algorithm: sha256", text)
+        self.assertIn("rstrip=False", text)
+        self.assertIn("| hash('sha256')", text)
+        ready = next(t for t in _tasks("_sites_key_plan.yml") if t.get("ansible.builtin.set_fact"))
+        self.assertIn("stat.checksum", str(ready["ansible.builtin.set_fact"]))
+        self.assertIn("stat.isreg", str(ready["ansible.builtin.set_fact"]))
+
+    def test_an_unreachable_api_shows_the_line_and_does_not_fail_the_plan(self) -> None:
+        for task in _tasks("_sites_key_plan.yml"):
+            when = str(task.get("when", ""))
+            if "rc == 1" in when and task.get("name") != "The sites signing key could not be read":
+                self.assertEqual(_module(task), "debug", when)
+                self.assertNotEqual(_module(task), "fail", when)
+
+    def test_a_plan_that_did_not_read_reports_a_change_under_a_fixed_name(self) -> None:
+        named = [t for t in _tasks("_sites_key_plan.yml") if t.get("name") == "The sites signing key could not be read"]
+        self.assertEqual(len(named), 1)
+        self.assertIs(named[0].get("changed_when") is True or named[0].get("changed_when") == "true", True)
+        self.assertIs(named[0].get("check_mode"), False)
+        when = [str(named[0]["when"])]
+        unread = {"mail_reconcilers_plan_ready": False}
+        exit_one = {"mail_reconcilers_plan_ready": True, "mail_reconcilers_run": {"rc": 1}}
+        read = {"mail_reconcilers_plan_ready": True, "mail_reconcilers_run": {"rc": 0}}
+        self.assertTrue(_ansible_holds(when, **unread))
+        self.assertTrue(_ansible_holds(when, **exit_one))
+        self.assertFalse(_ansible_holds(when, **read))
+
+    def test_a_key_that_would_be_made_reports_a_change_under_its_fixed_name(self) -> None:
+        named = [t for t in _tasks("_sites_key_plan.yml") if t.get("name") == "The sites signing key is not made yet"]
+        self.assertEqual(len(named), 1)
+        when = str(named[0]["when"])
+        absent = json.dumps({"changed": True, "records": [], "domain": "x", "selector": "bl"})
+        present = json.dumps(_answer())
+        context = {"mail_reconcilers_plan_ready": True, "mail_reconcilers_run": {"rc": 0, "stdout": absent}}
+        self.assertTrue(_ansible_holds([when], **context))
+        context["mail_reconcilers_run"] = {"rc": 0, "stdout": present}
+        self.assertFalse(_ansible_holds([when], **context))
+
+    def test_the_fixed_names_have_no_template_and_the_real_run_has_neither(self) -> None:
+        for name in ("The sites signing key could not be read", "The sites signing key is not made yet"):
+            self.assertNotIn("{{", name)
+            for file in ("_sites_key.yml", "_sites_key_answer.yml", "main.yml"):
+                self.assertNotIn(name, _text(file), file)
+
+    def test_the_plan_is_held_to_its_own_three_refusals_and_an_unknown_answer(self) -> None:
+        tasks = _tasks("_sites_key_plan.yml")
+        fails = [str(t.get("when", "")) for t in tasks if _module(t) == "fail"]
+        self.assertTrue(any("rc == 2" in w for w in fails), fails)
+        self.assertTrue(any("not (" in w for w in fails), fails)
 
     def test_both_switches_default_to_off_and_are_declared_bool(self) -> None:
         defaults = cast(dict[str, object], _load(ROLE / "defaults" / "main.yml"))

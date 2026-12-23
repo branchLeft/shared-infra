@@ -1,0 +1,115 @@
+# The sites_key switch in check mode (a plan): it reads mx1 with the program's --read-only flag and
+# shows the one DNS line, so the plan shows the key that is already there, and says a real run
+# would make the key when it is not. It makes no call and changes nothing. The program runs only
+# when the placed file is byte for byte the repository's, and the administrator file passes the
+# look _preconditions.yml gives it; otherwise the plan says it did not read.
+
+- name: Look at the placed sites program without following a link
+  ansible.builtin.stat:
+    path: '{{ mail_reconcilers_install_dir }}/{{ mail_reconcilers_sites_key_program }}'
+    follow: false
+    get_checksum: true
+    checksum_algorithm: sha256
+  register: mail_reconcilers_plan_program_stat
+
+- name: Look at the administrator credential file without following a link
+  ansible.builtin.stat:
+    path: '{{ mail_reconcilers_admin_credentials }}'
+    follow: false
+    get_checksum: false
+  register: mail_reconcilers_plan_admin_stat
+
+# The repository's own program, read on the controller, to compare with the placed one.
+- name: Hold whether the placed program is the repository's, and the credential file is in place
+  ansible.builtin.set_fact:
+    mail_reconcilers_plan_ready: "{{ (mail_reconcilers_plan_program_stat.stat.exists
+      and mail_reconcilers_plan_program_stat.stat.isreg
+      and (mail_reconcilers_plan_program_stat.stat.pw_name | default('')) == 'root'
+      and (mail_reconcilers_plan_program_stat.stat.checksum | default('')) == (lookup('ansible.builtin.file', mail_reconcilers_programs_dir ~ '/' ~ mail_reconcilers_sites_key_program, rstrip=False) | hash('sha256'))
+      and mail_reconcilers_plan_admin_stat.stat.exists
+      and mail_reconcilers_plan_admin_stat.stat.isreg
+      and (mail_reconcilers_plan_admin_stat.stat.pw_name | default('')) == 'root'
+      and mail_reconcilers_plan_admin_stat.stat.mode == '0600') | bool }}"
+
+- name: Say that the plan did not read mx1, because the program or the credential file is not in place
+  ansible.builtin.debug:
+    msg: >-
+      sites_key: not read, because the program or the credential file is not in place yet. A real
+      run would make the sites sending domain and its key if they are absent.
+  when: not mail_reconcilers_plan_ready
+
+# check_mode false: the plan reads mx1 and writes nothing, so the program's own answer is shown
+# in check mode, as the collector's dry run is (_collector.yml). --read-only is never omitted here.
+- name: Read the sites_key plan from the program, which writes nothing
+  ansible.builtin.command:
+    argv:
+      - '{{ mail_reconcilers_install_dir }}/{{ mail_reconcilers_sites_key_program }}'
+      - '{{ mail_reconcilers_sites_key_domain }}'
+      - --selector
+      - '{{ mail_reconcilers_sites_key_selector }}'
+      - --dkim-only
+      - --json
+      - --read-only
+  environment: '{{ mail_reconcilers_program_environment }}'
+  register: mail_reconcilers_run
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  no_log: true
+  when: mail_reconcilers_plan_ready
+
+# Exit 0 with the one record: the same three checks and the same DNS line as a real run.
+- name: Check the sites_key answer and print the one DNS line
+  ansible.builtin.import_tasks: _sites_key_answer.yml
+  when: mail_reconcilers_plan_ready and mail_reconcilers_run.rc == 0 and mail_reconcilers_run.stdout is match('(?s)\\s*\\{.*\\}\\s*\\Z') and (mail_reconcilers_run.stdout | from_json).records | length == 1
+
+# Exit 0 with no record and changed: the key is absent. The plan must not read as "no changes".
+- name: Say what a real run would make
+  ansible.builtin.debug:
+    msg: 'sites_key: a real run would make the sites sending domain and its DKIM key, and print the DNS line to publish.'
+  when: mail_reconcilers_plan_ready and mail_reconcilers_run.rc == 0 and mail_reconcilers_run.stdout is match('(?s)\\s*\\{.*\\}\\s*\\Z') and (mail_reconcilers_run.stdout | from_json).records | length == 0 and (mail_reconcilers_run.stdout | from_json).changed is sameas true
+
+# Runs nothing (/bin/true): it reports the change a real run would make, so the plan is not read as
+# no changes. It carries the program's environment and no_log, as every task that runs a program does.
+- name: The sites signing key is not made yet
+  ansible.builtin.command:
+    argv: [/bin/true]
+  environment: '{{ mail_reconcilers_program_environment }}'
+  changed_when: true
+  failed_when: false
+  check_mode: false
+  no_log: true
+  when: mail_reconcilers_plan_ready and mail_reconcilers_run.rc == 0 and mail_reconcilers_run.stdout is match('(?s)\\s*\\{.*\\}\\s*\\Z') and (mail_reconcilers_run.stdout | from_json).records | length == 0 and (mail_reconcilers_run.stdout | from_json).changed is sameas true
+
+# Exit 2: the program refused. The plan fails, with the program's own refusal lines.
+- name: Refuse the plan when the program refused
+  ansible.builtin.fail:
+    msg: >-
+      REFUSED: the sites_key plan was refused by the program (exit 2), so the plan fails. Its refusal
+      lines: {{ mail_reconcilers_shown_lines }}
+  when: mail_reconcilers_plan_ready and mail_reconcilers_run.rc == 2
+
+# Exit 1: the API was not reached. The plan does not fail: an apply may be the very thing that
+# brings the mail server up again, and a failed plan would block it. The plan shows the line.
+- name: Show that the API was not reached, without failing the plan
+  ansible.builtin.debug:
+    msg: 'sites_key: the Stalwart API was not reached, so the DNS line is not shown: {{ mail_reconcilers_shown_lines }}'
+  when: mail_reconcilers_plan_ready and mail_reconcilers_run.rc == 1
+
+# A plan whose read did not happen must not look clean. This reports a change under a fixed name, so
+# the log names it; it runs nothing (/bin/true) and fails nothing.
+- name: The sites signing key could not be read
+  ansible.builtin.command:
+    argv: [/bin/true]
+  environment: '{{ mail_reconcilers_program_environment }}'
+  changed_when: true
+  failed_when: false
+  check_mode: false
+  no_log: true
+  when: (not mail_reconcilers_plan_ready) or (mail_reconcilers_run.rc == 1)
+
+# Any other answer from the program is not one the plan understands, so the plan fails.
+- name: Refuse an answer from the program that the plan does not understand
+  ansible.builtin.fail:
+    msg: 'REFUSED: the sites_key plan did not get an answer it understands (exit {{ mail_reconcilers_run.rc }}). Its output is withheld.'
+  when: mail_reconcilers_plan_ready and not (mail_reconcilers_run.rc in [1, 2] or (mail_reconcilers_run.rc == 0 and mail_reconcilers_run.stdout is match('(?s)\\s*\\{.*\\}\\s*\\Z') and ((mail_reconcilers_run.stdout | from_json).records | length == 1 or ((mail_reconcilers_run.stdout | from_json).records | length == 0 and (mail_reconcilers_run.stdout | from_json).changed is sameas true))))

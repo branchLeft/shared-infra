@@ -140,7 +140,8 @@ only. It places the programs, and runs the two switches that `owner_vars/mx1.yml
 sites sending domain's DKIM key (on) and the collector (off). The gated pull's step allow-list holds
 only the control plane's three steps, and that file holds only the two switches, so no step of this
 role can be requested through the pull. The hand procedure in the mail runbooks is unchanged, and so is the
-owner's merge of any change to this role. A run that touches mx1 is the owner's to approve.
+owner's merge of any change to this role. A run that touches mx1 is the owner's to approve. The sites key's DNS line is seen in two places: in the plan
+of the next release, and in the daily drift check, on the run's summary page, after the apply that makes the key.
 
 ## How to change it safely
 

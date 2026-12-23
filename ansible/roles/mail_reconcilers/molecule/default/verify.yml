@@ -471,36 +471,111 @@
             quiet: true
             fail_msg: The second sites_key run changed something, wrote, or did not print the same DNS line.
 
-        - name: Reset with no domain, and run a plain check-mode apply with sites_key on
+        - name: Reset with the sites domain and its key present, and run a plain check-mode apply
           ansible.builtin.include_tasks: tasks/reset.yml
           vars:
             reset_files: '{{ verify_file_sets.admin }}'
-            reset_state: '{{ verify_states.none }}'
+            reset_state: '{{ verify_states.sites }}'
 
-        - name: Run a plain check-mode apply with sites_key on
+        - name: Run a plain check-mode apply with the key present
           ansible.builtin.include_tasks: tasks/plain.yml
           vars:
-            plain_name: sites_key on in check mode
+            plain_name: sites_key on in check mode, key present
             plain_extra: { mail_reconcilers_sites_key_enabled: true, mail_reconcilers_collector_enabled: false }
             plain_check: true
 
         - name: Read the stand-in's calls
           ansible.builtin.include_tasks: tasks/calls.yml
 
-        - name: Look at the state after the check-mode run
+        - name: Assert the plan with the key present only read, showed the DNS line, and changed nothing
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - mail_reconcilers_verify_calls | length == 2
+              - mail_reconcilers_verify_calls | map(attribute='jmap') | select('search', '/set$') | list | length == 0
+              - "(mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr) | regex_findall('DNS LINE TO PUBLISH: ') | length == 1"
+              - verify_sites_line in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)
+              - "'changed=0' in mail_reconcilers_verify_plain.stdout"
+              - "'The sites signing key' not in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)"
+            quiet: true
+            fail_msg: The plan with the key present made a write, showed no DNS line, or reported a change.
+
+        - name: Reset with no domain, and run a plain check-mode apply with the key absent
+          ansible.builtin.include_tasks: tasks/reset.yml
+          vars:
+            reset_files: '{{ verify_file_sets.admin }}'
+            reset_state: '{{ verify_states.none }}'
+
+        - name: Run a plain check-mode apply with the key absent
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: sites_key on in check mode, key absent
+            plain_extra: { mail_reconcilers_sites_key_enabled: true, mail_reconcilers_collector_enabled: false }
+            plain_check: true
+
+        - name: Read the stand-in's calls
+          ansible.builtin.include_tasks: tasks/calls.yml
+
+        - name: Look at the state after the plan with the key absent
           ansible.builtin.slurp:
             src: /var/tmp/stand-in/state.json
           register: mail_reconcilers_verify_check_state
 
-        - name: Assert check mode made no call, wrote nothing, and said what a real run would do
+        - name: Assert the plan with the key absent only read, left the state empty, and reported a change
           ansible.builtin.assert:
             that:
               - mail_reconcilers_verify_plain.rc == 0
-              - mail_reconcilers_verify_calls | length == 0
+              - mail_reconcilers_verify_calls | length == 2
+              - mail_reconcilers_verify_calls | map(attribute='jmap') | select('search', '/set$') | list | length == 0
               - (mail_reconcilers_verify_check_state.content | ansible.builtin.b64decode | from_json) == {}
+              - "'DNS LINE TO PUBLISH' not in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)"
               - "'sites_key: a real run would make' in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)"
+              - "'changed=0' not in mail_reconcilers_verify_plain.stdout"
+              - "'TASK [The sites signing key is not made yet]' in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)"
             quiet: true
-            fail_msg: Check mode with sites_key on made a call, wrote state, or did not say what a real run would do.
+            fail_msg: The plan with the key absent wrote, printed a DNS line, said nothing a real run would make, or reported no change.
+
+        - name: Reset with no domain, and make the stand-in answer every request with a 500
+          ansible.builtin.include_tasks: tasks/reset.yml
+          vars:
+            reset_files: '{{ verify_file_sets.admin }}'
+            reset_state: '{{ verify_states.none }}'
+
+        - name: Make the stand-in answer every request with a 500 for the plan
+          ansible.builtin.copy:
+            content: 'unavailable'
+            dest: /var/tmp/stand-in/fail
+            owner: root
+            group: root
+            mode: '0644'
+
+        - name: Run a plain check-mode apply while the API fails
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: sites_key plan while the API fails
+            plain_extra: { mail_reconcilers_sites_key_enabled: true, mail_reconcilers_collector_enabled: false }
+            plain_check: true
+
+        - name: Read the stand-in's calls
+          ansible.builtin.include_tasks: tasks/calls.yml
+
+        - name: Look for a call to docker
+          ansible.builtin.stat:
+            path: /var/tmp/stand-in/docker.calls
+          register: mail_reconcilers_verify_plan_docker
+
+        - name: Assert the plan does not fail when the API is not reached, shows the line, and writes nothing
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - verify_texts.unreachable in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)
+              - mail_reconcilers_verify_calls | length == 1
+              - mail_reconcilers_verify_calls[0].jmap == 'x:Domain/get'
+              - not mail_reconcilers_verify_plan_docker.stat.exists
+              - "'TASK [The sites signing key could not be read]' in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)"
+              - "'changed=0' not in mail_reconcilers_verify_plain.stdout"
+            quiet: true
+            fail_msg: A plan whose API was not reached failed, wrote, called docker, did not show the program's line, or read as clean.
 
         - name: Reset with the sites domain and its key present, and make the stand-in refuse every request
           ansible.builtin.include_tasks: tasks/reset.yml
@@ -611,6 +686,40 @@
               - not mail_reconcilers_verify_owed.stat.exists
             quiet: true
             fail_msg: A good collector run left the restart-owed marker behind.
+
+        # Last in the block: the placed program is changed on purpose, so nothing after it may run it.
+        - name: Reset with the key present, for a placed program altered by one byte
+          ansible.builtin.include_tasks: tasks/reset.yml
+          vars:
+            reset_files: '{{ verify_file_sets.admin }}'
+            reset_state: '{{ verify_states.sites }}'
+
+        - name: Alter the placed sites program by one line, which is more than one byte
+          ansible.builtin.lineinfile:
+            path: '{{ verify_dir }}/provision_sending_domain.py'
+            line: '# altered for a test'
+            insertafter: EOF
+
+        - name: Run a plain check-mode apply with the altered program
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: sites_key plan with an altered program
+            plain_extra: { mail_reconcilers_sites_key_enabled: true, mail_reconcilers_collector_enabled: false }
+            plain_check: true
+
+        - name: Read the stand-in's calls
+          ansible.builtin.include_tasks: tasks/calls.yml
+
+        - name: Assert the plan did not read mx1 with an altered program
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - mail_reconcilers_verify_calls | length == 0
+              - "'sites_key: not read, because the program or the credential file is not in place yet' in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)"
+              - "'TASK [The sites signing key could not be read]' in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)"
+              - "'changed=0' not in mail_reconcilers_verify_plain.stdout"
+            quiet: true
+            fail_msg: A plan read mx1 with a program that is not the repository's, did not say it did not read, or read as clean.
 
     # 7. A failing call's body, which the programs echo, reaches no output.
     - name: The leak control

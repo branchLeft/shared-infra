@@ -469,5 +469,83 @@ class MainTests(unittest.TestCase):
         self.assertIn("could not reach", err)
 
 
+class ReadOnlyTests(unittest.TestCase):
+    def test_absent_domain_is_planned_and_nothing_is_written_or_generated(self):
+        fake = FakeStalwart()
+        with _against(fake) as gen:
+            plan, records = psd.reconcile("demo.example", "bl", dkim_only=False, read_only=True)
+        self.assertFalse(plan.is_noop)
+        self.assertEqual(records, [])
+        self.assertEqual(fake.writes(), [])
+        self.assertEqual((fake.domains, fake.keys), ([], []))
+        gen.assert_not_called()
+
+    def test_domain_without_its_key_is_planned_and_nothing_is_written_or_generated(self):
+        fake = FakeStalwart(domains=[_domain("a", "demo.example")])
+        with _against(fake) as gen:
+            plan, records = psd.reconcile("demo.example", "bl", dkim_only=True, read_only=True)
+        self.assertTrue(plan.create_key and not plan.create_domain)
+        self.assertEqual(records, [])
+        self.assertEqual(fake.writes(), [])
+        gen.assert_not_called()
+
+    def test_present_key_gives_its_record_and_writes_nothing(self):
+        fake = FakeStalwart(domains=[_domain("a", "demo.example")], keys=[_key("k", "a", "bl")])
+        with _against(fake) as gen:
+            plan, records = psd.reconcile("demo.example", "bl", dkim_only=True, read_only=True)
+        self.assertTrue(plan.is_noop)
+        self.assertEqual([r["name"] for r in records], ["bl._domainkey.demo.example"])
+        self.assertEqual(fake.writes(), [])
+        gen.assert_not_called()
+
+    def test_a_refusal_is_still_a_refusal(self):
+        fake = FakeStalwart(domains=[_domain("a", "main.example", "Automatic")])
+        with _against(fake) as gen, self.assertRaises(Refused):
+            psd.reconcile("main.example", "bl", dkim_only=False, read_only=True)
+        self.assertEqual(fake.writes(), [])
+        gen.assert_not_called()
+
+
+class ReadOnlyMainTests(unittest.TestCase):
+    def _run(self, argv, fake):
+        out, err = io.StringIO(), io.StringIO()
+        with _against(fake), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = psd.main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_read_only_json_for_a_missing_key_is_changed_with_no_records(self):
+        fake = FakeStalwart()
+        code, out, _ = self._run(["demo.example", "--read-only", "--json"], fake)
+        self.assertEqual(code, 0)
+        parsed = json.loads(out)
+        self.assertEqual((parsed["changed"], parsed["records"]), (True, []))
+        self.assertEqual(fake.writes(), [])
+
+    def test_read_only_text_says_would_create(self):
+        code, out, _ = self._run(["demo.example", "--read-only"], FakeStalwart())
+        self.assertEqual(code, 0)
+        self.assertIn("would create the domain and its DKIM key", out)
+        self.assertNotIn("3600 IN", out, "a read-only run publishes no record it has not made")
+
+    def test_read_only_refusal_exits_2(self):
+        fake = FakeStalwart(domains=[_domain("a", "main.example", "Automatic")])
+        code, out, err = self._run(["main.example", "--read-only"], fake)
+        self.assertEqual(code, 2)
+        self.assertIn("refused, nothing written", err)
+        self.assertEqual(out, "")
+
+    def test_read_only_unreachable_api_exits_1(self):
+        def unreachable(auth, calls):
+            raise urllib.error.URLError("refused")
+
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(psd, "_jmap", unreachable), mock.patch.object(
+            psd, "_load_credentials", return_value=("admin", "x")
+        ), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = psd.main(["demo.example", "--read-only"])
+        self.assertEqual(code, 1)
+        self.assertIn("could not reach", err.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
