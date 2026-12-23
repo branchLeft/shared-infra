@@ -194,5 +194,119 @@ class CheckModeTests(KeyTestCase):
         self.assertEqual(0o600, stat.S_IMODE(self.path.stat().st_mode), "check mode must not chmod")
 
 
+OTHER_KEY = b"o" * 32
+
+
+class StoppedAfterLinkTests(KeyTestCase):
+    """A run stopped between the link and the removal of its own temporary name."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.making = self.directory / "broker-signing-key.making"
+
+    def test_the_next_run_removes_the_key_own_second_name_and_keeps_the_key(self) -> None:
+        first = self.make()
+        before = self.path.read_bytes()
+        mode = stat.S_IMODE(self.path.stat().st_mode)
+        os.link(self.path, self.making)
+        try:
+            result = self.make()
+        except lifecycle_key.KeyRefusedError as exc:
+            self.fail(
+                f"a stopped run's own second name was refused ({exc.code}): the module must "
+                "remove its temporary name when it is the key's inode, not refuse the key"
+            )
+        self.assertEqual("cleaned", result.state)
+        self.assertTrue(result.changed)
+        self.assertEqual(first.public_hex, result.public_hex)
+        self.assertFalse(self.making.exists(), "the key's own second name must be removed")
+        self.assertEqual(1, self.path.stat().st_nlink, "the key must end with one name")
+        self.assertEqual(before, self.path.read_bytes(), "the key's bytes must not be rewritten")
+        self.assertEqual(mode, stat.S_IMODE(self.path.stat().st_mode))
+
+    def test_check_mode_says_what_it_would_remove_and_removes_nothing(self) -> None:
+        self.make()
+        os.link(self.path, self.making)
+        try:
+            result = self.make(check_mode=True)
+        except lifecycle_key.KeyRefusedError as exc:
+            self.fail(
+                f"check mode refused a stopped run's own second name ({exc.code}): it must "
+                "report the clean-up it would make"
+            )
+        self.assertEqual("would-clean", result.state)
+        self.assertTrue(result.changed)
+        self.assertTrue(self.making.exists(), "check mode must not remove the second name")
+        self.assertEqual(2, self.path.stat().st_nlink, "check mode must not change the links")
+
+    def test_a_foreign_second_name_beside_the_leftover_is_still_refused(self) -> None:
+        self.make()
+        other = self.directory / "other"
+        os.link(self.path, self.making)
+        os.link(self.path, other)
+        try:
+            self.make()
+        except lifecycle_key.KeyRefusedError as exc:
+            self.assertEqual("link", exc.code)
+            self.assertNotIn(str(self.directory), str(exc), "a refusal must show no path")
+        else:
+            self.fail("a key with three names must be refused: a foreign second name is kept out")
+        self.assertTrue(self.making.exists() and other.exists(), "a refused key changes nothing")
+
+    def test_a_temporary_name_with_another_inode_beside_a_key_is_removed(self) -> None:
+        self.make()
+        before = self.path.read_bytes()
+        self.making.write_bytes(b"stale")
+        result = self.make()
+        self.assertEqual("cleaned", result.state)
+        self.assertFalse(self.making.exists(), "a leftover temporary file must be removed")
+        self.assertEqual(before, self.path.read_bytes())
+
+    def test_a_temporary_link_beside_a_key_is_removed_and_its_target_is_untouched(self) -> None:
+        self.make()
+        target = self.directory / "target"
+        target.write_bytes(b"target")
+        os.symlink(target, self.making)
+        result = self.make()
+        self.assertEqual("cleaned", result.state)
+        self.assertFalse(os.path.lexists(self.making), "the temporary link must be removed")
+        self.assertEqual(b"target", target.read_bytes(), "the link's target must not be followed")
+
+
+class GuardTests(KeyTestCase):
+    def test_a_key_that_appears_during_the_run_is_never_overwritten(self) -> None:
+        def appear(seed: bytes) -> str:
+            self.path.write_bytes(OTHER_KEY)
+            return "ab" * 32
+
+        with mock.patch.object(lifecycle_key, "_public_hex", side_effect=appear):
+            try:
+                self.make()
+            except lifecycle_key.KeyRefusedError as exc:
+                self.assertEqual("already-there", exc.code)
+            else:
+                self.fail(
+                    "a key that appeared meanwhile was replaced: the link must refuse an existing "
+                    "file, where a rename would overwrite it"
+                )
+        self.assertEqual(OTHER_KEY, self.path.read_bytes(), "the key that appeared is unchanged")
+
+    def test_a_failed_public_half_leaves_no_key_and_no_second_name(self) -> None:
+        failure = lifecycle_key.KeyRefusedError("openssl-failed")
+        with mock.patch.object(lifecycle_key, "_public_hex", side_effect=failure):
+            try:
+                self.make()
+            except lifecycle_key.KeyRefusedError as exc:
+                self.assertEqual("openssl-failed", exc.code)
+            else:
+                self.fail("a failed public half must be refused")
+        self.assertFalse(
+            self.path.exists(),
+            "a key was linked before its public half was computed: the public half must come "
+            "before the link, so a failure leaves no key without it",
+        )
+        self.assertEqual([], list(self.directory.iterdir()), "no temporary name may remain")
+
+
 if __name__ == "__main__":
     unittest.main()

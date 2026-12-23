@@ -7,7 +7,10 @@ public half is returned, as 64 lower-case hex digits, and the role publishes it 
 
 Present: the bytes are never rewritten. A link, a file that is not a regular file, or a size other
 than 32 is refused with a fixed code and nothing is changed. Its owner and mode are corrected when
-they differ from the worker's uid and the given group at mode 0400.
+they differ from the worker's uid and the given group at mode 0400. A stopped earlier run may have
+left the temporary name beside the key: when that name is the key's own second name (the same inode,
+two names in all) it is removed; any other temporary name is removed as a leftover, by name and
+without following it. Any other second name of the key is refused.
 
 Check mode writes nothing. The seed is handed to ``openssl`` on standard input only, so it is never
 in an argument, an environment variable, a message or the result.
@@ -68,7 +71,8 @@ EXAMPLES = r"""
 
 RETURN = r"""
 state:
-  description: Whether the key was made, kept, or would be made in check mode.
+  description: Whether the key was made, kept, cleaned (a leftover temporary name removed), or would
+      be made or cleaned in check mode.
   returned: always
   type: str
   sample: made
@@ -77,7 +81,8 @@ public_hex:
   returned: always
   type: str
 changed:
-  description: Whether the key was made, or its owner or mode corrected.
+  description: Whether the key was made, its owner or mode corrected, or a leftover temporary name
+      removed.
   returned: always
   type: bool
 """
@@ -146,11 +151,35 @@ def _public_hex(seed: bytes) -> str:
     return completed.stdout[-KEY_BYTES:].hex()
 
 
-def _read_seed(path: str) -> bytes:
+def _temporary_path(path: str) -> str:
+    return os.path.join(os.path.dirname(path), os.path.basename(path) + TEMPORARY_SUFFIX)
+
+
+def _is_temporary_name_of(path: str, info: os.stat_result) -> bool:
+    """Whether the temporary name is a regular file with the key's device and inode.
+
+    The name is opened without following a link and without blocking on a pipe; a link, a missing
+    name or anything else is not the key's second name.
+    """
+    try:
+        fd = os.open(_temporary_path(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return False
+    try:
+        other = os.fstat(fd)
+    finally:
+        os.close(fd)
+    return (
+        stat.S_ISREG(other.st_mode) and other.st_dev == info.st_dev and other.st_ino == info.st_ino
+    )
+
+
+def _read_seed(path: str, expected: os.stat_result) -> bytes:
     """The 32 bytes of a regular file, opened without following a link and checked after opening.
 
     Raises:
-        KeyRefusedError: when the file is a link, not regular, or not 32 bytes.
+        KeyRefusedError: when the file is a link, not regular, not the expected file, or not
+            32 bytes.
     """
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
@@ -160,7 +189,11 @@ def _read_seed(path: str) -> bytes:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
             raise KeyRefusedError("not-regular")
-        if info.st_nlink != 1:
+        if (info.st_dev, info.st_ino, info.st_nlink) != (
+            expected.st_dev,
+            expected.st_ino,
+            expected.st_nlink,
+        ):
             raise KeyRefusedError("link")
         seed = _read_exact(fd)
     finally:
@@ -194,7 +227,7 @@ def _make(path: str, uid: int, gid: int, check_mode: bool) -> KeyResult:
     if check_mode:
         return KeyResult("would-make", "", True)
     directory = os.path.dirname(path)
-    temporary = os.path.join(directory, os.path.basename(path) + TEMPORARY_SUFFIX)
+    temporary = _temporary_path(path)
     # A stopped earlier run may have left its temporary file; only that fixed name is removed.
     _remove_quietly(temporary)
     seed = os.urandom(KEY_BYTES)
@@ -221,19 +254,32 @@ def _make(path: str, uid: int, gid: int, check_mode: bool) -> KeyResult:
 def _keep(path: str, info: os.stat_result, uid: int, gid: int, check_mode: bool) -> KeyResult:
     """Keep the existing key's bytes; correct its owner and mode when they differ.
 
+    A temporary name beside the key is removed after the public half is read: the key's own
+    second name left by a stopped run, or any other leftover at that name, by name and unfollowed.
+
     Raises:
         KeyRefusedError: when the file is refused, or openssl does not answer.
     """
+    temporary = _temporary_path(path)
+    leftover = os.path.lexists(temporary)
     corrected = stat.S_IMODE(info.st_mode) != KEY_MODE or info.st_uid != uid or info.st_gid != gid
-    public = _public_hex(_read_seed(path))
-    if corrected and not check_mode:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-        try:
-            os.fchown(fd, uid, gid)
-            os.fchmod(fd, KEY_MODE)
-        finally:
-            os.close(fd)
-    return KeyResult("kept", public, corrected)
+    public = _public_hex(_read_seed(path, info))
+    if not check_mode:
+        if corrected:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+            try:
+                os.fchown(fd, uid, gid)
+                os.fchmod(fd, KEY_MODE)
+            finally:
+                os.close(fd)
+        if leftover:
+            _remove_quietly(temporary)
+            _sync_directory(os.path.dirname(path))
+    if leftover:
+        state = "would-clean" if check_mode else "cleaned"
+    else:
+        state = "kept"
+    return KeyResult(state, public, corrected or leftover)
 
 
 def ensure_key(path: str, uid: int, gid: int, check_mode: bool) -> KeyResult:
@@ -253,7 +299,11 @@ def ensure_key(path: str, uid: int, gid: int, check_mode: bool) -> KeyResult:
         raise KeyRefusedError("link")
     if not stat.S_ISREG(info.st_mode):
         raise KeyRefusedError("not-regular")
-    if info.st_nlink != 1:
+    if info.st_nlink == 2:
+        # Two names are allowed only when the second is the module's own temporary name.
+        if not _is_temporary_name_of(path, info):
+            raise KeyRefusedError("link")
+    elif info.st_nlink != 1:
         raise KeyRefusedError("link")
     if info.st_size != KEY_BYTES:
         raise KeyRefusedError("size")
