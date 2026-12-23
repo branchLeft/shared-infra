@@ -2,10 +2,10 @@
 """Run one command on a pseudo-terminal, typing each line of standard input as a person would.
 
 The Molecule scenario uses it for the owner's sealing commands, which read each value from a
-terminal and refuse a paste of several lines. Each line is typed after a pause, so the program sees
-one line at a time. The command's standard output and error pass through, and the exit status is the
-command's. What the terminal itself echoes, which is where a typed value would show, is written to
-the --screen file.
+terminal, refuse a paste of several lines, and throw away what was typed before their prompt. So a
+line is typed only when the command has said something new and is quiet again. The command's
+standard output and error pass through, and the exit status is the command's. What the terminal
+itself echoes, which is where a typed value would show, is written to the --screen file.
 
     python3 seal_on_terminal.py --screen FILE COMMAND [ARG ...]   (lines to type on standard input)
 """
@@ -17,14 +17,46 @@ import pty
 import select
 import subprocess  # noqa: S404
 import sys
+import threading
 import time
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Final
+from typing import IO, Final
 
-# Longer than the program's paste wait (0.3 s), so each line is taken as typed, never as a paste.
-PAUSE_SECONDS: Final = 1.5
+# Quiet for longer than the program's paste wait (0.3 s), so each line is taken as typed.
+QUIET_SECONDS: Final = 1.0
+# How long to wait for the command to say something. Some commands take a line and say nothing.
+PROMPT_SECONDS: Final = 20.0
+# How long the command may take to end after the last line.
+END_SECONDS: Final = 60.0
 SCREEN_FLAG: Final = "--screen"
+
+
+class Output(threading.Thread):
+    """One output stream of the command, read as it comes."""
+
+    def __init__(self, stream: IO[bytes]) -> None:
+        super().__init__(daemon=True)
+        self.stream, self.seen = stream, b""
+        self.start()
+
+    def run(self) -> None:
+        while chunk := os.read(self.stream.fileno(), 65536):
+            self.seen += chunk
+
+
+def wait_for_prompt(outputs: Sequence[Output], said_before: int) -> int:
+    """Wait until the command has said something new and is quiet; return how much it has said."""
+    end = time.monotonic() + PROMPT_SECONDS
+    said, since = said_before, time.monotonic()
+    while time.monotonic() < end:
+        now = sum(len(output.seen) for output in outputs)
+        if now != said:
+            said, since = now, time.monotonic()
+        elif said > said_before and time.monotonic() - since > QUIET_SECONDS:
+            break
+        time.sleep(0.05)
+    return said
 
 
 def screen_for(master: int, seconds: float) -> bytes:
@@ -61,17 +93,27 @@ def main(argv: Sequence[str]) -> int:
         )
     finally:
         os.close(slave)
-    time.sleep(PAUSE_SECONDS)
-    screen = b""
+    if process.stdout is None or process.stderr is None:
+        raise SystemExit(__doc__)
+    outputs = [Output(process.stdout), Output(process.stderr)]
+    screen, said = b"", 0
     for line in lines:
+        said = wait_for_prompt(outputs, said)
         os.write(master, line.encode("utf-8") + b"\n")
-        time.sleep(PAUSE_SECONDS)
         screen += screen_for(master, 0.2)
-    out, err = process.communicate()
+    try:
+        process.wait(END_SECONDS)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+        sys.stderr.write("seal_on_terminal: the command still waited for input, and was stopped\n")
+    for output in outputs:
+        output.join(5)
+    screen += screen_for(master, 0.2)
     os.close(master)
     screen_file.write_bytes(screen)
-    sys.stdout.buffer.write(out)
-    sys.stderr.buffer.write(err)
+    sys.stdout.buffer.write(outputs[0].seen)
+    sys.stderr.buffer.write(outputs[1].seen)
     return int(process.returncode)
 
 
