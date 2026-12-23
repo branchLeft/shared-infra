@@ -83,6 +83,10 @@
     daemon_reload: true
   when: not ansible_check_mode and tenants_paths_unit.changed
 
+# Before the rows are written, the installed rows the switch no longer names are turned off.
+- name: Turn off each installed row the switch does not name
+  ansible.builtin.include_tasks: _ops1_remove.yml
+
 - name: Write each enabled row's ssh config and start its instance
   ansible.builtin.include_tasks: _ops1_row.yml
   loop: '{{ tenants_paths_targets | selectattr("name", "in", tenants_paths_enabled) | list }}'

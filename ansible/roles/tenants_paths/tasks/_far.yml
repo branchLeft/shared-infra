@@ -7,12 +7,59 @@
   ansible.builtin.set_fact:
     tenants_paths_far_rows: '{{ tenants_paths_targets | selectattr("far_host", "equalto", enrolled_host) | rejectattr("public_key", "equalto", "") | list }}'
 
+- name: Look up the path account
+  ansible.builtin.include_tasks: _account_lookup.yml
+
+# Kept in memory, not on disk: a rollback writes these back byte for byte.
+- name: Look for the current sshd drop-in and authorized keys
+  ansible.builtin.stat:
+    path: '{{ item }}'
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  loop:
+    - '{{ tenants_paths_sshd_dropin }}'
+    - '{{ tenants_paths_authorized_keys_file }}'
+  register: tenants_paths_before
+  check_mode: false
+
+- name: Keep the current sshd drop-in and authorized keys for a rollback
+  ansible.builtin.slurp:
+    src: '{{ item.item }}'
+  loop: '{{ tenants_paths_before.results }}'
+  loop_control:
+    label: '{{ item.item }}'
+  when: item.stat.exists
+  register: tenants_paths_prev
+  no_log: true
+  check_mode: false
+
+- name: Look for the directory of the authorized keys
+  ansible.builtin.stat:
+    path: '{{ tenants_paths_authorized_keys_dir }}'
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: tenants_paths_keys_dir_stat
+  check_mode: false
+
+- name: Note whether this half is installed
+  ansible.builtin.set_fact:
+    tenants_paths_far_installed: >-
+      {{ tenants_paths_passwd.rc == 0
+         or tenants_paths_keys_dir_stat.stat.exists
+         or (tenants_paths_before.results | selectattr('stat.exists') | list | length > 0) }}
+
 - name: Report that the far half waits for a row's public key
   ansible.builtin.debug:
     msg: >-
       tenants_paths waiting: no row of this far host has a public_key, so no account, key line or sshd
       drop-in is installed.
-  when: tenants_paths_far_rows | length == 0
+  when: tenants_paths_far_rows | length == 0 and not (tenants_paths_far_installed | bool)
+
+- name: Take down the far host's half when no row of it has a public key any more
+  ansible.builtin.include_tasks: _far_teardown.yml
+  when: tenants_paths_far_rows | length == 0 and tenants_paths_far_installed | bool
 
 - name: Install the far host's half
   when: tenants_paths_far_rows | length > 0
@@ -51,30 +98,6 @@
           - tenants_paths_dropin_dir.stat.exists and tenants_paths_dropin_dir.stat.isdir
         quiet: true
         fail_msg: The sshd drop-in directory is missing. Is OpenSSH installed on this host?
-
-    # Kept in memory, not on disk: a rollback writes these back byte for byte.
-    - name: Look for the current sshd drop-in and authorized keys
-      ansible.builtin.stat:
-        path: '{{ item }}'
-        get_checksum: false
-        get_mime: false
-        get_attributes: false
-      loop:
-        - '{{ tenants_paths_sshd_dropin }}'
-        - '{{ tenants_paths_authorized_keys_file }}'
-      register: tenants_paths_before
-      check_mode: false
-
-    - name: Keep the current sshd drop-in and authorized keys for a rollback
-      ansible.builtin.slurp:
-        src: '{{ item.item }}'
-      loop: '{{ tenants_paths_before.results }}'
-      loop_control:
-        label: '{{ item.item }}'
-      when: item.stat.exists
-      register: tenants_paths_prev
-      no_log: true
-      check_mode: false
 
     - name: Write the authorized keys and the sshd drop-in, then check and reload sshd
       block:
