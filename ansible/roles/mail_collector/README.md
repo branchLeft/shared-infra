@@ -87,6 +87,11 @@ stops before anything changes. Once a demo host is in `mail_collector_hosts` it 
 run stops (The drain list): a demo host named with its mail silently held would look live and send
 nothing.
 
+The image must be one that reads `identity` of kind `sites` before a `tenant` host goes in the drain
+list. An older image skips such a host and logs `descriptor_tenant_identity_missing`: the host's mail
+waits there unsent, sign-in links included, while the heartbeat stays green if another host is
+drained.
+
 The sending target is an input, not something the role decides. The owner sets these in a later
 change, to the digest the collector's image workflow printed and attested.
 
@@ -104,12 +109,12 @@ The collector drains the hosts its descriptor directory names and no others, and
 a host. `mail_collector_hosts` is that list. Each entry holds three public keys, and a tenant entry
 also holds `identity`:
 
-| Key           | Meaning                                                                                  |
-| ------------- | ---------------------------------------------------------------------------------------- |
-| `slug`        | The host's name: lowercase letters, digits and hyphens, unique in the list               |
-| `kind`        | `demo` or `tenant`                                                                       |
-| `app_host_ip` | The private IPv4 address the collector dials (10/8, 172.16/12, 192.168/16)               |
-| `identity`    | `sites`: required on `tenant`, refused on `demo`                                         |
+| Key           | Meaning                                                                    |
+| ------------- | -------------------------------------------------------------------------- |
+| `slug`        | The host's name: lowercase letters, digits and hyphens, unique in the list |
+| `kind`        | `demo` or `tenant`                                                         |
+| `app_host_ip` | The private IPv4 address the collector dials (10/8, 172.16/12, 192.168/16) |
+| `identity`    | `sites`: required on `tenant`, refused on `demo`                           |
 
 For each entry the role writes `<slug>.json` (root's, `0644`) holding `slug`, `kind`, `appHostIp` and
 `expiresAt`, which is always `null`: a host leaves the drain list by leaving this list, not by a
