@@ -218,9 +218,22 @@ LOCKOUT_DIRECTORIES = tuple(
     )
 )
 
-# The files in ansible/checks that decide a release, a host, a never-return, go-live or an approval,
-# or are the proof or tests of one (kind (i) in CODEOWNERS). Each must be owned.
+# The files in ansible/checks that decide a release, a host, a never-return, go-live, an approval,
+# or whether a gate lets a check pass, or are the proof or tests of one (kind (i) in CODEOWNERS).
+# Each must be owned. Removing one owner line turns the test red for that file.
 DECIDER_PATHS = [
+    "ansible/checks/check_secret_no_log.py",
+    "ansible/checks/secret_no_log_baseline.yml",
+    "ansible/checks/check_tunnel_account_ancestors.py",
+    "ansible/checks/run_check_tests.py",
+    "ansible/checks/run_role_unit_tests.py",
+    "ansible/checks/shard_results.py",
+    "ansible/checks/shard_results_fixture.json",
+    "ansible/checks/test_check_secret_no_log.py",
+    "ansible/checks/test_check_tunnel_account_ancestors.py",
+    "ansible/checks/test_run_check_tests.py",
+    "ansible/checks/test_run_role_unit_tests.py",
+    "ansible/checks/test_shard_results.py",
     "ansible/checks/release_steps.py",
     "ansible/checks/release_cut.py",
     "ansible/checks/release_gate.py",
@@ -258,19 +271,14 @@ DECIDER_PATHS = [
     "ansible/checks/test_merge_group_proof.py",
 ]
 
-# Files in ansible/checks that decide nothing: lints, runners, per-host baselines and their tests.
-# Released with the rest of the directory (the Markdown too).
+# Files in ansible/checks that decide nothing: lints, per-host lists and tests of them. Released
+# with the rest of the directory (the Markdown too).
 KEPT_CHECKS_PATHS = [
-    "ansible/checks/check_secret_no_log.py",
-    "ansible/checks/secret_no_log_baseline.yml",
-    "ansible/checks/test_check_secret_no_log.py",
     "ansible/checks/check_required_inputs.py",
     "ansible/checks/offline_render.py",
     "ansible/checks/sabotage_offline_render.py",
-    "ansible/checks/run_check_tests.py",
     "ansible/checks/hand_installers.yml",
     "ansible/checks/deploy_tooling_vars.py",
-    "ansible/checks/shard_results.py",
     "ansible/checks/daily_red_issue.py",
     "ansible/checks/test_edge_single_home.py",
     "ansible/checks/test_plan_output_size.py",
@@ -518,7 +526,7 @@ class CodeownersTests(unittest.TestCase):
         self.assert_owned(["ansible/checks/host_roles/a_new_host.yml"])
 
     def test_the_rest_of_ansible_checks_is_released(self) -> None:
-        # Tests, lints, runners and per-host baselines that decide nothing have no owner.
+        # Lints, per-host lists and their tests, which decide nothing, have no owner.
         self.assert_unowned(KEPT_CHECKS_PATHS)
         self.assert_unowned(["ansible/checks/check_a_new_lint.py"])
 
@@ -539,7 +547,13 @@ class CodeownersTests(unittest.TestCase):
         for workflow in DECIDER_WORKFLOWS:
             text = code_of((ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8"))
             seeds |= {m for m in CHECKS_RUN_BY_WORKFLOW.findall(text) if m in names}
-        self.assertGreaterEqual(len(seeds), len(DECIDER_PATHS) - 10)
+        # The walk starts from every owned program or list here; none listed may be missed.
+        listed = {
+            p.rsplit("/", 1)[-1]
+            for p in DECIDER_PATHS
+            if p.count("/") == 2 and not p.rsplit("/", 1)[-1].startswith("test_")
+        }
+        self.assertTrue(listed <= seeds, sorted(listed - seeds))
         reached = set(seeds)
         queue = sorted(seeds)
         while queue:

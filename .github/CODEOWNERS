@@ -22,8 +22,9 @@
 #   (i) The files in ansible/checks/ that decide a release: what a release contains, which host gets
 #       it, what is never returned automatically, whether go-live passes, who may approve, the
 #       lists those decisions read, and the sabotage proof and tests of any of them. Each is listed
-#       by name or by a glob of one family, below. The rest of the directory is tests, per-host
-#       lists, lints and runners that decide nothing: released, with its Markdown.
+#       by name or by a glob of one family, below. The verdicts of the gates (what a secret scan,
+#       a test runner or a shard count lets pass) are deciders too. The rest of the directory is
+#       lints, per-host lists and tests that decide nothing: released, with its Markdown.
 #       test_codeowners.py fails when a file that a decider imports or reads has no owner.
 # Lint, format, type and test configuration, the floors, the gate scripts outside ansible/checks/
 # and their tests, the guard tests, the apply-gate allowlists and all application and
@@ -63,6 +64,8 @@
 /ansible/checks/check_delivery.py                            @branchLeft/branchleft-admin
 /ansible/checks/check_enrolment.py                           @branchLeft/branchleft-admin
 /ansible/checks/check_pins.py                                @branchLeft/branchleft-admin
+/ansible/checks/check_secret_no_log.py                       @branchLeft/branchleft-admin
+/ansible/checks/check_tunnel_account_ancestors.py            @branchLeft/branchleft-admin
 /ansible/checks/ci_select.py                                 @branchLeft/branchleft-admin
 /ansible/checks/codeowners_match.py                          @branchLeft/branchleft-admin
 /ansible/checks/delivered_hosts.json                         @branchLeft/branchleft-admin
@@ -74,13 +77,20 @@
 /ansible/checks/release_*.py                                 @branchLeft/branchleft-admin
 /ansible/checks/return_never*                                @branchLeft/branchleft-admin
 /ansible/checks/risk_class*                                  @branchLeft/branchleft-admin
+/ansible/checks/run_check_tests.py                           @branchLeft/branchleft-admin
+/ansible/checks/run_role_unit_tests.py                       @branchLeft/branchleft-admin
 /ansible/checks/sabotage_risk_class.py                       @branchLeft/branchleft-admin
+/ansible/checks/secret_no_log_baseline.yml                   @branchLeft/branchleft-admin
+/ansible/checks/shard_results.py                             @branchLeft/branchleft-admin
+/ansible/checks/shard_results_fixture.json                   @branchLeft/branchleft-admin
 /ansible/checks/test_accepted_gaps.py                        @branchLeft/branchleft-admin
 /ansible/checks/test_blocking_shards.py                      @branchLeft/branchleft-admin
 /ansible/checks/test_check_delivery.py                       @branchLeft/branchleft-admin
 /ansible/checks/test_check_enrolment.py                      @branchLeft/branchleft-admin
 /ansible/checks/test_check_host_roles.py                     @branchLeft/branchleft-admin
 /ansible/checks/test_check_pins.py                           @branchLeft/branchleft-admin
+/ansible/checks/test_check_secret_no_log.py                  @branchLeft/branchleft-admin
+/ansible/checks/test_check_tunnel_account_ancestors.py       @branchLeft/branchleft-admin
 /ansible/checks/test_ci_gate_order.py                        @branchLeft/branchleft-admin
 /ansible/checks/test_ci_jump_hosts.py                        @branchLeft/branchleft-admin
 /ansible/checks/test_ci_jump_pins.py                         @branchLeft/branchleft-admin
@@ -105,6 +115,9 @@
 /ansible/checks/test_release_*.py                            @branchLeft/branchleft-admin
 /ansible/checks/test_return_never*.py                        @branchLeft/branchleft-admin
 /ansible/checks/test_risk_class*.py                          @branchLeft/branchleft-admin
+/ansible/checks/test_run_check_tests.py                      @branchLeft/branchleft-admin
+/ansible/checks/test_run_role_unit_tests.py                  @branchLeft/branchleft-admin
+/ansible/checks/test_shard_results.py                        @branchLeft/branchleft-admin
 /ansible/checks/test_spool_owner_vars.py                     @branchLeft/branchleft-admin
 /ansible/checks/test_sweego_receiver_wiring.py               @branchLeft/branchleft-admin
 /ansible/checks/test_tenant_onboarding_wiring.py             @branchLeft/branchleft-admin
