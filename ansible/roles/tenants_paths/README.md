@@ -33,7 +33,11 @@ whose unit ops1 runs, `[]` by default. A name that is no row is refused.
 
 `public_key` is public and empty until the far end is ready; empty means that far end holds no key line.
 `private_key_file` is required: the key's path on ops1, made by `tunnel_keys`. The role never reads it;
-it only checks that an enabled row's file is root's regular file and not a link.
+it only checks that an enabled row's file is root's regular file, not a link, and not readable or writable by
+group or others.
+
+The table is checked on every host before anything is written. Each row's `address` is a host of 10.20.1.0/24,
+its `port` a whole number from 1 to 65535 other than 22, and no two rows forward the same address and port.
 
 ## Requirements
 
@@ -67,14 +71,16 @@ next step run. A fresh host shows the account, the unit and the drop-in as chang
 
 ## What it changes on a host
 
-On ops1, for each enabled row: `/etc/systemd/system/branchleft-tenants-path@.service` (one template,
-root, 0644), `/etc/systemd/system/branchleft-tenants-path@NAME.service.d/own-key.conf` (names the row's key
-file for `LoadCredential`), `/etc/branchleft/tenants-paths/NAME.ssh_config` (root, group the path account,
-0640; holds the jump account's name, written with no login and no diff) and `NAME.known_hosts` (same
-ownership and mode), and the instance `branchleft-tenants-path@NAME.service`.
+On ops1: `/etc/branchleft/tenants-paths` (root, group the path account, 0750), and `/etc/systemd/system/branchleft-tenants-path@.service`
+(one template, root, 0644; it names no credential). For each enabled row: `/etc/systemd/system/branchleft-tenants-path@NAME.service.d/own-key.conf`
+(names the row's key file for `LoadCredential`), `/etc/branchleft/tenants-paths/NAME.ssh_config` (root, group the path
+account, 0640; holds the jump account's name, written with its output and diff hidden) and `NAME.known_hosts`
+(same ownership and mode), and the instance `branchleft-tenants-path@NAME.service`.
 
 On a far host, once a row has a public key: the path account (no login shell), `/etc/ssh/branchleft-tenants-path/authorized_keys`
-(root, 0644, one line per row) and `/etc/ssh/sshd_config.d/50-branchleft-tenants-path.conf`.
+(root, 0644, one line per row) and `/etc/ssh/sshd_config.d/50-branchleft-tenants-path.conf`. The previous files are kept in
+memory; if sshd refuses the new configuration or its read-back differs from what was written, they are put back and the run
+fails with `TENANTS_PATHS_SSHD_REFUSED`.
 
 ## Threat model
 
@@ -92,7 +98,10 @@ On a far host, once a row has a public key: the path account (no login shell), `
 - **fail2ban.** The default `host_baseline_fail2ban_ignoreip` is `127.0.0.1/8 ::1 10.20.1.10`, and the only
   per-host opt-out in the repository is mx1's (`git grep -n fail2ban_ignoreip -- ansible`). So on each host
   that uses `host_baseline`, loopback and edge1's private address are ignored, and the session from ops1 is
-  not. I did not verify that edge-t and db-t1 run `host_baseline`.
+  not. edget and dbt1 both run `host_baseline` (`git grep -n host_baseline ansible/playbooks/edget.yml ansible/playbooks/dbt1.yml`).
+  On edge-t the session from ops1 arrives from edge1's public address, and on the far host it arrives from edge-t's private
+  address. Neither is on the ignore list, so repeated failed log-ins can ban them. edge1's public address is also the one the
+  pipeline and the controller use.
 - **Not covered:** the container scenarios cannot prove the far host's real login through the jump, nor the
   host's own firewall, nor the jump account's permitted ports. Those are proven by the first live forward.
 

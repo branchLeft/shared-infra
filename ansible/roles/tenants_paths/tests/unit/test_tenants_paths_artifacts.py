@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import re
 import unittest
 from pathlib import Path
 
@@ -165,9 +166,21 @@ def task_files() -> list[Path]:
 
 
 def load_tasks(path: Path) -> list[dict[str, object]]:
+    """The tasks of a file, with the tasks inside each block, rescue and always section, at any depth."""
     document = yaml.safe_load(path.read_text(encoding="utf-8"))
     assert isinstance(document, list)
-    return [task for task in document if isinstance(task, dict)]
+    return _nested(document)
+
+
+def _nested(items: list[object]) -> list[dict[str, object]]:
+    found: list[dict[str, object]] = []
+    for item in items:
+        if isinstance(item, dict):
+            found.append(item)
+            for section in ("block", "rescue", "always"):
+                if isinstance(item.get(section), list):
+                    found.extend(_nested(item[section]))
+    return found
 
 
 def module_of(task: dict[str, object]) -> str:
@@ -212,9 +225,11 @@ class RenderedArtifacts(unittest.TestCase):
         self.assertIn("PermitOpen 10.20.1.202:8444\n", drop_in(self.rows, "micros1"))
         self.assertIn("ForceCommand /usr/sbin/nologin", drop_in(self.rows, "micros1"))
 
-    def test_the_unit_reads_its_key_by_credential_and_runs_the_one_command(self) -> None:
+    def test_the_unit_names_no_credential_of_its_own(self) -> None:
+        self.assertNotIn("LoadCredential", UNIT.read_text(encoding="utf-8"))
+
+    def test_the_unit_runs_the_one_command(self) -> None:
         text = UNIT.read_text(encoding="utf-8")
-        self.assertIn("LoadCredential=ssh-key:/etc/branchleft/tunnel-keys/%i/id_ed25519", text)
         exec_line = [line for line in text.splitlines() if line.startswith("ExecStart=")]
         self.assertEqual(
             ["ExecStart=/usr/bin/ssh -F /etc/branchleft/tenants-paths/%i.ssh_config -N -T tenants-target"], exec_line
@@ -277,11 +292,53 @@ class TaskShape(unittest.TestCase):
         text = (TASKS / "_validate.yml").read_text(encoding="utf-8")
         self.assertIn("map(attribute='private_key_file') | list | unique", text)
 
-    def test_no_task_reads_or_prints_a_key_file(self) -> None:
+    def test_no_task_reads_a_key_file(self) -> None:
         for task in self.all_tasks():
-            self.assertNotEqual("ansible.builtin.slurp", module_of(task), f"{task.get('name')} reads a file")
+            if module_of(task) == "ansible.builtin.slurp":
+                self.assertNotIn("private_key", repr(task["ansible.builtin.slurp"]), f"{task.get('name')} reads a key file")
+
+    def test_no_debug_task_prints_a_key_variable(self) -> None:
+        for task in self.all_tasks():
             if module_of(task) == "ansible.builtin.debug":
-                self.assertNotIn("key", str(task["ansible.builtin.debug"]).lower(), f"{task.get('name')} prints a key")
+                message = str(task["ansible.builtin.debug"])
+                self.assertEqual([], re.findall(r"\{\{[^}]*key[^}]*\}\}", message), f"{task.get('name')} prints a key")
+
+
+class TheRowDropIn(unittest.TestCase):
+    """The row's drop-in names its key and nothing else: the unit names no credential of its own."""
+
+    def test_the_only_credential_line_is_the_rows_key(self) -> None:
+        text = (TASKS / "_ops1_row.yml").read_text(encoding="utf-8")
+        lines = [line.strip() for line in text.splitlines() if "LoadCredential" in line]
+        self.assertEqual(["LoadCredential=ssh-key:{{ tenants_paths_row.private_key_file }}"], lines)
+
+
+class DropInDirectives(unittest.TestCase):
+    """The sshd drop-in holds each directive of the role's read-back table, with the same value."""
+
+    def test_each_table_entry_is_written_in_the_drop_in(self) -> None:
+        variables = {"tenants_paths_user": "tenantspath", "tenants_paths_authorized_keys_file": "/etc/ssh/branchleft-tenants-path/authorized_keys", "tenants_paths_far_rows": two_rows(), "tenants_paths_nologin": NOLOGIN}
+        text = render("sshd-drop-in.conf.j2", variables)
+        written = {
+            keyword.lower(): value.strip()
+            for keyword, _, value in (line.strip().partition(" ") for line in text.splitlines() if line.startswith("    "))
+        }
+        table = {
+            "authenticationmethods": "publickey",
+            "authorizedkeysfile": "/etc/ssh/branchleft-tenants-path/authorized_keys",
+            "allowtcpforwarding": "local",
+            "permitlisten": "none",
+            "gatewayports": "no",
+            "allowagentforwarding": "no",
+            "allowstreamlocalforwarding": "no",
+            "x11forwarding": "no",
+            "permittty": "no",
+            "permittunnel": "no",
+            "permituserrc": "no",
+            "forcecommand": NOLOGIN,
+        }
+        for keyword, value in table.items():
+            self.assertEqual(value, written.get(keyword), keyword)
 
 
 class TheUnitPin(unittest.TestCase):

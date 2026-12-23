@@ -22,7 +22,7 @@ tenants_paths_jump_host_key_var: provisioning_controller_host_edget_host_key
 # loopback address ops1 listens on, which no other row uses. host_key_var: the variable holding the
 # far host's public host key. public_key: the row's own public key, empty while the far end is off.
 # private_key_file: required. The path of the row's key on ops1, made by the tunnel_keys role. This role makes
-# no key, and never reads, writes, moves or re-modes that file: the unit's LoadCredential reads it. The switch
+# no key, and never reads, writes, moves or re-modes that file: the row's drop-in names it for LoadCredential. The switch
 # that starts a row's unit is tenants_paths_enabled (defaults/main.yml), not a field here.
 tenants_paths_targets:
   - name: tenants-db
@@ -38,7 +38,7 @@ tenants_paths_config_dir: /etc/branchleft/tenants-paths
 tenants_paths_unit_name: branchleft-tenants-path@.service
 tenants_paths_unit_path: '/etc/systemd/system/{{ tenants_paths_unit_name }}'
 # A tripwire against an accidental edit of files/, not a control on a deliberate change.
-tenants_paths_unit_sha256: '75574b891a39fd9d180353d0abc137594e2ed62cd5436e2d1afa183e12232042'
+tenants_paths_unit_sha256: 'eb945d9a0cd66590e8f8ea51f117ec8544b4814e9e2bef43560dc30ffe4ab500'
 tenants_paths_credential_dir: /run/credentials
 
 tenants_paths_sshd_service: ssh
@@ -50,11 +50,30 @@ tenants_paths_authorized_keys_file: '{{ tenants_paths_authorized_keys_dir }}/aut
 # Shapes, matched with \Z so a trailing line break does not pass.
 tenants_paths_name_pattern: '^[a-z][a-z0-9-]*\Z'
 tenants_paths_listen_pattern: '^127\.0\.[0-9]{1,3}\.[0-9]{1,3}\Z'
+# A row's address is a host of the tenants subnet, 10.20.1.0 to 10.20.1.255.
+tenants_paths_address_pattern: '^10\.20\.1\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\Z'
 tenants_paths_user_pattern: '^[a-z_][a-z0-9_-]{0,31}\Z'
 tenants_paths_host_key_pattern: '^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA[A-Za-z0-9+/]{44}\Z'
 tenants_paths_public_key_pattern: '^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}(?: [A-Za-z0-9@._-]{1,64})?\Z'
 
-# The unit's hardening, the same set as the scrape tunnel's.
+# What sshd must report for the path account once the drop-in is in place: the sshd -T keyword and its
+# one value, the same table the scrape tunnel holds. The permitted destinations are read back apart from
+# this table, as one line compared as a set.
+tenants_paths_expected_effective:
+  authenticationmethods: publickey
+  authorizedkeysfile: '{{ tenants_paths_authorized_keys_file }}'
+  allowtcpforwarding: local
+  permitlisten: none
+  gatewayports: 'no'
+  allowagentforwarding: 'no'
+  allowstreamlocalforwarding: 'no'
+  x11forwarding: 'no'
+  permittty: 'no'
+  permittunnel: 'no'
+  permituserrc: 'no'
+  forcecommand: '{{ tenants_paths_nologin }}'
+
+# The unit's hardening, the same set as the scrape tunnel's. A test holds the unit to it.
 tenants_paths_hardening:
   NoNewPrivileges: 'yes'
   ProtectSystem: strict

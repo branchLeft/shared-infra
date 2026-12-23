@@ -19,3 +19,9 @@ argument_specs:
         required: false
         default: ''
         description: The jump host's public host key, one ssh-ed25519 line. Pinned by ops1.
+      tenants_paths_enabled:
+        type: list
+        elements: str
+        required: false
+        default: []
+        description: The names of the rows whose unit ops1 runs. Empty means none runs. A name that is no row is refused.

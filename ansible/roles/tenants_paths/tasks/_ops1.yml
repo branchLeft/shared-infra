@@ -32,23 +32,35 @@
   register: tenants_paths_key_stat
   check_mode: false
 
-- name: Refuse an enabled row whose key file is absent, a link, or not root's regular file (nothing is written yet)
+- name: Refuse an enabled row whose key file is absent, a link, not root's regular file, or open to group or others
   ansible.builtin.assert:
     that:
       - item.stat.exists
       - item.stat.isreg
       - not item.stat.islnk
       - item.stat.pw_name == 'root'
+      # The low six mode bits are the group's and the others' read, write and execute bits.
+      - (item.stat.mode | default('0777') | int(base=8)) % 64 == 0
     quiet: true
     fail_msg: >-
-      TENANTS_PATHS_NO_KEY_FILE: row {{ item.item.name }} is enabled, but its key file is absent, a link, or not
-      root's regular file. The file is not read here; the path is not shown.
+      TENANTS_PATHS_NO_KEY_FILE: row {{ item.item.name }} is enabled, but its key file is absent, a link, not
+      root's regular file, or readable or writable by group or others. The file is not read here; the path is not shown.
   loop: '{{ tenants_paths_key_stat.results | default([]) }}'
   loop_control:
     label: '{{ item.item.name }}'
 
 - name: Create the path account on ops1
   ansible.builtin.include_tasks: _account.yml
+
+# Made here, before any file is written into it. Its group is the path account, so only root and the
+# path account can enter it.
+- name: Create the directory of the ssh configs
+  ansible.builtin.file:
+    path: '{{ tenants_paths_config_dir }}'
+    state: directory
+    owner: root
+    group: '{{ tenants_paths_user }}'
+    mode: '0750'
 
 - name: Install the tenants path unit template after its sha256 is held to the pin
   ansible.builtin.assert:
