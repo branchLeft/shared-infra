@@ -826,7 +826,7 @@ class InputTests(unittest.TestCase):
                 "LIFECYCLE_ESTATE_FILE=/run/lifecycle/estate.json",
                 "LIFECYCLE_SINK_DIR=/var/lib/mail-sink",
                 "LIFECYCLE_STATE_DIR=/var/lib/demo-lifecycle",
-                "LIFECYCLE_SLOTS=0,1,2,3,4,5",
+                "LIFECYCLE_SLOTS=1,2,3,4,5",
                 f"OWNER_DUE_DILIGENCE_EMAIL={OWNER_EMAIL}",
                 "LIFECYCLE_SMTP_HOST=mx1.branchleft.co.uk",
                 "LIFECYCLE_SMTP_PORT=587",

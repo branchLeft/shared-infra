@@ -517,6 +517,7 @@ control_plane_lifecycle_estate:
 
 # The environment file. No secret: the paths are where the unit mounts each file inside the container,
 # and the values are the inputs. One of them is the owner's own address, so the file is root's alone.
+# Slot 0 is left alone: a demo started by hand runs there, the portal does not know it, and the broker would answer 409.
 control_plane_lifecycle_env_text: |
   # Written by the control_plane role. Public values only; nothing here is a secret.
   LIFECYCLE_DATABASE_URL_FILE=/run/lifecycle/database-url
@@ -525,7 +526,7 @@ control_plane_lifecycle_env_text: |
   LIFECYCLE_ESTATE_FILE=/run/lifecycle/estate.json
   LIFECYCLE_SINK_DIR=/var/lib/mail-sink
   LIFECYCLE_STATE_DIR=/var/lib/demo-lifecycle
-  LIFECYCLE_SLOTS=0,1,2,3,4,5
+  LIFECYCLE_SLOTS=1,2,3,4,5
   OWNER_DUE_DILIGENCE_EMAIL={{ demo_lifecycle_owner_email }}
   LIFECYCLE_SMTP_HOST=mx1.branchleft.co.uk
   LIFECYCLE_SMTP_PORT=587
