@@ -208,6 +208,9 @@ OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
     | (HOST_AGE_IDENTITY_KEYS if host in HOST_AGE_IDENTITY_HOSTS else frozenset())
     for host in (*_BASE_OPTIONAL_OWNER_KEYS, *HOST_AGE_IDENTITY_HOSTS)
 }
+# The micros1 far host's public host key the tenants_paths role pins for its tenants-gateway row. Public
+# text, empty until the host look prints it; the role holds the shape and checks it when the row is enabled.
+TENANTS_PATHS_MICROS1_HOST_KEY_KEY = "tenants_paths_micros1_host_key"
 # The eight inputs of the provisioning_controller_host role. Each is public text that is empty
 # until the owner sets it; the role holds the shapes (its vars/main.yml patterns), so only the type
 # is read here. The two jump account names are not among them: they are host inputs (the host_inputs
@@ -245,6 +248,7 @@ _BASE_OWNER_KEYS = {
     "ops1": frozenset(
         (
             "pull_trigger_steps",
+            TENANTS_PATHS_MICROS1_HOST_KEY_KEY,
             APPS_IMAGE_KEY,
             CONTROL_PLANE_IMAGE_KEY,
             CONTROL_PLANE_PROVISIONING_KEY,
@@ -1216,6 +1220,7 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
             | PROVISIONING_CONTROLLER_TEXT_KEYS
             | BROKER_TUNNEL_CLIENT_KEYS
             | BROKER_TUNNEL_ACCOUNT_KEYS
+            | frozenset((TENANTS_PATHS_MICROS1_HOST_KEY_KEY,))
         )
         if key in doc and not isinstance(doc[key], str)
     )

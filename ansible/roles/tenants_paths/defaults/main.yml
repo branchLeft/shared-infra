@@ -7,3 +7,6 @@ tenants_paths_jump_host_key: "{{ provisioning_controller_host_edget_host_key | d
 # The names of the rows whose unit ops1 runs. Empty means none runs. Set in ansible/owner_vars/ops1.yml;
 # a name that is no row of tenants_paths_targets is refused.
 tenants_paths_enabled: []
+# The micros1 far host's public host key, one ssh-ed25519 line, named by the tenants-gateway row's host_key_var.
+# Set in ansible/owner_vars/ops1.yml; empty until then, and only checked when its row is enabled.
+tenants_paths_micros1_host_key: ''

@@ -45,11 +45,12 @@ ci_jump_destinations:
   - '10.20.1.202'
 ci_jump_keys:
   - key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOXEOya/JF6dWqkYRMusenbM7/5Qzah8JNUs/qtdCCVl'
-  # The ops1 provisioning controller (ws#4170): app-t1 and db-t1 only, the two tenants hosts it reaches.
+  # The ops1 provisioning controller: app-t1, db-t1 and micros1 (the storage gateway's admin port), the three tenants hosts it reaches.
   - key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH4BMWTrLt4jaXNkHrNI6ELNNRRBbUzK5TpuWOSinHMU'
     destinations:
       - '10.20.1.201'
       - '10.20.1.200'
+      - '10.20.1.202'
 # The edge_entry role (roles/edge_entry): the account and forced-command key line the provisioning
 # controller publishes and withdraws a tenant's hostname through. false holds the role back: its
 # tasks are skipped. true turns it on: the role refuses by name, changing nothing, while the entry

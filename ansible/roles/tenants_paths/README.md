@@ -14,7 +14,7 @@ One role, two halves, chosen by the host's name in the play (`enrolled_host`):
 
 Any other host name stops the run with `TENANTS_PATHS_HOST_NOT_ENROLLED`. The jump host has no half here.
 
-This role does **not**: make, read, print or change any key (the keys come from the `tunnel_keys` role;
+This role does **not**: make, read, print or change any key (a row's key comes from the `tunnel_keys` role, or for the tenants-gateway row from the provisioning controller's own role;
 the unit reads them by `LoadCredential`), give anyone a login, open any inbound port, or touch the jump
 host's account, which the jump host's own role owns.
 
@@ -32,7 +32,7 @@ whose unit ops1 runs, `[]` by default. A name that is no row is refused.
 | `tenants_paths_jump_host_key` | `defaults/main.yml` | The jump host's public host key, from the variable the provisioning controller already loads.                |
 
 `public_key` is public and empty until the far end is ready; empty means that far end holds no key line.
-`private_key_file` is required: the key's path on ops1, made by `tunnel_keys`. The role never reads it;
+`private_key_file` is required: the key's path on ops1, made by `tunnel_keys` or, for tenants-gateway, by the provisioning controller's role. The role never reads it;
 it only checks that an enabled row's file is root's regular file, not a link, and not readable or writable by
 group or others.
 
@@ -41,7 +41,7 @@ its `port` a whole number from 1 to 65535 other than 22, and no two rows forward
 
 ## Requirements
 
-- ops1: OpenSSH client, systemd, and the `tunnel_keys` role's key file for each enabled row.
+- ops1: OpenSSH client, systemd, and each enabled row's key file (named by `private_key_file`).
 - Each far host: the OpenSSH server with its `sshd_config.d` directory; the role stops if it is missing.
 
 ## Turning a row on
