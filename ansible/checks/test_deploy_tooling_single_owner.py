@@ -31,6 +31,11 @@ ALLOWED_SECOND_OWNERS: dict[str, frozenset[str]] = {
 ALLOWED_SECOND_OWNER_PROGRAMS: dict[str, frozenset[str]] = {
     "demo1_build": frozenset({"branchleft-compose@.service"}),
 }
+# Narrower: the role may keep the unit's bare name in a variable and give it to systemd as `name`.
+# Its install path, a file of that name and a byte copy are refused as for any other role.
+ALLOWED_UNIT_NAMES: dict[str, frozenset[str]] = {
+    "tenant_mail_spool": frozenset({"branchleft-docker-user-policy.service"}),
+}
 # Only to fill a test tree: the check itself reads the programs from the role's own target lists.
 PROGRAMS = role_vars.program_names(role_vars.load_vars())
 # What a role does lives in these directories. Its molecule/ holds fixtures that stand in for
@@ -211,6 +216,7 @@ def reference_problems(
     owned: Sequence[role_vars.Target],
     exempt_groups: frozenset[str],
     exempt_programs: frozenset[str] = frozenset(),
+    unit_names: frozenset[str] = frozenset(),
 ) -> list[str]:
     """Return each place code reads a program from its home or names a path this role installs.
     Raises nothing: a file that is not YAML is a problem returned, not an error, because what
@@ -238,7 +244,8 @@ def reference_problems(
         for key, text, argv in _pieces(document):
             resolved = _normalised(_resolved(text, variables))
             program = _names_a_program(resolved, programs)
-            if program is not None:
+            named_only = resolved in unit_names and (in_definitions or key == "name")
+            if program is not None and not named_only:
                 problems.append(f"{shown} reads {program}, which the {OWNER} role installs")
             if in_definitions:
                 continue
@@ -300,6 +307,7 @@ def second_owner_problems(
                 owned,
                 exempt_groups,
                 exempt_programs=read_exempt,
+                unit_names=ALLOWED_UNIT_NAMES.get(role.name, frozenset()),
             )
         )
     problems.extend(
@@ -358,6 +366,12 @@ class TestSingleOwner(unittest.TestCase):
         self.assertEqual(
             ALLOWED_SECOND_OWNER_PROGRAMS,
             {"demo1_build": frozenset({"branchleft-compose@.service"})},
+        )
+
+    def test_the_unit_name_allow_list_is_the_policy_unit_for_the_spool_only(self) -> None:
+        self.assertEqual(
+            ALLOWED_UNIT_NAMES,
+            {"tenant_mail_spool": frozenset({"branchleft-docker-user-policy.service"})},
         )
 
     def test_the_programs_are_the_role_target_lists_own(self) -> None:
@@ -892,6 +906,100 @@ class TestSingleOwner(unittest.TestCase):
             "    dest: /etc/systemd/system/branchleft-docker-user-policy.service\n",
         )
         self.assertEqual(self.found(), [])
+
+    def test_the_spool_may_ask_systemd_for_the_policy_unit_by_its_name(self) -> None:
+        self.write_tasks(
+            "tenant_mail_spool",
+            "policy_unit: branchleft-docker-user-policy.service\n",
+            directory="vars",
+        )
+        self.write_tasks(
+            "tenant_mail_spool",
+            "- ansible.builtin.systemd_service:\n    name: '{{ policy_unit }}'\n",
+        )
+        self.assertEqual(self.found(), [])
+
+    def test_the_spool_may_not_write_the_policy_unit(self) -> None:
+        path = "/etc/systemd/system/branchleft-docker-user-policy.service"
+        self.write_tasks(
+            "tenant_mail_spool",
+            "policy_unit: branchleft-docker-user-policy.service\n",
+            directory="vars",
+        )
+        for dest in (path, "/etc/systemd/system/{{ policy_unit }}"):
+            with self.subTest(dest=dest):
+                self.write_tasks(
+                    "tenant_mail_spool",
+                    f"- ansible.builtin.copy:\n    content: other\n    dest: '{dest}'\n",
+                )
+                self.assertEqual(
+                    self.found(), [self.names("tenant_mail_spool/tasks/main.yml", path)]
+                )
+        self.write_tasks(
+            "tenant_mail_spool",
+            "- ansible.builtin.copy:\n"
+            "    src: '{{ policy_unit }}'\n"
+            "    dest: /etc/systemd/system/\n",
+        )
+        self.assertEqual(
+            self.found(),
+            [
+                "tenant_mail_spool/tasks/main.yml reads branchleft-docker-user-policy.service, "
+                "which the deploy_tooling role installs"
+            ],
+        )
+
+    def test_the_spool_may_not_hold_a_copy_of_the_policy_unit(self) -> None:
+        policy = next(
+            role_vars.program_file(target, self.roles / OWNER, self.provision)
+            for target in role_vars.targets(role_vars.load_vars())
+            if target.program == "branchleft-docker-user-policy.service"
+        )
+        copy = self.roles / "tenant_mail_spool" / "files" / "policy.service"
+        copy.parent.mkdir(parents=True)
+        copy.write_bytes(policy.read_bytes())
+        self.assertEqual(
+            self.found(),
+            [
+                "tenant_mail_spool/files/policy.service is a copy of "
+                "branchleft-docker-user-policy.service"
+            ],
+        )
+
+    def test_the_spool_may_not_name_the_compose_template(self) -> None:
+        self.write_tasks(
+            "tenant_mail_spool",
+            "- ansible.builtin.stat:\n    path: /etc/systemd/system/branchleft-compose@.service\n",
+        )
+        self.assertEqual(
+            self.found(),
+            [
+                self.names(
+                    "tenant_mail_spool/tasks/main.yml",
+                    "/etc/systemd/system/branchleft-compose@.service",
+                )
+            ],
+        )
+
+    def test_the_spool_may_not_name_the_policy_program(self) -> None:
+        self.write_tasks(
+            "tenant_mail_spool",
+            "- ansible.builtin.copy:\n"
+            "    src: branchleft_docker_user_policy.py\n"
+            "    dest: /usr/local/sbin/branchleft-docker-user-policy\n",
+        )
+        found = self.found()
+        self.assertIn(
+            self.names(
+                "tenant_mail_spool/tasks/main.yml", "/usr/local/sbin/branchleft-docker-user-policy"
+            ),
+            found,
+        )
+        self.assertIn(
+            "tenant_mail_spool/tasks/main.yml reads branchleft_docker_user_policy.py, "
+            "which the deploy_tooling role installs",
+            found,
+        )
 
     def test_the_allowed_role_reading_the_wrapper_is_found(self) -> None:
         self.write_tasks("control_plane", "- ansible.builtin.copy: {src: branchleft_deploy.py}\n")

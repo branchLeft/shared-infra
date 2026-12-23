@@ -555,5 +555,129 @@ class SpoolKeyOwnList(unittest.TestCase):
         self.assertEqual(parsed[4], [None])
 
 
+def _absent_spool_refusal(
+    own: str, dests: list[str], keys: list[str], owned: dict[str, str]
+) -> str:
+    """The refusal code of a plan for an absent second account the role makes, or accepted."""
+    return refusal_code(
+        lambda: jump.plan_result(
+            FakeHost(), SPOOL_USER, own, dests, keys, owned, (), spool_profile(), account_made=True
+        )
+    )
+
+
+class SpoolAccountMadeByRole(unittest.TestCase):
+    """The role makes the second account when it is absent, after its guards. The plan may pass an
+    absent account only when the caller says the role makes it (account_made), only for the second
+    account, and only after every input is judged. Every other absence stays E-USER-ABSENT."""
+
+    def test_an_absent_spool_account_plans_when_the_role_makes_it(self) -> None:
+        host = FakeHost()
+        lines, pending = jump.plan_result(
+            host,
+            SPOOL_USER,
+            OWN,
+            [SPOOL_HOST],
+            [KEY_A],
+            OWNED,
+            (),
+            spool_profile(),
+            account_made=True,
+        )
+        self.assertTrue(pending)
+        text = "\n".join(lines)
+        self.assertIn("key file is absent and would be created", text)
+        self.assertNotIn(SPOOL_USER, text)
+
+    def test_an_absent_spool_account_still_has_every_input_judged(self) -> None:
+        cases = {
+            "E-SPOOL-OWN": (OWN, [OWN, SPOOL_HOST], [KEY_A], OWNED),
+            "E-SPOOL-ADDRESS": (OWN, ["db.example.invalid"], [KEY_A], OWNED),
+            "E-KEY-EMPTY": (OWN, [SPOOL_HOST], [], OWNED),
+            "E-USER-FORBIDDEN": (OWN, [SPOOL_HOST], [KEY_A], OWNED | {"ci_jump": SPOOL_USER}),
+        }
+        for code, case in cases.items():
+            with self.subTest(code=code):
+                self.assertEqual(_absent_spool_refusal(*case), code)
+
+    def test_the_first_account_is_still_refused_when_absent_even_if_asked(self) -> None:
+        host = FakeHost()
+        self.assertEqual(
+            refusal_code(
+                lambda: jump.plan_result(
+                    host,
+                    "ghost",
+                    OWN,
+                    [OWN, SPOOL_HOST],
+                    [KEY_A],
+                    OWNED,
+                    (),
+                    jump.CI_PROFILE,
+                    account_made=True,
+                )
+            ),
+            "E-USER-ABSENT",
+        )
+
+    def test_a_spool_account_not_made_by_the_role_is_still_refused_when_absent(self) -> None:
+        host = FakeHost()
+        self.assertEqual(
+            refusal_code(
+                lambda: jump.plan_result(
+                    host, SPOOL_USER, OWN, [SPOOL_HOST], [KEY_A], OWNED, (), spool_profile()
+                )
+            ),
+            "E-USER-ABSENT",
+        )
+
+    def test_an_existing_spool_account_with_a_command_shell_is_refused_even_if_made_by_role(
+        self,
+    ) -> None:
+        host = FakeHost()
+        host.account_list.append(jump.Account(SPOOL_USER, 1002, "/home/spool", "/bin/bash"))
+        self.assertEqual(
+            refusal_code(
+                lambda: jump.plan_result(
+                    host,
+                    SPOOL_USER,
+                    OWN,
+                    [SPOOL_HOST],
+                    [KEY_A],
+                    OWNED,
+                    (),
+                    spool_profile(),
+                    account_made=True,
+                )
+            ),
+            "E-USER-SHELL",
+        )
+
+    def test_an_existing_nologin_spool_account_is_planned_as_before(self) -> None:
+        host = SpoolHost()
+        lines, _ = jump.plan_result(
+            host,
+            SPOOL_USER,
+            OWN,
+            [SPOOL_HOST],
+            [KEY_A],
+            OWNED,
+            (),
+            spool_profile(),
+            account_made=True,
+        )
+        self.assertIn("sshd drop-in is absent and would be created", lines)
+
+    def test_verify_still_needs_the_account(self) -> None:
+        host = FakeHost()
+        self.assertEqual(
+            refusal_code(
+                lambda: jump.do_verify(
+                    host, SPOOL_USER, OWN, [SPOOL_HOST], [KEY_A], OWNED, (), False, spool_profile()
+                )
+            ),
+            "E-USER-ABSENT",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

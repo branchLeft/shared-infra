@@ -1,0 +1,21 @@
+---
+# The refusal: the switch on with an empty hash is refused before anything is written, and the
+# refusal is named by the input assert, not by a later task.
+- name: Refuse an empty drain hash
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Apply the role with the switch on and no hash
+      block:
+        - name: Apply the role
+          ansible.builtin.include_role:
+            name: branchleft.tenant_mail_spool
+          vars:
+            tenant_mail_spool_enabled: true
+            tenant_mail_spool_drain_token_sha256: ''
+      rescue:
+        - name: Assert the input refusal is what stopped the role
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Refuse an input in the wrong shape'
+            quiet: true

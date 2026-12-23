@@ -170,16 +170,18 @@ the `owner_vars` file of every host in `JUMP_HOSTS`, which must be the hosts who
 `ansible/checks/host_roles.yml` lists the role, and refuses an `owner_vars` file that holds
 `ci_jump_user`.
 
-The second account's five variables are in the next table, and its account name `ci_jump_spool_user`
-comes from the host's private inputs file the way `ci_jump_user` does.
+The second account's four variables are in the next table. Its name is not a variable: it is the
+constant `ci_jump_spool_account` in [`vars/main.yml`](vars/main.yml), `spool-jump`, which the role
+makes itself when it is absent. The name is public, unlike the first account's: the account opens one
+port on one private host, and no pipeline uses it. `test_ci_jump_pins.py` holds it apart from every
+name in `ci_jump_owned_accounts`, so it can never be the pipeline's `ansible-ci`.
 
-| Variable                     | Default | Meaning                                                                                        |
-| ---------------------------- | ------- | ---------------------------------------------------------------------------------------------- |
-| `ci_jump_spool_manage_keys`  | `false` | `false`: the second account is not looked at. `true`: guards, write, check, reload, read-back. |
-| `ci_jump_spool_user`         | none    | Optional input. The second account, from `host_inputs`; never committed or printed.            |
-| `ci_jump_spool_destinations` | `[]`    | The spool hosts' private IPv4 addresses, no port, written plainly. The role adds the port.     |
-| `ci_jump_spool_port`         | `22`    | The one port every spool destination is opened on: the far host's sshd port.                   |
-| `ci_jump_spool_keys`         | `[]`    | `{key}` entries: public keys, one per entry. Read only when the flag is on.                    |
+| Variable                     | Default | Meaning                                                                                                      |
+| ---------------------------- | ------- | ------------------------------------------------------------------------------------------------------------ |
+| `ci_jump_spool_manage_keys`  | `false` | `false`: the second account is not looked at. `true`: guards, make account, write, check, reload, read-back. |
+| `ci_jump_spool_destinations` | `[]`    | The spool hosts' private IPv4 addresses, no port, written plainly. The role adds the port.                   |
+| `ci_jump_spool_port`         | `22`    | The one port every spool destination is opened on: the far host's sshd port.                                 |
+| `ci_jump_spool_keys`         | `[]`    | `{key}` entries: public keys, one per entry. Read only when the flag is on.                                  |
 
 A destination must be the exact text the runner's `ssh` sends for the host: sshd matches `permitopen`
 and `PermitOpen` literally, so a name in the list and an address on the command line do not match each
@@ -224,6 +226,8 @@ also kept out of the plan scan of the gated apply (below).
   drop-in directory `/etc/ssh/sshd_config.d`, systemd with `ssh.service`, and Python 3. The test image
   is Debian 13, the release the production hosts run.
 - The jump account already exists, with a shell of `nologin` or `false`. The role never makes it.
+  The second account is the exception: the role makes it itself when its own flag is on and it is
+  absent (see "The second account: spool").
 
 ## What it changes on a host
 
@@ -254,8 +258,8 @@ return to an older release, or the owner turning the flag off) keeps no login gr
 The role keeps a record of its own paths with the shared `owned_paths` module
 (`ansible/patterns/owned_paths/README.md`, the one home of the rules) and removes, on a run whose
 release no longer declares them, what the record lists. `tasks/_retire.yml` is the removal and
-`tasks/_record.yml` the record; the order of the whole role is: report, guards, **removal**,
-writes, **record**.
+`tasks/_record.yml` the record; the order of the whole role is: report, guards (both accounts),
+**removal**, the second account made if absent, writes, **record**.
 
 - **What is recorded.** The two files of each account whose flag is true: the key file and the sshd
   drop-in (and the spool account's two, with its flag). `ci_jump_declared` in `vars/main.yml` is the
@@ -437,6 +441,10 @@ on `edget` only (`SPOOL_JUMP_HOSTS` in `ansible/checks/check_enrolment.py`), fro
 variables, with its own files, and with a destination list that holds the spool hosts and nothing
 else.
 
+- **Switched off again.** With `ci_jump_spool_manage_keys` back to `false`, the two files go, as
+  any file a release stops declaring does (`_retire.yml`), and the account stays: a system account
+  with `nologin` as its shell and `'*'` as its password field, and with no key file and no sshd
+  drop-in it has no way in.
 - **Its own files.** `/etc/ssh/authorized_keys.d/branchleft-jump-spool` and
   `/etc/ssh/sshd_config.d/41-branchleft-jump-spool.conf`, `root:root` at `0644`, made by the same
   steps as the first account's (guards, write, `sshd -t`, reload, read-back, with the same rollback
@@ -457,19 +465,26 @@ else.
   far host's loopback, where the far host's own account (`spool_path_account`) lets its key open that
   port only. So the port this account opens is the far host's sshd port, and the spool port stays
   behind the far host's own control.
-- **Judged before either account is written.** `tasks/_guards_spool.yml` runs ahead of both writes,
-  so a second account that is the first (`E-USER-FORBIDDEN`: the first account's name is passed to
-  the module as an owned account), an address on its list that is the jump host's own, or a missing
-  name (`ci_jump[spool-user-missing]`) stops the run with nothing written.
+- **Judged, then made, then written.** `tasks/_guards_spool.yml` runs ahead of both writes, so an
+  address on its list that is the jump host's own, a key the module refuses, or an account of the
+  name that already has a shell that can run a command (`E-USER-SHELL`) stops the run with nothing
+  written. The module plans with `account_made_by_role`, so a host without the account passes the
+  judging. `tasks/_account_spool.yml` then makes the account, after every guard and the sweep of what
+  an earlier release delivered (`_retire.yml`), and before any
+  write, as a system account with no home directory (`/nonexistent`), `/usr/sbin/nologin` as its
+  shell and `'*'` as its password field. A `'*'` matches no password, and unlike the `'!'` a locked
+  field gets, some sshd builds on a host without PAM refuse a key for an account whose password is
+  locked; this account exists only to take its key, so the `'*'` is the one that lets the key in. The
+  same settings as edge_entry's account. The first account is never made by the role, and its absence
+  is still `E-USER-ABSENT`. The module's `E-USER-FORBIDDEN` (the first account's name passed as an
+  owned account) is still checked whenever the first account's name is known to the call.
 - **The report.** It describes both accounts by index, as it describes any account, and takes both
   accounts' destinations as the owner's list; the second account's key file counts as managed.
   It prints the port of each destination as the key lines and sshd carry it.
 - **Delivery, in steps, each a gated run.** (1) This change: inert. The plan's report shows both
-  accounts. (2) The owner seeds `ci_jump_spool_user` once on edge-t, as root, hidden prompt:
-  `python3 -I /var/lib/pull-trigger/current/ansible/tools/seed_host_inputs.py --host edget --set
-ci_jump_spool_user` (the account exists, `nologin`, made by the owner as the first is). (3) A
-  change to `owner_vars/edget.yml` alone: `ci_jump_spool_manage_keys: true`, the spool hosts'
-  addresses, the port and ops1's public key. The plan prints no line of the second account (a
+  accounts. (2) No hand step: the account is made by the role when the flag is on. (3) A change to
+  `owner_vars/edget.yml` alone: `ci_jump_spool_manage_keys: true`, the spool hosts' addresses, the
+  port and ops1's public key. The plan prints no line of the second account (a
   task that names its result hides its output, and the secret-no-log baseline takes no new entry),
   so the owner reads the change in the diff of `owner_vars/edget.yml`, and the report's lines (each
   destination live against wanted, each key) once the apply has run. The apply

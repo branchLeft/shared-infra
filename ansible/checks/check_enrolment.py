@@ -160,6 +160,21 @@ HEALTH_COLLECTOR_HOSTS_KEY = "health_collector_host_hosts"
 # exactly console, portal, frontdoor and identity, each text (the role holds the hostname pattern).
 IDENTITY_HOSTNAMES_KEY = "control_plane_db_identity_hostnames"
 IDENTITY_HOSTNAME_NAMES = frozenset(("console", "portal", "frontdoor", "identity"))
+# See check_enrolment.comments.md, block 11. The mail spool on app-t1 (appt1): the switch is a bool,
+# the digest and the path account's two values are text, and all four are optional, since the role
+# does nothing until its inputs are set. ops1 holds two more for its own path table.
+SPOOL_SWITCH_KEY = "tenant_mail_spool_enabled"
+SPOOL_TEXT_KEYS = frozenset(
+    (
+        "tenant_mail_spool_drain_token_sha256",
+        "spool_path_account_public_key",
+        "spool_path_account_from_address",
+    )
+)
+SPOOL_APPT1_KEYS = frozenset((SPOOL_SWITCH_KEY,)) | SPOOL_TEXT_KEYS
+SPOOL_PATHS_HOSTS_KEY = "spool_paths_hosts"
+SPOOL_PATHS_ALIAS_KEY = "spool_paths_alias_block"
+SPOOL_OPS1_KEYS = frozenset((SPOOL_PATHS_HOSTS_KEY, SPOOL_PATHS_ALIAS_KEY))
 # The address the demo lifecycle worker reaches the demo broker on, through the broker_tunnel_client
 # forward. Text only: the demo lifecycle role holds the shape (a private IPv4 http URL), so only the
 # type is read here.
@@ -174,7 +189,9 @@ _BASE_OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
         )
     )
     | RING_CONTROLLER_OPTIONAL_TEXT_KEYS
-    | MAIL_COLLECTOR_KEYS,
+    | MAIL_COLLECTOR_KEYS
+    | SPOOL_OPS1_KEYS,
+    "appt1": SPOOL_APPT1_KEYS,
     **{
         host: SPOOL_JUMP_VARS
         | (
@@ -213,6 +230,7 @@ BROKER_TUNNEL_CLIENT_KEYS = frozenset(
 )
 BROKER_TUNNEL_ACCOUNT_KEYS = frozenset(("demo1_build_tunnel_ops1_public_key",))
 _BASE_OWNER_KEYS = {
+    "appt1": SPOOL_APPT1_KEYS,
     "demo1": BROKER_TUNNEL_ACCOUNT_KEYS,
     "edge1": CI_LOGIN_VARS | SWEEGO_RECEIVER_PORT_KEYS | frozenset((EDGE_STACK_ACME_EMAIL_KEY,)),
     "edget": frozenset(
@@ -247,6 +265,7 @@ OWNER_VARS_KEYS = {
     host: _BASE_OWNER_KEYS.get(host, frozenset())
     | (JUMP_VARS if host in JUMP_HOSTS else frozenset())
     | (SPOOL_JUMP_VARS if host in SPOOL_JUMP_HOSTS else frozenset())
+    | (SPOOL_OPS1_KEYS if host == "ops1" else frozenset())
     | (frozenset((HOST_TLS_KEY,)) if host in HOST_TLS_HOSTS else frozenset())
     | (HOST_AGE_IDENTITY_KEYS if host in HOST_AGE_IDENTITY_HOSTS else frozenset())
     for host in (*_BASE_OWNER_KEYS, *JUMP_HOSTS, *HOST_TLS_HOSTS, *HOST_AGE_IDENTITY_HOSTS)
@@ -1095,6 +1114,24 @@ def _spool_key_problems(doc: dict[str, object]) -> list[str]:
     return problems
 
 
+def _spool_owner_problems(doc: dict[str, object]) -> list[str]:
+    """The types of the mail spool's values. The role holds their shapes (a digest, a key, an
+    address), so only the types are read here."""
+    problems: list[str] = []
+    if SPOOL_SWITCH_KEY in doc and not isinstance(doc[SPOOL_SWITCH_KEY], bool):
+        problems.append(f"{SPOOL_SWITCH_KEY} must be a bool")
+    problems.extend(
+        f"{key} must be text"
+        for key in sorted(SPOOL_TEXT_KEYS)
+        if key in doc and not isinstance(doc[key], str)
+    )
+    if SPOOL_PATHS_HOSTS_KEY in doc and not isinstance(doc[SPOOL_PATHS_HOSTS_KEY], list):
+        problems.append(f"{SPOOL_PATHS_HOSTS_KEY} must be a list")
+    if SPOOL_PATHS_ALIAS_KEY in doc and not isinstance(doc[SPOOL_PATHS_ALIAS_KEY], str):
+        problems.append(f"{SPOOL_PATHS_ALIAS_KEY} must be text")
+    return problems
+
+
 def _step_login_problems(doc: dict[str, object]) -> list[str]:
     """The types of the ci_step_login values. What a key or an address may look like is the
     role's rule alone (vars/main.yml), so only the types are read here."""
@@ -1206,6 +1243,7 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
             )
         elif not all(isinstance(hostnames[name], str) for name in IDENTITY_HOSTNAME_NAMES):
             problems.append(f"{IDENTITY_HOSTNAMES_KEY} values must be text")
+    problems.extend(_spool_owner_problems(doc))
     problems.extend(_step_login_problems(doc))
     problems.extend(_jump_key_problems(doc))
     problems.extend(_spool_key_problems(doc))
