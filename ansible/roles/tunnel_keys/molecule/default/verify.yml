@@ -7,24 +7,24 @@
     - name: Look at the tunnel keys' directory
       ansible.builtin.stat:
         path: /etc/branchleft/tunnel-keys
-      register: tk_root
+      register: tunnel_keys_test_root
 
     - name: Look at the tenants-db directory
       ansible.builtin.stat:
         path: /etc/branchleft/tunnel-keys/tenants-db
-      register: tk_dir
+      register: tunnel_keys_test_dir
 
     - name: Require the modes and owners that the role sets
       ansible.builtin.assert:
         that:
-          - tk_root.stat.isdir
-          - tk_root.stat.mode == '0700'
-          - tk_root.stat.pw_name == 'root'
-          - tk_root.stat.gr_name == 'root'
-          - tk_dir.stat.isdir
-          - tk_dir.stat.mode == '0700'
-          - tk_dir.stat.pw_name == 'root'
-          - tk_dir.stat.gr_name == 'root'
+          - tunnel_keys_test_root.stat.isdir
+          - tunnel_keys_test_root.stat.mode == '0700'
+          - tunnel_keys_test_root.stat.pw_name == 'root'
+          - tunnel_keys_test_root.stat.gr_name == 'root'
+          - tunnel_keys_test_dir.stat.isdir
+          - tunnel_keys_test_dir.stat.mode == '0700'
+          - tunnel_keys_test_dir.stat.pw_name == 'root'
+          - tunnel_keys_test_dir.stat.gr_name == 'root'
         quiet: true
         fail_msg: The tunnel keys' directories are not root's 0700.
 
@@ -32,24 +32,24 @@
       ansible.builtin.stat:
         path: /etc/branchleft/tunnel-keys/tenants-db/id_ed25519
         get_checksum: false
-      register: tk_private
+      register: tunnel_keys_test_private
 
     - name: Look at the public half
       ansible.builtin.stat:
         path: /etc/branchleft/tunnel-keys/tenants-db/id_ed25519.pub
         get_checksum: false
-      register: tk_public
+      register: tunnel_keys_test_public
 
     - name: Require both halves root's 0600 and the public half present
       ansible.builtin.assert:
         that:
-          - tk_private.stat.isreg
-          - tk_private.stat.mode == '0600'
-          - tk_private.stat.pw_name == 'root'
-          - tk_private.stat.gr_name == 'root'
-          - tk_public.stat.isreg
-          - tk_public.stat.mode == '0600'
-          - tk_public.stat.pw_name == 'root'
+          - tunnel_keys_test_private.stat.isreg
+          - tunnel_keys_test_private.stat.mode == '0600'
+          - tunnel_keys_test_private.stat.pw_name == 'root'
+          - tunnel_keys_test_private.stat.gr_name == 'root'
+          - tunnel_keys_test_public.stat.isreg
+          - tunnel_keys_test_public.stat.mode == '0600'
+          - tunnel_keys_test_public.stat.pw_name == 'root'
         quiet: true
         fail_msg: The tenants-db keypair's two halves are not both root's 0600, or its public half is missing.
 
@@ -57,7 +57,7 @@
     - name: Read the public half once, for the comparison only
       ansible.builtin.slurp:
         src: /etc/branchleft/tunnel-keys/tenants-db/id_ed25519.pub
-      register: tk_public_before
+      register: tunnel_keys_test_public_before
       no_log: true
 
     - name: Apply the role again
@@ -67,13 +67,13 @@
     - name: Read the public half again, for the comparison only
       ansible.builtin.slurp:
         src: /etc/branchleft/tunnel-keys/tenants-db/id_ed25519.pub
-      register: tk_public_after
+      register: tunnel_keys_test_public_after
       no_log: true
 
     - name: Require the same public half after a second converge
       ansible.builtin.assert:
         that:
-          - tk_public_after.content == tk_public_before.content
+          - tunnel_keys_test_public_after.content == tunnel_keys_test_public_before.content
         quiet: true
         fail_msg: The second converge replaced the tenants-db key.
       no_log: true
@@ -109,7 +109,7 @@
       rescue:
         - name: Keep the refusal message
           ansible.builtin.set_fact:
-            tk_link_msg: '{{ ansible_failed_result.msg | default("") }}'
+            tunnel_keys_test_link_msg: '{{ ansible_failed_result.msg | default("") }}'
           no_log: true
       always:
         - name: Remove the test link
@@ -125,6 +125,6 @@
     - name: Require the role's own refusal for a linked /etc/branchleft
       ansible.builtin.assert:
         that:
-          - "'must be a directory, not a link' in tk_link_msg | default('')"
+          - "'must be a directory, not a link' in tunnel_keys_test_link_msg | default('')"
         quiet: true
         fail_msg: A linked /etc/branchleft was not refused by the role.

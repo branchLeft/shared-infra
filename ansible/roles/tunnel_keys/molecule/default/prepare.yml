@@ -25,7 +25,7 @@
     - name: Run the role in check mode on a fresh host
       ansible.builtin.include_role:
         name: branchleft.tunnel_keys
-        apply: {check_mode: true}
+        apply: { check_mode: true }
 
     - name: Look for the tunnel keys' directory after the check run
       ansible.builtin.stat:
