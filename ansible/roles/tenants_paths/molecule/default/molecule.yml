@@ -1,0 +1,116 @@
+---
+# The role's container-only test (ANS-15). The harness in ansible/harness
+# sets ROLE_TEST_RUN_ID, so the instance and its network are unique to one run
+# and a destroy can only ever remove this run's. Molecule's interpolation has no
+# "required variable" form, so when the variable is unset the names fall back to
+# one the Docker daemon rejects: the run fails at create, loudly, instead of
+# sharing a container or a network with another run.
+dependency:
+  name: galaxy
+  # The harness installs the pinned collections before it starts Molecule.
+  enabled: false
+driver:
+  name: docker
+platforms:
+  - name: 'role-test-${ROLE_TEST_RUN_ID:-unset/use-the-harness}'
+    # Third-party systemd test base on Debian 13, the release every production
+    # host runs, trusted by digest. The digest is the pin; the tag is
+    # informational. The role reloads systemd, so the platform runs systemd as
+    # PID 1, a platform the author justifies here, per ANS-15.
+    image: geerlingguy/docker-debian13-ansible:latest@sha256:979c0d5e12b0035fff1c46bd4dfd00d67cd82fa48035194f14f32e01c8c02372
+    # Pre-built, so that the reference can carry a digest.
+    pre_build_image: true
+    # Destroy removes the container's anonymous volumes. This scenario's cgroup
+    # bind mount means none is created; the key guards against one if the mount
+    # is ever dropped.
+    keep_volumes: false
+    # No privileged mode and no added capabilities. The host cgroup namespace is
+    # a stated exception (ANS-15): on a cgroup v2 host a private namespace over
+    # the read-write cgroup mount below makes systemd exit at once. It shares the
+    # host's cgroup view, which is why the image is trusted by digest and the job
+    # holds no credentials.
+    cgroupns_mode: host
+    # The cgroup tree systemd manages, mounted read-write: without it the
+    # container exits at start.
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    # systemd's runtime and lock directories are tmpfs in a real boot.
+    tmpfs:
+      - /run
+      - /run/lock
+    # Start systemd as the init process, the image's own CMD.
+    command: /lib/systemd/systemd
+    # The far end's forwards go to this run's own address, and the listener
+    # answers on it, so the container holds the tenants subnet address the
+    # rows name. The subnet is the plan's tenants network (vars/main.yml).
+    networks:
+      - name: 'role-test-net-${ROLE_TEST_RUN_ID:-unset/use-the-harness}'
+        ipv4_address: 10.20.1.10
+    docker_networks:
+      - name: 'role-test-net-${ROLE_TEST_RUN_ID:-unset/use-the-harness}'
+        ipam_config:
+          - subnet: 10.20.1.0/24
+            gateway: 10.20.1.1
+    # The run's label, so the harness can check that a destroy removed only
+    # this run's container.
+    labels:
+      branchleft.role-test-run: '${ROLE_TEST_RUN_ID}'
+provisioner:
+  name: ansible
+  env:
+    # Every Ansible run of this scenario appends its output to one log on the
+    # controller, and verify reads it. Verbosity 3 prints each task's result, so
+    # a task that handles a key or a pinned value without no_log or diff: false
+    # shows it in the log, and verify fails (ANS-16).
+    ANSIBLE_LOG_PATH: '${MOLECULE_EPHEMERAL_DIRECTORY}/ansible.log'
+    ANSIBLE_VERBOSITY: '3'
+  inventory:
+    group_vars:
+      all:
+        # What the scenario expects, written out here and not read from the
+        # role's vars, so a changed constant in the role fails verify instead of
+        # moving the test with it.
+        scenario_user: tenantspath
+        scenario_key_root: /etc/branchleft/tenants-paths-scenario/keys
+        scenario_config_dir: /etc/branchleft/tenants-paths
+        scenario_unit_name: branchleft-tenants-path@tenants-db.service
+        scenario_unit_template: /etc/systemd/system/branchleft-tenants-path@.service
+        scenario_authorized_keys_dir: /etc/ssh/branchleft-tenants-path
+        scenario_authorized_keys_file: /etc/ssh/branchleft-tenants-path/authorized_keys
+        scenario_dropin_file: /etc/ssh/sshd_config.d/50-branchleft-tenants-path.conf
+        scenario_second_marker: /etc/branchleft/tenants-paths-scenario/second-host-applied
+        # The address the far half sees the forwards come from, and a second
+        # loopback address that no key line allows. Both are sources a client
+        # of this container can bind, which the jump's private address is not.
+        scenario_hop_source: 127.0.0.9
+        scenario_other_source: 127.0.0.8
+        # A documentation address that nothing answers. The real jump host is
+        # never dialled from a test runner.
+        scenario_jump_address: 192.0.2.1
+        scenario_jump_user: scenario-jump
+        scenario_marker_file: /tmp/EXAMPLE_MARKER
+        scenario_remote_port: 29100
+        scenario_listener_answer: EXAMPLE_LISTENER_ANSWER
+        # The line sshd writes for a login it accepted from the allowed source.
+        scenario_accepted_pattern: 'Accepted publickey for [^ ]+ from 127[.]0[.]0[.]9 '
+        # Two rows of two far host names. Both rows forward to this container's
+        # own address, where the listener answers, on ports the other row does not use.
+        scenario_row_a:
+          name: tenants-db
+          far_host: scenario-far-a
+          address: '10.20.1.10'
+          port: 3306
+          listen: 127.0.3.200
+          host_key_var: scenario_host_key
+          private_key_file: /etc/branchleft/tenants-paths-scenario/keys/tenants-db/id_ed25519
+        scenario_row_b:
+          name: tenants-second
+          far_host: scenario-far-b
+          address: '10.20.1.10'
+          port: 3307
+          listen: 127.0.3.201
+          host_key_var: scenario_host_key
+          private_key_file: /etc/branchleft/tenants-paths-scenario/keys/tenants-second/id_ed25519
+        scenario_log_path: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/ansible.log"
+verifier:
+  name: ansible

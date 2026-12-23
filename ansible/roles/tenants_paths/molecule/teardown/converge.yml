@@ -1,0 +1,78 @@
+---
+# The full enable, then the removal. The enable is the default scenario's own converge, imported so it has
+# one home. Then the removal is run in check mode against the enabled host and the host is read to show the
+# check removed nothing, then run for real, then run in check mode once more against the host it left.
+# verify.yml reads what the real run left. The check runs are second ansible-playbook runs with the
+# command-line --check, as the default scenario's prepare.yml makes its own.
+- name: Enable both halves
+  ansible.builtin.import_playbook: ../default/converge.yml
+
+- name: Check the removal against the enabled host
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Run remove.yml in check mode with a diff against the enabled host
+      ansible.builtin.command:
+        argv:
+          - '{{ ansible_playbook_python }}'
+          - -m
+          - ansible.cli.playbook
+          - --inventory
+          - "{{ lookup('ansible.builtin.env', 'MOLECULE_INVENTORY_FILE') }}"
+          - --check
+          - --diff
+          - '{{ playbook_dir }}/remove.yml'
+      changed_when: false
+
+- name: Read the enabled host after the check
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Read the host
+      when: not ansible_check_mode
+      block:
+        - name: Look for what the enabled host holds
+          ansible.builtin.stat:
+            path: '{{ item }}'
+            get_checksum: false
+          loop:
+            - '{{ scenario_config_dir }}/tenants-db.ssh_config'
+            - '{{ scenario_authorized_keys_file }}'
+            - '{{ scenario_dropin_file }}'
+          register: scenario_enabled_held
+
+        - name: Read how systemd sees the instance
+          ansible.builtin.command:
+            argv: [systemctl, show, '{{ scenario_unit_name }}', --property=ActiveState]
+          register: scenario_enabled_active
+          changed_when: false
+
+        - name: Assert the check run of the removal changed nothing
+          ansible.builtin.assert:
+            that:
+              - scenario_enabled_held.results | map(attribute='stat.exists') | select | list | length == 3
+              - "'ActiveState=active' in scenario_enabled_active.stdout_lines or 'ActiveState=activating' in scenario_enabled_active.stdout_lines"
+            quiet: true
+            fail_msg: The check run of the removal changed the enabled host.
+
+- name: Remove the tunnel from both halves
+  ansible.builtin.import_playbook: remove.yml
+
+- name: Check the removal against the host it left
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Run remove.yml in check mode with a diff against the removed host
+      ansible.builtin.command:
+        argv:
+          - '{{ ansible_playbook_python }}'
+          - -m
+          - ansible.cli.playbook
+          - --inventory
+          - "{{ lookup('ansible.builtin.env', 'MOLECULE_INVENTORY_FILE') }}"
+          - --check
+          - --diff
+          - '{{ playbook_dir }}/remove.yml'
+      changed_when: false
