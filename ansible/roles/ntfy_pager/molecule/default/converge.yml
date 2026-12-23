@@ -9,7 +9,7 @@
     ntfy_pager_watcher_token: test-sentinel-watcher-token-0002
     ntfy_pager_owner_password_hash: test-sentinel-owner-hash-0003
     ntfy_pager_machine_password_hash: test-sentinel-machine-hash-0004
-    ntfy_pager_mx1_token: test-sentinel-mx1-token-0006
+    ntfy_pager_mx1_token: tk_testsentinelmx1token0006abcde
   tasks:
     - name: Apply the role
       ansible.builtin.include_role:

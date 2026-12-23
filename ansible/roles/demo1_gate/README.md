@@ -32,8 +32,8 @@ order (`tasks/_install.yml`):
 
 It does not pull, load or push an image (the push is a separate step: ghost-platform's
 `controlPlaneGatePushCli.ts`, with the owner's key), does not touch the demo edge's live
-Caddyfile, does not run `demo_go_live.py`, opens no port and does not read the DNS token. It is
-not in any playbook or in `checks/host_roles/demo1.yml` yet: wiring it is an owner-merged change.
+Caddyfile, does not run `demo_go_live.py`, opens no port and does not read the DNS token.
+`ansible/playbooks/demo1.yml` applies the role, and `checks/host_roles/demo1.yml` lists it.
 
 ## Interface
 

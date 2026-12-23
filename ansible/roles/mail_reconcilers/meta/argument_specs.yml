@@ -25,5 +25,5 @@ argument_specs:
         default: ''
         description: >-
           The credential the mint step creates, one of website, blog, shim, alerting,
-          nextcloud and zitadel. Empty on a plain apply, and required by mint alone. One
+          nextcloud, zitadel and portal. Empty on a plain apply, and required by mint alone. One
           credential per request. The closed table is in vars/main.yml.
