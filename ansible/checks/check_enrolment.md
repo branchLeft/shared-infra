@@ -210,6 +210,9 @@ is not loaded there.
   have no file. The check does not judge a key's text; the `ci_login` and `ci_jump` roles do. CODEOWNERS lists only
   `ansible/owner_vars/mx1.yml` there, so filling in another host's keys merges on the reviewer
   App's approval and this check.
+  mx1 holds exactly three switches, `mail_reconcilers_sites_key_enabled`,
+  `mail_reconcilers_collector_enabled` and `mail_reconcilers_return_path_enabled`, each a bool (the string `'true'` and the number `1` are
+  refused); no other host's file may hold them.
 - **R11** When a host applies `host_inputs`, the loader of the host's private role inputs
   (owner ruling, option A), it is the first role after the two
   pull roles, so no role runs before the inputs are loaded or refused. A host that does not

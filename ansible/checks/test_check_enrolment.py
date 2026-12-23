@@ -64,6 +64,21 @@ class RealTree(unittest.TestCase):
     def test_the_real_tree_passes(self) -> None:
         self.assertEqual(check(ROOT), [])
 
+    def test_mx1_file_as_committed_turns_the_switches_on_and_the_collector_off(
+        self,
+    ) -> None:
+        doc = yaml.safe_load(
+            (ROOT / "ansible" / "owner_vars" / "mx1.yml").read_text(encoding="utf-8")
+        )
+        self.assertEqual(
+            doc,
+            {
+                "mail_reconcilers_sites_key_enabled": True,
+                "mail_reconcilers_collector_enabled": False,
+                "mail_reconcilers_return_path_enabled": True,
+            },
+        )
+
 
 class RealBootstraps(unittest.TestCase):
     """Reads the real bootstrap playbooks without the check, so the check is not alone."""
@@ -2034,6 +2049,45 @@ class Sabotage(unittest.TestCase):
             path.read_text(encoding="utf-8") + "edge_stack_enabled: false\n", encoding="utf-8"
         )
         self._assert_one("R10 owner_vars/edge1.yml: must hold exactly")
+
+    MX1_SITES = "mail_reconcilers_sites_key_enabled"
+    MX1_COLLECTOR = "mail_reconcilers_collector_enabled"
+    MX1_RETURN_PATH = "mail_reconcilers_return_path_enabled"
+
+    def _write_mx1(self, text: str) -> None:
+        self._write("owner_vars/mx1.yml", text)
+
+    def test_r10_mx1_must_hold_all_three_switches(self) -> None:
+        self._write_mx1(f"{self.MX1_SITES}: true\n")
+        self._assert_one("R10 owner_vars/mx1.yml: must hold exactly")
+        self._write_mx1(f"{self.MX1_SITES}: true\n{self.MX1_COLLECTOR}: false\n")
+        self._assert_one("R10 owner_vars/mx1.yml: must hold exactly")
+
+    def test_r10_mx1_return_path_switch_is_a_bool(self) -> None:
+        self._write_mx1(
+            f"{self.MX1_SITES}: true\n{self.MX1_COLLECTOR}: false\n{self.MX1_RETURN_PATH}: 'true'\n"
+        )
+        self._assert_one(f"R10 owner_vars/mx1.yml: {self.MX1_RETURN_PATH} must be a bool")
+
+    def test_r10_mx1_may_not_hold_another_key(self) -> None:
+        self._write_mx1(
+            f"{self.MX1_SITES}: true\n{self.MX1_COLLECTOR}: false\nedge_entry_enabled: false\n"
+        )
+        self._assert_one("R10 owner_vars/mx1.yml: must hold exactly")
+
+    def test_r10_mx1_switches_are_bools(self) -> None:
+        for value in ("'true'", "1"):
+            with self.subTest(value=value):
+                self._write_mx1(f"{self.MX1_SITES}: {value}\n{self.MX1_COLLECTOR}: false\n")
+                self._assert_one(f"R10 owner_vars/mx1.yml: {self.MX1_SITES} must be a bool")
+                self._reset()
+
+    def test_r10_ops1_may_not_set_the_mx1_switches(self) -> None:
+        path = self.ansible / "owner_vars" / "ops1.yml"
+        path.write_text(
+            path.read_text(encoding="utf-8") + f"{self.MX1_SITES}: true\n", encoding="utf-8"
+        )
+        self._assert_one("R10 owner_vars/ops1.yml: must hold exactly")
 
     def test_r10_edget_must_hold_the_acme_mailbox(self) -> None:
         self._edit("owner_vars/edget.yml", "edge_stack_acme_email: 'acme@branchleft.co.uk'\n", "")

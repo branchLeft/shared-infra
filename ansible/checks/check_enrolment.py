@@ -87,6 +87,14 @@ EDGE_STACK_ACME_EMAIL_KEY = "edge_stack_acme_email"
 # text whose shape the role holds (edge_entry_key_pattern), so only the type is read here. Both are
 # required on edget, where the file ships the switch false.
 EDGE_ENTRY_SWITCH_KEY = "edge_entry_enabled"
+# mx1's three switches: the sites key on, the collector off until its own preconditions hold, and
+# the delivery report mailboxes on.
+MX1_SITES_SWITCH_KEY = "mail_reconcilers_sites_key_enabled"
+MX1_COLLECTOR_SWITCH_KEY = "mail_reconcilers_collector_enabled"
+MX1_RETURN_PATH_SWITCH_KEY = "mail_reconcilers_return_path_enabled"
+MX1_SWITCH_KEYS = frozenset(
+    (MX1_SITES_SWITCH_KEY, MX1_COLLECTOR_SWITCH_KEY, MX1_RETURN_PATH_SWITCH_KEY)
+)
 EDGE_ENTRY_KEY_KEY = "edge_entry_key"
 APPS_IMAGE_KEY = "control_plane_db_apps_image"
 # See check_enrolment.comments.md, block 4.
@@ -257,6 +265,7 @@ _BASE_OWNER_KEYS = {
     "appt1": SPOOL_APPT1_KEYS,
     "demo1": BROKER_TUNNEL_ACCOUNT_KEYS,
     "edge1": CI_LOGIN_VARS | SWEEGO_RECEIVER_PORT_KEYS | frozenset((EDGE_STACK_ACME_EMAIL_KEY,)),
+    "mx1": MX1_SWITCH_KEYS,
     "edget": frozenset(
         (
             EDGE_STACK_FIRST_IMAGE_KEY,
@@ -1232,6 +1241,9 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
         problems.append(f"{EDGE_STACK_SWITCH_KEY} must be a bool")
     if EDGE_ENTRY_SWITCH_KEY in doc and not isinstance(doc[EDGE_ENTRY_SWITCH_KEY], bool):
         problems.append(f"{EDGE_ENTRY_SWITCH_KEY} must be a bool")
+    for key in sorted(MX1_SWITCH_KEYS & set(doc)):
+        if not isinstance(doc[key], bool):
+            problems.append(f"{key} must be a bool")
     if EDGE_ENTRY_KEY_KEY in doc and not isinstance(doc[EDGE_ENTRY_KEY_KEY], str):
         problems.append(f"{EDGE_ENTRY_KEY_KEY} must be text")
     if CONTROL_PLANE_PROVISIONING_KEY in doc and not isinstance(
