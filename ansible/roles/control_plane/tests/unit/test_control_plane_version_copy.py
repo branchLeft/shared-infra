@@ -1,19 +1,22 @@
 """Unit tests for the copy taken before a sign-in service version change,
-and the undo after a failed start.
+the undo after a failed start, and the hold that stops an older pin on a changed database.
 
-tasks/_version_copy.yml and tasks/_version_undo.yml are read as YAML, and their
-expressions are rendered
-with Jinja2. The Ansible filters they use have Python stand-ins here, which is how a test reads a
-condition without a host. Nothing here starts a container, a unit or a program.
+tasks/_version_copy.yml, tasks/_version_undo.yml, tasks/main.yml and vars/main.yml are read as
+YAML, and every expression in them is rendered by ansible-core's own templating (Templar) with
+the role's filters, the way the playbook renders it. No backslash is written or halved by hand
+here: a test that renders a regex differently from the playbook would pass while the role is
+broken. Nothing here starts a container, a unit or a program.
 """
 
+import ast
 import re
 import unittest
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, cast
 
-from jinja2 import ChainableUndefined, Environment
+from ansible.parsing.dataloader import DataLoader  # type: ignore[import-untyped]
+from ansible.template import Templar, trust_as_template  # type: ignore[import-untyped]
 from ruamel.yaml import YAML
 
 ROLE = Path(__file__).resolve().parents[2]
@@ -56,6 +59,12 @@ STOP_SIGN_IN = (
     "Stop the sign-in service and leave it down, because the database may have been changed"
 )
 FAIL_HELD = "Hold the change and end the run red, with the sign-in service down and the database up"
+HOLD_MARKER = "Record the version hold, so a later apply refuses a pin other than the held version"
+REFUSE_HELD = "Refuse a sign-in version change while the version hold stands for another pin"
+CLEAR_MARKER = "Clear the version hold once the held version has started healthy"
+LOOK_MARKER = "Look at the version hold marker before anything is delivered"
+READ_MARKER = "Read the held version from the version hold marker"
+STACK_ACTIVE = "Refuse a stack unit that is not active after the deploy"
 
 DIGEST_OLD = "sha256:" + "a" * 64
 DIGEST_NEW = "sha256:" + "b" * 64
@@ -86,42 +95,10 @@ def _vars() -> dict[str, Any]:
     return cast(dict[str, Any], loaded)
 
 
-def _environment() -> Environment:
-    """Return a Jinja environment that treats an unset attribute as Ansible does."""
-    environment = Environment(undefined=ChainableUndefined)  # noqa: S701 (conditions, not HTML)
-
-    def regex_search(value: object, pattern: str, *_: object) -> str | None:
-        match = re.search(pattern, str(value))
-        return match.group(0) if match else None
-
-    def regex_findall(value: object, pattern: str) -> list[object]:
-        return list(re.findall(pattern, str(value)))
-
-    def regex_replace(value: object, pattern: str, replacement: str) -> str:
-        return re.sub(pattern, replacement, str(value))
-
-    def boolean(value: object) -> bool:
-        return str(value).lower() in {"true", "1", "yes"}
-
-    def from_yaml(value: object) -> object:
-        return YAML(typ="safe").load(str(value))
-
-    for name, function in (
-        ("regex_search", regex_search),
-        ("regex_findall", regex_findall),
-        ("regex_replace", regex_replace),
-        ("bool", boolean),
-        ("from_yaml", from_yaml),
-    ):
-        environment.filters[name] = function
-        environment.filters[f"ansible.builtin.{name}"] = function
-    environment.filters["basename"] = lambda value: str(value).rsplit("/", 1)[-1]
-    environment.filters["ansible.builtin.basename"] = environment.filters["basename"]
-    return environment
-
-
 def _render(template: object, **context: object) -> str:
-    return _environment().from_string(str(template)).render(**context).strip()
+    """Render a playbook expression with ansible-core's own templating, as a trusted template."""
+    templar = Templar(loader=DataLoader(), variables=dict(context))
+    return str(templar.template(trust_as_template(str(template)))).strip()
 
 
 def _true(template: object, **context: object) -> bool:
@@ -204,6 +181,30 @@ class CopyDecisionTests(unittest.TestCase):
             control_plane_zitadel_pinned_digest=pinned,
         )
 
+    def test_the_running_digest_is_read_from_the_image_the_container_was_created_from(
+        self,
+    ) -> None:
+        self.assertEqual(
+            _render(
+                self.running_template,
+                control_plane_zitadel_image={"stdout": f"example.invalid/app@{DIGEST_OLD}\n"},
+            ),
+            DIGEST_OLD,
+        )
+        untagged = {"stdout": "example.invalid/app:v1\n"}
+        self.assertEqual(_render(self.running_template, control_plane_zitadel_image=untagged), "")
+
+    def test_the_pinned_digest_is_read_from_the_compose_file_the_role_delivers(self) -> None:
+        template = str(_vars()["control_plane_zitadel_compose_image"])
+        document = {
+            "services": {"zitadel": {"image": f"ghcr.io/zitadel/zitadel:v4.23.2@{DIGEST_NEW}"}}
+        }
+        compose_image = _render(template, control_plane_zitadel_compose_document=document)
+        self.assertEqual(
+            _render(self.pinned_template, control_plane_zitadel_compose_image=compose_image),
+            DIGEST_NEW,
+        )
+
     def test_a_copy_is_needed_only_when_the_digests_differ_on_a_deployed_stack(self) -> None:
         pin = f"ghcr.io/zitadel/zitadel:v4.23.2@{DIGEST_NEW}"
         cases: tuple[tuple[str, bool, list[str], str, str, bool], ...] = (
@@ -224,20 +225,6 @@ class CopyDecisionTests(unittest.TestCase):
                     ),
                     expected,
                 )
-
-    def test_the_pinned_digest_is_read_from_the_compose_file_the_role_delivers(self) -> None:
-        document = {
-            "services": {"zitadel": {"image": f"ghcr.io/zitadel/zitadel:v4.23.2@{DIGEST_NEW}"}}
-        }
-        environment = _environment()
-        compose_image = environment.from_string(
-            "{{ ((document.services | default({})).zitadel | default({})).image"
-            " | default('', true) }}"
-        ).render(document=document)
-        self.assertEqual(
-            _render(self.pinned_template, control_plane_zitadel_compose_image=compose_image),
-            DIGEST_NEW,
-        )
 
     def test_the_stack_file_lookup_names_the_compose_file_the_role_delivers(self) -> None:
         template = str(_vars()["control_plane_zitadel_compose_document"])
@@ -411,7 +398,7 @@ class ProofTests(unittest.TestCase):
             ]
         }
 
-    def test_the_newest_proof_written_after_the_start_is_the_stamp(self) -> None:
+    def test_the_newest_proof_written_after_the_start_is_the_stamp_without_its_suffix(self) -> None:
         stamp = _render(
             self.template,
             control_plane_version_copy_marks=self.marks,
@@ -509,18 +496,16 @@ class UndoStateTests(unittest.TestCase):
     def _state(
         self, *, candidate: bool, ids: dict[str, Any], inspect: dict[str, Any] | None
     ) -> str:
-        # The rows are the regex the role's own set_fact holds, applied to the inspection's stdout.
-        pattern = re.search(r"regex_findall\('([^']+)'\)", self.rows)
-        if pattern is None:
-            self.fail("the undo has no rows pattern")
-        stdout = str((inspect or {}).get("stdout", ""))
-        # The template doubles each backslash, which Jinja reads back as one.
-        rows = [list(row) for row in re.findall(pattern.group(1).replace("\\\\", "\\"), stdout)]
+        inspect_context = inspect or {}
+        # The rows are the role's own expression, rendered by ansible-core on the inspection output.
+        rows = ast.literal_eval(
+            _render(self.rows, control_plane_undo_inspect=inspect_context)
+        )
         return _render(
             self.state,
             control_plane_undo_candidate=candidate,
             control_plane_undo_ids=ids,
-            control_plane_undo_inspect=inspect or {},
+            control_plane_undo_inspect=inspect_context,
             control_plane_undo_rows=rows,
             control_plane_version_copy_utc={"stdout": UTC},
         )
@@ -537,6 +522,13 @@ class UndoStateTests(unittest.TestCase):
                 self.assertFalse(
                     self._candidate(needed=needed, failed=failed, units=True, proven=True)
                 )
+
+    def test_the_rows_are_the_image_and_the_start_time_of_each_container(self) -> None:
+        inspect = _stdout(f"example.invalid/app@{DIGEST_NEW} 2026-12-22T19:31:05")
+        self.assertEqual(
+            ast.literal_eval(_render(self.rows, control_plane_undo_inspect=inspect)),
+            [[f"example.invalid/app@{DIGEST_NEW}", "2026-12-22T19:31:05"]],
+        )
 
     def test_a_container_started_in_this_run_is_started(self) -> None:
         inspect = _stdout(f"example.invalid/app@{DIGEST_NEW} 2026-12-22T19:31:05")
@@ -618,6 +610,17 @@ class UndoStateTests(unittest.TestCase):
         self.assertTrue(_when_true(fail, control_plane_undo_held=True))
         self.assertFalse(_when_true(fail, control_plane_undo_held=False))
 
+    def test_the_held_message_says_the_whole_stack_start_failed_not_only_the_sign_in_version(
+        self,
+    ) -> None:
+        # The hold is taken when the stack's start failed, which may be the portal's alone. The
+        # message must not say the sign-in version did not start; it says the stack did not start,
+        # and that the sign-in service's own log decides whether a restore is needed.
+        message = str(self.undo[FAIL_HELD]["ansible.builtin.fail"]["msg"])
+        self.assertNotIn("the new sign-in service version did not start", message)
+        self.assertIn("the stack did not start on the new sign-in service version", message)
+        self.assertIn("own log decides whether a restore is needed", message)
+
     def test_the_sign_in_version_is_a_literal_pin_the_deploy_wrapper_cannot_put_back(self) -> None:
         # The wrapper rolls back by rewriting IMAGE. A sign-in service that read it would start
         # on its previous version there, before this role's rescue runs.
@@ -625,6 +628,127 @@ class UndoStateTests(unittest.TestCase):
         image = str(compose["services"][_vars()["control_plane_zitadel_service"]]["image"])
         self.assertRegex(image, r"^ghcr\.io/zitadel/zitadel:v[0-9.]+@sha256:[0-9a-f]{64}$")
         self.assertNotIn("$", image)
+
+
+class VersionHoldTests(unittest.TestCase):
+    """A held start leaves a marker. While the marker names another pin, a later apply stops before
+    anything is delivered, so an older pin is never started on the changed database. The marker is
+    cleared once the held version has started healthy."""
+
+    def setUp(self) -> None:
+        self.undo = _by_name(_tasks(UNDO))
+        self.copy = _by_name(_tasks(COPY))
+        self.main_block = _by_name(_tasks(TASKS))[DELIVERY_BLOCK]["block"]
+        self.main = _by_name(self.main_block)
+        self.proven = _vars()["control_plane_previous_version_proven_on_changed_database"]
+
+    def test_the_hold_writes_the_marker_with_the_held_pin_before_it_fails(self) -> None:
+        names = [str(task.get("name")) for task in _tasks(UNDO)]
+        self.assertIn(HOLD_MARKER, names)
+        self.assertLess(names.index(HOLD_MARKER), names.index(FAIL_HELD))
+        marker = self.undo[HOLD_MARKER]
+        self.assertEqual(
+            _value(marker, "ansible.builtin.copy", "dest"),
+            "{{ control_plane_version_hold_marker }}",
+        )
+        self.assertEqual(
+            _value(marker, "ansible.builtin.copy", "content"),
+            "{{ control_plane_zitadel_pinned_digest }}",
+        )
+        self.assertTrue(
+            _when_true(marker, control_plane_undo_held=True)
+        )
+        self.assertFalse(
+            _when_true(marker, control_plane_undo_held=False)
+        )
+
+    def test_the_marker_path_is_a_constant_in_the_role_vars(self) -> None:
+        self.assertEqual(
+            _vars()["control_plane_version_hold_marker"],
+            "/var/lib/branchleft/control-plane/version-hold",
+        )
+
+    def test_the_marker_is_read_before_anything_is_delivered(self) -> None:
+        names = [str(task.get("name")) for task in _tasks(COPY)]
+        self.assertIn(LOOK_MARKER, names)
+        self.assertIn(READ_MARKER, names)
+        self.assertLess(names.index(READ_MARKER), names.index(REFUSE_HELD))
+        include = _by_name(_tasks(TASKS))[INCLUDE_COPY]
+        self.assertEqual(include["ansible.builtin.include_tasks"], "_version_copy.yml")
+
+    def _refused(self, *, exists: bool, held: str, pinned: str, proven: bool) -> bool:
+        refuse = self.copy[REFUSE_HELD]
+        that = refuse["ansible.builtin.assert"]["that"]
+        expression = str(that[0]) if isinstance(that, list) else str(that)
+        return not _true(
+            "{{ " + expression + " }}",
+            control_plane_hold_marker_stat={"stat": {"exists": exists}},
+            control_plane_hold_marker_digest=held,
+            control_plane_zitadel_pinned_digest=pinned,
+            control_plane_previous_version_proven_on_changed_database=proven,
+        )
+
+    def test_a_marker_for_another_pin_refuses_an_apply(self) -> None:
+        self.assertTrue(
+            self._refused(exists=True, held=DIGEST_NEW, pinned=DIGEST_OLD, proven=self.proven)
+        )
+
+    def test_the_held_pin_itself_is_applied_as_before(self) -> None:
+        self.assertFalse(
+            self._refused(exists=True, held=DIGEST_NEW, pinned=DIGEST_NEW, proven=self.proven)
+        )
+
+    def test_no_marker_refuses_nothing(self) -> None:
+        self.assertFalse(
+            self._refused(exists=False, held="", pinned=DIGEST_OLD, proven=self.proven)
+        )
+
+    def test_the_proven_switch_lets_an_older_pin_through(self) -> None:
+        self.assertFalse(
+            self._refused(exists=True, held=DIGEST_NEW, pinned=DIGEST_OLD, proven=True)
+        )
+
+    def test_a_marker_with_no_readable_digest_refuses_any_pin(self) -> None:
+        self.assertTrue(
+            self._refused(exists=True, held="", pinned=DIGEST_NEW, proven=self.proven)
+        )
+
+    def test_the_refusal_says_plainly_what_to_do_and_names_no_path_or_command(self) -> None:
+        refuse = self.copy[REFUSE_HELD]
+        message = str(refuse["ansible.builtin.assert"]["fail_msg"])
+        self.assertTrue(message.lstrip().startswith("control_plane[version-held]"))
+        literal = re.sub(r"\{\{.*?\}\}", "", message, flags=re.S)
+        self.assertIn("Nothing was delivered", literal)
+        self.assertIn("restore", literal)
+        self.assertNotIn("/", literal)
+        self.assertNotIn("docker", literal)
+
+    def test_the_marker_is_cleared_only_after_the_held_version_has_started_healthy(self) -> None:
+        clear = self.main[CLEAR_MARKER]
+        self.assertEqual(
+            _value(clear, "ansible.builtin.file", "state"), "absent"
+        )
+        self.assertEqual(
+            _value(clear, "ansible.builtin.file", "path"),
+            "{{ control_plane_version_hold_marker }}",
+        )
+        started = {
+            "control_plane_start_units": True,
+            "ansible_check_mode": False,
+            "control_plane_wrapper_start": {"rc": 0},
+            "control_plane_hold_marker_digest": DIGEST_NEW,
+            "control_plane_zitadel_pinned_digest": DIGEST_NEW,
+        }
+        self.assertTrue(_when_true(clear, **started))
+        self.assertFalse(_when_true(clear, **{**started, "control_plane_wrapper_start": {"rc": 1}}))
+        self.assertFalse(
+            _when_true(clear, **{**started, "control_plane_hold_marker_digest": DIGEST_OLD})
+        )
+        self.assertFalse(_when_true(clear, **{**started, "ansible_check_mode": True}))
+
+    def test_the_clear_runs_after_the_stack_unit_is_seen_active(self) -> None:
+        names = [str(task.get("name")) for task in self.main_block]
+        self.assertLess(names.index(STACK_ACTIVE), names.index(CLEAR_MARKER))
 
 
 if __name__ == "__main__":

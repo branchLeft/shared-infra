@@ -60,7 +60,7 @@
   ansible.builtin.set_fact:
     control_plane_undo_rows: >-
       {{ (control_plane_undo_inspect.stdout | default('', true))
-         | ansible.builtin.regex_findall('(?m)^(\\S*) (\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2})') }}
+         | ansible.builtin.regex_findall('(?m)^(\S*) (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})') }}
 
 # started: a container whose start time is at or after this run's copy began; that is the only way a container of this
 # run's version, or a rollback to the previous one, can have run on the database. unknown: a listing or an inspection
@@ -113,15 +113,35 @@
     - control_plane_undo_held | ansible.builtin.bool
     - (control_plane_hba_delivery | default({})).backup_file | default('', true) | length > 0
 
+# The hold's marker: the pin this held start was made with. tasks/_version_copy.yml refuses any other pin while it stands,
+# so a revert of the pin cannot start the older version on the changed database. Written before the message below ends the run.
+- name: Make the directory the version hold marker lives in
+  ansible.builtin.file:
+    path: '{{ control_plane_version_hold_marker | ansible.builtin.dirname }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when: control_plane_undo_held | ansible.builtin.bool
+
+- name: Record the version hold, so a later apply refuses a pin other than the held version
+  ansible.builtin.copy:
+    content: '{{ control_plane_zitadel_pinned_digest }}'
+    dest: '{{ control_plane_version_hold_marker }}'
+    owner: root
+    group: root
+    mode: '0600'
+  when: control_plane_undo_held | ansible.builtin.bool
+
 # The message names the stamp of the copy and the way back, and no command or path. The steps are in the private runbook.
 - name: Hold the change and end the run red, with the sign-in service down and the database up
   ansible.builtin.fail:
     msg: >-
-      control_plane[version-start-failed]: the new sign-in service version did not start, and the sign-in service is
-      down on purpose. It was {{ 'stopped' if (control_plane_undo_stop.rc | default(1)) == 0
+      control_plane[version-start-failed]: the stack did not start on the new sign-in service version, and the
+      sign-in service is down on purpose. It was {{ 'stopped' if (control_plane_undo_stop.rc | default(1)) == 0
       else 'not confirmed stopped: look at its container on the host' }}. The previous version was not started, because
       the new version may already have changed the database ({{ 'the state of its container could not be read'
       if control_plane_zitadel_start_state == 'unknown' else 'its container started in this run' }}). The database is
-      left running. The copy taken before this change is {{ control_plane_version_copy_stamp }}. The way back is the
-      restore in the private runbook.
+      left running. The copy taken before this change is {{ control_plane_version_copy_stamp }}. The sign-in service's
+      own log decides whether a restore is needed; if one is, it is the restore in the private runbook.
   when: control_plane_undo_held | ansible.builtin.bool
