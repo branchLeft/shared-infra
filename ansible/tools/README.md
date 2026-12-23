@@ -663,6 +663,23 @@ a promotion (an operator's `--dest-dir`, not a fixed path), and a growing or kil
   demo image pins). `portal_stack_other_containers` counts every other running container and names
   none; none is inspected. zitadel's own pin is in the stack's compose file, not the owner's inputs,
   so it prints a digest and no match. The migration is a one-off run with no standing container.
+- `container-egress` (`EgressProbe`) prints, for each of the first eight running containers
+  (`container_N_metadata`, `container_N_private`, `container_N_database`), one word per TCP connect
+  made from inside that container's network namespace: `connected`, `refused_or_dropped` with its
+  reason (`refused`, `timeout`, `error`), or `not_tried` with why (`no-namespace`, `tool-missing`,
+  `no-private-address`, `no-database-address`). The targets are the metadata address
+  169.254.169.254 port 80; the database host from `/etc/branchleft/policy-db-host` on the policy's
+  database port (the database connect); and that same host on ssh, port 22, as the peer. The peer
+  is tried from the container only after the host reaches it itself. A container's connect to 22
+  is refused by the subnet drop (the policy admits a container to the database port alone); the
+  database host's own listener rule admits appt1 to the database port alone and does not touch 22,
+  so whether the host reaches 22 is left to its sshd and the default INPUT policy. The namespace is entered with `setns(2)` in a forked child, so the
+  look's own namespace is unchanged; the look runs as root through its one sudo grant, which is
+  what that needs. Nothing is sent, no container is started, and no address, name, pid or port is
+  printed. `containers_probed`, `containers_omitted` and `egress_listing_exit` complete it.
+  `container_egress_ok` is `yes` only when every probed container's database connect succeeded (the
+  control) and neither the metadata nor the private connect did; `no` when either connected; else
+  `unknown` (no container, a failed control, or a probe not tried).
 - `image-digests` prints `image_pin_mail_spool_digest` and `image_pin_sidecar_digest`: the one digest
   each pin file names (`/etc/branchleft/mail-spool.image.env`, `/etc/branchleft/demo-sidecar.image.env`),
   never the image name, and `image_pin_<name>_loaded`, true when an image on the host has that digest as
