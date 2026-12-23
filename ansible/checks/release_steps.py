@@ -613,6 +613,11 @@ def decide(
         "- held hosts, each waiting for the owner's approval before anything is applied to it "
         f"(a host already at its target has nothing to apply): {only_hosts_value(answer.held)}",
     ]
+    if answer.held:
+        summary.append(
+            "Approve only the newest run's request; if a newer run has delivered without asking, "
+            "start a day run by hand."
+        )
     if justification:
         summary.append(
             f"- expedited by {one_line(env.get('ACTOR', ''))}"

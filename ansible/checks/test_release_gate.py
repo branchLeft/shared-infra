@@ -723,7 +723,19 @@ def lock_cases() -> list[Scenario]:
             return None
         return "a routine mx1 decision was not refused by the lock"
 
-    return [Scenario("a routine mx1 decision is refused by the lock", run)]
+    def split_run(world: World) -> str | None:
+        # Without the rewrite, mx1 comes out routine by day; split itself must then refuse.
+        with mock.patch.object(rg, "hold_always", lambda decisions: list(decisions)):
+            try:
+                mx1_delivered_world(world, "c1", "proof")
+            except rg.GateRefused:
+                return None
+        return "split listed a routine mx1 and did not refuse"
+
+    return [
+        Scenario("a routine mx1 decision is refused by the lock", run),
+        Scenario("split refuses a run that leaves mx1 routine", split_run),
+    ]
 
 
 def mechanism_table(
@@ -1170,6 +1182,81 @@ class Output(WorldCase):
             self.base, answers_for(self.base, {"c3": lambda s: replace(s, merged_by=stranger)})
         )
         self.assertEqual(len(done.render().splitlines()), 4 + len(DELIVERED.routes))
+
+
+class CountingAnswers:
+    """The answers of FakeAnswers, with every path asked for recorded, and some made unreadable."""
+
+    def __init__(self, inner: FakeAnswers, unreadable: Sequence[str] = ()) -> None:
+        self._inner = inner
+        self._unreadable = set(unreadable)
+        self.asked: list[str] = []
+
+    def get_object(self, path: str) -> object:
+        self.asked.append(path)
+        return self._inner.get_object(path)
+
+    def get_list(self, path: str) -> object:
+        self.asked.append(path)
+        if path in self._unreadable:
+            message = "the answer is unreadable"
+            raise rg.Unreadable(message)
+        return self._inner.get_list(path)
+
+
+MANY = [f"{number:040x}" for number in range(1, 301)]
+
+
+class AlwaysHeldReads(WorldCase):
+    """mx1's range can be long and its answer is held whatever the merges say: no merge of it is
+    read, so an hourly quota is never spent on it; the other hosts' merges are still read."""
+
+    def run_with_many_mx1_commits(
+        self, unreadable: Sequence[str] = ()
+    ) -> tuple[rg.Split, CountingAnswers]:
+        directory = self.scratch()
+        world = self.base.copy_to(directory / "w")
+        world.repo.tag("mx1/2026.12.01.1", world.c3, annotated=True)
+        counter = CountingAnswers(answers_for(world), unreadable)
+        real = rg._range_commits
+
+        def ranged(root: Path, base: str, target: str) -> list[str]:
+            return list(MANY) if base == world.c3 else real(root, base, target)
+
+        delivered = rc.Delivered({**DELIVERED.routes, "mx1": "pull"}, {}, DELIVERED.not_enrolled)
+        with mock.patch.object(rg, "_range_commits", ranged):
+            done = rg.split(
+                world.root,
+                delivered,
+                world.c4,
+                rc.MAIN_REF,
+                rg.DAY,
+                counter,
+                fixed_classes({**CLASSES, "mx1": "proof"}),
+            )
+        return done, counter
+
+    def test_no_merge_of_the_always_held_range_is_read_and_the_others_are(self) -> None:
+        done, counter = self.run_with_many_mx1_commits()
+        for sha in MANY:
+            self.assertNotIn(rg.commit_pulls_path(rg.REPOSITORY, sha), counter.asked)
+        self.assertIn(rg.commit_pulls_path(rg.REPOSITORY, self.base.c4), counter.asked)
+        decision = next(d for d in done.decisions if d.host == "mx1")
+        self.assertEqual(rg.HELD, decision.place)
+        self.assertEqual(
+            "300 commit(s) since its tag; who merged them was not read; class proof; "
+            "every change to this host waits for the owner",
+            decision.reason,
+        )
+        self.assertIn("edge1", done.routine_hosts)
+
+    def test_a_read_that_fails_for_a_commit_only_mx1_has_holds_mx1_alone(self) -> None:
+        done, _ = self.run_with_many_mx1_commits(
+            unreadable=[rg.commit_pulls_path(rg.REPOSITORY, MANY[0])]
+        )
+        self.assertIn("edge1", done.routine_hosts)
+        self.assertIn("db1", done.routine_hosts)
+        self.assertEqual(("mx1",), done.held_hosts)
 
 
 class Target(WorldCase):

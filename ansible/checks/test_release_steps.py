@@ -3054,7 +3054,7 @@ AT_TARGET_HELD = "\n".join(
 )
 COMMITS_HELD = AT_TARGET_HELD.replace(
     "reason_mx1=held: already at the target, nothing to read; class proof;",
-    "reason_mx1=held: 2 commit(s) since its tag, each merged and approved; class proof;",
+    "reason_mx1=held: 2 commit(s) since its tag; who merged them was not read; class proof;",
 )
 OTHER_HELD_AT_TARGET = AT_TARGET_HELD.replace("held_hosts=mx1", "held_hosts=ops1").replace(
     f"held_tags={ALWAYS_TAG}", "held_tags=ops1=ops1/2026.12.01.1@" + SHA

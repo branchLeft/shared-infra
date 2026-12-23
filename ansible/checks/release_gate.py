@@ -620,7 +620,9 @@ def _read_host(
             return HostDecision(
                 host, HELD, f"{len(commits)} commits since its tag is too many to read", state
             )
-        for sha in commits:
+        # An always-held host is held whatever its merges say, and its tag moves only on approval,
+        # so its range may grow with every merge: none of them is read (each read costs a call).
+        for sha in commits if host not in ALWAYS_HELD_HOSTS else ():
             problem = reader.commit_problem(sha)
             if problem is not None:
                 return HostDecision(host, HELD, problem, state)
@@ -663,15 +665,17 @@ def _classify(
                     HostDecision(item.host, HELD, f"cannot be read: {reason}", item.state)
                 )
                 continue
+            # An always-held host's place is set by hold_always, and its reason names no merge.
             always = item.host in ALWAYS_HELD_HOSTS
-            place = HELD if always else place_by_window(window, cls)
-            since = (
-                f"{item.commits} commit(s) since its tag, each merged and approved"
-                if item.commits
-                else AT_TARGET_DETAIL
-            )
+            place = place_by_window(window, cls)
+            if item.commits and always:
+                since = f"{item.commits} commit(s) since its tag; who merged them was not read"
+            elif item.commits:
+                since = f"{item.commits} commit(s) since its tag, each merged and approved"
+            else:
+                since = AT_TARGET_DETAIL
             detail = f"{since}; class {cls}"
-            if place == LATER:
+            if place == LATER and not always:
                 detail += "; not proven returnable, so it goes with the day run"
             if place == HELD and go_live.GO_LIVE and not always:
                 detail += "; held for the owner's approval from go-live"

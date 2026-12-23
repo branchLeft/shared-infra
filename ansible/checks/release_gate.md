@@ -63,7 +63,7 @@ of `risk_class.py --host`) over the range from its tag to the target:
   goes to `later_hosts`, which the day run takes and nobody is asked about.
 
 A host already at the target has an empty range and is routine: the plan still runs, so drift is
-healed.
+healed. Except an always-held host, which is held (below).
 
 **mx1 is always held.** Its delivery is the owner's approval, so every release decision for it is
 held, whatever its class, its window, its tag, or whether it is at its target. `ALWAYS_HELD_HOSTS`
