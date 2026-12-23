@@ -3,24 +3,29 @@ the undo after a failed start, and the hold that stops an older pin on a changed
 
 tasks/_version_copy.yml, tasks/_version_undo.yml, tasks/main.yml and vars/main.yml are read as
 YAML, and every expression in them is rendered by ansible-core's own templating (Templar) with
-the role's filters, the way the playbook renders it. No backslash is written or halved by hand
-here: a test that renders a regex differently from the playbook would pass while the role is
-broken. Nothing here starts a container, a unit or a program.
+the role's filters, the way the playbook renders it. The rendering happens in a child process
+(render_child.py), so this process never loads ansible-core's controller side, which changes how
+module warnings are reported in it. No backslash is written or halved by hand here: a test that
+renders a regex differently from the playbook would pass while the role is broken. Nothing here
+starts a container, a unit or a program.
 """
 
 import ast
 import base64
+import importlib
+import json
 import re
+import subprocess
+import sys
 import unittest
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, cast
+from typing import cast
 
-from ansible.parsing.dataloader import DataLoader
-from ansible.template import Templar, trust_as_template
 from ruamel.yaml import YAML
 
 ROLE = Path(__file__).resolve().parents[2]
+RENDER_CHILD = Path(__file__).resolve().with_name("render_child.py")
 TASKS = ROLE / "tasks" / "main.yml"
 COPY = ROLE / "tasks" / "_version_copy.yml"
 UNDO = ROLE / "tasks" / "_version_undo.yml"
@@ -84,47 +89,115 @@ DIGEST_NEW = "sha256:" + "b" * 64
 UTC = "2026-12-22T19:30:00"
 
 
+Task = dict[str, object]
+
+
 def _load(path: Path) -> object:
     return YAML(typ="safe").load(path.read_text(encoding="utf-8"))
 
 
-def _tasks(path: Path) -> list[dict[str, Any]]:
+def _task_list(value: object) -> list[Task]:
+    if not isinstance(value, list):
+        message = "a block's task list is not a list"
+        raise TypeError(message)
+    return [task for task in value if isinstance(task, dict)]
+
+
+def _tasks(path: Path) -> list[Task]:
     loaded = _load(path)
     if not isinstance(loaded, list):
         message = f"{path.name} is not a list of tasks"
         raise TypeError(message)
-    return [task for task in loaded if isinstance(task, dict)]
+    return _task_list(loaded)
 
 
-def _by_name(tasks: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+def _by_name(tasks: list[Task]) -> dict[str, Task]:
     return {str(task.get("name")): task for task in tasks}
 
 
-def _vars() -> dict[str, Any]:
+def _items(value: object) -> list[object]:
+    if not isinstance(value, list):
+        message = "a module argument that must be a list is not a list"
+        raise TypeError(message)
+    return value
+
+
+def _vars() -> dict[str, object]:
     loaded = _load(VARS)
     if not isinstance(loaded, dict):
         message = "vars/main.yml is not a mapping"
         raise TypeError(message)
-    return cast(dict[str, Any], loaded)
+    return cast(dict[str, object], loaded)
+
+
+_CHILD: subprocess.Popen[str] | None = None
+
+
+def _child() -> subprocess.Popen[str]:
+    """The render child, started on first use and kept for the module's tests."""
+    global _CHILD  # noqa: PLW0603 (one child for the module, closed in tearDownModule)
+    if _CHILD is None or _CHILD.poll() is not None:
+        _CHILD = subprocess.Popen(  # noqa: S603 (the interpreter running these tests, and a file of this role)
+            [sys.executable, str(RENDER_CHILD)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+        )
+    return _CHILD
+
+
+def tearDownModule() -> None:
+    global _CHILD  # noqa: PLW0603
+    if _CHILD is not None:
+        if _CHILD.stdin is not None:
+            _CHILD.stdin.close()
+        _CHILD.wait(timeout=60)
+        _CHILD = None
+
+
+def _render_raw(template: object, **context: object) -> str:
+    """Render a playbook expression with ansible-core's own templating, without stripping it.
+
+    The variables cross to the child as JSON, so each must come back equal after a JSON round trip:
+    a tuple, bytes or a non-string key would change its meaning there and is refused here.
+
+    Raises:
+        TypeError: a variable does not survive the JSON round trip.
+        RuntimeError: the child has no pipes, or it answered nothing.
+        AssertionError: the child could not render the template.
+    """
+    variables = dict(context)
+    if json.loads(json.dumps(variables)) != variables:
+        message = f"a variable of {template!r} does not survive JSON unchanged"
+        raise TypeError(message)
+    child = _child()
+    if child.stdin is None or child.stdout is None:
+        message = "the render child has no pipes"
+        raise RuntimeError(message)
+    child.stdin.write(json.dumps({"template": str(template), "variables": variables}) + "\n")
+    child.stdin.flush()
+    line = child.stdout.readline()
+    if not line:
+        message = f"the render child answered nothing for {template!r}"
+        raise RuntimeError(message)
+    answer = cast(dict[str, str], json.loads(line))
+    if "error" in answer:
+        message = f"the render child could not render {template!r}: {answer['error']}"
+        raise AssertionError(message)
+    return answer["text"]
 
 
 def _render(template: object, **context: object) -> str:
     """Render a playbook expression with ansible-core's own templating, as a trusted template."""
-    templar = Templar(loader=DataLoader(), variables=dict(context))
-    return str(templar.template(trust_as_template(str(template)))).strip()
-
-
-def _render_raw(template: object, **context: object) -> str:
-    """Render without stripping, for a value whose line breaks matter."""
-    templar = Templar(loader=DataLoader(), variables=dict(context))
-    return str(templar.template(trust_as_template(str(template))))
+    return _render_raw(template, **context).strip()
 
 
 def _true(template: object, **context: object) -> bool:
     return _render(template, **context) == "True"
 
 
-def _when_true(task: Mapping[str, Any], **context: object) -> bool:
+def _when_true(task: Mapping[str, object], **context: object) -> bool:
     """Whether every condition of the task's `when` holds, with the context given."""
     when = task.get("when", [])
     conditions = when if isinstance(when, list) else [when]
@@ -139,7 +212,7 @@ def _value(task: Mapping[str, object], module: str, key: str) -> object:
     return section.get(key)
 
 
-def _fact(task: Mapping[str, Any], name: str) -> str:
+def _fact(task: Mapping[str, object], name: str) -> str:
     facts = task.get("ansible.builtin.set_fact")
     if not isinstance(facts, Mapping):
         message = f"{task.get('name')!r} sets no facts"
@@ -147,8 +220,17 @@ def _fact(task: Mapping[str, Any], name: str) -> str:
     return str(facts[name])
 
 
-def _stdout(*lines: str) -> dict[str, Any]:
+def _stdout(*lines: str) -> dict[str, object]:
     return {"rc": 0, "stdout": "\n".join(lines), "stdout_lines": list(lines)}
+
+
+class ControllerSideTests(unittest.TestCase):
+    def test_this_process_does_not_load_the_controller_side_of_ansible(self) -> None:
+        """Loading ansible-core's controller side sets is_controller for the whole process, and then
+        every module warning goes to the display instead of into the module's result. The other
+        unit tests of this role read that result, so the rendering stays in the child process."""
+        internal = importlib.import_module("ansible.module_utils._internal")
+        self.assertIs(getattr(internal, "is_controller"), False)  # noqa: B009 (a module attribute)
 
 
 class IncludeOrderTests(unittest.TestCase):
@@ -165,8 +247,9 @@ class IncludeOrderTests(unittest.TestCase):
 
     def test_the_undo_is_held_first_in_the_rescue_and_before_the_put_back(self) -> None:
         block = _by_name(_tasks(TASKS))[DELIVERY_BLOCK]
-        rescue = _by_name(block["rescue"])
-        names = [str(task.get("name")) for task in block["rescue"]]
+        rescue_tasks = _task_list(block["rescue"])
+        rescue = _by_name(rescue_tasks)
+        names = [str(task.get("name")) for task in rescue_tasks]
         self.assertEqual(names[1], INCLUDE_HOLD)
         self.assertLess(names.index(INCLUDE_HOLD), names.index(KEPT_BACK))
         self.assertEqual(rescue[INCLUDE_HOLD]["ansible.builtin.include_tasks"], "_version_undo.yml")
@@ -285,10 +368,10 @@ class CopyDecisionTests(unittest.TestCase):
         self.assertTrue(
             _when_true(refuse, control_plane_version_copy_needed=True, ansible_check_mode=False)
         )
-        that = str(refuse["ansible.builtin.assert"]["that"][0])
+        that = str(_items(_value(refuse, "ansible.builtin.assert", "that"))[0])
         self.assertIn("selectattr('stat.exists')", that)
         self.assertIn("== 2", that)
-        message = str(refuse["ansible.builtin.assert"]["fail_msg"])
+        message = str(_value(refuse, "ansible.builtin.assert", "fail_msg"))
         self.assertTrue(message.lstrip().startswith("control_plane[version-copy-missing]"))
         self.assertIn("Nothing was delivered", message)
         self.assertIn("the stack still runs the version it ran", message)
@@ -332,7 +415,7 @@ class CheckModeTests(unittest.TestCase):
                 ansible_check_mode=False,
             )
         )
-        message = str(self.copy[PLAN_LINE]["ansible.builtin.debug"]["msg"])
+        message = str(_value(self.copy[PLAN_LINE], "ansible.builtin.debug", "msg"))
         self.assertIn(
             "A copy will be taken and proven before the sign-in service moves from digest", message
         )
@@ -344,7 +427,7 @@ class CheckModeTests(unittest.TestCase):
         self.assertIs(start.get("failed_when"), False)
         self.assertNotIn("no_log", start)
         self.assertEqual(
-            start["ansible.builtin.command"]["argv"],
+            _value(start, "ansible.builtin.command", "argv"),
             ["systemctl", "start", "{{ control_plane_backup_unit }}"],
         )
 
@@ -355,7 +438,7 @@ class FailedCopyStopsTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tasks = _tasks(COPY)
 
-    def _stop_present(self, tasks: list[dict[str, Any]]) -> bool:
+    def _stop_present(self, tasks: list[Task]) -> bool:
         names = [str(task.get("name")) for task in tasks]
         if STOP_FAILED not in names or START not in names:
             return False
@@ -380,12 +463,13 @@ class FailedCopyStopsTests(unittest.TestCase):
         self.assertFalse(
             _when_true(stop, control_plane_version_copy_needed=True, ansible_check_mode=True)
         )
-        that = str(stop["ansible.builtin.assert"]["that"][0])
+        that = str(_items(_value(stop, "ansible.builtin.assert", "that"))[0])
         self.assertTrue(_true("{{ " + that + " }}", control_plane_version_copy_run={"rc": 0}))
         self.assertFalse(_true("{{ " + that + " }}", control_plane_version_copy_run={"rc": 1}))
 
     def test_the_failure_message_names_the_exit_status_and_says_nothing_was_delivered(self) -> None:
-        message = str(_by_name(self.tasks)[STOP_FAILED]["ansible.builtin.assert"]["fail_msg"])
+        stop = _by_name(self.tasks)[STOP_FAILED]
+        message = str(_value(stop, "ansible.builtin.assert", "fail_msg"))
         self.assertIn("exited {{ control_plane_version_copy_run.rc }}", message)
         self.assertIn("{{ control_plane_version_copy_status.stdout", message)
         self.assertIn("Nothing was delivered", message)
@@ -395,7 +479,7 @@ class FailedCopyStopsTests(unittest.TestCase):
         unproven = _by_name(self.tasks)[STOP_UNPROVEN]
         self.assertIn(
             "control_plane_version_copy_stamp | length > 0",
-            unproven["ansible.builtin.assert"]["that"],
+            _items(_value(unproven, "ansible.builtin.assert", "that")),
         )
         self.assertTrue(
             _when_true(unproven, control_plane_version_copy_needed=True, ansible_check_mode=False)
@@ -515,7 +599,7 @@ class UndoStateTests(unittest.TestCase):
         )
 
     def _state(
-        self, *, candidate: bool, ids: dict[str, Any], inspect: dict[str, Any] | None
+        self, *, candidate: bool, ids: Mapping[str, object], inspect: Mapping[str, object] | None
     ) -> str:
         inspect_context = inspect or {}
         # The rows are the role's own expression, rendered by ansible-core on the inspection output.
@@ -626,12 +710,12 @@ class UndoStateTests(unittest.TestCase):
     ) -> None:
         stop = self.undo[STOP_SIGN_IN]
         self.assertEqual(
-            stop["ansible.builtin.command"]["argv"],
+            _value(stop, "ansible.builtin.command", "argv"),
             ["docker", "stop", "{{ control_plane_zitadel_container }}"],
         )
         self.assertIs(stop.get("failed_when"), False)
         fail = self.undo[FAIL_HELD]
-        message = str(fail["ansible.builtin.fail"]["msg"])
+        message = str(_value(fail, "ansible.builtin.fail", "msg"))
         self.assertTrue(message.lstrip().startswith("control_plane[version-start-failed]"))
         literal = re.sub(r"\{\{.*?\}\}", "", message, flags=re.S)
         self.assertNotIn("/", literal)
@@ -647,7 +731,7 @@ class UndoStateTests(unittest.TestCase):
         # The hold is taken when the stack's start failed, which may be the portal's alone. The
         # message must not say the sign-in version did not start; it says the stack did not start,
         # and that the sign-in service's own log decides whether a restore is needed.
-        message = str(self.undo[FAIL_HELD]["ansible.builtin.fail"]["msg"])
+        message = str(_value(self.undo[FAIL_HELD], "ansible.builtin.fail", "msg"))
         self.assertNotIn("the new sign-in service version did not start", message)
         self.assertIn("the stack did not start on the new sign-in service version", message)
         self.assertIn("own log decides whether a restore is needed", message)
@@ -655,8 +739,8 @@ class UndoStateTests(unittest.TestCase):
     def test_the_sign_in_version_is_a_literal_pin_the_deploy_wrapper_cannot_put_back(self) -> None:
         # The wrapper rolls back by rewriting IMAGE. A sign-in service that read it would start
         # on its previous version there, before this role's rescue runs.
-        compose = cast(dict[str, Any], _load(COMPOSE))
-        image = str(compose["services"][_vars()["control_plane_zitadel_service"]]["image"])
+        compose = cast(dict[str, dict[str, dict[str, object]]], _load(COMPOSE))
+        image = str(compose["services"][str(_vars()["control_plane_zitadel_service"])]["image"])
         self.assertRegex(image, r"^ghcr\.io/zitadel/zitadel:v[0-9.]+@sha256:[0-9a-f]{64}$")
         self.assertNotIn("$", image)
 
@@ -672,21 +756,21 @@ class VersionHoldTests(unittest.TestCase):
         self.undo = _by_name(_tasks(UNDO))
         self.copy = _by_name(_tasks(COPY))
         self.copy_tasks = _tasks(COPY)
-        self.main_block = _by_name(_tasks(TASKS))[DELIVERY_BLOCK]["block"]
+        self.main_block = _task_list(_by_name(_tasks(TASKS))[DELIVERY_BLOCK]["block"])
         self.main = _by_name(self.main_block)
         self.list_template = _fact(self.copy[LIST_MARKER], "control_plane_hold_marker_digests")
         self.additions_template = _fact(self.copy[ADDITIONS], "control_plane_hold_marker_additions")
         self.refuse_expression = self._refuse_expression()
         self.snapshot = self.copy[SNAPSHOT]
         self.top = _by_name(_tasks(TASKS))
-        self.rescue_tasks = _by_name(_tasks(TASKS))[DELIVERY_BLOCK]["rescue"]
+        self.rescue_tasks = _task_list(_by_name(_tasks(TASKS))[DELIVERY_BLOCK]["rescue"])
         self.rescue = _by_name(self.rescue_tasks)
         self.restore_expression = _fact(
             self.undo[RESTORE_FACT], "control_plane_hold_marker_restore"
         )
 
     def _refuse_expression(self) -> str:
-        that = self.copy[REFUSE_HELD]["ansible.builtin.assert"]["that"]
+        that = _value(self.copy[REFUSE_HELD], "ansible.builtin.assert", "that")
         return str(that[0]) if isinstance(that, list) else str(that)
 
     def _listed(self, content: str | None) -> list[str]:
@@ -756,7 +840,7 @@ class VersionHoldTests(unittest.TestCase):
                     self.assertTrue(self._refused(content=content, pinned=pinned))
 
     def test_a_held_version_is_refused_even_when_its_own_change_was_rehearsed(self) -> None:
-        rehearsed = _vars()["control_plane_rehearsed_sign_in_digest"]
+        rehearsed = str(_vars()["control_plane_rehearsed_sign_in_digest"])
         self.assertTrue(self._refused(content=f"{rehearsed}\n", pinned=rehearsed))
 
     def test_no_marker_refuses_nothing(self) -> None:
@@ -982,7 +1066,7 @@ class VersionHoldTests(unittest.TestCase):
     # --- the refusal's message and the path ---
 
     def test_the_refusal_says_plainly_what_to_do_and_that_the_runbook_clears_the_hold(self) -> None:
-        message = str(self.copy[REFUSE_HELD]["ansible.builtin.assert"]["fail_msg"])
+        message = str(_value(self.copy[REFUSE_HELD], "ansible.builtin.assert", "fail_msg"))
         self.assertTrue(message.lstrip().startswith("control_plane[version-held]"))
         literal = re.sub(r"\{\{.*?\}\}", "", message, flags=re.S)
         self.assertIn("Nothing was delivered", literal)
