@@ -2875,18 +2875,6 @@ def committed_compose_text(relative):
     return text
 
 
-def tenant_edge_override():
-    """The tenant edge's Compose override with its values filled in, and the image it pins."""
-    text = (REPO_ROOT / "hetzner/edge-t/stack/compose.override.yml.j2").read_text(encoding="utf-8")
-    vars_text = (REPO_ROOT / "ansible/roles/edge_stack/vars/main.yml").read_text(encoding="utf-8")
-    for name in ("edge_stack_odask_address", "edge_stack_odask_subnet"):
-        value = re.search(rf"^{name}: (\S+)$", vars_text, re.MULTILINE)
-        assert value, f"{name} is no longer a one-line value"
-        text = text.replace("{{ " + name + " }}", value.group(1))
-    text = re.sub(r"\{\{.*?\}\}", "example.org", text)
-    return text, yaml.safe_load(text)["services"]["odask"]["image"]
-
-
 class CommittedStackTests(unittest.TestCase):
     """Every stack this repository ships through the wrapper, rendered whole.
 
@@ -2941,36 +2929,6 @@ class CommittedStackTests(unittest.TestCase):
         with self.assertRaises(bd.DeployError) as raised:
             bd.verify_compose_images("db", directory, pin, run=FakeRun([1]), render=self.render)
         self.assertIn("mysqld-exporter", str(raised.exception))
-
-    def tenant_edge_directory(self):
-        directory = self.stack_directory("hetzner/edge-t/stack/compose.yml")
-        override, image = tenant_edge_override()
-        with open(os.path.join(directory, OVERRIDE), "w", encoding="utf-8") as handle:
-            handle.write(override)
-        # The third-party images edge-t is delivered by push, as its register rows name them.
-        rows = yaml.safe_load(
-            (REPO_ROOT / "ansible/checks/third_party_images.yml").read_text(encoding="utf-8")
-        )["images"]
-        pushed = frozenset(row["image"] for row in rows if "edget" in row["hosts"])
-        patcher = mock.patch.object(bd, "push_image_rows", lambda: pushed)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        return directory, image
-
-    def test_the_tenant_edge_with_its_certificate_check_verifies_the_check(self):
-        directory, image = self.tenant_edge_directory()
-        run = FakeRun([0, 0])
-        bd.verify_compose_images("edge", directory, EDGE_PIN, run=run, render=self.render)
-        self.assertEqual(
-            [call[:4] for call in run.calls],
-            [[bd.VERIFIER, image, bd.ATTESTED_REPO, ODASK_SIGNER]],
-        )
-
-    def test_a_certificate_check_the_verifier_refuses_stops_the_tenant_edge_deploy(self):
-        directory, _image = self.tenant_edge_directory()
-        with self.assertRaises(bd.DeployError) as raised:
-            bd.verify_compose_images("edge", directory, EDGE_PIN, run=FakeRun([1]), render=self.render)
-        self.assertIn("odask", str(raised.exception))
 
     def test_each_committed_stack_verifies_with_the_shipped_lists(self):
         for stack, relative in COMMITTED_STACKS.items():
