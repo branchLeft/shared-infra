@@ -239,7 +239,8 @@ ENVIRONMENT_NAMES: Final = frozenset(
 # The only settings a restack may change after a tenant's first stack. Every other setting holds the
 # value the installed file has: a request that omits it gets that value, an equal value passes, and
 # a different or added value is refused by name. A name added to ENVIRONMENT_NAMES later is frozen
-# until it is listed here, and `mail` is frozen as well.
+# until it is listed here. `mail` and `mail__transport` are frozen too, `mail__transport` with the
+# one release described at MAIL_TRANSPORT.
 RESTACKABLE_SETTINGS: Final = frozenset(
     {
         "hostSettings__limits__limitSocialWeb__disabled",
@@ -250,6 +251,11 @@ RESTACKABLE_SETTINGS: Final = frozenset(
         "theme__uploadLimits__totalUncompressedBytes",
     }
 )
+# `mail__transport` is frozen, with one exception: it may move from exactly `stub` to exactly
+# `SMTP`, and only when this slug's awaiting-import record says `passed`. Nothing else may change.
+MAIL_TRANSPORT: Final = "mail__transport"
+MAIL_TRANSPORT_STUB: Final = "stub"
+MAIL_TRANSPORT_SMTP: Final = "SMTP"
 # The most names one request may carry: every name the set holds, so a maximal render is
 # never refused for its size. The allow-list above bounds the names; this is its count.
 MAX_ENVIRONMENT: Final = len(ENVIRONMENT_NAMES)
@@ -1332,19 +1338,38 @@ def installed_stack(host: Host, slug: str) -> tuple[dict[str, str], bool]:
     return cast(dict[str, str], environment), "networks" in ghost
 
 
+def mail_release_passed(
+    host: Host, slug: str, installed: Mapping[str, str], requested: Mapping[str, str]
+) -> bool:
+    """True when the request moves `mail__transport` from stub to SMTP and the slug's import passed.
+
+    The awaiting record is read only for that exact change. A missing record, or one that says
+    `awaiting`, is not a release; a record that cannot be trusted is refused by `read_awaiting`.
+    """
+    if installed.get(MAIL_TRANSPORT) != MAIL_TRANSPORT_STUB:
+        return False
+    if requested.get(MAIL_TRANSPORT) != MAIL_TRANSPORT_SMTP:
+        return False
+    record = read_awaiting(host, slug)
+    return record is not None and record["state"] == "passed"
+
+
 def restack_parameters(host: Host, slug: str, requested: StackParameters) -> StackParameters:
     """The parameters a restack builds from: the request's values for the restackable settings,
     and the installed value for every other setting.
 
     A frozen setting that the request changes, adds, or sets to something other than its installed
     value is refused as `frozen-setting`, naming the settings and never a value. Omitting a frozen
-    setting keeps its installed value. `mail` is frozen too.
+    setting keeps its installed value. `mail` is frozen too. `mail__transport` may change only as
+    `mail_release_passed` allows, and then the merged environment carries SMTP.
     """
     installed, installed_mail = installed_stack(host, slug)
+    released = mail_release_passed(host, slug, installed, requested.environment)
     differing = [
         name
         for name in set(installed) | set(requested.environment)
         if name not in RESTACKABLE_SETTINGS
+        and not (released and name == MAIL_TRANSPORT)
         and requested.environment.get(name, installed.get(name)) != installed.get(name)
     ]
     if requested.mail != installed_mail:
@@ -1357,6 +1382,8 @@ def restack_parameters(host: Host, slug: str, requested: StackParameters) -> Sta
         for name, value in requested.environment.items()
         if name in RESTACKABLE_SETTINGS
     )
+    if released:
+        merged[MAIL_TRANSPORT] = MAIL_TRANSPORT_SMTP
     return StackParameters(requested.size, installed_mail, merged)
 
 

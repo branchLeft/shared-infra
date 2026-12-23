@@ -161,7 +161,17 @@
       "nofile": 8192
     }
   },
-  "entryVerbs": ["await-import", "claim", "enable", "key", "owner", "secrets", "stack", "status"],
+  "entryVerbs": [
+    "await-import",
+    "claim",
+    "enable",
+    "key",
+    "owner",
+    "restack",
+    "secrets",
+    "stack",
+    "status"
+  ],
   "entryExitCodes": {
     "done": 0,
     "refused": 1,
@@ -179,6 +189,7 @@
     "slot",
     "stack",
     "uid",
+    "unit",
     "volumes"
   ]
 }
