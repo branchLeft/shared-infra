@@ -65,6 +65,13 @@
     argv: "{{ ['iptables', '-w', '-I', gate_case.chain, (gate_case.pos | string)] + gate_case.args }}"
   changed_when: true
 
+# A failed start leaves the unit in activating (auto-restart) for 30 seconds, which Ansible's
+# state: started takes for running. The stop cancels that restart, so the next start is a real one.
+- name: Stop the unit, which cancels the pending restart of the failed start
+  ansible.builtin.systemd_service:
+    name: branchleft-compose@mail-spool-for-all-tenant-sites.service
+    state: stopped
+
 - name: Clear the unit's failed state after the case
   ansible.builtin.command:
     argv: [systemctl, reset-failed, branchleft-compose@mail-spool-for-all-tenant-sites.service]

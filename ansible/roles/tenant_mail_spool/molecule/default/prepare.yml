@@ -57,9 +57,10 @@
         group: root
         mode: '0644'
 
+    # The refuse scenario links to this file, so playbook_dir is that scenario's directory there.
     - name: Install a stand-in for docker
       ansible.builtin.copy:
-        src: '{{ playbook_dir }}/files/standin-docker.sh'
+        src: '{{ playbook_dir }}/../default/files/standin-docker.sh'
         dest: /usr/bin/docker
         owner: root
         group: root
