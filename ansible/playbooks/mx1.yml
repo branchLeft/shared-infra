@@ -4,11 +4,13 @@
 # with, the trigger that runs it, the host baseline (key-only sshd drop-in, unattended
 # upgrades, fail2ban and Docker CE), the mail host's two Compose projects, local resolver and
 # DNSBL check (mx1_stack, which needs the Docker the baseline installs), the mail
-# reconcilers (mail_reconcilers), which on this route only place their programs under
-# /root/mail-provision, and last the abuse-report page (mx1_abuse_page). The loader of the host's
-# private inputs (host_inputs) comes first of the roles. The baseline is the one the mail host's
-# provisioning scripts wrote by hand; the role writes the same bytes. There is no owner_vars file for this host, so no step of
-# mail_reconcilers can be requested through the pull (R10): a plain apply is the only run it gets.
+# reconcilers (mail_reconcilers), which on this route place their programs under
+# /root/mail-provision and run the two switches that owner_vars/mx1.yml turns on (the sites key
+# on, the collector off), and last the abuse-report page (mx1_abuse_page). The loader of the
+# host's private inputs (host_inputs) comes first of the roles. The baseline is the one the mail
+# host's provisioning scripts wrote by hand; the role writes the same bytes. That file holds
+# exactly the two switches, so no step of mail_reconcilers can be requested through the pull
+# (R10): a plain apply is the only run it gets.
 # The first apply on a host that already runs mail is read in a plan before anything is approved;
 # mx1 is on the never-list, so it is the owner's to approve (mx1_stack README, "How it is delivered").
 #
@@ -26,7 +28,7 @@
 #
 # The host's trigger runs this file on a signed checkout with the inventory `localhost,`,
 # which loads no group variables, so every value the roles read comes from vars_files and
-# this play. There is no owner_vars file for this host.
+# this play. The host's owner values are owner_vars/mx1.yml, loaded here as ops1's is.
 - name: Bring mx1 under the pull
   hosts: all
   gather_facts: false
@@ -36,6 +38,7 @@
   vars_files:
     - '{{ playbook_dir }}/includes/pull_trigger_common.yml'
     - '{{ playbook_dir }}/../trust/mx1.yml'
+    - '{{ playbook_dir }}/../owner_vars/mx1.yml'
   pre_tasks:
     - name: Refuse a run that is not mx1's
       ansible.builtin.include_tasks: includes/refuse_other_hosts.yml

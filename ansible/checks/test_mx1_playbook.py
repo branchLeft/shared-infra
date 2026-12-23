@@ -65,9 +65,10 @@ class Mx1Playbook(unittest.TestCase):
                 with self.subTest(playbook=path.name, role=role):
                     self.assertNotIn(f"../roles/{role}", text)
 
-    def test_the_host_has_no_owner_file_so_no_step_can_be_requested(self) -> None:
-        self.assertFalse((ANSIBLE / "owner_vars" / "mx1.yml").exists())
-        self.assertNotIn("owner_vars", _text_of("playbooks/mx1.yml").replace("owner_vars file", ""))
+    def test_the_host_loads_its_owner_file_which_holds_only_the_two_switches(self) -> None:
+        self.assertTrue((ANSIBLE / "owner_vars" / "mx1.yml").exists())
+        self.assertIn("../owner_vars/mx1.yml", _text_of("playbooks/mx1.yml"))
+        self.assertNotIn("no owner_vars file", _text_of("playbooks/mx1.yml"))
 
 
 if __name__ == "__main__":

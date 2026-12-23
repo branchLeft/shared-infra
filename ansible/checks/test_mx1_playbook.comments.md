@@ -16,6 +16,6 @@ file pins it, and pins what keeps the mail reconcilers' steps off:
   * the same five roles, in the same order, are mx1's file in host_roles/;
   * mx1_stack, mail_reconcilers and mx1_abuse_page are on no other host's row, because each is
     written for the mail host and nothing else;
-  * the host has no owner_vars file, so no step allow-list can reach mail_reconcilers through
-    the pull.
+  * the host's owner_vars file holds only the two mail_reconcilers switches, so no step
+    allow-list can reach mail_reconcilers through the pull.
 ```
