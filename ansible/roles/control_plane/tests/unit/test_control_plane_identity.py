@@ -9,15 +9,16 @@ where the stack is up and Nextcloud is not yet compared. The scenario `identity`
 running the role.
 """
 
+import json
 import re
+import subprocess
+import sys
 import unittest
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
 import jinja2
-from ansible.parsing.dataloader import DataLoader  # type: ignore[import-untyped]
-from ansible.template import Templar, trust_as_template  # type: ignore[import-untyped]
 from ruamel.yaml import YAML
 
 ROLE = Path(__file__).resolve().parents[2]
@@ -687,6 +688,22 @@ class KeepGoingTests(unittest.TestCase):
 
 FILE_CHANGED_AT = datetime(2026, 12, 23, 0, 0, 10, 250000, tzinfo=UTC).timestamp()
 
+# Ansible's own templar, in a process of its own. Importing it here would load Ansible's controller
+# code, and from then on every module test in the same process sends its warnings to the display of
+# the controller, not to the module's answer (test_control_plane_preflight.py reads them there).
+RENDER = """
+import json, sys
+from ansible.parsing.dataloader import DataLoader
+from ansible.template import Templar, trust_as_template
+given = json.load(sys.stdin)
+templar = Templar(loader=DataLoader())
+templar.available_variables = variables = given["variables"]
+for name, value in given["vars"].items():
+    variables[name] = templar.template(trust_as_template(value))
+    templar.available_variables = variables
+print(json.dumps(templar.template(trust_as_template(given["expression"]))))
+"""
+
 
 def _restart_due(
     portal: str, console: str, *, mtime: float = FILE_CHANGED_AT, rc: int = 0
@@ -694,6 +711,9 @@ def _restart_due(
     """Evaluate the decision task of the role file itself, with the same Ansible templar a run uses.
 
     The two readings are the registers of the two read-only inspect tasks, as a run makes them.
+
+    Raises:
+        AssertionError: the templar could not evaluate the task.
     """
     task = _by_name()[DUE]["ansible.builtin.set_fact"]
     assert isinstance(task, Mapping)  # noqa: S101
@@ -704,12 +724,24 @@ def _restart_due(
         "control_plane_identity_outputs_now": {"stat": {"mtime": mtime}},
         "control_plane_identity_outputs_file": "/etc/control-plane/identity-outputs.json",
     }
-    templar = Templar(loader=DataLoader())
-    for key, value in _by_name()[DUE]["vars"].items():  # type: ignore[attr-defined]
-        templar.available_variables = variables
-        variables[key] = templar.template(trust_as_template(str(value)))
-    templar.available_variables = variables
-    return templar.template(trust_as_template(expression))
+    steps = _by_name()[DUE]["vars"]
+    assert isinstance(steps, Mapping)  # noqa: S101
+    given = {
+        "variables": variables,
+        "vars": {str(name): str(value) for name, value in steps.items()},
+        "expression": expression,
+    }
+    done = subprocess.run(  # noqa: S603 - this interpreter, a fixed program
+        [sys.executable, "-c", RENDER],
+        input=json.dumps(given),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if done.returncode != 0:
+        raise AssertionError(done.stderr)
+    answer: object = json.loads(done.stdout)
+    return answer
 
 
 class RestartDecisionTests(unittest.TestCase):
@@ -842,7 +874,7 @@ def _context(check_mode: bool, enabled: bool, supported: bool) -> dict[str, obje
         "control_plane_identity_enabled": enabled,
         "control_plane_identity_check_supported": supported,
         "control_plane_identity_check_image": {"rc": 0},
-        # Set during the run. True here, so the table shows that a restart that is due still needs an apply.
+        # Set during the run. True here: a restart that is due must still need an apply.
         "control_plane_identity_restart_due": True,
     }
 
