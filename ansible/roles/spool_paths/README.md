@@ -101,7 +101,8 @@ A row of `spool_paths_hosts` holds exactly these keys:
 
 The paths, the account name, the unit name and the interface name are constants in `vars/main.yml`
 and the unit file, not inputs: an inventory value cannot move them. With the defaults the role
-changes nothing but the empty directory and the template unit.
+makes the empty directory, the template unit and the key pair of each keyed host (`spool_paths_keyed_hosts`,
+today `appt1`), and starts nothing.
 
 ## The owner's files
 
@@ -247,7 +248,8 @@ pull of that exact commit on the host, and a second run that must report zero ch
 applies the role by hand, and nobody reads or carries a key. Wiring the role to `ops1` is the owner's
 merge, because the lists it edits are owner-merged paths (`ansible/checks/host_roles.yml`,
 `.github/CODEOWNERS`). The first apply after that merge installs the template unit and the empty
-directory and changes nothing else until the owner lists a host.
+directory. It also makes the key pair of each keyed host, though no host is listed yet, so that its public
+half can be read and given to the far host first. No path starts until the owner lists a host.
 
 ## How to change it safely
 

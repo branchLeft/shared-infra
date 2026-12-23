@@ -39,10 +39,11 @@ The role:
 
 The collector is **meant to run** only when `mail_collector_image` is a real digest (the default is
 a placeholder of all zeros, which the role refuses to run) and `mail_collector_smtp_host` is set.
-Either missing keeps it off, so landing the role changes nothing about what the host does until the
-owner sets them.
+Either missing keeps it off. The first apply makes the drain password of each host on the role's own list
+(`mail_collector_drain_token_hosts`, today `appt1`) even while the collector is off, so that its hash can be
+given to that host first.
 
-The role does not place the credentials file (the owner does), does not pull the image ahead of the first start (Docker pulls it by digest when the
+The role does not place the credentials file (`mail_collector_inputs` does), does not pull the image ahead of the first start (Docker pulls it by digest when the
 unit first runs), does not choose the sending target, and does not build the path from `ops1` to
 any host's drain surface. See Named limits.
 

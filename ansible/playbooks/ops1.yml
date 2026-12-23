@@ -66,17 +66,17 @@
 # bundles start with is on PATH when their units are installed. It takes no input and changes nothing on a
 # host that already has the pinned release.
 #
-# The mail collector's inputs check goes just before the ring controller's role and changes nothing: it reads the file the owner places
-# for the collector and the descriptor directory, and stops the plan if either is wrong, so a
-# collector is never started against a real heartbeat URL with no host named.
+# The mail collector's inputs role goes just before the collector's. Once a host is listed it writes the
+# collector's credentials file from two sealed values, and it holds the collector off while one is missing or
+# refused, so a collector is never started against a real heartbeat URL with no host named.
 # The mail collector role is near the end, so that its failure holds back only the ring controller's
-# role. It stays off until the owner sets its image and sending target, and its unit starts only when
-# the owner has placed the credentials file and a descriptor names a host.
+# role. It stays off until its image and sending target are set, and its unit starts only when
+# the credentials file is there and a descriptor names a host.
 #
 # The spool paths role comes right after it, so that a descriptor the collector role has just written is
 # the list of hosts it holds a path to, and a descriptor it has just removed takes its path down in the same
-# run, after the descriptor and never before. It holds nothing until the owner lists a host and an alias
-# block, and a path's unit starts only once the owner has placed that path's key.
+# run, after the descriptor and never before. It holds no path until the owner lists a host and an alias
+# block. The key pair of a keyed host is made at the first apply, before any path.
 #
 # The health collector's host role follows the provisioning controller's: it installs the collector's
 # program, service and timer and holds the timer off until its host list (HEALTH_HOSTS, a per-host fact) is
