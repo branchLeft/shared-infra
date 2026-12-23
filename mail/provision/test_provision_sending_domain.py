@@ -704,6 +704,7 @@ class PublicHalfOnlyTests(unittest.TestCase):
                     for line in lines:
                         self.assertNotIn(line, out + err)
                     for blob in _decoded_runs(out + err):
+                        self.assertNotIn(b"PRIVATE KEY", blob, "a base64 run decodes to a PEM")
                         for window in windows:
                             self.assertNotIn(window, blob)
 

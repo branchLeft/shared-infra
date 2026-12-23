@@ -284,19 +284,11 @@ def _read_state(auth: tuple[str, str]) -> tuple[list[dict[str, Any]], list[dict[
     return responses[0][1]["list"], responses[1][1]["list"]
 
 
-def reconcile(
-    name: str, selector: str, dkim_only: bool, read_only: bool = False
-) -> tuple[Plan, list[dict[str, str]]]:
-    plan, records, _ = reconcile_with_key(name, selector, dkim_only, read_only)
-    return plan, records
-
-
-def reconcile_with_key(
-    name: str, selector: str, dkim_only: bool, read_only: bool = False
-) -> tuple[Plan, list[dict[str, str]], str | None]:
+def _reconcile(
+    name: str, selector: str, dkim_only: bool, read_only: bool
+) -> tuple[Plan, list[dict[str, str]], dict[str, Any] | None]:
     """Plan, and make it unless read_only. A read-only run that would change anything
-    returns no records and no key: the record needs the key, and a key is made only by a write.
-    The key is the public half only, as an ssh line; a key that does not convert is refused."""
+    returns no records and no key: the record needs the key, and a key is made only by a write."""
     auth = _load_credentials()
     domains, signatures = _read_state(auth)
     plan = plan_sending_domain(name, selector, domains, signatures)
@@ -306,7 +298,24 @@ def reconcile_with_key(
         _jmap(auth, build_set_calls(name, selector, plan, generate_private_key()))
         domains, signatures = _read_state(auth)
     key = find_key(name, selector, domains, signatures)
-    records = dns_records(name, selector, key, MAIL_HOST, dkim_only)
+    return plan, dns_records(name, selector, key, MAIL_HOST, dkim_only), key
+
+
+def reconcile(
+    name: str, selector: str, dkim_only: bool, read_only: bool = False
+) -> tuple[Plan, list[dict[str, str]]]:
+    plan, records, _ = _reconcile(name, selector, dkim_only, read_only)
+    return plan, records
+
+
+def reconcile_with_key(
+    name: str, selector: str, dkim_only: bool, read_only: bool = False
+) -> tuple[Plan, list[dict[str, str]], str | None]:
+    """As reconcile, and the public half as an ssh line when there is a key to give. A key that
+    does not convert refuses the run."""
+    plan, records, key = _reconcile(name, selector, dkim_only, read_only)
+    if key is None:
+        return plan, records, None
     return plan, records, ssh_public_key(key["publicKey"])
 
 
