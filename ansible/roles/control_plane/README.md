@@ -515,7 +515,11 @@ posture of the demo that was started by hand first, in the platform repository's
 The timer stays off until four things exist. Until then the rest of this role is delivered and idle,
 which is the safe state:
 
-1. **The owner's address**, typed once on ops1 with the seed tool (`demo_lifecycle_owner_email`).
+1. **The owner's address** (`demo_lifecycle_owner_email`). It comes either from the host's inputs, or
+   sealed: a root-only, one-line file at `/etc/branchleft/sealed/demo-lifecycle-owner-email`, made by
+   the `host_age_identity` role earlier in the same play. The file is read only when the inputs give
+   no address, and an address given there wins. A sealed value that is not one plain address does
+   not stop the play: the worker stays off, a debug line says so, and the value is never printed.
 2. **The image digest** (`demo_lifecycle_image_digest`). It has no source yet.
 3. **A `kind: demo` entry in `mail_collector_hosts`**, the demo host the mail collector drains.
 4. **The broker signing key**, at `/etc/branchleft/demo-lifecycle/broker-signing-key`, owned by uid
@@ -613,8 +617,8 @@ Nextcloud's containers hold credentials there.
 Two switches, `control_plane_bring_up` and `control_plane_start_units`, default to
 `true`. `vars/main.yml` holds the paths of the stack. They are not inputs. The demo lifecycle worker adds
 three more, empty by default (`demo_lifecycle_broker_url`, `demo_lifecycle_owner_email`,
-`demo_lifecycle_image_digest`). The owner's address is a host input; the other two are the owner's
-variables for the host.
+`demo_lifecycle_image_digest`). The owner's address is a host input, or else the sealed file named under
+"Blocked on"; the other two are the owner's variables for the host.
 
 ### Inputs
 

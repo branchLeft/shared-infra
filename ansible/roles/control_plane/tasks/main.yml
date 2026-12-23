@@ -339,6 +339,49 @@
       port and an optional path of plain characters, no login, query or fragment. A loopback address
       or a name is refused: the worker runs in a container. Nothing was written.
 
+# The owner's address may arrive sealed, in a root-only file made earlier in this play. It is read only
+# when the host's inputs give no address; an address given there wins. A value that is not one plain
+# address does not stop the play: the worker stays off, and the value is never printed.
+- name: Look for the sealed owner address file
+  ansible.builtin.stat:
+    path: '{{ control_plane_lifecycle_sealed_owner_email_file }}'
+    follow: false
+    get_checksum: false
+  register: control_plane_sealed_owner_email_stat
+  no_log: true
+  diff: false
+
+- name: Read the sealed owner address when the host's inputs give none
+  ansible.builtin.slurp:
+    src: '{{ control_plane_lifecycle_sealed_owner_email_file }}'
+  register: control_plane_sealed_owner_email_raw
+  when:
+    - (demo_lifecycle_owner_email | default('', true) | string | length) == 0
+    - control_plane_sealed_owner_email_stat.stat.exists | default(false)
+    - control_plane_sealed_owner_email_stat.stat.isreg | default(false)
+  no_log: true
+  diff: false
+
+- name: Take the sealed owner address only when it is one plain address
+  ansible.builtin.set_fact:
+    demo_lifecycle_owner_email: "{{ control_plane_sealed_owner_email_raw.content | ansible.builtin.b64decode | ansible.builtin.trim }}"
+  when:
+    - control_plane_sealed_owner_email_raw.content is defined
+    - >-
+      (control_plane_sealed_owner_email_raw.content | ansible.builtin.b64decode | ansible.builtin.trim)
+      is match(control_plane_lifecycle_owner_email_pattern)
+  no_log: true
+  diff: false
+
+- name: Say the sealed owner address was refused, never its value
+  ansible.builtin.debug:
+    msg: the sealed owner address is not one plain address; the demo lifecycle worker stays off
+  when:
+    - control_plane_sealed_owner_email_raw.content is defined
+    - >-
+      (control_plane_sealed_owner_email_raw.content | ansible.builtin.b64decode | ansible.builtin.trim)
+      is not match(control_plane_lifecycle_owner_email_pattern)
+
 - name: Refuse an owner address that is set and is not one plain address
   ansible.builtin.assert:
     that:
