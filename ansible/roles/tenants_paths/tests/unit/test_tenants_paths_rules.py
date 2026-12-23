@@ -241,6 +241,54 @@ class TableRowAddressesAndPorts(unittest.TestCase):
         self.assertFalse(self._passes([self.first, second]))
 
 
+def on_with_no_key(enabled: list[str], table: list[dict[str, Value]]) -> list[str]:
+    """The names switched on whose row holds no public key, or that are no row."""
+    keyed = {str(row["name"]) for row in table if row["public_key"]}
+    return sorted(set(enabled) - keyed)
+
+
+class ARowIsOnOnlyWhileItsFarEndHoldsItsKey(unittest.TestCase):
+    """ops1 would dial an account that is not there, and the far host could ban its address."""
+
+    def setUp(self) -> None:
+        self.task = ops1_task("Refuse an enabled row whose far end holds no key")
+        self.row = shipped_row(expressions.made_up_key("dbt1"))
+
+    def _passes(self, public_key: str) -> bool:
+        row = dict(self.row, public_key=public_key)
+        context = expressions.role_variables(
+            {"tenants_paths_targets": [row], "tenants_paths_enabled": [row["name"]]}
+        )
+        return expressions.passes(self.task, context)
+
+    def test_a_row_with_its_key_holds(self) -> None:
+        self.assertTrue(self._passes(str(self.row["public_key"])))
+
+    def test_a_row_with_no_key_is_refused(self) -> None:
+        self.assertFalse(self._passes(""))
+
+    def test_a_row_with_a_malformed_key_is_refused(self) -> None:
+        self.assertFalse(self._passes("ssh-ed25519 short"))
+
+    def test_it_is_refused_before_anything_is_written(self) -> None:
+        names = task_names(TASKS / "_ops1.yml")
+        self.assertLess(
+            names.index("Refuse an enabled row whose far end holds no key"),
+            names.index("Create the path account on ops1"),
+        )
+
+    def test_each_row_the_owner_file_turns_on_holds_a_key(self) -> None:
+        owner = expressions.load_yaml_mapping(ROLE.parents[1] / "owner_vars" / "ops1.yml")
+        enabled = cast(list[str], owner["tenants_paths_enabled"])
+        table = cast(list[dict[str, Value]], expressions.role_variables()["tenants_paths_targets"])
+        self.assertEqual([], on_with_no_key(enabled, table))
+
+    def test_a_row_turned_on_with_no_key_is_named(self) -> None:
+        table = [dict(self.row, public_key="")]
+        self.assertEqual(["tenants-db"], on_with_no_key(["tenants-db"], table))
+        self.assertEqual([], on_with_no_key(["tenants-db"], [self.row]))
+
+
 class EnabledKeyFileMode(unittest.TestCase):
     """An enabled row's key file is refused when group or others can read or write it."""
 
