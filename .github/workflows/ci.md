@@ -269,7 +269,9 @@ that began after the guard read, would be seen. The verdict of a stack, by
 - `DRIFT`: a create, update, replace or delete is listed (the `Why` cell names the resource, its
   type, and the names of the properties that differ), or, for `network` and `estate` only, which
   other stacks read through a StackReference, `plan-has-changes` says a change and no step shows one:
-  the rule is by stack, so that stack's next apply may change a server. The reason says so.
+  the saved plan names the changed outputs, and it is drift only when one of them is an output another
+  stack reads. The reason names it. Otherwise the `Why` cell lists the outputs and says no other stack
+  reads them.
 - `SKIPPED`: the guard found an apply or state change for the stack in flight. The overview names the
   run it deferred to. Not red.
 - `UNREADABLE`: the preview failed or reported an error diagnostic (its first line is shown), the state

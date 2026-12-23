@@ -208,7 +208,29 @@ def parsed() -> tuple[Mapping, Mapping]:
 
 
 SCRIPT_IN_RUN = re.compile(r"python3 -I (\S*pulumi_drift_verdict\.py)")
-FILE_FLAG = re.compile(r"--(preview|filtered|out) (\S+)")
+FILE_FLAG = re.compile(r"--(preview|filtered|out|plan) (\S+)")
+CHECK_STACK = re.compile(r"check --stack (\S+)")
+SAVE_PLAN = re.compile(r"--save-plan (\S+)")
+
+
+def plan_flag_problems(drift: Mapping) -> list[str]:
+    """Each stack whose outputs another stack reads (verdict.CONSUMED_OUTPUTS) is judged with its saved plan:
+    its check passes --plan, and its job writes that file with --save-plan. A stack nobody reads passes none."""
+    found: list[str] = []
+    for name, job in drift["jobs"].items():
+        runs = [s["run"] for s in job.get("steps", []) if isinstance(s.get("run"), str)]
+        saved = {m for run in runs for m in SAVE_PLAN.findall(run)}
+        for run in runs:
+            for stack in CHECK_STACK.findall(run):
+                passed = [m for m in FILE_FLAG.findall(run) if m[0] == "plan"]
+                if stack in verdict.CONSUMED_OUTPUTS:
+                    if [value for _flag, value in passed] != ["preview-plan.json"]:
+                        found.append(f"{name}: check --stack {stack} does not pass --plan preview-plan.json")
+                    elif "preview-plan.json" not in saved:
+                        found.append(f"{name}: --plan preview-plan.json is never written by --save-plan")
+                elif passed:
+                    found.append(f"{name}: check --stack {stack} passes --plan, though no other stack reads it")
+    return found
 
 
 def script_problems(drift: Mapping) -> list[str]:
@@ -406,6 +428,15 @@ class SabotageTests(unittest.TestCase):
             lambda d: d["jobs"]["mail"]["steps"][0].update(uses="actions/checkout@v7"),
             "not pinned by a full commit id",
         )
+
+    def test_the_stacks_other_stacks_read_are_judged_with_their_saved_plan(self) -> None:
+        self.assertEqual(plan_flag_problems(self.drift), [])
+
+    def test_a_consumed_stack_judged_without_its_plan(self) -> None:
+        mutated = copy.deepcopy(self.drift)
+        step = next(s for s in mutated["jobs"]["network"]["steps"] if "check --stack network" in str(s.get("run", "")))
+        step["run"] = step["run"].replace("--plan preview-plan.json ", "")
+        self.assertTrue(any(p.startswith("network: check --stack network") for p in plan_flag_problems(mutated)))
 
     def test_a_preview_without_refresh(self) -> None:
         def change(d: Mapping) -> None:

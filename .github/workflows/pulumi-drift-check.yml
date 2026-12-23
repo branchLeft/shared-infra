@@ -438,7 +438,7 @@ jobs:
           STATE_AFTER: ${{ steps.after.outputs.sha }}
         run: |
           python3 -I ../scripts/pulumi_drift_verdict.py check --stack network --preview preview.json --filtered preview-no-refresh.json \
-            --github-output "$GITHUB_OUTPUT" --github-summary "$GITHUB_STEP_SUMMARY"
+            --plan preview-plan.json --github-output "$GITHUB_OUTPUT" --github-summary "$GITHUB_STEP_SUMMARY"
 
   estate:
     name: Drift (hetzner estate, pulumi preview --refresh)
@@ -608,7 +608,7 @@ jobs:
           STATE_AFTER: ${{ steps.after.outputs.sha }}
         run: |
           python3 -I ../../scripts/pulumi_drift_verdict.py check --stack estate --preview preview.json --filtered preview-no-refresh.json \
-            --github-output "$GITHUB_OUTPUT" --github-summary "$GITHUB_STEP_SUMMARY"
+            --plan preview-plan.json --github-output "$GITHUB_OUTPUT" --github-summary "$GITHUB_STEP_SUMMARY"
 
   dns:
     name: Drift (hetzner dns, pulumi preview --refresh)

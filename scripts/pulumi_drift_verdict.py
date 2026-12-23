@@ -37,10 +37,24 @@ CHANGING_OPS = frozenset(
 )
 # Every operation this check knows. A step of any other kind cannot be judged, so it is UNREADABLE.
 KNOWN_OPS = UNCHANGING_OPS | CHANGING_OPS
-# Stacks whose outputs another stack reads through a StackReference (test_pulumi_drift_verdict.py
-# pins each one to a reader in the sources). The preview cannot say which output differs, so for these
-# stacks plan-has-changes saying true with no changing step is drift, by stack, not by output.
-CONSUMED_OUTPUT_STACKS = frozenset({"network", "estate"})
+# The outputs of each stack that another stack reads through a StackReference, by name. The preview does
+# not say which output differs, so the saved update plan does: a changed output of this map is drift, and
+# any other changed output is not. The map is joined from two sets kept apart on purpose:
+# CONSUMED_HERE is what this repository's sources read, and test_pulumi_drift_verdict.py pins it to them.
+# CONSUMED_BY_GHOST_PLATFORM is what ghost-platform's infra stacks read, which no check in this repository
+# can see: a new reader there must be added to that set by hand.
+CONSUMED_HERE: dict[str, frozenset[str]] = {
+    "network": frozenset({"networkId"}),
+    "estate": frozenset({"edge1PublicIpv4"}),
+}
+CONSUMED_BY_GHOST_PLATFORM: dict[str, frozenset[str]] = {
+    "network": frozenset({"networkId"}),
+    "estate": frozenset({"edge1PublicIpv4", "estateLocation"}),
+}
+CONSUMED_OUTPUTS: dict[str, frozenset[str]] = {
+    stack: CONSUMED_HERE.get(stack, frozenset()) | CONSUMED_BY_GHOST_PLATFORM.get(stack, frozenset())
+    for stack in CONSUMED_HERE.keys() | CONSUMED_BY_GHOST_PLATFORM.keys()
+}
 STACK_TYPE = "pulumi:pulumi:Stack"
 # Only these characters are printed from a resource's type or name, or a property's name, so none
 # of them can break a table or a link. Anything else is `?`.
@@ -88,8 +102,9 @@ SUMMARY_LIMIT = 240
 GUARD_REASON_LIMIT = 100
 
 # Reasons are fixed text, except the one error diagnostic's first line below,
-# which is cleaned (see summary_line). Nothing else read from the preview, the
-# state or the environment is ever copied into a reason.
+# which is cleaned (see summary_line), and the names of changed outputs that
+# another stack reads, which are cleaned by name_text. Nothing else read from the
+# preview, the plan, the state or the environment is ever copied into a reason.
 REASON_PREVIEW_FAILED = "the preview did not succeed"
 REASON_PREVIEW_UNREADABLE = "the preview output is missing or not a preview"
 REASON_PREVIEW_ERROR = "the preview reported an error diagnostic"
@@ -107,10 +122,11 @@ REASON_STEPS = "the refreshed preview lists changes"
 REASON_REFRESH_ONLY = "every step is a refresh, read or same: no update, replace, create or delete step"
 REASON_FILTER_UNREADABLE = "the preview without its refresh steps could not be built or read"
 REASON_NO_STEP_CHANGES = "no step changes a resource"
-REASON_OUTPUTS_CONSUMED = (
-    "only stack outputs would change; the preview does not say which "
-    "(the rule is by stack: a stack other stacks read)"
-)
+# The outputs rule (consumed_outputs_verdict). The changed output names it prints are cleaned by name_text.
+REASON_CONSUMED_CHANGED = "a changed output is one that another stack reads"
+REASON_PLAN_MISSING = "the saved update plan is missing or unreadable, so the changed outputs cannot be named"
+REASON_PLAN_SHAPE = "the saved update plan has a shape this check does not know, so the changed outputs cannot be named"
+REASON_PLAN_NO_OUTPUTS = "plan-has-changes says a change, but the saved plan lists no changed output"
 REASON_UNKNOWN_STEP = "a step of a kind this check does not know, so the steps cannot be judged"
 REASON_COUNT_MISMATCH = "the change summary does not count the steps it lists"
 REASON_SUMMARY_UNKNOWN = "the change summary counts an operation this check does not know"
@@ -153,6 +169,16 @@ class Verdict:
     # What the reason is about, in printable table-safe text: the resources and their properties,
     # the outputs by name, or plan-has-changes' note. Never a value from the preview or the state.
     detail: str = ""
+
+
+@dataclass(frozen=True)
+class PlanOutputs:
+    """The root stack's top-level outputs the saved update plan lists as changed, by name only.
+    `problem` is set, and `names` empty, when the plan cannot be read or has a shape this check does not know.
+    The default is the fail-closed answer: no plan was read."""
+
+    names: frozenset[str] = frozenset()
+    problem: str = REASON_PLAN_MISSING
 
 
 def summary_line(message: object) -> str:
@@ -407,6 +433,51 @@ def plan_not_understood(path: str) -> bool:
     return bool(lines) and lines[0] == NOT_UNDERSTOOD_HEADLINE
 
 
+def plan_outputs(path: Path | None) -> PlanOutputs:
+    """The names of the root stack's outputs the saved plan lists as added, updated or deleted. Only the
+    keys are read: never a value. Any file that cannot be read, or whose root entry has a shape not
+    known here, gives a problem, so the caller stays red."""
+    if path is None:
+        return PlanOutputs(problem=REASON_PLAN_MISSING)
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return PlanOutputs(problem=REASON_PLAN_MISSING)
+    plans = doc.get("resourcePlans") if isinstance(doc, dict) else None
+    if not isinstance(plans, dict):
+        return PlanOutputs(problem=REASON_PLAN_SHAPE)
+    roots = [entry for urn, entry in plans.items() if isinstance(urn, str) and urn.split("::")[2:3] == [STACK_TYPE]]
+    if len(roots) != 1 or not isinstance(roots[0], dict):
+        return PlanOutputs(problem=REASON_PLAN_SHAPE)
+    goal = roots[0].get("goal", {})
+    diff = goal.get("outputDiff", {}) if isinstance(goal, dict) else None
+    if not isinstance(diff, dict):
+        return PlanOutputs(problem=REASON_PLAN_SHAPE)
+    adds, updates, deletes = diff.get("adds", {}), diff.get("updates", {}), diff.get("deletes", [])
+    if not (isinstance(adds, dict) and isinstance(updates, dict) and isinstance(deletes, list)):
+        return PlanOutputs(problem=REASON_PLAN_SHAPE)
+    if not all(isinstance(name, str) for name in deletes):
+        return PlanOutputs(problem=REASON_PLAN_SHAPE)
+    names = set(adds) | set(updates) | set(deletes)
+    return PlanOutputs(frozenset(names), "")
+
+
+def consumed_outputs_verdict(stack: str, counts: dict[str, int], said: str, plan: PlanOutputs) -> Verdict:
+    """The verdict for a stack that other stacks read, whose plan-has-changes says true with no changing
+    step. DRIFT if the plan names a changed output that one of its readers reads, and the reason names it.
+    CLEAN otherwise, and the detail still prints every changed output's name. Fails closed: a plan that
+    cannot be read, or that lists no changed output, is DRIFT."""
+    if plan.problem or not plan.names:
+        return Verdict(DRIFT, plan.problem or REASON_PLAN_NO_OUTPUTS, counts, said)
+    everything = ", ".join(name_text(name) for name in sorted(plan.names))
+    listed = "; ".join(part for part in (said, f"changed outputs: {everything}") if part)
+    read = sorted(plan.names & CONSUMED_OUTPUTS[stack])
+    if read:
+        named = ", ".join(name_text(name) for name in read)
+        return Verdict(DRIFT, f"{REASON_CONSUMED_CHANGED}: {named}", counts, listed)
+    return Verdict(CLEAN, REASON_NO_STEP_CHANGES, counts, f"{listed}; no other stack reads them")
+
+
 def decide(
     preview_outcome: str,
     preview_text: str | None,
@@ -417,15 +488,16 @@ def decide(
     stack: str = "",
     note: str = "",
     plan_unread: bool = False,
+    plan: PlanOutputs = PlanOutputs(),
 ) -> Verdict:
     """The verdict, read from the steps the engine lists. A preview that succeeded, parsed, reported
     no error, left the state as it found it, and lists no step that creates, updates, replaces or
     deletes a resource is CLEAN, whatever plan-has-changes says: its answer is a note (`note`),
     unless plan-has-changes could not read the plan at all (`plan_unread`): then its `true` says
     nothing about what would change, and the stack is UNREADABLE, never CLEAN.
-    A stack another stack reads (CONSUMED_OUTPUT_STACKS) whose plan-has-changes says true with no
-    changing step is DRIFT: only its outputs would change, and the preview cannot say which. Every
-    other path is red.
+    A stack another stack reads (CONSUMED_OUTPUTS) whose plan-has-changes says true with no changing
+    step is judged by the changed outputs the saved plan (`plan`) names: see consumed_outputs_verdict.
+    Every other path keeps its verdict.
 
     plan-has-changes is given the preview without its refresh steps (`filtered`, see
     without_refresh). Where the preview has refresh steps, that copy must be the one built
@@ -468,12 +540,12 @@ def decide(
         reason = REASON_CONTRADICTION if has_changes == "false" else REASON_STEPS
         return Verdict(DRIFT, reason, counts, describe_steps(changed))
     # No step changes a resource. plan-has-changes' answer is the only word on outputs: it is said,
-    # never read. A stack other stacks read stays red on it, by stack (CONSUMED_OUTPUT_STACKS).
+    # never read, except for a stack other stacks read, where the saved plan names the changed outputs.
     said = f"plan-has-changes: {note}" if has_changes == "true" and note else ""
     if has_changes == "true" and plan_unread:
         return Verdict(UNREADABLE, REASON_PLAN_NOT_UNDERSTOOD, counts, said)
-    if has_changes == "true" and stack in CONSUMED_OUTPUT_STACKS:
-        return Verdict(DRIFT, REASON_OUTPUTS_CONSUMED, counts, said)
+    if has_changes == "true" and stack in CONSUMED_OUTPUTS:
+        return consumed_outputs_verdict(stack, counts, said, plan)
     if has_changes == "true":
         return Verdict(CLEAN, REASON_NO_STEP_CHANGES, counts, said)
     return Verdict(CLEAN, REASON_REFRESH_ONLY if refreshes else REASON_CLEAN, counts)
@@ -709,7 +781,12 @@ def filter_refresh(preview: Path, out: Path) -> int:
 
 
 def check(
-    stack: str, preview: Path, github_output: Path, github_summary: Path, filtered: Path | None = None
+    stack: str,
+    preview: Path,
+    github_output: Path,
+    github_summary: Path,
+    filtered: Path | None = None,
+    plan: Path | None = None,
 ) -> int:
     verdict = decide(
         os.environ.get("PREVIEW_OUTCOME", ""),
@@ -721,6 +798,7 @@ def check(
         stack,
         plan_note(os.environ.get("PLAN_SUMMARY", "")),
         plan_unread=plan_not_understood(os.environ.get("PLAN_SUMMARY", "")),
+        plan=plan_outputs(plan),
     )
     counts = format_counts(verdict.counts)
     reason = table_text(verdict.reason, WHY_LIMIT)
@@ -856,6 +934,7 @@ def main(argv: list[str] | None = None) -> int:
     one.add_argument("--github-output", required=True, type=Path)
     one.add_argument("--github-summary", required=True, type=Path)
     one.add_argument("--filtered", type=Path, default=None, help="the preview without its refresh steps")
+    one.add_argument("--plan", type=Path, default=None, help="the saved update plan (--save-plan), read for output names")
     cut = commands.add_parser("filter", help="write the preview without its refresh steps")
     cut.add_argument("--preview", required=True, type=Path)
     cut.add_argument("--out", required=True, type=Path)
@@ -866,7 +945,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "guard":
         return guard(args.repo, args.stack, args.github_output)
     if args.command == "check":
-        return check(args.stack, args.preview, args.github_output, args.github_summary, args.filtered)
+        return check(args.stack, args.preview, args.github_output, args.github_summary, args.filtered, args.plan)
     if args.command == "filter":
         return filter_refresh(args.preview, args.out)
     return overview(args.stack, args.github_summary)
