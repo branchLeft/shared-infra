@@ -154,7 +154,9 @@ Throwaway secrets are searched for in every request's output and in the whole ru
 The last task of a plan and of a real run compares the sites DKIM TXT record in the zone's code
 (`hetzner/dns/publicpress.co.uk.json` in the checkout, `mail_reconcilers_zone_file`) with the key
 this mail server shows. No record in the zone is reported as not published yet, and changes nothing.
-A record that differs refuses the run, after every other task, with a message that names the fix.
+A record that differs, or a second record beside the right one, refuses the run with a message that
+names the fix. In a real run that comes after every other task. In a plan it fails the plan, so nothing
+is delivered to this server until the record in the zone's code is right.
 It reads only the checkout on the controller. A run with the sites switch off has no key to compare,
 and says so.
 

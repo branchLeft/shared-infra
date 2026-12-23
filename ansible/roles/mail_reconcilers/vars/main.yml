@@ -145,7 +145,7 @@ mail_reconcilers_program_environment:
 # The lines of a program's output a failed step may show: its prefix, then one of its own
 # refusal words. An API failure line (which echoes the error body) matches none of these.
 mail_reconcilers_refusal_line_pattern: >-
-  ^([a-z_]+: (REFUSED, nothing written|WARNING --|DRY RUN, nothing written)|provision_sending_domain: (refused, nothing written: |could not reach the
+  ^([a-z_]+: (REFUSED, nothing written|WARNING --|DRY RUN, nothing written)|provision_sending_domain: (refused: |could not reach the
   Stalwart API ))
 
 # The lines of the collector's real run that report a write, including a restart that finishes an

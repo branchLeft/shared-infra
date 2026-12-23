@@ -333,7 +333,7 @@ def main(argv: list[str] | None = None) -> int:
         selector = validate_selector(args.selector)
         plan, records, ssh_key = reconcile_with_key(name, selector, args.dkim_only, read_only=args.read_only)
     except Refused as exc:
-        print(f"provision_sending_domain: refused, nothing written: {exc}", file=sys.stderr)
+        print(f"provision_sending_domain: refused: {exc}", file=sys.stderr)
         return 2
     except urllib.error.URLError as exc:
         print(f"provision_sending_domain: could not reach the Stalwart API at {BASE_URL}: {exc}", file=sys.stderr)

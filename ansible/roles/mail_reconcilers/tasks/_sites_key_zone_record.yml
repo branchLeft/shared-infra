@@ -1,7 +1,9 @@
 ---
 # The last check of the role: the sites DKIM record in the zone's code, against the key this mail
 # server shows. It reads the checkout on the controller and changes nothing. No record yet is not an
-# error. A record that differs is refused in words, after every other task of the role has run.
+# error. A record that differs, or a second record beside the right one, is refused in words. In a real
+# run that comes after every other task. In a plan it fails the plan, so nothing is delivered to this
+# server until the record in the zone's code is right.
 
 - name: Read the zone's code for the sites DKIM record
   ansible.builtin.set_fact:
@@ -27,7 +29,7 @@
     msg: 'sites DKIM record: the zone''s code publishes the key this mail server shows.'
   when: >-
     mail_reconcilers_sites_key_record is defined and mail_reconcilers_zone_sites_values | length > 0
-    and mail_reconcilers_sites_key_record.value in mail_reconcilers_zone_sites_values
+    and mail_reconcilers_zone_sites_values == [mail_reconcilers_sites_key_record.value]
 
 - name: Say that the zone is not compared, because this run did not read the sites key
   ansible.builtin.debug:
@@ -41,4 +43,4 @@
       server. Correct the record from the public key this mail server shows.
   when: >-
     mail_reconcilers_sites_key_record is defined and mail_reconcilers_zone_sites_values | length > 0
-    and mail_reconcilers_sites_key_record.value not in mail_reconcilers_zone_sites_values
+    and mail_reconcilers_zone_sites_values != [mail_reconcilers_sites_key_record.value]

@@ -461,7 +461,8 @@ class MainTests(unittest.TestCase):
         fake = FakeStalwart(domains=[_domain("a", "main.example", "Automatic")], keys=[_key("k", "a", "v1")])
         code, out, err = self._run(["main.example"], fake)
         self.assertEqual(code, 2)
-        self.assertIn("refused, nothing written", err)
+        self.assertIn("provision_sending_domain: refused: ", err)
+        self.assertNotIn("nothing written", err)
         self.assertEqual(out, "")
 
     def test_invalid_name_exits_2_before_any_call(self):
@@ -541,7 +542,8 @@ class ReadOnlyMainTests(unittest.TestCase):
         fake = FakeStalwart(domains=[_domain("a", "main.example", "Automatic")])
         code, out, err = self._run(["main.example", "--read-only"], fake)
         self.assertEqual(code, 2)
-        self.assertIn("refused, nothing written", err)
+        self.assertIn("provision_sending_domain: refused: ", err)
+        self.assertNotIn("nothing written", err)
         self.assertEqual(out, "")
 
     def test_read_only_unreachable_api_exits_1(self):

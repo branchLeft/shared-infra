@@ -43,7 +43,7 @@
   ansible.builtin.debug:
     msg: >-
       DNS LINE TO PUBLISH: {{ mail_reconcilers_sites_key_record.name }}. 3600 IN TXT
-      {{ mail_reconcilers_sites_key_record.value | regex_findall('.{1,255}') | map('regex_replace', '^(.*)$', '"\\1"') | join(' ') }}
+      "{{ mail_reconcilers_sites_key_record.value | regex_findall('.{1,255}') | join('" "') }}"
 
 # The public half of the key, as one ssh line, written after every check above (_sites_key_public.yml).
 - name: Write the public half of the sites key, when the answer holds it
