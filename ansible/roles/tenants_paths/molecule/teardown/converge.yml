@@ -37,22 +37,23 @@
             path: '{{ item }}'
             get_checksum: false
           loop:
-            - '{{ scenario_config_dir }}/tenants-db.ssh_config'
-            - '{{ scenario_authorized_keys_file }}'
-            - '{{ scenario_dropin_file }}'
-          register: scenario_enabled_held
+            - '{{ tenants_paths_scenario_config_dir }}/tenants-db.ssh_config'
+            - '{{ tenants_paths_scenario_authorized_keys_file }}'
+            - '{{ tenants_paths_scenario_dropin_file }}'
+          register: tenants_paths_scenario_enabled_held
 
         - name: Read how systemd sees the instance
           ansible.builtin.command:
-            argv: [systemctl, show, '{{ scenario_unit_name }}', --property=ActiveState]
-          register: scenario_enabled_active
+            argv:
+              [systemctl, show, '{{ tenants_paths_scenario_unit_name }}', --property=ActiveState]
+          register: tenants_paths_scenario_enabled_active
           changed_when: false
 
         - name: Assert the check run of the removal changed nothing
           ansible.builtin.assert:
             that:
-              - scenario_enabled_held.results | map(attribute='stat.exists') | select | list | length == 3
-              - "'ActiveState=active' in scenario_enabled_active.stdout_lines or 'ActiveState=activating' in scenario_enabled_active.stdout_lines"
+              - tenants_paths_scenario_enabled_held.results | map(attribute='stat.exists') | select | list | length == 3
+              - "'ActiveState=active' in tenants_paths_scenario_enabled_active.stdout_lines or 'ActiveState=activating' in tenants_paths_scenario_enabled_active.stdout_lines"
             quiet: true
             fail_msg: The check run of the removal changed the enabled host.
 

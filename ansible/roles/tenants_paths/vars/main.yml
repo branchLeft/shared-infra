@@ -1,7 +1,8 @@
 ---
-# Constants of the paths, not inputs: role variables outrank a caller's variables, so a caller cannot
-# change a port, an address or a path. tenants_paths_targets is the one table: a second target is one
-# more row, and no task, template or unit changes.
+# Constants of the paths, not inputs: they outrank inventory and play variables, so no host's variables
+# change a port, an address or a path. Only a value given on the role's own include does, which the
+# container tests use. tenants_paths_targets is the one table: a second target is one more row, and no
+# task, template or unit changes.
 #
 # No account name, key or host key is written here. The jump account's name is a host input and the
 # host keys are variables that already exist; the keys are made on ops1 and never printed.

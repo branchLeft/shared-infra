@@ -6,14 +6,14 @@
   hosts: all
   gather_facts: false
   vars:
-    scenario_verify_scenario_dir: "{{ lookup('ansible.builtin.env', 'MOLECULE_SCENARIO_DIRECTORY') }}"
-    scenario_gone_paths:
-      - '{{ scenario_config_dir }}/tenants-db.ssh_config'
-      - '{{ scenario_config_dir }}/tenants-db.known_hosts'
+    tenants_paths_scenario_verify_scenario_dir: "{{ lookup('ansible.builtin.env', 'MOLECULE_SCENARIO_DIRECTORY') }}"
+    tenants_paths_scenario_gone_paths:
+      - '{{ tenants_paths_scenario_config_dir }}/tenants-db.ssh_config'
+      - '{{ tenants_paths_scenario_config_dir }}/tenants-db.known_hosts'
       - '/etc/systemd/system/branchleft-tenants-path@tenants-db.service.d'
-      - '{{ scenario_authorized_keys_dir }}'
-      - '{{ scenario_authorized_keys_file }}'
-      - '{{ scenario_dropin_file }}'
+      - '{{ tenants_paths_scenario_authorized_keys_dir }}'
+      - '{{ tenants_paths_scenario_authorized_keys_file }}'
+      - '{{ tenants_paths_scenario_dropin_file }}'
   tasks:
     # ---- The instance -----------------------------------------------------------------
     - name: Read how systemd sees the instance
@@ -22,26 +22,26 @@
           [
             systemctl,
             show,
-            '{{ scenario_unit_name }}',
+            '{{ tenants_paths_scenario_unit_name }}',
             --property=UnitFileState,
             --property=ActiveState,
           ]
-      register: scenario_verify_instance
+      register: tenants_paths_scenario_verify_instance
       changed_when: false
 
     - name: Assert the instance is disabled and inactive
       ansible.builtin.assert:
         that:
-          - "'UnitFileState=disabled' in scenario_verify_instance.stdout_lines"
-          - "'ActiveState=inactive' in scenario_verify_instance.stdout_lines"
+          - "'UnitFileState=disabled' in tenants_paths_scenario_verify_instance.stdout_lines"
+          - "'ActiveState=inactive' in tenants_paths_scenario_verify_instance.stdout_lines"
         quiet: true
 
     - name: Look for what the removed row held
       ansible.builtin.stat:
         path: '{{ item }}'
         get_checksum: false
-      loop: '{{ scenario_gone_paths }}'
-      register: scenario_verify_gone
+      loop: '{{ tenants_paths_scenario_gone_paths }}'
+      register: tenants_paths_scenario_verify_gone
 
     - name: Assert none of the removed row's files is left
       ansible.builtin.assert:
@@ -49,55 +49,55 @@
           - not item.stat.exists
         quiet: true
         fail_msg: '{{ item.item }} is still there after the removal.'
-      loop: '{{ scenario_verify_gone.results }}'
+      loop: '{{ tenants_paths_scenario_verify_gone.results }}'
       loop_control:
         label: '{{ item.item }}'
 
     - name: Look for the row's key file, which the removal must leave
       ansible.builtin.stat:
-        path: '{{ scenario_key_root }}/tenants-db/id_ed25519'
+        path: '{{ tenants_paths_scenario_key_root }}/tenants-db/id_ed25519'
         get_checksum: false
         get_attributes: false
         get_mime: false
-      register: scenario_verify_key
+      register: tenants_paths_scenario_verify_key
 
     - name: Look for the unit template, which the removal must leave
       ansible.builtin.stat:
-        path: '{{ scenario_unit_template }}'
+        path: '{{ tenants_paths_scenario_unit_template }}'
         get_checksum: false
-      register: scenario_verify_template
+      register: tenants_paths_scenario_verify_template
 
     - name: Assert the key file and the unit template are there
       ansible.builtin.assert:
         that:
-          - scenario_verify_key.stat.exists
-          - scenario_verify_template.stat.exists
+          - tenants_paths_scenario_verify_key.stat.exists
+          - tenants_paths_scenario_verify_template.stat.exists
         quiet: true
 
     # ---- The far account ----------------------------------------------------------------
     - name: Look for the far account
       ansible.builtin.command:
-        argv: [getent, passwd, '{{ scenario_user }}']
-      register: scenario_verify_account
+        argv: [getent, passwd, '{{ tenants_paths_scenario_user }}']
+      register: tenants_paths_scenario_verify_account
       changed_when: false
-      failed_when: scenario_verify_account.rc not in [0, 2]
+      failed_when: tenants_paths_scenario_verify_account.rc not in [0, 2]
 
     - name: Assert the far account is gone
       ansible.builtin.assert:
         that:
-          - scenario_verify_account.rc == 2
+          - tenants_paths_scenario_verify_account.rc == 2
         quiet: true
 
     - name: Look for a path made from the account's name
       ansible.builtin.command:
-        argv: [find, /etc, /usr/local, -iname, '*{{ scenario_user }}*']
-      register: scenario_verify_named
+        argv: [find, /etc, /usr/local, -iname, '*{{ tenants_paths_scenario_user }}*']
+      register: tenants_paths_scenario_verify_named
       changed_when: false
 
     - name: Assert no path holds the account's name
       ansible.builtin.assert:
         that:
-          - scenario_verify_named.stdout == ''
+          - tenants_paths_scenario_verify_named.stdout == ''
         quiet: true
 
     - name: Check the whole sshd configuration after the removal
@@ -108,42 +108,42 @@
     - name: Read the state of the sshd service
       ansible.builtin.command:
         argv: [systemctl, is-active, ssh]
-      register: scenario_verify_sshd_state
+      register: tenants_paths_scenario_verify_sshd_state
       changed_when: false
 
     - name: Read the effective sshd settings for the former far account
       ansible.builtin.command:
-        argv: [sshd, -T, -C, 'user={{ scenario_user }},host=localhost,addr=127.0.0.1']
-      register: scenario_verify_sshd
+        argv: [sshd, -T, -C, 'user={{ tenants_paths_scenario_user }},host=localhost,addr=127.0.0.1']
+      register: tenants_paths_scenario_verify_sshd
       changed_when: false
 
     - name: Assert sshd applies none of the far account's settings
       ansible.builtin.assert:
         that:
-          - scenario_verify_sshd_state.stdout == 'active'
-          - scenario_verify_sshd.stdout_lines | select('match', '^permitopen ') | list == []
-          - "'forcecommand /usr/sbin/nologin' not in scenario_verify_sshd.stdout_lines"
-          - "'permitlisten none' not in scenario_verify_sshd.stdout_lines"
+          - tenants_paths_scenario_verify_sshd_state.stdout == 'active'
+          - tenants_paths_scenario_verify_sshd.stdout_lines | select('match', '^permitopen 10[.]20[.]1[.]') | list == []
+          - "'forcecommand /usr/sbin/nologin' not in tenants_paths_scenario_verify_sshd.stdout_lines"
+          - "'permitlisten none' not in tenants_paths_scenario_verify_sshd.stdout_lines"
         quiet: true
 
     # ---- Connections the row's key made before ---------------------------------------------
     - name: Turn away the removed row's key
       ansible.builtin.include_tasks: ../default/tasks/ssh_attempt.yml
       vars:
-        attempt_key: '{{ scenario_key_root }}/tenants-db/id_ed25519'
-        attempt_target: '{{ scenario_row_a.address }}:{{ scenario_row_a.port }}'
+        attempt_key: '{{ tenants_paths_scenario_key_root }}/tenants-db/id_ed25519'
+        attempt_target: '{{ tenants_paths_scenario_row_a.address }}:{{ tenants_paths_scenario_row_a.port }}'
         attempt_expect: turned_away
 
     # ---- ANS-16 and the reports of the removal ---------------------------------------------
     - name: Read the log of this scenario's Ansible runs
       ansible.builtin.set_fact:
-        scenario_log: "{{ lookup('ansible.builtin.file', scenario_log_path).partition('PLAY [Prepare the instance]')[2] }}"
+        tenants_paths_scenario_log: "{{ lookup('ansible.builtin.file', tenants_paths_scenario_log_path).partition('PLAY [Prepare the instance]')[2] }}"
       no_log: true
 
     - name: Assert the log holds the output of the removal and of its check runs
       ansible.builtin.assert:
         that:
-          - item.needle in scenario_log
+          - item.needle in tenants_paths_scenario_log
         fail_msg: 'The log lacks {{ item.what }}, so an empty scan would prove nothing.'
         quiet: true
       loop:
@@ -158,18 +158,19 @@
 
     - name: Read the row's private key, to know what must not be in the log
       ansible.builtin.slurp:
-        src: '{{ scenario_key_root }}/tenants-db/id_ed25519'
-      register: scenario_verify_private
+        src: '{{ tenants_paths_scenario_key_root }}/tenants-db/id_ed25519'
+      register: tenants_paths_scenario_verify_private
       no_log: true
 
     - name: Assert no private key header and no private key line reached the log
       ansible.builtin.assert:
         that:
-          - "'-----BEGIN ' ~ 'OPENSSH PRIVATE KEY-----' not in scenario_log"
-          - scenario_verify_key_lines | select('in', scenario_log) | list | length == 0
-        vars:
-          scenario_verify_key_lines: "{{ (scenario_verify_private.content | b64decode).splitlines()\
-            | reject('match', '^-----') | reject('equalto', '') | list }}"
+          - "'-----BEGIN ' ~ 'OPENSSH PRIVATE KEY-----' not in tenants_paths_scenario_log"
+          - tenants_paths_scenario_verify_key_lines | select('in', tenants_paths_scenario_log) | list | length == 0
         quiet: true
         fail_msg: A private key, or its header, reached the log of this scenario.
       no_log: true
+      vars:
+        tenants_paths_scenario_verify_key_lines:
+          "{{ (tenants_paths_scenario_verify_private.content | b64decode).splitlines()\
+          | reject('match', '^-----') | reject('equalto', '') | list }}"

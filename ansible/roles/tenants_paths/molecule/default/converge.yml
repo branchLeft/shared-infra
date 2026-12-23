@@ -17,17 +17,17 @@
     - name: Read the SSH host public key of the container's sshd
       ansible.builtin.slurp:
         src: /etc/ssh/ssh_host_ed25519_key.pub
-      register: scenario_host_key_raw
+      register: tenants_paths_scenario_host_key_raw
       check_mode: false
       no_log: true
 
     - name: Read the public key of each row
       ansible.builtin.slurp:
-        src: '{{ scenario_key_root }}/{{ item }}/id_ed25519.pub'
+        src: '{{ tenants_paths_scenario_key_root }}/{{ item }}/id_ed25519.pub'
       loop:
         - tenants-db
         - tenants-second
-      register: scenario_pub_raw
+      register: tenants_paths_scenario_pub_raw
       check_mode: false
       no_log: true
 
@@ -35,21 +35,26 @@
     # comment is dropped, so the line is the key type and the key alone.
     - name: Set the host key and each row's public key
       ansible.builtin.set_fact:
-        scenario_host_key: "{{ (scenario_host_key_raw.content | b64decode).split(' ')[0:2] | join(' ') }}"
-        scenario_public_key_a: "{{ (scenario_pub_raw.results[0].content | b64decode).split(' ')[0:2] | join(' ') }}"
-        scenario_public_key_b: "{{ (scenario_pub_raw.results[1].content | b64decode).split(' ')[0:2] | join(' ') }}"
-        scenario_table:
-          - "{{ scenario_row_a | combine({'public_key': scenario_public_key_a}) }}"
-          - "{{ scenario_row_b | combine({'public_key': scenario_public_key_b}) }}"
+        tenants_paths_scenario_host_key: "{{ (tenants_paths_scenario_host_key_raw.content | b64decode).split(' ')[0:2] | join(' ') }}"
+        tenants_paths_scenario_public_key_a: "{{ (tenants_paths_scenario_pub_raw.results[0].content | b64decode).split(' ')[0:2] | join(' ') }}"
+        tenants_paths_scenario_public_key_b: "{{ (tenants_paths_scenario_pub_raw.results[1].content | b64decode).split(' ')[0:2] | join(' ') }}"
+      no_log: true
+
+    # A task of its own: a set_fact cannot use a fact that the same task sets.
+    - name: Build the table from the two rows and their public keys
+      ansible.builtin.set_fact:
+        tenants_paths_scenario_table:
+          - "{{ tenants_paths_scenario_row_a | combine({'public_key': tenants_paths_scenario_public_key_a}) }}"
+          - "{{ tenants_paths_scenario_row_b | combine({'public_key': tenants_paths_scenario_public_key_b}) }}"
       no_log: true
 
     - name: Look for the marker of the second far host's apply
       ansible.builtin.stat:
-        path: '{{ scenario_second_marker }}'
+        path: '{{ tenants_paths_scenario_second_marker }}'
         get_checksum: false
         get_mime: false
         get_attributes: false
-      register: scenario_second_marker_stat
+      register: tenants_paths_scenario_second_marker_stat
       check_mode: false
 
     - name: Apply the far half of the second far host, once
@@ -57,60 +62,60 @@
         name: branchleft.tenants_paths
       vars:
         enrolled_host: scenario-far-b
-        tenants_paths_targets: '{{ scenario_table }}'
-        tenants_paths_hop_source: '{{ scenario_hop_source }}'
-        tenants_paths_jump_address: '{{ scenario_jump_address }}'
-        tenants_paths_jump_user: '{{ scenario_jump_user }}'
-        tenants_paths_jump_host_key: '{{ scenario_host_key }}'
-      when: not scenario_second_marker_stat.stat.exists
+        tenants_paths_targets: '{{ tenants_paths_scenario_table }}'
+        tenants_paths_hop_source: '{{ tenants_paths_scenario_hop_source }}'
+        tenants_paths_jump_address: '{{ tenants_paths_scenario_jump_address }}'
+        tenants_paths_jump_user: '{{ tenants_paths_scenario_jump_user }}'
+        tenants_paths_jump_host_key: '{{ tenants_paths_scenario_host_key }}'
+      when: not tenants_paths_scenario_second_marker_stat.stat.exists
 
     # Right after the second host's apply, its own row's line must be the only one in the file.
     - name: Read the authorized keys back after the second host's apply
       ansible.builtin.slurp:
-        src: '{{ scenario_authorized_keys_file }}'
-      register: scenario_keys_after_b
-      when: not ansible_check_mode and not scenario_second_marker_stat.stat.exists
+        src: '{{ tenants_paths_scenario_authorized_keys_file }}'
+      register: tenants_paths_scenario_keys_after_b
+      when: not ansible_check_mode and not tenants_paths_scenario_second_marker_stat.stat.exists
       check_mode: false
       no_log: true
 
     - name: Assert the second host's apply left its own row's line only
       ansible.builtin.assert:
         that:
-          - (scenario_keys_after_b.content | b64decode).splitlines() | reject('match', '^#') | list == scenario_expected_b_line
-        vars:
-          scenario_expected_b_line:
-            - "restrict,port-forwarding,permitopen=\"{{ scenario_row_b.address }}:{{ scenario_row_b.port }}\",\
-              from=\"{{ scenario_hop_source }}\",command=\"/usr/sbin/nologin\" {{ scenario_public_key_b }}"
+          - (tenants_paths_scenario_keys_after_b.content | b64decode).splitlines() | reject('match', '^#') | list == tenants_paths_scenario_expected_b_line
         quiet: true
         fail_msg: The authorized keys after the second far host's apply are not its own row's line only.
-      when: not ansible_check_mode and not scenario_second_marker_stat.stat.exists
+      when: not ansible_check_mode and not tenants_paths_scenario_second_marker_stat.stat.exists
       no_log: true
+      vars:
+        tenants_paths_scenario_expected_b_line:
+          - "restrict,port-forwarding,permitopen=\"{{ tenants_paths_scenario_row_b.address }}:{{ tenants_paths_scenario_row_b.port }}\",\
+            from=\"{{ tenants_paths_scenario_hop_source }}\",command=\"/usr/sbin/nologin\" {{ tenants_paths_scenario_public_key_b }}"
 
     - name: Mark the second far host's apply as done
       ansible.builtin.file:
-        path: '{{ scenario_second_marker }}'
+        path: '{{ tenants_paths_scenario_second_marker }}'
         state: touch
         owner: root
         group: root
         mode: '0644'
-      when: not ansible_check_mode and not scenario_second_marker_stat.stat.exists
+      when: not ansible_check_mode and not tenants_paths_scenario_second_marker_stat.stat.exists
 
     - name: Apply the far half of the first far host
       ansible.builtin.include_role:
         name: branchleft.tenants_paths
       vars:
         enrolled_host: scenario-far-a
-        tenants_paths_targets: '{{ scenario_table }}'
-        tenants_paths_hop_source: '{{ scenario_hop_source }}'
-        tenants_paths_jump_address: '{{ scenario_jump_address }}'
-        tenants_paths_jump_user: '{{ scenario_jump_user }}'
-        tenants_paths_jump_host_key: '{{ scenario_host_key }}'
+        tenants_paths_targets: '{{ tenants_paths_scenario_table }}'
+        tenants_paths_hop_source: '{{ tenants_paths_scenario_hop_source }}'
+        tenants_paths_jump_address: '{{ tenants_paths_scenario_jump_address }}'
+        tenants_paths_jump_user: '{{ tenants_paths_scenario_jump_user }}'
+        tenants_paths_jump_host_key: '{{ tenants_paths_scenario_host_key }}'
 
     # The account is made with a locked password, as useradd does. The test sshd has PAM off, and with it off
     # sshd refuses a locked account, so the field is set to a value that is neither a hash nor a lock.
     - name: Let the test sshd accept a key login for the account the far half made
       ansible.builtin.user:
-        name: '{{ scenario_user }}'
+        name: '{{ tenants_paths_scenario_user }}'
         password: '*'
       when: not ansible_check_mode
       no_log: true
@@ -120,10 +125,10 @@
         name: branchleft.tenants_paths
       vars:
         enrolled_host: ops1
-        tenants_paths_targets: '{{ scenario_table }}'
+        tenants_paths_targets: '{{ tenants_paths_scenario_table }}'
         tenants_paths_enabled:
           - tenants-db
-        tenants_paths_hop_source: '{{ scenario_hop_source }}'
-        tenants_paths_jump_address: '{{ scenario_jump_address }}'
-        tenants_paths_jump_user: '{{ scenario_jump_user }}'
-        tenants_paths_jump_host_key: '{{ scenario_host_key }}'
+        tenants_paths_hop_source: '{{ tenants_paths_scenario_hop_source }}'
+        tenants_paths_jump_address: '{{ tenants_paths_scenario_jump_address }}'
+        tenants_paths_jump_user: '{{ tenants_paths_scenario_jump_user }}'
+        tenants_paths_jump_host_key: '{{ tenants_paths_scenario_host_key }}'
