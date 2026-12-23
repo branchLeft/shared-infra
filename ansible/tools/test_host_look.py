@@ -958,6 +958,7 @@ class HostileFiles(look.Files):
             "status-uptime": ("ok", STATUS_UPTIME_TEXT),
             "signin-settings": ("ok", SIGNIN_PLANTED),
             "host-age-public": ("ok", AGE_PUBLIC_KEY + "\n"),
+            "host-age-sealed": ("absent",),
             "approval-signing-public": ("ok", SSH_PUBLIC_KEY + "\n"),
             "edge-live-colours": ("ok", f"{TENANT}.sites.example.test b 40000 40001\n"),
             "resources": (
@@ -2896,6 +2897,7 @@ class NamedReadGuardTests(unittest.TestCase):
         "status-uptime": ("/var/lib/branchleft/status-uptime/report.json",),
         "signin-settings": ("/etc/branchleft/control-plane/identity-outputs.json",),
         "host-age-public": ("/etc/branchleft/host-age.pub",),
+        "host-age-sealed": ("/etc/branchleft/sealed-status",),
         "approval-signing-public": ("/etc/branchleft/approval-signing.pub",),
         "edge-live-colours": ("/etc/branchleft/edge-tenants/live-colours.txt",),
     }
@@ -7423,6 +7425,8 @@ class HostAgeKeyTests(unittest.TestCase):
             self.text = text
 
         def fact(self, name: str) -> look.Raw:
+            if name == "host-age-sealed":
+                return look.Raw(0, ("absent",))
             return look.Raw(0, (self.state, self.text))
 
     def run_with(self, state: str, text: str) -> dict[str, str]:
@@ -7431,12 +7435,16 @@ class HostAgeKeyTests(unittest.TestCase):
 
     def test_a_well_formed_key_is_printed(self) -> None:
         got = self.run_with("ok", AGE_PUBLIC_KEY + "\n")
-        expected = {"host_age_public_status": "ok", "host_age_public_key": AGE_PUBLIC_KEY}
+        expected = {
+            "host_age_public_status": "ok",
+            "host_age_public_key": AGE_PUBLIC_KEY,
+            "sealed_status": "absent",
+        }
         self.assertEqual(expected, got)
 
     def test_a_missing_file_prints_a_word_and_no_key(self) -> None:
         got = self.run_with("absent", "")
-        self.assertEqual({"host_age_public_status": "absent"}, got)
+        self.assertEqual({"host_age_public_status": "absent", "sealed_status": "absent"}, got)
 
     def test_a_malformed_file_prints_malformed_and_never_its_text(self) -> None:
         # A planted stand-in shaped like a private identity, never a real one.
@@ -7444,11 +7452,90 @@ class HostAgeKeyTests(unittest.TestCase):
         text_out = look.run_check("host-age-key", hostile_runner, self.OneFile("ok", planted))
         self.assertNotIn("AGE-SECRET", text_out)
         got = dict(allowed_lines("host-age-key", text_out))
-        self.assertEqual({"host_age_public_status": "malformed"}, got)
+        self.assertEqual({"host_age_public_status": "malformed", "sealed_status": "absent"}, got)
 
     def test_the_published_path_is_the_roles_default(self) -> None:
         text = ROLE_DEFAULTS.read_text(encoding="utf-8")
         self.assertIn(f"host_age_identity_public_file: {look.HOST_AGE_PUBLIC_FILE}", text)
+
+
+class SealedStatusTests(unittest.TestCase):
+    """The host-age-key check also prints the sealed-value status file: its state, and when ok, the
+    counts and the refused values by name. Its own two lines come first; a value-like line is never
+    printed."""
+
+    class TwoFiles(look.Files):
+        """Files whose two named reads are the given states and texts; the public half is well
+        formed."""
+
+        def __init__(self, sealed_state: str, sealed_text: str) -> None:
+            self.sealed = (sealed_state, sealed_text)
+
+        def fact(self, name: str) -> look.Raw:
+            if name == "host-age-public":
+                return look.Raw(0, ("ok", AGE_PUBLIC_KEY + "\n"))
+            state, text = self.sealed
+            return look.Raw(0, (state, text))
+
+    def run_with(self, state: str, text: str) -> str:
+        return look.run_check("host-age-key", hostile_runner, self.TwoFiles(state, text))
+
+    def test_the_public_lines_come_first_and_stay_as_they_were(self) -> None:
+        lines = self.run_with("absent", "").splitlines()
+        self.assertEqual(lines[0], "host_age_public_status: ok")
+        self.assertEqual(lines[1], f"host_age_public_key: {AGE_PUBLIC_KEY}")
+
+    def test_an_absent_status_file_prints_absent_and_no_counts(self) -> None:
+        got = dict(allowed_lines("host-age-key", self.run_with("absent", "")))
+        self.assertEqual(got["sealed_status"], "absent")
+        self.assertNotIn("sealed_ok_count", got)
+
+    def test_a_good_status_prints_counts_and_the_refused_by_name_and_state(self) -> None:
+        text = "a-one ok new\nb-two not-opened kept\nc-three blank none\n"
+        got = dict(allowed_lines("host-age-key", self.run_with("ok", text)))
+        self.assertEqual(got["sealed_status"], "ok")
+        self.assertEqual(got["sealed_ok_count"], "1")
+        self.assertEqual(got["sealed_refused_count"], "2")
+        self.assertEqual(got["sealed_refused"], "b-two=not-opened/kept,c-three=blank/none")
+
+    def test_no_refused_value_prints_none(self) -> None:
+        got = dict(allowed_lines("host-age-key", self.run_with("ok", "a-one ok new\n")))
+        self.assertEqual(got["sealed_refused"], "none")
+        self.assertEqual(got["sealed_refused_count"], "0")
+
+    def test_a_name_outside_the_pattern_makes_the_file_malformed(self) -> None:
+        got = dict(allowed_lines("host-age-key", self.run_with("ok", "Bad_Name ok new\n")))
+        self.assertEqual(
+            got,
+            {
+                "host_age_public_status": "ok",
+                "host_age_public_key": AGE_PUBLIC_KEY,
+                "sealed_status": "malformed",
+            },
+        )
+
+    def test_a_state_outside_the_list_makes_the_file_malformed(self) -> None:
+        text_out = self.run_with("ok", "a-one weird none\n")
+        self.assertIn("sealed_status: malformed", text_out)
+        self.assertNotIn("weird", text_out)
+
+    def test_a_disposition_outside_the_list_makes_the_file_malformed(self) -> None:
+        text_out = self.run_with("ok", "a-one blank later\n")
+        self.assertIn("sealed_status: malformed", text_out)
+        self.assertNotIn("later", text_out)
+
+    def test_a_value_like_line_is_never_printed(self) -> None:
+        # A planted stand-in shaped like a private identity, never a real one.
+        planted = "AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ"
+        for body in (f"{planted}\n", f"a-one ok new {planted}\n", f"a-one ok new\n{planted}\n"):
+            with self.subTest(body[:20]):
+                text_out = self.run_with("ok", body)
+                self.assertNotIn("AGE-SECRET", text_out)
+                self.assertNotIn(planted, text_out)
+
+    def test_the_status_path_is_the_roles_default(self) -> None:
+        text = ROLE_DEFAULTS.read_text(encoding="utf-8")
+        self.assertIn(f"host_age_identity_status_file: {look.SEALED_STATUS_FILE}", text)
 
 
 class ApprovalSigningKeyTests(unittest.TestCase):

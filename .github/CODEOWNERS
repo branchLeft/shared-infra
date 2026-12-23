@@ -72,6 +72,7 @@
 /ansible/roles/pull_trigger/                                 @branchLeft/branchleft-admin
 /ansible/roles/tunnel_account/                               @branchLeft/branchleft-admin
 /ansible/service_register.yml                                @branchLeft/branchleft-admin
+/ansible/tools/seal_host_value.py                            @branchLeft/branchleft-admin
 /ansible/tools/service_register.py                           @branchLeft/branchleft-admin
 /ansible/trust/                                              @branchLeft/branchleft-admin
 /hetzner-host/LICENSE                                        @branchLeft/branchleft-admin

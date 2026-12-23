@@ -351,6 +351,7 @@ SCANNED_SUFFIXES = frozenset(
     {
         "",
         ".Caddyfile",
+        ".age",
         ".asc",
         ".authoring",
         ".conf",
@@ -370,6 +371,7 @@ SCANNED_SUFFIXES = frozenset(
         ".netdev",
         ".path",
         ".path-route",
+        ".pub",
         ".py",
         ".service",
         ".sh",
