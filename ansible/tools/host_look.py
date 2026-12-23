@@ -2304,6 +2304,7 @@ PERMITOPEN_TARGETS: Final[Mapping[str, str]] = {
     "94.130.108.53:22": "edget:22",
     "10.20.1.201:22": "appt1:22",
     "10.20.1.200:22": "dbt1:22",
+    "10.20.1.202:22": "micros1:22",
 }
 PERMITOPEN_WORDS: Final[tuple[str, ...]] = (*PERMITOPEN_TARGETS.values(), OTHER)
 JUMP_KEY_STATES: Final[tuple[str, ...]] = (

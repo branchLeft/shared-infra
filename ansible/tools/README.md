@@ -561,10 +561,10 @@ key, found by the SHA256 fingerprint of each line's key, computed here; the othe
 never looked at beyond that), `jump_controller_key_fingerprint` (only when a line was found, and
 only ever `CONTROLLER_FINGERPRINT`: the schema accepts no other), `jump_controller_key_permitopen_count`
 and `jump_controller_key_permitopen_N`: each `permitopen` option of those lines, as a label from the
-closed table `PERMITOPEN_TARGETS` (`edget:22`, `appt1:22`, `dbt1:22`), else `other`; an address, a
+closed table `PERMITOPEN_TARGETS` (`edget:22`, `appt1:22`, `dbt1:22`, `micros1:22`), else `other`; an address, a
 port outside the table or a name is never printed. Options are read as sshd reads them: a
 `permitopen` inside another option's quoted value is not a target. The expectation: on edge1 the
-controller's line has one target, `edget:22`; on edge-t, two, `appt1:22` and `dbt1:22`; any `other`,
+controller's line has one target, `edget:22`; on edge-t, three, `appt1:22`, `dbt1:22` and `micros1:22`; any `other`,
 or a count that differs, is the controller's key reaching more than the design says. A test holds the
 table, the file path and each host's expected destinations equal to the role's variables and the two
 jump hosts' owner variables. This is the file's `permitopen` set, not what sshd effectively allows
