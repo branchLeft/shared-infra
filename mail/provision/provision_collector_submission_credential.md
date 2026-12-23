@@ -146,14 +146,30 @@ the orphaned case. It is reported and exits non-zero, as in
 
 ## Idempotence and restart
 
-A second run against reconciled state makes only GET calls and does not
-restart Stalwart. When any of the three expressions changes, the script restarts
-Stalwart once, straight after writing them, before it creates the account or the
-credential. It waits for the admin API to answer, the same way
-`configure_stalwart.py` does. Restarting at that point means a failure later
-in the run cannot leave expressions that are stored but not loaded, which a
-re-run would then skip as already reconciled. At the end, the script reads
-all three back and fails if they differ from what was written.
+A run against reconciled state with no restart owed makes only GET calls and
+does not restart Stalwart. When any of the three expressions changes, the script
+first creates a restart marker, `/root/.stalwart-collector-restart-owed`, mode
+0600, before its first write. It then writes the expressions, restarts Stalwart
+once, before it creates the account or the credential, and waits for the admin
+API to answer, the same way `configure_stalwart.py` does. Only then does it
+remove the marker. Restarting at that point means a failure later in the run
+cannot leave expressions that are stored but not loaded.
+
+The marker is what makes that hold across runs. If a restart fails, or the
+run crashes after its last write, the marker stays. The next run then restarts
+Stalwart even though it writes nothing, and prints
+`provision_collector_submission_credential: restarted stalwart to finish an earlier run's changes`. A run that restarts because it wrote a rule prints the
+usual `... restarted stalwart to apply changes`. Either line counts as a change.
+A marker that is a link, or anything other than a regular file, is refused
+before any write, and so is a marker that cannot be created. A clean run
+creates no marker.
+
+`--dry-run` writes no marker. It ends with `restart stalwart` in its plan
+whenever a restart is owed, either from a rule it would write or from a marker
+already present. `--revoke` leaves the marker alone.
+
+At the end, the script reads all three back and fails if they differ from what
+was written.
 
 That read-back proves storage, not enforcement.
 `check_collector_sender_scope.py` proves enforcement.

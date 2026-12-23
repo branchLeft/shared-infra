@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 import subprocess
 import sys
 import urllib.error
@@ -20,6 +21,10 @@ SERVICE_CREDENTIALS_PATH = os.environ.get(
 )
 
 MAIN_DOMAIN = "branchleft.co.uk"
+
+# Present from before the first rule write until Stalwart is ready after a
+# restart, so a run that failed after writing still restarts on the next run.
+RESTART_OWED_PATH = "/root/.stalwart-collector-restart-owed"
 
 # Each must already exist on the server (provision_sending_domain.py).
 COLLECTOR_SENDING_DOMAINS: tuple[str, ...] = ("trypublicpress.co.uk",)
@@ -409,6 +414,38 @@ def revoke() -> int:
     return 0
 
 
+def _restart_owed() -> bool:
+    """True while the marker stands. Refused if something else is in its place,
+    a link included: the marker is only ever a regular file this script made."""
+    try:
+        mode = os.lstat(RESTART_OWED_PATH).st_mode
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(mode):
+        raise Refused(f"{RESTART_OWED_PATH} is not a regular file; remove it by hand before re-running")
+    return True
+
+
+def _mark_restart_owed() -> None:
+    """Creates the marker before the first rule write. O_EXCL and O_NOFOLLOW
+    refuse a link or a file that appears between the check and the create."""
+    if _restart_owed():
+        return
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(RESTART_OWED_PATH, flags, 0o600)
+    except OSError as exc:
+        raise Refused(f"cannot create the restart marker {RESTART_OWED_PATH}: {exc}") from exc
+    os.close(descriptor)
+
+
+def _clear_restart_owed() -> None:
+    try:
+        os.remove(RESTART_OWED_PATH)
+    except FileNotFoundError:
+        pass
+
+
 def _get_singleton(auth: tuple[str, str], object_type: str) -> dict[str, Any]:
     found = configure_stalwart._jmap_call(auth, f"x:{object_type}/get", {"ids": ["singleton"]})["list"]
     if not found:
@@ -460,6 +497,8 @@ def main(argv: list[str] | None = None) -> int:
         auth_stage.get("mustMatchSender"), must_match_sender, DEFAULT_MUST_MATCH_SENDER,
         "MtaStageAuth.mustMatchSender",
     )
+    writes_rules = any(patch is not None for patch in (sign_patch, mail_patch, auth_patch))
+    restart_due = writes_rules or _restart_owed()
 
     account_id = _find_account(auth, COLLECTOR_ACCOUNT_LOCAL, domain_ids[COLLECTOR_ACCOUNT_DOMAIN])
     exists_remotely = account_id is not None and _app_password_exists(auth, account_id)
@@ -480,6 +519,7 @@ def main(argv: list[str] | None = None) -> int:
             *(["set MtaStageAuth.mustMatchSender"] if auth_patch is not None else []),
             *([f"create the account {address}"] if account_id is None else []),
             *(["create the app password"] if action == "create" else []),
+            *(["restart stalwart"] if restart_due else []),
         ]
         print(
             "provision_collector_submission_credential: DRY RUN, nothing written; would "
@@ -489,26 +529,30 @@ def main(argv: list[str] | None = None) -> int:
 
     # Signing first, then the sender rule, then the exact-address relaxation:
     # a name is accepted only once it is signed and held to its domains.
-    changed = False
+    if writes_rules:
+        _mark_restart_owed()
     if sign_patch is not None:
         _set_singleton(auth, "SenderAuth", {"dkimSignDomain": sign_patch})
         print("provision_collector_submission_credential: set SenderAuth.dkimSignDomain")
-        changed = True
     if mail_patch is not None:
         _set_singleton(auth, "MtaStageMail", {"isSenderAllowed": mail_patch})
         print("provision_collector_submission_credential: set MtaStageMail.isSenderAllowed")
-        changed = True
     if auth_patch is not None:
         _set_singleton(auth, "MtaStageAuth", {"mustMatchSender": auth_patch})
         print("provision_collector_submission_credential: set MtaStageAuth.mustMatchSender")
-        changed = True
 
     # Restart now, not at the end: a later failure must not leave stored but
-    # unloaded expressions that a re-run would see as already reconciled.
-    if changed:
+    # unloaded expressions that a re-run would see as already reconciled. The
+    # marker outlives a failed restart, so the next run restarts even though
+    # it writes nothing; it goes only once Stalwart answers again.
+    if restart_due:
         subprocess.run(["docker", "restart", "stalwart"], check=True, capture_output=True)
         configure_stalwart._wait_for_stalwart_ready(auth)
-        print("provision_collector_submission_credential: restarted stalwart to apply changes")
+        _clear_restart_owed()
+        if writes_rules:
+            print("provision_collector_submission_credential: restarted stalwart to apply changes")
+        else:
+            print("provision_collector_submission_credential: restarted stalwart to finish an earlier run's changes")
 
     if account_id is None:
         account_id = _create_account(

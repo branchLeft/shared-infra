@@ -8,6 +8,7 @@ import io
 import os
 import pathlib
 import re
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -444,10 +445,12 @@ class MainTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.creds = os.path.join(self.tmp.name, "service-credentials")
+        self.marker = os.path.join(self.tmp.name, "restart-owed")
         self.fake = FakeStalwart()
         self.restart = mock.MagicMock()
         for patcher in (
             mock.patch.object(pc, "SERVICE_CREDENTIALS_PATH", self.creds),
+            mock.patch.object(pc, "RESTART_OWED_PATH", self.marker),
             mock.patch.object(pc.configure_stalwart, "_jmap_call", self.fake),
             mock.patch.object(pc.configure_stalwart, "_load_credentials", return_value=("admin", "x")),
             mock.patch.object(pc.configure_stalwart, "_wait_for_stalwart_ready"),
@@ -673,6 +676,156 @@ class MainTests(unittest.TestCase):
         with self.assertRaises(pc.Refused):
             self.run_main()
         self.assertEqual(self.fake.writes, [])
+
+    def marker_exists(self):
+        return os.path.lexists(self.marker)
+
+    def test_a_failed_restart_leaves_the_marker_and_a_rerun_restarts_and_succeeds(self):
+        self.restart.side_effect = [subprocess.CalledProcessError(1, "docker"), None]
+
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.run_main()
+        self.assertTrue(self.marker_exists())
+
+        code, output = self.run_main()
+
+        self.assertEqual(code, 0)
+        self.assertEqual(self.restart.call_count, 2)
+        self.assertIn("provision_collector_submission_credential: restarted stalwart", output)
+        self.assertIn("sender scope stored", output)
+        self.assertFalse(self.marker_exists())
+
+    def test_a_server_that_does_not_answer_after_the_restart_keeps_the_marker(self):
+        with mock.patch.object(pc.configure_stalwart, "_wait_for_stalwart_ready",
+                               side_effect=RuntimeError("no answer")):
+            with self.assertRaises(RuntimeError):
+                self.run_main()
+        self.assertTrue(self.marker_exists())
+
+        code, output = self.run_main()
+
+        self.assertEqual(code, 0)
+        self.assertIn("provision_collector_submission_credential: restarted stalwart", output)
+        self.assertFalse(self.marker_exists())
+
+    def test_a_crash_after_the_last_write_restarts_on_the_next_run(self):
+        real = pc._set_singleton
+
+        def crash_after_the_last_write(auth, object_type, patch):
+            real(auth, object_type, patch)
+            if object_type == "MtaStageAuth":
+                raise RuntimeError("simulated crash")
+
+        with mock.patch.object(pc, "_set_singleton", crash_after_the_last_write):
+            with self.assertRaises(RuntimeError):
+                self.run_main()
+        self.assertTrue(self.marker_exists())
+        self.restart.assert_not_called()
+
+        self.fake.writes.clear()
+        code, output = self.run_main()
+
+        self.assertEqual(code, 0)
+        self.restart.assert_called_once()
+        self.assertIn("provision_collector_submission_credential: restarted stalwart", output)
+        self.assertEqual(set(self.fake.writes) & {"SenderAuth", "MtaStageMail", "MtaStageAuth"}, set())
+        self.assertFalse(self.marker_exists())
+
+    def test_a_clean_run_leaves_no_marker(self):
+        self.run_main()
+
+        self.assertFalse(self.marker_exists())
+
+    def test_the_marker_exists_before_the_first_rule_write(self):
+        seen = []
+        real = self.fake.__call__
+
+        def tracking(auth, method, args):
+            if method == "x:SenderAuth/set":
+                seen.append(self.marker_exists())
+            return real(auth, method, args)
+
+        with mock.patch.object(pc.configure_stalwart, "_jmap_call", tracking):
+            self.run_main()
+
+        self.assertEqual(seen, [True])
+
+    def test_a_dry_run_writes_no_marker_and_says_a_restart_is_owed(self):
+        code, output = self.run_main("--dry-run")
+
+        self.assertEqual(code, 0)
+        self.assertFalse(self.marker_exists())
+        self.assertIn("; restart stalwart", output)
+
+    def test_a_dry_run_with_a_marker_present_says_a_restart_is_owed(self):
+        self.run_main()
+        self.fake.writes.clear()
+        self.restart.reset_mock()
+        with open(self.marker, "w", encoding="utf-8"):
+            pass
+
+        code, output = self.run_main("--dry-run")
+
+        self.assertEqual(code, 0)
+        self.assertEqual(self.fake.writes, [])
+        self.restart.assert_not_called()
+        self.assertTrue(self.marker_exists())
+        self.assertIn("would restart stalwart", output)
+
+    def test_a_marker_that_cannot_be_created_means_zero_writes(self):
+        blocked = os.path.join(self.tmp.name, "missing", "restart-owed")
+
+        with mock.patch.object(pc, "RESTART_OWED_PATH", blocked):
+            with self.assertRaises(pc.Refused):
+                self.run_main()
+        self.assertEqual(self.fake.writes, [])
+        self.restart.assert_not_called()
+
+    def test_a_link_in_the_marker_place_is_refused_before_any_write(self):
+        target = os.path.join(self.tmp.name, "elsewhere")
+        with open(target, "w", encoding="utf-8"):
+            pass
+        os.symlink(target, self.marker)
+
+        with self.assertRaises(pc.Refused):
+            self.run_main()
+        self.assertEqual(self.fake.writes, [])
+        self.restart.assert_not_called()
+
+        os.remove(self.marker)
+        self.run_main()
+        os.symlink(target, self.marker)
+        self.fake.writes.clear()
+
+        with self.assertRaises(pc.Refused):
+            self.run_main()
+        self.assertEqual(self.fake.writes, [])
+        self.restart.assert_called_once()
+
+    def test_revoke_leaves_the_marker_as_it_is(self):
+        with open(self.marker, "w", encoding="utf-8"):
+            pass
+
+        self.run_main("--revoke")
+
+        self.assertTrue(self.marker_exists())
+
+    def test_a_parent_whose_only_bl_key_is_pending_is_refused_before_any_write(self):
+        self.fake.signatures = [{"id": "k1", "domainId": "d2", "selector": "bl", "stage": "pending"}]
+
+        with self.assertRaises(pc.Refused):
+            self.run_main()
+        self.assertEqual(self.fake.writes, [])
+
+    def test_an_active_key_of_another_domain_beside_the_parents_key_is_not_counted(self):
+        self.fake.signatures.append({"id": "k9", "domainId": "d0", "selector": "other", "stage": "active"})
+
+        code, _ = self.run_main()
+
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            self.fake.writes, ["SenderAuth", "MtaStageMail", "MtaStageAuth", "Account", "AppPassword"]
+        )
 
 
 if __name__ == "__main__":
