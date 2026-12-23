@@ -61,18 +61,18 @@
         database: passwd
         key: '{{ scenario_account }}'
 
-    - name: Require the settings to hold the inputs, the two paths and nothing else
+    - name: Require the settings to hold the inputs, the two state paths and nothing else
       vars:
         public_lines: '{{ (mail_collector_v_read.results[0].content | b64decode).splitlines() | reject("match", "^#") | list }}'
         unit_lines: '{{ (mail_collector_v_read.results[1].content | b64decode).splitlines() | reject("match", "^#") | list }}'
       ansible.builtin.assert:
         that:
-          - public_lines | length == 10
+          - public_lines | length == 9
           - "'COLLECTOR_DEMO_MAIL_DOMAIN=demo.example' in public_lines"
           - "'COLLECTOR_DESCRIPTOR_DIR=/descriptors' in public_lines"
           - "'COLLECTOR_DEDUPE_STATE_PATH=/state/dedupe.json' in public_lines"
           - "'COLLECTOR_PIN_STATE_DIR=/state/pins' in public_lines"
-          - "'COLLECTOR_SWEEGO_USAGE_STATE_PATH=/state/sweego-usage.json' in public_lines"
+          - public_lines | select('match', '^COLLECTOR_SWEEGO_') | list | length == 0
           - "'COLLECTOR_SMTP_HOST=' ~ scenario_smtp_host in public_lines"
           - "'COLLECTOR_SMTP_PORT=465' in public_lines"
           - "'COLLECTOR_SMTP_SECURE=true' in public_lines"
