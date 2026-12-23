@@ -296,6 +296,20 @@ class RefusedVolume(ValueError):
     """
 
 
+def _is_claim_name(name: str) -> bool:
+    return name.startswith(CLAIM_PREFIX) and name.endswith(CLAIM_SUFFIX)
+
+
+class RefusedQuarantine(RefusedVolume):
+    """Raised when a content volume's upload quarantine holds a refusal record
+    or a sealed-item claim, or cannot be read well enough to rule them out. `reset` refuses, and nothing
+    in the slot is changed beyond the unit stops that come before the check."""
+
+
+_QUARANTINE_HELD = "refused: the slot's upload quarantine holds a refusal record or a sealed-item claim; nothing was emptied"
+_QUARANTINE_UNREADABLE = "refused: the slot's upload quarantine cannot be read; nothing was emptied"
+
+
 def _content_volume_name(compose_text: str) -> str | None:
     """The one content volume the rendered `compose.yml` declares, or None.
 
@@ -335,6 +349,17 @@ def _content_directory(name: str) -> Path:
     return DOCKER_VOLUME_ROOT / name / "_data"
 
 
+# The upload scanner's quarantine, inside the content volume's `_data`, which
+# Ghost mounts as its content directory. A refusal record there keeps the
+# refused bytes as evidence, so a reset refuses rather than wipe them.
+QUARANTINE_DIR = "quarantine"
+# The scanner's temporary file for a record is named after the record, so a
+# crash can leave only a name holding this suffix: match on "contains".
+REFUSED_SUFFIX = ".refused.json"
+# The scanner takes a sealed match's number by creating `sealed-item-<n>.claim`
+# before it writes the record, so a crash between the two leaves only the claim.
+CLAIM_PREFIX = "sealed-item-"
+CLAIM_SUFFIX = ".claim"
 _ADAPTERS_VOLUME_KEY = re.compile(rf"  (['\"]?)ghost-({_SLUG_PATTERN})-adapters\1:[ \t]*")
 # The broker gives one wrapper call `BROKER_WRAPPER_TIMEOUT_MS` (default 30 s,
 # `services/broker/src/config.ts`) and kills it on expiry. `start` spends that
@@ -743,6 +768,7 @@ class SlotOps(Protocol):
     def unit_is_stopped(self, unit: str) -> bool: ...
     def ensure_slot_volumes(self, slot_dir: str, slot: str) -> None: ...
     def read_content_volume_name(self, slot_dir: str) -> str | None: ...
+    def refuse_if_evidence_held(self, volume_dir: str) -> None: ...
     def remove_volume_contents(self, volume_dir: str) -> None: ...
     def remove_dir_contents(self, path: str) -> None: ...
     def remove_file_if_present(self, path: str) -> None: ...
@@ -1612,6 +1638,55 @@ class RealSlotOps:
         a non-directory or a path that is not a direct child of the root.
         Reasons: branchleft_slot.md#content-volume-emptying.
         """
+        data_fd = self._open_volume_data(volume_dir)
+        if data_fd is None:
+            return
+        try:
+            _empty_directory_by_fd(data_fd, os.fstat(data_fd).st_dev, 0)
+        finally:
+            os.close(data_fd)
+
+    def refuse_if_evidence_held(self, volume_dir: str) -> None:
+        """Refuses when `<volume_dir>/quarantine` holds an entry whose name
+        contains `REFUSED_SUFFIX`: the upload scanner's refusal record, whose
+        refused bytes a reset must not wipe. A sealed-item claim counts too: it
+        is written before its record. Only names are listed; no record is opened
+        or parsed. A missing volume, `_data` or quarantine passes.
+        A link, a non-directory, or any failure to open or list refuses, since
+        an unreadable quarantine is not an empty one. Raises `RefusedQuarantine`.
+        Reasons: branchleft_slot.md#content-volume-emptying.
+        """
+        try:
+            data_fd = self._open_volume_data(volume_dir)
+            if data_fd is None:
+                return
+            try:
+                quarantine_fd = self._open_volume_child(
+                    QUARANTINE_DIR, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY, data_fd, volume_dir
+                )
+                if quarantine_fd is None:
+                    return
+                try:
+                    names = os.listdir(quarantine_fd)
+                finally:
+                    os.close(quarantine_fd)
+            finally:
+                os.close(data_fd)
+        except OSError as exc:
+            raise RefusedQuarantine(_QUARANTINE_UNREADABLE) from exc
+        if any(REFUSED_SUFFIX in name or _is_claim_name(name) for name in names):
+            raise RefusedQuarantine(_QUARANTINE_HELD)
+
+    @classmethod
+    def _open_volume_data(cls, volume_dir: str) -> int | None:
+        """The descriptor of `volume_dir`'s `_data` directory, or None when the
+        volume or its `_data` does not exist. `volume_dir` must be exactly
+        `DOCKER_VOLUME_ROOT/<name>/_data`; the volume directory and `_data` are
+        each opened `O_NOFOLLOW | O_DIRECTORY` relative to the one before, so
+        neither can be a link. Raises `RefusedVolume` for a link, a
+        non-directory or a path of any other shape. The caller closes the
+        returned descriptor.
+        """
         target = Path(volume_dir)
         if (
             target.name != "_data"
@@ -1625,19 +1700,13 @@ class RealSlotOps:
         try:
             root_fd = os.open(DOCKER_VOLUME_ROOT, os.O_RDONLY | os.O_DIRECTORY)
         except FileNotFoundError:
-            return
+            return None
         try:
-            volume_fd = self._open_volume_child(target.parent.name, flags, root_fd, volume_dir)
+            volume_fd = cls._open_volume_child(target.parent.name, flags, root_fd, volume_dir)
             if volume_fd is None:
-                return
+                return None
             try:
-                data_fd = self._open_volume_child("_data", flags, volume_fd, volume_dir)
-                if data_fd is None:
-                    return
-                try:
-                    _empty_directory_by_fd(data_fd, os.fstat(data_fd).st_dev, 0)
-                finally:
-                    os.close(data_fd)
+                return cls._open_volume_child("_data", flags, volume_fd, volume_dir)
             finally:
                 os.close(volume_fd)
         finally:
@@ -1783,6 +1852,11 @@ def perform(invocation: Invocation, ops: SlotOps) -> None:
         # never named. See branchleft_slot.md#content-volume-emptying.
         slot_dir = SLOT_DIR.format(slot=invocation.slot)
         content_volume = ops.read_content_volume_name(slot_dir)
+        # A refusal record in the content volume's quarantine keeps the refused
+        # bytes as evidence. Checked after both stops and before any change on
+        # disk, so an upload refused just now cannot be wiped in the gap.
+        if content_volume is not None:
+            ops.refuse_if_evidence_held(str(_content_directory(content_volume)))
         # The occupant's mail goes before anything is wiped, and only now that
         # both colours are stopped: a running Ghost could queue more under it.
         # A bad record refuses here, with the slot untouched. The credential and

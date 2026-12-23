@@ -219,12 +219,37 @@ blog.branchleft.co.uk {
 		path /ghost/api/admin/themes/upload /ghost/api/admin/themes/upload/ /ghost/api/admin/themes/install /ghost/api/admin/themes/install/ /ghost/api/*/admin/themes/upload /ghost/api/*/admin/themes/upload/ /ghost/api/*/admin/themes/install /ghost/api/*/admin/themes/install/
 	}
 	@break_glass_strip expression `{http.request.orig_uri}.matches('^[^?]*[?](?:[^&]*&)*(?:b|%62)(?:l|%6[Cc])(?:_|%5[Ff])(?:b|%62)(?:r|%72)(?:e|%65)(?:a|%61)(?:k|%6[Bb])(?:_|%5[Ff])(?:g|%67)(?:l|%6[Cc])(?:a|%61)(?:s|%73)(?:s|%73)(?:=|&|$)') && (!{http.request.orig_uri}.matches('^/ghost(?:[/?]|$)') || {http.request.orig_uri}.matches('^[^?]*(?:[.]|%2[Ee])(?:[.]|%2[Ee])'))`
+	@members_body {
+		path /members/*
+	}
+	@admin_json_body {
+		path /ghost/api/*
+		not path /ghost/api/admin/images/upload* /ghost/api/admin/media/upload* /ghost/api/admin/files/upload* /ghost/api/admin/themes/upload* /ghost/api/admin/members/upload* /ghost/api/admin/db*
+	}
+	@dot_segment expression `{http.request.orig_uri}.matches('(?i)^[^?]*(?:/|%2f)(?:[.]|%2e){2}(?:/|%2f|[?]|$)')`
+	@content_api_refused {
+		path_regexp (?i)^/+ghost/+api/+(?:[^/]+/+)?content(?:/|$)
+		not {
+			method GET HEAD
+			path /ghost/api/content/settings /ghost/api/content/settings/ /ghost/api/content/newsletters /ghost/api/content/newsletters/ /ghost/api/content/tiers /ghost/api/content/tiers/
+		}
+	}
+	@content_api_settings path /ghost/api/content/settings /ghost/api/content/settings/
+	@content_api_newsletters path /ghost/api/content/newsletters /ghost/api/content/newsletters/
+	@content_api_tiers path /ghost/api/content/tiers /ghost/api/content/tiers/
+	@webmentions path_regexp (?i)^/+webmentions(?:/|$)
 	route {
 		header Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		header >X-Content-Type-Options "nosniff"
 		uri @break_glass_strip query -bl_break_glass
 		request_body {
 			max_size 64MiB
+		}
+		request_body @members_body {
+			max_size 1MiB
+		}
+		request_body @admin_json_body {
+			max_size 8MiB
 		}
 		rate_limit {
 			zone blog_per_ip {
@@ -272,6 +297,12 @@ blog.branchleft.co.uk {
 		appsec @edge_untrusted
 		respond @ghost_setup 403
 		respond @ghost_theme_install 403
+		respond @dot_segment 403
+		respond @content_api_refused 403
+		rewrite @content_api_settings /ghost/api/content/settings/?key={http.request.uri.query.key}
+		rewrite @content_api_newsletters /ghost/api/content/newsletters/?limit=100&key={http.request.uri.query.key}
+		rewrite @content_api_tiers /ghost/api/content/tiers/?limit=100&include=monthly_price,yearly_price,benefits&key={http.request.uri.query.key}
+		respond @webmentions 403
 		@uploads_by_path {
 			path /content/files/* /content/images/* /content/media/*
 		}

@@ -19,7 +19,11 @@ tenant_health_router_user: branchleft-tenant-health
 # its uid and its app port (the claim's port_a). The bind address file beside it is the host's
 # own private address, written by tenant_entry from this host's inputs.
 tenant_health_router_register_dir: /etc/branchleft/tenant-entry
-tenant_health_router_bind_address_file: '{{ tenant_health_router_register_dir }}/bind-address'
+tenant_health_router_bind_address_name: bind-address
+tenant_health_router_bind_address_file: '{{ tenant_health_router_register_dir }}/{{ tenant_health_router_bind_address_name }}'
+# A claim marker is '<slug>.json', where the slug is the entry program's slug rule (its SLUG_PATTERN).
+# Any other name in the register that is not hidden stops the role (rule: register-names).
+tenant_health_router_marker_name_pattern: '^[a-z]([a-z0-9-]{0,24}[a-z0-9])?\.json\Z'
 tenant_health_router_private_octet: '(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
 tenant_health_router_private_tail: '(\.{{ tenant_health_router_private_octet }})'
 tenant_health_router_net10: '10({{ tenant_health_router_private_tail }}){3}'

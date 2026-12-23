@@ -39,6 +39,12 @@ ntfy_pager_env_names:
 # pager without a mail host token is still a configured pager.
 ntfy_pager_mx1_env_name: NTFY_MX1_TOKEN
 
+# The form of a token the server accepts: tk_ followed by exactly 29 lowercase letters or digits.
+# The renderer (hetzner/monitoring/stack/render_alertmanager_config.py) holds the same form, and
+# refuses a malformed value by dropping that line; this pattern refuses it before anything is
+# written. The \Z, not $, refuses a trailing line break.
+ntfy_pager_mx1_token_pattern: '^tk_[a-z0-9]{29}\Z'
+
 # The four lines, each key with the input that carries its value. The check
 # that each value is a non-empty single line and the write both loop over this
 # one list, so a line cannot be written without being checked.

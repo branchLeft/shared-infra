@@ -216,15 +216,16 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
   backup_worker_last_success_timestamp_seconds:
     "the tenant backup worker's own textfile-collector export, backup_worker.py in branchLeft/ghost-platform, on ops1 " +
     '(no source under this root to check against -- this repo only renders the rule).',
+  backup_worker_tenant_configured: 'backup_worker.py, in branchLeft/ghost-platform, on ops1',
   // Writers, in branchLeft/ghost-platform: infra/provisioning/scripts/backup_worker.py and
   // infra/provisioning/scripts/state_copy.py, both on ops1 (the control host); db/provision/dump_nightly.py,
   // on db1 (lock gauges under tenant="db1-all-databases", and its own status gauges). None is a collector
   // this repo can scan; render.md, "The `backup` rule group", gives the hosts.
   state_copy_last_success_timestamp_seconds: 'state_copy.py, in branchLeft/ghost-platform, on ops1',
-  // PROPOSED contract, not yet exported: the safety service's per-incident reporting clock. One series per running clock,
-  // labelled with its tenant, present from the seal until a recorded report removes it. No producer on main yet.
+  // Writer, in branchLeft/ghost-platform: adapters/scanning-storage. The per-incident reporting clock, one series per
+  // running clock, labelled with its tenant, present from the seal until a recorded report removes it.
   scanning_storage_reporting_clock_started_timestamp_seconds:
-    'proposed: scanning-storage adapter in branchLeft/ghost-platform, once the clock is exported (no producer yet)',
+    'scanning-storage upload adapter, in branchLeft/ghost-platform, on a site running a version that exports it',
   state_copy_bucket_configured: 'state_copy.py, in branchLeft/ghost-platform, on ops1',
   backup_worker_lock_wait_seconds:
     'backup_worker.py, in branchLeft/ghost-platform, on ops1; dump_nightly.py, on db1',

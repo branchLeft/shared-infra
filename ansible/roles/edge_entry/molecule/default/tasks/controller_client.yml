@@ -1,0 +1,236 @@
+---
+# The provisioning controller's own client against what this role makes: the release ops1 is pinned to,
+# its real configuration, through a jump account, to the real entry program. It publishes one tenant
+# and withdraws it. Between the two, three requests that must fail, each leaving both directories as
+# they were: a second tenant sent with a key the entry account does not hold, a body the entry
+# program must reject, and a host whose key is not the pinned one. Set up by tasks/controller_setup.yml.
+- name: Read where the client's files are
+  ansible.builtin.slurp:
+    src: '{{ scenario_client_dir }}/paths.json'
+  register: edge_entry_client_paths_file
+
+- name: Hold the paths
+  ansible.builtin.set_fact:
+    edge_entry_client_paths: '{{ edge_entry_client_paths_file.content | b64decode | from_json }}'
+
+- name: Take the directories before the client's first request
+  ansible.builtin.include_tasks: snapshot.yml
+
+- name: Keep the listing
+  ansible.builtin.set_fact:
+    edge_entry_client_before: '{{ edge_entry_snapshot }}'
+
+# ---- Publish ---------------------------------------------------------------------------------
+- name: Publish a tenant with the controller's client
+  ansible.builtin.include_tasks: controller_run.yml
+  vars:
+    client_verb: publish
+    client_slot: paper
+    client_port: 40010
+
+- name: Assert the client took the publish as done
+  ansible.builtin.assert:
+    that:
+      - edge_entry_client.rc == 0
+    quiet: true
+    fail_msg: 'The controller client did not publish: rc={{ edge_entry_client.rc }}, {{ edge_entry_client.stderr }}'
+
+- name: Read what the publish left
+  ansible.builtin.slurp:
+    src: '{{ item }}'
+  loop:
+    - '{{ scenario_descriptor_dir }}/paper.json'
+    - '{{ scenario_routes_dir }}/routes.map'
+  register: edge_entry_client_published
+
+- name: Assert the descriptor and the route are the tenant's
+  ansible.builtin.assert:
+    that:
+      - (edge_entry_client_published.results[0].content | b64decode | from_json).slug == 'paper'
+      - "'paper.sites.example.test 10.20.1.201:40010' in (edge_entry_client_published.results[1].content | b64decode).splitlines()"
+    quiet: true
+
+- name: Take the directories with the tenant published
+  ansible.builtin.include_tasks: snapshot.yml
+
+- name: Keep the listing the refusals must not change
+  ansible.builtin.set_fact:
+    edge_entry_client_with_paper: '{{ edge_entry_snapshot }}'
+
+# ---- A second tenant, with a key the entry account does not hold -----------------------------
+- name: Give the client the other key
+  ansible.builtin.copy:
+    src: '{{ scenario_container_key_dir }}/other'
+    dest: '{{ edge_entry_client_paths.key }}'
+    remote_src: true
+    owner: root
+    group: root
+    mode: '0400'
+  no_log: true
+  diff: false
+
+# Without this, a hop that refused the key would pass for the entry account refusing it.
+- name: Reach the entry host's sshd through the hop with the other key
+  ansible.builtin.command:
+    argv:
+      - timeout
+      - --kill-after=5
+      - '5'
+      - ssh
+      - -F
+      - '{{ edge_entry_client_paths.ssh_config }}'
+      - -W
+      - '127.0.0.1:{{ scenario_ssh_port }}'
+      - '{{ scenario_jump_user }}@{{ edge_entry_client_paths.edge1 }}'
+    stdin: ''
+  register: edge_entry_client_hop
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Publish a second tenant with the other key
+  ansible.builtin.include_tasks: controller_run.yml
+  vars:
+    client_verb: publish
+    client_slot: press
+    client_port: 40020
+
+- name: Take the directories after the other key
+  ansible.builtin.include_tasks: snapshot.yml
+
+- name: Assert the hop let the key through, the entry account did not, and nothing was written
+  ansible.builtin.assert:
+    that:
+      - edge_entry_client_hop.stdout is search('^SSH-2\.0-')
+      - edge_entry_client.rc == 11
+      - "'could not reach the host entry point' in edge_entry_client.stderr"
+      - edge_entry_snapshot == edge_entry_client_with_paper
+    quiet: true
+    fail_msg: 'Another key was not refused as expected: rc={{ edge_entry_client.rc }}, {{ edge_entry_client.stderr }}'
+
+- name: Give the client its own key back
+  ansible.builtin.copy:
+    src: '{{ scenario_container_key_dir }}/controller'
+    dest: '{{ edge_entry_client_paths.key }}'
+    remote_src: true
+    owner: root
+    group: root
+    mode: '0400'
+  no_log: true
+  diff: false
+
+# ---- A body the entry program must reject ----------------------------------------------------
+# The client takes any port from 1024 up; the entry program takes 40000 to 40999 only.
+- name: Publish the second tenant on a port the entry program does not take
+  ansible.builtin.include_tasks: controller_run.yml
+  vars:
+    client_verb: publish
+    client_slot: press
+    client_port: 39000
+
+- name: Take the directories after the rejected body
+  ansible.builtin.include_tasks: snapshot.yml
+
+- name: Assert the client read the program's refusal as final, and nothing was written
+  ansible.builtin.assert:
+    that:
+      - edge_entry_client.rc == 10
+      - "'the edge entry refused publish: ports.a must be a whole number' in edge_entry_client.stderr"
+      - edge_entry_snapshot == edge_entry_client_with_paper
+    quiet: true
+    fail_msg: 'The body was not refused as expected: rc={{ edge_entry_client.rc }}, {{ edge_entry_client.stderr }}'
+
+# ---- A host whose key is not the pinned one --------------------------------------------------
+- name: Keep the pinned host keys
+  ansible.builtin.copy:
+    src: '{{ edge_entry_client_paths.known_hosts }}'
+    dest: '{{ scenario_client_dir }}/known_hosts.pinned'
+    remote_src: true
+    mode: '0600'
+
+- name: Pin another key for the entry host
+  ansible.builtin.lineinfile:
+    path: '{{ edge_entry_client_paths.known_hosts }}'
+    regexp: '^{{ edge_entry_client_paths.edget | regex_escape }} '
+    line: "{{ edge_entry_client_paths.edget }} {{ scenario_other_public.split(' ')[:2] | join(' ') }}"
+  no_log: true
+  diff: false
+
+- name: Publish the second tenant to a host with another key
+  ansible.builtin.include_tasks: controller_run.yml
+  vars:
+    client_verb: publish
+    client_slot: press
+    client_port: 40020
+
+- name: Take the directories after the wrong host key
+  ansible.builtin.include_tasks: snapshot.yml
+
+- name: Assert the client refused the host, and nothing was written
+  ansible.builtin.assert:
+    that:
+      - edge_entry_client.rc == 10
+      - "'does not match the pinned known-hosts file' in edge_entry_client.stderr"
+      - edge_entry_snapshot == edge_entry_client_with_paper
+    quiet: true
+    fail_msg: 'The host was not refused as expected: rc={{ edge_entry_client.rc }}, {{ edge_entry_client.stderr }}'
+
+- name: Put the pinned host keys back
+  ansible.builtin.copy:
+    src: '{{ scenario_client_dir }}/known_hosts.pinned'
+    dest: '{{ edge_entry_client_paths.known_hosts }}'
+    remote_src: true
+    mode: '0600'
+
+# ---- The same second tenant, with nothing wrong ----------------------------------------------
+# So each refusal above was for its one fault, and a refused step leaves nothing in the way of the next.
+- name: Publish the second tenant properly
+  ansible.builtin.include_tasks: controller_run.yml
+  vars:
+    client_verb: publish
+    client_slot: press
+    client_port: 40020
+
+- name: Assert it was published
+  ansible.builtin.assert:
+    that:
+      - edge_entry_client.rc == 0
+    quiet: true
+    fail_msg: 'The second tenant was not published: rc={{ edge_entry_client.rc }}, {{ edge_entry_client.stderr }}'
+
+# ---- Withdraw --------------------------------------------------------------------------------
+- name: Withdraw the second tenant
+  ansible.builtin.include_tasks: controller_run.yml
+  vars:
+    client_verb: withdraw
+    client_slot: press
+    client_port: 40020
+
+- name: Take the directories after the first withdraw
+  ansible.builtin.include_tasks: snapshot.yml
+
+- name: Assert the withdraw removed that tenant and no other
+  ansible.builtin.assert:
+    that:
+      - edge_entry_client.rc == 0
+      - edge_entry_snapshot == edge_entry_client_with_paper
+    quiet: true
+    fail_msg: 'The withdraw did not remove the one tenant: rc={{ edge_entry_client.rc }}, {{ edge_entry_client.stderr }}'
+
+- name: Withdraw the first tenant
+  ansible.builtin.include_tasks: controller_run.yml
+  vars:
+    client_verb: withdraw
+    client_slot: paper
+    client_port: 40010
+
+- name: Take the directories after the last withdraw
+  ansible.builtin.include_tasks: snapshot.yml
+
+- name: Assert both directories are as they were before the client's first request
+  ansible.builtin.assert:
+    that:
+      - edge_entry_client.rc == 0
+      - edge_entry_snapshot == edge_entry_client_before
+    quiet: true
+    fail_msg: 'The withdraw left something: rc={{ edge_entry_client.rc }}, {{ edge_entry_client.stderr }}'

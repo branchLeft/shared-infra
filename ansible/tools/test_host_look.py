@@ -904,6 +904,12 @@ JUMP_KEY_FILE_TEXT = (
 )
 
 
+# The sign-in settings with the tenant name, an id and an address planted in it.
+SIGNIN_PLANTED = json.dumps(
+    {"prospectOrgId": TENANT, "clientIds": {"prospect": IP}, "tenantOrgIds": {TENANT: IP}}
+)
+
+
 class HostileFiles(look.Files):
     """The three file steps, answering with fixed rows; a digest and a floor are planted too."""
 
@@ -946,6 +952,7 @@ class HostileFiles(look.Files):
             "jump-keys": ("ok", JUMP_KEY_FILE_TEXT),
             "backup-status": ("ok", BACKUP_METRICS, "ok", BACKUP_FAILURE),
             "status-uptime": ("ok", STATUS_UPTIME_TEXT),
+            "signin-settings": ("ok", SIGNIN_PLANTED),
             "host-age-public": ("ok", AGE_PUBLIC_KEY + "\n"),
             "approval-signing-public": ("ok", SSH_PUBLIC_KEY + "\n"),
             "edge-live-colours": ("ok", f"{TENANT}.sites.example.test b 40000 40001\n"),
@@ -2237,6 +2244,10 @@ NEW_FIELDS: dict[str, tuple[str, ...]] = {
         "journey_dir_files",
         "journey_dir_root_only",
         "journey_dir_files_not_private",
+        "signin_settings_status",
+        "signin_settings_prospect_org",
+        "signin_settings_prospect_client",
+        "signin_settings_tenants",
         "counter_volume_state",
         "counter_volume_owner_uid",
         "counter_volume_owner_gid",
@@ -2795,6 +2806,7 @@ class NamedReadGuardTests(unittest.TestCase):
         ),
         "resources": ("/proc/meminfo", "/", "/var/backups", "/var/lib/docker"),
         "status-uptime": ("/var/lib/branchleft/status-uptime/report.json",),
+        "signin-settings": ("/etc/branchleft/control-plane/identity-outputs.json",),
         "host-age-public": ("/etc/branchleft/host-age.pub",),
         "approval-signing-public": ("/etc/branchleft/approval-signing.pub",),
         "edge-live-colours": ("/etc/branchleft/edge-tenants/live-colours.txt",),
@@ -3037,6 +3049,7 @@ class NewFieldSabotageTests(unittest.TestCase):
                     "routes": 4,
                     "resolver": 2,
                     "owners": 5,
+                    "signin-settings": 2,
                 }
                 return look.Raw(
                     0, ("ok", junk) * (counts[name] // 2) + (("ok",) * (counts[name] % 2))
@@ -5757,6 +5770,133 @@ class StatusUptimeTests(unittest.TestCase):
         look.fmt_status_uptime(out, [look.Raw(0, ("absent", ""))])
         self.assertEqual(
             dict(allowed_lines("status-uptime", out.text())), {"status_uptime_state": "absent"}
+        )
+
+
+SIGNIN_SETTINGS_TEXT = json.dumps(
+    {
+        "ownerOrgId": "org-example-owner",
+        "projectId": "prj-example",
+        "prospectOrgId": "org-example-prospect",
+        "clientIds": {
+            "console": "cli-example-a",
+            "portal": "cli-example-b",
+            "prospect": "cli-example-c",
+        },
+        "tenantOrgIds": {"tnt-example-a": "org-example-1", "tnt-example-b": "org-example-2"},
+    }
+)
+SIGNIN_NEEDLES = (
+    "tnt-example-a",
+    "tnt-example-b",
+    "org-example-1",
+    "org-example-2",
+    "org-example-owner",
+    "org-example-prospect",
+    "cli-example-a",
+    "cli-example-b",
+    "cli-example-c",
+    "prj-example",
+)
+
+
+def _signin_text(state: str, text: str) -> str:
+    out = look.Out(look.SCHEMAS["etc-branchleft"])
+    look._signin_settings(out, look.Raw(0, (state, text)))
+    return out.text()
+
+
+class SigninSettingsTests(unittest.TestCase):
+    """The sign-in settings: whether the sign-up application's ids are named and how many tenant ids
+    the file names, never an id, a name or any text of the file. Red before the formatter, green
+    after."""
+
+    def _fields(self, state: str, text: str) -> dict[str, str]:
+        return dict(allowed_lines("etc-branchleft", _signin_text(state, text)))
+
+    def test_a_good_file_names_both_prospect_ids_and_counts_the_tenants(self) -> None:
+        self.assertEqual(
+            self._fields("ok", SIGNIN_SETTINGS_TEXT),
+            {
+                "signin_settings_status": "ok",
+                "signin_settings_prospect_org": "true",
+                "signin_settings_prospect_client": "true",
+                "signin_settings_tenants": "2",
+            },
+        )
+
+    def test_two_tenants_print_a_count_and_no_name_or_id(self) -> None:
+        text = _signin_text("ok", SIGNIN_SETTINGS_TEXT)
+        self.assertEqual(self._fields("ok", SIGNIN_SETTINGS_TEXT)["signin_settings_tenants"], "2")
+        self.assertNotIn("fields_rejected", text)
+        for needle in SIGNIN_NEEDLES:
+            self.assertNotIn(needle, text)
+
+    def test_a_file_with_no_prospect_keys_is_ok_and_both_booleans_are_false(self) -> None:
+        text = json.dumps({"ownerOrgId": "org-example-owner", "tenantOrgIds": {}})
+        self.assertEqual(
+            self._fields("ok", text),
+            {
+                "signin_settings_status": "ok",
+                "signin_settings_prospect_org": "false",
+                "signin_settings_prospect_client": "false",
+                "signin_settings_tenants": "0",
+            },
+        )
+
+    def test_an_empty_prospect_id_is_not_named(self) -> None:
+        text = json.dumps({"prospectOrgId": "", "clientIds": {"prospect": ""}, "tenantOrgIds": {}})
+        fields = self._fields("ok", text)
+        self.assertEqual(fields["signin_settings_prospect_org"], "false")
+        self.assertEqual(fields["signin_settings_prospect_client"], "false")
+
+    def test_malformed_json_or_the_wrong_shape_prints_malformed_and_nothing_else(self) -> None:
+        for text in (
+            "{not json",
+            '["org-example-1"]',
+            json.dumps({"tenantOrgIds": ["org-example-1"]}),
+            json.dumps({"ownerOrgId": "org-example-owner"}),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self._fields("ok", text), {"signin_settings_status": "malformed"})
+                self.assertNotIn("org-example", _signin_text("ok", text))
+
+    def test_an_absent_or_unreadable_file_prints_its_state_word_alone(self) -> None:
+        self.assertEqual(self._fields("absent", ""), {"signin_settings_status": "absent"})
+        self.assertEqual(self._fields("unreadable", ""), {"signin_settings_status": "unreadable"})
+        self.assertEqual(self._fields("too-large", ""), {"signin_settings_status": "too-large"})
+
+    def test_the_check_reads_the_sign_in_settings_last_so_earlier_positions_hold(self) -> None:
+        steps = look.CHECKS["etc-branchleft"]
+        self.assertEqual(steps[-1], look.Fact("signin-settings"))
+        self.assertEqual(steps[-2], look.Fact("owners"))
+
+    def test_the_planted_values_reach_no_output_and_the_fields_are_counts(self) -> None:
+        text = look.run_check("etc-branchleft", hostile_runner, HostileFiles())
+        self.assertNotIn(TENANT, text)
+        self.assertNotIn(IP, text)
+        fields = dict(allowed_lines("etc-branchleft", text))
+        self.assertEqual(fields["signin_settings_tenants"], "1")
+
+    def test_the_prospect_url_is_stat_only_and_the_role_names_the_same_files(self) -> None:
+        self.assertEqual(
+            dict(look.SECRET_STAT_FILES)["control_plane_prospect_url"],
+            "/etc/branchleft/control-plane/prospect-database-url",
+        )
+        look.assert_read_only(
+            look.SecretStat("/etc/branchleft/control-plane/prospect-database-url")
+        )
+        roles = (ROOT / "ansible/roles/control_plane_db/vars/main.yml").read_text(encoding="utf-8")
+        self.assertIn("control_plane_db_config_dir: /etc/branchleft/control-plane", roles)
+        self.assertIn(
+            "control_plane_db_prospect_credential_file: "
+            "'{{ control_plane_db_config_dir }}/prospect-database-url'",
+            roles,
+        )
+        self.assertIn(
+            "control_plane_db_outputs_file: "
+            "'{{ control_plane_db_config_dir }}/identity-outputs.json'",
+            roles,
         )
 
 

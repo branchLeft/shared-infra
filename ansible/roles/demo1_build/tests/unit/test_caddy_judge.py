@@ -39,6 +39,7 @@ import time
 import unittest
 import uuid
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import jinja2
@@ -873,6 +874,19 @@ def docker_binary() -> str:
 
 
 BUILD_ERROR_TAIL_LINES = 40
+# The cases are adapted by separate docker runs, so they run side by side, as the roles do.
+ADAPT_WORKERS = 8
+
+
+def adapt_text(
+    docker: str, image: str, text: str, before_image: list[str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    """Run the role's adapt argument list on text, with options the edge adds before the image."""
+    argv = role_adapt_argv(docker, image)
+    if before_image:
+        at = argv.index(image)
+        argv = [*argv[:at], *before_image, *argv[at:]]
+    return subprocess.run(argv, input=text, capture_output=True, text=True)
 
 
 def docker_build(docker: str, tag: str, context: str) -> None:
@@ -960,6 +974,9 @@ class RealCaddyTests(unittest.TestCase):
     image = ""
     docker = ""
     good = ""
+    # Each CASES text, adapted once for the class: the same text always adapts to the same JSON,
+    # and several tests read the same cases, so each case costs one docker run and not one per test.
+    adapted: dict[str, subprocess.CompletedProcess[str]] = {}
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -980,16 +997,22 @@ class RealCaddyTests(unittest.TestCase):
                 check=True,
             ).stdout.strip()
         cls.good = render_good()
+        texts = [change(cls.good) for change, _expected in CASES.values()]
+        with ThreadPoolExecutor(max_workers=ADAPT_WORKERS) as pool:
+            results = list(pool.map(lambda text: adapt_text(cls.docker, cls.image, text), texts))
+        cls.adapted = dict(zip(texts, results, strict=True))
 
     def adapt(
         self, text: str, before_image: list[str] | None = None
     ) -> subprocess.CompletedProcess[str]:
         """Run the role's adapt argument list, with options the edge would add before the image."""
-        argv = role_adapt_argv(self.docker, self.image)
-        if before_image:
-            at = argv.index(self.image)
-            argv = [*argv[:at], *before_image, *argv[at:]]
-        return subprocess.run(argv, input=text, capture_output=True, text=True)
+        return adapt_text(self.docker, self.image, text, before_image)
+
+    def adapt_once(self, text: str) -> subprocess.CompletedProcess[str]:
+        """Return the adapt of a CASES text, which setUpClass has already run once."""
+        if text not in self.adapted:
+            self.adapted[text] = self.adapt(text)
+        return self.adapted[text]
 
     def test_the_image_holds_the_hetzner_dns_provider(self) -> None:
         done = subprocess.run(
@@ -1016,7 +1039,7 @@ class RealCaddyTests(unittest.TestCase):
                     self.assertNotEqual(
                         text, self.good, "the change did not alter the renderer's output"
                     )
-                done = self.adapt(text)
+                done = self.adapt_once(text)
                 self.assertEqual(done.returncode, 0, done.stderr[:300])
                 if record:
                     FIXTURES.mkdir(exist_ok=True)
@@ -1064,7 +1087,7 @@ class RealCaddyTests(unittest.TestCase):
         # path is in the issuer and in the handler: twice in the JSON.
         for name in ("handler_respond_token", "handler_header_token"):
             with self.subTest(case=name):
-                done = self.adapt(CASES[name][0](self.good))
+                done = self.adapt_once(CASES[name][0](self.good))
                 self.assertEqual(done.returncode, 0, done.stderr[:300])
                 self.assertEqual(done.stdout.count(TOKEN), 2)
                 self.assertEqual(
@@ -1077,7 +1100,7 @@ class RealCaddyTests(unittest.TestCase):
         for name in DANGEROUS_HANDLERS:
             with self.subTest(case=name):
                 change, expected = CASES["handler_" + name]
-                done = self.adapt(change(self.good))
+                done = self.adapt_once(change(self.good))
                 self.assertEqual(done.returncode, 0, done.stderr[:300])
                 self.assertEqual(
                     judge_caddy_config.judge(json.loads(done.stdout), BASE, TOKEN), expected
@@ -1159,7 +1182,7 @@ class RealCaddyTests(unittest.TestCase):
         for name in ("file_oracle", "env_oracle", "plain", "in_route"):
             with self.subTest(case=name):
                 text = CASES["handler_expression_" + name][0](self.good)
-                done = self.adapt(text)
+                done = self.adapt_once(text)
                 self.assertEqual(done.returncode, 0, done.stderr[:300])
                 self.assertEqual(done.stdout.count("{file."), 1)
                 self.assertEqual(done.stdout.count("{env."), 0)
@@ -1182,7 +1205,7 @@ class RealCaddyTests(unittest.TestCase):
     def test_the_program_accepts_the_real_good_config_and_refuses_the_real_bypasses(self) -> None:
         for name, (change, expected) in CASES.items():
             with self.subTest(case=name):
-                done = self.adapt(change(self.good))
+                done = self.adapt_once(change(self.good))
                 verdict = subprocess.run(
                     [
                         sys.executable,

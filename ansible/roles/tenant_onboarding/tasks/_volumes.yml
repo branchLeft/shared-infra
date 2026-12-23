@@ -76,3 +76,14 @@
   ansible.builtin.fail:
     msg: 'REFUSED: the tenant program refused PROVISION_TENANT_VOLUMES: {{ tenant_onboarding_provision.stderr | trim }}'
   when: tenant_onboarding_provision is not skipped and tenant_onboarding_provision.rc != 0
+
+# The claimed slot gets its hop directory now, before any sidecar could mount it. The same
+# file the plain apply uses makes the group and the volume too, so a step on a host with
+# neither still ends with the directory in place.
+- name: Note the slot this step claimed, for its hop directory
+  ansible.builtin.set_fact:
+    tenant_onboarding_hop_uids: ['{{ tenant_onboarding_uid | string }}']
+  no_log: true
+
+- name: Make the claimed slot's hop directory
+  ansible.builtin.import_tasks: hop_slots.yml
