@@ -35,7 +35,7 @@ OWNER = rg.OWNER_ACCOUNTS[0]
 OTHER_OWNER = rg.OWNER_ACCOUNTS[1]
 DELIVERED = rc.Delivered(
     routes={"edge1": "pull", "db1": "pull", "demo1": "push", "app1": "pull"},
-    excluded={"mx1": "excluded by rule"},
+    excluded={"zed1": "excluded by rule"},
     not_enrolled={"micros1": "not enrolled"},
 )
 CLASSES = {"edge1": "proof", "db1": "unprovable", "demo1": "proof", "app1": "proof"}
@@ -636,19 +636,94 @@ def target_cases() -> list[Scenario]:
     ]
 
 
-def forbidden_host_cases() -> list[Scenario]:
-    with_mx1 = rc.Delivered({**DELIVERED.routes, "mx1": "pull"}, {}, DELIVERED.not_enrolled)
-    with_micros1 = rc.Delivered({**DELIVERED.routes, "micros1": "pull"}, DELIVERED.excluded, {})
+BARRED = frozenset({"zed9"})
+
+
+def barred_host_cases() -> list[Scenario]:
+    """A host the gate's lock bars is refused. The bar is patched to a made-up name, so these
+    scenarios do not depend on any real host being barred (the committed list is tested apart)."""
+    with_barred = rc.Delivered({**DELIVERED.routes, "zed9": "pull"}, {}, DELIVERED.not_enrolled)
+
+    def run(world: World) -> str | None:
+        with mock.patch.object(rg, "NEVER_HOSTS", BARRED):
+            return expect_refused(
+                "a barred host among the delivered hosts",
+                delivered=with_barred,
+                classes={**CLASSES, "zed9": "proof"},
+            ).run(world)
+
+    return [Scenario("a barred host among the delivered hosts", run)]
+
+
+def mx1_delivered_world(
+    world: World, tag_commit: str | None, mx1_class: str, window: str = rg.DAY
+) -> rg.Split:
+    """Run the split with mx1 delivered and tagged on ``tag_commit`` (none for no tag)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        copy = world.copy_to(Path(tmp) / "w")
+        if tag_commit is not None:
+            copy.repo.tag("mx1/2026.12.01.1", getattr(copy, tag_commit), annotated=True)
+        delivered = rc.Delivered({**DELIVERED.routes, "mx1": "pull"}, {}, DELIVERED.not_enrolled)
+        return run_split(
+            copy,
+            answers_for(copy),
+            window=window,
+            delivered=delivered,
+            classes={**CLASSES, "mx1": mx1_class},
+        )
+
+
+OWNER_SENTENCE = "every change to this host waits for the owner"
+
+
+def mx1_cases() -> list[Scenario]:
+    """mx1 is never routine or later: by day with commits, by night when unprovable, and at its
+    target, where the reason is the exact sentence release_steps reads back."""
+
+    def by_day(world: World) -> str | None:
+        done = mx1_delivered_world(world, "c1", "proof")
+        if done.held_hosts.count("mx1") and "mx1" not in done.routine_hosts:
+            return None if OWNER_SENTENCE in done.render() else "the held reason lacks the sentence"
+        return f"mx1 was not held by day ({done.render_hosts()})"
+
+    def by_night(world: World) -> str | None:
+        done = mx1_delivered_world(world, "c1", "unprovable", rg.NIGHT)
+        if "mx1" in done.held_hosts and "mx1" not in done.later_hosts:
+            return None
+        return f"mx1 unprovable at night was not held ({done.render_hosts()})"
+
+    def at_target(world: World) -> str | None:
+        done = mx1_delivered_world(world, "c4", "proof")
+        decision = next(d for d in done.decisions if d.host == "mx1")
+        if decision.place != rg.HELD:
+            return f"mx1 at its target was {decision.place}, not held"
+        expected = (
+            "already at the target, nothing to read; class proof; every change to this host "
+            "waits for the owner"
+        )
+        if decision.reason != expected:
+            return f"mx1 at its target has the reason {decision.reason!r}"
+        return None
+
     return [
-        expect_refused(
-            "mx1 among the delivered hosts", delivered=with_mx1, classes={**CLASSES, "mx1": "proof"}
-        ),
-        expect_refused(
-            "micros1 among the delivered hosts",
-            delivered=with_micros1,
-            classes={**CLASSES, "micros1": "proof"},
-        ),
+        Scenario("mx1 with commits since its tag is held by day", by_day),
+        Scenario("mx1 unprovable at night is held, not left for the day", by_night),
+        Scenario("mx1 at its target is held with the exact at-target sentence", at_target),
     ]
+
+
+def lock_cases() -> list[Scenario]:
+    """The lock: a routine decision for an always-held host is refused whatever produced it."""
+
+    def run(world: World) -> str | None:
+        decision = rg.HostDecision("mx1", rg.ROUTINE, "forced for the test", rg.NONE)
+        try:
+            rg.refuse_unheld_always([decision])
+        except rg.GateRefused:
+            return None
+        return "a routine mx1 decision was not refused by the lock"
+
+    return [Scenario("a routine mx1 decision is refused by the lock", run)]
 
 
 def mechanism_table(
@@ -707,7 +782,9 @@ def mechanism_table(
             [expect_later("night: a range that is not proven returnable is left for the day")],
             break_night,
         ),
-        "mx1 and micros1 never appear": (forbidden_host_cases(), break_forbidden),
+        "a barred host never appears": (barred_host_cases(), break_forbidden),
+        "mx1 is always held": (mx1_cases(), break_hold_always),
+        "a routine always-held decision is refused by the lock": (lock_cases(), break_lock),
         "a target off main accepted by split": (
             [c for c in target_cases() if "another branch" in c.label],
             break_off_main,
@@ -817,6 +894,19 @@ def break_night() -> Iterator[None]:
 @contextlib.contextmanager
 def break_forbidden() -> Iterator[None]:
     with mock.patch.object(rg, "refuse_forbidden_hosts", lambda names, delivered: None):
+        yield
+
+
+@contextlib.contextmanager
+def break_hold_always() -> Iterator[None]:
+    # The whole rule: with no always-held host, _classify and hold_always both leave mx1 alone.
+    with mock.patch.object(rg, "ALWAYS_HELD_HOSTS", frozenset()):
+        yield
+
+
+@contextlib.contextmanager
+def break_lock() -> Iterator[None]:
+    with mock.patch.object(rg, "refuse_unheld_always", lambda decisions: None):
         yield
 
 
@@ -948,7 +1038,7 @@ class WhatIsRoutine(WorldCase):
     def test_the_excluded_and_unenrolled_hosts_never_appear(self) -> None:
         for window in (rg.DAY, rg.NIGHT):
             text = run_split(self.base, window=window).render()
-            self.assertNotIn("mx1", text)
+            self.assertNotIn("zed1", text)
             self.assertNotIn("micros1", text)
 
 
@@ -1006,7 +1096,9 @@ class Scenarios(WorldCase):
             *untagged_cases(),
             *window_cases()[:1],
             *target_cases(),
-            *forbidden_host_cases(),
+            *barred_host_cases(),
+            *mx1_cases(),
+            *lock_cases(),
         ]
         self.assertEqual(sorted({s.label for s in every} - covered), [])
 
@@ -1035,7 +1127,7 @@ class Sabotage(WorldCase):
             "an untagged host is held",
             "an answer that cannot be read holds the host",
             "night carries only proven returnable ranges",
-            "mx1 and micros1 never appear",
+            "a barred host never appears",
         }
         self.assertEqual(sorted(required - names), [])
 
@@ -1331,7 +1423,7 @@ class RealClassifier(unittest.TestCase):
         for host in ("alpha", "delta"):
             self.repo.tag(f"{host}/2026.12.01.1", self.c1, annotated=True)
         self.repo.git("update-ref", rc.MAIN_TIP_REF, self.c3)
-        self.delivered = rc.Delivered({"alpha": "pull", "delta": "pull"}, {"mx1": "x"}, {})
+        self.delivered = rc.Delivered({"alpha": "pull", "delta": "pull"}, {"zed1": "x"}, {})
         payloads: dict[str, object] = {}
         for number, sha in ((2, self.c2), (3, self.c3)):
             payloads.update(Spec(number, reviews=GOOD_REVIEWS).payloads(rg.REPOSITORY, sha))
@@ -1445,9 +1537,10 @@ class CommandLine(WorldCase):
 
     def test_the_default_delivered_list_is_the_repository_s_own(self) -> None:
         delivered = rc.read_delivered()
-        self.assertNotIn("mx1", delivered.routes)
+        self.assertEqual("pull", delivered.routes["mx1"])
         self.assertNotIn("micros1", delivered.routes)
         self.assertTrue(rg.NEVER_HOSTS <= {*delivered.excluded, *delivered.not_enrolled})
+        self.assertTrue(rg.ALWAYS_HELD_HOSTS <= set(delivered.routes))
 
 
 if __name__ == "__main__":

@@ -223,7 +223,8 @@ is told to start a new release, so a held commit is never applied over a newer r
 No output is ever empty: an empty `only-hosts` means every host in the reusable workflow, so a list
 with no host is the word `none`, which names no host and selects nothing. The gate's answer is read
 whole before anything is handed on (`parse_split`): every key once, no key it was not asked for, a
-reason for each host and for no other, no host in two lists, no `mx1` or `micros1`, no empty list.
+reason for each host and for no other, no host in two lists, no `micros1`, no always-held `mx1` in
+a routine or later list, no empty list.
 
 `TARGET` is always `github.sha`, the commit the run started on, passed to `split` and `recheck` as
 `--target`. The gate cannot tell whether its target is the commit the apply uses, so the workflow
@@ -242,7 +243,10 @@ settled routine hosts without the held ones (`HELD_HOSTS`), and `cut-held` takes
 that the second call (`deliver-held`) settled, in a job that runs only when `approve` succeeded in
 this run. The second call's list alone: it plans every held host again, so a host that was clean in
 the first call but whose apply then failed is not in it, and is not tagged. The names are read as
-host names and `mx1` and `micros1` are refused. A host whose newest tag already points at this
+host names and `micros1` is refused. `cut` tags the settled hosts that are not held. A clean held
+`mx1` is settled and held, so `cut` leaves it alone and the owner's approval tags it in `cut-held`.
+An always-held `mx1` that is settled but not in `HELD_HOSTS` means the gate was bypassed: `cut`
+refuses the run before it reads anything. A host whose newest tag already points at this
 commit (the first start of the day, when the second releases the same commit) is done: it is skipped with a
 line in the summary and the run stays green, because `release_cut.py` refuses a second tag on one
 commit. For each other host: `release_cut.py next-tag`, then `release_cut.py check`

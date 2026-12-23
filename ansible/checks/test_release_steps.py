@@ -20,6 +20,7 @@ import subprocess
 import tempfile
 import unittest
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager
 from pathlib import Path
 from unittest import mock
 
@@ -1251,15 +1252,16 @@ class ParseSplitTests(unittest.TestCase):
             "a mixed none": GOOD_SPLIT.replace("later_hosts=db1", "later_hosts=none,db1"),
             "a repeated name": GOOD_SPLIT.replace("app1,edge1", "app1,app1"),
             "an uppercase host": GOOD_SPLIT.replace("db1", "DB1"),
-            "a never-host": GOOD_SPLIT.replace("held_hosts=ops1", "held_hosts=ops1,mx1").replace(
-                "reason_ops1=", "reason_mx1=held: x\nreason_ops1="
+            "a never-host": GOOD_SPLIT.replace("held_hosts=ops1", "held_hosts=ops1,zed9").replace(
+                "reason_ops1=", "reason_zed9=held: x\nreason_ops1="
             ),
             "a held_tags with a space": GOOD_SPLIT.replace("ops1=none", "ops1=a b"),
             "a reason twice": GOOD_SPLIT + "\nreason_app1=again",
         }
-        for label, text in cases.items():
-            with self.subTest(label), self.assertRaises(release_steps.StepRefused):
-                release_steps.parse_split(text)
+        with mock.patch.object(release_steps, "NEVER_HOSTS", frozenset({"zed9"})):
+            for label, text in cases.items():
+                with self.subTest(label), self.assertRaises(release_steps.StepRefused):
+                    release_steps.parse_split(text)
 
     def test_the_only_hosts_value_is_never_empty(self) -> None:
         self.assertEqual("none", release_steps.only_hosts_value(()))
@@ -1590,11 +1592,12 @@ class CutTests(Quiet):
         self.assertEqual([], fake.calls)
 
     def test_a_host_name_that_may_not_be_tagged_is_refused_before_anything_is_written(self) -> None:
-        for name in ("mx1", "micros1", "EDGE1", "edge1/x", "edge1;rm"):
-            fake = FakeRunner()
-            with self.assertRaises(release_steps.StepRefused):
-                release_steps.cut(self.env(SETTLED_ROUTINE=name), fake)
-            self.assertEqual([], fake.calls, name)
+        with mock.patch.object(release_steps, "NEVER_HOSTS", frozenset({"zed9"})):
+            for name in ("zed9", "EDGE1", "edge1/x", "edge1;rm"):
+                fake = FakeRunner()
+                with self.assertRaises(release_steps.StepRefused):
+                    release_steps.cut(self.env(SETTLED_ROUTINE=name), fake)
+                self.assertEqual([], fake.calls, name)
 
     def test_a_host_named_twice_is_tagged_once(self) -> None:
         fake = FakeRunner()
@@ -3025,6 +3028,190 @@ def bad_endings(
         result = (total[0], total[1], total[2])
     memo[key] = result
     return result
+
+
+
+# ---- mx1: the steps' own lock, proved on its own --------------------------------------------
+
+ALWAYS_TAG = f"mx1={'mx1/2026.12.01.1'}@{SHA}"
+ROUTINE_MX1 = GOOD_SPLIT.replace(
+    "routine_hosts=app1,edge1", "routine_hosts=app1,edge1,mx1"
+).replace("reason_app1=", "reason_mx1=routine: the owner merged it\nreason_app1=")
+LATER_MX1 = GOOD_SPLIT.replace("later_hosts=db1", "later_hosts=db1,mx1").replace(
+    "reason_db1=", "reason_mx1=later: x\nreason_db1="
+)
+AT_TARGET_HELD = "\n".join(
+    [
+        "routine_hosts=app1,edge1",
+        "later_hosts=none",
+        "held_hosts=mx1",
+        f"held_tags={ALWAYS_TAG}",
+        "reason_app1=routine: already at the target, nothing to read; class empty",
+        "reason_edge1=routine: already at the target, nothing to read; class empty",
+        "reason_mx1=held: already at the target, nothing to read; class proof; "
+        "every change to this host waits for the owner",
+    ]
+)
+COMMITS_HELD = AT_TARGET_HELD.replace(
+    "reason_mx1=held: already at the target, nothing to read; class proof;",
+    "reason_mx1=held: 2 commit(s) since its tag, each merged and approved; class proof;",
+)
+OTHER_HELD_AT_TARGET = AT_TARGET_HELD.replace("held_hosts=mx1", "held_hosts=ops1").replace(
+    f"held_tags={ALWAYS_TAG}", "held_tags=ops1=ops1/2026.12.01.1@" + SHA
+).replace("reason_mx1=", "reason_ops1=")
+
+
+def _refused_by_steps(text: str) -> bool:
+    try:
+        release_steps.parse_split(text)
+    except release_steps.StepRefused:
+        return True
+    return False
+
+
+def _cut_env(settled: str, held: str) -> dict[str, str]:
+    return {
+        "TARGET": SHA,
+        "REPOSITORY": REPOSITORY,
+        "TAG_TOKEN": "app-token",
+        "GH_TOKEN": "read-token",
+        "SETTLED_ROUTINE": settled,
+        "HELD_HOSTS": held,
+    }
+
+
+def _mx1_probe_cut_refused() -> str | None:
+    # The gate was bypassed: mx1 settled and not held. Refused before any read.
+    fake = FakeRunner()
+    try:
+        release_steps.cut(_cut_env("mx1 app1", "ops1"), fake)
+    except release_steps.StepRefused:
+        return None if not fake.calls else "the routine cut read the tags of mx1"
+    return "the routine cut tagged an always-held host"
+
+
+def _mx1_probe_others_tagged() -> str | None:
+    # A clean held mx1 is among the settled ones: the other host is tagged, mx1 is not.
+    fake = FakeRunner()
+    try:
+        code = release_steps.cut(_cut_env("mx1 app1", "mx1"), fake)
+    except release_steps.StepRefused as error:
+        return f"the routine cut was refused: {error}"
+    if code != 0:
+        return f"the routine cut exited {code}"
+    if "ref=refs/tags/app1/2026.12.12.1" not in fake.created:
+        return "app1 was not tagged"
+    if any("mx1/" in created for created in fake.created):
+        return "mx1 was tagged by the routine cut"
+    return None
+
+
+def _mx1_probe_lone_clean_held() -> str | None:
+    # Only a clean held mx1 settled: nothing is tagged and the run stays green.
+    fake = FakeRunner()
+    try:
+        code = release_steps.cut(_cut_env("mx1", "mx1"), fake)
+    except release_steps.StepRefused as error:
+        return f"the routine cut was refused: {error}"
+    if code != 0 or fake.created:
+        return f"the routine cut tagged or failed (exit {code}): {fake.created}"
+    return None
+
+
+def _probe(label: str, check: Callable[[], str | None]) -> tuple[str, Callable[[], str | None]]:
+    return label, check
+
+
+STEPS_PROBES: list[tuple[str, Callable[[], str | None]]] = [
+    _probe(
+        "an always-held host in the routine list is refused",
+        lambda: None
+        if _refused_by_steps(ROUTINE_MX1)
+        else "an always-held host in the routine list was accepted",
+    ),
+    _probe(
+        "an always-held host in the later list is refused",
+        lambda: None
+        if _refused_by_steps(LATER_MX1)
+        else "an always-held host in the later list was accepted",
+    ),
+    _probe(
+        "the routine cut refuses an always-held host that is settled but not held",
+        _mx1_probe_cut_refused,
+    ),
+    _probe(
+        "the routine cut tags the other settled host, not a held always-held host",
+        _mx1_probe_others_tagged,
+    ),
+    _probe(
+        "a lone clean always-held host that is held is no routine tag",
+        _mx1_probe_lone_clean_held,
+    ),
+    _probe(
+        "an always-held host held at its target is unchanged",
+        lambda: None
+        if release_steps.unchanged(release_steps.parse_split(AT_TARGET_HELD))
+        else "held mx1 at its target made the run a change",
+    ),
+    _probe(
+        "an always-held host with commits since its tag is a change",
+        lambda: None
+        if not release_steps.unchanged(release_steps.parse_split(COMMITS_HELD))
+        else "held mx1 with commits since its tag was called unchanged",
+    ),
+    _probe(
+        "a held host that is not always-held is a change, even at its target",
+        lambda: None
+        if not release_steps.unchanged(release_steps.parse_split(OTHER_HELD_AT_TARGET))
+        else "a held host outside the always-held list was called unchanged",
+    ),
+]
+
+# Each broken mechanism, and the probes that must turn red under it: the steps' list is emptied,
+# or its at-target sentence match accepts anything.
+STEPS_MECHANISMS: dict[str, Callable[[], AbstractContextManager[None]]] = {
+    "the steps' own list of always-held hosts": lambda: mock.patch.object(
+        release_steps, "ALWAYS_HELD_HOSTS", frozenset()
+    ),
+    "the at-target sentence of a held host is matched": lambda: mock.patch.object(
+        release_steps, "held_at_target_reason", lambda reason: True
+    ),
+}
+MECHANISM_PROBES: dict[str, list[str]] = {
+    "the steps' own list of always-held hosts": [
+        "an always-held host in the routine list is refused",
+        "an always-held host in the later list is refused",
+        "the routine cut refuses an always-held host that is settled but not held",
+        "an always-held host held at its target is unchanged",
+    ],
+    "the at-target sentence of a held host is matched": [
+        "an always-held host with commits since its tag is a change",
+    ],
+}
+
+
+class AlwaysHeldLock(unittest.TestCase):
+    """mx1 is held, never routine or later. The gate holds it; this is release_steps' own lock."""
+
+    def test_every_probe_is_right_on_the_real_code(self) -> None:
+        for label, check in STEPS_PROBES:
+            with self.subTest(label):
+                self.assertIsNone(check())
+
+    def test_each_broken_steps_mechanism_turns_its_probes_red(self) -> None:
+        probes = dict(STEPS_PROBES)
+        for mechanism, patch in STEPS_MECHANISMS.items():
+            for label in MECHANISM_PROBES[mechanism]:
+                with self.subTest(mechanism=mechanism, probe=label), patch():
+                    self.assertIsNotNone(probes[label](), f"breaking {mechanism!r} left it green")
+
+    def test_the_gate_and_the_steps_hold_the_same_always_held_and_barred_hosts(self) -> None:
+        self.assertEqual(release_gate.ALWAYS_HELD_HOSTS, release_steps.ALWAYS_HELD_HOSTS)
+        self.assertEqual(release_gate.OWNER_WAIT_DETAIL, release_steps.OWNER_WAIT_DETAIL)
+        # The committed bar is micros1, pinned here alone: changing it is a deliberate edit to
+        # this test. No other test needs a real host barred: they patch in a made-up one.
+        self.assertEqual(release_gate.NEVER_HOSTS, release_steps.NEVER_HOSTS)
+        self.assertEqual(release_steps.NEVER_HOSTS, frozenset({"micros1"}))
 
 
 if __name__ == "__main__":
