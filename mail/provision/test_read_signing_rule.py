@@ -23,7 +23,7 @@ FAKE_SECRET = "FAKE-ADMIN-SECRET-7f3a"
 
 
 def _reply(signing_value, sender_value):
-    """A fake reply holding one singleton per read. None means the property is absent."""
+    """A fake reply holding one singleton per read."""
     signing = {"list": [{"id": "singleton", "dkimSignDomain": signing_value}]}
     sender = {"list": [{"id": "singleton", "isSenderAllowed": sender_value}]}
     return [
@@ -171,6 +171,12 @@ class AddressTests(unittest.TestCase):
             "signing rule branch: if (not printable) then sender_domain",
         )
 
+    def test_odd_local_part_leaves_nothing_of_itself(self):
+        self.assertEqual(
+            self._printed("authenticated_as == 'first%last@x.test'"),
+            "signing rule branch: if (not printable) then sender_domain",
+        )
+
     def test_bare_at_sign_is_not_printable(self):
         self.assertEqual(
             self._printed("authenticated_as == 'rob@'"),
@@ -208,6 +214,16 @@ class ErrorAndRequestTests(unittest.TestCase):
         self.assertEqual(
             err,
             "read_signing_rule: the Stalwart API returned no singleton for SenderAuth\n",
+        )
+
+    def test_property_the_server_leaves_out_is_a_failure_not_a_rule(self):
+        reply = _shipped_reply()
+        del reply[0][1]["list"][0]["dkimSignDomain"]
+        code, out, err = _run(reply)
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertEqual(
+            err, "read_signing_rule: the Stalwart API did not return dkimSignDomain\n"
         )
 
     def test_error_response_prints_one_line_and_exits_1(self):

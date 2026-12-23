@@ -63,9 +63,10 @@ COLLECTOR_ADDRESS = "collector@trypublicpress.co.uk"
 MAX_EXPRESSION_CHARS = 500
 _PRINTABLE_ASCII = re.compile(r"[ -~]*")
 _DIGITS = re.compile(r"[0-9]{1,4}")
-# A local part and a domain on either side of an @. Anything the pattern misses
-# (a quoted local part, a bare @) leaves an @ behind, and that expression is refused.
-_ADDRESS = re.compile(r"([A-Za-z0-9._+-]+)@([A-Za-z0-9.-]+)")
+# A whole local part, starting the text or after a space, quote or bracket, then @ and
+# a domain. Anything the pattern misses (a quoted or odd local part, a bare @) leaves
+# an @ behind, and that expression is refused, so no part of an address is printed.
+_ADDRESS = re.compile(r"(?<![^ '\"(])[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+")
 
 _SAFE_ERROR_TYPE = re.compile(r"[A-Za-z0-9_:./-]{1,60}")
 
@@ -146,6 +147,13 @@ def _singleton(result: dict[str, Any], name: str) -> dict[str, Any]:
     return items[0]
 
 
+def _property(result: dict[str, Any], name: str, key: str) -> Any:
+    item = _singleton(result, name)
+    if key not in item:
+        raise ReadError(f"the Stalwart API did not return {key}")
+    return item[key]
+
+
 def _rule_parts(value: Any) -> tuple[list[tuple[Any, Any]], Any]:
     """A rule as (branches in order, else). A plain string is a rule with no branches.
     A missing or null match is no branches; a null else is kept as None."""
@@ -212,8 +220,8 @@ def rule_lines(label: str, value: Any, shipped: Any, ours: Any = None) -> list[s
 
 def build_lines(results: dict[str, dict[str, Any]]) -> list[str]:
     """Pure: the signing rule lines, then the sender rule lines."""
-    signing_value = _singleton(results["signing"], "SenderAuth").get("dkimSignDomain")
-    sender_value = _singleton(results["sender"], "MtaStageMail").get("isSenderAllowed")
+    signing_value = _property(results["signing"], "SenderAuth", "dkimSignDomain")
+    sender_value = _property(results["sender"], "MtaStageMail", "isSenderAllowed")
     return rule_lines("signing rule", signing_value, SHIPPED_SIGNING_RULE) + rule_lines(
         "sender rule", sender_value, SHIPPED_SENDER_RULE, OUR_SENDER_RULE
     )

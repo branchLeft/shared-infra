@@ -33,7 +33,8 @@ else:
     signing rule else: <expression>
 
 The same three forms apply to `sender rule`. A missing or null `match` means no
-branches. A null value prints `(not set)` for the else.
+branches. A null value prints `(not set)` for the else. A property the server leaves
+out of its answer is a failure, not a rule.
 
 The rules are compared with the shipped value structurally, not as text. A
 sender rule may be a plain string or the branch form.
@@ -45,7 +46,7 @@ sender rule may be a plain string or the branch form.
 - Each `local@domain` is replaced before printing: `<our collector>` when it is
   exactly `collector@trypublicpress.co.uk`, otherwise `<an account>`.
 - If an `@` is still in the text after that replacement, the whole expression
-  prints as `(not printable)`. A quoted or odd address is never printed.
+  prints as `(not printable)`. No part of a quoted or odd address is printed.
 - Bare domain names are printed as they are.
 
 ## Failures
