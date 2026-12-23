@@ -884,6 +884,87 @@
             fail_msg: A file changed by hand was not put right by the next plain apply.
           no_log: true
 
+        # The key is there but its folder is gone: a plan names the change and writes nothing, and a real run
+        # makes the folder and the file. A second real run changes nothing.
+        - name: Reset with the sites key present, and take the public half's folder away
+          ansible.builtin.include_tasks: tasks/reset.yml
+          vars:
+            reset_files: '{{ verify_file_sets.admin }}'
+            reset_state: '{{ verify_states.sites }}'
+
+        - name: Remove the folder of the public half
+          ansible.builtin.file:
+            path: /etc/branchleft/mail-sending
+            state: absent
+
+        - name: Run a plain check-mode apply with the key present and the folder gone
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: sites_key on in check mode, folder gone
+            plain_extra: { mail_reconcilers_sites_key_enabled: true, mail_reconcilers_collector_enabled: false }
+            plain_check: true
+
+        - name: Look at the folder and the file after the plan
+          ansible.builtin.stat:
+            path: '{{ item }}'
+            get_checksum: false
+          loop:
+            - /etc/branchleft/mail-sending
+            - /etc/branchleft/mail-sending/sites-dkim.pub
+          register: mail_reconcilers_verify_folder_plan
+
+        - name: Assert the plan with the folder gone read and wrote nothing, and named the public half's write
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - mail_reconcilers_verify_folder_plan.results | map(attribute='stat.exists') | select | list | length == 0
+              - "'TASK [Write the public half of the sites key, one ssh line]' in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)"
+              - "'Destination directory' not in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)"
+              - "'failed=0' in mail_reconcilers_verify_plain.stdout"
+            quiet: true
+            fail_msg: The plan with the folder gone failed, wrote, or did not name the public half's write.
+
+        - name: Run a plain apply with the key present and the folder gone
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: sites_key on, folder gone
+            plain_extra: { mail_reconcilers_sites_key_enabled: true, mail_reconcilers_collector_enabled: false }
+
+        - name: Look at the folder and the public half after the real run
+          ansible.builtin.stat:
+            path: '{{ item }}'
+            get_checksum: false
+          loop:
+            - /etc/branchleft/mail-sending
+            - /etc/branchleft/mail-sending/sites-dkim.pub
+          register: mail_reconcilers_verify_folder_real
+
+        - name: Assert the real run made the folder and a root 0444 file of the one ssh line
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - mail_reconcilers_verify_folder_real.results[0].stat.isdir
+              - mail_reconcilers_verify_folder_real.results[1].stat.isreg
+              - mail_reconcilers_verify_folder_real.results[1].stat.mode == '0444'
+              - mail_reconcilers_verify_folder_real.results[1].stat.pw_name == 'root'
+            quiet: true
+            fail_msg: The real run did not make the folder and a root 0444 public half.
+          no_log: true
+
+        - name: Run the plain apply again, with the folder and the file in place
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: sites_key on, folder gone, second run
+            plain_extra: { mail_reconcilers_sites_key_enabled: true, mail_reconcilers_collector_enabled: false }
+
+        - name: Assert the second run changed nothing
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - "'changed=0' in mail_reconcilers_verify_plain.stdout"
+            quiet: true
+            fail_msg: The second plain apply after the folder was made reported a change.
+
         # The three cases of the zone's record. Each case runs a plain apply with its own zone file.
         - name: Make the zone file that has no sites record
           ansible.builtin.copy:
