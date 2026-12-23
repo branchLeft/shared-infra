@@ -45,7 +45,7 @@ import sys
 import termios
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any, Final, NamedTuple, Protocol
+from typing import Final, NamedTuple, Protocol
 
 REPO_ROOT: Final = Path(__file__).resolve().parents[2]
 SEALED_ROOT: Final = REPO_ROOT / "ansible" / "roles" / "host_age_identity" / "files" / "sealed"
@@ -71,6 +71,9 @@ LINE_LIMIT: Final = 65536
 CONTROL_PATTERN: Final = re.compile(rb"[\x00-\x08\x0a-\x1f\x7f]")
 # How long to wait after a line for more input that a paste would already have sent.
 PASTE_WAIT_SECONDS: Final = 0.3
+
+# What termios.tcgetattr gives: six numbers and speeds, then the control characters.
+Settings = list[int | list[bytes | int]]
 
 
 class RefusalError(Exception):
@@ -297,15 +300,22 @@ def value_of_line(line: bytes, more: bool) -> bytes:
     return value
 
 
-def key_by_key(saved: list[Any]) -> list[Any]:
+def key_by_key(saved: Settings) -> Settings:
     """The terminal's settings with echo off and each key delivered at once, not line by line.
 
     Line by line, a terminal hides the last part of a paste that does not end with Enter, and cuts
     a long line. That hidden part would reach the shell, on the screen, when the program ends.
+
+    Raises:
+        RefusalError: for a terminal whose settings do not have the known form.
     """
     quiet = list(saved)
-    quiet[3] = int(quiet[3]) & ~(termios.ECHO | termios.ICANON)
-    control = list(quiet[6])
+    flags, control = quiet[3], quiet[6]
+    if not isinstance(flags, int) or not isinstance(control, list):
+        message = "this terminal gives settings the program does not know; nothing was sealed"
+        raise RefusalError(message)
+    quiet[3] = flags & ~(termios.ECHO | termios.ICANON)
+    control = list(control)
     control[termios.VMIN], control[termios.VTIME] = 1, 0
     quiet[6] = control
     return quiet

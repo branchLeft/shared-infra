@@ -254,10 +254,9 @@
 
         # The owner has no gh: the container has none either, so the owner's command runs without it.
         - name: Refuse a container in which gh is installed
-          ansible.builtin.shell: command -v gh
-          register: host_age_identity_gh
+          ansible.builtin.command:
+            argv: [python3, -c, 'import shutil, sys; sys.exit(shutil.which("gh") is not None)']
           changed_when: false
-          failed_when: host_age_identity_gh.rc == 0
 
         # The owner's command line, both values in one run, typed on a pseudo-terminal: the answer yes, then one
         # line per value. The values are made up. Its output is armored ciphertext only, kept out of the log.
@@ -336,25 +335,19 @@
           register: host_age_identity_fallback_key
           when: not host_age_identity_e2e_placed.stat.exists
 
-        - name: Copy the owner's one-line command into the container, as the owner wrote it
+        - name: Copy the owner's one-line command, with this role's key in the one place the line names
           ansible.builtin.copy:
-            src: '{{ playbook_dir }}/fallback-line.txt'
-            dest: /root/seal-e2e/fallback-line.txt
+            content: "{{ host_age_identity_line | replace('AGE_KEY_TOKEN', host_age_identity_key) }}\n"
+            dest: /root/seal-e2e/fallback-run.txt
             mode: '0600'
+          vars:
+            host_age_identity_line: '{{ lookup("ansible.builtin.file", playbook_dir ~ "/fallback-line.txt") }}'
+            host_age_identity_key: '{{ host_age_identity_fallback_key.content | b64decode | trim }}'
           when: not host_age_identity_e2e_placed.stat.exists
-
-        - name: Put this role's key in the one place the line names
-          ansible.builtin.shell: >-
-            sed 's|AGE_KEY_TOKEN|{{ host_age_identity_fallback_key.content | b64decode | trim }}|'
-            /root/seal-e2e/fallback-line.txt > /root/seal-e2e/fallback-run.txt
-          args:
-            executable: /bin/bash
-          when: not host_age_identity_e2e_placed.stat.exists
-          changed_when: false
-          no_log: true
 
         - name: Rehearse the owner's one-line sealing command with the real age, with a made-up value of 56 characters
           ansible.builtin.shell: >-
+            set -o pipefail;
             (printf '%s\n' 'read -r SHOWN' 'control-word-that-shows'; cat /root/seal-e2e/fallback-run.txt;
             printf '%s\n' '{{ host_age_identity_fallback_value }}';
             printf 'exit\n') | python3 /root/seal-e2e/seal_on_terminal.py
@@ -382,7 +375,7 @@
 
         - name: Keep the printed block as the sealed file of the entry e2e-line
           ansible.builtin.shell: >-
-            sed -n '/^-----BEGIN AGE ENCRYPTED FILE-----$/,/^-----END AGE ENCRYPTED FILE-----$/p'
+            awk '/^-----BEGIN AGE ENCRYPTED FILE-----$/,/^-----END AGE ENCRYPTED FILE-----$/'
             /root/seal-e2e/fallback-case1.out > /root/repo/ansible/roles/host_age_identity/files/sealed/ops1/e2e-line.age
           args:
             executable: /bin/bash
@@ -392,6 +385,7 @@
 
         - name: Rehearse the owner's one-line sealing command with the real age, with an empty paste
           ansible.builtin.shell: >-
+            set -o pipefail;
             (cat /root/seal-e2e/fallback-run.txt; printf '\n'; printf 'exit\n')
             | python3 /root/seal-e2e/seal_on_terminal.py --screen /root/seal-e2e/fallback-case2.screen bash --norc -i
             > /root/seal-e2e/fallback-case2.out
