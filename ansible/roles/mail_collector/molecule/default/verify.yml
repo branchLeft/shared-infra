@@ -113,7 +113,9 @@
           - names == ['gone.json', 'host-one.json', 'host-two.json', 'notes.txt']
           - mail_collector_v_descriptors.files | selectattr('path', 'search', '[.]json$') | map(attribute='mode') | unique | list == ['0644']
           - mail_collector_v_descriptors.files | selectattr('path', 'search', '[.]json$') | map(attribute='pw_name') | unique | list == ['root']
-          - "written[0] == {'appHostIp': '10.20.1.101', 'expiresAt': none, 'kind': 'tenant', 'mail': {'identity': {'kind': 'sites', 'parent': 'sites.publicpress.co.uk'}}, 'slug': 'host-one'}"
+          - >-
+            written[0] == {'appHostIp': '10.20.1.101', 'expiresAt': none, 'kind': 'tenant',
+            'mail': {'identity': {'kind': 'sites', 'parent': 'sites.publicpress.co.uk'}}, 'slug': 'host-one'}
           - "written[1] == {'appHostIp': '10.20.1.100', 'expiresAt': none, 'kind': 'demo', 'slug': 'host-two'}"
         quiet: true
 
