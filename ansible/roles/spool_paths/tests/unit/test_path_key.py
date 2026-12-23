@@ -69,11 +69,44 @@ class MakeAndKeepTest(Scratch):
     def test_a_wrong_mode_is_corrected_and_the_key_is_kept_not_made(self) -> None:
         # Mechanism: a corrected mode is state kept with changed true, so a path is not held back.
         self.make()
+        content = Path(self.path).read_bytes()
+        inode = os.lstat(self.path).st_ino
         os.chmod(self.path, 0o644)
         result = self.make()
         self.assertEqual("kept", result.state)
         self.assertTrue(result.changed)
         self.assertEqual(0o600, stat.S_IMODE(os.stat(self.path).st_mode))
+        self.assertEqual(content, Path(self.path).read_bytes())
+        self.assertEqual(inode, os.lstat(self.path).st_ino)
+
+    def test_a_wrong_mode_in_check_mode_stays_and_reports_would_repair(self) -> None:
+        # Mechanism: check mode does not read the key while its mode is wrong, so it stays 0644.
+        self.make()
+        content = Path(self.path).read_bytes()
+        os.chmod(self.path, 0o644)
+        result = self.make(check_mode=True)
+        self.assertEqual("would-repair", result.state)
+        self.assertEqual(0o644, stat.S_IMODE(os.stat(self.path).st_mode))
+        self.assertEqual(content, Path(self.path).read_bytes())
+
+    def test_an_orphan_public_half_is_replaced_by_the_pair_made_now(self) -> None:
+        # Mechanism: a regular public file with no private half is replaced by the new pair's public
+        # half in the same run, so the delivery does not fail once.
+        Path(self.public).write_text("ssh-ed25519 AAAAorphan old\n")
+        self.assertEqual("made", self.make().state)
+        self.assertNotIn("AAAAorphan", Path(self.public).read_text())
+        self.assertEqual(0o644, stat.S_IMODE(os.stat(self.public).st_mode))
+        self.assertEqual({"appt1.key", "appt1.key.pub"}, {p.name for p in self.directory.iterdir()})
+
+    def test_a_link_at_the_public_name_is_refused_before_anything_is_made(self) -> None:
+        # Mechanism: the public name is checked before the working directory is made, so a refusal
+        # leaves no private half behind.
+        target = self.directory / "target"
+        target.write_text("ssh-ed25519 AAAAlinked x\n")
+        os.symlink(target, self.public)
+        self.assertEqual("link", self.refusal(self.make))
+        self.assertFalse(os.path.lexists(self.path))
+        self.assertFalse(os.path.lexists(self.path + ".making"))
 
 
 class DirectoryTest(Scratch):
@@ -113,7 +146,9 @@ class RefusalTest(Scratch):
         self.assertEqual("not-regular", self.refusal(self.make))
 
     def test_a_file_that_is_not_a_key_is_refused(self) -> None:
+        # Mode 0600 first, so that ssh-keygen refuses the file for its content, not its mode.
         Path(self.path).write_text("this is not a key\n")
+        os.chmod(self.path, 0o600)
         self.assertEqual("not-a-key", self.refusal(self.make))
         self.assertEqual("this is not a key\n", Path(self.path).read_text())
 
