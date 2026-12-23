@@ -308,7 +308,8 @@ class UnitFileTests(unittest.TestCase):
             self.assertNotRegex(text, r"(?i)\bbearer\b|authorization")
             self.assertNotRegex(text, r"(?i)\bclaude\b")
             for name in CREDENTIAL_NAMES:
-                self.assertNotIn(name, text)
+                # The whole name: a public setting may begin with the same words.
+                self.assertNotRegex(text, rf"(?<![A-Z0-9_]){name}(?![A-Z0-9_])")
 
     def test_the_unit_restarts_always_with_no_start_limit_and_a_pause_between_tries(self) -> None:
         # A collector that stops is a host whose mail is never collected, so a start limit that
