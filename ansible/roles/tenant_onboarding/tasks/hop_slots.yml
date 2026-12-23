@@ -52,7 +52,7 @@
       - inspect
       - '{{ tenant_onboarding_hop_volume }}'
       - --format
-      - '{{json .Mountpoint}}'
+      - '{{ "{{json .Mountpoint}}" }}'
   register: tenant_onboarding_hop_mount
   # A read: runs in check mode too. A missing volume is not an error in check mode, because
   # the volume was not created there; any other failure in a real run fails the apply.
