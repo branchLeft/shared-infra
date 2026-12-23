@@ -15,40 +15,58 @@ import check_collector_sender_scope as check
 SECRET = "s3cr3t-value-that-must-never-be-printed"
 
 
+OK = (250, 250, 250)
+
+
 class VerdictTests(unittest.TestCase):
-    def test_accept_then_permanent_refusal_passes(self):
-        self.assertTrue(check.verdict(250, 250, 250, 550)[0])
+    def test_accepts_then_permanent_refusals_pass(self):
+        self.assertTrue(check.verdict([OK, OK], [550, 550, 550])[0])
 
     def test_a_deferral_is_not_a_refusal(self):
-        self.assertFalse(check.verdict(250, 250, 250, 451)[0])
+        self.assertFalse(check.verdict([OK, OK], [550, 550, 451])[0])
 
-    def test_an_accepted_main_domain_sender_fails(self):
-        passed, summary = check.verdict(250, 250, 250, 250)
+    def test_one_accepted_out_of_scope_sender_fails(self):
+        passed, summary = check.verdict([OK, OK], [550, 550, 250])
 
         self.assertFalse(passed)
         self.assertIn("scope is open", summary)
 
     def test_a_failed_control_fails_even_with_a_refusal(self):
-        passed, summary = check.verdict(550, 0, 0, 550)
+        passed, summary = check.verdict([(550, 0, 0), OK], [550, 550, 550])
 
         self.assertFalse(passed)
         self.assertIn("control failed", summary)
 
+    def test_a_failed_parent_control_fails(self):
+        self.assertFalse(check.verdict([OK, (250, 250, 554)], [550, 550, 550])[0])
+
     def test_a_refused_data_step_fails_the_control(self):
-        self.assertFalse(check.verdict(250, 250, 554, 550)[0])
+        self.assertFalse(check.verdict([OK, (250, 250, 554)], [550, 550, 550])[0])
 
 
 class SendersTests(unittest.TestCase):
-    def test_accept_sender_is_in_the_collector_set(self):
-        domain = check.ACCEPT_SENDER.split("@", 1)[1]
+    def test_accept_senders_cover_a_collector_domain_and_a_name_under_the_parent(self):
+        domains = [sender.split("@", 1)[1] for sender in check.ACCEPT_SENDERS]
 
-        self.assertIn(domain, check.collector.COLLECTOR_SENDING_DOMAINS)
+        self.assertIn(domains[0], check.collector.COLLECTOR_SENDING_DOMAINS)
+        self.assertEqual(domains[1], "scope-check." + check.collector.COLLECTOR_PARENT_DOMAIN)
 
-    def test_refuse_sender_is_the_main_domain(self):
-        self.assertEqual(check.REFUSE_SENDER.split("@", 1)[1], check.collector.MAIN_DOMAIN)
+    def test_refuse_senders_are_the_main_domain_the_platform_and_a_parent_lookalike(self):
+        domains = [sender.split("@", 1)[1] for sender in check.REFUSE_SENDERS]
+
+        self.assertEqual(
+            domains,
+            [check.collector.MAIN_DOMAIN, "publicpress.co.uk", "sites.publicpress.co.uk.invalid"],
+        )
 
     def test_recipient_is_local_to_the_main_domain(self):
         self.assertEqual(check.RECIPIENT.split("@", 1)[1], check.collector.MAIN_DOMAIN)
+
+
+def _scoped_replies() -> dict[str, tuple[int, bytes]]:
+    replies = {sender: (250, b"2.1.0 OK") for sender in check.ACCEPT_SENDERS}
+    replies.update({sender: (550, b"5.7.1 Sender address not allowed.") for sender in check.REFUSE_SENDERS})
+    return replies
 
 
 class FakeSMTP:
@@ -107,16 +125,14 @@ class RunTests(unittest.TestCase):
         return code, out.getvalue()
 
     def scoped(self):
-        return FakeSMTP({
-            check.ACCEPT_SENDER: (250, b"2.1.0 OK"),
-            check.REFUSE_SENDER: (550, b"5.7.1 Sender address not allowed."),
-        })
+        return FakeSMTP(_scoped_replies())
 
-    def test_scope_in_place_passes_and_prints_both_replies(self):
+    def test_scope_in_place_passes_and_prints_every_reply(self):
         code, output = self.run_with(self.scoped())
 
         self.assertEqual(code, 0)
-        self.assertIn(f"REFUSE  MAIL FROM:<{check.REFUSE_SENDER}> -> 550 5.7.1 Sender address not allowed.", output)
+        self.assertIn(f"REFUSE  MAIL FROM:<{check.REFUSE_SENDERS[1]}> -> 550 5.7.1 Sender address not allowed.", output)
+        self.assertIn(f"ACCEPT  MAIL FROM:<{check.ACCEPT_SENDERS[1]}> -> 250 2.1.0 OK", output)
         self.assertIn("ACCEPT  DATA -> 250 2.0.0 Message queued with id", output)
 
     def test_the_secret_is_never_printed(self):
@@ -132,7 +148,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual(names.count("connect"), 1)
         self.assertEqual(names.count("login"), 1)
         mails = [call[1] for call in fake.calls if call[0] == "mail"]
-        self.assertEqual(mails, [check.ACCEPT_SENDER, check.REFUSE_SENDER])
+        self.assertEqual(mails, [*check.ACCEPT_SENDERS, *check.REFUSE_SENDERS])
 
     def test_logs_in_as_the_collector_over_starttls_on_587(self):
         fake = self.scoped()
@@ -142,7 +158,9 @@ class RunTests(unittest.TestCase):
         self.assertLess(fake.calls.index(("starttls",)), fake.calls.index(("login", check.collector.collector_address())))
 
     def test_open_scope_fails(self):
-        fake = FakeSMTP({check.ACCEPT_SENDER: (250, b"2.1.0 OK"), check.REFUSE_SENDER: (250, b"2.1.0 OK")})
+        replies = _scoped_replies()
+        replies[check.REFUSE_SENDERS[2]] = (250, b"2.1.0 OK")
+        fake = FakeSMTP(replies)
 
         code, output = self.run_with(fake)
 
@@ -161,24 +179,31 @@ class RunTests(unittest.TestCase):
 
 class SenderChoiceTests(unittest.TestCase):
     def test_committed_senders_are_valid(self):
-        check.check_senders(check.collector.collector_address(), check.ACCEPT_SENDER, check.REFUSE_SENDER)
+        check.check_senders(check.collector.collector_address(), check.ACCEPT_SENDERS, check.REFUSE_SENDERS)
 
-    def test_the_accept_sender_is_not_the_authenticated_address(self):
-        self.assertNotEqual(check.ACCEPT_SENDER, check.collector.collector_address())
+    def test_no_accept_sender_is_the_authenticated_address(self):
+        for sender in check.ACCEPT_SENDERS:
+            self.assertNotEqual(sender, check.collector.collector_address())
 
     def test_the_authenticated_address_as_accept_sender_is_refused(self):
         address = check.collector.collector_address()
 
         with self.assertRaises(ValueError):
-            check.check_senders(address, address, check.REFUSE_SENDER)
+            check.check_senders(address, (address,), check.REFUSE_SENDERS)
 
     def test_an_out_of_scope_accept_sender_is_refused(self):
         with self.assertRaises(ValueError):
-            check.check_senders(check.collector.collector_address(), "x@elsewhere.org", check.REFUSE_SENDER)
+            check.check_senders(check.collector.collector_address(), ("x@elsewhere.org",), check.REFUSE_SENDERS)
 
-    def test_a_non_main_domain_refuse_sender_is_refused(self):
+    def test_a_look_alike_of_the_parent_is_not_an_accept_sender(self):
         with self.assertRaises(ValueError):
-            check.check_senders(check.collector.collector_address(), check.ACCEPT_SENDER, "x@elsewhere.org")
+            check.check_senders(
+                check.collector.collector_address(), ("x@sites.publicpress.co.uk.invalid",), check.REFUSE_SENDERS
+            )
+
+    def test_a_refuse_sender_outside_the_out_of_scope_names_is_refused(self):
+        with self.assertRaises(ValueError):
+            check.check_senders(check.collector.collector_address(), check.ACCEPT_SENDERS, ("x@elsewhere.org",))
 
 
 class PolicySMTP(FakeSMTP):
@@ -198,7 +223,7 @@ class PolicySMTP(FakeSMTP):
         self.calls.append(("mail", sender))
         domain = sender.split("@", 1)[1]
         if self.rule_loaded and self.user == check.collector.collector_address():
-            if domain in check.collector.COLLECTOR_SENDING_DOMAINS:
+            if check._in_accept_scope(domain):
                 return 250, b"2.1.0 OK"
             return 550, b"5.7.1 Sender address not allowed."
         if sender == self.user:

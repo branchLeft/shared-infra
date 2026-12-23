@@ -184,17 +184,19 @@ recognises its own earlier branch and replaces it. Then re-run the check.
 session to port 587 with STARTTLS, authenticates once with the recorded
 secret, and runs two transactions.
 
-1. **Accept:** `MAIL FROM` an address in the first sending domain, to a
-   local mailbox on the main domain that has no forwarding script. Every
-   step must return `250`. This is the control: if the credential cannot
+1. **Accept:** `MAIL FROM` an address in a sending domain, and one under the
+   parent, `scope-check.sites.publicpress.co.uk`, each to a local mailbox on
+   the main domain that has no forwarding script. Every step must return
+   `250`. This is the control: if the credential cannot
    submit at all, a refusal in step 2 would prove nothing. The address is
    deliberately **not** the account's own: Stalwart's default exact-address
    check accepts the account's own address with no domain rule loaded, so
    only a different address can show the rule is active. The script refuses
    to run with the account's own address.
-2. **Refuse:** `MAIL FROM` an address in the main domain. It must return a
-   permanent `5xx`. A `4xx` is a deferral, not a refusal, and fails the
-   check.
+2. **Refuse:** `MAIL FROM` an address in the main domain, in
+   `publicpress.co.uk`, and in the look-alike `sites.publicpress.co.uk.invalid`.
+   Each must return a permanent `5xx`. A `4xx` is a deferral, not a refusal,
+   and fails the check.
 
 One session and one login keep the probe to a single connection. Repeated
 connections and authentication failures count towards Stalwart's auto-ban. A
