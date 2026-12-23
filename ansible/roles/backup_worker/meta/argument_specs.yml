@@ -103,14 +103,14 @@ argument_specs:
           client is missing.
       backup_worker_source_sha:
         type: str
-        default: e9f16425bbf7c6a5296bbc139fabb2d759963fbe
+        default: e4457d89fe36af55ac0ed05359ac7371112badd5
         description: >-
           Full commit of branchLeft/ghost-platform the release is downloaded
           from. It names the release directory. Change it together with the
           checksums in backup_worker_release_files.
       backup_worker_source_base_url:
         type: str
-        default: https://raw.githubusercontent.com/branchLeft/ghost-platform/e9f16425bbf7c6a5296bbc139fabb2d759963fbe
+        default: https://raw.githubusercontent.com/branchLeft/ghost-platform/e4457d89fe36af55ac0ed05359ac7371112badd5
         description: >-
           URL each release file is downloaded from, as base/path. The default is
           the raw URL at the pinned commit. A test points it at a file:// copy.
