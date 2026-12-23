@@ -4,8 +4,10 @@ The JMAP reply is a fake, so no host is contacted.
 """
 
 import contextlib
+import http.server
 import io
 import json
+import threading
 import unittest
 import urllib.error
 from unittest import mock
@@ -171,11 +173,20 @@ class AddressTests(unittest.TestCase):
             "signing rule branch: if (not printable) then sender_domain",
         )
 
-    def test_odd_local_part_leaves_nothing_of_itself(self):
-        self.assertEqual(
-            self._printed("authenticated_as == 'first%last@x.test'"),
-            "signing rule branch: if (not printable) then sender_domain",
-        )
+    def test_odd_address_leaves_nothing_of_itself(self):
+        for odd in (
+            "'first%last@x.test'",
+            "'first last@x.test'",
+            "\"o'brien@x.test\"",
+            "'o'brien@x.test'",
+            "'rob@x_y.test'",
+            "rob@x.test",
+        ):
+            with self.subTest(odd=odd):
+                self.assertEqual(
+                    self._printed(f"authenticated_as == {odd}"),
+                    "signing rule branch: if (not printable) then sender_domain",
+                )
 
     def test_bare_at_sign_is_not_printable(self):
         self.assertEqual(
@@ -234,6 +245,53 @@ class ErrorAndRequestTests(unittest.TestCase):
         self.assertEqual(
             err, "read_signing_rule: the Stalwart API refused the read (forbidden)\n"
         )
+
+    def test_error_in_the_servers_own_words_is_unknown(self):
+        code, out, err = _run([["error", {"type": FAKE_SECRET}, "signing"]])
+        self.assertEqual((code, out), (1, ""))
+        self.assertEqual(
+            err, "read_signing_rule: the Stalwart API refused the read (unknown)\n"
+        )
+
+    def test_credential_in_an_answer_prints_nothing(self):
+        for held in (FAKE_SECRET, rsr._token(("admin", FAKE_SECRET))):
+            with self.subTest(held=held):
+                code, out, err = _run(_reply(f"x {held}", rsr.SHIPPED_SENDER_RULE))
+                self.assertEqual((code, out), (1, ""))
+                self.assertEqual(
+                    err,
+                    "read_signing_rule: the answer held the admin credential, nothing printed\n",
+                )
+
+    def test_redirect_is_not_followed(self):
+        seen = []
+
+        class Redirect(http.server.BaseHTTPRequestHandler):
+            def _answer(self):
+                seen.append(self.path)
+                self.send_response(302)
+                self.send_header("Location", "/elsewhere")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            do_GET = do_POST = _answer
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Redirect)
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_port}"
+        with mock.patch.object(rsr, "BASE_URL", base):
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                rsr._jmap(("admin", FAKE_SECRET), READ_CALLS)
+        caught.exception.close()
+        self.assertEqual(caught.exception.code, 302)
+        self.assertEqual(seen, ["/jmap"])
 
     def test_unexpected_exception_text_is_not_printed(self):
         code, out, err = _run(

@@ -43,8 +43,9 @@ sender rule may be a plain string or the branch form.
 
 - An expression is printed only if it is printable ASCII and at most 500
   characters. Otherwise it prints as `(not printable)`.
-- Each `local@domain` is replaced before printing: `<our collector>` when it is
-  exactly `collector@trypublicpress.co.uk`, otherwise `<an account>`.
+- A string in the rule that is one plain address and nothing else is replaced before
+  printing: `<our collector>` when it is exactly `collector@trypublicpress.co.uk`,
+  otherwise `<an account>`.
 - If an `@` is still in the text after that replacement, the whole expression
   prints as `(not printable)`. No part of a quoted or odd address is printed.
 - Bare domain names are printed as they are.
@@ -52,8 +53,9 @@ sender rule may be a plain string or the branch form.
 ## Failures
 
 On any failure it prints one `read_signing_rule: <reason>` line to stderr and
-exits 1. The reason is one of a fixed set of messages, or the Python exception
-class name. No traceback, no URL and no response body is ever printed.
+exits 1. The reason is one of a fixed set of messages, which may hold a known JMAP
+error name, an HTTP status or the Python exception class name. No traceback, no URL
+and no response body is ever printed.
 
 ## What it never does
 
@@ -65,8 +67,10 @@ class name. No traceback, no URL and no response body is ever printed.
 - It prints no mailbox, domain, key or account name, except within a rule
   expression after the address replacement above.
 - It never prints a credential. Every read names one property, so no other
-  field of the singleton is read.
-- Empty proxy handler: `http_proxy` is ignored.
+  field of the singleton is read. If an answer holds the credential all the same,
+  nothing is printed and it fails.
+- It never sends the credential anywhere but the loopback API: `http_proxy` is
+  ignored, and a redirect is a failure, not followed.
 - It is self-contained: it imports nothing from the provisioning modules, so
   the single file can be piped over ssh. Two copies, the shipped sender rule and
   the collector's rule, are checked against the provisioning module by the tests.

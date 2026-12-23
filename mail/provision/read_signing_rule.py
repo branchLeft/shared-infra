@@ -63,12 +63,25 @@ COLLECTOR_ADDRESS = "collector@trypublicpress.co.uk"
 MAX_EXPRESSION_CHARS = 500
 _PRINTABLE_ASCII = re.compile(r"[ -~]*")
 _DIGITS = re.compile(r"[0-9]{1,4}")
-# A whole local part, starting the text or after a space, quote or bracket, then @ and
-# a domain. Anything the pattern misses (a quoted or odd local part, a bare @) leaves
-# an @ behind, and that expression is refused, so no part of an address is printed.
-_ADDRESS = re.compile(r"(?<![^ '\"(])[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+")
+# A string in the rule's text, and what a plain address is. Only a string that is one
+# plain address and nothing else is replaced. Any other @ stays, and that expression
+# is refused whole, so no part of an address is printed.
+_STRING = re.compile(r"'[^']*'|\"[^\"]*\"")
+_ADDRESS = re.compile(r"[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+")
 
-_SAFE_ERROR_TYPE = re.compile(r"[A-Za-z0-9_:./-]{1,60}")
+# The JMAP error names this report may repeat. Any other text is the server's own words.
+KNOWN_ERROR_TYPES = frozenset(
+    {
+        "accountNotFound",
+        "accountNotSupportedByMethod",
+        "forbidden",
+        "invalidArguments",
+        "requestTooLarge",
+        "serverFail",
+        "serverUnavailable",
+        "unknownMethod",
+    }
+)
 
 
 class ReadError(Exception):
@@ -84,6 +97,8 @@ def _load_credentials() -> tuple[str, str]:
     if ":" not in raw:
         raise ReadError("the admin credential file is malformed")
     username, secret = raw.split(":", 1)
+    if not username or not secret:
+        raise ReadError("the admin credential file is malformed")
     return username, secret
 
 
@@ -94,10 +109,21 @@ def assert_read_only(calls: list[list[Any]]) -> None:
             raise ReadError("refusing to send a method that is not a read")
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is a failure: following one would send the credential to another address."""
+
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
 def _build_opener() -> urllib.request.OpenerDirector:
     # An empty ProxyHandler: http_proxy and HTTP_PROXY in the environment are
     # ignored, so the loopback call never leaves the host by a proxy.
-    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+
+
+def _token(auth: tuple[str, str]) -> str:
+    return base64.b64encode(f"{auth[0]}:{auth[1]}".encode()).decode()
 
 
 def _jmap(auth: tuple[str, str], calls: list[list[Any]]) -> list[list[Any]]:
@@ -106,8 +132,7 @@ def _jmap(auth: tuple[str, str], calls: list[list[Any]]) -> list[list[Any]]:
         {"using": ["urn:ietf:params:jmap:core"], "methodCalls": calls}
     ).encode()
     req = urllib.request.Request(f"{BASE_URL}/jmap", data=body, method="POST")
-    token = base64.b64encode(f"{auth[0]}:{auth[1]}".encode()).decode()
-    req.add_header("Authorization", f"Basic {token}")
+    req.add_header("Authorization", f"Basic {_token(auth)}")
     req.add_header("Content-Type", "application/json")
     with _build_opener().open(req, timeout=30) as resp:
         payload = json.loads(resp.read())
@@ -124,11 +149,7 @@ def _results(responses: list[list[Any]]) -> dict[str, dict[str, Any]]:
     for method, result, call_id in responses:
         if method == "error":
             kind = result.get("type") if isinstance(result, dict) else None
-            safe = (
-                kind
-                if isinstance(kind, str) and _SAFE_ERROR_TYPE.fullmatch(kind)
-                else "unknown"
-            )
+            safe = kind if isinstance(kind, str) and kind in KNOWN_ERROR_TYPES else "unknown"
             raise ReadError(f"the Stalwart API refused the read ({safe})")
         if expected.get(call_id) != method or not isinstance(result, dict):
             raise _shape_error()
@@ -185,9 +206,13 @@ def _rule_parts(value: Any) -> tuple[list[tuple[Any, Any]], Any]:
 
 def _hide_addresses(text: str) -> str:
     def replace(match: re.Match[str]) -> str:
-        return "<our collector>" if match.group(0) == COLLECTOR_ADDRESS else "<an account>"
+        quote, inner = match.group(0)[0], match.group(0)[1:-1]
+        if not _ADDRESS.fullmatch(inner):
+            return match.group(0)
+        name = "<our collector>" if inner == COLLECTOR_ADDRESS else "<an account>"
+        return f"{quote}{name}{quote}"
 
-    return _ADDRESS.sub(replace, text)
+    return _STRING.sub(replace, text)
 
 
 def _expression(text: str | None) -> str:
@@ -227,11 +252,19 @@ def build_lines(results: dict[str, dict[str, Any]]) -> list[str]:
     )
 
 
+def refuse_credential(lines: list[str], auth: tuple[str, str]) -> None:
+    """The server's answer never holds the credential. If it does, nothing is printed."""
+    text = "\n".join(lines)
+    if auth[1] in text or _token(auth) in text:
+        raise ReadError("the answer held the admin credential, nothing printed")
+
+
 def main() -> int:
     try:
         auth = _load_credentials()
         results = _results(_jmap(auth, READ_CALLS))
         lines = build_lines(results)
+        refuse_credential(lines, auth)
     except ReadError as exc:
         print(f"read_signing_rule: {exc}", file=sys.stderr)
         return 1
