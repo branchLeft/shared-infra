@@ -12,9 +12,12 @@ running the role.
 import re
 import unittest
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 
 import jinja2
+from ansible.parsing.dataloader import DataLoader  # type: ignore[import-untyped]
+from ansible.template import Templar, trust_as_template  # type: ignore[import-untyped]
 from ruamel.yaml import YAML
 
 ROLE = Path(__file__).resolve().parents[2]
@@ -26,8 +29,9 @@ RUN = "Run the identity reconciler against the sign-in service on this host"
 DRIFT = "Refuse drift between the sign-in service and the committed configuration"
 FAILED = "Refuse a reconciler run that did not end clean"
 INSTALL = "Install the identifiers the stack reads"
-RESTART = "Restart the portal and the console on the identifiers, when either started before the file changed"  # noqa: E501 - the name of the task, as the role file prints it
-STARTED = "Read the start time of the portal and the console (read only)"
+RESTART = "Restart the portal and the console on the identifiers, only when the file changed"
+STARTED_PORTAL = "Read the start time of the portal (read only)"
+STARTED_CONSOLE = "Read the start time of the console (read only)"
 DUE = "Decide whether the portal or the console started before the identifiers file last changed"
 TENANTS = "Refuse identifiers that would drop a tenant the installed identifiers name"
 RECORD = "Record that the identity step did not complete, so the run ends red after the other roles"
@@ -83,7 +87,8 @@ QUIET = {
     CHECK_RUN,
     CHECK_IMAGE,
     *RECORD_WRITES,
-    STARTED,
+    STARTED_PORTAL,
+    STARTED_CONSOLE,
 }
 
 
@@ -285,8 +290,9 @@ class DriftAndFailureTests(unittest.TestCase):
         names = [task["name"] for task in block]
         # The clean outcome record is written after the restart, and is the last task of the apply.
         self.assertEqual([block[-2]["name"], block[-1]["name"]], [RESTART, WRITE_CLEAN])
-        self.assertLess(names.index(INSTALL), names.index(STARTED))
-        self.assertLess(names.index(STARTED), names.index(DUE))
+        self.assertLess(names.index(INSTALL), names.index(STARTED_PORTAL))
+        self.assertLess(names.index(STARTED_PORTAL), names.index(STARTED_CONSOLE))
+        self.assertLess(names.index(STARTED_CONSOLE), names.index(DUE))
         self.assertLess(names.index(DUE), names.index(RESTART))
         install = next(task for task in block if task["name"] == INSTALL)["ansible.builtin.copy"]
         self.assertEqual(install["owner"], "root")
@@ -679,19 +685,70 @@ class KeepGoingTests(unittest.TestCase):
         self.assertNotIn("stdout", text)
 
 
-class RestartTests(unittest.TestCase):
-    def test_the_restart_is_due_when_a_container_started_before_the_file_last_changed(self) -> None:
-        by_name = _by_name()
-        started = by_name[STARTED]
-        self.assertIs(started["changed_when"], False)
-        self.assertIs(started["failed_when"], False)
-        self.assertEqual(started["ansible.builtin.command"]["argv"][:2], ["docker", "inspect"])
-        due = by_name[DUE]["ansible.builtin.set_fact"]
-        self.assertIn(
-            "control_plane_identity_started.rc != 0", due["control_plane_identity_restart_due"]
-        )
-        self.assertIn("< control_plane_identity_file_at", due["control_plane_identity_restart_due"])
+FILE_CHANGED_AT = datetime(2026, 12, 23, 0, 0, 10, 250000, tzinfo=UTC).timestamp()
 
+
+def _restart_due(
+    portal: str, console: str, *, mtime: float = FILE_CHANGED_AT, rc: int = 0
+) -> object:
+    """Evaluate the decision task of the role file itself, with the same Ansible templar a run uses.
+
+    The two readings are the registers of the two read-only inspect tasks, as a run makes them.
+    """
+    task = _by_name()[DUE]["ansible.builtin.set_fact"]
+    assert isinstance(task, Mapping)  # noqa: S101
+    expression = str(task["control_plane_identity_restart_due"])
+    variables: dict[str, object] = {
+        "control_plane_identity_portal_started": {"rc": rc, "stdout": portal},
+        "control_plane_identity_console_started": {"rc": rc, "stdout": console},
+        "control_plane_identity_outputs_now": {"stat": {"mtime": mtime}},
+        "control_plane_identity_outputs_file": "/etc/control-plane/identity-outputs.json",
+    }
+    templar = Templar(loader=DataLoader())
+    for key, value in _by_name()[DUE]["vars"].items():  # type: ignore[attr-defined]
+        templar.available_variables = variables
+        variables[key] = templar.template(trust_as_template(str(value)))
+    templar.available_variables = variables
+    return templar.template(trust_as_template(expression))
+
+
+class RestartDecisionTests(unittest.TestCase):
+    """The decision, evaluated from the task file, on docker's own time forms."""
+
+    def test_both_containers_started_before_the_file_changed_is_due(self) -> None:
+        self.assertIs(
+            _restart_due("2026-12-23T00:00:09.123456789Z", "2026-12-23T00:00:08.5Z"), True
+        )
+        self.assertIs(
+            _restart_due("2026-12-23T00:00:09.123456789Z", "2026-12-23T00:00:09.123456789Z"), True
+        )
+
+    def test_both_containers_started_after_the_file_changed_is_not_due(self) -> None:
+        self.assertIs(
+            _restart_due("2026-12-23T00:00:10.5Z", "2026-12-23T00:00:11.000000001Z"), False
+        )
+
+    def test_one_container_started_before_the_file_changed_is_due(self) -> None:
+        self.assertIs(_restart_due("2026-12-23T00:00:10.5Z", "2026-12-23T00:00:09.2Z"), True)
+        self.assertIs(_restart_due("2026-12-23T00:00:09.2Z", "2026-12-23T00:00:10.5Z"), True)
+
+    def test_a_container_never_started_is_due(self) -> None:
+        self.assertIs(_restart_due("0001-01-01T00:00:00Z", "0001-01-01T00:00:00Z"), True)
+
+    def test_a_trimmed_fraction_before_the_change_is_due(self) -> None:
+        # .2 is 200 ms, before the change at 250 ms: a text compare without padding gets this wrong.
+        self.assertIs(_restart_due("2026-12-23T00:00:10.2Z", "2026-12-23T00:00:10.2Z"), True)
+
+    def test_nanoseconds_just_before_the_change_are_due(self) -> None:
+        self.assertIs(
+            _restart_due("2026-12-23T00:00:10.249999999Z", "2026-12-23T00:00:10.5Z"), True
+        )
+
+    def test_a_failed_read_is_due(self) -> None:
+        self.assertIs(_restart_due("", "", rc=1), True)
+
+
+class RestartTests(unittest.TestCase):
     def test_the_restart_is_only_for_a_due_restart_and_names_the_two_containers(self) -> None:
         restart = _by_name()[RESTART]
         self.assertEqual(

@@ -460,9 +460,10 @@
             get_checksum: false
           register: control_plane_identity_outputs_now
 
-        # Read only: the start time of each container, as docker holds it (UTC, nanoseconds). A failed read
-        # is not a failed run here; the restart decision below treats it as due, and the restart reports it.
-        - name: Read the start time of the portal and the console (read only)
+        # Read only: the start time of each container, as docker holds it (UTC, nanoseconds, trailing zeros
+        # trimmed). One task per container, so each reading is one value. A failed read is not a failed run
+        # here; the restart decision below treats it as due, and the restart reports it.
+        - name: Read the start time of the portal (read only)
           ansible.builtin.command:
             argv:
               - docker
@@ -470,27 +471,40 @@
               - --format
               - '{% raw %}{{.State.StartedAt}}{% endraw %}'
               - '{{ control_plane_portal_container }}'
-              - '{{ control_plane_console_container }}'
-          register: control_plane_identity_started
+          register: control_plane_identity_portal_started
           changed_when: false
           failed_when: false
 
-        # Both times and the file's time as the same fixed-width text, to the microsecond, so a text
-        # comparison is a time comparison: docker's nanoseconds cut to microseconds, the file's time
-        # to the microsecond by the same width.
-        # A restart is due when either container started before the file last changed, or when the
-        # container start times could not be read. That is the one rule: a restart that failed on an
-        # earlier run leaves a container started before the file, so the next run restarts it.
+        - name: Read the start time of the console (read only)
+          ansible.builtin.command:
+            argv:
+              - docker
+              - inspect
+              - --format
+              - '{% raw %}{{.State.StartedAt}}{% endraw %}'
+              - '{{ control_plane_console_container }}'
+          register: control_plane_identity_console_started
+          changed_when: false
+          failed_when: false
+
+        # Each time and the file's time become the same fixed-width text, to the microsecond, so a text
+        # comparison is a time comparison. A start time's fraction may be cut short (docker trims trailing
+        # zeros) or be nanoseconds: it is padded with zeros and cut to six digits. A restart is due when
+        # either container started before the file last changed, or when a start time could not be read.
+        # A restart that failed on an earlier run leaves a container started before the file, so the next
+        # run restarts it.
         - name: Decide whether the portal or the console started before the identifiers file last changed
           ansible.builtin.set_fact:
             control_plane_identity_restart_due: >-
-              {{ control_plane_identity_started.rc != 0
-                 or (control_plane_identity_started_at | length != 2)
-                 or ((control_plane_identity_started_at | min) < control_plane_identity_file_at) }}
+              {{ control_plane_identity_portal_started.rc != 0
+                 or control_plane_identity_console_started.rc != 0
+                 or control_plane_identity_portal_at < control_plane_identity_file_at
+                 or control_plane_identity_console_at < control_plane_identity_file_at }}
           vars:
-            control_plane_identity_started_at: >-
-              {{ (control_plane_identity_started.stdout_lines | default([]))
-                 | map('regex_replace', '^(.{26}).*$', '\\1') | list }}
+            control_plane_identity_portal_at: >-
+              {{ control_plane_identity_portal_started.stdout[:19] ~ '.' ~ ((control_plane_identity_portal_started.stdout[20:-1] if '.' in control_plane_identity_portal_started.stdout else '') ~ '000000')[:6] }}
+            control_plane_identity_console_at: >-
+              {{ control_plane_identity_console_started.stdout[:19] ~ '.' ~ ((control_plane_identity_console_started.stdout[20:-1] if '.' in control_plane_identity_console_started.stdout else '') ~ '000000')[:6] }}
             control_plane_identity_mtime: '{{ control_plane_identity_outputs_now.stat.mtime | default(0) }}'
             control_plane_identity_file_at: >-
               {{ '%Y-%m-%dT%H:%M:%S' | ansible.builtin.strftime(control_plane_identity_mtime | int, utc=true) }}.{{ '%06d' | format(((control_plane_identity_mtime - (control_plane_identity_mtime | int)) * 1000000) | int) }}
@@ -499,7 +513,7 @@
         # A handler would run at the end of the play or at the next flush of a later role, not here, and a
         # recorded failure of the restart must be this step's. Both containers are restarted together, as
         # before, when either is due.
-        - name: Restart the portal and the console on the identifiers, when either started before the file changed # noqa: no-handler
+        - name: Restart the portal and the console on the identifiers, only when the file changed # noqa: no-handler
           ansible.builtin.command:
             argv:
               - docker
