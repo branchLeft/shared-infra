@@ -24,13 +24,11 @@
 - name: Read whether the spool's container runs
   ansible.builtin.command:
     argv:
-      [
-        '{{ tenant_mail_spool_docker }}',
-        inspect,
-        '--format',
-        '{{ "{{.State.Running}}" }}',
-        '{{ tenant_mail_spool_container }}',
-      ]
+      - '{{ tenant_mail_spool_docker }}'
+      - inspect
+      - '--format'
+      - '{{ "{{.State.Running}}" }}'
+      - '{{ tenant_mail_spool_container }}'
   register: tenant_mail_spool_retire_running
   changed_when: false
   failed_when: false
@@ -48,13 +46,11 @@
 - name: Stop the spool's container by its name, with the grace period the golden names
   ansible.builtin.command:
     argv:
-      [
-        '{{ tenant_mail_spool_docker }}',
-        stop,
-        '-t',
-        '{{ tenant_mail_spool_stop_timeout }}',
-        '{{ tenant_mail_spool_container }}',
-      ]
+      - '{{ tenant_mail_spool_docker }}'
+      - stop
+      - '-t'
+      - '{{ tenant_mail_spool_stop_timeout }}'
+      - '{{ tenant_mail_spool_container }}'
   register: tenant_mail_spool_retire_stop
   changed_when: true
   when:
@@ -67,13 +63,11 @@
 - name: Read back whether the spool's container runs after the stop
   ansible.builtin.command:
     argv:
-      [
-        '{{ tenant_mail_spool_docker }}',
-        inspect,
-        '--format',
-        '{{ "{{.State.Running}}" }}',
-        '{{ tenant_mail_spool_container }}',
-      ]
+      - '{{ tenant_mail_spool_docker }}'
+      - inspect
+      - '--format'
+      - '{{ "{{.State.Running}}" }}'
+      - '{{ tenant_mail_spool_container }}'
   register: tenant_mail_spool_retire_after
   changed_when: false
   failed_when: false

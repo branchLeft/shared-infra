@@ -9,27 +9,23 @@
       ansible.builtin.command:
         argv: "{{ ['iptables', '-w', '-C', 'INPUT'] + item }}"
       loop:
-        - [
-            '-i',
-            'br-mailspool',
-            '-m',
-            'conntrack',
-            '--ctstate',
-            'ESTABLISHED,RELATED',
-            '-j',
-            'ACCEPT',
-          ]
+        - - '-i'
+          - 'br-mailspool'
+          - '-m'
+          - 'conntrack'
+          - '--ctstate'
+          - 'ESTABLISHED,RELATED'
+          - '-j'
+          - 'ACCEPT'
         - ['-i', 'br-mailspool', '-j', 'DROP']
-        - [
-            '-s',
-            '10.231.204.0/23',
-            '-m',
-            'conntrack',
-            '--ctstate',
-            'ESTABLISHED,RELATED',
-            '-j',
-            'ACCEPT',
-          ]
+        - - '-s'
+          - '10.231.204.0/23'
+          - '-m'
+          - 'conntrack'
+          - '--ctstate'
+          - 'ESTABLISHED,RELATED'
+          - '-j'
+          - 'ACCEPT'
         - ['-s', '10.231.204.0/23', '-j', 'DROP']
       changed_when: false
 
@@ -92,32 +88,28 @@
         - chain: INPUT
           pos: 1
           args:
-            [
-              '-i',
-              'br-mailspool',
-              '-m',
-              'conntrack',
-              '--ctstate',
-              'ESTABLISHED,RELATED',
-              '-j',
-              'ACCEPT',
-            ]
+            - '-i'
+            - 'br-mailspool'
+            - '-m'
+            - 'conntrack'
+            - '--ctstate'
+            - 'ESTABLISHED,RELATED'
+            - '-j'
+            - 'ACCEPT'
         - chain: INPUT
           pos: 2
           args: ['-i', 'br-mailspool', '-j', 'DROP']
         - chain: INPUT
           pos: 3
           args:
-            [
-              '-s',
-              '10.231.204.0/23',
-              '-m',
-              'conntrack',
-              '--ctstate',
-              'ESTABLISHED,RELATED',
-              '-j',
-              'ACCEPT',
-            ]
+            - '-s'
+            - '10.231.204.0/23'
+            - '-m'
+            - 'conntrack'
+            - '--ctstate'
+            - 'ESTABLISHED,RELATED'
+            - '-j'
+            - 'ACCEPT'
         - chain: INPUT
           pos: 4
           args: ['-s', '10.231.204.0/23', '-j', 'DROP']
@@ -245,13 +237,11 @@
     - name: Read how the spool's last start ended
       ansible.builtin.command:
         argv:
-          [
-            systemctl,
-            show,
-            '--property=Result',
-            '--value',
-            branchleft-compose@mail-spool-for-all-tenant-sites.service,
-          ]
+          - systemctl
+          - show
+          - '--property=Result'
+          - '--value'
+          - branchleft-compose@mail-spool-for-all-tenant-sites.service
       changed_when: false
       register: tenant_mail_spool_policy_case_result
 

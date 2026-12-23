@@ -122,27 +122,23 @@
       ansible.builtin.command:
         argv: "{{ ['iptables', '-w', '-A', 'INPUT'] + item }}"
       loop:
-        - [
-            '-i',
-            'br-mailspool',
-            '-m',
-            'conntrack',
-            '--ctstate',
-            'ESTABLISHED,RELATED',
-            '-j',
-            'ACCEPT',
-          ]
+        - - '-i'
+          - 'br-mailspool'
+          - '-m'
+          - 'conntrack'
+          - '--ctstate'
+          - 'ESTABLISHED,RELATED'
+          - '-j'
+          - 'ACCEPT'
         - ['-i', 'br-mailspool', '-j', 'DROP']
-        - [
-            '-s',
-            '10.231.204.0/23',
-            '-m',
-            'conntrack',
-            '--ctstate',
-            'ESTABLISHED,RELATED',
-            '-j',
-            'ACCEPT',
-          ]
+        - - '-s'
+          - '10.231.204.0/23'
+          - '-m'
+          - 'conntrack'
+          - '--ctstate'
+          - 'ESTABLISHED,RELATED'
+          - '-j'
+          - 'ACCEPT'
         - ['-s', '10.231.204.0/23', '-j', 'DROP']
       changed_when: true
 

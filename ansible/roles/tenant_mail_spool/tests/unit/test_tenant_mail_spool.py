@@ -207,8 +207,16 @@ def _task(text: str, name: str) -> str:
 class RetireStopsTheContainer(unittest.TestCase):
     def test_the_container_is_stopped_by_its_name_whatever_the_unit_state(self) -> None:
         stop = _task(RETIRE.read_text(), STOP_TASK)
-        self.assertIn("stop, '-t', '{{ tenant_mail_spool_stop_timeout }}'", stop)
-        self.assertIn("'{{ tenant_mail_spool_container }}'", stop)
+        self.assertEqual(
+            yaml.safe_load(stop)[0]["ansible.builtin.command"]["argv"],
+            [
+                "{{ tenant_mail_spool_docker }}",
+                "stop",
+                "-t",
+                "{{ tenant_mail_spool_stop_timeout }}",
+                "{{ tenant_mail_spool_container }}",
+            ],
+        )
         self.assertNotIn("ActiveState", stop)
         self.assertNotIn("UnitFileState", stop)
 
