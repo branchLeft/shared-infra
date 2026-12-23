@@ -583,6 +583,38 @@
 - name: Take and prove a database copy before a sign-in service version change is delivered
   ansible.builtin.include_tasks: _version_copy.yml
 
+# The version list is written immediately before the compose files are delivered, once the copy is proven, and only for
+# a version change. It is not in the delivery block: a failure after this point leaves the list in place, because the
+# new compose file may be on disk and could start at any time (tasks/_version_undo.yml may later put it back).
+- name: Make the directory the version hold lives in
+  ansible.builtin.file:
+    path: '{{ control_plane_version_hold_marker | ansible.builtin.dirname }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when:
+    - control_plane_version_copy_needed | ansible.builtin.bool
+    - not ansible_check_mode
+    - not (control_plane_previous_version_proven_on_changed_database | ansible.builtin.bool)
+    - control_plane_version_copy_stamp | default('') | length > 0
+    - control_plane_hold_marker_additions | length > 0
+
+- name: Add the running version to the version hold, before the compose files are delivered
+  ansible.builtin.copy:
+    content: '{{ (control_plane_hold_marker_additions | join(control_plane_newline)) ~ control_plane_newline }}'
+    dest: '{{ control_plane_version_hold_marker }}'
+    owner: root
+    group: root
+    mode: '0600'
+  register: control_plane_hold_marker_write
+  when:
+    - control_plane_version_copy_needed | ansible.builtin.bool
+    - not ansible_check_mode
+    - not (control_plane_previous_version_proven_on_changed_database | ansible.builtin.bool)
+    - control_plane_version_copy_stamp | default('') | length > 0
+    - control_plane_hold_marker_additions | length > 0
+
 # The diff is not shown (ANS-16): the compose files
 # set environment variables named like passwords from other variables, and the plan's secret
 # scan would withhold the whole plan of the host over them. They hold no secret value. The
@@ -891,38 +923,6 @@
 # block never reaches the rescue (README).
 - name: Deliver the access rules, and undo the delivery if a step after it fails
   block:
-    # The version list is written first in this block, before any start, once the copy is proven
-    # (tasks/_version_copy.yml). A failure in this block reaches the rescue, which puts the list back as it was before
-    # this run when no start was made, or the new version never started (tasks/_version_undo.yml).
-    - name: Make the directory the version hold lives in
-      ansible.builtin.file:
-        path: '{{ control_plane_version_hold_marker | ansible.builtin.dirname }}'
-        state: directory
-        owner: root
-        group: root
-        mode: '0755'
-      when:
-        - control_plane_version_copy_needed | ansible.builtin.bool
-        - not ansible_check_mode
-        - not (control_plane_previous_version_proven_on_changed_database | ansible.builtin.bool)
-        - control_plane_version_copy_stamp | default('') | length > 0
-        - control_plane_hold_marker_additions | length > 0
-
-    - name: Add the running version to the version hold, before anything is delivered
-      ansible.builtin.copy:
-        content: '{{ (control_plane_hold_marker_additions | join(control_plane_newline)) ~ control_plane_newline }}'
-        dest: '{{ control_plane_version_hold_marker }}'
-        owner: root
-        group: root
-        mode: '0600'
-      register: control_plane_hold_marker_write
-      when:
-        - control_plane_version_copy_needed | ansible.builtin.bool
-        - not ansible_check_mode
-        - not (control_plane_previous_version_proven_on_changed_database | ansible.builtin.bool)
-        - control_plane_version_copy_stamp | default('') | length > 0
-        - control_plane_hold_marker_additions | length > 0
-
     # The backup is a file beside the rules in the mounted directory, which the server never
     # reads (it reads the one file it is told to). It exists only when this run changed the
     # rules, and the last task of the block removes it, so a run that changes nothing makes no
@@ -1174,6 +1174,28 @@
         label: '{{ item.dest }}'
       diff: false
       when: control_plane_stack_start_failed | ansible.builtin.bool
+
+    # The version list goes back only now, after the earlier compose files are back on disk: a list put back first
+    # would let a restart of the new compose file start the new version on a list that no longer holds it. Only when
+    # the new version's container is seen never to have started (tasks/_version_undo.yml decides; unknown keeps it).
+    - name: Put the version list back as it was before this run
+      ansible.builtin.copy:
+        content: '{{ control_plane_hold_marker_before_text }}'
+        dest: '{{ control_plane_version_hold_marker }}'
+        owner: root
+        group: root
+        mode: '0600'
+      when:
+        - control_plane_hold_marker_restore | ansible.builtin.bool
+        - control_plane_hold_marker_before_present | ansible.builtin.bool
+
+    - name: Remove the version list, which was not there before this run
+      ansible.builtin.file:
+        path: '{{ control_plane_version_hold_marker }}'
+        state: absent
+      when:
+        - control_plane_hold_marker_restore | ansible.builtin.bool
+        - not (control_plane_hold_marker_before_present | ansible.builtin.bool)
 
     # Reached by a failed copy as well as by a failed step after it. The register holds a
     # backup only when the copy changed the rules and there were rules to keep.

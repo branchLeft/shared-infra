@@ -20,11 +20,12 @@
 
 # The version hold is a list of versions that must not start on the changed database: one digest per line. Each line is
 # the version that was running before a sign-in version change whose start has not yet been seen healthy. It is written
-# first in the delivery block (tasks/main.yml), before any start, and no listed line is dropped. The one rule: refuse
+# in tasks/main.yml immediately before the compose files are delivered, and no listed line is dropped. The one rule: refuse
 # while the list holds the pin now in the compose file, unless control_plane_previous_version_proven_on_changed_database
 # is true. A marker that exists but holds no readable digest refuses every pin. A newer pin, or the same new pin again,
 # may go ahead, so a fix forward needs no restore. The list is cleared in tasks/main.yml (the new version started
-# healthy), and put back as it was before the run, or removed, in tasks/_version_undo.yml (no start reached the database).
+# healthy). When the new version's container never started, tasks/main.yml's rescue puts the list back as it was before
+# the run, after the earlier compose files are back on disk, or removes it when there was none (tasks/_version_undo.yml).
 - name: Look at the version hold marker before anything is delivered
   ansible.builtin.stat:
     path: '{{ control_plane_version_hold_marker }}'

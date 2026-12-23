@@ -113,35 +113,15 @@
     - control_plane_undo_held | ansible.builtin.bool
     - (control_plane_hba_delivery | default({})).backup_file | default('', true) | length > 0
 
-# The version list goes back to exactly what it was before this run when no start reached the database: this run wrote
-# it and made no start, or the new version's container is seen never to have started. A list that was there before
-# is put back as it was, and a list that was not there before is removed. "Unknown" is not "never started": it stays.
+# Decides whether the version list goes back to what it was before this run. The rescue in tasks/main.yml does the
+# putting back, after the earlier compose files are back on disk. Only a write this run made, and a new version whose
+# container is seen never to have started, qualify: the database is then unchanged. "Unknown" is not "never started".
 - name: Work out whether the version list must go back to what it was before this run
   ansible.builtin.set_fact:
     control_plane_hold_marker_restore: >-
       {{ (control_plane_hold_marker_write.changed | default(false) | ansible.builtin.bool)
-         and ((control_plane_wrapper_start.rc is not defined)
-              or ((control_plane_undo_candidate | ansible.builtin.bool)
-                  and control_plane_zitadel_start_state == 'never')) }}
-
-- name: Put the version list back as it was before this run
-  ansible.builtin.copy:
-    content: '{{ control_plane_hold_marker_before_text }}'
-    dest: '{{ control_plane_version_hold_marker }}'
-    owner: root
-    group: root
-    mode: '0600'
-  when:
-    - control_plane_hold_marker_restore | ansible.builtin.bool
-    - control_plane_hold_marker_before_present | ansible.builtin.bool
-
-- name: Remove the version list, which was not there before this run
-  ansible.builtin.file:
-    path: '{{ control_plane_version_hold_marker }}'
-    state: absent
-  when:
-    - control_plane_hold_marker_restore | ansible.builtin.bool
-    - not (control_plane_hold_marker_before_present | ansible.builtin.bool)
+         and (control_plane_undo_candidate | ansible.builtin.bool)
+         and control_plane_zitadel_start_state == 'never' }}
 
 # The message names the stamp of the copy and the way back, and no command or path. The steps are in the private runbook.
 - name: Hold the change and end the run red, with the sign-in service down and the database up

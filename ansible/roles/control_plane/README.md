@@ -211,12 +211,13 @@ and the rehearsal in ghost-platform (pull request 1689) runs the same ones.
 
 **The version hold.** `control_plane_version_hold_marker` (`/var/lib/branchleft/control-plane/version-hold`) lists, one
 digest per line, versions that must not start on the changed database. The role writes the running version into it
-first in the delivery block, before any start, and keeps every line already there. While the list holds the pin now in
-the compose file, the apply stops before anything is delivered. A newer pin, or the same new pin again, is allowed, so
-a fix forward needs no restore. A marker that exists but holds no readable digest refuses every pin. When no start
-reached the database (a failure before the start, or the new version's container never started), the list goes back
-to exactly what it was before the run, or is removed if there was none. It is cleared once the new version has started
-healthy. An unknown state keeps it. The private runbook clears this hold, and the switch
+immediately before the compose files are delivered, once the copy is proven, and keeps every line already there. While
+the list holds the pin now in the compose file, the apply stops before anything is delivered. A newer pin, or the same
+new pin again, is allowed, so a fix forward needs no restore. A marker that exists but holds no readable digest refuses
+every pin. A failure after the write and before the start keeps the list: the new compose file may already be on disk.
+When the new version's container is seen never to have started, the rescue first puts the earlier compose files back,
+then the list goes back to exactly what it was before the run, or is removed if there was none. It is cleared once the
+new version has started healthy. An unknown state keeps it. The private runbook clears this hold, and the switch
 `control_plane_previous_version_proven_on_changed_database` lifts the refusal once it is true.
 
 **The first apply after the directory mount ships** is the one that recreates the `db`

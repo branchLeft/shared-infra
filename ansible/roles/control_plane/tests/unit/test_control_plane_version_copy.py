@@ -66,7 +66,7 @@ LIST_MARKER = "Take the versions the version hold lists, one digest per line"
 REFUSE_HELD = "Refuse a sign-in version change while the version hold lists the pin"
 ADDITIONS = "Work out the versions the version hold lists after this change"
 MARKER_DIR = "Make the directory the version hold lives in"
-WRITE_MARKER = "Add the running version to the version hold, before anything is delivered"
+WRITE_MARKER = "Add the running version to the version hold, before the compose files are delivered"
 RESTORE_FACT = "Work out whether the version list must go back to what it was before this run"
 PUT_BACK = "Put the version list back as it was before this run"
 REMOVE_NEW = "Remove the version list, which was not there before this run"
@@ -156,8 +156,10 @@ class IncludeOrderTests(unittest.TestCase):
     ) -> None:
         names = [str(task.get("name")) for task in _tasks(TASKS)]
         deliver = names.index(DELIVER_COMPOSE)
-        self.assertEqual(names[deliver - 1], INCLUDE_COPY)
-        include = _tasks(TASKS)[deliver - 1]
+        # The version list is written just before the compose files are delivered, after the copy.
+        self.assertEqual(names[deliver - 1], WRITE_MARKER)
+        self.assertEqual(names[deliver - 3], INCLUDE_COPY)
+        include = _tasks(TASKS)[deliver - 3]
         self.assertEqual(include["ansible.builtin.include_tasks"], "_version_copy.yml")
 
     def test_the_undo_is_held_first_in_the_rescue_and_before_the_put_back(self) -> None:
@@ -664,6 +666,9 @@ class VersionHoldTests(unittest.TestCase):
         self.additions_template = _fact(self.copy[ADDITIONS], "control_plane_hold_marker_additions")
         self.refuse_expression = self._refuse_expression()
         self.snapshot = self.copy[SNAPSHOT]
+        self.top = _by_name(_tasks(TASKS))
+        self.rescue_tasks = _by_name(_tasks(TASKS))[DELIVERY_BLOCK]["rescue"]
+        self.rescue = _by_name(self.rescue_tasks)
         self.restore_expression = _fact(
             self.undo[RESTORE_FACT], "control_plane_hold_marker_restore"
         )
@@ -780,25 +785,22 @@ class VersionHoldTests(unittest.TestCase):
         )
         return present == "True", text
 
-    def _restore(
-        self, *, changed: bool, wrapper: dict[str, int], candidate: bool, state: str
-    ) -> bool:
+    def _restore(self, *, changed: bool, candidate: bool, state: str) -> bool:
         return _true(
             self.restore_expression,
             control_plane_hold_marker_write={"changed": changed},
-            control_plane_wrapper_start=wrapper,
             control_plane_undo_candidate=candidate,
             control_plane_zitadel_start_state=state,
         )
 
     def _put_back(self, before_text: str) -> str:
         return _render_raw(
-            _value(self.undo[PUT_BACK], "ansible.builtin.copy", "content"),
+            _value(self.rescue[PUT_BACK], "ansible.builtin.copy", "content"),
             control_plane_hold_marker_before_text=before_text,
         )
 
     def test_the_marker_file_holds_one_digest_per_line(self) -> None:
-        write = self.main[WRITE_MARKER]
+        write = self.top[WRITE_MARKER]
         content = _value(write, "ansible.builtin.copy", "content")
         newline = _vars()["control_plane_newline"]
         self.assertEqual(newline, "\n")
@@ -817,17 +819,18 @@ class VersionHoldTests(unittest.TestCase):
             DIGEST_OLD,
         )
 
-    def test_the_write_is_first_in_the_delivery_block_and_before_the_first_delivery(self) -> None:
-        names = [str(task.get("name")) for task in self.main_block]
-        self.assertEqual(names.index(MARKER_DIR), 0)
-        self.assertEqual(names.index(WRITE_MARKER), 1)
-        self.assertLess(names.index(WRITE_MARKER), names.index(DELIVER_HBA))
+    def test_the_write_comes_after_the_copy_and_before_the_first_compose_delivery(self) -> None:
+        names = [str(task.get("name")) for task in _tasks(TASKS)]
+        self.assertLess(names.index(INCLUDE_COPY), names.index(MARKER_DIR))
+        self.assertLess(names.index(MARKER_DIR), names.index(WRITE_MARKER))
+        self.assertLess(names.index(WRITE_MARKER), names.index(DELIVER_COMPOSE))
+        self.assertNotIn(WRITE_MARKER, [str(task.get("name")) for task in self.main_block])
         self.assertNotIn(WRITE_MARKER, [str(task.get("name")) for task in self.copy_tasks])
 
     def test_the_write_is_made_only_for_a_version_change_with_a_proof_and_the_switch_off(
         self,
     ) -> None:
-        write = self.main[WRITE_MARKER]
+        write = self.top[WRITE_MARKER]
         ok = {
             "control_plane_version_copy_needed": True,
             "ansible_check_mode": False,
@@ -844,7 +847,7 @@ class VersionHoldTests(unittest.TestCase):
         self.assertFalse(_when_true(write, **{**ok, "control_plane_version_copy_stamp": ""}))
 
     def test_the_directory_of_the_marker_is_made_before_it_is_written(self) -> None:
-        directory = self.main[MARKER_DIR]
+        directory = self.top[MARKER_DIR]
         self.assertEqual(_value(directory, "ansible.builtin.file", "state"), "directory")
 
     # --- what the list was before this run, and putting it back exactly ---
@@ -858,10 +861,8 @@ class VersionHoldTests(unittest.TestCase):
     def test_a_first_hold_that_never_started_leaves_no_file(self) -> None:
         present, _text = self._before(exists=False, content=None)
         self.assertFalse(present)
-        self.assertTrue(
-            self._restore(changed=True, wrapper={"rc": 1}, candidate=True, state="never")
-        )
-        remove = self.undo[REMOVE_NEW]
+        self.assertTrue(self._restore(changed=True, candidate=True, state="never"))
+        remove = self.rescue[REMOVE_NEW]
         self.assertEqual(_value(remove, "ansible.builtin.file", "state"), "absent")
         self.assertEqual(
             _value(remove, "ansible.builtin.file", "path"),
@@ -872,43 +873,38 @@ class VersionHoldTests(unittest.TestCase):
             "control_plane_hold_marker_before_present": False,
         }
         self.assertTrue(_when_true(remove, **restore_flag))
-        self.assertFalse(_when_true(self.undo[PUT_BACK], **restore_flag))
+        self.assertFalse(_when_true(self.rescue[PUT_BACK], **restore_flag))
 
-    def test_a_failure_right_after_the_write_puts_the_earlier_list_back(self) -> None:
-        # The failure comes after the write and before any start: the wrapper never ran.
-        present, text = self._before(exists=True, content=f"{DIGEST_OLD}\n")
-        self.assertTrue(self._restore(changed=True, wrapper={}, candidate=False, state="never"))
-        restore_flag = {
-            "control_plane_hold_marker_restore": True,
-            "control_plane_hold_marker_before_present": True,
-        }
-        self.assertTrue(_when_true(self.undo[PUT_BACK], **restore_flag))
-        self.assertFalse(_when_true(self.undo[REMOVE_NEW], **restore_flag))
-        self.assertEqual(self._put_back(text), f"{DIGEST_OLD}\n")
-        self.assertTrue(present)
+    def test_a_failure_between_the_write_and_the_block_keeps_the_hold(self) -> None:
+        # Nothing between the write and the delivery block has a rescue, so no undo runs. The new
+        # compose file may already be on disk, so the list keeps the running version.
+        tasks = _tasks(TASKS)
+        names = [str(task.get("name")) for task in tasks]
+        between = tasks[names.index(WRITE_MARKER) + 1 : names.index(DELIVERY_BLOCK)]
+        self.assertIn(DELIVER_COMPOSE, [str(task.get("name")) for task in between])
+        self.assertFalse(any("rescue" in task for task in between))
+        self.assertFalse(self._restore(changed=True, candidate=False, state="never"))
+        self.assertEqual(self._additions([], DIGEST_OLD), [DIGEST_OLD])
 
-    def test_the_restore_is_made_only_when_no_start_reached_the_database(self) -> None:
-        cases: tuple[tuple[str, bool, dict[str, int], bool, str, bool], ...] = (
-            ("write not made", False, {}, False, "never", False),
-            ("no start, wrapper never ran", True, {}, False, "never", True),
-            (
-                "started and the new version is seen running",
-                True,
-                {"rc": 0},
-                True,
-                "started",
-                False,
-            ),
-            ("new version never started", True, {"rc": 1}, True, "never", True),
-            ("state unknown: kept", True, {"rc": 1}, True, "unknown", False),
-            ("new version started, the start failed", True, {"rc": 1}, True, "started", False),
+    def test_the_list_goes_back_only_after_the_earlier_compose_files_are_back_in_place(
+        self,
+    ) -> None:
+        names = [str(task.get("name")) for task in self.rescue_tasks]
+        self.assertLess(names.index(KEPT_BACK), names.index(PUT_BACK))
+        self.assertLess(names.index(KEPT_BACK), names.index(REMOVE_NEW))
+
+    def test_the_restore_is_made_only_when_the_new_version_never_started(self) -> None:
+        cases: tuple[tuple[str, bool, bool, str, bool], ...] = (
+            ("write not made", False, True, "never", False),
+            ("no start, so the compose file may be on disk", True, False, "never", False),
+            ("the new version is seen running", True, True, "started", False),
+            ("the new version never started", True, True, "never", True),
+            ("state unknown: kept", True, True, "unknown", False),
         )
-        for label, changed, wrapper, candidate, state, expected in cases:
+        for label, changed, candidate, state, expected in cases:
             with self.subTest(label):
                 self.assertIs(
-                    self._restore(
-                        changed=changed, wrapper=wrapper, candidate=candidate, state=state
-                    ),
+                    self._restore(changed=changed, candidate=candidate, state=state),
                     expected,
                 )
 
@@ -918,9 +914,7 @@ class VersionHoldTests(unittest.TestCase):
         # Step 1: the new version (NEW1) is held. No list was there before; the old version (OLD)
         # was running. NEW1's start reached the database, so the list stays as the write left it.
         self.assertEqual(self._additions([], DIGEST_OLD), [DIGEST_OLD])
-        self.assertFalse(
-            self._restore(changed=True, wrapper={"rc": 1}, candidate=True, state="started")
-        )
+        self.assertFalse(self._restore(changed=True, candidate=True, state="started"))
         self.assertTrue(self._refused(content=f"{DIGEST_OLD}\n", pinned=DIGEST_OLD, proven=False))
         # Step 2: a newer pin (NEW2) is applied. The list before this run is [OLD]; NEW1 is running.
         # The write adds NEW1, so the list is [OLD, NEW1], and NEW2's container never starts.
@@ -929,9 +923,7 @@ class VersionHoldTests(unittest.TestCase):
         self.assertEqual(
             self._additions(self._listed(f"{DIGEST_OLD}\n"), DIGEST_NEW), [DIGEST_OLD, DIGEST_NEW]
         )
-        self.assertTrue(
-            self._restore(changed=True, wrapper={"rc": 1}, candidate=True, state="never")
-        )
+        self.assertTrue(self._restore(changed=True, candidate=True, state="never"))
         # The list goes back to exactly [OLD], and a revert to OLD is refused, not allowed.
         restored = self._put_back(before_text)
         self.assertEqual(restored, f"{DIGEST_OLD}\n")
