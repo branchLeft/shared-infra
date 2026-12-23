@@ -92,6 +92,11 @@ ROUTER_PROGRAM = SLOT_PROGRAMS / "health_router.py"
 
 # The three files of the repository the estate is read from, as vars/main.yml names the texts, and
 # the fields of the estate read from them or from the drain list. Each is read, never typed.
+SOURCE_PATHS = (
+    "control_plane_lifecycle_broker_env_path",
+    "control_plane_lifecycle_slot_program_path",
+    "control_plane_lifecycle_router_program_path",
+)
 SOURCE_TEXTS = (
     "control_plane_lifecycle_broker_env_text",
     "control_plane_lifecycle_slot_program_text",
@@ -186,7 +191,7 @@ def _derived_estate(
         "demo_lifecycle_image_digest": DIGEST,
         "control_plane_lifecycle_demo_hosts": [DEMO_HOST] if hosts is None else hosts,
     }
-    for key in SOURCE_TEXTS:
+    for key in (*SOURCE_PATHS, *SOURCE_TEXTS):
         merged[key] = environment.from_string(str(written[key])).render(**merged).strip()
     estate = _render_native(written["control_plane_lifecycle_estate"], merged, environment)
     return dict(_mapping(estate))

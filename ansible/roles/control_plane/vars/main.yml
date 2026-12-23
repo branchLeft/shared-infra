@@ -442,12 +442,17 @@ control_plane_lifecycle_estate_image_pattern: '\A[A-Za-z0-9./-]+@sha256:[0-9a-f]
 # the host tags a loaded slot image under. The demo host's address is the one the mail collector
 # dials to drain it. The digest is the one input: the image changes with each release, so it is a
 # pin, like the control plane's own.
+# Each path has a name of its own, set to a literal: ansible/checks/risk_class.py follows such a name, so
+# a change to one of these files counts as a change to this host.
+control_plane_lifecycle_broker_env_path: '{{ role_path }}/../broker_deploy/templates/broker.env.j2'
+control_plane_lifecycle_slot_program_path: '{{ role_path }}/../demo1_build/files/ghost-platform/demo-host/provision/branchleft_slot.py'
+control_plane_lifecycle_router_program_path: '{{ role_path }}/../demo1_build/files/ghost-platform/demo-host/provision/health_router.py'
 control_plane_lifecycle_broker_env_text: >-
-  {{ lookup('ansible.builtin.file', role_path ~ '/../broker_deploy/templates/broker.env.j2') }}
+  {{ lookup('ansible.builtin.file', control_plane_lifecycle_broker_env_path) }}
 control_plane_lifecycle_slot_program_text: >-
-  {{ lookup('ansible.builtin.file', role_path ~ '/../demo1_build/files/ghost-platform/demo-host/provision/branchleft_slot.py') }}
+  {{ lookup('ansible.builtin.file', control_plane_lifecycle_slot_program_path) }}
 control_plane_lifecycle_router_program_text: >-
-  {{ lookup('ansible.builtin.file', role_path ~ '/../demo1_build/files/ghost-platform/demo-host/provision/health_router.py') }}
+  {{ lookup('ansible.builtin.file', control_plane_lifecycle_router_program_path) }}
 
 # The hosts of kind demo in the collector's drain list. Absent or empty is none.
 control_plane_lifecycle_demo_hosts: >-
