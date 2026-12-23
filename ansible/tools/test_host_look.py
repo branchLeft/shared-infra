@@ -6294,6 +6294,17 @@ class IdentityCheckTests(unittest.TestCase):
         for paths in look.FACT_FILES.values():
             self.assertFalse([path for path in paths if path.endswith(".pat")])
 
+    def test_the_trial_mail_list_is_looked_at_where_the_role_writes_it(self) -> None:
+        settings = (ROOT / "ansible/roles/control_plane/vars/main.yml").read_text(encoding="utf-8")
+        self.assertIn(
+            "control_plane_lifecycle_config_dir: /etc/branchleft/demo-lifecycle\n", settings
+        )
+        self.assertIn("'{{ control_plane_lifecycle_config_dir }}/arrival-accounts'\n", settings)
+        path = "/etc/branchleft/demo-lifecycle/arrival-accounts"
+        self.assertEqual(dict(look.SECRET_STAT_FILES)["demo_lifecycle_mail_list"], path)
+        for paths in look.FACT_FILES.values():
+            self.assertNotIn(path, paths)
+
 
 def _backup_fields(metrics: tuple[str, str], now: float) -> dict[str, str]:
     out = look.Out(look.SCHEMAS["backup-status"])

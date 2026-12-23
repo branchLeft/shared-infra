@@ -518,6 +518,8 @@ control_plane_lifecycle_estate:
 # The environment file. No secret: the paths are where the unit mounts each file inside the container,
 # and the values are the inputs. One of them is the owner's own address, so the file is root's alone.
 # Slot 0 is left alone: a demo started by hand runs there, the portal does not know it, and the broker would answer 409.
+# So the worker has five places, while the portal admits six trials at once (SLOT_COUNT): a sixth waits,
+# claimed, until a place is free. The worker's program takes only the numbers 0 to 5.
 control_plane_lifecycle_env_text: |
   # Written by the control_plane role. Public values only; nothing here is a secret.
   LIFECYCLE_DATABASE_URL_FILE=/run/lifecycle/database-url

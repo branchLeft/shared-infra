@@ -469,6 +469,8 @@ SECRET_STAT_FILES: Final[tuple[tuple[str, str], ...]] = (
         "control_plane_signin_token",
         "/var/lib/branchleft/control-plane/zitadel-state/reconciler.pat",
     ),  # ops1
+    # ops1: whom the demo lifecycle worker may send trial mail; written by the control_plane role
+    ("demo_lifecycle_mail_list", "/etc/branchleft/demo-lifecycle/arrival-accounts"),  # ops1
 )
 SECRET_STAT_PATHS: Final[frozenset[str]] = frozenset(path for _slug, path in SECRET_STAT_FILES)
 # The only directories a digested file may sit in, and the file names never digested whatever the
