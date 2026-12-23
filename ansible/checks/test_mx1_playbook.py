@@ -49,9 +49,9 @@ class Mx1Playbook(unittest.TestCase):
     def test_host_roles_lists_the_same_five(self) -> None:
         self.assertEqual(_host_roles()["mx1"], MX1_ROLES)
 
-    def test_mail_reconcilers_is_the_last_role_so_its_zone_refusal_stops_no_other_role(self) -> None:
-        # The zone check refuses by design. Every role after mail_reconcilers would be stopped by it,
-        # so the abuse-report page, which only needs mx1_stack, must come before it.
+    def test_mail_reconcilers_is_last_so_its_zone_refusal_stops_no_role(self) -> None:
+        # The zone check refuses by design. Every role after mail_reconcilers would be stopped by
+        # it, so the abuse-report page, which only needs mx1_stack, must come before it.
         self.assertEqual(_applied_after_the_pull_roles()[-1], "mail_reconcilers")
         self.assertEqual(_host_roles()["mx1"][-1], "mail_reconcilers")
         self.assertEqual(MX1_ROLES[-1], "mail_reconcilers")

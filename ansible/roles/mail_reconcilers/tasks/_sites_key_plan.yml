@@ -39,13 +39,17 @@
 # Exit 0 with the one record: the same three checks and the same DNS line as a real run.
 - name: Check the sites_key answer and print the one DNS line
   ansible.builtin.import_tasks: _sites_key_answer.yml
-  when: mail_reconcilers_plan_ready and mail_reconcilers_run.rc == 0 and mail_reconcilers_run.stdout is match('(?s)\\s*\\{.*\\}\\s*\\Z') and (mail_reconcilers_run.stdout | from_json).records | length == 1
+  when: >-
+    mail_reconcilers_plan_ready and mail_reconcilers_run.rc == 0 and mail_reconcilers_run.stdout is match('(?s)\\s*\\{.*\\}\\s*\\Z') and
+    (mail_reconcilers_run.stdout | from_json).records | length == 1
 
 # Exit 0 with no record and changed: the key is absent. The plan must not read as "no changes".
 - name: Say what a real run would make
   ansible.builtin.debug:
     msg: 'sites_key: a real run would make the sites sending domain and its DKIM key, and print the DNS line to publish.'
-  when: mail_reconcilers_plan_ready and mail_reconcilers_run.rc == 0 and mail_reconcilers_run.stdout is match('(?s)\\s*\\{.*\\}\\s*\\Z') and (mail_reconcilers_run.stdout | from_json).records | length == 0 and (mail_reconcilers_run.stdout | from_json).changed is sameas true
+  when: >-
+    mail_reconcilers_plan_ready and mail_reconcilers_run.rc == 0 and mail_reconcilers_run.stdout is match('(?s)\\s*\\{.*\\}\\s*\\Z') and
+    (mail_reconcilers_run.stdout | from_json).records | length == 0 and (mail_reconcilers_run.stdout | from_json).changed is sameas true
 
 # Runs nothing (/bin/true): it reports the change a real run would make, so the plan is not read as
 # no changes. It carries the program's environment and no_log, as every task that runs a program does.
@@ -57,7 +61,9 @@
   failed_when: false
   check_mode: false
   no_log: true
-  when: mail_reconcilers_plan_ready and mail_reconcilers_run.rc == 0 and mail_reconcilers_run.stdout is match('(?s)\\s*\\{.*\\}\\s*\\Z') and (mail_reconcilers_run.stdout | from_json).records | length == 0 and (mail_reconcilers_run.stdout | from_json).changed is sameas true
+  when: >-
+    mail_reconcilers_plan_ready and mail_reconcilers_run.rc == 0 and mail_reconcilers_run.stdout is match('(?s)\\s*\\{.*\\}\\s*\\Z') and
+    (mail_reconcilers_run.stdout | from_json).records | length == 0 and (mail_reconcilers_run.stdout | from_json).changed is sameas true
 
 # Exit 2: the program refused. The plan fails, with the program's own refusal lines.
 - name: Refuse the plan when the program refused
@@ -90,4 +96,7 @@
 - name: Refuse an answer from the program that the plan does not understand
   ansible.builtin.fail:
     msg: 'REFUSED: the sites_key plan did not get an answer it understands (exit {{ mail_reconcilers_run.rc }}). Its output is withheld.'
-  when: mail_reconcilers_plan_ready and not (mail_reconcilers_run.rc in [1, 2] or (mail_reconcilers_run.rc == 0 and mail_reconcilers_run.stdout is match('(?s)\\s*\\{.*\\}\\s*\\Z') and ((mail_reconcilers_run.stdout | from_json).records | length == 1 or ((mail_reconcilers_run.stdout | from_json).records | length == 0 and (mail_reconcilers_run.stdout | from_json).changed is sameas true))))
+  when: >-
+    mail_reconcilers_plan_ready and not (mail_reconcilers_run.rc in [1, 2] or (mail_reconcilers_run.rc == 0 and mail_reconcilers_run.stdout is
+    match('(?s)\\s*\\{.*\\}\\s*\\Z') and ((mail_reconcilers_run.stdout | from_json).records | length == 1 or ((mail_reconcilers_run.stdout |
+    from_json).records | length == 0 and (mail_reconcilers_run.stdout | from_json).changed is sameas true))))

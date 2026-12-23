@@ -144,12 +144,15 @@ mail_reconcilers_program_environment:
 
 # The lines of a program's output a failed step may show: its prefix, then one of its own
 # refusal words. An API failure line (which echoes the error body) matches none of these.
-mail_reconcilers_refusal_line_pattern: '^([a-z_]+: (REFUSED, nothing written|WARNING --|DRY RUN, nothing written)|provision_sending_domain: (refused, nothing written: |could not reach the Stalwart API ))'
+mail_reconcilers_refusal_line_pattern: >-
+  ^([a-z_]+: (REFUSED, nothing written|WARNING --|DRY RUN, nothing written)|provision_sending_domain: (refused, nothing written: |could not reach the
+  Stalwart API ))
 
 # The lines of the collector's real run that report a write, including a restart that finishes an
 # earlier run's changes (the restart alone changes Stalwart). Any one of them makes the step changed;
 # a repeat run prints none of them and reports no change. A unit test holds each to the program's text.
-mail_reconcilers_collector_write_pattern: '(?m)^provision_collector_submission_credential: (set |created the account |created the credential |restarted stalwart to finish )'
+mail_reconcilers_collector_write_pattern: >-
+  (?m)^provision_collector_submission_credential: (set |created the account |created the credential |restarted stalwart to finish )
 
 # The sites_key step's one sending domain and its one DKIM selector: constants, so no input
 # can change them. The record it shows is held whole: the name exactly, the type, and a value

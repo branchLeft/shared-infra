@@ -42,10 +42,13 @@
         DkimSignature:
           k4: { id: k4, '@type': Dkim1RsaSha256, domainId: d4, selector: bl, stage: active, publicKey: THROWAWAYPUBLICHALF0123456789abcdefABCDEF }
         SenderAuth:
-          singleton: { id: singleton, dkimSignDomain: { match: { '0': { if: 'is_local_domain(sender_domain) && !is_empty(authenticated_as)', then: sender_domain } }, else: 'false' } }
+          singleton:
+            id: singleton
+            dkimSignDomain: { match: { '0': { if: 'is_local_domain(sender_domain) && !is_empty(authenticated_as)', then: sender_domain } }, else: 'false' }
       sites:
         Domain: { d3: { id: d3, name: sites.publicpress.co.uk, dkimManagement: { '@type': Manual } } }
-        DkimSignature: { k3: { id: k3, '@type': Dkim1RsaSha256, domainId: d3, selector: bl, stage: active, publicKey: THROWAWAYPUBLICHALF0123456789abcdefABCDEF } }
+        DkimSignature:
+          k3: { id: k3, '@type': Dkim1RsaSha256, domainId: d3, selector: bl, stage: active, publicKey: THROWAWAYPUBLICHALF0123456789abcdefABCDEF }
     verify_labels:
       website: info-website-submission
       blog: blog-ghost-smtp
@@ -386,8 +389,8 @@
 
         - name: Keep the first run's output and calls, the state it left, and the private key it sent
           ansible.builtin.set_fact:
-            sites_first_out: '{{ mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr }}'
-            sites_first_calls: '{{ mail_reconcilers_verify_calls }}'
+            mail_reconcilers_verify_sites_first_out: '{{ mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr }}'
+            mail_reconcilers_verify_sites_first_calls: '{{ mail_reconcilers_verify_calls }}'
           no_log: true
 
         - name: Look at the state the first run left
@@ -403,18 +406,20 @@
 
         - name: Hold one line of that private key as a needle
           ansible.builtin.set_fact:
-            verify_sites_needle: '{{ (mail_reconcilers_verify_sites_sent.content | ansible.builtin.b64decode).splitlines()[5] }}'
+            mail_reconcilers_verify_sites_needle: '{{ (mail_reconcilers_verify_sites_sent.content | ansible.builtin.b64decode).splitlines()[5] }}'
           no_log: true
 
         - name: Assert the first run made one domain and one key, and printed the one DNS line
           ansible.builtin.assert:
             that:
               - mail_reconcilers_verify_plain.rc == 0
-              - "sites_first_out is search('DNS LINE TO PUBLISH: ')"
-              - "sites_first_out | regex_findall('DNS LINE TO PUBLISH: ') | length == 1"
-              - verify_sites_line in sites_first_out
-              - sites_first_calls | map(attribute='jmap') | select('search', '/set$') | list == ['x:Domain/set', 'x:DkimSignature/set']
-              - (mail_reconcilers_verify_sites_state.content | ansible.builtin.b64decode | from_json).Domain.values() | selectattr('name', 'eq', 'sites.publicpress.co.uk') | list | length == 1
+              - "mail_reconcilers_verify_sites_first_out is search('DNS LINE TO PUBLISH: ')"
+              - "mail_reconcilers_verify_sites_first_out | regex_findall('DNS LINE TO PUBLISH: ') | length == 1"
+              - verify_sites_line in mail_reconcilers_verify_sites_first_out
+              - mail_reconcilers_verify_sites_first_calls | map(attribute='jmap') | select('search', '/set$') | list == ['x:Domain/set', 'x:DkimSignature/set']
+              - >-
+                (mail_reconcilers_verify_sites_state.content | ansible.builtin.b64decode | from_json).Domain.values() | selectattr('name', 'eq',
+                'sites.publicpress.co.uk') | list | length == 1
               - (mail_reconcilers_verify_sites_state.content | ansible.builtin.b64decode | from_json).DkimSignature | length == 1
             quiet: true
             fail_msg: The first sites_key run did not make one domain and one key, or did not print the one DNS line.
@@ -423,14 +428,14 @@
         - name: Assert the private key the program sent is in no output of the run
           ansible.builtin.assert:
             that:
-              - verify_sites_needle not in sites_first_out
+              - mail_reconcilers_verify_sites_needle not in mail_reconcilers_verify_sites_first_out
             quiet: true
             fail_msg: The private key the program sent appeared in the output of the run.
           no_log: true
 
         - name: Write the private key's needle to a file on the controller
           ansible.builtin.copy:
-            content: "{{ verify_sites_needle }}\n"
+            content: "{{ mail_reconcilers_verify_sites_needle }}\n"
             dest: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/sites_needle.txt"
             mode: '0600'
           delegate_to: localhost
@@ -476,7 +481,7 @@
               - "'failed=0' in mail_reconcilers_verify_plain.stdout"
               - "(mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr) | regex_findall('DNS LINE TO PUBLISH: ') | length == 1"
               - verify_sites_line in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)
-              - mail_reconcilers_verify_calls | length == (sites_first_calls | length) + 2
+              - mail_reconcilers_verify_calls | length == (mail_reconcilers_verify_sites_first_calls | length) + 2
               - mail_reconcilers_verify_calls | map(attribute='jmap') | select('search', '/set$') | list | length == 2
             quiet: true
             fail_msg: The second sites_key run changed something, wrote, or did not print the same DNS line.
@@ -725,7 +730,9 @@
             that:
               - mail_reconcilers_verify_plain.rc == 0
               - mail_reconcilers_verify_calls | length == 0
-              - "'sites_key: not read, because the program or the credential file is not in place yet' in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)"
+              - >-
+                'sites_key: not read, because the program or the credential file is not in place yet' in (mail_reconcilers_verify_plain.stdout ~
+                mail_reconcilers_verify_plain.stderr)
               - "'TASK [The sites signing key could not be read]' in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)"
               - "'changed=0' not in mail_reconcilers_verify_plain.stdout"
             quiet: true
