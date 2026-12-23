@@ -45,9 +45,10 @@ The role:
 
 ## Interface
 
-[`meta/argument_specs.yml`](meta/argument_specs.yml) declares nine inputs, and eight for the customer stack (see [the database switch](#the-database-switch)). Six of the nine are public values
+[`meta/argument_specs.yml`](meta/argument_specs.yml) declares eleven inputs, and eight for the customer stack (see [the database switch](#the-database-switch)). Eight of the eleven are public values
 that the owner sets in `ansible/owner_vars/ops1.yml`, a file only the owner merges: the bundle
-digest and URL, and the four pinned host keys. All six default to empty.
+digest and URL, the four pinned host keys, and the storage gateway's URL and CA certificate. All
+eight default to empty.
 
 The other three, the jump account names (`edge1_jump_user`, `edget_jump_user`) and the demo tenant's owner address (`demo_tenant_owner_email`, see "The controller's input files"), are **host inputs**:
 the account names are held out of this repository and every log, so they reach the role only through
@@ -65,6 +66,7 @@ owner seeds them with `seed_host_inputs.py` (see `ansible/tools/README.md`).
 | `demo_tenant_owner_email`                                                       | host input of ops1 (private inputs file, optional) | The address of the demo tenant's Ghost owner; never shown                                                                                                                                                                                     |
 | `edge1_host_key`, `edget_host_key`                                              | `owner_vars/ops1.yml`                              | Pinned ssh-ed25519 host key of each jump host                                                                                                                                                                                                 |
 | `app_t1_host_key`, `db_t1_host_key`                                             | `owner_vars/ops1.yml`                              | Pinned ssh-ed25519 host key of the tenant app and database hosts                                                                                                                                                                              |
+| `storage_gateway_url`, `storage_gateway_ca_certificate`                         | `owner_vars/ops1.yml`                              | Gateway admin origin and its public CA certificate. Both or neither                                                                                                                                                                           |
 | `customer_size`                                                                 | `defaults/main.yml`                                | Customer stack size: `small`, `standard` or `large`. Switch on only                                                                                                                                                                           |
 | `customer_database_host`, `customer_database_port`                              | `defaults/main.yml`                                | Tenants' database host (db-t1's address) and port (3306). Switch on only                                                                                                                                                                      |
 | `customer_s3_region`, `customer_s3_endpoint`                                    | `defaults/main.yml`                                | The media buckets' region and https endpoint (`hetzner/mediaBuckets.ts`), no trailing slash. Required with the switch on. Set in the role's defaults, not in `owner_vars/`: `check_enrolment.py` refuses any other key in a host's owner file |
@@ -83,6 +85,20 @@ route addresses (edge1, edge-t, app-t1 and db-t1) are constants in `vars/main.ym
 The customer stack's own addresses are defaults, which a caller can override: its database host,
 `customer_database_host`, takes db-t1's constant, the storage region and endpoint are the media buckets', and the three
 optional ones are empty until set.
+
+## The storage gateway's admin key
+
+Off until both `storage_gateway_url` and `storage_gateway_ca_certificate` are set. Set, the role makes
+the controller's Ed25519 admin key on the host (`library/provisioning_controller_host_gateway_key.py`, a
+copy of the ring controller's key module with the owner changed: the key is the controller's account's,
+mode 0400, in `/etc/branchleft/provisioning-controller/storage-gateway`, which root owns and the account
+cannot write). It never leaves the host. The public half is the base64 of its 32 raw bytes, written to
+`/etc/branchleft/provisioning-controller/storage-gateway.pub` (0444) and printed by a debug task. The CA
+certificate is written as the account's file, 0444. The configuration gains a `storageGateway` section
+(`uploadCeilingMib` is 128, a role variable). The section needs the route, so the role refuses it while
+the route inputs are unset. With the inputs empty, the rendered configuration is byte-for-byte what it
+was (`tests/unit/test_provisioning_controller_host_gateway.py` pins it). On a fresh host the key and the
+CA file wait for the next apply, because the account they name is made in the same run.
 
 ## Requirements
 

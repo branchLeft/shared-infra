@@ -300,6 +300,52 @@
       account names are host inputs of ops1 (seed them with seed_host_inputs.py) and the four host keys
       are owner_vars. Seed or set them first. No value is shown.
 
+# --- The storage gateway's two inputs. Off when both are empty. Each refusal names the input and
+# never its value, and the certificate is public text, so none of these is hidden.
+- name: Refuse a storage gateway URL that is set and is not an https origin
+  ansible.builtin.assert:
+    that:
+      - provisioning_controller_host_storage_gateway_url is string
+      - >-
+        provisioning_controller_host_storage_gateway_url | length == 0
+        or provisioning_controller_host_storage_gateway_url is match(provisioning_controller_host_storage_gateway_url_pattern)
+    quiet: true
+    fail_msg: provisioning_controller_host_storage_gateway_url must be empty or an https origin with no path, query, fragment or user name.
+
+- name: Refuse a storage gateway CA certificate that is set and is not one PEM certificate
+  ansible.builtin.assert:
+    that:
+      - provisioning_controller_host_storage_gateway_ca_certificate is string
+      - >-
+        provisioning_controller_host_storage_gateway_ca_certificate | length == 0
+        or provisioning_controller_host_storage_gateway_ca_certificate is match(provisioning_controller_host_storage_gateway_ca_pattern)
+    quiet: true
+    fail_msg: provisioning_controller_host_storage_gateway_ca_certificate must be empty or one PEM CERTIFICATE block.
+
+- name: Refuse a storage gateway CA certificate value that holds a private key
+  ansible.builtin.assert:
+    that: provisioning_controller_host_storage_gateway_ca_certificate is not search('PRIVATE KEY')
+    quiet: true
+    fail_msg: provisioning_controller_host_storage_gateway_ca_certificate must hold a certificate, never a private key.
+
+- name: Refuse a storage gateway URL and CA certificate that are not set together
+  ansible.builtin.assert:
+    that: (provisioning_controller_host_storage_gateway_url | length > 0) == (provisioning_controller_host_storage_gateway_ca_certificate | length > 0)
+    quiet: true
+    fail_msg: provisioning_controller_host_storage_gateway_url and provisioning_controller_host_storage_gateway_ca_certificate are set together or not at all.
+
+# Read once the route is known: the section names the route's own sections (sshEntry and dbEntry), which
+# are written only when the route is configured, and the controller refuses a storage gateway without them.
+- name: Note whether the storage gateway section is on
+  ansible.builtin.set_fact:
+    provisioning_controller_host_storage_gateway_enabled: '{{ provisioning_controller_host_storage_gateway_url | length > 0 }}'
+
+- name: Refuse the storage gateway while the route is not configured
+  ansible.builtin.assert:
+    that: not provisioning_controller_host_storage_gateway_enabled or provisioning_controller_host_configured
+    quiet: true
+    fail_msg: The storage gateway needs the route. Set the route inputs first; the gateway section is not written without them.
+
 # --- What the role stands on. It asserts these and never makes or changes them.
 - name: Look at the parent directories
   ansible.builtin.stat:
@@ -454,6 +500,64 @@
     msg: >-
       Provisioning controller ssh public half (authorized_keys line):
       {{ provisioning_controller_host_ssh_key_result.public_key | default('not yet made', true) }}
+
+# --- The storage gateway's admin key, only while its inputs are set. The module makes it in one process
+# and returns the public half; the key is the controller's account's, mode 0400, in a directory the
+# account cannot write. The refusal is a fixed code and a path, read out by the assert below.
+- name: Make the storage gateway's admin key if it is absent
+  provisioning_controller_host_gateway_key:
+    directory: '{{ provisioning_controller_host_storage_gateway_key_directory }}'
+    public_file: '{{ provisioning_controller_host_storage_gateway_public_file }}'
+    owner: '{{ provisioning_controller_host_account }}'
+  register: provisioning_controller_host_gateway_key_result
+  failed_when: false
+  no_log: true
+  diff: false
+  when:
+    - provisioning_controller_host_storage_gateway_enabled | bool
+    - provisioning_controller_host_key_ready
+    - provisioning_controller_host_account_present
+
+- name: Stop if the storage gateway key module refused
+  ansible.builtin.assert:
+    that:
+      - provisioning_controller_host_gateway_key_result.msg is not defined
+    fail_msg: >-
+      {{ provisioning_controller_host_gateway_key_result.msg | default('the key module returned no result') }}
+    quiet: true
+  when:
+    - provisioning_controller_host_storage_gateway_enabled | bool
+    - provisioning_controller_host_key_ready
+    - provisioning_controller_host_account_present
+
+# The public half is not secret: base64 of the 32 raw bytes, written from the module's result.
+- name: Write the public half of the storage gateway's admin key
+  ansible.builtin.copy:
+    content: "{{ provisioning_controller_host_gateway_key_result.public_key }}\n"
+    dest: '{{ provisioning_controller_host_storage_gateway_public_file }}'
+    owner: root
+    group: root
+    mode: '0444'
+  when: provisioning_controller_host_gateway_key_result.public_key | default('', true) | length > 0
+
+- name: Record the public half of the storage gateway's admin key
+  ansible.builtin.debug:
+    msg: >-
+      Provisioning controller storage gateway admin public half (base64 of 32 raw bytes):
+      {{ provisioning_controller_host_gateway_key_result.public_key | default('not yet made', true) }}
+  when: provisioning_controller_host_storage_gateway_enabled | bool
+
+# The CA certificate the controller checks the admin interface against: public, the account's, 0444.
+- name: Write the storage gateway's CA certificate, the account's and readable by all
+  ansible.builtin.copy:
+    content: "{{ provisioning_controller_host_storage_gateway_ca_certificate | trim }}\n"
+    dest: '{{ provisioning_controller_host_storage_gateway_ca_file }}'
+    owner: '{{ provisioning_controller_host_account }}'
+    group: '{{ provisioning_controller_host_account }}'
+    mode: '0444'
+  when:
+    - provisioning_controller_host_storage_gateway_enabled | bool
+    - provisioning_controller_host_account_present
 
 # --- The bundle, only when a digest is set. get_url holds the download to the digest, so a
 # wrong one stops the role here, before anything is unpacked and before the link moves. In check
