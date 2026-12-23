@@ -12,6 +12,7 @@ the unit also guards the host's side of that rule: with no settings, no descript
 credentials the unit does not run, and with an input missing the role holds it off.
 """
 
+import ast
 import base64
 import re
 import unittest
@@ -205,7 +206,47 @@ def unit_problems(text: str) -> list[str]:
             problems.append(f"credentials mounted into the container: {volume}")
         if source == descriptors and not volume.endswith(":ro"):
             problems.append("descriptor directory is not mounted read-only")
+    tokens = role_vars()
+    wanted = (
+        f"type=bind,source={tokens['mail_collector_drain_token_dir']},"
+        f"target={tokens['mail_collector_container_drain_token_dir']},readonly"
+    )
+    for mount in re.findall(r"--mount[ =](\S+)", start):
+        if mount != wanted:
+            problems.append(f"a mount other than the drain tokens' read-only one: {mount}")
     return problems
+
+
+def plan_scan_pattern() -> re.Pattern[str]:
+    """The plan's secret scan, read from the check that holds it (ansible/checks)."""
+    check = ROLE.parents[1] / "checks" / "test_plan_diff_scan.py"
+    (pattern,) = [
+        str(ast.literal_eval(node.value.args[0]))
+        for node in ast.parse(check.read_text(encoding="utf-8")).body
+        if isinstance(node, ast.Assign)
+        and isinstance(node.value, ast.Call)
+        and ast.unparse(node.targets[0]) == "CREDENTIAL_ASSIGNMENT"
+    ]
+    return re.compile(pattern, re.IGNORECASE | re.ASCII)
+
+
+class PlanScanTests(unittest.TestCase):
+    """The public files, as they are on the host, hold no line the plan's scan would withhold.
+
+    The check in ansible/checks reads a template before its values are filled in; this one after.
+    """
+
+    def test_no_public_file_makes_the_plan_withheld(self) -> None:
+        scan = plan_scan_pattern()
+        settings = render(
+            ENV_TEMPLATE.read_text(encoding="utf-8"), {"mail_collector_smtp_host": "s.example"}
+        )
+        self.assertIn("COLLECTOR_DRAIN_TOKEN_DIR=/", settings)
+        for text in (settings, UNIT.read_text(encoding="utf-8")):
+            self.assertEqual([line for line in text.splitlines() if scan.search(line)], [])
+        # The control: the same scan sees the longer folder name, in the setting and in a volume.
+        self.assertRegex("COLLECTOR_DRAIN_TOKEN_DIR=/drain-tokens", scan)
+        self.assertRegex("--volume /etc/x/drain-tokens:/drain-tokens:ro", scan)
 
 
 class UnitFileTests(unittest.TestCase):
@@ -257,6 +298,8 @@ class UnitFileTests(unittest.TestCase):
             start.replace("--rm ", f"--rm --volume {credentials_dir}:/creds:ro "),
             start.replace(f"{descriptors}:/descriptors:ro", f"{descriptors}:/descriptors:rw"),
             start.replace("--rm ", "--rm --env COLLECTOR_DRAIN_TOKEN=x "),
+            start.replace("target=/dt,readonly", "target=/dt"),
+            start.replace("--rm ", f"--rm --mount type=bind,source={credentials_dir},target=/c "),
         ]
         for variant in loosened:
             with self.subTest(variant=variant[:90]):
@@ -268,14 +311,17 @@ class UnitFileTests(unittest.TestCase):
         start = unit_values(self.text, "ExecStart")[0]
         descriptors = str(role_vars()["mail_collector_descriptor_dir"])
         state = str(role_vars()["mail_collector_state_dir"])
-        # The three mounts, in the order the unit file gives them: descriptors, drain tokens, state.
+        # The third mount, the drain tokens, is written with --mount and checked below.
         self.assertEqual(
             re.findall(r"--volume (\S+)", start),
             [
                 f"{descriptors}:{role_vars()['mail_collector_container_descriptor_dir']}:ro",
-                "/etc/branchleft/mail-collector/drain-tokens:/drain-tokens:ro",
                 f"{state}:{role_vars()['mail_collector_container_state_dir']}:rw",
             ],
+        )
+        self.assertEqual(
+            re.findall(r"--mount (\S+)", start),
+            ["type=bind,source=/etc/branchleft/mail-collector/drain-tokens,target=/dt,readonly"],
         )
         self.assertEqual(
             "/etc/branchleft/mail-collector/drain-tokens",

@@ -255,7 +255,7 @@ with the shared token, is not served by it.
 The role makes them; nobody places one by hand. For each host in `mail_collector_drain_token_hosts`
 (`vars/main.yml`, today `appt1`) it makes `/etc/branchleft/mail-collector/drain-tokens/<slug>` once:
 32 random bytes written as 64 lower-case hex characters with no line end, owned by the collector's
-account, mode `0400`. The folder is root's, `0755`, and is mounted read-only at `/drain-tokens` in the
+account, mode `0400`. The folder is root's, `0755`, and is mounted read-only at `/dt` in the
 container, with `COLLECTOR_DRAIN_TOKEN_DIR` naming it. The module `library/drain_token.py` never replaces
 a file it finds: a good file is kept, and a bad one is refused by its path and reason, with no value
 shown. The token is made before the collector may start, whether or not it is on or held. Making one
