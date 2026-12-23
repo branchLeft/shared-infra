@@ -43,16 +43,24 @@
 
     - name: Read the tenant state paths after a plain apply
       ansible.builtin.stat:
-        path: '{{ item }}'
-      loop:
-        - /etc/branchleft/tenant-uids
-        - /var/lib/fake-docker/volumes.json
+        path: /etc/branchleft/tenant-uids
       register: tenant_onboarding_verify_tenant_state_before
 
-    - name: Assert a plain apply created no volume and no UID claim
+    - name: Read the stand-in's volumes after a plain apply
+      ansible.builtin.slurp:
+        src: /var/lib/fake-docker/volumes.json
+      register: tenant_onboarding_verify_volumes_before
+      failed_when: false
+
+    # The machine's hop volume is made by a plain apply; a tenant volume is not. So a plain
+    # apply's volumes are the hop volume alone, or none.
+    - name: Assert a plain apply created no volume but the hop volume, and no UID claim
       ansible.builtin.assert:
         that:
-          - tenant_onboarding_verify_tenant_state_before.results | map(attribute='stat') | selectattr('exists') | list | length == 0
+          - not tenant_onboarding_verify_tenant_state_before.stat.exists
+          - >-
+            tenant_onboarding_verify_volumes_before.failed or
+            ((tenant_onboarding_verify_volumes_before.content | b64decode | from_json) | reject('equalto', 'verdict-hop') | list | length == 0)
         quiet: true
         fail_msg: A plain apply created tenant state, so a guarded step ran without its tag.
 
@@ -134,16 +142,22 @@
   tasks:
     - name: Read the tenant state paths after the refusals
       ansible.builtin.stat:
-        path: '{{ item }}'
-      loop:
-        - /etc/branchleft/tenant-uids
-        - /var/lib/fake-docker/volumes.json
+        path: /etc/branchleft/tenant-uids
       register: tenant_onboarding_verify_tenant_state_refused
 
-    - name: Assert the refused requests created no volume and no claim
+    - name: Read the stand-in's volumes after the refusals
+      ansible.builtin.slurp:
+        src: /var/lib/fake-docker/volumes.json
+      register: tenant_onboarding_verify_volumes_refused
+      failed_when: false
+
+    - name: Assert the refused requests created no volume but the hop volume, and no claim
       ansible.builtin.assert:
         that:
-          - tenant_onboarding_verify_tenant_state_refused.results | map(attribute='stat') | selectattr('exists') | list | length == 0
+          - not tenant_onboarding_verify_tenant_state_refused.stat.exists
+          - >-
+            tenant_onboarding_verify_volumes_refused.failed or
+            ((tenant_onboarding_verify_volumes_refused.content | b64decode | from_json) | reject('equalto', 'verdict-hop') | list | length == 0)
         quiet: true
         fail_msg: A refused request changed the host.
 
@@ -217,7 +231,9 @@
     - name: Assert the holder's three volumes are the only volumes, and no refused name holds one
       ansible.builtin.assert:
         that:
-          - (tenant_onboarding_verify_volumes_holder.content | b64decode | from_json) | list | sort == tenant_onboarding_verify_holder_volumes | sort
+          - >-
+            (tenant_onboarding_verify_volumes_holder.content | b64decode | from_json)
+            | reject('equalto', 'verdict-hop') | list | sort == tenant_onboarding_verify_holder_volumes | sort
         quiet: true
         fail_msg: A refused program request created a volume, or the holder's volumes are not the only ones.
       vars:
