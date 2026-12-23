@@ -67,6 +67,10 @@ The `hetzner-media-apply` job reads the buckets back from Hetzner after the appl
 `pulumi preview --stack production --refresh --expect-no-changes`. A red there means the
 read-back differs from the program: do not re-apply over it.
 
+To repeat the comparison without an apply, run `pulumi-drift-check.yml` by hand from `main`: its
+`Drift (hetzner media, pulumi preview --refresh)` job reads the buckets back and judges them, and
+it changes no state and no bucket.
+
 The anonymous-list refusal and the gateway and reader key probes are the done-when of
 the media buckets' issue. They are run by the owner and recorded there, not from this file.
 
