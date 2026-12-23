@@ -85,7 +85,7 @@
           - item.stat.exists
           - item.stat.pw_name == 'root'
           - item.stat.gr_name == 'root'
-          - item.stat.mode == ('0755' if item.item in ['.', 'postgres'] else '0644')
+          - item.stat.mode == ('0755' if item.item in ['.', 'placement', 'postgres'] else '0644')
         quiet: true
         fail_msg: '{{ item.item }} is not root:root with the mode the role sets.'
       loop: '{{ control_plane_verify_stats.results }}'
