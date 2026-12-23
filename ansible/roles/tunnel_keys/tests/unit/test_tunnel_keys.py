@@ -2,19 +2,31 @@
 
 import re
 import unittest
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
 
-import yaml
+import yaml  # type: ignore[import-untyped]
 
 ROLES = Path(__file__).resolve().parents[3]
 ROLE = ROLES / "tunnel_keys"
 
 
-def tasks_of(path: Path) -> list[dict[str, Any]]:
+def tasks_of(path: Path) -> list[dict[str, object]]:
     """Return the tasks of one task file, in order."""
-    loaded: list[dict[str, Any]] = yaml.safe_load(path.read_text(encoding="utf-8"))
+    loaded: list[dict[str, object]] = yaml.safe_load(path.read_text(encoding="utf-8"))
     return loaded
+
+
+def module_args(task: Mapping[str, object], module: str) -> Mapping[str, object]:
+    """Return the arguments of one module in a task.
+
+    Raises:
+        TypeError: when the module has no argument mapping.
+    """
+    args = task[module]
+    if not isinstance(args, dict):
+        raise TypeError
+    return args
 
 
 class KeyTests(unittest.TestCase):
@@ -23,26 +35,28 @@ class KeyTests(unittest.TestCase):
     def setUp(self) -> None:
         """Read the role's tasks and vars."""
         self.tasks = tasks_of(ROLE / "tasks" / "main.yml")
-        self.vars: dict[str, Any] = yaml.safe_load(
+        loaded: dict[str, object] = yaml.safe_load(
             (ROLE / "vars" / "main.yml").read_text(encoding="utf-8")
         )
+        self.vars = loaded
 
     def test_the_key_is_made_once_root_only_and_never_logged(self) -> None:
         made = [t for t in self.tasks if "community.crypto.openssh_keypair" in t]
         self.assertEqual(1, len(made))
-        args = made[0]["community.crypto.openssh_keypair"]
+        args = module_args(made[0], "community.crypto.openssh_keypair")
         self.assertEqual(("root", "root", "0600"), (args["owner"], args["group"], args["mode"]))
         self.assertIs(True, made[0]["no_log"])
         self.assertIs(False, made[0]["diff"])
 
     def test_an_existing_key_is_never_regenerated(self) -> None:
         made = [t for t in self.tasks if "community.crypto.openssh_keypair" in t]
-        self.assertEqual("never", made[0]["community.crypto.openssh_keypair"]["regenerate"])
+        args = module_args(made[0], "community.crypto.openssh_keypair")
+        self.assertEqual("never", args["regenerate"])
 
     def test_the_key_is_commented_with_its_name(self) -> None:
         made = [t for t in self.tasks if "community.crypto.openssh_keypair" in t]
-        comment = made[0]["community.crypto.openssh_keypair"]["comment"]
-        self.assertEqual("ops1-tunnel-{{ item.item }}", comment)
+        args = module_args(made[0], "community.crypto.openssh_keypair")
+        self.assertEqual("ops1-tunnel-{{ item.item }}", args["comment"])
 
     def test_no_task_reads_or_moves_a_private_half(self) -> None:
         for task in self.tasks:
@@ -51,10 +65,11 @@ class KeyTests(unittest.TestCase):
                 continue
             with self.subTest(task=task["name"]):
                 self.assertIn("ansible.builtin.stat", task)
-                self.assertIs(False, task["ansible.builtin.stat"]["get_checksum"])
+                stat_args = module_args(task, "ansible.builtin.stat")
+                self.assertIs(False, stat_args["get_checksum"])
 
     def test_the_names_are_one_short_lower_case_word_and_unique(self) -> None:
-        pattern = self.vars["tunnel_keys_name_pattern"]
+        pattern = str(self.vars["tunnel_keys_name_pattern"])
         self.assertEqual(r"^[a-z][a-z0-9-]{0,30}\Z", pattern)
         self.assertEqual(["tenants-db"], self.vars["tunnel_keys_names"])
         for bad in ("Tenants", "1db", "a" * 32, "db\n", "a_b"):
