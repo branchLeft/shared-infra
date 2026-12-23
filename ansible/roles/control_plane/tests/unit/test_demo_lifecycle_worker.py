@@ -55,6 +55,8 @@ TIMER = ROLE / "files" / "branchleft-demo-lifecycle.timer"
 HOLD_TIMER_TASK = (
     "Hold the demo lifecycle timer stopped and disabled until its inputs and files are all there"
 )
+KEY_TASK = "Make the demo lifecycle worker's request-signing key once, on the host, and keep it"
+PUBLISH_KEY_TASK = "Publish the request-signing key's public half at the fixed path host-look reads"
 COPY_TASK = "Copy each secret the worker reads for its own uid, from an original that holds a value"
 REFUSE_ACCOUNT = (
     "Refuse a worker account that exists at another id, in another group or with a shell"
@@ -1522,7 +1524,61 @@ class WorkerOrderTests(unittest.TestCase):
         ]
         self.assertEqual(
             no_log,
-            ["Write the demo lifecycle worker's environment file from its three inputs", COPY_TASK],
+            [
+                KEY_TASK,
+                PUBLISH_KEY_TASK,
+                "Write the demo lifecycle worker's environment file from its three inputs",
+                COPY_TASK,
+            ],
+        )
+
+
+class OwnKeyTaskTests(unittest.TestCase):
+    """The worker's own request-signing key: off by default, made and kept by the module, and its
+    public half alone published. Neither task may show or log a value."""
+
+    def test_the_switch_is_off_by_default_in_the_defaults_and_the_argument_spec(self) -> None:
+        self.assertIn("control_plane_lifecycle_own_key_enabled: false\n", _text(DEFAULTS))
+        spec = _text(SPECS).split("control_plane_lifecycle_own_key_enabled:", 1)
+        self.assertEqual(2, len(spec), "the switch must be in meta/argument_specs.yml")
+        block = re.split(r"\n {6}\S", spec[1], maxsplit=1)[0]
+        self.assertIn("type: bool", block)
+        self.assertIn("default: false", block)
+
+    def test_the_key_task_is_made_by_the_module_for_the_worker_and_only_when_on(self) -> None:
+        task = _worker_task(KEY_TASK)
+        self.assertIn("control_plane_lifecycle_own_key_enabled | ansible.builtin.bool", _when(task))
+        args = task["control_plane_lifecycle_key"]
+        self.assertEqual(args["path"], "{{ control_plane_lifecycle_signing_key_file }}")
+        self.assertEqual(args["uid"], "{{ control_plane_lifecycle_account.uid }}")
+        self.assertEqual(args["gid"], 0)
+
+    def test_the_publish_task_is_on_only_with_a_value_and_publishes_the_public_half_alone(
+        self,
+    ) -> None:
+        task = _worker_task(PUBLISH_KEY_TASK)
+        self.assertIn("control_plane_lifecycle_own_key_enabled | ansible.builtin.bool", _when(task))
+        self.assertIn(
+            "control_plane_lifecycle_own_key.public_hex | default('') | length > 0", _when(task)
+        )
+        args = _args(task, "copy")
+        self.assertEqual(args["content"], "{{ control_plane_lifecycle_own_key.public_hex }}\n")
+        self.assertEqual(args["dest"], "{{ control_plane_lifecycle_request_public_file }}")
+        self.assertEqual(
+            (args["owner"], args["group"], str(args["mode"])), ("root", "root", "0644")
+        )
+
+    def test_both_key_tasks_are_no_log_and_show_no_diff(self) -> None:
+        for name in (KEY_TASK, PUBLISH_KEY_TASK):
+            with self.subTest(name):
+                task = _worker_task(name)
+                self.assertIs(task.get("no_log"), True)
+                self.assertIs(task.get("diff"), False)
+
+    def test_the_public_path_is_the_one_host_look_reads(self) -> None:
+        self.assertIn(
+            "control_plane_lifecycle_request_public_file: /etc/branchleft/broker-request-key.pub\n",
+            _text(VARS),
         )
 
 

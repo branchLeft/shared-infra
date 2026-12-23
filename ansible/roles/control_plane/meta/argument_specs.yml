@@ -130,6 +130,14 @@ argument_specs:
           environment file, which only root reads. Unset or empty, or one plain address (letters, digits and . _
           + - before the at sign, a dotted host after it), with no space, quote, backslash, dollar
           sign or hash.
+      control_plane_lifecycle_own_key_enabled:
+        type: bool
+        default: false
+        description: >-
+          Whether the role makes the demo lifecycle worker's request-signing key on the host, once, and
+          publishes its public half. Off, the role touches nothing of the key. On, the private half is
+          a file of 32 raw bytes owned by the worker's uid at mode 0400, never printed, and only the
+          public half is published at /etc/branchleft/broker-request-key.pub.
       demo_lifecycle_image_digest:
         type: str
         default: ''

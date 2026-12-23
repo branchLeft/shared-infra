@@ -1740,6 +1740,50 @@
         quiet: true
         fail_msg: A worker directory does not have the owner, group and mode the role sets.
 
+    # The request-signing key the switch makes: 32 raw bytes, owned by the worker's uid, mode 0400, and
+    # the public half published as 64 lower-case hex digits and a line feed.
+    - name: Look at the worker's request-signing key and its public half
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        follow: false
+      loop:
+        - /etc/branchleft/demo-lifecycle/broker-signing-key
+        - /etc/branchleft/broker-request-key.pub
+      register: control_plane_verify_request_key
+      loop_control:
+        label: '{{ item }}'
+      no_log: true
+      diff: false
+
+    - name: Assert the key's size, owner and mode, and that the public half is the published form
+      ansible.builtin.assert:
+        that:
+          - control_plane_verify_request_key.results[0].stat.isreg
+          - control_plane_verify_request_key.results[0].stat.size == 32
+          - control_plane_verify_request_key.results[0].stat.uid == 10102
+          - control_plane_verify_request_key.results[0].stat.mode == '0400'
+          - control_plane_verify_request_key.results[1].stat.isreg
+          - control_plane_verify_request_key.results[1].stat.size == 65
+          - control_plane_verify_request_key.results[1].stat.mode == '0644'
+        quiet: true
+        fail_msg: The request-signing key or its published public half does not have the form the role makes.
+      no_log: true
+
+    - name: Read the published public half on the instance
+      ansible.builtin.slurp:
+        src: /etc/branchleft/broker-request-key.pub
+      register: control_plane_verify_request_public
+      no_log: true
+      diff: false
+
+    - name: Assert the published public half is 64 lower-case hex digits and a line feed
+      ansible.builtin.assert:
+        that:
+          - (control_plane_verify_request_public.content | ansible.builtin.b64decode) is match('\A[0-9a-f]{64}\n\Z')
+        quiet: true
+        fail_msg: The published public half is not 64 lower-case hex digits and a line feed.
+      no_log: true
+
     - name: Read the worker's two unit files on the instance
       ansible.builtin.slurp:
         src: '/etc/systemd/system/{{ item }}'

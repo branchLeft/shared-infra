@@ -368,6 +368,8 @@ control_plane_lifecycle_estate_file: '{{ control_plane_lifecycle_config_dir }}/e
 control_plane_lifecycle_signing_key_file: '{{ control_plane_lifecycle_config_dir }}/broker-signing-key'
 control_plane_lifecycle_database_url_file: '{{ control_plane_lifecycle_config_dir }}/database-url'
 control_plane_lifecycle_smtp_password_file: '{{ control_plane_lifecycle_config_dir }}/smtp-password'
+# The public half of the worker's request-signing key, published for the demo host. Public by design.
+control_plane_lifecycle_request_public_file: /etc/branchleft/broker-request-key.pub
 control_plane_lifecycle_state_dir: /var/lib/branchleft/demo-lifecycle
 control_plane_lifecycle_state_dir_mode: '0755'
 

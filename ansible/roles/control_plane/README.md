@@ -451,11 +451,22 @@ its host side in place; it does not build or pull its image.
   provisioner credential and of the mail login, for the one process that uses each; a change to either
   original reaches the worker at the next run of this role. An original that is emptied or removed
   leaves the old copy in place (the timer is held to the copy's existence, not to the original's).
-- **The broker signing key** is an input the work that opens the tunnel provides at
-  `/etc/branchleft/demo-lifecycle/broker-signing-key`. This role neither makes, changes nor
-  re-owns it. The unit has a `ConditionPathExists=` on it and the timer is held until it exists. For
-  the pass to read it, that work must make it owned by uid 10102 at a mode of `0400`; nothing here
-  can see that.
+- **The broker signing key** is the worker's request-signing key, at
+  `/etc/branchleft/demo-lifecycle/broker-signing-key`. The unit has a `ConditionPathExists=` on it and
+  the timer is held until it exists. The switch `control_plane_lifecycle_own_key_enabled` says who
+  makes it, and it is off by default:
+  - **Off (the default).** This role does not touch the key. The work that opens the tunnel provides
+    it, owned by uid 10102 at a mode of `0400`; nothing here can see that.
+  - **On.** This role makes the key on the host itself, once, from random bytes, and keeps it. It is
+    owned by uid 10102 at `0400`; a later run corrects only that owner and mode and never rewrites its
+    bytes. A link, a file that is not regular, or a file of another size stops the role with a fixed
+    code and nothing is changed. The private half is never printed, logged or put in a message. Only
+    its public half is published, as 64 lower-case hex digits and a line feed, at
+    `/etc/branchleft/broker-request-key.pub`, where the host look reads it.
+  - The demo host accepts this key only after its public half is merged into `broker_deploy`
+    (`files/broker-verify-key.hex`, with the SHA-256 of the 32 raw bytes in
+    `broker_deploy_verify_key_sha256`) and delivered to demo1. Until then a key made here is not yet
+    accepted by anything.
 - **The three inputs** are in "Inputs". The role writes the environment file (no secret; it holds
   the owner's own address, so it is `root:root 0600`) and `estate.json` only when all three are set
   and the drain list names the demo host. The estate file is not typed: see "The demo estate".
@@ -508,7 +519,9 @@ which is the safe state:
 2. **The image digest** (`demo_lifecycle_image_digest`). It has no source yet.
 3. **A `kind: demo` entry in `mail_collector_hosts`**, the demo host the mail collector drains.
 4. **The broker signing key**, at `/etc/branchleft/demo-lifecycle/broker-signing-key`, owned by uid
-   10102 at mode `0400`. The work that opens the tunnel provides it; this role does not.
+   10102 at mode `0400`. Either the work that opens the tunnel provides it, or the owner turns on
+   `control_plane_lifecycle_own_key_enabled` and this role makes it on the host. The demo host accepts
+   the key only after its public half is merged into `broker_deploy` and delivered to demo1.
 
 The broker's address is set. The role refuses a broker address that is not an `http` address of a
 private IPv4 address, so a loopback address or a name is refused, because a loopback address inside

@@ -580,6 +580,10 @@ SEALED_STATUS_FILE: Final = "/etc/branchleft/sealed-status"
 # The approval-signing public key the control_plane role publishes (ansible/roles/control_plane).
 # Public by design; the role's defaults and the check's test pin the same path.
 APPROVAL_SIGNING_PUBLIC_FILE: Final = "/etc/branchleft/approval-signing.pub"
+# The request-signing public half the control_plane role publishes for the demo lifecycle worker:
+# 64 lower-case hex digits and a line feed. Public by design; the role's defaults and the check's
+# test pin the same path.
+BROKER_REQUEST_PUBLIC_FILE: Final = "/etc/branchleft/broker-request-key.pub"
 # The live colour of each tenant name on edge-t, written beside routes.map by branchleft-edge-entry
 # (hetzner/edge-t/entry). One exact path; a test pins it to the entry program's directory and name.
 EDGE_ROUTES_DIR: Final = "/etc/branchleft/edge-tenants"
@@ -674,6 +678,7 @@ FACT_FILES: Final[Mapping[str, tuple[str, ...]]] = {
     # ops1: the approval-signing public key the control_plane role publishes. Only the key is
     # printed, and only when the file holds exactly one well-formed ed25519 public key line.
     "approval-signing-public": (APPROVAL_SIGNING_PUBLIC_FILE,),
+    "broker-request-public": (BROKER_REQUEST_PUBLIC_FILE,),
     # edge-t: the live colour, routed port and live colour's port of each tenant name, one line
     # each. Read for the agreement of the two ports; only hashes, colours and ports are printed.
     "edge-live-colours": (EDGE_LIVE_COLOURS_FILE,),
@@ -1740,7 +1745,7 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # and the zitadel database; counts and dates only, no row value.
     "identity-counts": (Run(IDENTITY_COUNTS_ARGV), Run(IDENTITY_DAYS_ARGV)),
     "host-age-key": (Fact("host-age-public"), Fact("host-age-sealed")),
-    "approval-signing-key": (Fact("approval-signing-public"),),
+    "approval-signing-key": (Fact("approval-signing-public"), Fact("broker-request-public")),
     # The app host's DOCKER-USER chain read back against the isolation policy: one verdict word, the
     # variant that matched, and the counts of the policy's rules and of the other rules. No rule and
     # no error text is printed.
@@ -2819,11 +2824,17 @@ _MIB_OR_ABSENT: Final = re.compile(r"\d{1,9}|absent")
 _AGE_PUBLIC_KEY: Final = re.compile(r"age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}")
 # An OpenSSH ed25519 public key line: the type and the 68-character base64 blob, nothing after it.
 _SSH_ED25519_PUBLIC_KEY: Final = re.compile(r"ssh-ed25519 [A-Za-z0-9+/]{68}")
+# The demo lifecycle worker's request-signing public half: 64 lower-case hex digits.
+_BROKER_REQUEST_PUBLIC_KEY: Final = re.compile(r"[0-9a-f]{64}")
 _APPROVAL_SIGNING_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "approval_signing_public_status": _enum(
         "ok", "absent", "unreadable", "not-regular", "too-large", "malformed"
     ),
     "approval_signing_public_key": _SSH_ED25519_PUBLIC_KEY,
+    "broker_request_public_status": _enum(
+        "ok", "absent", "unreadable", "not-regular", "too-large", "malformed"
+    ),
+    "broker_request_public_key": _BROKER_REQUEST_PUBLIC_KEY,
 }
 # A sealed value's name, its state and what is at its destination: the closed words the role writes.
 _SEALED_NAME: Final = r"[a-z][a-z0-9-]{0,62}"
@@ -6058,16 +6069,24 @@ def fmt_host_age_key(out: Out, results: Sequence[Raw]) -> None:
 
 
 def fmt_approval_signing_key(out: Out, results: Sequence[Raw]) -> None:
-    """The approval-signing public key when the file holds exactly one ed25519 key line; otherwise a
-    word for why not. The file's text is never printed."""
-    (raw,) = results
-    state = raw.lines[0] if raw.lines else "absent"
-    text = raw.lines[1].strip() if len(raw.lines) > 1 else ""
+    """The approval-signing public key when the file holds exactly one ed25519 key line, and the
+    request-signing public half when its file holds exactly 64 lower-case hex digits and an optional
+    line feed; otherwise a word for why not. No file's text is printed otherwise."""
+    ssh_raw, broker_raw = results
+    state = ssh_raw.lines[0] if ssh_raw.lines else "absent"
+    text = ssh_raw.lines[1].strip() if len(ssh_raw.lines) > 1 else ""
     if state == "ok" and _SSH_ED25519_PUBLIC_KEY.fullmatch(text):
         out.put("approval_signing_public_status", "ok")
         out.put("approval_signing_public_key", text)
-        return
-    out.put("approval_signing_public_status", "malformed" if state == "ok" else state)
+    else:
+        out.put("approval_signing_public_status", "malformed" if state == "ok" else state)
+    state = broker_raw.lines[0] if broker_raw.lines else "absent"
+    text = broker_raw.lines[1] if len(broker_raw.lines) > 1 else ""
+    if state == "ok" and re.fullmatch(r"[0-9a-f]{64}\n?", text):
+        out.put("broker_request_public_status", "ok")
+        out.put("broker_request_public_key", text.rstrip("\n"))
+    else:
+        out.put("broker_request_public_status", "malformed" if state == "ok" else state)
 
 
 def fmt_secret_file_mode(out: Out, results: Sequence[Raw]) -> None:

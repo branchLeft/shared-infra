@@ -47,3 +47,7 @@ control_plane_approval_signing_public_file: /etc/branchleft/approval-signing.pub
 # this role's, so the lint rule that wants the role's prefix is waived on each line.
 demo_lifecycle_broker_url: '' # noqa: var-naming[no-role-prefix]
 demo_lifecycle_image_digest: '' # noqa: var-naming[no-role-prefix]
+# The worker's own request-signing key. Off by default; the owner turns it on for ops1, never here. On,
+# the role makes the key once on the host (its private half never leaves it) and publishes the public
+# half. The demo host accepts the key only once that half is merged into broker_deploy and delivered.
+control_plane_lifecycle_own_key_enabled: false

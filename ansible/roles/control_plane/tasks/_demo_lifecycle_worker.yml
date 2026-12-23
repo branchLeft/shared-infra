@@ -80,6 +80,35 @@
     group: root
     mode: '0700'
 
+# ----- The worker's request-signing key, made on this host (switch off by default) -----
+# With the switch on, the key is made here once from random bytes and kept: the module never rewrites
+# its bytes, and it corrects only the owner (the worker's uid) and the mode (0400) on each run. Its
+# private half never leaves the host and is never printed. Off, nothing here touches the host.
+- name: Make the demo lifecycle worker's request-signing key once, on the host, and keep it
+  control_plane_lifecycle_key:
+    path: '{{ control_plane_lifecycle_signing_key_file }}'
+    uid: '{{ control_plane_lifecycle_account.uid }}'
+    gid: 0
+  register: control_plane_lifecycle_own_key
+  when: control_plane_lifecycle_own_key_enabled | ansible.builtin.bool
+  no_log: true
+  diff: false
+
+# The public half only, as 64 hex digits and a line feed, at the fixed path host-look reads. Empty in
+# check mode when no key exists yet, and then nothing is published.
+- name: Publish the request-signing key's public half at the fixed path host-look reads
+  ansible.builtin.copy:
+    content: "{{ control_plane_lifecycle_own_key.public_hex }}\n"
+    dest: '{{ control_plane_lifecycle_request_public_file }}'
+    owner: root
+    group: root
+    mode: '0644'
+  when:
+    - control_plane_lifecycle_own_key_enabled | ansible.builtin.bool
+    - control_plane_lifecycle_own_key.public_hex | default('') | length > 0
+  no_log: true
+  diff: false
+
 - name: Make the demo lifecycle worker's state directory, owned by its account
   ansible.builtin.file:
     path: '{{ control_plane_lifecycle_state_dir }}'

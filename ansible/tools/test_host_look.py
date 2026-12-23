@@ -44,6 +44,8 @@ ROLE_DEFAULTS = ROOT / "ansible" / "roles" / "host_age_identity" / "defaults" / 
 # A well-formed age public key shape (58 bech32 characters after age1), public by design.
 AGE_PUBLIC_KEY = "age1" + "q" * 58
 SSH_PUBLIC_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + "A" * 43
+# A public stand-in of the request-signing half: 64 lower-case hex digits, never a real key.
+BROKER_REQUEST_PUBLIC = "ab" * 32
 CONTROL_PLANE_DEFAULTS = ROOT / "ansible" / "roles" / "control_plane" / "defaults" / "main.yml"
 
 # Planted in the input of every check. None may ever reach an output.
@@ -1000,6 +1002,7 @@ class HostileFiles(look.Files):
             "host-age-public": ("ok", AGE_PUBLIC_KEY + "\n"),
             "host-age-sealed": ("absent",),
             "approval-signing-public": ("ok", SSH_PUBLIC_KEY + "\n"),
+            "broker-request-public": ("ok", BROKER_REQUEST_PUBLIC + "\n"),
             "edge-live-colours": ("ok", f"{TENANT}.sites.example.test b 40000 40001\n"),
             "resources": (
                 "ok",
@@ -2974,6 +2977,7 @@ class NamedReadGuardTests(unittest.TestCase):
         "host-age-public": ("/etc/branchleft/host-age.pub",),
         "host-age-sealed": ("/etc/branchleft/sealed-status",),
         "approval-signing-public": ("/etc/branchleft/approval-signing.pub",),
+        "broker-request-public": ("/etc/branchleft/broker-request-key.pub",),
         "edge-live-colours": ("/etc/branchleft/edge-tenants/live-colours.txt",),
     }
 
@@ -7841,20 +7845,29 @@ class SealedStatusTests(unittest.TestCase):
 
 class ApprovalSigningKeyTests(unittest.TestCase):
     """The approval-signing-key check prints the ed25519 public key only, and only when the file
-    holds exactly one well-formed public key line. Nothing else of the file is printed."""
+    holds exactly one well-formed public key line. The request-signing public half is printed only
+    when its file holds exactly 64 lower-case hex digits and an optional line feed. Nothing else is
+    printed."""
 
     class OneFile(look.Files):
-        """A Files whose one named read is the given state and text, and nothing else."""
+        """A Files whose two named reads are the given states and texts, and nothing else."""
 
-        def __init__(self, state: str, text: str) -> None:
+        def __init__(self, state: str, text: str, broker: tuple[str, str] = ("absent", "")) -> None:
             self.state = state
             self.text = text
+            self.broker = broker
 
         def fact(self, name: str) -> look.Raw:
+            if name == "broker-request-public":
+                return look.Raw(0, self.broker)
             return look.Raw(0, (self.state, self.text))
 
-    def run_with(self, state: str, text: str) -> dict[str, str]:
-        text_out = look.run_check("approval-signing-key", hostile_runner, self.OneFile(state, text))
+    def run_with(
+        self, state: str, text: str, broker: tuple[str, str] = ("absent", "")
+    ) -> dict[str, str]:
+        text_out = look.run_check(
+            "approval-signing-key", hostile_runner, self.OneFile(state, text, broker)
+        )
         return dict(allowed_lines("approval-signing-key", text_out))
 
     def test_a_well_formed_public_key_line_is_printed(self) -> None:
@@ -7862,11 +7875,15 @@ class ApprovalSigningKeyTests(unittest.TestCase):
         expected = {
             "approval_signing_public_status": "ok",
             "approval_signing_public_key": SSH_PUBLIC_KEY,
+            "broker_request_public_status": "absent",
         }
         self.assertEqual(expected, got)
 
     def test_a_missing_file_prints_a_word_and_no_key(self) -> None:
-        self.assertEqual({"approval_signing_public_status": "absent"}, self.run_with("absent", ""))
+        self.assertEqual(
+            {"approval_signing_public_status": "absent", "broker_request_public_status": "absent"},
+            self.run_with("absent", ""),
+        )
 
     def test_a_private_key_or_any_other_text_prints_malformed_and_never_its_text(self) -> None:
         # A planted stand-in shaped like a private key, never a real one.
@@ -7877,17 +7894,50 @@ class ApprovalSigningKeyTests(unittest.TestCase):
         self.assertNotIn("PRIVATE", text_out)
         self.assertNotIn("PLANTED", text_out)
         got = dict(allowed_lines("approval-signing-key", text_out))
-        self.assertEqual({"approval_signing_public_status": "malformed"}, got)
+        self.assertEqual("malformed", got["approval_signing_public_status"])
 
     def test_two_key_lines_are_malformed(self) -> None:
         got = self.run_with("ok", SSH_PUBLIC_KEY + "\n" + SSH_PUBLIC_KEY + "\n")
-        self.assertEqual({"approval_signing_public_status": "malformed"}, got)
+        self.assertEqual("malformed", got["approval_signing_public_status"])
 
-    def test_the_published_path_is_the_control_plane_default(self) -> None:
+    def test_the_request_public_half_is_printed_when_it_is_64_hex_and_a_line_feed(self) -> None:
+        got = self.run_with("absent", "", ("ok", BROKER_REQUEST_PUBLIC + "\n"))
+        self.assertEqual("ok", got["broker_request_public_status"])
+        self.assertEqual(BROKER_REQUEST_PUBLIC, got["broker_request_public_key"])
+
+    def test_the_request_public_half_without_a_line_feed_is_printed(self) -> None:
+        got = self.run_with("absent", "", ("ok", BROKER_REQUEST_PUBLIC))
+        self.assertEqual(BROKER_REQUEST_PUBLIC, got["broker_request_public_key"])
+
+    def test_a_request_public_half_that_is_not_exactly_64_lower_case_hex_is_malformed(self) -> None:
+        for bad in (
+            BROKER_REQUEST_PUBLIC.upper() + "\n",
+            BROKER_REQUEST_PUBLIC + "0\n",
+            " " + BROKER_REQUEST_PUBLIC + "\n",
+            BROKER_REQUEST_PUBLIC + "\n" + BROKER_REQUEST_PUBLIC + "\n",
+            SSH_PUBLIC_KEY + "\n",
+        ):
+            with self.subTest(bad=bad[:12]):
+                text_out = look.run_check(
+                    "approval-signing-key", hostile_runner, self.OneFile("absent", "", ("ok", bad))
+                )
+                got = dict(allowed_lines("approval-signing-key", text_out))
+                self.assertEqual("malformed", got["broker_request_public_status"])
+                self.assertNotIn("broker_request_public_key", got)
+
+    def test_the_published_paths_are_the_control_plane_defaults(self) -> None:
         text = CONTROL_PLANE_DEFAULTS.read_text(encoding="utf-8")
         self.assertIn(
             f"control_plane_approval_signing_public_file: {look.APPROVAL_SIGNING_PUBLIC_FILE}", text
         )
+        vars_text = (ROOT / "ansible" / "roles" / "control_plane" / "vars" / "main.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(
+            f"control_plane_lifecycle_request_public_file: {look.BROKER_REQUEST_PUBLIC_FILE}",
+            vars_text,
+        )
+        self.assertEqual("/etc/branchleft/broker-request-key.pub", look.BROKER_REQUEST_PUBLIC_FILE)
 
 
 class EdgeLiveColourTests(unittest.TestCase):
