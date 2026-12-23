@@ -505,7 +505,7 @@
         # safe to show. ops1's recipient is committed, so an empty list means the look itself is broken.
         - name: Look for the committed recipients
           ansible.builtin.set_fact:
-            host_age_identity_rehearsal_hosts: "{{ host_age_identity_rehearsal_hosts | default([]) + [item] }}"
+            host_age_identity_rehearsal_hosts: '{{ host_age_identity_rehearsal_hosts | default([]) + [item] }}'
           loop: [ops1, db1, edge1, app1]
           when: (playbook_dir ~ "/../../files/sealed/" ~ item ~ "/recipient.pub") is file
 
@@ -608,7 +608,14 @@
 
         - name: Seal the made-up value to the second key, which is not this host's
           ansible.builtin.command:
-            argv: [age, -r, '{{ host_age_identity_other_pub.stdout | trim }}', -o, /root/seal-e2e/out/e2e-other.age]
+            argv:
+              [
+                age,
+                -r,
+                '{{ host_age_identity_other_pub.stdout | trim }}',
+                -o,
+                /root/seal-e2e/out/e2e-other.age,
+              ]
             stdin: "branchleft-sealed-v1 access=root\n{{ host_age_identity_e2e_value }}"
             stdin_add_newline: false
             creates: /root/seal-e2e/out/e2e-other.age
@@ -626,7 +633,15 @@
 
         - name: Keep only the first 60 bytes of the armored text
           ansible.builtin.command:
-            argv: [dd, if=/root/seal-e2e/out/e2e-cut.full, of=/root/seal-e2e/out/e2e-cut.age, bs=1, count=60, status=none]
+            argv:
+              [
+                dd,
+                if=/root/seal-e2e/out/e2e-cut.full,
+                of=/root/seal-e2e/out/e2e-cut.age,
+                bs=1,
+                count=60,
+                status=none,
+              ]
             creates: /root/seal-e2e/out/e2e-cut.age
           no_log: true
           diff: false

@@ -107,13 +107,13 @@ way round) is refused by name before anything is installed.
 
 **Decrypting (on the host).** When an entry names the controller's group the role makes that system group first (`provisioning_controller_host` makes the same group later, with the same arguments), and any owner or group an entry names that the host does not have is refused by name before anything is opened. Before the first decrypt the role checks that the `age` program runs and that the host's identity is a root-only regular file (mode 0600); if either check fails the play stops, because a broken tool or key is not a problem with one value. The role makes `/etc/branchleft/sealed/` (root, mode 0711: traverse only; each value carries its own owner, group and mode). It copies each file and decrypts it into a root-only folder under `/run` (memory). Then each value is judged on its own, in list order, as one of five states:
 
-| state | meaning |
-| --- | --- |
-| `ok` | this identity opened it, its first line is its entry's access word, and it has a value that is not blank |
-| `not-opened` | this identity does not open it, or it is damaged (judged by exit status; its partial output is removed unread) |
-| `wrong-access` | its first line is not `branchleft-sealed-v1 access=<the entry's group>` |
-| `empty` | nothing follows its first line |
-| `blank` | only whitespace follows its first line |
+| state          | meaning                                                                                                        |
+| -------------- | -------------------------------------------------------------------------------------------------------------- |
+| `ok`           | this identity opened it, its first line is its entry's access word, and it has a value that is not blank       |
+| `not-opened`   | this identity does not open it, or it is damaged (judged by exit status; its partial output is removed unread) |
+| `wrong-access` | its first line is not `branchleft-sealed-v1 access=<the entry's group>`                                        |
+| `empty`        | nothing follows its first line                                                                                 |
+| `blank`        | only whitespace follows its first line                                                                         |
 
 Only the `ok` values are installed. Each one is made in a root-only staging folder (`/etc/branchleft/sealed/.staging`, 0700) with its entry's owner, group and mode, and renamed to its `dest`, so no account can read a value before its final attributes and a stop leaves nothing at `dest`. A value that is not `ok` is not installed and its `dest` is not touched: an older good file there stays byte for byte, with its owner and mode, and with no older file none is made. No partial file is ever written. The other values are still installed, and the play goes on.
 

@@ -66,6 +66,13 @@ overrides:
   tunnel_account_db1_source_address:
     type: str
     value: 10.0.0.5
+  # What the host_age_identity role found for each sealed value while it runs: names and closed words.
+  host_age_identity_status:
+    type: list
+    value:
+      - name: offline-render-dummy
+        state: ok
+        disposition: new
   # The numeric ids of the service account, read from the host's account database while the role
   # runs. Throwaway ids; getent gives them as text.
   safety_service_uid:

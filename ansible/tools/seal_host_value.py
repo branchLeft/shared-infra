@@ -1,36 +1,18 @@
 #!/usr/bin/env python3
 """Seal values to a host's age key, for the owner to send to an agent (the host_age_identity role).
 
-The owner runs one line, with no login:
-
     python3 -I ansible/tools/seal_host_value.py HOST NAME:ACCESS [NAME:ACCESS ...] [--replace]
 
-HOST is one of ops1, db1, edge1 and app1: the hosts whose playbook runs the role. Nothing else.
-The recipient is the committed file ansible/roles/host_age_identity/files/sealed/HOST/recipient.pub
-(one line, one age key, one newline). Every item is checked before anything else happens: the host,
-each name, each access word, a name given twice, a file that exists without --replace, a
---replace for a file that does not exist, a missing or malformed recipient, and whether `age` runs
-in this account. One bad item refuses the whole run before any prompt. Then the owner types `yes`
-once, and each value is read in turn. On a terminal each value is one line ended by Enter, typed
-with echo off: the line end is dropped and every other byte is kept, spaces included. A paste of
-more than one line, or a line of 1024 bytes or more (the terminal's own limit), refuses the run:
-nothing is sealed.
-When standard input is not a terminal, exactly one value is read whole, every byte kept.
-After each value the program says its length, never its text.
-
-Each value is sealed with `age -a` on a pipe: no file is written, on this machine or anywhere else.
-Only after every value is sealed does the program print, on standard output, one block per value:
+No login and no network. Every item is checked before any prompt, and one bad item refuses the run.
+Each value is one line, typed with echo off; every byte but the line end is kept. When standard
+input is not a terminal, exactly one value is read whole. No file is written and no value is shown.
+Only when every value is sealed are the blocks printed, one per value, on standard output:
 
     SEALED HOST NAME ACCESS
-    -----BEGIN AGE ENCRYPTED FILE-----
-    ...
-    -----END AGE ENCRYPTED FILE-----
+    (the armored text of `age -a`)
 
-Everything else goes to standard error. If any value fails, no block is printed at all.
-
-The sealed bytes are one line stating the access word, then the value. Access is a closed list:
-`root` (root 0600) or `provisioning-controller` (root, that group, 0640).
-`provisioning-controller` is for ops1 only: that group exists only there.
+The sealed bytes are one line stating the access word, then the value. The role's README says how
+the recipient, the access words and the sealed files work.
 """
 
 from __future__ import annotations
