@@ -1174,6 +1174,12 @@ KEY_BLOB = "AAAAC3NzaC1lZDI1NTE5AAAAIPubKeyBytesHereForTestOnly0123456789"
 class SshPublicKeyTests(unittest.TestCase):
     """The one public key a look fact may read: one exact path, and only its key line printed."""
 
+    def test_every_path_the_look_may_read_as_a_key_ends_in_pub(self) -> None:
+        """A private half's path is never on the list: each path ends in `.pub`."""
+        for path in trigger.LOOK_SSH_PUBLIC_KEY_PATHS:
+            with self.subTest(path=path):
+                self.assertTrue(path.endswith(".pub"))
+
     def setUp(self) -> None:
         """Make a directory for the key files, and the stand-in programs, as LookerTests does."""
         self.root = Path(tempfile.mkdtemp(prefix="look-key")).resolve()

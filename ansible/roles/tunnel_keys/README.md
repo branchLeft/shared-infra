@@ -31,10 +31,10 @@ What it does not do, each on purpose:
 The names are constants in [`vars/main.yml`](vars/main.yml). A caller cannot change them. There
 are no inputs.
 
-| Variable            | Meaning                                                              |
-| ------------------- | -------------------------------------------------------------------- |
-| `tunnel_keys_names` | The names, one keypair each. Each matches `^[a-z][a-z0-9-]{0,30}\Z`  |
-| `tunnel_keys_root`  | The directory that holds one directory per name                      |
+| Variable            | Meaning                                                             |
+| ------------------- | ------------------------------------------------------------------- |
+| `tunnel_keys_names` | The names, one keypair each. Each matches `^[a-z][a-z0-9-]{0,30}\Z` |
+| `tunnel_keys_root`  | The directory that holds one directory per name                     |
 
 ## The keys, and how the look reads them
 
@@ -71,7 +71,7 @@ half, scans the run's log for a private key header, and requires the role to ref
 | `/etc/branchleft/tunnel-keys`                     | root  | `0700` | The directory of the names  |
 | `/etc/branchleft/tunnel-keys/NAME`                | root  | `0700` | One directory per name      |
 | `/etc/branchleft/tunnel-keys/NAME/id_ed25519`     | root  | `0600` | The private half, made once |
-| `/etc/branchleft/tunnel-keys/NAME/id_ed25519.pub` | root  | default | The public half, made once  |
+| `/etc/branchleft/tunnel-keys/NAME/id_ed25519.pub` | root  | `0644` | The public half, made once  |
 
 It installs nothing else and enables nothing.
 
