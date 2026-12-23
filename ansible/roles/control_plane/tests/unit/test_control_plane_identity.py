@@ -637,8 +637,10 @@ class CheckInAnApplyTests(unittest.TestCase):
             for task in _flat(_tasks(IDENTITY))
             if "ansible.builtin.command" in task
         }
-        self.assertEqual(commands, {RUN, RESTART, CHECK_IMAGE, CHECK_RUN})
-        self.assertIn(RESTART, _block_names(APPLY_BLOCK))
+        guarded = {RUN, RESTART, STARTED_PORTAL, STARTED_CONSOLE}
+        self.assertEqual(commands, guarded | {CHECK_IMAGE, CHECK_RUN})
+        # Outside the block that asks for the switch, only the check and the look for its image.
+        self.assertEqual(commands - set(_block_names(APPLY_BLOCK)), {CHECK_IMAGE, CHECK_RUN})
 
     def test_an_earlier_answer_is_removed_before_anything_can_fail(self) -> None:
         self.assertEqual(list(_by_name())[1], CHECK_FORGET)
