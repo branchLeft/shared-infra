@@ -75,6 +75,17 @@ def _load(path: Path) -> object:
     return cast(object, YAML(typ="safe").load(path.read_text(encoding="utf-8")))
 
 
+RULE_CONDITIONS = (
+    "mail_reconcilers_plan_program_stat.stat.exists",
+    "mail_reconcilers_plan_program_stat.stat.isreg",
+    "(mail_reconcilers_plan_program_stat.stat.pw_name | default('')) == 'root'",
+    "(mail_reconcilers_plan_program_stat.stat.checksum | default('')) ==",
+    "mail_reconcilers_plan_admin_stat.stat.exists",
+    "mail_reconcilers_plan_admin_stat.stat.isreg",
+    "(mail_reconcilers_plan_admin_stat.stat.pw_name | default('')) == 'root'",
+    "mail_reconcilers_plan_admin_stat.stat.mode == '0600'",
+)
+
 def _tasks(name: str) -> list[Task]:
     """Return every task of a tasks file, with the tasks of its blocks, in file order."""
     found: list[Task] = []
@@ -779,13 +790,13 @@ class SitesKeyTests(unittest.TestCase):
         self.assertNotIn("--read-only", cast(dict[str, list[str]], real["ansible.builtin.command"])["argv"])
 
     def test_the_plan_reads_only_a_placed_program_that_is_the_repositorys_byte_for_byte(self) -> None:
-        text = _text("_sites_key_plan.yml")
+        text = _text("_plan_program_ready.yml")
         self.assertIn("checksum_algorithm: sha256", text)
         self.assertIn("rstrip=False", text)
         self.assertIn("| hash('sha256')", text)
-        ready = next(t for t in _tasks("_sites_key_plan.yml") if t.get("ansible.builtin.set_fact"))
-        self.assertIn("stat.checksum", str(ready["ansible.builtin.set_fact"]))
-        self.assertIn("stat.isreg", str(ready["ansible.builtin.set_fact"]))
+        ready = next(t for t in _tasks("_plan_program_ready.yml") if t.get("ansible.builtin.set_fact"))
+        for condition in RULE_CONDITIONS:
+            self.assertIn(condition, str(ready["ansible.builtin.set_fact"]))
 
     def test_an_unreachable_api_shows_the_line_and_does_not_fail_the_plan(self) -> None:
         for task in _tasks("_sites_key_plan.yml"):
@@ -1007,20 +1018,20 @@ class ReturnPathTests(unittest.TestCase):
 
     def test_would_create_names_the_not_made_task_and_only_for_a_read_plan(self) -> None:
         when = str(_rp_named("_return_path_plan.yml", RP_FIXED_NAMES[0])["when"])
-        ready = {"mail_reconcilers_rp_plan_ready": True}
+        ready = {"mail_reconcilers_plan_ready": True}
         self.assertTrue(
             _ansible_holds([when], **ready, mail_reconcilers_run={"rc": 0, "stdout": _rp_stdout("would-create", "present")})
         )
         self.assertFalse(
             _ansible_holds([when], **ready, mail_reconcilers_run={"rc": 0, "stdout": _rp_stdout("present", "domain-absent")})
         )
-        self.assertFalse(_ansible_holds([when], mail_reconcilers_rp_plan_ready=False))
+        self.assertFalse(_ansible_holds([when], mail_reconcilers_plan_ready=False))
 
     def test_domain_absent_names_the_waits_task_even_when_the_sites_switch_is_on(self) -> None:
         task = _rp_named("_return_path_plan.yml", RP_FIXED_NAMES[1])
         when = str(task["when"])
         self.assertNotIn("mail_reconcilers_sites_key_enabled", when)
-        context = {"mail_reconcilers_rp_plan_ready": True}
+        context = {"mail_reconcilers_plan_ready": True}
         self.assertTrue(
             _ansible_holds([when], **context, mail_reconcilers_run={"rc": 0, "stdout": _rp_stdout("present", "domain-absent")})
         )
@@ -1030,14 +1041,14 @@ class ReturnPathTests(unittest.TestCase):
 
     def test_a_plan_that_did_not_read_names_the_could_not_read_task(self) -> None:
         when = str(_rp_named("_return_path_plan.yml", RP_FIXED_NAMES[2])["when"])
-        self.assertTrue(_ansible_holds([when], mail_reconcilers_rp_plan_ready=False))
+        self.assertTrue(_ansible_holds([when], mail_reconcilers_plan_ready=False))
         self.assertTrue(
-            _ansible_holds([when], mail_reconcilers_rp_plan_ready=True, mail_reconcilers_run={"rc": 1, "stdout": ""})
+            _ansible_holds([when], mail_reconcilers_plan_ready=True, mail_reconcilers_run={"rc": 1, "stdout": ""})
         )
         self.assertFalse(
             _ansible_holds(
                 [when],
-                mail_reconcilers_rp_plan_ready=True,
+                mail_reconcilers_plan_ready=True,
                 mail_reconcilers_run={"rc": 0, "stdout": _rp_stdout("present", "present")},
             )
         )
@@ -1047,7 +1058,7 @@ class ReturnPathTests(unittest.TestCase):
         fails = [t for t in _tasks("_return_path_plan.yml") if _module(t) == "fail"]
         self.assertEqual(len(fails), 1)
         when = str(fails[0]["when"])
-        ready = {"mail_reconcilers_rp_plan_ready": True, "mail_reconcilers_return_path_addresses": RP_ADDRESSES}
+        ready = {"mail_reconcilers_plan_ready": True, "mail_reconcilers_return_path_addresses": RP_ADDRESSES}
         self.assertTrue(_ansible_holds([f"not ({when})"], **ready, mail_reconcilers_run={"rc": 0, "stdout": _rp_stdout("present", "would-create")}))
         self.assertTrue(_ansible_holds([when], **ready, mail_reconcilers_run={"rc": 2, "stdout": ""}))
         self.assertTrue(_ansible_holds([when], **ready, mail_reconcilers_run={"rc": 0, "stdout": "junk"}))
@@ -1236,6 +1247,46 @@ class PublicHalfTests(unittest.TestCase):
             str(constants["mail_reconcilers_sites_key_record_name"]),
             SITES_ZONE_NAME + ".publicpress.co.uk",
         )
+
+
+class PlanReadinessTests(unittest.TestCase):
+    """The readiness rule of a plan is one task file both plans import, with the program's name as its
+    variable, so a change to the rule turns both plans' tests red together."""
+
+    def test_both_plans_import_the_one_readiness_file_with_their_own_program(self) -> None:
+        main_plans = {
+            "_sites_key_plan.yml": "mail_reconcilers_sites_key_program",
+            "_return_path_plan.yml": "mail_reconcilers_return_path_program",
+        }
+        for plan, variable in main_plans.items():
+            with self.subTest(plan=plan):
+                imported = next(
+                    t for t in _tasks(plan) if t.get("ansible.builtin.import_tasks") == "_plan_program_ready.yml"
+                )
+                self.assertEqual(
+                    cast(dict[str, object], imported["vars"])["plan_program"],
+                    "{{ " + variable + " }}",
+                )
+
+    def test_the_readiness_file_sets_the_one_ready_fact_by_the_byte_for_byte_rule(self) -> None:
+        tasks = _tasks("_plan_program_ready.yml")
+        self.assertEqual([_module(t) for t in tasks], ["stat", "stat", "set_fact"])
+        ready = str(tasks[2]["ansible.builtin.set_fact"])
+        self.assertIn("mail_reconcilers_plan_ready", ready)
+        for condition in RULE_CONDITIONS:
+            self.assertIn(condition, ready)
+        self.assertIn("plan_program", ready)
+        text = _text("_plan_program_ready.yml")
+        self.assertIn("checksum_algorithm: sha256", text)
+        self.assertIn("| hash('sha256')", text)
+        self.assertIn("rstrip=False", text)
+
+    def test_neither_plan_repeats_the_readiness_rule(self) -> None:
+        for plan in ("_sites_key_plan.yml", "_return_path_plan.yml"):
+            with self.subTest(plan=plan):
+                self.assertNotIn("checksum_algorithm", _text(plan))
+                self.assertNotIn("stat.checksum", _text(plan))
+                self.assertNotIn("mail_reconcilers_plan_ready:", _text(plan))  # the definition only; the plans read it
 
 
 if __name__ == "__main__":

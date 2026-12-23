@@ -4,32 +4,10 @@
 # when the placed file is byte for byte the repository's, and the administrator file passes the
 # look _preconditions.yml gives it; otherwise the plan says it did not read.
 
-- name: Look at the placed sites program without following a link
-  ansible.builtin.stat:
-    path: '{{ mail_reconcilers_install_dir }}/{{ mail_reconcilers_sites_key_program }}'
-    follow: false
-    get_checksum: true
-    checksum_algorithm: sha256
-  register: mail_reconcilers_plan_program_stat
-
-- name: Look at the administrator credential file without following a link
-  ansible.builtin.stat:
-    path: '{{ mail_reconcilers_admin_credentials }}'
-    follow: false
-    get_checksum: false
-  register: mail_reconcilers_plan_admin_stat
-
-# The repository's own program, read on the controller, to compare with the placed one.
 - name: Hold whether the placed program is the repository's, and the credential file is in place
-  ansible.builtin.set_fact:
-    mail_reconcilers_plan_ready: "{{ (mail_reconcilers_plan_program_stat.stat.exists
-      and mail_reconcilers_plan_program_stat.stat.isreg
-      and (mail_reconcilers_plan_program_stat.stat.pw_name | default('')) == 'root'
-      and (mail_reconcilers_plan_program_stat.stat.checksum | default('')) == (lookup('ansible.builtin.file', mail_reconcilers_programs_dir ~ '/' ~ mail_reconcilers_sites_key_program, rstrip=False) | hash('sha256'))
-      and mail_reconcilers_plan_admin_stat.stat.exists
-      and mail_reconcilers_plan_admin_stat.stat.isreg
-      and (mail_reconcilers_plan_admin_stat.stat.pw_name | default('')) == 'root'
-      and mail_reconcilers_plan_admin_stat.stat.mode == '0600') | bool }}"
+  ansible.builtin.import_tasks: _plan_program_ready.yml
+  vars:
+    plan_program: '{{ mail_reconcilers_sites_key_program }}'
 
 - name: Say that the plan did not read mx1, because the program or the credential file is not in place
   ansible.builtin.debug:
