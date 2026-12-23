@@ -23,12 +23,12 @@
     verify_lifecycle_owner_email: owner@example.invalid
     verify_lifecycle_estate:
       zones:
-        demoZone: demo.trypublicpress.co.uk
+        demoZone: trypublicpress.co.uk
         platformZone: sites.publicpress.co.uk
         ownedDomains:
-          - demo.trypublicpress.co.uk
+          - trypublicpress.co.uk
           - publicpress.co.uk
-        demoMailDomain: demo.trypublicpress.co.uk
+        demoMailDomain: trypublicpress.co.uk
       image: ghcr.io/branchleft/ghost-tenant@sha256:0000000000000000000000000000000000000000000000000000000000000001
       appHostIp: 10.20.9.9
       uidBase: 30001
