@@ -152,7 +152,7 @@
 # logged. Docker reads the file as root.
 - name: Write the demo lifecycle worker's environment file from its three inputs
   ansible.builtin.copy:
-    content: '{{ control_plane_lifecycle_env_text }}'
+    content: '{{ control_plane_lifecycle_env_text }}{{ control_plane_lifecycle_arrival_env_text }}'
     dest: '{{ control_plane_lifecycle_env_file }}'
     owner: root
     group: root
@@ -201,6 +201,21 @@
     - control_plane_lifecycle_account_present | ansible.builtin.bool
     - item.stat.exists
     - item.stat.size | default(0) > 0
+
+# The trial mail list: the owner's address only when the switch is 'listed' and the address is one
+# plain address, otherwise empty. Always written (empty when off), so the unit's mount never meets a
+# missing file and a switch turned off takes the address out. Owner and mode as the secret copies;
+# never printed, never diffed, no result kept.
+- name: Write the trial mail list the worker reads, empty unless the switch is listed
+  ansible.builtin.copy:
+    content: '{{ control_plane_lifecycle_arrival_list_text }}'
+    dest: '{{ control_plane_lifecycle_arrival_list_file }}'
+    owner: '{{ control_plane_lifecycle_account.name }}'
+    group: '{{ control_plane_lifecycle_secret_copy_group }}'
+    mode: '{{ control_plane_lifecycle_secret_copy_mode }}'
+  diff: false
+  no_log: true
+  when: control_plane_lifecycle_account_present | ansible.builtin.bool
 
 # Every file and directory one pass reads, looked at after the role wrote what it writes. The timer is
 # held to this list below. In check mode a fresh host has not had its files written yet, so a plan

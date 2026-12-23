@@ -339,6 +339,18 @@
       port and an optional path of plain characters, no login, query or fragment. A loopback address
       or a name is refused: the worker runs in a container. Nothing was written.
 
+# The trial mail switch takes only '' (nobody) or 'listed'. 'everyone' is refused by name here, before
+# anything is written: opening trials to the public is the owner's decision. The message names the
+# variable and never a value.
+- name: Refuse a trial mail switch that is neither empty nor listed
+  ansible.builtin.assert:
+    that:
+      - control_plane_lifecycle_arrival_accounts in ['', 'listed']
+    quiet: true
+    fail_msg: >-
+      control_plane[lifecycle-arrival-accounts]: control_plane_lifecycle_arrival_accounts must be empty
+      or listed. Nothing was written.
+
 # The owner's address may arrive sealed, in a root-only file made earlier in this play. It is read only
 # when the host's inputs give no address; an address given there wins. A value that is not one plain
 # address does not stop the play: the worker stays off, and the value is never printed.

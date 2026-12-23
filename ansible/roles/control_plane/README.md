@@ -472,9 +472,18 @@ its host side in place; it does not build or pull its image.
   and the drain list names the demo host. The estate file is not typed: see "The demo estate".
 - **The unit** (`branchleft-demo-lifecycle.service`, one pass, started by
   `branchleft-demo-lifecycle.timer` every minute) joins the stack's network, publishes nothing, and
-  mounts the database address copy, the signing key, the estate file and the mail login copy
-  (read only), and the sink and its own state directory (writable). It is started with `--pull never`
+  mounts the database address copy, the signing key, the estate file, the mail login copy and the
+  trial mail list (read only), and the sink and its own state directory (writable). It is started with `--pull never`
   and `--no-healthcheck` (the image's baked health check probes a port this process does not serve).
+- **The trial mail switch** (`control_plane_lifecycle_arrival_accounts` in `vars/main.yml`, off by
+  default). `''` means nobody; `listed` means the one address the owner seals, and only that. `everyone`
+  is refused by name, before anything is written: opening trials to the public is the owner's decision.
+  With `listed`, the environment file names the program's three settings, and the list file
+  (`/etc/branchleft/demo-lifecycle/arrival-accounts`, `demo-lifecycle:root 0400`, always present) holds the
+  owner's address. A missing or malformed address gives an empty list: nobody is mailed, and the play
+  does not stop. Off, the list is emptied on the next run, so the address does not stay in the file. The
+  page address (`control_plane_lifecycle_trial_page_url`) is empty until the owner confirms it, so
+  `listed` stops the worker at start, naming the variable and never its value.
 - **When the timer runs.** One expression, `control_plane_lifecycle_ready` in `vars/main.yml`: the
   three inputs are set and every file and directory in `control_plane_lifecycle_required_paths`
   exists (the signing key, the two copies, the estate file and the sink directory). Then the timer is

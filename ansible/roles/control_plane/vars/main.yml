@@ -540,6 +540,35 @@ control_plane_lifecycle_env_text: |
 control_plane_lifecycle_service_name: branchleft-demo-lifecycle.service
 control_plane_lifecycle_timer_name: branchleft-demo-lifecycle.timer
 
+# ----- The trial mail switch (off by default) -----
+# Whose trial mail may go to a real prospect address. Constants, not inputs: a change is a reviewed
+# commit. Allowed: '' (nobody) or 'listed' (the one address on the list below). 'everyone' is refused
+# by name in tasks/main.yml: opening trials to the public is the owner's decision.
+control_plane_lifecycle_arrival_accounts: ''
+# The page the trial mail points at: the portal's own address, until the portal has a page for the
+# trial; the value then changes here. It must pass the program's rule (trialPageUrlOf in the platform's
+# portal/apps/src/lifecycle/config.ts): https, no user name or password, no query, no fragment.
+control_plane_lifecycle_trial_page_url: https://portal.publicpress.co.uk/
+# The list file the worker reads, owned by its own account, mounted read-only at the path the program
+# reads (LIFECYCLE_ARRIVAL_ACCOUNT_LIST_FILE). It always exists so the unit's mount never fails: when the
+# switch is off, or the owner's address is not one plain address, it is empty and nobody is mailed.
+control_plane_lifecycle_arrival_list_file: '{{ control_plane_lifecycle_config_dir }}/arrival-accounts'
+control_plane_lifecycle_arrival_list_path: /run/lifecycle/arrival-accounts
+# The list's text: the owner's address and a line feed only when listed and the address is valid;
+# otherwise nothing. The owner's address is the only address the list can ever hold.
+control_plane_lifecycle_arrival_list_text: |
+  {% if control_plane_lifecycle_arrival_accounts == 'listed'
+        and (demo_lifecycle_owner_email | default('', true) | string) is match(control_plane_lifecycle_owner_email_pattern) -%}
+  {{ demo_lifecycle_owner_email }}
+  {% endif -%}
+# The three settings the program reads, present only when listed. Appended to the environment file.
+control_plane_lifecycle_arrival_env_text: |
+  {% if control_plane_lifecycle_arrival_accounts == 'listed' -%}
+  LIFECYCLE_ARRIVAL_ACCOUNTS=listed
+  LIFECYCLE_ARRIVAL_ACCOUNT_LIST_FILE={{ control_plane_lifecycle_arrival_list_path }}
+  LIFECYCLE_TRIAL_PAGE_URL={{ control_plane_lifecycle_trial_page_url }}
+  {% endif -%}
+
 # ----- The mail sink reader (this host's side) -----
 # Constants, not inputs: a caller cannot move an id, a path or a port by an inventory or play variable.
 # The unit file in files/ restates each of them (a unit is a static file, never templated), and

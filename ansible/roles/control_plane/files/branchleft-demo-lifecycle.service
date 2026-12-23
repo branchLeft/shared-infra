@@ -8,8 +8,8 @@
 #
 # What the container is given, and nothing else:
 #  - the sink directory and its own state directory, read and write;
-#  - the database login address, the broker signing key, the estate description and the mail login,
-#    each a single file, read only. The database login address and the mail login are the role's
+#  - the database login address, the broker signing key, the estate description, the mail login and
+#    the trial mail list (the owner's address, or empty while the switch is off), each a single file, read only. The database login address and the mail login are the role's
 #    own copies, in /etc/branchleft/demo-lifecycle, owned by the worker's account and readable by
 #    it alone: the originals stay root-only and are never mounted. The signing key is put there by
 #    the work that opens the tunnel to the broker, and the role neither makes nor changes it;
@@ -44,4 +44,5 @@ ExecStart=/usr/bin/docker run --rm --pull never --name branchleft-demo-lifecycle
     --mount type=bind,source=/etc/branchleft/demo-lifecycle/broker-signing-key,target=/run/lifecycle/broker-signing-key,readonly \
     --mount type=bind,source=/etc/branchleft/demo-lifecycle/estate.json,target=/run/lifecycle/estate.json,readonly \
     --mount type=bind,source=/etc/branchleft/demo-lifecycle/smtp-password,target=/run/lifecycle/smtp-password,readonly \
+    --mount type=bind,source=/etc/branchleft/demo-lifecycle/arrival-accounts,target=/run/lifecycle/arrival-accounts,readonly \
     ${IMAGE} node dist/lifecycle/main.js
