@@ -2289,7 +2289,7 @@ class Sabotage(unittest.TestCase):
         problem = [f"{STORAGE_GATEWAY_REPLACE_KEY} must be a bool"]
         for value in ("true", 1, None):
             with self.subTest(value=value):
-                doc = {STORAGE_GATEWAY_REPLACE_KEY: value}
+                doc: dict[str, object] = {STORAGE_GATEWAY_REPLACE_KEY: value}
                 self.assertIn(problem[0], _owner_key_problems(doc))
         self.assertNotIn(problem[0], _owner_key_problems({STORAGE_GATEWAY_REPLACE_KEY: True}))
         self.assertNotIn(problem[0], _owner_key_problems({STORAGE_GATEWAY_REPLACE_KEY: False}))
