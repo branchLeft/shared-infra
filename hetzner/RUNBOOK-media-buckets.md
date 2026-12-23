@@ -57,9 +57,12 @@ the repository because they name every principal the policy admits.
     pulumi preview
     pulumi up
 
-Read the preview first. Three buckets, three versioning, three lifecycle, three policy
-and three ACL resources, and no delete. `forceDestroy` is false on every bucket, so a
-bucket that holds objects is never removed by an apply.
+Read the preview first. The first apply creates 13 storage resources and deletes none:
+for each of the three buckets the bucket itself (its lifecycle rule is part of it), its
+versioning, its policy and its ACL, and one empty throwaway bucket,
+`branchleft-scratch-probe-throwaway`. The preview also counts the stack and its provider.
+No bucket has an object lock. `forceDestroy` is false on every bucket, so a bucket that
+holds objects is never removed by an apply.
 
 ## Read-back proof
 
