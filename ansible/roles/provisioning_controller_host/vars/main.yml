@@ -268,6 +268,10 @@ provisioning_controller_host_storage_gateway_public_file: /etc/branchleft/provis
 provisioning_controller_host_storage_gateway_ca_file: /etc/branchleft/provisioning-controller/storage-gateway-ca.pem
 # The upload ceiling every mint carries, in MiB: the gateway's decided value, not an owner input.
 provisioning_controller_host_storage_gateway_upload_ceiling_mib: 128
+# Whether the pinned controller bundle reads the storageGateway section. A bundle that does not
+# refuses the whole configuration file, so every pass would stop. It turns true in the change that
+# pins a bundle built with the section.
+provisioning_controller_host_storage_gateway_supported: false
 # The shapes the two inputs must have when set. The origin has no path, query, fragment or user name,
 # and a trailing slash is refused as well, so the value is exactly the origin the controller reads.
 # The certificate is one PEM certificate block of base64 lines: no key, no second block, no text
