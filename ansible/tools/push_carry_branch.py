@@ -45,7 +45,7 @@ SHA_PATTERN: Final = re.compile(r"[0-9a-f]{40}\Z")
 DIGEST_PATTERN: Final = re.compile(r"[0-9a-f]{64}\Z")
 MAX_FILE: Final = 16 << 20
 ALLOWED_STATUS: Final = frozenset({"??", " M", "M ", "MM", "A ", "AM"})
-HEADLINE: Final = "broker_deploy: carry broker {version} (Refs branchLeft/workspace#5159)"
+HEADLINE: Final = "broker_deploy: carry broker {version}"
 MUTATION: Final = (
     "mutation($input: CreateCommitOnBranchInput!) {"
     " createCommitOnBranch(input: $input) { commit { oid } } }"

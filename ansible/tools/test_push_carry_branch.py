@@ -168,7 +168,7 @@ class PushTests(CarryTestCase):
         self.assertEqual(branch_input["branchName"], "broker-carry-0.2.2")
         self.assertEqual(
             message_input["headline"],
-            "broker_deploy: carry broker 0.2.2 (Refs branchLeft/workspace#5159)",
+            "broker_deploy: carry broker 0.2.2",
         )
         self.assertEqual(
             [(item["path"], base64.b64decode(item["contents"])) for item in github.additions()],
