@@ -1313,11 +1313,13 @@
             fail_msg: The second plain apply after the folder was made reported a change.
 
         # The three cases of the zone's record. Each case runs a plain apply with its own zone file.
+        # The role reads the zone on the controller, so the files are written there.
         - name: Make the zone file that has no sites record
           ansible.builtin.copy:
             content: '{"rrsets": []}'
-            dest: /var/tmp/zone-absent.json
+            dest: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/zone-absent.json"
             mode: '0644'
+          delegate_to: localhost
 
         - name: Run a plain apply with that zone
           ansible.builtin.include_tasks: tasks/plain.yml
@@ -1327,7 +1329,7 @@
               {
                 mail_reconcilers_sites_key_enabled: true,
                 mail_reconcilers_collector_enabled: false,
-                mail_reconcilers_zone_file: /var/tmp/zone-absent.json,
+                mail_reconcilers_zone_file: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/zone-absent.json",
               }
 
         - name: Assert an absent zone record passes and says it is not published yet
@@ -1351,8 +1353,9 @@
         - name: Make the zone file whose sites record is the key on this server
           ansible.builtin.copy:
             content: "{{ mail_reconcilers_verify_zone_same | to_nice_json }}"
-            dest: /var/tmp/zone-same.json
+            dest: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/zone-same.json"
             mode: '0644'
+          delegate_to: localhost
 
         - name: Run a plain apply with that zone
           ansible.builtin.include_tasks: tasks/plain.yml
@@ -1362,7 +1365,7 @@
               {
                 mail_reconcilers_sites_key_enabled: true,
                 mail_reconcilers_collector_enabled: false,
-                mail_reconcilers_zone_file: /var/tmp/zone-same.json,
+                mail_reconcilers_zone_file: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/zone-same.json",
               }
 
         - name: Assert the same record passes and says the zone publishes the key
@@ -1376,8 +1379,9 @@
         - name: Make the zone file whose sites record differs from the key on this server
           ansible.builtin.copy:
             content: '{"rrsets": [{"name": "bl._domainkey.sites", "type": "TXT", "ttl": 3600, "values": ["\"v=DKIM1; k=rsa; h=sha256; p=OLDKEY\""]}]}'
-            dest: /var/tmp/zone-different.json
+            dest: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/zone-different.json"
             mode: '0644'
+          delegate_to: localhost
 
         - name: Run a plain apply with that zone
           ansible.builtin.include_tasks: tasks/plain.yml
@@ -1387,7 +1391,7 @@
               {
                 mail_reconcilers_sites_key_enabled: true,
                 mail_reconcilers_collector_enabled: false,
-                mail_reconcilers_zone_file: /var/tmp/zone-different.json,
+                mail_reconcilers_zone_file: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/zone-different.json",
               }
 
         - name: Assert a different record refuses in words, after the rest of the role ran
