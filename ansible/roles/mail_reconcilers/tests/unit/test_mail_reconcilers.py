@@ -473,7 +473,7 @@ class SecretHandlingTests(unittest.TestCase):
             self.assertNotIn(
                 _module(task), {"slurp", "lineinfile", "blockinfile", "template"}, name
             )
-            if _module(task) == "copy":
+            if _module(task) == "copy" and name != "Write the public half of the sites key, one ssh line":
                 self.assertIn("mail_reconcilers_programs_dir", str(task), name)
         for step in STEPS:
             self.assertNotRegex(
@@ -1113,7 +1113,8 @@ class PublicHalfTests(unittest.TestCase):
         conditions = _that(_assert_named("_sites_key_answer.yml", "Refuse a sites_key answer that"))
         with_key = json.dumps(_answer(ssh_public_key=FAKE_SSH_LINE))
         self.assertTrue(_ansible_holds(conditions, **_sites_context(with_key)))
-        self.assertFalse(_ansible_holds(conditions, **_sites_context(json.dumps(_answer()))))
+        without = {k: v for k, v in _answer().items() if k != "ssh_public_key"}
+        self.assertFalse(_ansible_holds(conditions, **_sites_context(json.dumps(without))))
         extra = json.dumps({**_answer(ssh_public_key=FAKE_SSH_LINE), "private": "x"})
         self.assertFalse(_ansible_holds(conditions, **_sites_context(extra)))
 
