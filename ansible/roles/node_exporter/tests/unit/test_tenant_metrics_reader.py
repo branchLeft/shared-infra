@@ -511,7 +511,7 @@ class RealAdapterOutput(unittest.TestCase):
     committed. Its first line names that source and is not part of the exposition.
     """
 
-    FIXTURE = ROLE / "tests" / "unit" / "fixtures" / "scanning_storage_render.prom"
+    FIXTURE = ROLE / "tests" / "unit" / "fixtures" / "scanning_storage_render.txt"
     SLUG = "fixture-town"
     TENANT = ("tenant", "fixture-town")
 
