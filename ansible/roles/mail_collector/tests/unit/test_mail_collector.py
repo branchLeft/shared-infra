@@ -624,8 +624,14 @@ class TaskTests(unittest.TestCase):
         for address in ("10.0.0.1", "10.255.255.254", "172.16.0.1", "172.31.255.1", "192.168.1.1"):
             with self.subTest(address=address):
                 self.assertTrue(holds(check, {"item": {**good, "app_host_ip": address}}))
-        for kind in ("demo", "tenant"):
-            self.assertTrue(holds(check, {"item": {**good, "kind": kind}}))
+        self.assertTrue(holds(check, {"item": {**good, "kind": "demo"}}))
+        tenant = {**good, "kind": "tenant", "identity": "sites"}
+        self.assertTrue(holds(check, {"item": tenant}))
+        self.assertFalse(holds(check, {"item": {**tenant, "identity": "single"}}))
+        self.assertFalse(holds(check, {"item": {k: v for k, v in tenant.items() if k != "identity"}}))
+        self.assertFalse(holds(check, {"item": {**good, "identity": "sites"}}))
+        self.assertFalse(holds(check, {"item": {**tenant, "parent": "x.example"}}))
+        self.assertFalse(holds(check, {"item": {**tenant, "mail": {}}}))
         self.assertTrue(holds(check, {"item": {**good, "slug": "a"}}))
         self.assertTrue(holds(check, {"item": {**good, "slug": "a" * 63}}))
         bad_entries: list[object] = [

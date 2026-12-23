@@ -30,6 +30,7 @@
           - slug: host-one
             kind: tenant
             app_host_ip: 10.20.1.101
+            identity: sites
           - slug: host-two
             kind: demo
             app_host_ip: 10.20.1.100

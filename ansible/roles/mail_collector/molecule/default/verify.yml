@@ -101,8 +101,9 @@
         - host-two
       register: mail_collector_v_descriptor_read
 
-    # One file for each listed host, holding the four public keys and nothing else; the descriptor
-    # placed by hand and not listed is still there, because the role removes only what it wrote.
+    # One file for each listed host, holding the public keys and nothing else (a tenant host also
+    # holds its mail object, with the constant parent); the descriptor placed by hand and not listed
+    # is still there, because the role removes only what it wrote.
     - name: Require one descriptor for each listed host, a hand-placed descriptor and a foreign file left
       vars:
         written: '{{ mail_collector_v_descriptor_read.results | map(attribute="content") | map("b64decode") | map("from_json") | list }}'
@@ -112,7 +113,7 @@
           - names == ['gone.json', 'host-one.json', 'host-two.json', 'notes.txt']
           - mail_collector_v_descriptors.files | selectattr('path', 'search', '[.]json$') | map(attribute='mode') | unique | list == ['0644']
           - mail_collector_v_descriptors.files | selectattr('path', 'search', '[.]json$') | map(attribute='pw_name') | unique | list == ['root']
-          - "written[0] == {'appHostIp': '10.20.1.101', 'expiresAt': none, 'kind': 'tenant', 'slug': 'host-one'}"
+          - "written[0] == {'appHostIp': '10.20.1.101', 'expiresAt': none, 'kind': 'tenant', 'mail': {'identity': {'kind': 'sites', 'parent': 'sites.publicpress.co.uk'}}, 'slug': 'host-one'}"
           - "written[1] == {'appHostIp': '10.20.1.100', 'expiresAt': none, 'kind': 'demo', 'slug': 'host-two'}"
         quiet: true
 

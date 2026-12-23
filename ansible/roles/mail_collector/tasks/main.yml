@@ -52,17 +52,20 @@
   ansible.builtin.assert:
     that:
       - item is mapping
-      - item.keys() | sort | list == mail_collector_host_keys
+      - item.keys() | list | reject('in', mail_collector_host_keys + mail_collector_host_optional_keys) | list == []
+      - mail_collector_host_keys | reject('in', item.keys() | list) | list == []
       - item.slug is string
       - item.slug is match(mail_collector_slug_pattern)
       - item.kind is string
       - item.kind in mail_collector_host_kinds
       - item.app_host_ip is string
       - item.app_host_ip is match(mail_collector_private_ipv4_pattern)
+      - (item.kind == 'tenant' and item.get('identity') == mail_collector_identity_kind) or (item.kind == 'demo' and 'identity' not in item)
     quiet: true
     fail_msg: >-
-      A mail_collector_hosts entry must hold exactly slug, kind and app_host_ip, a slug of
-      lowercase letters, digits and hyphens, a kind of demo or tenant, and a private IPv4 address.
+      A mail_collector_hosts entry must hold slug, kind and app_host_ip, a slug of lowercase
+      letters, digits and hyphens, a kind of demo or tenant, and a private IPv4 address. A tenant
+      entry must set identity to sites, and a demo entry must not set identity.
   loop: '{{ mail_collector_hosts }}'
   loop_control:
     label: host {{ ansible_loop.index }}

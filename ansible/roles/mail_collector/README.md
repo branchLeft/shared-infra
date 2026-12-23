@@ -101,17 +101,22 @@ host until the owner sets a digest.
 ## The drain list
 
 The collector drains the hosts its descriptor directory names and no others, and nothing else names
-a host. `mail_collector_hosts` is that list. Each entry holds exactly three keys, all public:
+a host. `mail_collector_hosts` is that list. Each entry holds three public keys, and a tenant entry
+also holds `identity`:
 
-| Key           | Meaning                                                                    |
-| ------------- | -------------------------------------------------------------------------- |
-| `slug`        | The host's name: lowercase letters, digits and hyphens, unique in the list |
-| `kind`        | `demo` or `tenant`                                                         |
-| `app_host_ip` | The private IPv4 address the collector dials (10/8, 172.16/12, 192.168/16) |
+| Key           | Meaning                                                                                  |
+| ------------- | ---------------------------------------------------------------------------------------- |
+| `slug`        | The host's name: lowercase letters, digits and hyphens, unique in the list               |
+| `kind`        | `demo` or `tenant`                                                                       |
+| `app_host_ip` | The private IPv4 address the collector dials (10/8, 172.16/12, 192.168/16)               |
+| `identity`    | `sites`. Required on a `tenant` host, which serves many sites under one parent domain; refused on a `demo` host |
 
 For each entry the role writes `<slug>.json` (root's, `0644`) holding `slug`, `kind`, `appHostIp` and
 `expiresAt`, which is always `null`: a host leaves the drain list by leaving this list, not by a
-date. Then it removes a descriptor of a host that has left the list, but only if the role wrote it.
+date. A tenant host's file also holds `mail`: `{"identity": {"kind": "sites", "parent": ...}}`. The
+parent is a constant in `vars/main.yml`, `sites.publicpress.co.uk`, the same zone the customer sites
+are named from (a unit test holds the two equal). An entry can never state a parent itself. A demo
+host's file is unchanged: four keys and no `mail`. Then it removes a descriptor of a host that has left the list, but only if the role wrote it.
 The role knows which it wrote from its record: one empty file for each descriptor, named for it, in
 `descriptors.owned` beside the descriptor directory (not in it, because the collector reads every
 `.json` name in that one). A file the record does not name is never removed, whatever it is called.
@@ -125,14 +130,16 @@ The role knows which it wrote from its record: one empty file for each descripto
   and drains only what it finds, so the host is dropped within one refresh period of that apply.
   The collector is not restarted for a descriptor change. Emptying the list empties the directory,
   and a running collector then withholds every heartbeat ping, which is the alarm.
-- **No secret.** The argument spec refuses any key but the three, and the template names the four
+- **No secret.** The argument spec refuses any key but the ones above, and the template names the
   fields it writes and never iterates the entry, so there is nowhere for a token or a password to
-  go. The address is the private one the estate already publishes in `addressPlan.ts`, or an alias
+  go. A `parent` or `mail` key in an entry is refused: the parent is never typed by hand. The address is the private one the estate already publishes in `addressPlan.ts`, or an alias
   on ops1 when the path to the host is a tunnel.
 - **Refused before anything is written.** A key besides the three, a missing key, a slug that is not
   a plain lowercase name (so a file name cannot climb out of the directory), a kind that is not
-  `demo` or `tenant`, an address that is not private IPv4, two entries with one slug, and a demo
-  host while `mail_collector_demo_mail_domain` is empty each stop the run with the directory as it
+  `demo` or `tenant`, an address that is not private IPv4, two entries with one slug, a tenant host
+  without `identity: sites` (it would be written and skipped by the collector without a word), a
+  demo host with `identity`, and a demo host while `mail_collector_demo_mail_domain` is empty each
+  stop the run with the directory as it
   was. The message names the entry's place in the list, never a value.
 - **Hand placement is left alone.** A descriptor put on ops1 by hand stays, and the collector drains
   it, because the collector reads whatever `.json` file it finds. The role neither lists nor removes
@@ -194,7 +201,7 @@ names it.
 | -------------------------------------------------- | --------- | ------ | ------------------------------------------------------------------------ |
 | `/etc/branchleft/mail-collector`                   | root      | `0755` | The directory of the files below                                         |
 | `/etc/branchleft/mail-collector/descriptors`       | root      | `0755` | One JSON file per host in `mail_collector_hosts`, and any placed by hand |
-| `.../descriptors/<slug>.json`                      | root      | `0644` | A host's descriptor: four public fields                                  |
+| `.../descriptors/<slug>.json`                      | root      | `0644` | A host's descriptor: public fields, and `mail` on a tenant host          |
 | `/etc/branchleft/mail-collector/descriptors.owned` | root      | `0755` | The record: one empty file for each descriptor the role wrote            |
 | `.../descriptors.owned/<slug>.json`                | root      | `0644` | Marks that descriptor as the role's to remove                            |
 | `/etc/branchleft/mail-collector/unit.env`          | root      | `0644` | The image and the account's ids, public values                           |
