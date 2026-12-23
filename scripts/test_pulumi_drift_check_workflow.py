@@ -70,6 +70,11 @@ def run_text(job: Mapping) -> str:
     return "\n".join(str(step.get("run", "")) for step in job["steps"])
 
 
+def sets_config(step: Mapping) -> bool:
+    """Whether the step writes the stack's configuration."""
+    return "pulumi config set" in str(step.get("run", ""))
+
+
 def secret_entries(env: Mapping | None) -> set[tuple[str, str]]:
     """The (name, secret reference) entries of one env mapping."""
     return {(name, str(value)) for name, value in (env or {}).items() if "secrets." in str(value)}
@@ -135,10 +140,15 @@ def problems(drift: Mapping, ci: Mapping, others: set[str] | None = None) -> lis
         where = f"job {stack}"
         if job.get("environment") != plan["environment"]:
             found.append(f"{where}: environment is not the plan job's {plan['environment']}")
-        # Each pulumi step must hold the plan's full credential set, and the job itself none at job level.
-        full = set().union(*(secret_entries(step.get("env")) for step in pulumi_steps(plan)))
+        # Each pulumi step must hold the plan's credential set, and the job itself none at job level. A
+        # credential the plan gives only to its configuration steps goes to no other step here either.
+        plain, setting = (
+            set().union(*(secret_entries(s.get("env")) for s in pulumi_steps(plan) if sets_config(s) is kind))
+            for kind in (False, True)
+        )
         if secret_entries(job.get("env")) != secret_entries(plan.get("env")) or any(
-            secret_entries(step.get("env")) != full for step in pulumi_steps(job)
+            secret_entries(step.get("env")) != (plain | setting if sets_config(step) else plain)
+            for step in pulumi_steps(job)
         ):
             found.append(f"{where}: pulumi steps do not hold the plan job's credentials, credential for credential")
         if {k: v for k, v in (job.get("env") or {}).items() if "secrets." not in str(v)} != {
@@ -365,6 +375,15 @@ class SabotageTests(unittest.TestCase):
 
     def test_a_credential_the_plan_job_lacks(self) -> None:
         self.assertFound(lambda d: d["jobs"]["dns"]["env"].update(EXTRA="${{ secrets.X }}"), "credential for credential")
+
+    def test_the_bucket_key_in_a_media_step_that_sets_no_configuration(self) -> None:
+        name = "MEDIA_BUCKET_ADMIN_SECRET_ACCESS_KEY"
+
+        def change(d: Mapping) -> None:
+            preview = next(s for s in d["jobs"]["media"]["steps"] if s.get("id") == "preview")
+            preview["env"][name] = f"${{{{ secrets.{name} }}}}"
+
+        self.assertFound(change, "job media: pulumi steps do not hold the plan job's credentials")
 
     def test_a_missing_credential(self) -> None:
         self.assertFound(lambda d: env_holding(d["jobs"]["estate"], "HCLOUD_TOKEN").pop("HCLOUD_TOKEN"), "credential for credential")
