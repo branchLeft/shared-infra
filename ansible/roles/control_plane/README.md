@@ -838,7 +838,7 @@ The database still publishes no port and listens on no new address. Off, the sta
 host that has the override this role delivered has it removed (only that file, by checksum), and nothing is made.
 
 Reach, compared: a loopback-published port would be reachable by every account on the host and, because the
-connection reaches the server from the network's gateway address, would also let the six portal logins and
+connection reaches the server from the network's gateway address, would also let the seven portal logins and
 the administrator's rule (`samenet`) be tried from the host; running the program on the compose network would
 move a host program holding ssh keys into the stack. The socket is reachable by the one group, admits one login by
 rule, and adds no address. The `local` rules for `postgres` and `look` are the same ones the database already has
