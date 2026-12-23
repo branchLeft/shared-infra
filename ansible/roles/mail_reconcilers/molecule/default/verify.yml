@@ -603,7 +603,10 @@
               - "(mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr) | regex_findall('DNS LINE TO PUBLISH: ') | length == 1"
               - verify_sites_line in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)
               - "'changed=0' in mail_reconcilers_verify_plain.stdout"
-              - "'The sites signing key' not in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)"
+              # A skipped task still prints its name, so only a change under either name counts.
+              - >-
+                (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)
+                is not search('(?m)^TASK \\[(?:\\S+ : )?The sites signing key [^\n]*\\] \\*+$\n' ~ '(?:(?!TASK )[^\n]*\n)*?changed: \\[')
             quiet: true
             fail_msg: The plan with the key present made a write, showed no DNS line, or reported a change.
 
@@ -638,7 +641,8 @@
               - mail_reconcilers_verify_plain.rc == 0
               - mail_reconcilers_verify_calls | length == 2
               - mail_reconcilers_verify_calls | map(attribute='jmap') | select('search', '/set$') | list | length == 0
-              - (mail_reconcilers_verify_check_state.content | ansible.builtin.b64decode | from_json) == {}
+              # A read leaves the stand-in an empty list of that kind, so what counts is that no list holds anything.
+              - (mail_reconcilers_verify_check_state.content | ansible.builtin.b64decode | from_json).values() | select | list | length == 0
               - "'DNS LINE TO PUBLISH' not in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)"
               - "'sites_key: a real run would make' in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)"
               - "'changed=0' not in mail_reconcilers_verify_plain.stdout"
