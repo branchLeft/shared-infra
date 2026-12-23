@@ -14,10 +14,8 @@ import base64
 import unittest
 from collections.abc import Mapping
 
-from ansible.parsing.dataloader import DataLoader
-from ansible.plugins.loader import init_plugin_loader
-from ansible.template import Templar, trust_as_template
-from sink_support import MAIN_TASKS, ROLE, VARS, _mapping, _named, _tasks, _text, _yaml
+from ansible_values import ansible_value
+from sink_support import MAIN_TASKS, VARS, _mapping, _named, _tasks, _text, _yaml
 
 SEAL_FILE = "/etc/branchleft/sealed/demo-lifecycle-owner-email"
 REFUSE_OWNER = "Refuse an owner address that is set and is not one plain address"
@@ -148,11 +146,7 @@ class SealedOwnerMatchTests(unittest.TestCase):
 
 def _value(values: Mapping[str, object], expression: str) -> object:
     """Evaluate one expression with Ansible's own templating, as the task would."""
-    loader = DataLoader()
-    loader.set_basedir(str(ROLE))
-    return Templar(loader=loader, variables=dict(values)).template(
-        trust_as_template("{{ " + expression + " }}")
-    )
+    return ansible_value("{{ " + expression + " }}", values)
 
 
 def _holds(values: Mapping[str, object], task: Mapping[str, object]) -> bool:
@@ -164,16 +158,13 @@ def _holds(values: Mapping[str, object], task: Mapping[str, object]) -> bool:
 
 def _templated(values: Mapping[str, object], task: Mapping[str, object], fact: str) -> object:
     value = _mapping(task["ansible.builtin.set_fact"])[fact]
-    loader = DataLoader()
-    loader.set_basedir(str(ROLE))
-    return Templar(loader=loader, variables=dict(values)).template(trust_as_template(str(value)))
+    return ansible_value(str(value), values)
 
 
 def _owner_run(
     values: dict[str, object], tasks: Mapping[str, Mapping[str, object]]
 ) -> tuple[object, object]:
     """Run the owner tasks in the play's order. Returns the copy's address and the sealed fact."""
-    init_plugin_loader()
     run = dict(values)
     run[OWNER] = _templated(run, tasks[SET_INPUT], OWNER)
     run[SEALED] = _templated(run, tasks[SEAL_RESET], SEALED)

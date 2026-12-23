@@ -1558,7 +1558,7 @@ class OwnKeyTaskTests(unittest.TestCase):
     def test_the_key_task_is_made_by_the_module_for_the_worker_and_only_when_on(self) -> None:
         task = _worker_task(KEY_TASK)
         self.assertIn("control_plane_lifecycle_own_key_enabled | ansible.builtin.bool", _when(task))
-        args = task["control_plane_lifecycle_key"]
+        args = _mapping(task["control_plane_lifecycle_key"])
         self.assertEqual(args["path"], "{{ control_plane_lifecycle_signing_key_file }}")
         self.assertEqual(args["uid"], "{{ control_plane_lifecycle_account.uid }}")
         self.assertEqual(args["gid"], 0)

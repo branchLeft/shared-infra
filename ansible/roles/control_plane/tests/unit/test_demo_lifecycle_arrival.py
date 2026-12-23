@@ -16,12 +16,9 @@ import re
 import unittest
 from collections.abc import Mapping
 
-from ansible.parsing.dataloader import DataLoader
-from ansible.plugins.loader import init_plugin_loader
-from ansible.template import Templar, trust_as_template
+from ansible_values import ansible_value
 from sink_support import (
     MAIN_TASKS,
-    ROLE,
     _args,
     _environment,
     _mapping,
@@ -77,10 +74,7 @@ def _render(text: str, context: Mapping[str, object]) -> str:
 
 def _ansible(text: str, values: Mapping[str, object]) -> object:
     """Template one string with Ansible's own templating, as a task would, and return its value."""
-    init_plugin_loader()
-    loader = DataLoader()
-    loader.set_basedir(str(ROLE))
-    return Templar(loader=loader, variables=dict(values)).template(trust_as_template(text))
+    return ansible_value(text, values)
 
 
 def _switch_expression(text: str) -> str:

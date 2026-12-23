@@ -392,7 +392,7 @@
 
 - name: Take the sealed owner address only when it is one plain address
   ansible.builtin.set_fact:
-    control_plane_lifecycle_sealed_owner_email: "{{ control_plane_sealed_owner_email_raw.content | ansible.builtin.b64decode | ansible.builtin.trim }}"
+    control_plane_lifecycle_sealed_owner_email: '{{ control_plane_sealed_owner_email_raw.content | ansible.builtin.b64decode | ansible.builtin.trim }}'
   when:
     - control_plane_sealed_owner_email_raw.content is defined
     - >-
@@ -404,7 +404,7 @@
 # The copy's owner address keeps the host's input first; the sealed address is used only when no input is given.
 - name: Take the sealed owner address for the worker when the host's inputs give none
   ansible.builtin.set_fact:
-    control_plane_lifecycle_owner_email: "{{ control_plane_lifecycle_sealed_owner_email }}"
+    control_plane_lifecycle_owner_email: '{{ control_plane_lifecycle_sealed_owner_email }}'
   when:
     - (control_plane_lifecycle_owner_email | length) == 0
     - (control_plane_lifecycle_sealed_owner_email | length) > 0
