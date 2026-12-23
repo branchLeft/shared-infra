@@ -262,6 +262,17 @@ variables, so the two cannot disagree, and this role adds no second home for the
   red and is seen without holding anything else back. The reconciler never overwrites what it reports as
   drift. Drift is a person's change to the sign-in service; the way out is to read it, put the service or
   the configuration right and apply again.
+- **The outcome record** is `/var/lib/branchleft/control-plane/identity-outcome.json` (`root:root`, `0600`),
+  one small JSON object of exactly `outcome`, `kinds` and `exit`. The step first removes the record an
+  earlier run left and writes `running`, before anything in it can fail. A run that ends before it reaches
+  this step leaves the earlier record, and the look shows no age: read it only after a run that got this far. The last task of a clean apply writes `clean`. A rescue writes the word of the failed task, derived
+  from its name through the one map `control_plane_identity_outcome_words` (any other task is `other`).
+  `kinds` holds kinds only, never a name or a detail: for `drift`, the kinds the reconciler reported as
+  drift; for `failed`, `tenants` and `restart`, the kinds it reported as created, updated or drift; otherwise
+  none. `exit` is the reconciler's exit code, or `null` when it did not run. The writes report no change and
+  never change how the step ends: a failure to write leaves `running` in the file, or no file. Nothing is written in a
+  plan, nor when the switch is off. The host look `etc-branchleft` reads it (`signin_run_*` in
+  `ansible/tools/README.md`).
 - **The identifiers** are installed at `/etc/branchleft/control-plane/identity-outputs.json`, `root:1000`
   mode `0640`, from the reconciler's outputs. They hold identifiers only. The file changes only when its
   content does.

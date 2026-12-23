@@ -985,6 +985,7 @@ class HostileFiles(look.Files):
             "backup-status": ("ok", BACKUP_METRICS, "ok", BACKUP_FAILURE),
             "status-uptime": ("ok", STATUS_UPTIME_TEXT),
             "signin-settings": ("ok", SIGNIN_PLANTED),
+            "identity-outcome": ("ok", _outcome_text(OUTCOME_CANARY, [OUTCOME_CANARY], 3)),
             "host-age-public": ("ok", AGE_PUBLIC_KEY + "\n"),
             "approval-signing-public": ("ok", SSH_PUBLIC_KEY + "\n"),
             "edge-live-colours": ("ok", f"{TENANT}.sites.example.test b 40000 40001\n"),
@@ -2279,6 +2280,20 @@ NEW_FIELDS: dict[str, tuple[str, ...]] = {
         "signin_settings_prospect_org",
         "signin_settings_prospect_client",
         "signin_settings_tenants",
+        "signin_run_status",
+        "signin_run_outcome",
+        "signin_run_exit",
+        "signin_run_kind_organisation",
+        "signin_run_kind_project",
+        "signin_run_kind_role",
+        "signin_run_kind_application",
+        "signin_run_kind_grant",
+        "signin_run_kind_smtp",
+        "signin_run_kind_user",
+        "signin_run_kind_text",
+        "signin_run_kind_policy",
+        "signin_run_kind_restriction",
+        "signin_run_kind_other",
         "counter_volume_state",
         "counter_volume_owner_uid",
         "counter_volume_owner_gid",
@@ -2854,6 +2869,7 @@ class NamedReadGuardTests(unittest.TestCase):
         "resources": ("/proc/meminfo", "/", "/var/backups", "/var/lib/docker"),
         "status-uptime": ("/var/lib/branchleft/status-uptime/report.json",),
         "signin-settings": ("/etc/branchleft/control-plane/identity-outputs.json",),
+        "identity-outcome": ("/var/lib/branchleft/control-plane/identity-outcome.json",),
         "host-age-public": ("/etc/branchleft/host-age.pub",),
         "approval-signing-public": ("/etc/branchleft/approval-signing.pub",),
         "edge-live-colours": ("/etc/branchleft/edge-tenants/live-colours.txt",),
@@ -3097,6 +3113,7 @@ class NewFieldSabotageTests(unittest.TestCase):
                     "resolver": 2,
                     "owners": 9,
                     "signin-settings": 2,
+                    "identity-outcome": 2,
                 }
                 return look.Raw(
                     0, ("ok", junk) * (counts[name] // 2) + (("ok",) * (counts[name] % 2))
@@ -5916,8 +5933,8 @@ class SigninSettingsTests(unittest.TestCase):
 
     def test_the_check_reads_the_sign_in_settings_last_so_earlier_positions_hold(self) -> None:
         steps = look.CHECKS["etc-branchleft"]
-        self.assertEqual(steps[-1], look.Fact("signin-settings"))
-        self.assertEqual(steps[-2], look.Fact("owners"))
+        self.assertEqual(steps[-2], look.Fact("signin-settings"))
+        self.assertEqual(steps[-3], look.Fact("owners"))
 
     def test_the_planted_values_reach_no_output_and_the_fields_are_counts(self) -> None:
         text = look.run_check("etc-branchleft", hostile_runner, HostileFiles())
@@ -5946,6 +5963,136 @@ class SigninSettingsTests(unittest.TestCase):
             "'{{ control_plane_db_config_dir }}/identity-outputs.json'",
             roles,
         )
+
+
+OUTCOME_WORDS = (
+    "running", "clean", "hostname", "token", "drift", "failed", "tenants", "restart", "other",
+)  # fmt: skip
+RUN_KINDS = (
+    "organisation", "project", "role", "application", "grant", "smtp", "user", "text", "policy",
+    "restriction",
+)  # fmt: skip
+OUTCOME_CANARY = "CANARY-run-7431"
+
+
+def _outcome_text(outcome: object, kinds: object, exit_code: object) -> str:
+    return json.dumps({"outcome": outcome, "kinds": kinds, "exit": exit_code})
+
+
+def _outcome_out(state: str, text: str) -> str:
+    out = look.Out(look.SCHEMAS["etc-branchleft"])
+    look._identity_outcome(out, look.Raw(0, (state, text)))
+    return out.text()
+
+
+def _outcome_fields(state: str, text: str) -> dict[str, str]:
+    return dict(allowed_lines("etc-branchleft", _outcome_out(state, text)))
+
+
+def _outcome_expected(outcome: str, exit_text: str, kinds: Sequence[str]) -> dict[str, str]:
+    fields = {
+        "signin_run_status": "ok",
+        "signin_run_outcome": outcome,
+        "signin_run_exit": exit_text,
+    }
+    for kind in RUN_KINDS:
+        fields[f"signin_run_kind_{kind}"] = "true" if kind in kinds else "false"
+    fields["signin_run_kind_other"] = "true" if set(kinds) - set(RUN_KINDS) else "false"
+    return fields
+
+
+class IdentityOutcomeTests(unittest.TestCase):
+    """The identity outcome record the step writes: its outcome word, its exit code and which kinds
+    it names, as fixed words and booleans. No name, detail or other text of the file is printed,
+    and a file that is absent, malformed or unreadable prints its status alone. Red before the
+    formatter, green after."""
+
+    def test_a_drift_record_prints_its_outcome_exit_and_the_kinds_it_names(self) -> None:
+        text = _outcome_text("drift", ["application", "user"], 3)
+        self.assertEqual(
+            _outcome_fields("ok", text),
+            _outcome_expected("drift", "3", ["application", "user"]),
+        )
+
+    def test_each_outcome_word_prints_as_itself(self) -> None:
+        for word in OUTCOME_WORDS:
+            with self.subTest(word=word):
+                fields = _outcome_fields("ok", _outcome_text(word, [], 0))
+                self.assertEqual(fields["signin_run_outcome"], word)
+
+    def test_an_unknown_outcome_word_prints_unknown_and_never_the_word(self) -> None:
+        fields = _outcome_fields("ok", _outcome_text("half-applied", [], 0))
+        self.assertEqual(fields["signin_run_outcome"], "unknown")
+        self.assertNotIn("half-applied", _outcome_out("ok", _outcome_text("half-applied", [], 0)))
+
+    def test_each_named_kind_prints_true_alone(self) -> None:
+        for kind in RUN_KINDS:
+            with self.subTest(kind=kind):
+                fields = _outcome_fields("ok", _outcome_text("failed", [kind], 1))
+                self.assertEqual(fields, _outcome_expected("failed", "1", [kind]))
+
+    def test_an_unknown_kind_sets_the_other_kind_and_is_never_printed(self) -> None:
+        text = _outcome_text("tenants", ["widget"], 1)
+        fields = _outcome_fields("ok", text)
+        self.assertEqual(fields["signin_run_kind_other"], "true")
+        self.assertNotIn("widget", _outcome_out("ok", text))
+
+    def test_the_exit_is_an_integer_from_0_to_255_or_none(self) -> None:
+        def exit_of(code: object) -> str:
+            return _outcome_fields("ok", _outcome_text("clean", [], code))["signin_run_exit"]
+
+        self.assertEqual(exit_of(None), "none")
+        self.assertEqual(exit_of(0), "0")
+        self.assertEqual(exit_of(255), "255")
+        for bad in (256, -1):
+            with self.subTest(exit=bad):
+                malformed = _outcome_out("ok", _outcome_text("clean", [], bad))
+                self.assertEqual(malformed, "signin_run_status: malformed\n")
+
+    def test_a_malformed_file_prints_its_status_alone(self) -> None:
+        texts = (
+            "{not json",
+            "[]",
+            _outcome_text(1, [], 0),
+            _outcome_text("clean", "application", 0),
+            _outcome_text("clean", [1], 0),
+            _outcome_text("clean", [], "3"),
+            _outcome_text("clean", [], True),
+            _outcome_text("clean", [], 1.5),
+            json.dumps({"outcome": "clean", "kinds": []}),
+            json.dumps({"outcome": "clean", "kinds": [], "exit": 0, "extra": "x"}),
+        )
+        for text in texts:
+            with self.subTest(text=text):
+                self.assertEqual(_outcome_out("ok", text), "signin_run_status: malformed\n")
+
+    def test_an_absent_unreadable_or_large_file_prints_its_state_word_alone(self) -> None:
+        for state in ("absent", "unreadable", "too-large", "not-regular"):
+            with self.subTest(state=state):
+                self.assertEqual(_outcome_out(state, ""), f"signin_run_status: {state}\n")
+
+    def test_a_canary_in_the_outcome_and_the_kinds_is_never_printed(self) -> None:
+        text = _outcome_text(OUTCOME_CANARY, [OUTCOME_CANARY], 0)
+        printed = _outcome_out("ok", text)
+        self.assertNotIn(OUTCOME_CANARY, printed)
+        self.assertEqual(
+            dict(allowed_lines("etc-branchleft", printed))["signin_run_outcome"], "unknown"
+        )
+
+    def test_the_check_reads_the_identity_outcome_after_the_sign_in_settings(self) -> None:
+        steps = look.CHECKS["etc-branchleft"]
+        self.assertEqual(steps[-1], look.Fact("identity-outcome"))
+        self.assertEqual(steps[-2], look.Fact("signin-settings"))
+
+    def test_the_fact_is_the_file_the_role_writes_and_the_age_is_left_out(self) -> None:
+        self.assertEqual(
+            look.FACT_FILES["identity-outcome"],
+            ("/var/lib/branchleft/control-plane/identity-outcome.json",),
+        )
+        role_file = ROOT / "ansible/roles/control_plane/tasks/_identity.yml"
+        role = role_file.read_text(encoding="utf-8")
+        self.assertIn("control_plane_identity_state_dir: /var/lib/branchleft/control-plane", role)
+        self.assertNotIn("signin_run_age_minutes", look.SCHEMAS["etc-branchleft"])
 
 
 def _backup_fields(metrics: tuple[str, str], now: float) -> dict[str, str]:

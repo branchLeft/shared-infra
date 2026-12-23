@@ -61,6 +61,16 @@ PAT_REFUSAL = (
 PRE_CHECKS_WHEN = (
     "not ansible_check_mode or control_plane_identity_check_supported | ansible.builtin.bool"
 )
+# The outcome record: one small file the look reads. Its writes report no change and never change
+# how the step ends, so they are quiet too.
+REMOVE_RECORD = "Remove the identity outcome record an earlier run left"
+WRITE_RUNNING = "Write the identity outcome record as running, before anything can fail"
+WRITE_CLEAN = "Write the identity outcome record as clean"
+WRITE_FAILED = "Write the identity outcome record of the failed task"
+KEEP_KINDS = "Keep the kinds and the exit code of the reconciler's run, for the outcome record"
+RESET = "Reset the outcome facts of this run, before anything can fail"
+RECORD_WRITES = (REMOVE_RECORD, WRITE_RUNNING, WRITE_CLEAN, WRITE_FAILED)
+
 # The tasks that make and remove the scratch directory report no change, because it is not state of
 # the host. The plan's check run reads the instance and changes nothing, so it reports no change
 # either. No other task of the file may.
@@ -70,6 +80,7 @@ QUIET = {
     "Remove the scratch directory",
     CHECK_RUN,
     CHECK_IMAGE,
+    *RECORD_WRITES,
 }
 
 
@@ -268,14 +279,16 @@ class DriftAndFailureTests(unittest.TestCase):
         )
         block = inner["block"]
         assert isinstance(block, list)  # noqa: S101
-        self.assertEqual([block[-2]["name"], block[-1]["name"]], [INSTALL, RESTART])
-        install = block[-2]["ansible.builtin.copy"]
+        # The clean outcome record is written after the restart, and is the last task of the apply.
+        self.assertEqual([block[-3]["name"], block[-2]["name"]], [INSTALL, RESTART])
+        self.assertEqual(block[-1]["name"], WRITE_CLEAN)
+        install = block[-3]["ansible.builtin.copy"]
         self.assertEqual(install["owner"], "root")
         self.assertEqual(str(install["group"]), "1000")
         self.assertEqual(install["mode"], "0640")
         self.assertIs(install["remote_src"], True)
         self.assertEqual(install["dest"], "{{ control_plane_identity_outputs_file }}")
-        self.assertEqual(block[-2]["register"], "control_plane_identity_installed")
+        self.assertEqual(block[-3]["register"], "control_plane_identity_installed")
 
     def test_the_two_refusals_judge_the_drift_lines_and_the_exit_status(self) -> None:
         by_name = _by_name()
@@ -643,8 +656,11 @@ class KeepGoingTests(unittest.TestCase):
         rescue = outer["rescue"]
         assert isinstance(rescue, list)  # noqa: S101
         for task in rescue:
-            self.assertNotIn("ansible.builtin.copy", task)
             self.assertNotIn("ansible.builtin.command", task)
+            if "ansible.builtin.copy" in task:
+                # The rescue writes the outcome record and nothing else, never the identifiers file.
+                copy = _section(task, "ansible.builtin.copy")
+                self.assertEqual(copy["dest"], RECORD_FILE, task.get("name"))
 
     def test_the_problem_fact_is_never_set_to_a_value_that_holds_the_reconciler_output(
         self,
@@ -673,7 +689,8 @@ class RestartTests(unittest.TestCase):
 
     def test_nothing_else_in_the_file_restarts_or_recreates_a_container(self) -> None:
         for task in _flat(_tasks(IDENTITY)):
-            if task.get("name") == RESTART or "block" in task:
+            # The outcome task names the restart word of the record; it restarts nothing.
+            if task.get("name") in (RESTART, WRITE_FAILED) or "block" in task:
                 continue
             text = str(task)
             self.assertNotIn("'restart'", text, task.get("name"))
@@ -827,7 +844,7 @@ class SwitchRescueTests(unittest.TestCase):
         assert isinstance(rescue, list)  # noqa: S101
         return _leaves(
             [t for t in rescue if isinstance(t, dict)],
-            {"control_plane_identity_enabled": enabled},
+            {"control_plane_identity_enabled": enabled, "ansible_check_mode": False},
         )
 
     def test_the_switch_on_records_the_problem_and_the_switch_off_only_says_it_could_not_read(
@@ -835,7 +852,7 @@ class SwitchRescueTests(unittest.TestCase):
     ) -> None:
         self.assertEqual(
             self._rescue_running(True),
-            {RECORD, "Say now that the identity step did not complete"},
+            {RECORD, "Say now that the identity step did not complete", WRITE_FAILED},
         )
         self.assertEqual(self._rescue_running(False), {UNREAD})
 
@@ -847,3 +864,203 @@ class SwitchRescueTests(unittest.TestCase):
         self.assertIn("ansible_failed_task.name", msg)
         self.assertNotIn("ansible_failed_result", msg)
         self.assertNotIn("control_plane_identity_problem", msg)
+
+
+RECORD_FILE = "{{ control_plane_identity_state_dir }}/identity-outcome.json"
+RECORD_BLOCK_TASKS = {REMOVE_RECORD, WRITE_RUNNING, WRITE_CLEAN}
+RECORD_RESCUE_TASKS = {WRITE_FAILED}
+WORDS = {"running", "clean", "hostname", "token", "drift", "failed", "tenants", "restart", "other"}
+# The status-line filters Ansible provides, for rendering the record's expressions here.
+_JINJA = jinja2.Environment(autoescape=True)  # compiles expressions only; nothing is escaped
+_JINJA.filters["regex_replace"] = lambda value, pattern, repl: re.sub(pattern, repl, value)
+_JINJA.tests["match"] = lambda value, pattern: re.match(pattern, value) is not None
+
+
+def _rescue_tasks() -> list[dict[str, object]]:
+    rescue = _tasks(IDENTITY)[0]["rescue"]
+    assert isinstance(rescue, list)  # noqa: S101
+    return [t for t in rescue if isinstance(t, dict)]
+
+
+def _rescue_by_name(name: str) -> dict[str, object]:
+    return next(t for t in _rescue_tasks() if t.get("name") == name)
+
+
+def _outcome_words() -> dict[str, str]:
+    words = _vars()["control_plane_identity_outcome_words"]
+    if not isinstance(words, Mapping):
+        message = "the outcome map is not a mapping"
+        raise TypeError(message)
+    return {str(k): str(v) for k, v in words.items()}
+
+
+def _evaluate(expression: object, **context: object) -> object:
+    """Render one Ansible `{{ expression }}` value as Ansible does, with the given facts.
+
+    Ansible doubles every backslash of an expression before Jinja reads it, so a backreference in a
+    YAML block is written with one.
+
+    Raises:
+        TypeError: the value is not a `{{ ... }}` expression.
+    """
+    text = str(expression).strip()
+    if not (text.startswith("{{") and text.endswith("}}")):
+        message = f"not a template expression: {text}"
+        raise TypeError(message)
+    compiled = _JINJA.compile_expression(text[2:-2].strip().replace("\\", "\\\\"))
+    return compiled(**{**dict(_vars()), **context})
+
+
+class OutcomeRecordTests(unittest.TestCase):
+    """The identity outcome record: one small file the step writes and the look reads."""
+
+    def test_every_word_in_the_map_names_a_task_of_the_file(self) -> None:
+        self.assertEqual(set(_outcome_words()) - set(_by_name()), set())
+
+    def test_every_refusal_of_the_step_has_an_outcome_word(self) -> None:
+        refusals = {
+            str(task.get("name"))
+            for task in _flat(_tasks(IDENTITY))
+            if str(task.get("name", "")).startswith("Refuse")
+        }
+        self.assertGreater(len(refusals), 5)
+        self.assertEqual(refusals - set(_outcome_words()), set())
+
+    def test_the_map_gives_the_six_refusal_words_and_no_other(self) -> None:
+        words = _outcome_words()
+        self.assertEqual(
+            set(words.values()), {"hostname", "token", "drift", "failed", "tenants", "restart"}
+        )
+        self.assertTrue(set(words.values()) <= WORDS)
+        self.assertEqual(words[HOST_REFUSAL], "hostname")
+        self.assertEqual(words[PAT_REFUSAL], "token")
+        self.assertEqual(words[DRIFT], "drift")
+        self.assertEqual(words[FAILED], "failed")
+        self.assertEqual(words[TENANTS], "tenants")
+        self.assertEqual(words[RESTART], "restart")
+
+    def test_the_rescue_derives_the_word_from_the_failed_task_name_through_the_map(self) -> None:
+        value = str(_section(_rescue_by_name(WRITE_FAILED), "vars"))
+        self.assertIn("control_plane_identity_outcome_words", value)
+        self.assertIn("ansible_failed_task.name", value)
+        self.assertIn("'other'", value)
+
+    def test_the_record_is_root_0600_in_the_state_directory_with_three_keys(self) -> None:
+        for name in (REMOVE_RECORD, WRITE_RUNNING, WRITE_CLEAN, WRITE_FAILED):
+            with self.subTest(name=name):
+                task = _by_name().get(name) or _rescue_by_name(name)
+                copy = _section(task, "ansible.builtin.copy") if name != REMOVE_RECORD else None
+                if copy is None:
+                    self.assertEqual(_section(task, "ansible.builtin.file")["path"], RECORD_FILE)
+                    continue
+                self.assertEqual(copy["dest"], RECORD_FILE)
+                self.assertEqual(copy["owner"], "root")
+                self.assertEqual(copy["group"], "root")
+                self.assertEqual(copy["mode"], "0600")
+                content = str(copy["content"])
+                for key in ("outcome", "kinds", "exit"):
+                    self.assertIn(f"'{key}'", content)
+                self.assertNotIn("stdout", content)
+                self.assertNotIn("control_plane_identity_run.", content)
+
+    def test_the_record_tasks_run_only_in_an_apply_with_the_switch_on(self) -> None:
+        for check_mode in (True, False):
+            for enabled in (True, False):
+                with self.subTest(check_mode=check_mode, enabled=enabled):
+                    context = _context(check_mode, enabled, supported=True)
+                    block = _leaves(_tasks(IDENTITY), context) & RECORD_BLOCK_TASKS
+                    rescue = (
+                        _leaves(
+                            _rescue_tasks(),
+                            {**context, "control_plane_identity_enabled": enabled},
+                        )
+                        & RECORD_RESCUE_TASKS
+                    )
+                    expected = not check_mode and enabled
+                    self.assertEqual(block, RECORD_BLOCK_TASKS if expected else set())
+                    self.assertEqual(rescue, RECORD_RESCUE_TASKS if expected else set())
+
+    def test_no_record_write_reports_a_change_or_can_fail_the_step(self) -> None:
+        for name in (REMOVE_RECORD, WRITE_RUNNING, WRITE_CLEAN, WRITE_FAILED):
+            with self.subTest(name=name):
+                task = _by_name().get(name) or _rescue_by_name(name)
+                self.assertIs(task.get("changed_when"), False)
+                self.assertIs(task.get("failed_when"), False)
+
+    def test_the_running_record_is_removed_and_written_before_the_first_refusal(self) -> None:
+        names = list(_by_name())
+        self.assertLess(names.index(RESET), names.index(REMOVE_RECORD))
+        self.assertLess(names.index(REMOVE_RECORD), names.index(WRITE_RUNNING))
+        self.assertLess(names.index(WRITE_RUNNING), names.index(HOST_REFUSAL))
+        content = str(_section(_by_name()[WRITE_RUNNING], "ansible.builtin.copy")["content"])
+        self.assertIn("'running'", content)
+
+    def test_the_kinds_and_exit_are_kept_after_the_run_and_reset_at_the_start(self) -> None:
+        names = list(_by_name())
+        self.assertLess(names.index(RUN), names.index(KEEP_KINDS))
+        self.assertLess(names.index(KEEP_KINDS), names.index(DRIFT))
+        reset = _section(_by_name()[RESET], "ansible.builtin.set_fact")
+        self.assertIsNone(reset["control_plane_identity_run_exit"])
+        self.assertEqual(reset["control_plane_identity_run_kinds_drift"], [])
+        self.assertEqual(reset["control_plane_identity_run_kinds_changed"], [])
+        keep = _section(_by_name()[KEEP_KINDS], "ansible.builtin.set_fact")
+        self.assertIn("control_plane_identity_run.rc", str(keep["control_plane_identity_run_exit"]))
+        self.assertIs(_by_name()[KEEP_KINDS].get("no_log"), True)
+
+    def test_the_clean_record_is_written_last_in_the_apply_and_names_no_kinds(self) -> None:
+        apply_names = _block_names(APPLY_BLOCK)
+        self.assertEqual(apply_names[-1], WRITE_CLEAN)
+        self.assertGreater(apply_names.index(WRITE_CLEAN), apply_names.index(RESTART))
+        content = str(_section(_by_name()[WRITE_CLEAN], "ansible.builtin.copy")["content"])
+        self.assertIn("'outcome': 'clean'", content)
+        self.assertIn("'kinds': []", content)
+
+    def test_the_kinds_expressions_give_kinds_and_never_a_name_or_detail(self) -> None:
+        lines = [
+            "unchanged project Newsroom",
+            "drift application Staff console [roles: admin]",
+            "drift smtp Mailer (host mail.example.test)",
+            "updated organisation Gazette",
+            "created user alice",
+            "drift policy Default policy",
+            "drift widget Strange thing (x)",
+            "error something Secretname",
+            "drift Application Capital",
+            "drift application",
+        ]
+        keep = _section(_by_name()[KEEP_KINDS], "ansible.builtin.set_fact")
+        context = {"control_plane_identity_run": {"stdout_lines": lines}}
+        drift = _evaluate(keep["control_plane_identity_run_kinds_drift"], **context)
+        changed = _evaluate(keep["control_plane_identity_run_kinds_changed"], **context)
+        self.assertEqual(drift, ["application", "policy", "smtp", "widget"])
+        self.assertEqual(
+            changed, ["application", "organisation", "policy", "smtp", "user", "widget"]
+        )
+        shown = f"{drift} {changed}"
+        for needle in ("Staff", "Mailer", "mail.example", "Gazette", "alice", "Secretname"):
+            self.assertNotIn(needle, shown)
+        self.assertNotIn("Capital", shown)
+
+    def test_the_record_of_a_failure_names_the_word_and_the_kinds_of_the_failed_task(self) -> None:
+        held = _section(_rescue_by_name(WRITE_FAILED), "vars")
+        for task, word, kinds in (
+            (DRIFT, "drift", ["application"]),
+            (FAILED, "failed", ["user"]),
+            (TENANTS, "tenants", ["user"]),
+            (RESTART, "restart", ["user"]),
+            (PAT_REFUSAL, "token", []),
+            (HOST_REFUSAL, "hostname", []),
+            ("A task the map does not name", "other", []),
+        ):
+            with self.subTest(task=task):
+                outcome = _evaluate(
+                    held["control_plane_identity_outcome"], ansible_failed_task={"name": task}
+                )
+                self.assertEqual(outcome, word)
+                found = _evaluate(
+                    held["control_plane_identity_outcome_kinds"],
+                    control_plane_identity_outcome=outcome,
+                    control_plane_identity_run_kinds_drift=["application"],
+                    control_plane_identity_run_kinds_changed=["user"],
+                )
+                self.assertEqual(found, kinds)

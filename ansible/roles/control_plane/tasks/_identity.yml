@@ -71,6 +71,25 @@
     control_plane_identity_detail_pattern: '^(created|updated|unchanged|drift)\s+(\S+)\s+(.*?)(?:\s+\(.*\))?$'
     control_plane_identity_change_pattern: '^(created|updated)\s'
     control_plane_identity_drift_pattern: '^drift\s'
+    # The identity outcome record: one small file the look reads, written in this step and never a change.
+    control_plane_identity_record_file: '{{ control_plane_identity_state_dir }}/identity-outcome.json'
+    # The kinds of a status line: its kind is the second word, a lower-case word; the name and the detail
+    # are never kept. The drift kinds are read for the drift outcome; the created, updated and drift kinds
+    # for the failed, tenants and restart outcomes.
+    control_plane_identity_drift_line_pattern: '^drift\s+[a-z][a-z0-9_-]{0,31}\s'
+    control_plane_identity_drift_kind_pattern: '^drift\s+([a-z][a-z0-9_-]{0,31})\s.*$'
+    control_plane_identity_changed_line_pattern: '^(created|updated|drift)\s+[a-z][a-z0-9_-]{0,31}\s'
+    control_plane_identity_changed_kind_pattern: '^(?:created|updated|drift)\s+([a-z][a-z0-9_-]{0,31})\s.*$'
+    # The outcome word of each refusal, by the name of its task. Any task not named here is `other`.
+    control_plane_identity_outcome_words:
+      Refuse the identity configuration when a hostname is empty or not a hostname: hostname
+      Refuse a service account token that is absent, a link, not the image user's, or open to others: token
+      Refuse drift between the sign-in service and the committed configuration: drift
+      Refuse a reconciler run that did not end clean: failed
+      Refuse identifiers that would drop a tenant the installed identifiers name: tenants
+      Restart the portal and the console on the identifiers, only when the file changed: restart
+      Refuse a plan that finds drift or an object the reconciler would create: drift
+      Refuse a plan whose identity check did not run clean: failed
     control_plane_identity_status_lines: >-
       {{ (control_plane_identity_run.stdout_lines | default([]))
          | select('match', control_plane_identity_status_pattern)
@@ -83,6 +102,35 @@
       {{ (control_plane_identity_check.stdout_lines | default([]))
          | select('match', control_plane_identity_check_pattern) | list }}
   block:
+    # The outcome facts of this run start empty, so no rescue reads an earlier run's kinds or exit.
+    - name: Reset the outcome facts of this run, before anything can fail
+      ansible.builtin.set_fact:
+        control_plane_identity_run_exit: null
+        control_plane_identity_run_kinds_drift: []
+        control_plane_identity_run_kinds_changed: []
+      diff: false
+
+    # The record an earlier run left is removed, then `running` is written, before anything can fail, so
+    # an old record is never read as this run's. Neither write reports a change, and neither can fail the step.
+    - name: Remove the identity outcome record an earlier run left
+      ansible.builtin.file:
+        path: '{{ control_plane_identity_state_dir }}/identity-outcome.json'
+        state: absent
+      when: control_plane_identity_enabled | ansible.builtin.bool and not ansible_check_mode
+      changed_when: false
+      failed_when: false
+
+    - name: Write the identity outcome record as running, before anything can fail
+      ansible.builtin.copy:
+        content: "{{ {'outcome': 'running', 'kinds': [], 'exit': none} | ansible.builtin.to_json(sort_keys=True) }}"
+        dest: '{{ control_plane_identity_state_dir }}/identity-outcome.json'
+        owner: root
+        group: root
+        mode: '0600'
+      when: control_plane_identity_enabled | ansible.builtin.bool and not ansible_check_mode
+      changed_when: false
+      failed_when: false
+
     - name: Refuse the identity configuration when a hostname is empty or not a hostname
       when: control_plane_identity_enabled | ansible.builtin.bool
       ansible.builtin.assert:
@@ -292,6 +340,24 @@
           failed_when: false
           no_log: true
 
+        # The kinds and the exit code of this run, kept in facts of their own before the output is emptied
+        # below. A kind is the second word of a status line and nothing else of it is kept.
+        - name: Keep the kinds and the exit code of the reconciler's run, for the outcome record
+          ansible.builtin.set_fact:
+            control_plane_identity_run_exit: '{{ control_plane_identity_run.rc | default(none) }}'
+            control_plane_identity_run_kinds_drift: >-
+              {{ (control_plane_identity_run.stdout_lines | default([]))
+                 | select('match', control_plane_identity_drift_line_pattern)
+                 | map('regex_replace', control_plane_identity_drift_kind_pattern, '\1')
+                 | unique | sort | list }}
+            control_plane_identity_run_kinds_changed: >-
+              {{ (control_plane_identity_run.stdout_lines | default([]))
+                 | select('match', control_plane_identity_changed_line_pattern)
+                 | map('regex_replace', control_plane_identity_changed_kind_pattern, '\1')
+                 | unique | sort | list }}
+          no_log: true
+          diff: false
+
         # What the reconciler did to each object, for the apply's log, before any refusal below, so a
         # drift is seen where it is. Status, kind and name only; every other line is withheld.
         - name: Show what the reconciler did to each object
@@ -398,6 +464,21 @@
               - '{{ control_plane_console_container }}'
           changed_when: true
           when: control_plane_identity_installed is ansible.builtin.changed
+
+        # Last in the apply: written only when every step above passed. It names no kinds, and a failure to
+        # write it leaves `running` in the file and does not fail the step.
+        - name: Write the identity outcome record as clean
+          ansible.builtin.copy:
+            content: >-
+              {{ {'outcome': 'clean', 'kinds': [], 'exit': control_plane_identity_run_exit | default(none)}
+                 | ansible.builtin.to_json(sort_keys=True) }}
+            dest: '{{ control_plane_identity_state_dir }}/identity-outcome.json'
+            owner: root
+            group: root
+            mode: '0600'
+          when: control_plane_identity_enabled | ansible.builtin.bool and not ansible_check_mode
+          changed_when: false
+          failed_when: false
       always:
         - name: Remove the scratch directory
           ansible.builtin.file:
@@ -437,3 +518,27 @@
           The identity check list could not be read: the task {{ ansible_failed_task.name | default('unknown') }}
           did not complete. Nothing was changed, and the plan goes on.
       when: not control_plane_identity_enabled | ansible.builtin.bool
+
+    # The word of the failed task, through the one map above, and the kinds that word may name. Only an
+    # apply with the switch on writes the record. They are task variables: a fact cannot be read in the
+    # task that sets it.
+    - name: Write the identity outcome record of the failed task
+      vars:
+        control_plane_identity_outcome: "{{ control_plane_identity_outcome_words.get(ansible_failed_task.name | default(''), 'other') }}"
+        control_plane_identity_outcome_kinds: >-
+          {{ control_plane_identity_run_kinds_drift
+             if control_plane_identity_outcome == 'drift'
+             else (control_plane_identity_run_kinds_changed
+                   if control_plane_identity_outcome in ['failed', 'tenants', 'restart'] else []) }}
+      ansible.builtin.copy:
+        content: >-
+          {{ {'outcome': control_plane_identity_outcome, 'kinds': control_plane_identity_outcome_kinds,
+              'exit': control_plane_identity_run_exit | default(none)}
+             | ansible.builtin.to_json(sort_keys=True) }}
+        dest: '{{ control_plane_identity_state_dir }}/identity-outcome.json'
+        owner: root
+        group: root
+        mode: '0600'
+      when: control_plane_identity_enabled | ansible.builtin.bool and not ansible_check_mode
+      changed_when: false
+      failed_when: false

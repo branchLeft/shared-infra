@@ -603,6 +603,10 @@ FACT_FILES: Final[Mapping[str, tuple[str, ...]]] = {
     # the sign-up application's org and client ids are named and how many tenant ids it names; no
     # id, name or other text of the file is printed (`_signin_settings`).
     "signin-settings": ("/etc/branchleft/control-plane/identity-outputs.json",),
+    # ops1: the outcome record the control_plane identity step writes on each apply. Read whole for
+    # its outcome word, its exit code and which kinds it names; no name, detail or other text is
+    # printed (`_identity_outcome`).
+    "identity-outcome": ("/var/lib/branchleft/control-plane/identity-outcome.json",),
     # Any host: the memory file, then the root filesystem and the two directories' filesystems.
     # Each path is read by `statvfs` (totals and free bytes, never the path) and `/` is allowed for
     # this read alone (`assert_fact_path`). Free is the space an unprivileged user may use.
@@ -1497,6 +1501,7 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
         *(Names(directory) for directory in LIST_DIRECTORIES),
         Fact("owners"),
         Fact("signin-settings"),
+        Fact("identity-outcome"),
     ),
     # The edge's Caddy: its state, image and directory mount; the digest of the Caddyfile its
     # running process reads and of the host's; and whether the two agree.
@@ -2590,6 +2595,23 @@ _SIGNIN_SETTINGS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "signin_settings_tenants": _INT,
 }
 
+# The outcome words the identity step writes, and the kinds it names. Any other word prints
+# `unknown`, and any kind outside RUN_KINDS sets `signin_run_kind_other`.
+RUN_OUTCOME_WORDS: Final = (
+    "running", "clean", "hostname", "token", "drift", "failed", "tenants", "restart", "other",
+)  # fmt: skip
+RUN_KINDS: Final = (
+    "organisation", "project", "role", "application", "grant", "smtp", "user", "text", "policy",
+    "restriction",
+)  # fmt: skip
+_EXIT_OR_NONE: Final = re.compile(r"25[0-5]|2[0-4]\d|1\d\d|\d{1,2}|none")
+_IDENTITY_OUTCOME_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "signin_run_status": _enum(*READ_STATUS, "malformed"),
+    "signin_run_outcome": _enum(*RUN_OUTCOME_WORDS, "unknown"),
+    "signin_run_exit": _EXIT_OR_NONE,
+    **{f"signin_run_kind_{kind}": _BOOL for kind in (*RUN_KINDS, "other")},
+}
+
 _MIB_OR_ABSENT: Final = re.compile(r"\d{1,9}|absent")
 # An age X25519 public key: `age1` and 58 characters of bech32.
 _AGE_PUBLIC_KEY: Final = re.compile(r"age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}")
@@ -2907,6 +2929,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
         _dir_schema("support_access"),
         _OWNERS_SCHEMA,
         _SIGNIN_SETTINGS_SCHEMA,
+        _IDENTITY_OUTCOME_SCHEMA,
     ),
     "listeners": _schema(
         {
@@ -4720,10 +4743,42 @@ def _signin_settings(out: Out, raw: Raw) -> None:
     out.put("signin_settings_tenants", len(tenants))
 
 
+def _identity_outcome(out: Out, raw: Raw) -> None:
+    """The identity step's outcome record: its outcome word (`unknown` for any other word), its exit
+    code (0 to 255, or none) and one boolean per kind it names. A file that is not exactly an object
+    of the three keys, with the types the step writes, prints its status word alone. No text of the
+    file is printed."""
+    state = raw.lines[0] if raw.lines else "absent"
+    text = raw.lines[1] if len(raw.lines) > 1 else ""
+    document = _json_object(state, text)
+    kinds = document.get("kinds") if document is not None else None
+    exit_code = document.get("exit") if document is not None else None
+    outcome = document.get("outcome") if document is not None else None
+    well_formed = (
+        document is not None
+        and set(document) == {"outcome", "kinds", "exit"}
+        and isinstance(outcome, str)
+        and isinstance(kinds, list)
+        and all(isinstance(kind, str) for kind in kinds)
+        and (exit_code is None or (type(exit_code) is int and 0 <= exit_code <= 255))
+    )
+    if not well_formed:
+        status = "malformed" if state == "ok" else _pick(state, READ_STATUS, "unreadable")
+        out.put("signin_run_status", status)
+        return
+    named = {kind for kind in kinds if isinstance(kind, str)} if isinstance(kinds, list) else set()
+    out.put("signin_run_status", "ok")
+    out.put("signin_run_outcome", outcome if outcome in RUN_OUTCOME_WORDS else "unknown")
+    out.put("signin_run_exit", "none" if exit_code is None else exit_code)
+    for kind in RUN_KINDS:
+        out.put(f"signin_run_kind_{kind}", kind in named)
+    out.put("signin_run_kind_other", bool(named - set(RUN_KINDS)))
+
+
 def fmt_etc_branchleft(out: Out, results: Sequence[Raw]) -> None:
-    """The count of entries in seven directories, whether they are root-only, three owners, and
-    the sign-in settings' ids and tenant count."""
-    *directories, owners, signin = results
+    """The count of entries in seven directories, whether they are root-only, three owners, the
+    sign-in settings' ids and tenant count, and the identity step's outcome record."""
+    *directories, owners, signin, identity = results
     for prefix, raw in zip(
         (
             "etc_branchleft",
@@ -4740,6 +4795,7 @@ def fmt_etc_branchleft(out: Out, results: Sequence[Raw]) -> None:
         _directory(out, prefix, raw)
     _owners(out, owners)
     _signin_settings(out, signin)
+    _identity_outcome(out, identity)
 
 
 def _address_class(local: str) -> str:
