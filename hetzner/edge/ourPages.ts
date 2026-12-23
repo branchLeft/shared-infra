@@ -1,5 +1,5 @@
 // The look and the policy of every page this edge answers with itself: the refusal
-// page (`blockedPage.ts`) and the plain-HTTP answer for a name with no site
+// page (`blockedPage.ts`) and the answer for a name with no site
 // (`edge-t/noSitePage.ts`). One place for both, so the two cannot drift apart.
 // Why each piece is as it is: `render.md`, "Our pages".
 

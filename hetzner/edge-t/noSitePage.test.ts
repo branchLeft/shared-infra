@@ -12,7 +12,8 @@ describe('the no-site page', () => {
   const page = noSitePageHtml();
   const answer = noSiteAnswerLines().join('\n');
 
-  it('carries both approved sentences', () => {
+  it('carries the approved title and both approved sentences', () => {
+    expect(page).toContain('<title>No site here</title>');
     expect(page).toContain('No site at this address.');
     expect(page).toContain(
       'It may not be ready yet, or it may have closed. Check the address, or try again later.'

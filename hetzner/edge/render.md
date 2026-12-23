@@ -901,7 +901,7 @@ temporary) and `noindex`.
 expectations in `blockedPage.test.ts` in the same pull request. The copy must not carry the
 address, the ban reason or any internal name.
 
-**Our pages.** The refusal page and the plain-HTTP answer for a name with no site
+**Our pages.** The refusal page and the answer for a name with no site
 (`edge-t/noSitePage.ts`) share one look and one content policy, in `edge/ourPages.ts`: the
 inline styles of the body and heading, the policy, and the four headers (type, `no-store`,
 `noindex`, policy). Each page's answer sits in its own `handle`, so a header set for it never

@@ -7,11 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { hostRedirects, sites, staticSites } from '../../sites';
 import type { EdgeSite } from '../../siteTypes';
-import {
-  BLOCKED_PAGE_STATUS,
-  BLOCKED_PAGE_TIME_PLACEHOLDER,
-  blockedPageHtml,
-} from './blockedPage';
+import { BLOCKED_PAGE_STATUS, BLOCKED_PAGE_TIME_PLACEHOLDER, blockedPageHtml } from './blockedPage';
 import {
   CONTAINER_LIMITS,
   IMAGE_LIMITS,
@@ -179,22 +175,28 @@ describe('the page a refused visitor sees, in the rendered config', () => {
   });
 });
 
+// The one place the page names the estate: whom to write to. Only these words are set aside.
+const CONTACT_WORDS = 'email info@branchleft.co.uk and give the time below.';
+
 describe('the page itself', () => {
   const page = blockedPageHtml();
 
   it('carries the approved words, and no placeholder name is left in the rendered page', () => {
     for (const words of [
       'Request refused',
-      'That request was refused.',
-      "This site&#39;s protection stopped it.",
-      'A block lifts by itself, in four hours at most.',
-      'email info@branchleft.co.uk and give the time below.',
+      '>That request was refused.</h1>',
+      '<p>This site&#39;s protection stopped it. That happens when a request looks like an attack, or after several such requests from one connection.</p>',
+      '<p>If you were only reading, wait and try again. A block lifts by itself, in four hours at most.</p>',
+      `<p>If it keeps happening, tell the site&#39;s host: ${CONTACT_WORDS}</p>`,
       'Time of this refusal: ',
     ]) {
       expect(page, words).toContain(words);
     }
     expect(page).not.toMatch(/BLOCKED_PAGE_[A-Z_]+/);
-    expect(errorBlockOf(topLevelBlocks(rendered())[0]!.text)).not.toMatch(/BLOCKED_PAGE_[A-Z_]+/);
+    // The heredoc's own marker, EDGE_BLOCKED_PAGE_EOF, is not a placeholder.
+    expect(errorBlockOf(topLevelBlocks(rendered())[0]!.text)).not.toMatch(
+      /(?<!EDGE_)BLOCKED_PAGE_[A-Z_]+/
+    );
   });
 
   it('loads nothing: no script, stylesheet, font, image, frame or URL of any kind', () => {
@@ -262,8 +264,10 @@ describe('the page itself', () => {
     }
     staticSites.forEach((s) => names.add(s.hostname));
     expect(names.size).toBeGreaterThan(5);
+    expect(page.split(CONTACT_WORDS)).toHaveLength(2);
+    const rest = page.replace(CONTACT_WORDS, '');
     for (const name of names) {
-      expect(page, name).not.toContain(name);
+      expect(rest, name).not.toContain(name);
     }
     expect(page).not.toMatch(/\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/);
   });

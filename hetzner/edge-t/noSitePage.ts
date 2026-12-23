@@ -1,4 +1,4 @@
-// The plain-HTTP answer for a name this edge has no site for: one never made, one
+// The answer, over HTTP and HTTPS, for a name this edge has no site for: one never made, one
 // still being made, one removed, or a trial after its trial has ended. Its look and
 // its content policy are the refusal page's (`edge/ourPages.ts`); its words are the
 // approved copy. Why it is answered in its own `handle`: `render.md`, "Our pages".
