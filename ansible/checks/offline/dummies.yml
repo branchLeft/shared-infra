@@ -167,6 +167,17 @@ overrides:
   provisioning_controller_host_demo_tenant_owner_email:
     type: str
     value: offline-render-dummy@example.invalid
+  # One row of the tenants paths, which the far half sets as a fact and ops1's half loops over, so
+  # every template of the role renders. The key is a throwaway public key.
+  tenants_paths_far_rows:
+    type: list
+    value:
+      - name: offline-dummy
+        far_host: offline-dummy
+        address: 10.20.1.202
+        port: 8444
+        listen: 127.0.3.250
+        public_key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF3xICRFpjKLiQq57/folErnf7oXJM0jK69qF5sHHm10
   # The tunnel role's two keys, which the role reads from its inputs. Throwaway public keys.
   tenant_scrape_tunnel_scraper_public_key:
     type: str

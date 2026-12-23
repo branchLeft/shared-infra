@@ -208,9 +208,12 @@ OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
     | (HOST_AGE_IDENTITY_KEYS if host in HOST_AGE_IDENTITY_HOSTS else frozenset())
     for host in (*_BASE_OPTIONAL_OWNER_KEYS, *HOST_AGE_IDENTITY_HOSTS)
 }
-# The micros1 far host's public host key the tenants_paths role pins for its tenants-gateway row. Public
-# text, empty until the host look prints it; the role holds the shape and checks it when the row is enabled.
+# micros1's public host key, which the tenants_paths role pins for its tenants-gateway row. Public
+# text, empty until the host look prints it; the role holds the shape and checks an enabled row's.
 TENANTS_PATHS_MICROS1_HOST_KEY_KEY = "tenants_paths_micros1_host_key"
+# The names of the tenants_paths rows whose forward ops1 runs. The role refuses a name that is no
+# row, so only the shape is read here.
+TENANTS_PATHS_ENABLED_KEY = "tenants_paths_enabled"
 # The eight inputs of the provisioning_controller_host role. Each is public text that is empty
 # until the owner sets it; the role holds the shapes (its vars/main.yml patterns), so only the type
 # is read here. The two jump account names are not among them: they are host inputs (the host_inputs
@@ -249,6 +252,7 @@ _BASE_OWNER_KEYS = {
         (
             "pull_trigger_steps",
             TENANTS_PATHS_MICROS1_HOST_KEY_KEY,
+            TENANTS_PATHS_ENABLED_KEY,
             APPS_IMAGE_KEY,
             CONTROL_PLANE_IMAGE_KEY,
             CONTROL_PLANE_PROVISIONING_KEY,
@@ -1240,6 +1244,10 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
     problems.extend(_age_identity_problems(doc))
     if HEALTH_COLLECTOR_HOSTS_KEY in doc and not isinstance(doc[HEALTH_COLLECTOR_HOSTS_KEY], list):
         problems.append(f"{HEALTH_COLLECTOR_HOSTS_KEY} must be a list")
+    if TENANTS_PATHS_ENABLED_KEY in doc:
+        rows = doc[TENANTS_PATHS_ENABLED_KEY]
+        if not isinstance(rows, list) or not all(isinstance(row, str) for row in rows):
+            problems.append(f"{TENANTS_PATHS_ENABLED_KEY} must be a list of text entries")
     if IDENTITY_HOSTNAMES_KEY in doc:
         hostnames = doc[IDENTITY_HOSTNAMES_KEY]
         if not isinstance(hostnames, dict) or set(hostnames) != IDENTITY_HOSTNAME_NAMES:

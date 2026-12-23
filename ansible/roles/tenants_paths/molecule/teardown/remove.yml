@@ -10,32 +10,32 @@
   tasks:
     - name: Build the table with each row's public key emptied
       ansible.builtin.set_fact:
-        tenants_paths_scenario_table_off:
-          - "{{ tenants_paths_scenario_row_a | combine({'public_key': ''}) }}"
-          - "{{ tenants_paths_scenario_row_b | combine({'public_key': ''}) }}"
+        tenants_paths_test_table_off:
+          - "{{ tenants_paths_test_row_a | combine({'public_key': ''}) }}"
+          - "{{ tenants_paths_test_row_b | combine({'public_key': ''}) }}"
 
     - name: Turn off the row the switch no longer names
       ansible.builtin.include_role:
         name: branchleft.tenants_paths
       vars:
         enrolled_host: ops1
-        tenants_paths_targets: '{{ tenants_paths_scenario_table_off }}'
+        tenants_paths_targets: '{{ tenants_paths_test_table_off }}'
         tenants_paths_enabled: []
-        tenants_paths_hop_source: '{{ tenants_paths_scenario_hop_source }}'
-        tenants_paths_jump_address: '{{ tenants_paths_scenario_jump_address }}'
+        tenants_paths_hop_source: '{{ tenants_paths_test_hop_source }}'
+        tenants_paths_jump_address: '{{ tenants_paths_test_jump_address }}'
 
     - name: Take down the first far host's half
       ansible.builtin.include_role:
         name: branchleft.tenants_paths
       vars:
         enrolled_host: scenario-far-a
-        tenants_paths_targets: '{{ tenants_paths_scenario_table_off }}'
-        tenants_paths_hop_source: '{{ tenants_paths_scenario_hop_source }}'
+        tenants_paths_targets: '{{ tenants_paths_test_table_off }}'
+        tenants_paths_hop_source: '{{ tenants_paths_test_hop_source }}'
 
     - name: Take down the second far host's half
       ansible.builtin.include_role:
         name: branchleft.tenants_paths
       vars:
         enrolled_host: scenario-far-b
-        tenants_paths_targets: '{{ tenants_paths_scenario_table_off }}'
-        tenants_paths_hop_source: '{{ tenants_paths_scenario_hop_source }}'
+        tenants_paths_targets: '{{ tenants_paths_test_table_off }}'
+        tenants_paths_hop_source: '{{ tenants_paths_test_hop_source }}'
