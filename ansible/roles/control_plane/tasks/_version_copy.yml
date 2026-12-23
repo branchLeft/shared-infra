@@ -48,7 +48,7 @@
 # new version never started, puts this back (tasks/_version_undo.yml); a list that was there before stays as it was.
 - name: Keep the version list as it was before this run, so that a start never made can put it back
   ansible.builtin.set_fact:
-    control_plane_hold_marker_before_present: "{{ control_plane_hold_marker_stat.stat.exists | default(false) | ansible.builtin.bool }}"
+    control_plane_hold_marker_before_present: '{{ control_plane_hold_marker_stat.stat.exists | default(false) | ansible.builtin.bool }}'
     control_plane_hold_marker_before_text: "{{ control_plane_hold_marker_content.content | default('', true) | ansible.builtin.b64decode }}"
 
 - name: Refuse a sign-in version change while the version hold lists the pin
@@ -65,7 +65,6 @@
       runs the version it ran. The sign-in service's own log and the restore in the private runbook come first, and the private
       runbook clears this hold; only then can the pin be set back. If the held version's container never started, the
       private runbook clears the hold without a restore.
-
 
 - name: Look for the sign-in service's container of the stack
   ansible.builtin.command:
