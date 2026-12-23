@@ -6,8 +6,9 @@ verify asserts the facts. A red case is a pass the control must not allow, and a
 case is the refusal the control must make.
 
 Modes:
-  g3-red    drop a table of the restored portal copy, comparison stubbed
-  g3-green  the same, comparison unchanged: the verify must refuse
+  g3-red    drop a table of the restored portal copy, comparison stubbed, through verify
+  g3-green  the same, comparison unchanged, through the run command: run must refuse
+            before it seals or puts anything
   g4-red    copy B loses a row in the restore, comparison stubbed; prune then keeps B
             and pushes out the proven copy A
   g4-green  the same, comparison unchanged: B is refused and swept, A stays
@@ -66,6 +67,10 @@ class TakeFn(Protocol):
 
 
 class VerifyFn(Protocol):
+    def __call__(self, argv: Sequence[str], *, say: Callable[[str], None]) -> int: ...
+
+
+class RunFn(Protocol):
     def __call__(self, argv: Sequence[str], *, say: Callable[[str], None]) -> int: ...
 
 
@@ -162,18 +167,52 @@ def verify_copy(program: ModuleType, copy: pathlib.Path) -> tuple[int, list[str]
     return code, messages
 
 
-def run_g3(
-    program: ModuleType, scratch: pathlib.Path, bucket: pathlib.Path, *, stub: bool
-) -> dict[str, object]:
+def run_g3_red(program: ModuleType, scratch: pathlib.Path) -> dict[str, object]:
     root = scratch / "g3"
-    before = count_files(bucket)
     copy = take_copy(program, root, TAKEN_A)
-    with sabotaged(program, "drop-table", stub=stub):
+    with sabotaged(program, "drop-table", stub=True):
         code, messages = verify_copy(program, copy)
     return {
         "verify_rc": code,
         "proven": bool(program.is_proven(copy)),
-        "sealed": (root / f"{copy.name}.tar.age").exists(),
+        "messages": messages,
+    }
+
+
+def run_g3_green(
+    program: ModuleType, scratch: pathlib.Path, bucket: pathlib.Path
+) -> dict[str, object]:
+    """The run command, with the comparison unchanged and the same dropped table.
+
+    run takes, verifies, seals, puts and prunes, in that order. A refused comparison stops it
+    at verify, so no ciphertext may be left under the backup root and no object may be put.
+    """
+    root = scratch / "g3-run"
+    lock = scratch / "g3-run-lock"
+    metrics = scratch / "g3-run-metrics"
+    lock.mkdir(parents=True)
+    metrics.mkdir(parents=True)
+    before = count_files(bucket)
+    messages: list[str] = []
+    main: RunFn = program.main
+    with sabotaged(program, "drop-table", stub=False):
+        code = main(
+            [
+                "--backup-root",
+                str(root),
+                "--lock-dir",
+                str(lock),
+                "--metrics-dir",
+                str(metrics),
+                "run",
+            ],
+            say=messages.append,
+        )
+    takes = [p for p in root.iterdir() if p.is_dir()] if root.exists() else []
+    return {
+        "verify_rc": code,
+        "proven": any(bool(program.is_proven(p)) for p in takes),
+        "sealed": any(root.rglob("*.tar.age")) if root.exists() else False,
         "bucket_before": before,
         "bucket_after": count_files(bucket),
         "messages": messages,
@@ -204,9 +243,9 @@ def run_mode(
 ) -> dict[str, object]:
     """Run one case and return its facts."""
     if mode == "g3-red":
-        return run_g3(program, scratch, bucket, stub=True)
+        return run_g3_red(program, scratch)
     if mode == "g3-green":
-        return run_g3(program, scratch, bucket, stub=False)
+        return run_g3_green(program, scratch, bucket)
     if mode == "g4-red":
         return run_g4(program, scratch, stub=True)
     return run_g4(program, scratch, stub=False)

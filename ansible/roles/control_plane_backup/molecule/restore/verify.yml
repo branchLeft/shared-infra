@@ -2,7 +2,8 @@
 # Start a seeded PostgreSQL in the control-plane stack's shape and a TLS S3 gateway, run
 # the installed unit (take, prove by restore, seal, ship), then check each result on the
 # host and in the bucket, read the ciphertext back, and run the four sabotage cases of the
-# program's own functions (G3 and G4). Every case is a red or a green that is asserted.
+# program's own functions (the missing-table case and the lost-row case). Every case is a
+# red or a green that is asserted.
 - name: Verify the control-plane restore proof
   hosts: all
   gather_facts: false
@@ -362,8 +363,8 @@
       loop_control:
         label: '{{ item.item }}'
 
-    # G3, red: the comparison stubbed, a dropped table passes and is marked proven. This shows
-    # the stub is what lets the copy through.
+    # Missing-table red: the comparison stubbed, a dropped table passes verify and is marked
+    # proven. This shows the stub is what lets the copy through.
     - name: Assert the stubbed comparison let the copy with a missing table pass and be marked (red)
       ansible.builtin.assert:
         that:
@@ -372,9 +373,10 @@
         quiet: true
         fail_msg: 'The red case did not pass a copy with a missing table: {{ control_plane_backup_restore_facts["g3-red"] }}'
 
-    # G3, green: unchanged, the same missing table is refused. No mark, no ciphertext, no new
-    # object in the bucket, and the program names the table set.
-    - name: Assert the unchanged comparison refused the copy with a missing table (green)
+    # Missing-table green, through the run command: unchanged, the same missing table is
+    # refused at verify, so run stops before it seals or puts. Exit 1, no mark, no ciphertext
+    # under the backup root, no new object in the bucket, and the program names the table set.
+    - name: Assert the run command refused the copy with a missing table before any seal or put (green)
       ansible.builtin.assert:
         that:
           - control_plane_backup_restore_facts['g3-green'].verify_rc == 1
@@ -385,7 +387,7 @@
         quiet: true
         fail_msg: 'The green case did not refuse the copy with a missing table: {{ control_plane_backup_restore_facts["g3-green"] }}'
 
-    # G4, red: with the comparison stubbed, copy B (one row deleted in the restore) is marked and
+    # Lost-row red: with the comparison stubbed, copy B (one row deleted in the restore) is marked and
     # pushes out the proven copy A, the wrong result the prune must not produce.
     - name: Assert the stubbed comparison let copy B be marked and pushed copy A out (red)
       ansible.builtin.assert:
@@ -398,7 +400,7 @@
         quiet: true
         fail_msg: 'The red case did not show the stubbed copy B pushing out copy A: {{ control_plane_backup_restore_facts["g4-red"] }}'
 
-    # G4, green: unchanged, B is refused with a count mismatch, has no mark, is swept by the prune,
+    # Lost-row green: unchanged, B is refused with a count mismatch, has no mark, is swept by the prune,
     # and the proven copy A stays.
     - name: Assert the unchanged comparison refused copy B and the prune kept proven copy A (green)
       ansible.builtin.assert:

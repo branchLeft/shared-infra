@@ -27,6 +27,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -88,6 +89,13 @@ TENANT = "synthetic"
 TRIGGER_FLAG = "--copy"
 DRILL_NAME = "restore_drill.py"
 ROW_DELETE = "DELETE FROM members LIMIT 1"
+# The drill's own FAIL line for a restore short of its backup, as restore_drill.py at the
+# pinned commit words it (ContentFloorError from compare_with_manifest): one field differs.
+MEMBERS_MISMATCH = re.compile(
+    r"restore_drill: FAIL the restore does not match its backup -- "
+    r"members: restored (?P<restored>\d+), backed up (?P<backed_up>\d+)$",
+    re.MULTILINE,
+)
 
 
 def hand_over(args: Sequence[str]) -> None:
@@ -164,6 +172,14 @@ def run_once(
     return status, captured.getvalue(), success
 
 
+def short_members_line(output: str) -> bool:
+    """True when the drill's FAIL line names members, restored exactly one short of backed up."""
+    found = MEMBERS_MISMATCH.search(output)
+    if found is None:
+        return False
+    return int(found.group("backed_up")) - int(found.group("restored")) == 1
+
+
 def self_test(drill_path: pathlib.Path, argv: Sequence[str]) -> None:
     """Run the red and the green pass once and record both."""
     drill = load_drill(drill_path)
@@ -179,7 +195,7 @@ def self_test(drill_path: pathlib.Path, argv: Sequence[str]) -> None:
         "green": {
             "status": green_status,
             "success_metric": green_success,
-            "names_members": "members" in green_out,
+            "members_short_by_one": short_members_line(green_out),
             "output": green_out[-2000:],
         },
     }
