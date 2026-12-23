@@ -75,7 +75,7 @@
       sites:
         Domain: { d3: { id: d3, name: sites.publicpress.co.uk, dkimManagement: { '@type': Manual } } }
         DkimSignature:
-          k3: { id: k3, '@type': Dkim1RsaSha256, domainId: d3, selector: bl, stage: active, publicKey: THROWAWAYPUBLICHALF0123456789abcdefABCDEF }
+          k3: { id: k3, '@type': Dkim1RsaSha256, domainId: d3, selector: bl, stage: active, publicKey: '{{ verify_sites_public }}' }
     verify_labels:
       website: info-website-submission
       blog: blog-ghost-smtp
@@ -105,7 +105,10 @@
     verify_sites_ssh_3: 'i+1GR5OPV1rnQwzdq/2D'
     verify_sites_ssh: '{{ verify_sites_ssh_0 }}{{ verify_sites_ssh_1 }}{{ verify_sites_ssh_2 }}{{ verify_sites_ssh_3 }}'
     verify_sites_value: 'v=DKIM1; k=rsa; h=sha256; p={{ verify_sites_public }}'
-    verify_sites_line: 'bl._domainkey.sites.publicpress.co.uk. 3600 IN TXT'
+    # The whole line, as a run's JSON output shows it: two quoted strings, each quote with its backslash.
+    verify_sites_line: >-
+      bl._domainkey.sites.publicpress.co.uk. 3600 IN TXT {{ (verify_sites_value[:255] | to_json | to_json)[1:-1] }} {{
+      (verify_sites_value[255:] | to_json | to_json)[1:-1] }}
     # Cases: tag (or tags), the step and credential sent with -e, and what to expect.
     verify_guard_cases:
       - { name: no confirmation, tag: collector, text: tripwire }
@@ -575,7 +578,7 @@
               - "'changed=0' not in mail_reconcilers_verify_plain.stdout"
               - >-
                 (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)
-                is search('(?m)^TASK \\[The sites signing key is not made yet\\] \\*+$\n' ~ '(?:(?!TASK )[^\n]*\n)*?changed: \\[')
+                is search('(?m)^TASK \\[(?:\\S+ : )?The sites signing key is not made yet\\] \\*+$\n' ~ '(?:(?!TASK )[^\n]*\n)*?changed: \\[')
             quiet: true
             fail_msg: The plan with the key absent wrote, printed a DNS line, said nothing a real run would make, or reported no change.
 
@@ -618,7 +621,7 @@
               - not mail_reconcilers_verify_plan_docker.stat.exists
               - >-
                 (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)
-                is search('(?m)^TASK \\[The sites signing key could not be read\\] \\*+$\n' ~ '(?:(?!TASK )[^\n]*\n)*?changed: \\[')
+                is search('(?m)^TASK \\[(?:\\S+ : )?The sites signing key could not be read\\] \\*+$\n' ~ '(?:(?!TASK )[^\n]*\n)*?changed: \\[')
               - "'changed=0' not in mail_reconcilers_verify_plain.stdout"
             quiet: true
             fail_msg: A plan whose API was not reached failed, wrote, called docker, did not show the program's line, or read as clean.
@@ -766,7 +769,7 @@
                 mail_reconcilers_verify_plain.stderr)
               - >-
                 (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)
-                is search('(?m)^TASK \\[The sites signing key could not be read\\] \\*+$\n' ~ '(?:(?!TASK )[^\n]*\n)*?changed: \\[')
+                is search('(?m)^TASK \\[(?:\\S+ : )?The sites signing key could not be read\\] \\*+$\n' ~ '(?:(?!TASK )[^\n]*\n)*?changed: \\[')
               - "'changed=0' not in mail_reconcilers_verify_plain.stdout"
             quiet: true
             fail_msg: A plan read mx1 with a program that is not the repository's, did not say it did not read, or read as clean.
@@ -812,9 +815,9 @@
             mail_reconcilers_verify_rp_state: >-
               {{ mail_reconcilers_verify_rp_slurp.results[0].content | ansible.builtin.b64decode | from_json }}
             mail_reconcilers_verify_rp_lines: >-
-              {{ mail_reconcilers_verify_rp_slurp.results[1].content | ansible.builtin.b64decode | trim | split("\n") }}
+              {{ (mail_reconcilers_verify_rp_slurp.results[1].content | ansible.builtin.b64decode | trim).splitlines() }}
             mail_reconcilers_verify_rp_needles: >-
-              {{ mail_reconcilers_verify_rp_slurp.results[1].content | ansible.builtin.b64decode | trim | split("\n")
+              {{ (mail_reconcilers_verify_rp_slurp.results[1].content | ansible.builtin.b64decode | trim).splitlines()
                  | map("regex_replace", "^[^:]*:", "") | list }}
           no_log: true
 
@@ -927,7 +930,7 @@
           ansible.builtin.set_fact:
             mail_reconcilers_verify_both_state: '{{ mail_reconcilers_verify_both_slurp.results[0].content | ansible.builtin.b64decode | from_json }}'
             mail_reconcilers_verify_both_needles: >-
-              {{ mail_reconcilers_verify_both_slurp.results[1].content | ansible.builtin.b64decode | trim | split("\n")
+              {{ (mail_reconcilers_verify_both_slurp.results[1].content | ansible.builtin.b64decode | trim).splitlines()
                  | map("regex_replace", "^[^:]*:", "") | list }}
           no_log: true
 
@@ -1006,7 +1009,7 @@
               - mail_reconcilers_verify_plain.rc == 0
               - >-
                 (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)
-                is search('(?m)^TASK \\[A delivery report mailbox is not made yet\\] \\*+$\n' ~ '(?:(?!TASK )[^\n]*\n)*?changed: \\[')
+                is search('(?m)^TASK \\[(?:\\S+ : )?A delivery report mailbox is not made yet\\] \\*+$\n' ~ '(?:(?!TASK )[^\n]*\n)*?changed: \\[')
               - mail_reconcilers_verify_calls | map(attribute='jmap') | select('search', '/set$') | list | length == 0
               - (mail_reconcilers_verify_plan_mailbox.content | ansible.builtin.b64decode) == 'old-label:APPSECRET-' ~ scenario_run ~ '\n'
             quiet: true
@@ -1035,7 +1038,7 @@
               - mail_reconcilers_verify_plain.rc == 0
               - >-
                 (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)
-                is search('(?m)^TASK \\[A delivery report mailbox waits for its domain\\] \\*+$\n' ~ '(?:(?!TASK )[^\n]*\n)*?changed: \\[')
+                is search('(?m)^TASK \\[(?:\\S+ : )?A delivery report mailbox waits for its domain\\] \\*+$\n' ~ '(?:(?!TASK )[^\n]*\n)*?changed: \\[')
               - mail_reconcilers_verify_calls | map(attribute='jmap') | select('search', '/set$') | list | length == 0
             quiet: true
             fail_msg: The plan with a domain absent did not name the mailbox that waits for its domain as a change, or wrote.
@@ -1146,7 +1149,7 @@
     - name: The sites public half and the zone check
       when: verify_sections | length == 0 or 'sites' in verify_sections
       block:
-        - name: Reset with no domain, and run a plain apply with sites_key on and the real zone
+        - name: Reset with no domain, and run a plain apply with sites_key on and a zone without the record
           ansible.builtin.include_tasks: tasks/reset.yml
           vars:
             reset_files: '{{ verify_file_sets.admin }}'
@@ -1262,7 +1265,7 @@
               - mail_reconcilers_verify_folder_plan.results | map(attribute='stat.exists') | select | list | length == 0
               - >-
                 (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)
-                is search('(?m)^TASK \\[Write the public half of the sites key, one ssh line\\] \\*+$\n' ~ '(?:(?!TASK )[^\n]*\n)*?changed: \\[')
+                is search('(?m)^TASK \\[(?:\\S+ : )?Write the public half of the sites key, one ssh line\\] \\*+$\n' ~ '(?:(?!TASK )[^\n]*\n)*?changed: \\[')
               - "'Destination directory' not in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)"
               - "'failed=0' in mail_reconcilers_verify_plain.stdout"
             quiet: true

@@ -1220,6 +1220,42 @@ class PublicHalfTests(unittest.TestCase):
             _holds(conditions, mail_reconcilers_sites_key_record=record, mail_reconcilers_zone_sites_values=["v=DKIM1; k=rsa; p=GOOD"])
         )
 
+    def test_a_second_record_beside_the_right_one_is_refused_and_never_called_the_same(self) -> None:
+        tasks = _tasks("_sites_key_zone_record.yml")
+        refusal = next(t for t in tasks if _module(t) == "fail")
+        same = next(t for t in tasks if _module(t) == "debug" and "publishes the key" in str(t["ansible.builtin.debug"]))
+        record = {"name": SITES_ZONE_NAME, "type": "TXT", "value": "v=DKIM1; k=rsa; p=GOOD"}
+        good, wrong = "v=DKIM1; k=rsa; p=GOOD", "v=DKIM1; k=rsa; p=OLD"
+        for values in ([good, wrong], [wrong, good], [good, good]):
+            with self.subTest(values=values):
+                context = {"mail_reconcilers_sites_key_record": record, "mail_reconcilers_zone_sites_values": values}
+                self.assertTrue(_holds(_when(refusal), **context))
+                self.assertFalse(_holds(_when(same), **context))
+
+    def test_the_dns_line_holds_the_whole_value_in_quoted_strings_of_255(self) -> None:
+        task = next(t for t in _tasks("_sites_key_answer.yml") if "DNS LINE" in str(t.get("ansible.builtin.debug")))
+        message = str(cast(dict[str, str], task["ansible.builtin.debug"])["msg"])
+        # Ansible reads a backslash inside a template and inside a condition differently, so none is used.
+        self.assertNotIn("\\", message)
+        environment = Environment(autoescape=False)  # noqa: S701 (a DNS line, not a web page)
+        environment.filters["regex_findall"] = lambda value, pattern: re.findall(pattern, value)
+        value = "v=DKIM1; k=rsa; h=sha256; p=" + "A" * 391 + "B"
+        shown = environment.from_string(message).render(
+            mail_reconcilers_sites_key_record={"name": "bl._domainkey.sites.publicpress.co.uk", "value": value}
+        )
+        self.assertEqual(
+            f'DNS LINE TO PUBLISH: bl._domainkey.sites.publicpress.co.uk. 3600 IN TXT "{value[:255]}" "{value[255:]}"',
+            shown,
+        )
+
+    def test_the_container_test_never_reads_the_real_zone(self) -> None:
+        """The key of the container test is not the real one, so a published record would turn it red."""
+        scenario = ROLE / "molecule" / "default"
+        converge = cast(list[dict[str, dict[str, str]]], _load(scenario / "converge.yml"))
+        zone = converge[0].get("vars", {}).get("mail_reconcilers_zone_file")
+        self.assertEqual("{{ playbook_dir }}/files/zone_without_the_record.json", zone)
+        self.assertEqual({"rrsets": []}, _load(scenario / "files" / "zone_without_the_record.json"))
+
     def test_the_not_published_line_is_said_only_for_no_record_with_a_key(self) -> None:
         notice = next(
             t for t in _tasks("_sites_key_zone_record.yml")
