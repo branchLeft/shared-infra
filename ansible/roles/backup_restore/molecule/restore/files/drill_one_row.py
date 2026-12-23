@@ -89,10 +89,11 @@ TENANT = "synthetic"
 TRIGGER_FLAG = "--copy"
 DRILL_NAME = "restore_drill.py"
 ROW_DELETE = "DELETE FROM members LIMIT 1"
-# The drill's own FAIL line for a restore short of its backup, as restore_drill.py at the
-# pinned commit words it (ContentFloorError from compare_with_manifest): one field differs.
+# The drill's own FAIL line for a restore short of its backup. At the pinned commit the report
+# error is f"{type(exc).__name__}: {exc}" (restore_drill.py, run_drill) and format_report prints
+# f"restore_drill: FAIL {report.error}"; compare_with_manifest raises ContentFloorError.
 MEMBERS_MISMATCH = re.compile(
-    r"restore_drill: FAIL the restore does not match its backup -- "
+    r"restore_drill: FAIL ContentFloorError: the restore does not match its backup -- "
     r"members: restored (?P<restored>\d+), backed up (?P<backed_up>\d+)$",
     re.MULTILINE,
 )
