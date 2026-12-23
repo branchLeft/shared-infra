@@ -158,14 +158,14 @@ tenant-one.test {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <meta name="robots" content="noindex">
-<title>BLOCKED_PAGE_TITLE</title>
+<title>Request refused</title>
 </head>
-<body style="font-family: system-ui, sans-serif; line-height: 1.5; max-width: 40rem; margin: 3rem auto; padding: 0 1rem">
-<h1>BLOCKED_PAGE_HEADING</h1>
-<p>BLOCKED_PAGE_EXPLANATION</p>
-<p>BLOCKED_PAGE_NEXT_STEPS</p>
-<p>BLOCKED_PAGE_CONTACT</p>
-<p style="font-size: 0.875rem">BLOCKED_PAGE_REFERENCE_LABEL: {time.now.http}</p>
+<body style="font-family: system-ui, sans-serif; font-size: 1.125rem; line-height: 1.55; max-width: 36rem; margin: 4rem auto; padding: 0 1.25rem">
+<h1 style="font-size: 1.75rem; line-height: 1.2; margin: 0 0 1.25rem; padding-bottom: 0.9rem; border-bottom: 2px solid">That request was refused.</h1>
+<p>This site&#39;s protection stopped it. That happens when a request looks like an attack, or after several such requests from one connection.</p>
+<p>If you were only reading, wait and try again. A block lifts by itself, in four hours at most.</p>
+<p>If it keeps happening, tell the site&#39;s host: email info@branchleft.co.uk and give the time below.</p>
+<p style="font-family: ui-monospace, monospace; font-size: 0.875rem; margin-top: 2.5rem">Time of this refusal: {time.now.http}</p>
 </body>
 </html>
 EDGE_BLOCKED_PAGE_EOF 403
@@ -302,14 +302,14 @@ tenant-two.test {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <meta name="robots" content="noindex">
-<title>BLOCKED_PAGE_TITLE</title>
+<title>Request refused</title>
 </head>
-<body style="font-family: system-ui, sans-serif; line-height: 1.5; max-width: 40rem; margin: 3rem auto; padding: 0 1rem">
-<h1>BLOCKED_PAGE_HEADING</h1>
-<p>BLOCKED_PAGE_EXPLANATION</p>
-<p>BLOCKED_PAGE_NEXT_STEPS</p>
-<p>BLOCKED_PAGE_CONTACT</p>
-<p style="font-size: 0.875rem">BLOCKED_PAGE_REFERENCE_LABEL: {time.now.http}</p>
+<body style="font-family: system-ui, sans-serif; font-size: 1.125rem; line-height: 1.55; max-width: 36rem; margin: 4rem auto; padding: 0 1.25rem">
+<h1 style="font-size: 1.75rem; line-height: 1.2; margin: 0 0 1.25rem; padding-bottom: 0.9rem; border-bottom: 2px solid">That request was refused.</h1>
+<p>This site&#39;s protection stopped it. That happens when a request looks like an attack, or after several such requests from one connection.</p>
+<p>If you were only reading, wait and try again. A block lifts by itself, in four hours at most.</p>
+<p>If it keeps happening, tell the site&#39;s host: email info@branchleft.co.uk and give the time below.</p>
+<p style="font-family: ui-monospace, monospace; font-size: 0.875rem; margin-top: 2.5rem">Time of this refusal: {time.now.http}</p>
 </body>
 </html>
 EDGE_BLOCKED_PAGE_EOF 403
@@ -390,14 +390,14 @@ http://edge-probe.invalid:8080 {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <meta name="robots" content="noindex">
-<title>BLOCKED_PAGE_TITLE</title>
+<title>Request refused</title>
 </head>
-<body style="font-family: system-ui, sans-serif; line-height: 1.5; max-width: 40rem; margin: 3rem auto; padding: 0 1rem">
-<h1>BLOCKED_PAGE_HEADING</h1>
-<p>BLOCKED_PAGE_EXPLANATION</p>
-<p>BLOCKED_PAGE_NEXT_STEPS</p>
-<p>BLOCKED_PAGE_CONTACT</p>
-<p style="font-size: 0.875rem">BLOCKED_PAGE_REFERENCE_LABEL: {time.now.http}</p>
+<body style="font-family: system-ui, sans-serif; font-size: 1.125rem; line-height: 1.55; max-width: 36rem; margin: 4rem auto; padding: 0 1.25rem">
+<h1 style="font-size: 1.75rem; line-height: 1.2; margin: 0 0 1.25rem; padding-bottom: 0.9rem; border-bottom: 2px solid">That request was refused.</h1>
+<p>This site&#39;s protection stopped it. That happens when a request looks like an attack, or after several such requests from one connection.</p>
+<p>If you were only reading, wait and try again. A block lifts by itself, in four hours at most.</p>
+<p>If it keeps happening, tell the site&#39;s host: email info@branchleft.co.uk and give the time below.</p>
+<p style="font-family: ui-monospace, monospace; font-size: 0.875rem; margin-top: 2.5rem">Time of this refusal: {time.now.http}</p>
 </body>
 </html>
 EDGE_BLOCKED_PAGE_EOF 403
@@ -478,14 +478,14 @@ EDGE_BLOCKED_PAGE_EOF 403
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <meta name="robots" content="noindex">
-<title>BLOCKED_PAGE_TITLE</title>
+<title>Request refused</title>
 </head>
-<body style="font-family: system-ui, sans-serif; line-height: 1.5; max-width: 40rem; margin: 3rem auto; padding: 0 1rem">
-<h1>BLOCKED_PAGE_HEADING</h1>
-<p>BLOCKED_PAGE_EXPLANATION</p>
-<p>BLOCKED_PAGE_NEXT_STEPS</p>
-<p>BLOCKED_PAGE_CONTACT</p>
-<p style="font-size: 0.875rem">BLOCKED_PAGE_REFERENCE_LABEL: {time.now.http}</p>
+<body style="font-family: system-ui, sans-serif; font-size: 1.125rem; line-height: 1.55; max-width: 36rem; margin: 4rem auto; padding: 0 1.25rem">
+<h1 style="font-size: 1.75rem; line-height: 1.2; margin: 0 0 1.25rem; padding-bottom: 0.9rem; border-bottom: 2px solid">That request was refused.</h1>
+<p>This site&#39;s protection stopped it. That happens when a request looks like an attack, or after several such requests from one connection.</p>
+<p>If you were only reading, wait and try again. A block lifts by itself, in four hours at most.</p>
+<p>If it keeps happening, tell the site&#39;s host: email info@branchleft.co.uk and give the time below.</p>
+<p style="font-family: ui-monospace, monospace; font-size: 0.875rem; margin-top: 2.5rem">Time of this refusal: {time.now.http}</p>
 </body>
 </html>
 EDGE_BLOCKED_PAGE_EOF 403

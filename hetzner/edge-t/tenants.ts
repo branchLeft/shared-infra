@@ -1,4 +1,5 @@
 import { blockedPageErrorBlock } from '../edge/blockedPage';
+import { noSiteAnswerLines } from './noSitePage';
 import type { EdgePosture } from '../edge/posture';
 import {
   ACCESS_LOG,
@@ -91,7 +92,7 @@ export function tenantProxyLines(): string[] {
     `handle @${TENANT_ROUTED} {`,
     `\treverse_proxy {${TENANT_UPSTREAM}}`,
     '}',
-    'respond "No site is served at this name." 503',
+    ...noSiteAnswerLines(),
   ];
 }
 

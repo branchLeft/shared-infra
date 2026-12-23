@@ -153,7 +153,10 @@ describe('the tenant Caddyfile', () => {
       caddyfile.indexOf(':80 {'),
       caddyfile.indexOf('\n}\n', caddyfile.indexOf(':80 {'))
     );
-    expect(block).toContain(`respond "No site is served at this name." ${UNKNOWN_HOST_STATUS}`);
+    expect(block).toContain('handle {');
+    expect(block).toContain('respond <<EDGE_NO_SITE_PAGE_EOF');
+    expect(block).toContain(`EDGE_NO_SITE_PAGE_EOF ${UNKNOWN_HOST_STATUS}`);
+    expect(block).not.toContain('No site is served at this name.');
     expect(block).toContain('zone unknown_host_per_ip');
     expect(block).toContain('crowdsec');
     expect(block).not.toContain('appsec');

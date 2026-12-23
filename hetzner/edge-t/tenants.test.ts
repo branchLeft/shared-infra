@@ -149,7 +149,8 @@ describe('both ports read the same routes file', () => {
     expect(http).toContain(
       'redir @tenant_routed https://{http.request.host}{http.request.uri} 308'
     );
-    expect(http).toContain('respond "No site is served at this name." 503');
+    expect(http).toContain('respond <<EDGE_NO_SITE_PAGE_EOF');
+    expect(http).toContain('EDGE_NO_SITE_PAGE_EOF 503');
     expect(http).not.toContain('reverse_proxy');
   });
 
