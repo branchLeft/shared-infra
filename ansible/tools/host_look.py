@@ -985,7 +985,13 @@ EGRESS_METADATA: Final = ("169.254.169.254", 80)
 # Only a `refused` or a `timeout` of a connect that started counts as blocked. Anything else is
 # `not_tried` with its word: the look could not tell, so it does not claim the traffic was stopped.
 EGRESS_CONNECT_WORDS: Final = (
-    "connected", "refused", "timeout", "unreached", "tool-missing", "no-namespace", "child-failed",
+    "connected",
+    "refused",
+    "timeout",
+    "unreached",
+    "tool-missing",
+    "no-namespace",
+    "child-failed",
 )
 # The peer for the private line: the database host the host was told, on ssh. Every estate host
 # runs ssh.service
@@ -997,7 +1003,7 @@ GHOST_CONTENT_MOUNT: Final = "/var/lib/ghost/content"
 # One inspect per container: its pid, its network mode and whether it mounts the Ghost content. The
 # mode is read only to see `none`; nothing else of the container is read.
 EGRESS_INSPECT_FORMAT: Final = (
-    '{{.State.Pid}} {{.HostConfig.NetworkMode}}'
+    "{{.State.Pid}} {{.HostConfig.NetworkMode}}"
     '{{range .Mounts}}{{if eq .Destination "' + GHOST_CONTENT_MOUNT + '"}} ghost{{end}}{{end}}'
 )
 EGRESS_INSPECT_LINE: Final = re.compile(r"([1-9][0-9]{0,9}) ([A-Za-z0-9_.:-]{1,80})( ghost)?")
@@ -4524,7 +4530,8 @@ def _container_egress(runner: Runner, files: Files) -> Raw:
         else:
             peer_missing = "no-private-listener"
     names = [
-        name for name in (line.strip() for line in listing.splitlines())
+        name
+        for name in (line.strip() for line in listing.splitlines())
         if CONTAINER_NAME.fullmatch(name)
     ]
     lines = [f"omitted={max(0, len(names) - EGRESS_MAX_CONTAINERS)}"]
@@ -5158,13 +5165,16 @@ def _egress_verdict(rows: Sequence[tuple[str, str, str]], omitted: int) -> str:
     if omitted > 0:
         return "unknown"
     ghosts = [
-        database for _metadata, _other, database in rows
+        database
+        for _metadata, _other, database in rows
         if not database.startswith("not_applicable")
     ]
     if not ghosts or any(database != "connected" for database in ghosts):
         return "unknown"
     probes = [
-        word for metadata, other, _db in rows for word in (metadata, other)
+        word
+        for metadata, other, _db in rows
+        for word in (metadata, other)
         if not word.startswith("not_applicable")
     ]
     if any(word.startswith("not_tried") for word in probes):

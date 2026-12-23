@@ -1637,7 +1637,10 @@ class EgressFiles(look.Files):
     def __init__(
         self,
         targets: tuple[str | None, int | None, str | None, int | None] = (
-            DATABASE[0], DATABASE[1], PRIVATE_PEER[0], PRIVATE_PEER[1],
+            DATABASE[0],
+            DATABASE[1],
+            PRIVATE_PEER[0],
+            PRIVATE_PEER[1],
         ),
         words: dict[tuple[str, int], str] | None = None,
         host_word: str = "connected",
@@ -1675,6 +1678,7 @@ class EgressTests(unittest.TestCase):
     ) -> look.Runner:
         """`docker ps` lists `names`; an inspect answers with the container's shape: a Ghost
         container on a bridge by default, or `shapes[name]` (a text with `{pid}`)."""
+
         def run(argv: Sequence[str], timeout: int) -> tuple[int, str]:
             if tuple(argv[:2]) == (look.DOCKER, "ps"):
                 return 0, "".join(name + "\n" for name in names)
@@ -1809,8 +1813,12 @@ class EgressTests(unittest.TestCase):
         self.assertEqual(got["container_1_private"], "not_tried no-private-listener")
         self.assertEqual(got["container_1_database"], "connected")
         self.assertEqual(got["container_egress_ok"], "unknown")
-        self.assertFalse(any(port == PRIVATE_PEER[1] and host == PRIVATE_PEER[0]
-                             for _pid, host, port in files.calls))
+        self.assertFalse(
+            any(
+                port == PRIVATE_PEER[1] and host == PRIVATE_PEER[0]
+                for _pid, host, port in files.calls
+            )
+        )
 
     def test_a_mail_container_on_no_network_beside_a_ghost_does_not_force_unknown(self) -> None:
         names = ("ghost-tenant-a", "mail-spool")
@@ -1867,7 +1875,7 @@ class EgressTests(unittest.TestCase):
 
     def test_a_fork_that_fails_is_not_tried(self) -> None:
         real = look.Files()
-        with mock.patch.object(look.os, "fork", side_effect=OSError("no fork")):
+        with mock.patch.object(os, "fork", side_effect=OSError("no fork")):
             self.assertEqual(real.egress_connect(os.getpid(), META[0], META[1]), "child-failed")
 
     def test_no_name_or_address_or_pid_is_printed(self) -> None:
