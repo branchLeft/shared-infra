@@ -53,7 +53,8 @@
   ansible.builtin.include_tasks: _account.yml
 
 # Made here, before any file is written into it. Its group is the path account, so only root and the
-# path account can enter it.
+# path account can enter it. A check run on a host without the account made none, so there is no such
+# group to look up, and this task is left out of that check run only.
 - name: Create the directory of the ssh configs
   ansible.builtin.file:
     path: '{{ tenants_paths_config_dir }}'
@@ -61,6 +62,7 @@
     owner: root
     group: '{{ tenants_paths_user }}'
     mode: '0750'
+  when: not ansible_check_mode or tenants_paths_passwd.rc == 0
 
 - name: Install the tenants path unit template after its sha256 is held to the pin
   ansible.builtin.assert:
