@@ -9,10 +9,14 @@ and the read is read-only, so check mode runs it too.
 Sabotage: test_sabotage_the_pattern_check_is_missing breaks the match and names the test that fails.
 """
 
+import base64
 import unittest
 from collections.abc import Mapping
 
-from sink_support import MAIN_TASKS, VARS, _mapping, _named, _tasks, _text
+from ansible.parsing.dataloader import DataLoader
+from ansible.plugins.loader import init_plugin_loader
+from ansible.template import Templar, trust_as_template
+from sink_support import MAIN_TASKS, ROLE, VARS, _mapping, _named, _tasks, _text, _yaml
 
 SEAL_FILE = "/etc/branchleft/sealed/demo-lifecycle-owner-email"
 REFUSE_OWNER = "Refuse an owner address that is set and is not one plain address"
@@ -56,17 +60,21 @@ class SealedOwnerOrderTests(unittest.TestCase):
 class SealedOwnerReadTests(unittest.TestCase):
     def test_the_file_is_read_only_when_the_inputs_give_no_address(self) -> None:
         when = _when(_task(SEAL_READ))
-        self.assertIn(
-            "(demo_lifecycle_owner_email | default('', true) | string | length) == 0", when
-        )
+        self.assertIn("(control_plane_lifecycle_owner_email | length) == 0", when)
         self.assertIn("control_plane_sealed_owner_email_stat.stat.isreg", when)
 
     def test_the_read_and_the_take_never_show_a_value(self) -> None:
-        for name in (SEAL_STAT, SEAL_READ, SEAL_TAKE, SEAL_REFUSED):
+        for name in (SEAL_STAT, SEAL_READ, SEAL_TAKE):
             with self.subTest(name):
                 task = _task(name)
                 self.assertIs(task.get("no_log"), True, name)
                 self.assertIs(task.get("diff"), False, name)
+
+    def test_the_refusal_message_names_no_variable_and_no_value(self) -> None:
+        # The debug line prints a constant. It is not no_log: it carries no value and no variable.
+        msg = str(_mapping(_task(SEAL_REFUSED)["ansible.builtin.debug"])["msg"])
+        for token in ("{{", "control_plane_", "demo_lifecycle", "raw", "content", "b64"):
+            self.assertNotIn(token, msg, token)
 
     def test_the_stat_does_not_follow_a_link(self) -> None:
         stat_args = _mapping(_task(SEAL_STAT)["ansible.builtin.stat"])
@@ -84,7 +92,8 @@ class SealedOwnerMatchTests(unittest.TestCase):
     def test_the_address_is_set_only_when_it_matches_the_pattern(self) -> None:
         task = _task(SEAL_TAKE)
         self.assertEqual(
-            _mapping(task["ansible.builtin.set_fact"]).keys(), {"demo_lifecycle_owner_email"}
+            _mapping(task["ansible.builtin.set_fact"]).keys(),
+            {"control_plane_lifecycle_owner_email"},
         )
         when = _when(task)
         self.assertIn("control_plane_sealed_owner_email_raw.content is defined", when)
@@ -130,6 +139,114 @@ class SealedOwnerMatchTests(unittest.TestCase):
             _when(_task(SEAL_TAKE, tasks)),
             "the address is taken without the one-address pattern check",
         )
+
+
+FACT = "control_plane_lifecycle_owner_email"
+SET_INPUT = "Set the worker's owner address from the host's input, or empty when none is given"
+READ = "Read the sealed owner address when the host's inputs give none"
+TAKE_NAME = "Take the sealed owner address only when it is one plain address"
+SEALED = "Look for the sealed owner address file"
+
+
+def _value(values: Mapping[str, object], expression: str) -> object:
+    """Evaluate one expression with Ansible's own templating, as the task would."""
+    loader = DataLoader()
+    loader.set_basedir(str(ROLE))
+    return Templar(loader=loader, variables=dict(values)).template(
+        trust_as_template("{{ " + expression + " }}")
+    )
+
+
+def _holds(values: Mapping[str, object], task: Mapping[str, object]) -> bool:
+    """Whether every `when:` of the task holds, evaluated with Ansible's templating."""
+    conditions = task.get("when", [])
+    items = conditions if isinstance(conditions, list) else [conditions]
+    return all(bool(_value(values, str(item))) for item in items)
+
+
+def _owner_run(
+    values: dict[str, object], tasks: Mapping[str, Mapping[str, object]], pattern: str
+) -> object:
+    """Run the three owner tasks in order, as the play does: set, read, take. Returns the fact."""
+    init_plugin_loader()
+    run = dict(values)
+    fact_task = tasks[SET_INPUT]
+    run[FACT] = _templated(run, fact_task)
+    read_task = tasks[READ]
+    if _holds(run, read_task):
+        run["control_plane_sealed_owner_email_raw"] = {"content": run["_sealed_b64"]}
+    take_task = tasks[TAKE_NAME]
+    if _holds(run, take_task):
+        run[FACT] = _templated(run, take_task)
+    return run[FACT]
+
+
+def _templated(values: Mapping[str, object], task: Mapping[str, object]) -> object:
+    value = _mapping(task["ansible.builtin.set_fact"])[FACT]
+    loader = DataLoader()
+    loader.set_basedir(str(ROLE))
+    return Templar(loader=loader, variables=dict(values)).template(trust_as_template(str(value)))
+
+
+class SealedOwnerTemplatingTests(unittest.TestCase):
+    """The real when: and value expressions of the owner tasks, run by Ansible's templating."""
+
+    def setUp(self) -> None:
+        self.tasks = _named(_tasks(_text(MAIN_TASKS)))
+        self.pattern = str(
+            _mapping(_yaml(_text(VARS)))["control_plane_lifecycle_owner_email_pattern"]
+        )
+
+    def _run(self, host_input: str | None, sealed: str | None, **extra: object) -> object:
+        values: dict[str, object] = {
+            "control_plane_lifecycle_owner_email_pattern": self.pattern,
+            "control_plane_sealed_owner_email_stat": {
+                "stat": {"exists": sealed is not None, "isreg": sealed is not None}
+            },
+            "_sealed_b64": base64.b64encode((sealed or "").encode()).decode(),
+            **extra,
+        }
+        if host_input is not None:
+            values["demo_lifecycle_owner_email"] = host_input
+        return _owner_run(values, self.tasks, self.pattern)
+
+    def test_each_case_leaves_the_fact_the_way_the_rule_says(self) -> None:
+        cases = (
+            (
+                "input wins over sealed",
+                "owner@example.invalid",
+                "sealed@example.invalid",
+                "owner@example.invalid",
+            ),
+            ("only sealed", None, "sealed@example.invalid", "sealed@example.invalid"),
+            ("sealed bad: empty, worker off", None, "not an address", ""),
+            ("neither: empty", None, None, ""),
+        )
+        for name, host_input, sealed, expected in cases:
+            with self.subTest(case=name):
+                self.assertEqual(self._run(host_input, sealed), expected)
+
+    def test_neither_clears_a_value_left_by_an_earlier_run(self) -> None:
+        stale = {FACT: "stale@example.invalid"}
+        self.assertEqual(self._run(None, None, **stale), "")
+
+    def test_a_host_input_that_is_not_one_address_is_not_replaced_by_the_sealed_one(self) -> None:
+        self.assertEqual(
+            self._run("not an address", "sealed@example.invalid"),
+            "not an address",
+            "the input wins; its refusal is the input check's, not the seal's",
+        )
+
+    def test_sabotage_a_bad_sealed_value_is_taken_when_the_plain_check_is_undone(self) -> None:
+        take = dict(self.tasks[TAKE_NAME])
+        items = take["when"]
+        if not isinstance(items, list):
+            self.fail("the take task must hold a list of conditions")
+        when = [str(item) for item in items if "is match(" not in str(item)]
+        self.assertEqual(len(when), len(items) - 1, "the sabotage must drop the check")
+        self.tasks = {**self.tasks, TAKE_NAME: {**take, "when": when}}
+        # Red mechanism: undone, a malformed sealed value becomes the fact.
+        self.assertEqual(self._run(None, "not an address"), "not an address")
 
 
 if __name__ == "__main__":

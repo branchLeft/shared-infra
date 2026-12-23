@@ -216,7 +216,7 @@ def _ready(vars_text: str, *, inputs_set: bool, exists: Mapping[str, bool]) -> b
     context: dict[str, object] = {
         **values,
         "demo_lifecycle_broker_url": BROKER_URL if inputs_set else "",
-        "demo_lifecycle_owner_email": OWNER_EMAIL if inputs_set else "",
+        "control_plane_lifecycle_owner_email": OWNER_EMAIL if inputs_set else "",
         "demo_lifecycle_image_digest": DIGEST if inputs_set else "",
         "control_plane_lifecycle_demo_hosts": [DEMO_HOST] if inputs_set else [],
         "control_plane_lifecycle_required_paths": paths,
@@ -402,14 +402,14 @@ class TimerHoldTests(unittest.TestCase):
         expression = str(_written("control_plane_lifecycle_inputs_set"))
         full: dict[str, object] = {
             "demo_lifecycle_broker_url": BROKER_URL,
-            "demo_lifecycle_owner_email": OWNER_EMAIL,
+            "control_plane_lifecycle_owner_email": OWNER_EMAIL,
             "demo_lifecycle_image_digest": DIGEST,
             "control_plane_lifecycle_demo_hosts": [DEMO_HOST],
         }
         self.assertEqual(environment.from_string(expression).render(**full).strip(), "True")
         for name, empty in (
             ("demo_lifecycle_broker_url", ""),
-            ("demo_lifecycle_owner_email", ""),
+            ("control_plane_lifecycle_owner_email", ""),
             ("demo_lifecycle_image_digest", ""),
             ("control_plane_lifecycle_demo_hosts", []),
             ("control_plane_lifecycle_demo_hosts", [DEMO_HOST, DEMO_HOST]),
@@ -820,7 +820,10 @@ class InputTests(unittest.TestCase):
         rendered = (
             _environment()
             .from_string(str(self.values["control_plane_lifecycle_env_text"]))
-            .render(demo_lifecycle_broker_url=BROKER_URL, demo_lifecycle_owner_email=OWNER_EMAIL)
+            .render(
+                demo_lifecycle_broker_url=BROKER_URL,
+                control_plane_lifecycle_owner_email=OWNER_EMAIL,
+            )
         )
         lines = [line for line in rendered.splitlines() if line and not line.startswith("#")]
         self.assertEqual(

@@ -363,12 +363,20 @@
   no_log: true
   diff: false
 
+# The worker's owner address, set fresh on every run: the host's input when it is given, else empty.
+# A value from an earlier task or run never survives into a run where neither is given.
+- name: Set the worker's owner address from the host's input, or empty when none is given
+  ansible.builtin.set_fact:
+    control_plane_lifecycle_owner_email: "{{ demo_lifecycle_owner_email | default('', true) | string }}"
+  no_log: true
+  diff: false
+
 - name: Read the sealed owner address when the host's inputs give none
   ansible.builtin.slurp:
     src: '{{ control_plane_lifecycle_sealed_owner_email_file }}'
   register: control_plane_sealed_owner_email_raw
   when:
-    - (demo_lifecycle_owner_email | default('', true) | string | length) == 0
+    - (control_plane_lifecycle_owner_email | length) == 0
     - control_plane_sealed_owner_email_stat.stat.exists | default(false)
     - control_plane_sealed_owner_email_stat.stat.isreg | default(false)
   no_log: true
@@ -376,8 +384,9 @@
 
 - name: Take the sealed owner address only when it is one plain address
   ansible.builtin.set_fact:
-    demo_lifecycle_owner_email: "{{ control_plane_sealed_owner_email_raw.content | ansible.builtin.b64decode | ansible.builtin.trim }}"
+    control_plane_lifecycle_owner_email: "{{ control_plane_sealed_owner_email_raw.content | ansible.builtin.b64decode | ansible.builtin.trim }}"
   when:
+    - (control_plane_lifecycle_owner_email | length) == 0
     - control_plane_sealed_owner_email_raw.content is defined
     - >-
       (control_plane_sealed_owner_email_raw.content | ansible.builtin.b64decode | ansible.builtin.trim)

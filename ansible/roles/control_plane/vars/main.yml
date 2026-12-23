@@ -409,7 +409,7 @@ control_plane_lifecycle_required_paths:
 # in a descriptor, and the worker has nothing to start a demo on.
 control_plane_lifecycle_inputs_set: >-
   {{ (demo_lifecycle_broker_url | default('', true) | string | length) > 0
-     and (demo_lifecycle_owner_email | default('', true) | string | length) > 0
+     and (control_plane_lifecycle_owner_email | default('', true) | string | length) > 0
      and (demo_lifecycle_image_digest | default('', true) | string | length) > 0
      and (control_plane_lifecycle_demo_hosts | length) == 1 }}
 # The one condition the timer is held to. The stat results are those of
@@ -527,7 +527,7 @@ control_plane_lifecycle_env_text: |
   LIFECYCLE_SINK_DIR=/var/lib/mail-sink
   LIFECYCLE_STATE_DIR=/var/lib/demo-lifecycle
   LIFECYCLE_SLOTS=1,2,3,4,5
-  OWNER_DUE_DILIGENCE_EMAIL={{ demo_lifecycle_owner_email }}
+  OWNER_DUE_DILIGENCE_EMAIL={{ control_plane_lifecycle_owner_email }}
   LIFECYCLE_SMTP_HOST=mx1.branchleft.co.uk
   LIFECYCLE_SMTP_PORT=587
   LIFECYCLE_SMTP_USER=sales@branchleft.co.uk
@@ -558,8 +558,8 @@ control_plane_lifecycle_arrival_list_path: /run/lifecycle/arrival-accounts
 # otherwise nothing. The owner's address is the only address the list can ever hold.
 control_plane_lifecycle_arrival_list_text: |
   {% if control_plane_lifecycle_arrival_accounts == 'listed'
-        and (demo_lifecycle_owner_email | default('', true) | string) is match(control_plane_lifecycle_owner_email_pattern) -%}
-  {{ demo_lifecycle_owner_email }}
+        and (control_plane_lifecycle_owner_email | default('', true) | string) is match(control_plane_lifecycle_owner_email_pattern) -%}
+  {{ control_plane_lifecycle_owner_email }}
   {% endif -%}
 # The three settings the program reads, present only when listed. Appended to the environment file.
 control_plane_lifecycle_arrival_env_text: |

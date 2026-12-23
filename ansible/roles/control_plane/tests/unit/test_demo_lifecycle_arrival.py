@@ -110,7 +110,7 @@ class ListTests(unittest.TestCase):
                 self.text,
                 {
                     "control_plane_lifecycle_arrival_accounts": "",
-                    "demo_lifecycle_owner_email": OWNER,
+                    "control_plane_lifecycle_owner_email": OWNER,
                 },
             ),
             "",
@@ -121,7 +121,7 @@ class ListTests(unittest.TestCase):
             self.text,
             {
                 "control_plane_lifecycle_arrival_accounts": "listed",
-                "demo_lifecycle_owner_email": OWNER,
+                "control_plane_lifecycle_owner_email": OWNER,
             },
         )
         self.assertEqual(rendered, f"{OWNER}\n")
@@ -134,7 +134,7 @@ class ListTests(unittest.TestCase):
                     self.text,
                     {
                         "control_plane_lifecycle_arrival_accounts": "listed",
-                        "demo_lifecycle_owner_email": address,
+                        "control_plane_lifecycle_owner_email": address,
                     },
                 )
                 self.assertEqual(rendered, "", "no address that is not one plain address is listed")
@@ -143,7 +143,7 @@ class ListTests(unittest.TestCase):
 
     def test_sabotage_a_malformed_address_is_listed_once_the_check_is_undone(self) -> None:
         check = (
-            " and (demo_lifecycle_owner_email | default('', true) | string)"
+            " and (control_plane_lifecycle_owner_email | default('', true) | string)"
             " is match(control_plane_lifecycle_owner_email_pattern)"
         )
         self.assertIn(check, self.text, "the sabotage must find the check")
@@ -152,7 +152,7 @@ class ListTests(unittest.TestCase):
             broken,
             {
                 "control_plane_lifecycle_arrival_accounts": "listed",
-                "demo_lifecycle_owner_email": "a b@example.invalid",
+                "control_plane_lifecycle_owner_email": "a b@example.invalid",
             },
         )
         # Red mechanism: undone, a malformed address is written to the list.
