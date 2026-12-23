@@ -114,6 +114,76 @@
         quiet: true
         fail_msg: A sealed value has the wrong attributes, a refused entry was installed, or the working folder was left.
 
+    # The status file of the last role run in converge: the one-run case's six lines, in list order.
+    - name: Read the status file's mode and owner
+      ansible.builtin.stat:
+        path: /etc/branchleft/sealed-status-six
+      register: host_age_identity_verify_status_stat
+
+    - name: Read the status file's text
+      ansible.builtin.slurp:
+        src: /etc/branchleft/sealed-status-six
+      register: host_age_identity_verify_status
+      no_log: true
+
+    - name: Hold the six lines the one run must write, in list order
+      ansible.builtin.set_fact:
+        host_age_identity_verify_expected_status:
+          - e2e-mismatch wrong-access none
+          - e2e-other not-opened none
+          - e2e-cut not-opened none
+          - e2e-empty empty none
+          - e2e-blank blank none
+          - e2e-good ok new
+
+    - name: Check the status file is root 0644 and holds the six lines of the one run
+      ansible.builtin.assert:
+        that:
+          - host_age_identity_verify_status_stat.stat.mode == '0644'
+          - host_age_identity_verify_status_stat.stat.pw_name == 'root'
+          - (host_age_identity_verify_status.content | b64decode).splitlines() == host_age_identity_verify_expected_status
+        quiet: true
+        fail_msg: The status file is not root 0644, or does not hold the six right lines.
+      no_log: true
+
+    # The good values are installed as sealed, with the value bytes only.
+    - name: Read the installed good values
+      ansible.builtin.slurp:
+        src: '/etc/branchleft/sealed/{{ item }}'
+      loop:
+        - e2e-good
+        - e2e-keep
+      register: host_age_identity_verify_good
+      no_log: true
+
+    - name: Check each installed good value is the sealed value, byte for byte, with mode 0600
+      ansible.builtin.assert:
+        that:
+          - (item.content | b64decode) == host_age_identity_e2e_value
+        quiet: true
+        fail_msg: An installed good value differs from the value that was sealed.
+      loop: '{{ host_age_identity_verify_good.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+      no_log: true
+
+    - name: Read each refused value's destination
+      ansible.builtin.stat:
+        path: '/etc/branchleft/sealed/{{ item }}'
+      loop:
+        - e2e-other
+        - e2e-cut
+        - e2e-empty
+        - e2e-blank
+      register: host_age_identity_verify_refused
+
+    - name: Refuse any file at the destination of a refused value
+      ansible.builtin.assert:
+        that:
+          - host_age_identity_verify_refused.results | selectattr('stat.exists') | list | length == 0
+        quiet: true
+        fail_msg: A refused sealed value was installed.
+
     - name: Find any working file left anywhere the role writes
       ansible.builtin.find:
         paths:

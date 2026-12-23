@@ -69,7 +69,11 @@ class SwitchTests(unittest.TestCase):
     def test_the_include_is_gated(self) -> None:
         document = load(MAIN)
         assert isinstance(document, list)
-        task = cast(list[Node], document)[0]
+        task = next(
+            t
+            for t in cast(list[Node], document)
+            if "Make the host's age identity" in str(t.get("name"))
+        )
         self.assertEqual(task["when"], f"{SWITCH} | bool")
 
 
@@ -211,7 +215,8 @@ class LogScanTests(unittest.TestCase):
 
 
 class PlaybookStructureTests(unittest.TestCase):
-    """Each Molecule playbook is one play whose keys are play keys and whose tasks are under tasks:."""
+    """Each Molecule playbook is one play whose keys are play keys and whose tasks are under
+    tasks:."""
 
     PLAY_KEYS = {"name", "hosts", "gather_facts", "tasks"}
 
@@ -241,7 +246,10 @@ def flatten(tasks: list[dict[str, object]]) -> list[dict[str, object]]:
 
 
 class SealedValueTests(unittest.TestCase):
-    """Values sealed to this host decrypt here, and a file sealed to another host is refused by name."""
+    """Values sealed to this host are judged one by one; only the good ones are installed, and a
+    refused
+    value leaves its destination and its status line behind. Each rule is held by reading the
+    YAML."""
 
     def _top(self) -> list[dict[str, object]]:
         text = (ROLE / "tasks" / "_sealed.yml").read_text(encoding="utf-8")
@@ -250,20 +258,36 @@ class SealedValueTests(unittest.TestCase):
     def _tasks(self) -> list[dict[str, object]]:
         return flatten(self._top())
 
-    def _decrypt(self) -> dict[str, object]:
-        for task in self._tasks():
-            command = task.get("ansible.builtin.command")
-            if isinstance(command, dict) and "age" in cast(list[str], command.get("argv", [])):
-                return task
-        self.fail("no task runs age -d")
+    def _judge(self) -> list[dict[str, object]]:
+        return cast(list[dict[str, object]], load(ROLE / "tasks" / "_judge_one.yml"))
+
+    def _judge_flat(self) -> list[dict[str, object]]:
+        return flatten(self._judge())
+
+    def _install_one(self) -> list[dict[str, object]]:
+        return flatten(cast(list[dict[str, object]], load(ROLE / "tasks" / "_install_one.yml")))
 
     def _block(self) -> dict[str, object]:
         blocks = [t for t in self._top() if "block" in t]
         self.assertEqual(len(blocks), 1)
         return blocks[0]
 
+    def _block_items(self) -> list[dict[str, object]]:
+        return cast(list[dict[str, object]], self._block()["block"])
+
+    def _named(self, tasks: list[dict[str, object]], part: str) -> dict[str, object]:
+        found = [t for t in tasks if part in str(t.get("name"))]
+        self.assertEqual(len(found), 1, part)
+        return found[0]
+
+    def _decrypt(self) -> dict[str, object]:
+        for task in self._judge_flat():
+            command = task.get("ansible.builtin.command")
+            if isinstance(command, dict) and "age" in cast(list[str], command.get("argv", [])):
+                return task
+        self.fail("no task runs age -d")
+
     def test_the_decrypt_task_is_no_log_and_diff_false(self) -> None:
-        # Red when no_log or diff: false is removed from the task that holds the value.
         task = self._decrypt()
         self.assertIs(task.get("no_log"), True)
         self.assertIs(task.get("diff"), False)
@@ -277,7 +301,7 @@ class SealedValueTests(unittest.TestCase):
         self.assertEqual(argv[1], "-d")
 
     def test_a_refusal_names_the_files_and_never_a_value(self) -> None:
-        for task in self._tasks():
+        for task in self._tasks() + self._judge_flat() + self._install_one():
             if "ansible.builtin.assert" not in task:
                 continue
             fail_msg = str(cast(dict[str, object], task["ansible.builtin.assert"]).get("fail_msg"))
@@ -289,54 +313,232 @@ class SealedValueTests(unittest.TestCase):
         first = self._top()[0]
         self.assertIn("ansible.builtin.assert", first)
         checks = " ".join(
-            str(c) for c in cast(dict[str, object], first["ansible.builtin.assert"])["that"]
+            str(c)
+            for c in cast(
+                list[object], cast(dict[str, object], first["ansible.builtin.assert"])["that"]
+            )
         )
         self.assertIn("root', 'provisioning-controller", checks.replace('"', "'"))
         self.assertIn("'0640'", checks)
 
-    def _install_one(self) -> list[dict[str, object]]:
-        return flatten(cast(list[dict[str, object]], load(ROLE / "tasks" / "_install_one.yml")))
+    def test_the_key_is_checked_before_the_first_value_is_judged(self) -> None:
+        # Hard stops, before any decrypt: the age program runs, and the identity is a root-only
+        # regular file.
+        items = self._block_items()
+        names = [str(t.get("name")) for t in items]
+        judge = names.index("Judge each sealed value on its own")
+        version = self._named(items, "Check the age program runs")
+        self.assertEqual(
+            cast(dict[str, object], version["ansible.builtin.command"])["argv"],
+            ["age", "--version"],
+        )
+        self.assertLess(
+            names.index("Check the age program runs, before anything is decrypted"), judge
+        )
+        key = self._named(items, "Refuse a host identity")
+        self.assertLess(names.index(str(key["name"])), judge)
+        checks = " ".join(
+            str(c)
+            for c in cast(
+                list[object], cast(dict[str, object], key["ansible.builtin.assert"])["that"]
+            )
+        )
+        self.assertIn("isreg", checks)
+        self.assertIn("'0600'", checks)
+        self.assertIn("host_age_identity_owner", checks)
 
-    def test_each_value_is_made_with_its_own_attributes_in_the_staging_folder_and_no_log(self) -> None:
-        # The value is made, with the entry's final owner, group and mode, in a root-only staging folder.
+    def test_each_value_is_judged_on_its_own_with_all_five_states(self) -> None:
+        text = (ROLE / "tasks" / "_judge_one.yml").read_text(encoding="utf-8")
+        for state in ("not-opened", "wrong-access", "empty", "blank"):
+            self.assertIn(f"host_age_identity_one_state: {state}", text)
+        judged = self._named(self._judge(), "Record this value's state")
+        self.assertIn("host_age_identity_judged", str(judged["ansible.builtin.set_fact"]))
+
+    def test_a_value_that_failed_its_decrypt_is_never_looked_at(self) -> None:
+        # Every check after the decrypt is gated on the state still being ok, so a refused value is
+        # not read.
+        judge = self._judge_flat()
+        decrypt_index = next(
+            i for i, t in enumerate(judge) if t.get("name") == self._decrypt().get("name")
+        )
+        for task in judge[decrypt_index + 1 :]:
+            if any(
+                part in str(task.get("name"))
+                for part in (
+                    "Check the access word",
+                    "Drop the first line",
+                    "size",
+                    "Look for a blank",
+                )
+            ):
+                self.assertIn(
+                    "host_age_identity_one_state", str(task.get("when")), task.get("name")
+                )
+
+    def test_no_assert_or_fail_judges_a_value(self) -> None:
+        # The only asserts left are the hard stops: the closed list, owners and groups, and the
+        # identity.
+        forbidden = ("decrypt", "word", "blank", "size", "one_state", "judged", "state")
+        for task in self._tasks() + self._judge_flat() + self._install_one():
+            self.assertNotIn("ansible.builtin.fail", task)
+            if "ansible.builtin.assert" not in task:
+                continue
+            that = str(cast(dict[str, object], task["ansible.builtin.assert"])["that"])
+            for word in forbidden:
+                self.assertNotIn(word, that, task.get("name"))
+
+    def test_the_install_loops_only_over_the_good_values(self) -> None:
+        install = self._named(self._tasks(), "Install each good value")
+        self.assertEqual(install["loop"], "{{ host_age_identity_good }}")
+        self.assertEqual(install["ansible.builtin.include_tasks"], "_install_one.yml")
+        good = self._named(self._tasks(), "Keep the listed values that are ok")
+        self.assertIn("host_age_identity_sealed_ok", str(good["ansible.builtin.set_fact"]))
+        self.assertIn("selectattr('name', 'in'", str(good["ansible.builtin.set_fact"]))
+        for task in self._tasks():
+            if task.get("ansible.builtin.include_tasks") == "_install_one.yml":
+                self.assertEqual(task.get("loop"), "{{ host_age_identity_good }}")
+
+    def test_each_value_task_is_no_log_and_diff_false(self) -> None:
+        for task in self._judge_flat() + self._install_one():
+            module = [k for k in task if k.startswith("ansible.builtin.")]
+            if not module or module[0] in ("ansible.builtin.set_fact", "ansible.builtin.assert"):
+                continue
+            with self.subTest(task.get("name")):
+                self.assertIs(task.get("no_log"), True, task.get("name"))
+                self.assertIs(task.get("diff"), False, task.get("name"))
+
+    def test_the_debug_line_uses_only_names_and_states(self) -> None:
+        debug = self._named(self._tasks(), "Say each refused value")
+        msg = str(cast(dict[str, object], debug["ansible.builtin.debug"])["msg"])
+        used = set(re.findall(r"item\.(\w+)", msg))
+        self.assertLessEqual(used, {"name", "state", "disposition"})
+        for banned in ("stdout", "stderr", "checksum", "size", "rc", "content"):
+            self.assertNotIn(banned, msg)
+        loop = cast(dict[str, object], debug["loop_control"])
+        self.assertEqual(loop["label"], "{{ item.name }}")
+
+    def test_both_facts_are_set_on_every_path(self) -> None:
+        main = load(MAIN)
+        assert isinstance(main, list)
+        first = cast(dict[str, object], main[0])
+        self.assertIn("ansible.builtin.set_fact", first)
+        facts = cast(dict[str, object], first["ansible.builtin.set_fact"])
+        self.assertEqual(facts["host_age_identity_sealed_ok"], [])
+        self.assertIs(facts["host_age_identity_sealed_judged"], False)
+        self.assertIn("ansible.builtin.set_fact", first)
+        sealed_judged = self._named(self._block_items(), "Record that the values were judged")
+        self.assertIs(
+            cast(dict[str, object], sealed_judged["ansible.builtin.set_fact"])[
+                "host_age_identity_sealed_judged"
+            ],
+            True,
+        )
+        ok_names = self._named(self._tasks(), "Name the values that are ok")
+        self.assertIn("host_age_identity_sealed_ok", str(ok_names["ansible.builtin.set_fact"]))
+
+    def test_the_status_file_is_written_atomically_root_only_0644_in_the_block(self) -> None:
+        status = self._named(self._tasks(), "Write the status file")
+        args = cast(dict[str, object], status["ansible.builtin.template"])
+        self.assertEqual(args["src"], "sealed-status.j2")
+        self.assertEqual(args["dest"], "{{ host_age_identity_status_file }}")
+        self.assertEqual((args["owner"], args["group"], args["mode"]), ("root", "root", "0644"))
+        self.assertIn(status, flatten(cast(list[dict[str, object]], self._block()["block"])))
+        template = (ROLE / "templates" / "sealed-status.j2").read_text(encoding="utf-8")
+        self.assertEqual(
+            set(re.findall(r"line\.(\w+)", template)), {"name", "state", "disposition"}
+        )
+
+    def test_the_status_is_removed_when_no_value_is_listed_and_not_in_check_mode(self) -> None:
+        main = load(MAIN)
+        assert isinstance(main, list)
+        removal = next(t for t in main if "Remove the status file" in str(t.get("name")))
+        self.assertIn("not ansible_check_mode", removal["when"])
+        self.assertIn("host_age_identity_sealed | length == 0", removal["when"])
+
+    def test_nothing_is_written_in_check_mode(self) -> None:
+        # Check mode: the whole decrypt block is skipped, the judging and status are inside it, and
+        # the removal of the status file is gated. Held for the value, the status file and the
+        # folders.
+        block = self._block()
+        self.assertIn("not ansible_check_mode", str(block.get("when")))
+        inside = flatten(cast(list[dict[str, object]], block["block"]))
+        for part in ("Judge each sealed value", "Install each good value", "Write the status file"):
+            self.assertIn(self._named(inside, part), inside)
+        self.assertNotIn("check_mode", self._decrypt())
+
+    def test_a_value_is_installed_at_its_path_with_its_root_attributes_and_its_value_bytes_only(
+        self,
+    ) -> None:
+        # A value listed with root access: staged with root:root 0600 (its entry's attributes), then
+        # renamed
+        # to its destination. The staged file is the value only: the dd drop of the first line.
         made = [
             t
             for t in self._install_one()
             if "ansible.builtin.copy" in t
             and cast(dict[str, object], t["ansible.builtin.copy"]).get("remote_src") is True
         ]
-        self.assertEqual(len(made), 1)
-        self.assertIs(made[0].get("no_log"), True)
-        self.assertIs(made[0].get("diff"), False)
         args = cast(dict[str, object], made[0]["ansible.builtin.copy"])
-        self.assertEqual(args["owner"], "{{ host_age_identity_one.item.owner }}")
-        self.assertEqual(args["group"], "{{ host_age_identity_one.item.group }}")
-        self.assertEqual(args["mode"], "{{ host_age_identity_one.item.mode }}")
-        self.assertTrue(str(args["dest"]).startswith("{{ host_age_identity_stage_dir }}/"))
-
-    def test_the_value_reaches_its_destination_only_by_a_rename_from_the_staging_folder(self) -> None:
-        moves = [
-            cast(dict[str, object], t["ansible.builtin.command"])
-            for t in self._install_one()
-            if "ansible.builtin.command" in t
+        self.assertEqual(
+            args["src"], "{{ host_age_identity_work_dir }}/{{ host_age_identity_one.name }}.plain"
+        )
+        self.assertEqual(
+            (args["owner"], args["group"], args["mode"]),
+            (
+                "{{ host_age_identity_one.owner }}",
+                "{{ host_age_identity_one.group }}",
+                "{{ host_age_identity_one.mode }}",
+            ),
+        )
+        drop = [
+            t
+            for t in self._judge_flat()
+            if "iflag=skip_bytes" in str(t.get("ansible.builtin.command"))
         ]
-        self.assertEqual(len(moves), 1)
-        argv = cast(list[str], moves[0]["argv"])
-        self.assertEqual(argv[0], "mv")
-        self.assertTrue(argv[-2].startswith("{{ host_age_identity_stage_dir }}/"))
-        self.assertEqual(argv[-1], "{{ host_age_identity_one.item.dest }}")
-        # Nothing writes at the destination directly: no copy or template there, in either file.
-        for task in self._tasks() + self._install_one():
-            for module in ("ansible.builtin.copy", "ansible.builtin.template"):
+        self.assertEqual(len(drop), 1)
+        skip = [
+            a
+            for a in cast(dict[str, list[str]], drop[0]["ansible.builtin.command"])["argv"]
+            if a.startswith("skip=")
+        ]
+        self.assertIn("| length + 1", skip[0])
+        self.assertIn(
+            "of={{ host_age_identity_work_dir }}/{{ host_age_identity_one.name }}.plain",
+            str(drop[0]["ansible.builtin.command"]),
+        )
+        self.assertIn("['root', 'root', '0600']", str(self._top()[0]))
+
+    def test_a_refused_value_never_touches_its_destination_so_an_older_file_stays(self) -> None:
+        # Only the rename in _install_one writes at a destination, and only for good values. Judging
+        # and
+        # the status task read a destination, and nothing else writes there.
+        writes = []
+        for task in self._judge_flat() + self._tasks():
+            for module in (
+                "ansible.builtin.copy",
+                "ansible.builtin.template",
+                "ansible.builtin.file",
+                "ansible.builtin.command",
+            ):
                 args = task.get(module)
-                if isinstance(args, dict):
-                    self.assertNotIn("dest }}", str(args.get("dest", "")).replace("stage_dir", ""))
+                if isinstance(args, dict) and ".dest" in str(args):
+                    writes.append(task.get("name"))
+                if (
+                    module == "ansible.builtin.command"
+                    and isinstance(args, dict)
+                    and ".dest" in str(args.get("argv", ""))
+                ):
+                    writes.append(task.get("name"))
+        self.assertEqual(writes, [])
+        moves = [t for t in self._install_one() if "ansible.builtin.command" in t]
+        self.assertEqual(len(moves), 1)
+        self.assertEqual(
+            cast(dict[str, list[str]], moves[0]["ansible.builtin.command"])["argv"][0], "mv"
+        )
 
     def test_the_staging_folder_is_root_only_beside_the_destinations_and_made_afresh(self) -> None:
         defaults = cast(dict[str, object], load(DEFAULTS))
-        self.assertEqual(
-            defaults["host_age_identity_stage_dir"], "/etc/branchleft/sealed/.staging"
-        )
+        self.assertEqual(defaults["host_age_identity_stage_dir"], "/etc/branchleft/sealed/.staging")
         made = [
             cast(dict[str, object], t["ansible.builtin.file"])
             for t in self._tasks()
@@ -346,7 +548,9 @@ class SealedValueTests(unittest.TestCase):
             and cast(dict[str, object], t["ansible.builtin.file"]).get("state") == "directory"
         ]
         self.assertEqual(len(made), 1)
-        self.assertEqual((made[0]["owner"], made[0]["group"], made[0]["mode"]), ("root", "root", "0700"))
+        self.assertEqual(
+            (made[0]["owner"], made[0]["group"], made[0]["mode"]), ("root", "root", "0700")
+        )
         cleared = [
             t
             for t in self._tasks()
@@ -363,12 +567,15 @@ class SealedValueTests(unittest.TestCase):
             t
             for t in self._tasks()
             if "ansible.builtin.command" in t
-            and cast(list[str], cast(dict[str, object], t["ansible.builtin.command"]).get("argv", []))[:1]
+            and cast(
+                list[str], cast(dict[str, object], t["ansible.builtin.command"]).get("argv", [])
+            )[:1]
             == ["getent"]
         ]
 
     def test_an_owner_or_group_the_host_lacks_is_refused_before_anything_is_opened(self) -> None:
-        # Evaluate the real refusal's conditions with a lookup that found nothing (getent exits 2), and with
+        # Evaluate the real refusal's conditions with a lookup that found nothing (getent exits 2),
+        # and with
         # one that found the name (exit 0). The first must be refused; the second must pass.
         import jinja2
 
@@ -381,30 +588,22 @@ class SealedValueTests(unittest.TestCase):
         checks = self._entry_checks()
         self.assertEqual(len(checks), 2, "one lookup for owners and one for groups")
         order = [str(t.get("name")) for t in tasks]
-        self.assertLess(order.index(str(refusal["name"])), order.index(str(self._decrypt()["name"])))
+        self.assertLess(
+            order.index(str(refusal["name"])), order.index("Judge each sealed value on its own")
+        )
         env = jinja2.Environment(undefined=jinja2.StrictUndefined)
 
         def holds(rc: int) -> bool:
             names = {str(c["register"]): {"results": [{"rc": rc, "item": "x"}]} for c in checks}
-            conditions = cast(list[str], cast(dict[str, object], refusal["ansible.builtin.assert"])["that"])
-            return all(env.from_string("{{ " + c + " }}").render(**names) == "True" for c in conditions)
+            conditions = cast(
+                list[str], cast(dict[str, object], refusal["ansible.builtin.assert"])["that"]
+            )
+            return all(
+                env.from_string("{{ " + c + " }}").render(**names) == "True" for c in conditions
+            )
 
         self.assertFalse(holds(2), "a missing group or owner must be refused")
         self.assertTrue(holds(0), "a present group and owner must pass")
-
-    def test_a_blank_value_is_refused_before_anything_is_installed(self) -> None:
-        tasks = self._tasks()
-        names = [str(t.get("name")) for t in tasks]
-        blank = [i for i, n in enumerate(names) if "blank" in n.lower()]
-        self.assertEqual(len(blank), 2, "one check that looks and one that refuses")
-        looks = tasks[blank[0]]
-        text = str(looks)
-        self.assertIn("grep", text)
-        self.assertIs(looks.get("no_log"), True)
-        install = next(i for i, t in enumerate(tasks) if "ansible.builtin.include_tasks" in t)
-        self.assertLess(blank[1], install)
-
-    # --- the second review's cases (written first, red at 47da70ad) ---
 
     def test_the_sealed_folder_is_made_with_a_tight_mode(self) -> None:
         made = [
@@ -424,11 +623,8 @@ class SealedValueTests(unittest.TestCase):
         always = cast(list[dict[str, object]], block.get("always"))
         self.assertTrue(always, "the block has no always section")
         removal = [t for t in always if "ansible.builtin.file" in t]
-        # The working folder and the staging folder: both go whether or not anything was installed.
         self.assertEqual(len(removal), 2)
-        paths = {
-            cast(dict[str, object], t["ansible.builtin.file"])["path"] for t in removal
-        }
+        paths = {cast(dict[str, object], t["ansible.builtin.file"])["path"] for t in removal}
         self.assertEqual(
             paths, {"{{ host_age_identity_work_dir }}", "{{ host_age_identity_stage_dir }}"}
         )
@@ -436,12 +632,10 @@ class SealedValueTests(unittest.TestCase):
             args = cast(dict[str, object], task["ansible.builtin.file"])
             self.assertEqual(args["state"], "absent")
             self.assertIs(task.get("check_mode"), False)
-        self.assertIn(self._decrypt(), flatten(cast(list[dict[str, object]], block["block"])))
-
-    def test_no_plaintext_is_written_in_check_mode(self) -> None:
-        block = self._block()
-        self.assertIn("not ansible_check_mode", str(block.get("when")))
-        self.assertNotIn("check_mode", self._decrypt())
+        judge = self._named(
+            flatten(cast(list[dict[str, object]], block["block"])), "Judge each sealed value"
+        )
+        self.assertEqual(judge["ansible.builtin.include_tasks"], "_judge_one.yml")
 
     def test_the_working_folder_is_memory_and_root_only(self) -> None:
         defaults = cast(dict[str, object], load(DEFAULTS))
@@ -458,41 +652,19 @@ class SealedValueTests(unittest.TestCase):
         self.assertEqual(made[0]["mode"], "0700")
         self.assertEqual(made[0]["owner"], "root")
 
-    def test_a_file_whose_access_word_differs_from_its_entry_is_refused_before_any_install(
-        self,
-    ) -> None:
-        tasks = self._tasks()
-        names = [str(t.get("name")) for t in tasks]
-        check = [
-            i
-            for i, n in enumerate(names)
-            if "access word" in n and "ansible.builtin.command" in tasks[i]
-        ]
-        refuse = [
-            i
-            for i, n in enumerate(names)
-            if "access word" in n and "ansible.builtin.assert" in tasks[i]
-        ]
-        install = next(
-            i for i, t in enumerate(tasks) if "ansible.builtin.include_tasks" in t
-        )
-        self.assertEqual(len(check), 1)
-        self.assertEqual(len(refuse), 1)
-        self.assertLess(check[0], refuse[0])
-        self.assertLess(refuse[0], install)
-        text = str(tasks[check[0]])
-        self.assertIn("branchleft-sealed-v1 access=", text)
-        self.assertIn("item.group", text)
-        self.assertIs(tasks[check[0]].get("no_log"), True)
-
     def test_the_role_and_the_tool_state_the_access_word_the_same_way(self) -> None:
         tool = (ROLE.parents[1] / "tools" / "seal_host_value.py").read_text(encoding="utf-8")
         self.assertIn('ENVELOPE_PREFIX: Final = "branchleft-sealed-v1 access="', tool)
 
     def test_the_line_dropped_is_counted_without_a_newline_escape(self) -> None:
-        # Found by the Molecule run: Ansible does not unescape "\\n" inside a Jinja string, so it counted
+        # Found by the Molecule run: Ansible does not unescape "\\n" inside a Jinja string, so it
+        # counted
         # two bytes for the newline and the value lost its first byte. The newline is a plain `+ 1`.
-        drops = [t for t in self._tasks() if "iflag=skip_bytes" in str(t.get("ansible.builtin.command"))]
+        drops = [
+            t
+            for t in self._judge_flat()
+            if "iflag=skip_bytes" in str(t.get("ansible.builtin.command"))
+        ]
         self.assertEqual(len(drops), 1)
         skip = [
             a
@@ -502,12 +674,6 @@ class SealedValueTests(unittest.TestCase):
         self.assertEqual(len(skip), 1)
         self.assertNotIn("\\", skip[0])
         self.assertIn("| length + 1", skip[0])
-
-    def test_an_empty_decrypted_value_is_refused_before_it_is_installed(self) -> None:
-        tasks = self._tasks()
-        guards = [t for t in tasks if "ansible.builtin.assert" in t and "size" in str(t)]
-        self.assertEqual(len(guards), 1)
-        self.assertIn("'gt', 0", str(guards[0]))
 
 
 def list_entries(owner_vars: Path) -> list[dict[str, str]]:

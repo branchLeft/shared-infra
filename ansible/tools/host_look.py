@@ -531,6 +531,10 @@ STATUS_UPTIME_REPORT_FILE: Final = "/var/lib/branchleft/status-uptime/report.jso
 # The age public key the `host_age_identity` role publishes (ansible/roles/host_age_identity). It is
 # public by design; the role's defaults hold the same path, and a test pins the two together.
 HOST_AGE_PUBLIC_FILE: Final = "/etc/branchleft/host-age.pub"
+# The status file the same role writes beside it: one line for each sealed value, with its name, its
+# state and `new`, `kept` or `none` (the role's `host_age_identity_status_file`). A test pins it to
+# the role's default.
+SEALED_STATUS_FILE: Final = "/etc/branchleft/sealed-status"
 # The approval-signing public key the control_plane role publishes (ansible/roles/control_plane).
 # Public by design; the role's defaults and the check's test pin the same path.
 APPROVAL_SIGNING_PUBLIC_FILE: Final = "/etc/branchleft/approval-signing.pub"
@@ -603,6 +607,9 @@ FACT_FILES: Final[Mapping[str, tuple[str, ...]]] = {
     # Every host: the age public key the `host_age_identity` role publishes. Only the key is
     # printed, and only when the file holds exactly one well-formed age public key.
     "host-age-public": (HOST_AGE_PUBLIC_FILE,),
+    # Every host the role serves: the status file of the sealed values, printed only as the closed
+    # words, counts and names that `_parse_sealed_status` returns.
+    "host-age-sealed": (SEALED_STATUS_FILE,),
     # ops1: the approval-signing public key the control_plane role publishes. Only the key is
     # printed, and only when the file holds exactly one well-formed ed25519 public key line.
     "approval-signing-public": (APPROVAL_SIGNING_PUBLIC_FILE,),
@@ -1569,7 +1576,7 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # holds, when made, and how many through its sign-up forms. Two fixed reads of the one container
     # and the zitadel database; counts and dates only, no row value.
     "identity-counts": (Run(IDENTITY_COUNTS_ARGV), Run(IDENTITY_DAYS_ARGV)),
-    "host-age-key": (Fact("host-age-public"),),
+    "host-age-key": (Fact("host-age-public"), Fact("host-age-sealed")),
     "approval-signing-key": (Fact("approval-signing-public"),),
     # The app host's DOCKER-USER chain read back against the isolation policy: one verdict word, the
     # variant that matched, and the counts of the policy's rules and of the other rules. No rule and
@@ -2579,11 +2586,22 @@ _APPROVAL_SIGNING_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     ),
     "approval_signing_public_key": _SSH_ED25519_PUBLIC_KEY,
 }
+# A sealed value's name, its state and what is at its destination: the closed words the role writes.
+_SEALED_NAME: Final = r"[a-z][a-z0-9-]{0,62}"
+SEALED_STATES: Final = ("ok", "not-opened", "wrong-access", "empty", "blank")
+SEALED_DISPOSITIONS: Final = ("new", "kept", "none")
+_SEALED_REFUSED_ITEM: Final = (
+    rf"{_SEALED_NAME}=(?:not-opened|wrong-access|empty|blank)/(?:kept|none)"
+)
 _HOST_AGE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "host_age_public_status": _enum(
         "ok", "absent", "unreadable", "not-regular", "too-large", "malformed"
     ),
     "host_age_public_key": _AGE_PUBLIC_KEY,
+    "sealed_status": _enum("ok", "absent", "unreadable", "not-regular", "too-large", "malformed"),
+    "sealed_ok_count": _INT,
+    "sealed_refused_count": _INT,
+    "sealed_refused": re.compile(rf"none|{_SEALED_REFUSED_ITEM}(?:,{_SEALED_REFUSED_ITEM})*"),
 }
 # Each listed secret file: its state, then (when present) its mode, owner and group ids, and its age
 # in whole days. Never its name beyond the fixed slug, never its text.
@@ -5467,16 +5485,55 @@ def _resources(out: Out, raw: Raw) -> None:
             out.put(f"{prefix}_free_mib", "absent")
 
 
+def _parse_sealed_status(text: str) -> tuple[int, list[str]] | None:
+    """The counts and the refused values of the status file, or None when any line is not exactly
+    `<name> <state> <disposition>` with the closed words. Only names, states and counts leave here.
+
+    Returns:
+        (the number of good values, `name=state/disposition` of each refused one), or None.
+    """
+    line_pattern = re.compile(
+        rf"({_SEALED_NAME}) ({'|'.join(SEALED_STATES)}) ({'|'.join(SEALED_DISPOSITIONS)})"
+    )
+    ok_count = 0
+    refused: list[str] = []
+    for line in text.splitlines():
+        match = line_pattern.fullmatch(line)
+        if match is None:
+            return None
+        name, state, disposition = match.groups()
+        if state == "ok":
+            ok_count += 1
+        else:
+            refused.append(f"{name}={state}/{disposition}")
+    return ok_count, refused
+
+
 def fmt_host_age_key(out: Out, results: Sequence[Raw]) -> None:
-    """The host's age public key when the file holds exactly one; otherwise a word for why not."""
-    (raw,) = results
-    state = raw.lines[0] if raw.lines else "absent"
-    text = raw.lines[1].strip() if len(raw.lines) > 1 else ""
+    """The host's age public key when the file holds exactly one; otherwise a word for why not.
+    Then the sealed-value status: its state, and when ok, the counts and the refused values by
+    name."""
+    pub, sealed = results
+    state = pub.lines[0] if pub.lines else "absent"
+    text = pub.lines[1].strip() if len(pub.lines) > 1 else ""
     if state == "ok" and _AGE_PUBLIC_KEY.fullmatch(text):
         out.put("host_age_public_status", "ok")
         out.put("host_age_public_key", text)
+    else:
+        out.put("host_age_public_status", "malformed" if state == "ok" else state)
+    sealed_state = sealed.lines[0] if sealed.lines else "absent"
+    if sealed_state != "ok":
+        out.put("sealed_status", sealed_state)
         return
-    out.put("host_age_public_status", "malformed" if state == "ok" else state)
+    parsed = _parse_sealed_status(sealed.lines[1] if len(sealed.lines) > 1 else "")
+    if parsed is None:
+        out.put("sealed_status", "malformed")
+        return
+    ok_count, refused = parsed
+    out.put("sealed_status", "ok")
+    out.put("sealed_ok_count", ok_count)
+    out.put("sealed_refused_count", len(refused))
+    out.put("sealed_refused", ",".join(refused) if refused else "none")
 
 
 def fmt_approval_signing_key(out: Out, results: Sequence[Raw]) -> None:

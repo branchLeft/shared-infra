@@ -46,7 +46,7 @@ Each value is one line; the role checks its shape before it writes the environme
 ## Owner steps, in order
 
 1. Give the wrapping key's public `age1...` line (`tenant_backup_enrol_wrapping_recipient`). The private half stays with the owner in Proton Pass.
-2. Create the storage key limited to `branchleft-backup-spare`, and seal its access key ID and its secret each to ops1's public key with `ansible/tools/seal_host_value.py ops1 NAME ACCESS`: entries named `tenant-backup-spare-access-key-id` and `tenant-backup-spare-secret-access-key`, access word `root`, then commit the two sealed files in `ansible/owner_vars/ops1.yml`.
+2. Create the storage key limited to `branchleft-backup-spare`, and seal its access key ID and its secret to ops1's key in one run with `ansible/tools/seal_host_value.py ops1 tenant-backup-spare-access-key-id:root tenant-backup-spare-secret-access-key:root`. Type each value and press Enter, then copy the printed text into the card. An agent places the two files and adds their entries to `ansible/owner_vars/ops1.yml`.
 3. Create a read-only key (get and list) on the dump bucket for the restore drill and give it to `backup_restore` (`backup_restore_drill_access_key_id` and its secret, with `backup_restore_drill_env_enabled: true`). The enrolment reads each customer's first dump with it, to check that the dump opens with the customer's own key and no other. The role refuses by name while `/etc/branchleft/restore-drill.env` is absent.
 4. After the ghost-platform change is merged and a controller bundle that knows `backupEnrolDir` is released, bump `backup_worker_source_sha` and its pins to that commit, then set `tenant_backup_enrol_enabled: true` in `ansible/owner_vars/ops1.yml`. That one switch turns on both sides.
 
@@ -54,7 +54,7 @@ Nothing is typed on ops1. host_age_identity opens each sealed value with the hos
 
 ## What is missing on ops1 today
 
-- `host_age_identity` is not on ops1 yet: the role exists on `main`, but it is wired into the rebuild playbooks by shared-infra#1659, which is open. Until then ops1 has no identity and no sealed value.
+- `host_age_identity` runs on ops1, which has made its key. No value is sealed to it yet.
 - The enrolment program in the backup worker's release must carry `--controller-record` and the repair path before the program is switched on, or the enrolment refuses on usage (fails closed). The pin is bumped after the ghost-platform PR merges.
 
 ## Tests

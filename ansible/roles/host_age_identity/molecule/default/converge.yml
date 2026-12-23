@@ -158,12 +158,12 @@
             state: touch
             mode: '0600'
 
-    # The end-to-end case: the real sealing program seals a made-up value to the key this role just made,
-    # and the real role decrypts and installs it. The program runs in the container, where age is, and
-    # only the ciphertext is fetched to the controller, so no plaintext file is ever made there. The case
-    # is skipped in check mode (nothing exists to seal to) and every task of it is idempotent, so the
-    # idempotence re-run changes nothing.
-    - name: Seal made-up values with the sealing program and have the role decrypt them
+    # The end-to-end case: the owner's real command line seals two made-up values to the key this role just
+    # made, on a pseudo-terminal, in a container with no gh. The agent's real placing tool writes the .age files
+    # in the repository's own layout, and the real role decrypts them. Only ciphertext leaves the container.
+    # Skipped in check mode (nothing exists to seal to), and the sealing is skipped once its files are placed,
+    # so the idempotence re-run changes nothing.
+    - name: Seal made-up values with the owner's command line and have the role decrypt them
       when: not ansible_check_mode
       vars:
         host_age_identity_e2e_entries:
@@ -176,40 +176,49 @@
             group: provisioning-controller
             mode: '0640'
       block:
-        - name: Make the folder for the sealing program, its fixture and its output
+        - name: Make the folders for the blank case, and the repository layout the tools expect
           ansible.builtin.file:
-            path: /root/seal-e2e/out
+            path: '{{ item }}'
             state: directory
             mode: '0700'
+          loop:
+            - /root/seal-e2e/out
+            - /root/repo/ansible/tools
+            - /root/repo/ansible/roles/host_age_identity/files/sealed/ops1
 
-        - name: Copy the sealing program, its test driver and the real-log fixture into the container
+        # The owner's program and the agent's placing tool sit at their repository paths, so each finds its
+        # own folder by its own path, as on a checkout.
+        - name: Copy the owner's program, the placing tool and the byte test into the repository layout
           ansible.builtin.copy:
-            src: '{{ playbook_dir }}/../../../../tools/{{ item.src }}'
-            dest: '/root/seal-e2e/{{ item.dest }}'
+            src: '{{ playbook_dir }}/../../../../tools/{{ item }}'
+            dest: '/root/repo/ansible/tools/{{ item }}'
             mode: '0600'
           loop:
-            - src: seal_host_value.py
-              dest: seal_host_value.py
-            - src: seal_host_value_e2e.py
-              dest: seal_host_value_e2e.py
-            - src: fixtures/seal_look/ops1-host-age-key.runview.txt
-              dest: look.log
-          loop_control:
-            label: '{{ item.dest }}'
+            - seal_host_value.py
+            - sealed_files.py
+            - seal_host_value_bytes.py
 
-        # The byte test needs age, which CI's tool tests lack: it runs here, and a skip is a failure.
-        - name: Copy the byte test into the container
+        - name: Copy the terminal driver into the container
           ansible.builtin.copy:
-            src: '{{ playbook_dir }}/../../../../tools/seal_host_value_bytes.py'
-            dest: /root/seal-e2e/seal_host_value_bytes.py
+            src: '{{ playbook_dir }}/seal_on_terminal.py'
+            dest: /root/seal-e2e/seal_on_terminal.py
             mode: '0600'
 
+        # The recipient the owner's program reads is the public half this role just published, as on a checkout
+        # of the owner's own commit.
+        - name: Put the role's published public half in the sealed folder as the recipient
+          ansible.builtin.copy:
+            src: /etc/branchleft/host-age.pub
+            dest: /root/repo/ansible/roles/host_age_identity/files/sealed/ops1/recipient.pub
+            remote_src: true
+            mode: '0644'
+
+        # The byte test needs age, which CI's tool tests lack: it runs here, and a skip is a failure.
         - name: Run the byte test with age, and refuse a skipped or failed run
           ansible.builtin.command:
             argv:
               - python3
-              - /root/seal-e2e/seal_host_value_bytes.py
-              - /root/seal-e2e/look.log
+              - /root/repo/ansible/tools/seal_host_value_bytes.py
           register: host_age_identity_bytes
           changed_when: false
           failed_when: >-
@@ -268,39 +277,180 @@
           changed_when: false
           when: not host_age_identity_orphan_marker.stat.exists
 
-        - name: Seal the made-up value once for each access
+        - name: Look for the files already placed, so a re-run seals nothing again
+          ansible.builtin.stat:
+            path: /root/repo/ansible/roles/host_age_identity/files/sealed/ops1/e2e-ctl.age
+          register: host_age_identity_e2e_placed
+
+        # The owner has no gh: the container has none either, so the owner's command runs without it.
+        - name: Refuse a container in which gh is installed
+          ansible.builtin.shell: command -v gh
+          register: host_age_identity_gh
+          changed_when: false
+          failed_when: host_age_identity_gh.rc == 0
+
+        # The owner's command line, both values in one run, typed on a pseudo-terminal: the answer yes, then one
+        # line per value. The values are made up. Its output is armored ciphertext only, kept out of the log.
+        - name: Run the owner's command line on a terminal, both values in one run
           ansible.builtin.command:
             argv:
               - python3
-              - /root/seal-e2e/seal_host_value_e2e.py
-              - '{{ item.name }}'
-              - '{{ item.access }}'
-              - /root/seal-e2e/look.log
-              - /etc/branchleft/host-age.pub
-              - /root/seal-e2e/out
-            stdin: '{{ host_age_identity_e2e_value }}'
+              - /root/seal-e2e/seal_on_terminal.py
+              - --screen
+              - /root/seal-e2e/owner.screen
+              - python3
+              - /root/repo/ansible/tools/seal_host_value.py
+              - ops1
+              - e2e-root:root
+              - e2e-ctl:provisioning-controller
+            stdin: "yes\n{{ host_age_identity_e2e_value }}\n{{ host_age_identity_e2e_value }}\n"
             stdin_add_newline: false
-            creates: '/root/seal-e2e/out/{{ item.name }}.age'
-          loop: '{{ host_age_identity_e2e_entries }}'
-          loop_control:
-            label: '{{ item.name }}'
+          register: host_age_identity_cards
+          when: not host_age_identity_e2e_placed.stat.exists
+          changed_when: false
+          no_log: true
+          diff: false
+
+        # The typed yes is on the screen, so the look is at a real screen; the values must not be on it.
+        - name: Check the screen shows the typed yes
+          ansible.builtin.command:
+            argv: [grep, -q, -F, 'yes', /root/seal-e2e/owner.screen]
+          when: not host_age_identity_e2e_placed.stat.exists
+          changed_when: false
+
+        - name: Refuse a screen that shows a typed value
+          ansible.builtin.command:
+            argv: [grep, -q, -F, '{{ host_age_identity_e2e_marker }}', /root/seal-e2e/owner.screen]
+          register: host_age_identity_screen
+          when: not host_age_identity_e2e_placed.stat.exists
+          changed_when: false
+          failed_when: host_age_identity_screen.rc != 1
+          no_log: true
+
+        # The printed blocks go into the agent's real placing tool, which writes the files in the repository layout.
+        - name: Place the printed blocks with the placing tool
+          ansible.builtin.command:
+            argv:
+              - python3
+              - /root/repo/ansible/tools/sealed_files.py
+              - place
+              - ops1
+            stdin: '{{ host_age_identity_cards.stdout }}'
+            stdin_add_newline: false
+          when: not host_age_identity_e2e_placed.stat.exists
+          changed_when: true
           no_log: true
           diff: false
 
         - name: Fetch only the ciphertext to the controller
           ansible.builtin.fetch:
-            src: '/root/seal-e2e/out/{{ item.name }}.age'
+            src: '/root/repo/ansible/roles/host_age_identity/files/sealed/ops1/{{ item.name }}.age'
             dest: '{{ host_age_identity_e2e_dir }}/{{ item.name }}.age'
             flat: true
           loop: '{{ host_age_identity_e2e_entries }}'
           loop_control:
             label: '{{ item.name }}'
 
+        # The owner's one-line command, rehearsed with the real age on a pseudo-terminal, as the owner will type it.
+        # The line is the owner's own text (fallback-line.txt in this folder) except for one change: its age key is
+        # the key this role just made. The value is made up, and the block the line prints is ciphertext.
+        - name: Set the made-up value the one-line rehearsal seals (56 characters)
+          ansible.builtin.set_fact:
+            host_age_identity_fallback_value: made-up-value-for-owner-line-rehearsal-0123456789-ABCDEF
+          no_log: true
+
+        - name: Read the key this role just made, for the owner's one-line command
+          ansible.builtin.slurp:
+            src: /etc/branchleft/host-age.pub
+          register: host_age_identity_fallback_key
+          when: not host_age_identity_e2e_placed.stat.exists
+
+        - name: Copy the owner's one-line command into the container, as the owner wrote it
+          ansible.builtin.copy:
+            src: '{{ playbook_dir }}/fallback-line.txt'
+            dest: /root/seal-e2e/fallback-line.txt
+            mode: '0600'
+          when: not host_age_identity_e2e_placed.stat.exists
+
+        - name: Put this role's key in the one place the line names
+          ansible.builtin.shell: >-
+            sed 's|AGE_KEY_TOKEN|{{ host_age_identity_fallback_key.content | b64decode | trim }}|'
+            /root/seal-e2e/fallback-line.txt > /root/seal-e2e/fallback-run.txt
+          args:
+            executable: /bin/bash
+          when: not host_age_identity_e2e_placed.stat.exists
+          changed_when: false
+          no_log: true
+
+        - name: Rehearse the owner's one-line sealing command with the real age, with a made-up value of 56 characters
+          ansible.builtin.shell: >-
+            (printf '%s\n' 'read -r SHOWN' 'control-word-that-shows'; cat /root/seal-e2e/fallback-run.txt;
+            printf '%s\n' '{{ host_age_identity_fallback_value }}';
+            printf 'exit\n') | python3 /root/seal-e2e/seal_on_terminal.py
+            --screen /root/seal-e2e/fallback-case1.screen bash --norc -i
+            > /root/seal-e2e/fallback-case1.out
+          args:
+            executable: /bin/bash
+          when: not host_age_identity_e2e_placed.stat.exists
+          changed_when: false
+          no_log: true
+
+        # A plain read shows what is typed, so the control word proves the screen file sees typed text.
+        - name: Check the screen said 56 characters read, printed one block, and never printed the value
+          ansible.builtin.shell: >-
+            grep -q -- '56 characters read' /root/seal-e2e/fallback-case1.out &&
+            grep -q -- '^-----BEGIN AGE ENCRYPTED FILE-----$' /root/seal-e2e/fallback-case1.out &&
+            grep -q -- 'control-word-that-shows' /root/seal-e2e/fallback-case1.screen &&
+            ! grep -q -- '{{ host_age_identity_fallback_value }}'
+            /root/seal-e2e/fallback-case1.out /root/seal-e2e/fallback-case1.screen
+          args:
+            executable: /bin/bash
+          when: not host_age_identity_e2e_placed.stat.exists
+          changed_when: false
+          no_log: true
+
+        - name: Keep the printed block as the sealed file of the entry e2e-line
+          ansible.builtin.shell: >-
+            sed -n '/^-----BEGIN AGE ENCRYPTED FILE-----$/,/^-----END AGE ENCRYPTED FILE-----$/p'
+            /root/seal-e2e/fallback-case1.out > /root/repo/ansible/roles/host_age_identity/files/sealed/ops1/e2e-line.age
+          args:
+            executable: /bin/bash
+          when: not host_age_identity_e2e_placed.stat.exists
+          changed_when: true
+          no_log: true
+
+        - name: Rehearse the owner's one-line sealing command with the real age, with an empty paste
+          ansible.builtin.shell: >-
+            (cat /root/seal-e2e/fallback-run.txt; printf '\n'; printf 'exit\n')
+            | python3 /root/seal-e2e/seal_on_terminal.py --screen /root/seal-e2e/fallback-case2.screen bash --norc -i
+            > /root/seal-e2e/fallback-case2.out
+          args:
+            executable: /bin/bash
+          when: not host_age_identity_e2e_placed.stat.exists
+          changed_when: false
+          no_log: true
+
+        - name: Check an empty paste is refused on the screen and prints no block
+          ansible.builtin.shell: >-
+            grep -q -- 'NOTHING SEALED: run the line again' /root/seal-e2e/fallback-case2.out &&
+            ! grep -q -- 'BEGIN AGE ENCRYPTED FILE' /root/seal-e2e/fallback-case2.out
+          args:
+            executable: /bin/bash
+          when: not host_age_identity_e2e_placed.stat.exists
+          changed_when: false
+
+        - name: Fetch only the one-line block's ciphertext to the controller
+          ansible.builtin.fetch:
+            src: /root/repo/ansible/roles/host_age_identity/files/sealed/ops1/e2e-line.age
+            dest: '{{ host_age_identity_e2e_dir }}/e2e-line.age'
+            flat: true
+
         - name: Apply the role with the sealed values listed
           ansible.builtin.include_role:
             name: branchleft.host_age_identity
           vars:
             host_age_identity_enabled: true
+            host_age_identity_status_file: /etc/branchleft/sealed-status-listed
             host_age_identity_sealed:
               - name: e2e-root
                 src: '{{ host_age_identity_e2e_dir }}/e2e-root.age'
@@ -314,6 +464,57 @@
                 owner: root
                 group: provisioning-controller
                 mode: '0640'
+              - name: e2e-line
+                src: '{{ host_age_identity_e2e_dir }}/e2e-line.age'
+                dest: /etc/branchleft/sealed/e2e-line
+                owner: root
+                group: root
+                mode: '0600'
+
+        # The one-line block must open to exactly the 56 bytes that were typed: the role installed them, no more, no less.
+        - name: Look at the installed one-line value, by its size and sha256 only
+          ansible.builtin.stat:
+            path: /etc/branchleft/sealed/e2e-line
+            get_checksum: true
+            checksum_algorithm: sha256
+          register: host_age_identity_line_after
+
+        - name: Refuse an installed one-line value that is not the 56 bytes that were typed
+          ansible.builtin.assert:
+            that:
+              - host_age_identity_line_after.stat.size == 56
+              - host_age_identity_line_after.stat.checksum == (host_age_identity_fallback_value | hash('sha256'))
+            quiet: true
+            fail_msg: The one-line command's sealed value did not open to the 56 bytes typed.
+
+        # Each committed recipient the owner has made must be accepted by this container's age. The rehearsal seals
+        # the fixed made-up text seal-rehearsal, so the armored block printed below is encrypted made-up text and
+        # safe to show. With no committed recipient the list is empty and nothing runs.
+        - name: Look for the committed recipients
+          ansible.builtin.set_fact:
+            host_age_identity_rehearsal_keys: '{{ lookup("ansible.builtin.fileglob", playbook_dir ~ "/../../files/sealed/*/recipient.pub", wantlist=true) }}'
+
+        - name: Seal the rehearsal text to each committed recipient with the container's age
+          ansible.builtin.command:
+            argv:
+              - age
+              - -a
+              - -r
+              - '{{ lookup("ansible.builtin.file", item) | trim }}'
+            stdin: "branchleft-sealed-v1 access=root\nseal-rehearsal"
+            stdin_add_newline: false
+          loop: '{{ host_age_identity_rehearsal_keys }}'
+          loop_control:
+            label: '{{ item | basename }}'
+          register: host_age_identity_rehearsal
+          changed_when: false
+
+        - name: Show the armored rehearsal block for each committed recipient (encrypted made-up text)
+          ansible.builtin.debug:
+            msg: '{{ item.stdout_lines }}'
+          loop: '{{ host_age_identity_rehearsal.results }}'
+          loop_control:
+            label: '{{ item.item | basename }}'
 
         - name: Wait for the watcher
           ansible.builtin.async_status:
@@ -369,36 +570,56 @@
           failed_when: host_age_identity_stranger.rc == 0
           no_log: true
 
-        # A file sealed for root, listed with the controller's group: the role must refuse it and install nothing.
-        - name: Apply the role with a file whose access word differs from its entry
-          block:
-            - name: List the root file under the controller's group
-              ansible.builtin.include_role:
-                name: branchleft.host_age_identity
-              vars:
-                host_age_identity_enabled: true
-                host_age_identity_sealed:
-                  - name: e2e-mismatch
-                    src: '{{ host_age_identity_e2e_dir }}/e2e-root.age'
-                    dest: /etc/branchleft/sealed/e2e-mismatch
-                    owner: root
-                    group: provisioning-controller
-                    mode: '0640'
-          rescue:
-            - name: Record that the role refused
-              ansible.builtin.set_fact:
-                host_age_identity_mismatch_refused: true
+        # The files the next two cases use. Made-up values only.
+        - name: Make a second key in the container, which this host's identity does not open
+          ansible.builtin.command:
+            argv: [age-keygen, -o, /root/seal-e2e/other.key]
+            creates: /root/seal-e2e/other.key
+          no_log: true
+          diff: false
 
-        - name: Refuse a mismatched access word that was not refused
-          ansible.builtin.assert:
-            that:
-              - host_age_identity_mismatch_refused | default(false) | bool
-            quiet: true
-            fail_msg: The role installed a file whose access word differs from its entry.
+        - name: Read the public half of that second key
+          ansible.builtin.command:
+            argv: [age-keygen, -y, /root/seal-e2e/other.key]
+          register: host_age_identity_other_pub
+          changed_when: false
+          no_log: true
+          diff: false
 
-        # A value of only a line break, sealed to this host's own key (made with age directly: the sealing
-        # program now refuses to make one), listed under the name of a good value. The role must refuse it
-        # and leave the good value as it was.
+        - name: Seal the made-up value to the second key, which is not this host's
+          ansible.builtin.command:
+            argv: [age, -r, '{{ host_age_identity_other_pub.stdout | trim }}', -o, /root/seal-e2e/out/e2e-other.age]
+            stdin: "branchleft-sealed-v1 access=root\n{{ host_age_identity_e2e_value }}"
+            stdin_add_newline: false
+            creates: /root/seal-e2e/out/e2e-other.age
+          no_log: true
+          diff: false
+
+        - name: Seal the made-up value armored, then cut the armored text after its first 60 bytes
+          ansible.builtin.command:
+            argv: [age, -a, -R, /etc/branchleft/host-age.pub, -o, /root/seal-e2e/out/e2e-cut.full]
+            stdin: "branchleft-sealed-v1 access=root\n{{ host_age_identity_e2e_value }}"
+            stdin_add_newline: false
+            creates: /root/seal-e2e/out/e2e-cut.full
+          no_log: true
+          diff: false
+
+        - name: Keep only the first 60 bytes of the armored text
+          ansible.builtin.command:
+            argv: [dd, if=/root/seal-e2e/out/e2e-cut.full, of=/root/seal-e2e/out/e2e-cut.age, bs=1, count=60, status=none]
+            creates: /root/seal-e2e/out/e2e-cut.age
+          no_log: true
+          diff: false
+
+        - name: Seal a value with the access word and no value after it, to this host's key
+          ansible.builtin.command:
+            argv: [age, -R, /etc/branchleft/host-age.pub, -o, /root/seal-e2e/out/e2e-empty.age]
+            stdin: "branchleft-sealed-v1 access=root\n"
+            stdin_add_newline: false
+            creates: /root/seal-e2e/out/e2e-empty.age
+          no_log: true
+          diff: false
+
         - name: Seal a value that is only a line break, to this host's key
           ansible.builtin.command:
             argv: [age, -R, /etc/branchleft/host-age.pub, -o, /root/seal-e2e/out/e2e-blank.age]
@@ -408,73 +629,193 @@
           no_log: true
           diff: false
 
-        - name: Fetch only that ciphertext to the controller
+        - name: Seal the good made-up value to this host's key
+          ansible.builtin.command:
+            argv: [age, -R, /etc/branchleft/host-age.pub, -o, /root/seal-e2e/out/e2e-good.age]
+            stdin: "branchleft-sealed-v1 access=root\n{{ host_age_identity_e2e_value }}"
+            stdin_add_newline: false
+            creates: /root/seal-e2e/out/e2e-good.age
+          no_log: true
+          diff: false
+
+        - name: Fetch only the ciphertext of these values to the controller
           ansible.builtin.fetch:
-            src: /root/seal-e2e/out/e2e-blank.age
-            dest: '{{ host_age_identity_e2e_dir }}/e2e-blank.age'
+            src: '/root/seal-e2e/out/{{ item }}'
+            dest: '{{ host_age_identity_e2e_dir }}/{{ item }}'
             flat: true
+          loop:
+            - e2e-other.age
+            - e2e-cut.age
+            - e2e-empty.age
+            - e2e-blank.age
+            - e2e-good.age
 
-        - name: Look at the good value before the blank one is offered
-          ansible.builtin.stat:
-            path: /etc/branchleft/sealed/e2e-root
-          register: host_age_identity_good_before
-
-        # The blank case writes its ciphertext under the good value's name in the identity's directory before
-        # the role refuses it. So the case runs once per container, like the orphan case: a marker written at
-        # its end makes the idempotence re-run skip it, and the good ciphertext is put back under the name
-        # first, so the re-run's apply finds what it installed.
-        - name: Look for the marker that the blank case already ran
-          ansible.builtin.stat:
-            path: /root/host-age-blank-case.done
-          register: host_age_identity_blank_marker
-
-        - name: Offer the blank value in place of the good one
-          when: not host_age_identity_blank_marker.stat.exists
+        # Judged, not failed. A value that is not ok is not installed, its destination is kept as it was, and
+        # the status file says so. Case one: a good value is installed, then its entry's file is replaced by one
+        # this identity does not open: the old file stays byte for byte and the status says not-opened kept.
+        - name: Replace a good value's file with one that does not open, on the first converge only
+          when: not host_age_identity_orphan_marker.stat.exists
           block:
-            - name: List the blank value under the good value's name
+            - name: Apply the role with a good value listed under a name of its own
               ansible.builtin.include_role:
                 name: branchleft.host_age_identity
               vars:
                 host_age_identity_enabled: true
+                host_age_identity_status_file: /etc/branchleft/sealed-status-kept
                 host_age_identity_sealed:
-                  - name: e2e-root
-                    src: '{{ host_age_identity_e2e_dir }}/e2e-blank.age'
-                    dest: /etc/branchleft/sealed/e2e-root
+                  - name: e2e-keep
+                    src: '{{ host_age_identity_e2e_dir }}/e2e-good.age'
+                    dest: /etc/branchleft/sealed/e2e-keep
+                    owner: root
+                    group: root
+                    mode: '0600'
+
+            - name: Read the good value's checksum before the file is replaced
+              ansible.builtin.stat:
+                path: /etc/branchleft/sealed/e2e-keep
+              register: host_age_identity_keep_before
+
+            - name: Apply the role with the entry's file replaced by one this identity does not open
+              ansible.builtin.include_role:
+                name: branchleft.host_age_identity
+              vars:
+                host_age_identity_enabled: true
+                host_age_identity_status_file: /etc/branchleft/sealed-status-kept
+                host_age_identity_sealed:
+                  - name: e2e-keep
+                    src: '{{ host_age_identity_e2e_dir }}/e2e-other.age'
+                    dest: /etc/branchleft/sealed/e2e-keep
+                    owner: root
+                    group: root
+                    mode: '0600'
+
+            - name: Read the value and the status file after the replacement
+              ansible.builtin.slurp:
+                src: /etc/branchleft/sealed-status-kept
+              register: host_age_identity_keep_status
+
+            - name: Read the good value's checksum after the replacement
+              ansible.builtin.stat:
+                path: /etc/branchleft/sealed/e2e-keep
+              register: host_age_identity_keep_after
+
+            - name: Refuse a replaced file that changed the good value, or a status that does not say kept
+              ansible.builtin.assert:
+                that:
+                  - host_age_identity_keep_after.stat.checksum == host_age_identity_keep_before.stat.checksum
+                  - host_age_identity_keep_after.stat.mode == '0600'
+                  - (host_age_identity_keep_status.content | b64decode) == "e2e-keep not-opened kept\n"
+                quiet: true
+                fail_msg: A value that does not open replaced the good one, or the status file does not say so.
+              no_log: true
+
+        # Each role run here has a status file of its own, because one shared file would change on every run.
+        # Case two: five bad values and one good value in ONE role run. The play must pass; only the good value is
+        # installed; the status file has the six lines, in list order. Made-up values only.
+        - name: Apply the role once with five bad values and one good value
+          ansible.builtin.include_role:
+            name: branchleft.host_age_identity
+          vars:
+            host_age_identity_enabled: true
+            host_age_identity_status_file: /etc/branchleft/sealed-status-six
+            host_age_identity_sealed:
+              - name: e2e-mismatch
+                src: '{{ host_age_identity_e2e_dir }}/e2e-root.age'
+                dest: /etc/branchleft/sealed/e2e-mismatch
+                owner: root
+                group: provisioning-controller
+                mode: '0640'
+              - name: e2e-other
+                src: '{{ host_age_identity_e2e_dir }}/e2e-other.age'
+                dest: /etc/branchleft/sealed/e2e-other
+                owner: root
+                group: root
+                mode: '0600'
+              - name: e2e-cut
+                src: '{{ host_age_identity_e2e_dir }}/e2e-cut.age'
+                dest: /etc/branchleft/sealed/e2e-cut
+                owner: root
+                group: root
+                mode: '0600'
+              - name: e2e-empty
+                src: '{{ host_age_identity_e2e_dir }}/e2e-empty.age'
+                dest: /etc/branchleft/sealed/e2e-empty
+                owner: root
+                group: root
+                mode: '0600'
+              - name: e2e-blank
+                src: '{{ host_age_identity_e2e_dir }}/e2e-blank.age'
+                dest: /etc/branchleft/sealed/e2e-blank
+                owner: root
+                group: root
+                mode: '0600'
+              - name: e2e-good
+                src: '{{ host_age_identity_e2e_dir }}/e2e-good.age'
+                dest: /etc/branchleft/sealed/e2e-good
+                owner: root
+                group: root
+                mode: '0600'
+
+        - name: Read the status file of the one run
+          ansible.builtin.slurp:
+            src: /etc/branchleft/sealed-status-six
+          register: host_age_identity_one_run_status
+
+        - name: Hold the six lines the one run must write, in list order
+          ansible.builtin.set_fact:
+            host_age_identity_one_run_expected:
+              - e2e-mismatch wrong-access none
+              - e2e-other not-opened none
+              - e2e-cut not-opened none
+              - e2e-empty empty none
+              - e2e-blank blank none
+              - e2e-good ok new
+
+        - name: Refuse a one-run status that is not the six lines in list order
+          ansible.builtin.assert:
+            that:
+              - (host_age_identity_one_run_status.content | b64decode).splitlines() == host_age_identity_one_run_expected
+            quiet: true
+            fail_msg: The status file of the one run does not hold the six right lines.
+          no_log: true
+
+        # Case three: the age program is missing. The identity's first check stops the play before any value is
+        # opened. The program is put back in the always section, so the next run has it again.
+        - name: Move the age program aside, so the first check finds no program
+          ansible.builtin.command:
+            argv: [mv, /usr/bin/age, /root/age.moved]
+            removes: /usr/bin/age
+          changed_when: false
+
+        - name: Apply the role with the age program missing, which must fail the play
+          block:
+            - name: Apply the role while age is missing
+              ansible.builtin.include_role:
+                name: branchleft.host_age_identity
+              vars:
+                host_age_identity_enabled: true
+                host_age_identity_status_file: /etc/branchleft/sealed-status-no-age
+                host_age_identity_sealed:
+                  - name: e2e-good
+                    src: '{{ host_age_identity_e2e_dir }}/e2e-good.age'
+                    dest: /etc/branchleft/sealed/e2e-good
                     owner: root
                     group: root
                     mode: '0600'
           rescue:
-            - name: Record that the role refused
+            - name: Record that the role stopped
               ansible.builtin.set_fact:
-                host_age_identity_blank_refused: true
+                host_age_identity_age_refused: true
+          always:
+            - name: Put the age program back
+              ansible.builtin.command:
+                argv: [mv, /root/age.moved, /usr/bin/age]
+                removes: /root/age.moved
+              changed_when: false
 
-        - name: Look at the good value after
-          ansible.builtin.stat:
-            path: /etc/branchleft/sealed/e2e-root
-          register: host_age_identity_good_after
-
-        - name: Refuse a blank value that was installed over a good one
+        - name: Refuse a role that opened a value with the age program missing
           ansible.builtin.assert:
             that:
-              - host_age_identity_blank_refused | default(false) | bool
-              - host_age_identity_good_after.stat.checksum == host_age_identity_good_before.stat.checksum
-              - host_age_identity_good_after.stat.mode == '0600'
+              - host_age_identity_age_refused | default(false) | bool
             quiet: true
-            fail_msg: A blank value was accepted, or it replaced a good one.
-          when: not host_age_identity_blank_marker.stat.exists
-
-        - name: Put the good value's ciphertext back under its name, as the blank case found it
-          ansible.builtin.copy:
-            src: '{{ host_age_identity_e2e_dir }}/e2e-root.age'
-            dest: /etc/branchleft/host-age/e2e-root.age
-            owner: root
-            group: root
-            mode: '0600'
-          when: not host_age_identity_blank_marker.stat.exists
-
-        - name: Record that the blank case ran, so the idempotence re-run skips it
-          ansible.builtin.file:
-            path: /root/host-age-blank-case.done
-            state: touch
-            mode: '0600'
-          when: not host_age_identity_blank_marker.stat.exists
+            fail_msg: The role went on with the age program missing.
