@@ -69,7 +69,8 @@ control_plane_backup_timer_enabled: true
 # This host's age identity (host_age_identity role): made once on ops1, root-only, its public half published
 # for host-look's host-age-key check. A production apply: the owner's merge of this line makes the key pair.
 # Values sealed to it are listed in host_age_identity_sealed: the mail collector's submission password and its
-# alarm address, and the address the trial worker copies the owner on. Each file is age ciphertext.
+# alarm address, the address the trial worker copies the owner on, and the login of the picture check
+# service. Each file is age ciphertext.
 host_age_identity_enabled: true
 host_age_identity_sealed:
   - name: collector-smtp-password
@@ -87,6 +88,18 @@ host_age_identity_sealed:
   - name: demo-lifecycle-owner-email
     src: sealed/ops1/demo-lifecycle-owner-email.age
     dest: /etc/branchleft/sealed/demo-lifecycle-owner-email
+    owner: root
+    group: root
+    mode: '0600'
+  - name: arachnid-username
+    src: sealed/ops1/arachnid-username.age
+    dest: /etc/branchleft/sealed/arachnid-username
+    owner: root
+    group: root
+    mode: '0600'
+  - name: arachnid-password
+    src: sealed/ops1/arachnid-password.age
+    dest: /etc/branchleft/sealed/arachnid-password
     owner: root
     group: root
     mode: '0600'
