@@ -170,7 +170,7 @@ control_plane_db_controller_logins:
     # A login of this name that exists with no credential file is one the image made with a password no
     # one holds: nothing else connects as it.
     reissue_without_file: true
-# What the delivery asks the image to keep: the three always, and the controller's when the switch is on.
+# What the delivery asks the image to keep: the four always, and the controller's when the switch is on.
 control_plane_db_principal_logins: >-
   {{ control_plane_db_new_logins + (control_plane_db_controller_logins if (control_plane_db_controller_enabled | ansible.builtin.bool) else []) }}
 control_plane_db_database_host: db

@@ -1335,7 +1335,8 @@ class PrincipalsTests(unittest.TestCase):
             entry["credential"], "{{ control_plane_db_config_dir }}/account-maker-database-url"
         )
         self.assertEqual(entry["env"], "PORTAL_ACCOUNT_MAKER_PASSWORD_FILE")
-        # The program reads it by file as the image user, through the group, as the documents reader's is read.
+        # The program reads it by file as the image user, through the group, as the documents
+        # reader's is read.
         self.assertEqual(entry["credential_group"], "{{ control_plane_db_input_gid }}")
         self.assertEqual(entry["credential_mode"], "{{ control_plane_db_input_mode }}")
         self.assertIs(entry["reissue_without_file"], True)
