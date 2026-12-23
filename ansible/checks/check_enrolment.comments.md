@@ -114,3 +114,10 @@ the one-shot command, and an accepted limit for any long-lived process that impo
     none). A link is refused whatever its name, so the check never follows one. Any other
     name, case or depth is refused, so R6 reads every file the pull can load from these trees.
 ```
+
+## Block 11 (source lines 203-224)
+
+```text
+    The mail spool's owner values on app-t1 (appt1): a switch, a digest and two texts, all optional.
+    ops1 may also hold its path table. Only the types are read here; the role holds the shapes.
+```

@@ -169,7 +169,8 @@ class RoleOrder(unittest.TestCase):
         ]
         self.assertEqual(
             names,
-            ["_report.yml", "_guards.yml", "_guards_spool.yml", "_retire.yml", "_write.yml",
+            ["_report.yml", "_guards.yml", "_guards_spool.yml", "_retire.yml", "_account_spool.yml",
+             "_write.yml",
              "_write_spool.yml", "_record.yml"],
         )  # fmt: skip
 

@@ -32,9 +32,11 @@ import os
 import pwd
 import re
 import socket
+import sqlite3
 import stat
 import subprocess  # noqa: S404 (the one place a command is started, argument list only)
 import sys
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -534,9 +536,47 @@ BACKUP_FAILED_FILE: Final = f"{BACKUP_METRICS_DIR}/control_plane_backup_failed.p
 # The 90-day uptime report the status page's collector writes on ops1 (`ansible/roles/status_page`,
 # `report --out`). One exact path; a test pins it to the collector's `_publish` target.
 STATUS_UPTIME_REPORT_FILE: Final = "/var/lib/branchleft/status-uptime/report.json"
+# The mail spool's queue: the shim's SQLite store, in the named volume the mail-spool stack mounts
+# at /data. Read by the sqlite3 module in read-only mode, never through a shell. Only the count
+# of recipients in each status, the age of the newest batch and the age of the oldest recipient
+# still to be drained are printed.
+SPOOL_DB_PATH: Final = "/var/lib/docker/volumes/branchleft-mail-spool-data/_data/spool.sqlite"
+SPOOL_TABLES: Final[tuple[str, ...]] = ("queue_batches", "queue_recipients")
+# The statuses the shim writes (`QueueRecipientStatus` in services/mailgun-shim/src/store.ts). A
+# status outside this list is counted as `mail_spool_other`, never named.
+SPOOL_STATUSES: Final[tuple[str, ...]] = (
+    "pending",
+    "held",
+    "sent",
+    "delivered",
+    "failed",
+    "suppressed",
+)
+SPOOL_SECONDS_PER_HOUR: Final = 3600
+SPOOL_SECONDS_PER_MINUTE: Final = 60
+# The three fixed queries: the count of recipients in each status, the creation time of the newest
+# batch, and the creation time of the oldest batch that still has a recipient to drain (the store's
+# own `oldestUndrainedAgeSeconds` reads it). `created_at` is in Unix seconds: the shim stores
+# `Date.now() / 1000`.
+SPOOL_COUNT_SQL: Final = "SELECT status, COUNT(*) FROM queue_recipients GROUP BY status"
+SPOOL_NEWEST_SQL: Final = "SELECT MAX(created_at) FROM queue_batches"
+# The count of batches whose creation time is not a number: a text, a blob or a null. Any such row
+# makes the answer unreadable, because MAX and MIN would otherwise hide it.
+SPOOL_TYPE_SQL: Final = (
+    "SELECT count(*) FROM queue_batches WHERE typeof(created_at) NOT IN ('integer', 'real')"
+)
+SPOOL_OLDEST_SQL: Final = (
+    "SELECT MIN(queue_batches.created_at) FROM queue_recipients"
+    " INNER JOIN queue_batches ON queue_batches.batch_id = queue_recipients.batch_id"
+    " WHERE queue_recipients.status IN ('pending', 'held')"
+)
 # The age public key the `host_age_identity` role publishes (ansible/roles/host_age_identity). It is
 # public by design; the role's defaults hold the same path, and a test pins the two together.
 HOST_AGE_PUBLIC_FILE: Final = "/etc/branchleft/host-age.pub"
+# The status file the same role writes beside it: one line for each sealed value, with its name, its
+# state and `new`, `kept` or `none` (the role's `host_age_identity_status_file`). A test pins it to
+# the role's default.
+SEALED_STATUS_FILE: Final = "/etc/branchleft/sealed-status"
 # The approval-signing public key the control_plane role publishes (ansible/roles/control_plane).
 # Public by design; the role's defaults and the check's test pin the same path.
 APPROVAL_SIGNING_PUBLIC_FILE: Final = "/etc/branchleft/approval-signing.pub"
@@ -628,6 +668,9 @@ FACT_FILES: Final[Mapping[str, tuple[str, ...]]] = {
     # Every host: the age public key the `host_age_identity` role publishes. Only the key is
     # printed, and only when the file holds exactly one well-formed age public key.
     "host-age-public": (HOST_AGE_PUBLIC_FILE,),
+    # Every host the role serves: the status file of the sealed values, printed only as the closed
+    # words, counts and names that `_parse_sealed_status` returns.
+    "host-age-sealed": (SEALED_STATUS_FILE,),
     # ops1: the approval-signing public key the control_plane role publishes. Only the key is
     # printed, and only when the file holds exactly one well-formed ed25519 public key line.
     "approval-signing-public": (APPROVAL_SIGNING_PUBLIC_FILE,),
@@ -652,6 +695,18 @@ INSPECT_FORMAT: Final = (
     '{{range .Mounts}}{{if eq .Type "volume"}} volume={{.Name}} dest={{.Destination}}{{end}}{{end}}'
 )
 INSPECT_FORMATS: Final[frozenset[str]] = frozenset({INSPECT_FORMAT})
+# The read-only root filesystem of a running container, and its compose service name. The one label
+# it reads is the compose service label; the name printed is one of `EDGE_SERVICES` or `other`, and
+# the container's own name, id and every other label are never read.
+ROOTFS_FORMAT: Final = (
+    "readonly={{.HostConfig.ReadonlyRootfs}} "
+    'service={{index .Config.Labels "com.docker.compose.service"}}'
+)
+ROOTFS_FORMATS: Final[frozenset[str]] = frozenset({ROOTFS_FORMAT})
+# The services of the tenant edge's project: its compose file (hetzner/edge-t/stack/compose.yml) and
+# the certificate check's override beside it (compose.override.yml.j2). A test holds this list equal
+# to both files' services, so a new service turns it red until the list names it.
+EDGE_SERVICES: Final[tuple[str, ...]] = ("caddy", "crowdsec", "media-cache", "odask")
 # The one more `docker inspect` text: each container's environment, printed as fixed words only. The
 # range prints `env-key` for an entry whose first nine characters are `NODE_ENV=` and
 # `env-production` for the entry `NODE_ENV=production`; no entry, name or value is ever printed.
@@ -698,6 +753,12 @@ class EachContainer:
     """`docker inspect --format F NAME` for each running container name that `docker ps` lists."""
 
     format: str
+
+
+@dataclass(frozen=True)
+class EachContainerRootfs:
+    """`docker inspect --format ROOTFS_FORMAT NAME` for each running container. A failed inspect, or
+    an answer of another shape, is `unreadable`: it never reads as a boolean."""
 
 
 @dataclass(frozen=True)
@@ -851,12 +912,27 @@ class UptimeSamples:
     in the last day, the number of endpoint files and the newest sample's time. Read to count."""
 
 
+class SpoolQueue:
+    """The mail spool's queue: the count of recipients in each status, the age of the newest
+    batch and the age of the oldest recipient not yet drained. One fixed file (`SPOOL_DB_PATH`),
+    opened read-only; nothing else."""
+
+
+@dataclass(frozen=True)
+class EdgeCertAsk:
+    """The certificate check's answer for one served name and one unserved name: a status word
+    each. No input; the served name is read from the descriptors here and never printed."""
+
+
 Step = (
     CaddyConfig
     | EdgeUpstreams
     | UptimeSamples
+    | SpoolQueue
+    | EdgeCertAsk
     | Run
     | EachContainer
+    | EachContainerRootfs
     | NamedContainers
     | Tail
     | Digest
@@ -1230,6 +1306,60 @@ PORTAL_PLACEMENT_QUERY: Final = (
 PORTAL_PLACEMENT_ARGV: Final[tuple[str, ...]] = _portal_db_argv(
     PORTAL_PLACEMENT_QUERY, PORTAL_STATEMENT_MS
 )
+
+# The trial read (`portal-trial-states`): how many trials are in each state. A trial is a demo,
+# and its state is the `to_state` of its newest `demo_state_event` row (the highest sequence). The
+# states are the portal's DEMO_STATES (portal/data/src/demoStates.ts), in that order, then one
+# count of any state outside that list. Counts only: no demo id, label or address is read out.
+DEMO_STATES: Final[tuple[str, ...]] = (
+    "VERIFIED",
+    "WAITING",
+    "CLAIMED",
+    "PROVISIONING",
+    "LIVE",
+    "EXTENDED",
+    "EXPIRING",
+    "REBUILDING",
+    "PROMOTING",
+    "PROMOTED",
+    "FAILED",
+    "KILLED",
+    "FROZEN",
+    "PURGED",
+)
+_DEMO_STATE_LIST_SQL: Final = ", ".join(f"'{state}'" for state in DEMO_STATES)
+_TRIAL_COUNT_SQL: Final = (
+    " || '|' || ".join(f"count(*) FILTER (WHERE to_state = '{state}')" for state in DEMO_STATES)
+    + f" || '|' || count(*) FILTER (WHERE to_state NOT IN ({_DEMO_STATE_LIST_SQL}))"
+)
+PORTAL_TRIAL_STATES_QUERY: Final = (
+    "WITH latest AS (SELECT DISTINCT ON (demo_id) demo_id, to_state"  # noqa: S608 (constant)
+    " FROM portal.demo_state_event ORDER BY demo_id, sequence DESC)"
+    f" SELECT {_TRIAL_COUNT_SQL} FROM latest"
+)
+PORTAL_TRIAL_STATES_ARGV: Final[tuple[str, ...]] = _portal_db_argv(
+    PORTAL_TRIAL_STATES_QUERY, PORTAL_STATEMENT_MS
+)
+
+# The certificate check on the tenant edge (odask, the on-demand TLS ask). Its ask endpoint sits
+# on the edge's Compose network at `edge_stack_odask_address` (ansible/roles/edge_stack/vars/
+# main.yml; a test holds the two equal). The host sends one plain GET of `/?domain=NAME` and keeps
+# only the status code. The served name is the first tenant descriptor's own hostname, derived as
+# render-core's `servedHostnameOf` does for an `ours` name; it is never printed. The unserved name
+# is fixed and
+# under `.invalid`, which no tenant can hold. A served name is never throttled; each unserved ask
+# spends one token of the service's miss bucket.
+EDGE_ODASK_ADDRESS: Final = "172.30.53.2"
+EDGE_ODASK_PORT: Final = 9000
+EDGE_ODASK_SECONDS: Final = 5
+EDGE_PLATFORM_ZONE: Final = "sites.publicpress.co.uk"
+EDGE_DESCRIPTOR_DIR: Final = "/var/lib/branchleft/edge-descriptors"
+EDGE_DESCRIPTOR_LIMIT: Final = 65536
+EDGE_UNSERVED_NAME: Final = "look-check.invalid"
+EDGE_LABEL: Final = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+EDGE_NAME: Final = re.compile(rf"(?:{EDGE_LABEL}\.){{1,20}}{EDGE_LABEL}")
+EDGE_SUB: Final = re.compile(EDGE_LABEL)
+EDGE_ASK_WORDS: Final[Mapping[int, str]] = {200: "200", 400: "400", 403: "403", 429: "429"}
 # The look login's read (`portal-db-look`): the portal database's migration level and counts,
 # as the read-only `look` login (control_plane_db_look_login). The login holds SELECT on the
 # migration table
@@ -1272,6 +1402,7 @@ PORTAL_DB_ARGVS: Final[frozenset[tuple[str, ...]]] = frozenset(
         PORTAL_DOCUMENTS_ARGV,
         PORTAL_CONTROLLER_GRANTS_ARGV,
         PORTAL_PLACEMENT_ARGV,
+        PORTAL_TRIAL_STATES_ARGV,
     }
 )
 _PORTAL_SETTINGS_LINE: Final = re.compile(
@@ -1524,6 +1655,8 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # The edge's Caddyfile on the host: each site block's label hash, and each reverse_proxy
     # upstream's host hash, port and TCP-connect word (`fmt_edge_upstreams`). Nothing is requested.
     "edget-caddy-upstreams": (EdgeUpstreams(),),
+    # The certificate check's answer for a served and an unserved name (`fmt_edge_cert_check`).
+    "edget-cert-check": (EdgeCertAsk(),),
     # The independent uptime collector's samples in the last day, its endpoint files and the newest
     # sample (`fmt_uptime_independent`). Counts and a time only.
     "uptime-independent-count": (UptimeSamples(),),
@@ -1575,6 +1708,10 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # ops1: the 90-day uptime report's state, window, endpoint count and the lowest and highest
     # uptime and coverage across its endpoints. Its names are never printed.
     "status-uptime": (Fact("status-uptime"),),
+    # The mail spool's recipients by status, the age in whole minutes of the newest batch, and the
+    # age in whole hours of the oldest recipient still to be drained (`spool_queue_summary`). One
+    # fixed file, no argument.
+    "mail-spool-queue": (SpoolQueue(),),
     # Memory, swap and the three filesystems' totals and free space, from `FACT_FILES["resources"]`.
     # One named read, no command and no input.
     # The portal database's settings, placement and history read (`fmt_portal_settings`): whether
@@ -1595,12 +1732,14 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     "portal-controller-grants": (Run(PORTAL_CONTROLLER_GRANTS_ARGV),),
     # The allocated tenants' placement counts (`fmt_portal_placement`). Counts only, no names.
     "portal-placement": (Run(PORTAL_PLACEMENT_ARGV),),
+    # The trials' count in each demo state, counts only (`fmt_portal_trial_states`).
+    "portal-trial-states": (Run(PORTAL_TRIAL_STATES_ARGV),),
     "resources": (Fact("resources"),),
     # The sign-in service's counts and dates (`fmt_identity_counts`): organisations and people it
     # holds, when made, and how many through its sign-up forms. Two fixed reads of the one container
     # and the zitadel database; counts and dates only, no row value.
     "identity-counts": (Run(IDENTITY_COUNTS_ARGV), Run(IDENTITY_DAYS_ARGV)),
-    "host-age-key": (Fact("host-age-public"),),
+    "host-age-key": (Fact("host-age-public"), Fact("host-age-sealed")),
     "approval-signing-key": (Fact("approval-signing-public"),),
     # The app host's DOCKER-USER chain read back against the isolation policy: one verdict word, the
     # variant that matched, and the counts of the policy's rules and of the other rules. No rule and
@@ -1611,6 +1750,9 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # Eight fixed `-S` listings (`DEMO_EGRESS_ARGVS`); only words and counts are printed.
     "demo-egress-chain": tuple(Run(argv) for argv in DEMO_EGRESS_ARGVS),
     "edge-live-colour": (Fact("edge-live-colours"),),
+    # Each running container's compose service name (a closed list, else `other`) and whether its
+    # root filesystem is read-only; `unreadable` when its inspect did not answer.
+    "edge-rootfs-readonly": (EachContainerRootfs(),),
     # The mode, owner, group and age of each listed secret file, from its metadata alone.
     "secret-file-mode": tuple(SecretStat(path) for _slug, path in SECRET_STAT_FILES),
     "demo-export-manifest": (ExportManifest(),),
@@ -1689,12 +1831,16 @@ def assert_read_only(step: Step) -> None:
         if step.path not in STAT_PATHS:
             raise NotReadOnly("stat-path-not-allowed")
         assert_fact_path(step.path)
+    elif isinstance(step, EachContainerRootfs):
+        pass  # the format and the names are fixed in code; nothing from the step is read
     elif isinstance(step, EachContainer):
         if step.format not in INSPECT_FORMATS:
             raise NotReadOnly("inspect-format-not-allowed")
     elif isinstance(step, EachImage):
         if step.format not in IMAGE_REVISION_FORMATS:
             raise NotReadOnly("image-format-not-allowed")
+    elif isinstance(step, SpoolQueue):
+        pass  # no field: the one fixed file, opened read-only by `spool_queue_summary`
     elif isinstance(step, Fact):
         if step.name not in FACT_FILES:
             raise NotReadOnly("fact-not-on-the-list")
@@ -1727,7 +1873,7 @@ def assert_read_only(step: Step) -> None:
         for argv in (CADDY_INSPECT_ARGV, CADDY_PID_ARGV):
             _assert_command(argv)
         return
-    elif isinstance(step, EdgeUpstreams | UptimeSamples):
+    elif isinstance(step, EdgeUpstreams | UptimeSamples | EdgeCertAsk):
         return
     else:
         _assert_command(step.argv)
@@ -2520,6 +2666,18 @@ _PORTAL_CONTROLLER_GRANTS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "portal_controller_grants_within_expected": _BOOL,
 }
 
+_PORTAL_TRIAL_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "portal_trials_status": _enum("read", "unreadable"),
+    **{f"portal_trials_{state.lower()}": _INT for state in DEMO_STATES},
+    "portal_trials_other_state": _INT,
+}
+_EDGE_CERT_WORDS: Final = ("200", "400", "403", "429", "other", "unreachable")
+_EDGE_CERT_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "edget_cert_check_served": _enum(
+        *_EDGE_CERT_WORDS, "no-served-name", "no-descriptor-dir", "unreadable"
+    ),
+    "edget_cert_check_unserved": _enum(*_EDGE_CERT_WORDS, "unreadable"),
+}
 _PORTAL_PLACEMENT_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "portal_placement_status": _enum("read", "unreadable"),
     "portal_placement_tenants_allocated": _INT,
@@ -2592,6 +2750,26 @@ _UPTIME_INDEPENDENT_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "uptime_independent_newest": _TS,
 }
 
+_ROOTFS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "rootfs_state": _enum("read", "unreadable"),
+    "rootfs_containers": _INT,
+    "rootfs_omitted": _INT,
+    "rootfs_#_service": _enum(*EDGE_SERVICES, OTHER, "none"),
+    "rootfs_#_readonly": _enum("true", "false", "unreadable"),
+}
+
+_SPOOL_QUEUE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "mail_spool_state": _enum("ok", "absent", "unreadable", "not-regular"),
+    "mail_spool_pending": _INT,
+    "mail_spool_held": _INT,
+    "mail_spool_sent": _INT,
+    "mail_spool_delivered": _INT,
+    "mail_spool_failed": _INT,
+    "mail_spool_suppressed": _INT,
+    "mail_spool_other": _INT,
+    "mail_spool_newest_batch_minutes": _INT_OR_NONE,
+    "mail_spool_oldest_undrained_hours": _INT_OR_NONE,
+}
 _STATUS_UPTIME_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "status_uptime_state": _enum(*READ_STATUS, "malformed"),
     "status_uptime_generated": _TS,
@@ -2647,11 +2825,22 @@ _APPROVAL_SIGNING_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     ),
     "approval_signing_public_key": _SSH_ED25519_PUBLIC_KEY,
 }
+# A sealed value's name, its state and what is at its destination: the closed words the role writes.
+_SEALED_NAME: Final = r"[a-z][a-z0-9-]{0,62}"
+SEALED_STATES: Final = ("ok", "not-opened", "wrong-access", "empty", "blank")
+SEALED_DISPOSITIONS: Final = ("new", "kept", "none")
+_SEALED_REFUSED_ITEM: Final = (
+    rf"{_SEALED_NAME}=(?:not-opened|wrong-access|empty|blank)/(?:kept|none)"
+)
 _HOST_AGE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "host_age_public_status": _enum(
         "ok", "absent", "unreadable", "not-regular", "too-large", "malformed"
     ),
     "host_age_public_key": _AGE_PUBLIC_KEY,
+    "sealed_status": _enum("ok", "absent", "unreadable", "not-regular", "too-large", "malformed"),
+    "sealed_ok_count": _INT,
+    "sealed_refused_count": _INT,
+    "sealed_refused": re.compile(rf"none|{_SEALED_REFUSED_ITEM}(?:,{_SEALED_REFUSED_ITEM})*"),
 }
 # Each listed secret file: its state, then (when present) its mode, owner and group ids, and its age
 # in whole days. Never its name beyond the fixed slug, never its text.
@@ -3092,18 +3281,22 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     "status-uptime": _schema(_STATUS_UPTIME_SCHEMA),
     "edget-caddy-upstreams": _schema(_EDGET_CADDY_SCHEMA),
     "uptime-independent-count": _schema(_UPTIME_INDEPENDENT_SCHEMA),
+    "mail-spool-queue": _schema(_SPOOL_QUEUE_SCHEMA),
     "portal-settings": _schema(_PORTAL_SETTINGS_SCHEMA),
     "portal-db-look": _schema(_PORTAL_DB_LOOK_SCHEMA),
     "portal-billing": _schema(_PORTAL_BILLING_SCHEMA),
     "portal-documents": _schema(_PORTAL_DOCUMENTS_SCHEMA),
     "portal-controller-grants": _schema(_PORTAL_CONTROLLER_GRANTS_SCHEMA),
     "portal-placement": _schema(_PORTAL_PLACEMENT_SCHEMA),
+    "portal-trial-states": _schema(_PORTAL_TRIAL_SCHEMA),
+    "edget-cert-check": _schema(_EDGE_CERT_SCHEMA),
     "resources": _schema(_RESOURCES_SCHEMA),
     "identity-counts": _schema(_IDENTITY_COUNTS_SCHEMA),
     "host-age-key": _schema(_HOST_AGE_SCHEMA),
     "approval-signing-key": _schema(_APPROVAL_SIGNING_SCHEMA),
     "secret-file-mode": _schema(_SECRET_STAT_SCHEMA),
     "edge-live-colour": _schema(_EDGE_LIVE_SCHEMA),
+    "edge-rootfs-readonly": _schema(_ROOTFS_SCHEMA),
     "demo-export-manifest": _schema(_EXPORT_MANIFEST_SCHEMA),
 }
 
@@ -3469,6 +3662,14 @@ def _tcp_word(host: str, port: int, budget: list[int]) -> str:
 
 class Files:
     """The file-reading step kinds, on the real filesystem. A test supplies another."""
+
+    def edge_cert_ask(self) -> Raw:
+        """Two lines: `served WORD` for the served name and `unserved WORD` for the fixed unserved
+        name. WORD is an ask status (200, 400, 403, 429), `other`, or `unreachable`; the served line
+        may also read `no-served-name` or `no-descriptor-dir`. The served name is never returned."""
+        name, why = _served_name()
+        served = _ask_word(name) if name is not None else why
+        return Raw(0, (f"served {served}", f"unserved {_ask_word(EDGE_UNSERVED_NAME)}"))
 
     def edge_upstreams(self) -> Raw:
         """The Caddyfile's state word (code 1 absent, 2 unreadable, 3 not a regular file, 4 too
@@ -3855,9 +4056,69 @@ class Files:
         3 not a regular file, 4 too large. The image name in the line is never kept."""
         return _pin_digest(path)
 
+    def spool_queue(self) -> Raw:
+        """The mail spool's queue summary (`spool_queue_summary`) for the one fixed file."""
+        return spool_queue_summary(SPOOL_DB_PATH)
+
     def registry_config(self, path: str) -> Raw:
         """The size of one allowed docker client configuration; it is not opened (see `pin`)."""
         return _registry_file(path)
+
+
+def _tenant_served_name(text: str) -> str | None:
+    """The name a tenant descriptor serves, when it is an `ours` tenant with a plain label. Matches
+    render-core's `servedHostnameOf`: a demo serves nothing here. None for any other shape."""
+    try:
+        descriptor = json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(descriptor, dict) or descriptor.get("kind") != "tenant":
+        return None
+    hostname = descriptor.get("hostname")
+    if not isinstance(hostname, dict) or hostname.get("kind") != "ours":
+        return None
+    sub = hostname.get("sub")
+    if not isinstance(sub, str) or EDGE_SUB.fullmatch(sub) is None:
+        return None
+    name = f"{sub}.{EDGE_PLATFORM_ZONE}"
+    return name if EDGE_NAME.fullmatch(name) is not None else None
+
+
+def _served_name() -> tuple[str | None, str]:
+    """A name the first tenant descriptor serves (in file-name order), with a word saying why there
+    is none: `no-descriptor-dir` when the directory cannot be listed, `no-served-name` when no file
+    gives one. The name goes to the caller only; it is never printed."""
+    try:
+        names = sorted(
+            path.name for path in Path(EDGE_DESCRIPTOR_DIR).iterdir() if path.name.endswith(".json")
+        )
+    except OSError:
+        return None, "no-descriptor-dir"
+    for file_name in names:
+        text = _read_small(f"{EDGE_DESCRIPTOR_DIR}/{file_name}", EDGE_DESCRIPTOR_LIMIT)
+        if not isinstance(text, str):
+            continue
+        name = _tenant_served_name(text)
+        if name is not None:
+            return name, "found"
+    return None, "no-served-name"
+
+
+def _ask_word(name: str) -> str:
+    """One GET of the ask endpoint for `name`, a checked hostname: its status as a closed word, or
+    `unreachable` for any failure. The response body (it echoes the name) is never read or kept, and
+    the error text is never kept either, so no name reaches the output."""
+    connection = http.client.HTTPConnection(
+        EDGE_ODASK_ADDRESS, EDGE_ODASK_PORT, timeout=EDGE_ODASK_SECONDS
+    )
+    try:
+        connection.request("GET", f"/?domain={name}")
+        status = connection.getresponse().status
+    except (OSError, http.client.HTTPException):
+        return "unreachable"
+    finally:
+        connection.close()
+    return EDGE_ASK_WORDS.get(status, "other")
 
 
 def _read_small(path: str, limit: int) -> Raw | str:
@@ -3877,6 +4138,89 @@ def _read_small(path: str, limit: int) -> Raw | str:
         return Path(path).read_bytes().decode("utf-8", errors="replace")
     except OSError:
         return Raw(2)
+
+
+def _whole_age(now: float, moment: object, unit_seconds: int) -> str:
+    """The age of `moment` at `now` in whole units, never negative; `none` when there is none, and
+    `unreadable` when the value is not a number (a text, a blob or a bool is never an age)."""
+    if moment is None:
+        return "none"
+    if isinstance(moment, bool) or not isinstance(moment, int | float):
+        return "unreadable"
+    return str(max(0, int((now - float(moment)) // unit_seconds)))
+
+
+def _spool_sidecars(path: str) -> tuple[bool, bool] | None:
+    """Whether the spool's write-ahead log (`-wal`) and its shared-memory index (`-shm`) exist, or
+    None when either cannot be asked about (the look then reads nothing)."""
+    found: list[bool] = []
+    for suffix in ("-wal", "-shm"):
+        try:
+            Path(path + suffix).lstat()
+            found.append(True)
+        except FileNotFoundError:
+            found.append(False)
+        except OSError:
+            return None
+    return found[0], found[1]
+
+
+def spool_queue_summary(path: str, now: Callable[[], float] = time.time) -> Raw:
+    """The mail spool's queue as `ok`, then the count of recipients in each shim status, the count
+    of recipients in any other status (`mail_spool_other`), the age of the newest batch in whole
+    minutes and the age of the oldest undrained recipient's batch in whole hours (`none` where
+    there is none). Otherwise the state word alone: `absent`, `not-regular` or `unreadable`. A file
+    that is not a spool with the two queue tables is `unreadable`, never zero. The database is
+    opened read-only; no row is read except as a count, a status word or a batch's creation time."""
+    try:
+        info = Path(path).lstat()
+    except FileNotFoundError:
+        return Raw(0, ("absent",))
+    except OSError:
+        return Raw(0, ("unreadable",))
+    if not stat.S_ISREG(info.st_mode):
+        return Raw(0, ("not-regular",))
+    # The sidecars decide how the file may be opened, and nothing else may be created beside it. A
+    # WAL database read with its -shm present (ro) creates nothing; with neither -wal nor -shm it is
+    # read immutable, which makes no file. A -wal without its -shm is not read at all.
+    before = _spool_sidecars(path)
+    if before is None or before == (True, False):
+        return Raw(0, ("unreadable",))
+    uri_mode = "mode=ro" if before[1] else "mode=ro&immutable=1"
+    uri = f"{Path(path).as_uri()}?{uri_mode}"
+    try:
+        connection = sqlite3.connect(uri, uri=True, timeout=5)
+    except sqlite3.Error:
+        return Raw(0, ("unreadable",))
+    try:
+        with connection:
+            found = connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (?, ?)",
+                SPOOL_TABLES,
+            ).fetchall()
+            if {row[0] for row in found} != set(SPOOL_TABLES):
+                return Raw(0, ("unreadable",))
+            typed_wrong = connection.execute(SPOOL_TYPE_SQL).fetchone()[0]
+            by_status = dict(connection.execute(SPOOL_COUNT_SQL).fetchall())
+            newest_row = connection.execute(SPOOL_NEWEST_SQL).fetchone()
+            oldest_row = connection.execute(SPOOL_OLDEST_SQL).fetchone()
+    except sqlite3.Error:
+        return Raw(0, ("unreadable",))
+    finally:
+        connection.close()
+    # A change to the sidecars during the read makes the answer unknown, never a zero.
+    if _spool_sidecars(path) != before or typed_wrong:
+        return Raw(0, ("unreadable",))
+    current = now()
+    newest = newest_row[0] if newest_row else None
+    oldest = oldest_row[0] if oldest_row else None
+    newest_age = _whole_age(current, newest, SPOOL_SECONDS_PER_MINUTE)
+    oldest_age = _whole_age(current, oldest, SPOOL_SECONDS_PER_HOUR)
+    if "unreadable" in (newest_age, oldest_age):
+        return Raw(0, ("unreadable",))
+    counts = [str(int(by_status.get(status, 0))) for status in SPOOL_STATUSES]
+    other = sum(int(n) for status, n in by_status.items() if status not in SPOOL_STATUSES)
+    return Raw(0, ("ok", *counts, str(other), newest_age, oldest_age))
 
 
 def _pin_digest(path: str) -> Raw:
@@ -3922,6 +4266,20 @@ def _each_container(fmt: str, runner: Runner) -> Raw:
         _, text = runner((DOCKER, "inspect", "--format", fmt, name), STEP_SECONDS)
         out.append(text.strip())
     return Raw(0, tuple(out), skipped)
+
+
+def _each_container_rootfs(runner: Runner) -> Raw:
+    code, listing = runner((DOCKER, "ps", "--format", "{{.Names}}"), STEP_SECONDS)
+    if code != 0:
+        return Raw(code)
+    lines: list[str] = []
+    for name in (line.strip() for line in listing.splitlines() if line.strip()):
+        if not CONTAINER_NAME.fullmatch(name):
+            lines.append("unreadable")
+            continue
+        code, text = runner((DOCKER, "inspect", "--format", ROOTFS_FORMAT, name), STEP_SECONDS)
+        lines.append(text.strip() if code == 0 else "unreadable")
+    return Raw(0, tuple(lines))
 
 
 def _each_image(fmt: str, runner: Runner) -> Raw:
@@ -4009,6 +4367,8 @@ def run_step(step: Step, runner: Runner, files: Files) -> Raw:
     if isinstance(step, Run):
         code, text = runner(step.argv, STEP_SECONDS)
         return Raw(code, tuple(text.splitlines()))
+    if isinstance(step, EachContainerRootfs):
+        return _each_container_rootfs(runner)
     if isinstance(step, EachContainer):
         return _each_container(step.format, runner)
     if isinstance(step, NamedContainers):
@@ -4047,10 +4407,14 @@ def run_step(step: Step, runner: Runner, files: Files) -> Raw:
         return files.media_trees()
     if isinstance(step, ExportManifest):
         return files.export_manifest()
+    if isinstance(step, EdgeCertAsk):
+        return files.edge_cert_ask()
     if isinstance(step, EdgeUpstreams):
         return files.edge_upstreams()
     if isinstance(step, UptimeSamples):
         return files.uptime_samples()
+    if isinstance(step, SpoolQueue):
+        return files.spool_queue()
     return files.names(step.directory)
 
 
@@ -5642,16 +6006,55 @@ def _resources(out: Out, raw: Raw) -> None:
             out.put(f"{prefix}_free_mib", "absent")
 
 
+def _parse_sealed_status(text: str) -> tuple[int, list[str]] | None:
+    """The counts and the refused values of the status file, or None when any line is not exactly
+    `<name> <state> <disposition>` with the closed words. Only names, states and counts leave here.
+
+    Returns:
+        (the number of good values, `name=state/disposition` of each refused one), or None.
+    """
+    line_pattern = re.compile(
+        rf"({_SEALED_NAME}) ({'|'.join(SEALED_STATES)}) ({'|'.join(SEALED_DISPOSITIONS)})"
+    )
+    ok_count = 0
+    refused: list[str] = []
+    for line in text.splitlines():
+        match = line_pattern.fullmatch(line)
+        if match is None:
+            return None
+        name, state, disposition = match.groups()
+        if state == "ok":
+            ok_count += 1
+        else:
+            refused.append(f"{name}={state}/{disposition}")
+    return ok_count, refused
+
+
 def fmt_host_age_key(out: Out, results: Sequence[Raw]) -> None:
-    """The host's age public key when the file holds exactly one; otherwise a word for why not."""
-    (raw,) = results
-    state = raw.lines[0] if raw.lines else "absent"
-    text = raw.lines[1].strip() if len(raw.lines) > 1 else ""
+    """The host's age public key when the file holds exactly one; otherwise a word for why not.
+    Then the sealed-value status: its state, and when ok, the counts and the refused values by
+    name."""
+    pub, sealed = results
+    state = pub.lines[0] if pub.lines else "absent"
+    text = pub.lines[1].strip() if len(pub.lines) > 1 else ""
     if state == "ok" and _AGE_PUBLIC_KEY.fullmatch(text):
         out.put("host_age_public_status", "ok")
         out.put("host_age_public_key", text)
+    else:
+        out.put("host_age_public_status", "malformed" if state == "ok" else state)
+    sealed_state = sealed.lines[0] if sealed.lines else "absent"
+    if sealed_state != "ok":
+        out.put("sealed_status", sealed_state)
         return
-    out.put("host_age_public_status", "malformed" if state == "ok" else state)
+    parsed = _parse_sealed_status(sealed.lines[1] if len(sealed.lines) > 1 else "")
+    if parsed is None:
+        out.put("sealed_status", "malformed")
+        return
+    ok_count, refused = parsed
+    out.put("sealed_status", "ok")
+    out.put("sealed_ok_count", ok_count)
+    out.put("sealed_refused_count", len(refused))
+    out.put("sealed_refused", ",".join(refused) if refused else "none")
 
 
 def fmt_approval_signing_key(out: Out, results: Sequence[Raw]) -> None:
@@ -5881,6 +6284,33 @@ def fmt_identity_counts(out: Out, results: Sequence[Raw]) -> None:
 
 
 _EDGE_LIVE_LIMIT: Final = 999
+
+
+_ROOTFS_LINE: Final = re.compile(r"readonly=(true|false) service=([a-z0-9][a-z0-9_.-]{0,62})?")
+
+
+def fmt_edge_rootfs(out: Out, results: Sequence[Raw]) -> None:
+    """Per running container, by position: its compose service name (one of `EDGE_SERVICES`,
+    `other`, or `none` for no label), and whether its root filesystem is read-only: `true`, `false`,
+    or `unreadable` when its inspect did not answer in that shape. A failed listing prints its state
+    word alone, so a missing listing never reads as no containers."""
+    (raw,) = results
+    if raw.code != 0:
+        out.put("rootfs_state", "unreadable")
+        return
+    out.put("rootfs_state", "read")
+    out.put("rootfs_containers", len(raw.lines))
+    out.put("rootfs_omitted", max(0, len(raw.lines) - MAX_ITEMS))
+    for index, line in enumerate(raw.lines[:MAX_ITEMS], start=1):
+        match = _ROOTFS_LINE.fullmatch(line)
+        if match is None:
+            service, readonly = "none", "unreadable"
+        else:
+            label = match[2] or ""
+            service = "none" if not label else _pick(label, EDGE_SERVICES, OTHER)
+            readonly = match[1]
+        out.put(f"rootfs_{index}_service", service)
+        out.put(f"rootfs_{index}_readonly", readonly)
 
 
 def fmt_edge_live_colour(out: Out, results: Sequence[Raw]) -> None:
@@ -6534,6 +6964,67 @@ def fmt_uptime_independent(out: Out, results: Sequence[Raw]) -> None:
     out.put("uptime_independent_newest", stamp)
 
 
+def fmt_mail_spool_queue(out: Out, results: Sequence[Raw]) -> None:
+    """The mail spool's queue: the state word, and only when it is `ok` the count of recipients in
+    each shim status, the count in any other status, the newest batch's age in whole minutes and
+    the oldest undrained recipient's age in whole hours (each `none` when there is none). Any other
+    state prints that word alone, so an unreadable queue never reads as zero or as all clear."""
+    lines = results[0].lines
+    state = lines[0] if lines else "unreadable"
+    if state == "ok" and len(lines) != 1 + len(SPOOL_STATUSES) + 3:
+        state = "unreadable"
+    out.put("mail_spool_state", _pick(state, ("ok", "absent", "not-regular"), "unreadable"))
+    if state != "ok":
+        return
+    *counts, other, newest, oldest = lines[1:]
+    for status, count in zip(SPOOL_STATUSES, counts, strict=True):
+        out.put(f"mail_spool_{status}", count)
+    out.put("mail_spool_other", other)
+    out.put("mail_spool_newest_batch_minutes", newest)
+    out.put("mail_spool_oldest_undrained_hours", oldest)
+
+
+_PORTAL_TRIAL_LINE: Final = re.compile(r"\d{1,9}(?:\|\d{1,9})*")
+_EDGE_CERT_LINE: Final = re.compile(
+    r"(served|unserved) ("
+    + "|".join(re.escape(w) for w in _EDGE_CERT_WORDS + ("no-served-name", "no-descriptor-dir"))
+    + r")"
+)
+
+
+def fmt_portal_trial_states(out: Out, results: Sequence[Raw]) -> None:
+    """How many trials are in each demo state, then the count of any other state. A failed or odd
+    answer prints `portal_trials_status: unreadable` and no count, so it never reads as a zero."""
+    answer = _single_answer(results[0])
+    counts = answer.split("|") if answer is not None else []
+    if (
+        answer is None
+        or _PORTAL_TRIAL_LINE.fullmatch(answer) is None
+        or (len(counts) != len(DEMO_STATES) + 1)
+    ):
+        out.put("portal_trials_status", "unreadable")
+        return
+    out.put("portal_trials_status", "read")
+    for state, count in zip(DEMO_STATES, counts, strict=False):
+        out.put(f"portal_trials_{state.lower()}", count)
+    out.put("portal_trials_other_state", counts[-1])
+
+
+def fmt_edge_cert_check(out: Out, results: Sequence[Raw]) -> None:
+    """The ask endpoint's status word for the served name and for the unserved name. A check that
+    could not be made, or an odd answer, prints `unreadable` for that line; a served name that could
+    not be found prints `no-served-name`, never a status. The name itself is never printed."""
+    (raw,) = results
+    words: dict[str, str] = {}
+    if raw.code == 0:
+        for line in raw.lines:
+            match = _EDGE_CERT_LINE.fullmatch(line)
+            if match is not None:
+                words[match[1]] = match[2]
+    out.put("edget_cert_check_served", words.get("served", "unreadable"))
+    out.put("edget_cert_check_unserved", words.get("unserved", "unreadable"))
+
+
 def fmt_status_uptime(out: Out, results: Sequence[Raw]) -> None:
     """The 90-day report's state, window and the lowest and highest figures across its endpoints.
 
@@ -6600,18 +7091,22 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "status-uptime": fmt_status_uptime,
     "edget-caddy-upstreams": fmt_edge_upstreams,
     "uptime-independent-count": fmt_uptime_independent,
+    "mail-spool-queue": fmt_mail_spool_queue,
     "portal-settings": fmt_portal_settings,
     "portal-db-look": fmt_portal_db_look,
     "portal-billing": fmt_portal_billing,
     "portal-documents": fmt_portal_documents,
     "portal-controller-grants": fmt_portal_controller_grants,
     "portal-placement": fmt_portal_placement,
+    "portal-trial-states": fmt_portal_trial_states,
+    "edget-cert-check": fmt_edge_cert_check,
     "resources": fmt_resources,
     "identity-counts": fmt_identity_counts,
     "host-age-key": fmt_host_age_key,
     "approval-signing-key": fmt_approval_signing_key,
     "secret-file-mode": fmt_secret_file_mode,
     "edge-live-colour": fmt_edge_live_colour,
+    "edge-rootfs-readonly": fmt_edge_rootfs,
     "demo-export-manifest": fmt_demo_export_manifest,
 }
 

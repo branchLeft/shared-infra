@@ -8,8 +8,9 @@ requires-python = ">=3.13"
 strict = true
 disallow_any_explicit = true
 python_version = "3.13"
-# The grant planner is a single file in files/, imported by the tests by its own name.
-mypy_path = "$MYPY_CONFIG_FILE_DIR/files"
+# The grant planner is a single file in files/, imported by the tests by its own name. The task-file
+# parser is the shared helper in ansible/tests/support. CI finds this role by the ending "/files\"".
+mypy_path = "$MYPY_CONFIG_FILE_DIR/../../tests/support:$MYPY_CONFIG_FILE_DIR/files"
 
 [tool.ruff]
 # The repository's ruff policy (ansible/pyproject.toml), with this role's Python floor.

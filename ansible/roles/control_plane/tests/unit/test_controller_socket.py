@@ -129,11 +129,11 @@ class SwitchTests(unittest.TestCase):
             r"control_plane_db_controller_logins if "
             r"\(control_plane_db_controller_enabled \| ansible\.builtin\.bool\) else \[\]",
         )
-        # The always-kept list is the three it was, and the controller's is not among them.
+        # The always-kept list is the four it was, and the controller's is not among them.
         base = cast(
             list[dict[str, object]], _vars("control_plane_db")["control_plane_db_new_logins"]
         )
-        self.assertEqual(3, len(base))
+        self.assertEqual(4, len(base))
         self.assertFalse([e for e in base if "controller" in str(e["login"])])
 
 

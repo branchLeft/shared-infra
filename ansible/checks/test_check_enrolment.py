@@ -20,7 +20,10 @@ from check_enrolment import (
     CONTROL_PLANE_PROVISIONING_KEY,
     DEMO_LIFECYCLE_BROKER_URL_KEY,
     HEALTH_COLLECTOR_HOSTS_KEY,
+    HOST_AGE_IDENTITY_HOSTS,
     HOST_AGE_IDENTITY_KEY,
+    HOST_AGE_IDENTITY_KEYS,
+    HOST_AGE_IDENTITY_SEALED_KEY,
     HOST_TLS_HOSTS,
     HOST_TLS_KEY,
     JUMP_HOSTS,
@@ -34,8 +37,10 @@ from check_enrolment import (
     RING_CONTROLLER_TEXT_KEYS,
     ROOT,
     SEED_TOOL_DEST,
+    SPOOL_APPT1_KEYS,
     SPOOL_JUMP_HOSTS,
     SPOOL_JUMP_VARS,
+    SPOOL_OPS1_KEYS,
     _AnyTagLoader,
     _construct_any_tag,
     _load,
@@ -1431,9 +1436,9 @@ class Sabotage(unittest.TestCase):
     # R10 and R2: an enrolled host that has no owner_vars keys may have no file, and its
     # playbook, which does not load it, disagrees with the file.
     def test_r10_owner_vars_file_for_a_host_with_no_keys(self) -> None:
-        self._write("owner_vars/app1.yml", "---\nci_login_keys: []\n")
-        self._assert_one("R10 owner_vars/app1.yml: this host has no owner_vars keys")
-        self._assert_one("R2 app1.yml: vars_files must be exactly")
+        self._write("owner_vars/dbt1.yml", "---\nci_login_keys: []\n")
+        self._assert_one("R10 owner_vars/dbt1.yml: this host has no owner_vars keys")
+        self._assert_one("R2 dbt1.yml: vars_files must be exactly")
 
     # R10 for the ci_jump values: each of the four keys is required, and each has a shape.
     def test_r10_owner_vars_lacks_a_ci_jump_key(self) -> None:
@@ -1729,7 +1734,8 @@ class Sabotage(unittest.TestCase):
                     *PROVISIONING_CONTROLLER_TEXT_KEYS,
                 ]
             ),
-            sorted(self._ops1_keys()),
+            # The sealed list comes and goes with the values the owner seals.
+            sorted(set(self._ops1_keys()) - {HOST_AGE_IDENTITY_SEALED_KEY}),
         )
 
     # The demo lifecycle broker URL is public text on ops1 alone. A non-text value is refused by
@@ -1868,12 +1874,15 @@ class Sabotage(unittest.TestCase):
                         CONTROL_PLANE_BACKUP_TIMER_KEY,
                         CONTROL_PLANE_PROVISIONING_KEY,
                         HEALTH_COLLECTOR_HOSTS_KEY,
-                        HOST_AGE_IDENTITY_KEY,
                     )
                 )
+                | HOST_AGE_IDENTITY_KEYS
                 | RING_CONTROLLER_OPTIONAL_TEXT_KEYS
+                | SPOOL_OPS1_KEYS
                 | MAIL_COLLECTOR_KEYS,
+                **{host: HOST_AGE_IDENTITY_KEYS for host in ("app1", "db1", "edge1")},
                 "edget": SPOOL_JUMP_VARS | frozenset(("edge_stack_first_image",)),
+                "appt1": SPOOL_APPT1_KEYS,
             },
             dict(OPTIONAL_OWNER_KEYS),
         )
@@ -2202,6 +2211,69 @@ class Sabotage(unittest.TestCase):
                     encoding="utf-8",
                 )
                 self._assert_one(f"R10 owner_vars/{host}.yml: must hold")
+
+    # The host_age_identity role's two keys. The real ops1 file already sets the switch, so its
+    # cases add only the list; edge1's file sets neither.
+    SEALED_ENTRY = (
+        "host_age_identity_sealed:\n  - name: probe\n    src: sealed/HOST/probe.age\n"
+        "    dest: /etc/branchleft/sealed/probe\n"
+        "    owner: root\n    group: root\n    mode: '0600'\n"
+    )
+
+    def _append(self, host: str, text: str) -> None:
+        path = self.ansible / "owner_vars" / f"{host}.yml"
+        path.write_text(path.read_text(encoding="utf-8") + text, encoding="utf-8")
+
+    def test_r10_a_sealed_value_may_be_listed_once_the_switch_is_on(self) -> None:
+        switch = "host_age_identity_enabled: true\n"
+        for host, text in (
+            ("ops1", self.SEALED_ENTRY),
+            ("edge1", switch + self.SEALED_ENTRY),
+            ("edge1", switch),
+            ("edge1", "host_age_identity_sealed: []\n"),
+        ):
+            with self.subTest(host=host, text=text[:32]):
+                self._reset()
+                self._append(host, text.replace("HOST", host))
+                self.assertEqual(check(self.root), [])
+
+    def test_r10_a_sealed_value_with_the_switch_off_is_refused(self) -> None:
+        for switch in ("", "host_age_identity_enabled: false\n"):
+            with self.subTest(switch=switch):
+                self._reset()
+                self._append("edge1", switch + self.SEALED_ENTRY.replace("HOST", "edge1"))
+                self._assert_one(
+                    "R10 owner_vars/edge1.yml: host_age_identity_sealed needs "
+                    "host_age_identity_enabled: true"
+                )
+
+    def test_r10_the_age_identity_keys_have_their_types(self) -> None:
+        for text, problem in (
+            ("host_age_identity_enabled: 'true'\n", "host_age_identity_enabled must be a bool"),
+            ("host_age_identity_enabled: 1\n", "host_age_identity_enabled must be a bool"),
+            ("host_age_identity_sealed: probe\n", "host_age_identity_sealed must be a list"),
+        ):
+            with self.subTest(text=text):
+                self._reset()
+                self._append("edge1", text)
+                self._assert_one(f"R10 owner_vars/edge1.yml: {problem}")
+
+    def test_r10_the_age_identity_keys_are_allowed_only_where_the_role_is_applied(self) -> None:
+        for host, keys in OWNER_VARS_KEYS.items():
+            wanted = HOST_AGE_IDENTITY_KEYS if host in HOST_AGE_IDENTITY_HOSTS else frozenset()
+            self.assertEqual(HOST_AGE_IDENTITY_KEYS & keys, wanted, host)
+        self._append("edget", "host_age_identity_sealed: []\n")
+        self._assert_one("R10 owner_vars/edget.yml: must hold")
+
+    def test_r10_the_age_identity_hosts_are_the_hosts_that_list_the_role(self) -> None:
+        for host, old, new, problem in (
+            ("mx1", "- host_inputs\n", "- host_inputs\n- host_age_identity\n", "lists"),
+            ("db1", "- host_age_identity\n", "", "is in HOST_AGE_IDENTITY_HOSTS but does not list"),
+        ):
+            with self.subTest(host=host):
+                self._reset()
+                self._edit(f"checks/host_roles/{host}.yml", old, new)
+                self._assert_one(f"R10 checks/host_roles/{host}.yml: {host} {problem}")
 
     def test_r10_ops1_control_plane_pin_must_be_text(self) -> None:
         self._edit(

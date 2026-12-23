@@ -1,10 +1,105 @@
 ---
-# The role has no state to assert yet. This play runs after converge so the scenario
-# proves the role loads and converges; it checks nothing on the container.
+# Proves what the role's unit tests cannot: that the role, run a second time, leaves each password
+# file as it was. The first converge has run the role once. Here each file's checksum, mode, owner
+# and length are read, the role is run again, and they are read again. Nothing is printed: every
+# task that reads a password file's checksum or content is no_log, and the checks assert on length,
+# shape and checksum only. The exec log shows that the program ran in the second run too.
 - name: Verify
   hosts: all
   gather_facts: false
+  vars:
+    migrate_path: /etc/branchleft/activitypub-db-t1/migrate-password
+    service_path: /etc/branchleft/activitypub-db-t1/service-password
+    exec_log: /var/lib/activitypub-db-t1-test/exec.log
   tasks:
-    - name: Report that there is nothing to verify yet
-      ansible.builtin.debug:
-        msg: activitypub_db_t1 has no managed state yet; there is nothing to assert.
+    - name: Read each password file's checksum, mode and owner before the second run
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        checksum_algorithm: sha256
+      loop:
+        - '{{ migrate_path }}'
+        - '{{ service_path }}'
+      register: activitypub_db_t1_verify_before
+      no_log: true
+
+    - name: Assert each password file is root's and mode 0600 before the second run
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.mode == '0600'
+          - item.stat.pw_name == 'root'
+        quiet: true
+        fail_msg: a password file is missing, not mode 0600 or not root's
+      loop: '{{ activitypub_db_t1_verify_before.results }}'
+      no_log: true
+
+    - name: Read each password file's content, to check its length and shape without printing it
+      ansible.builtin.slurp:
+        src: '{{ item }}'
+      loop:
+        - '{{ migrate_path }}'
+        - '{{ service_path }}'
+      register: activitypub_db_t1_verify_content
+      no_log: true
+
+    - name: Assert each password file is 64 lower-case hex characters before the second run
+      ansible.builtin.assert:
+        that:
+          - (item.content | b64decode | trim | length) == 64
+          - (item.content | b64decode | trim) is match('^[0-9a-f]{64}$')
+        quiet: true
+        fail_msg: a password file is not 64 lower-case hex characters
+      loop: '{{ activitypub_db_t1_verify_content.results }}'
+      no_log: true
+
+    - name: Read the exec log's size before the second run, to see the program run again
+      ansible.builtin.stat:
+        path: '{{ exec_log }}'
+      register: activitypub_db_t1_verify_log_before
+
+    - name: Run the role a second time
+      ansible.builtin.include_role:
+        name: branchleft.activitypub_db_t1
+
+    - name: Read each password file's checksum, mode and owner after the second run
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        checksum_algorithm: sha256
+      loop:
+        - '{{ migrate_path }}'
+        - '{{ service_path }}'
+      register: activitypub_db_t1_verify_after
+      no_log: true
+
+    - name: Assert each password file still has the checksum, mode and owner it had before the second run
+      ansible.builtin.assert:
+        that:
+          - activitypub_db_t1_verify_after.results[0].stat.checksum == activitypub_db_t1_verify_before.results[0].stat.checksum
+          - activitypub_db_t1_verify_after.results[1].stat.checksum == activitypub_db_t1_verify_before.results[1].stat.checksum
+          - activitypub_db_t1_verify_after.results[0].stat.mode == '0600'
+          - activitypub_db_t1_verify_after.results[1].stat.mode == '0600'
+          - activitypub_db_t1_verify_after.results[0].stat.pw_name == 'root'
+          - activitypub_db_t1_verify_after.results[1].stat.pw_name == 'root'
+        quiet: true
+        fail_msg: a password file changed in the second run, or its owner or mode did
+      no_log: true
+
+    - name: Assert the two password files hold different values
+      ansible.builtin.assert:
+        that:
+          - activitypub_db_t1_verify_before.results[0].stat.checksum != activitypub_db_t1_verify_before.results[1].stat.checksum
+        quiet: true
+        fail_msg: both password files hold the same value
+      no_log: true
+
+    - name: Read the exec log's size after the second run
+      ansible.builtin.stat:
+        path: '{{ exec_log }}'
+      register: activitypub_db_t1_verify_log_after
+
+    - name: Assert the program ran in the second run as well
+      ansible.builtin.assert:
+        that:
+          - activitypub_db_t1_verify_log_after.stat.size > activitypub_db_t1_verify_log_before.stat.size
+        quiet: true
+        fail_msg: the program did not run in the second run

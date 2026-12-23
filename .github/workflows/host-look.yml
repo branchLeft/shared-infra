@@ -54,7 +54,9 @@ on:
           - demo-export-manifest
           - docker-user-chain
           - edge-live-colour
+          - edge-rootfs-readonly
           - edget-caddy-upstreams
+          - edget-cert-check
           - etc-branchleft
           - file-stat
           - files-sha256
@@ -70,12 +72,14 @@ on:
           - journal-ssh
           - journal-ssh-keys
           - listeners
+          - mail-spool-queue
           - portal-billing
           - portal-controller-grants
           - portal-db-look
           - portal-documents
           - portal-placement
           - portal-settings
+          - portal-trial-states
           - resources
           - secret-file-mode
           - ssh-effective

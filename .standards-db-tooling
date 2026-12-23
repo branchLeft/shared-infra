@@ -31,3 +31,5 @@ ansible/tools/host_look.py
 ansible/tools/control_plane_restore_drill.py
 # The tests of that drill, which run its stages against a made-up source database in a throwaway container (database administration checks, not application code).
 ansible/tools/test_control_plane_restore_drill.py
+# The tests of that look, which build the spool's two queue tables in a throwaway SQLite file and hold the statements as literals (the database of an operational check, not application code).
+ansible/tools/test_host_look.py

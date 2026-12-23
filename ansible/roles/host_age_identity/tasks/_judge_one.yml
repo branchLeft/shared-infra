@@ -1,0 +1,142 @@
+---
+# One value, judged alone (see the staging comment in _sealed.yml). Its state is one of: ok, not-opened
+# (this identity does not open it, or it is damaged), wrong-access (its first line is not the entry's
+# access word), empty (no value after the line) or blank (only whitespace). A value that is not ok is
+# never looked at past the check that refused it. Every task that reads the value is no_log with diff
+# off, and only names and states are recorded.
+- name: Start this value as ok, before it is looked at
+  ansible.builtin.set_fact:
+    host_age_identity_one_state: ok
+
+# Judged by exit status first. A cut armored file can write part of its output before it fails, so the
+# output of a failed decrypt is removed at once and never read.
+- name: Decrypt this value to a root-only working file with this host's identity
+  ansible.builtin.command:
+    argv:
+      - age
+      - -d
+      - -i
+      - '{{ host_age_identity_file }}'
+      - -o
+      - '{{ host_age_identity_work_dir }}/{{ host_age_identity_one.name }}.env'
+      - '{{ host_age_identity_dir }}/{{ host_age_identity_one.name }}.age'
+  register: host_age_identity_decrypt
+  changed_when: false
+  failed_when: false
+  no_log: true
+  diff: false
+
+- name: Mark a value this identity does not open
+  ansible.builtin.set_fact:
+    host_age_identity_one_state: not-opened
+  when: host_age_identity_decrypt.rc != 0
+
+- name: Remove what a failed decrypt wrote, unread
+  ansible.builtin.file:
+    path: '{{ host_age_identity_work_dir }}/{{ host_age_identity_one.name }}.env'
+    state: absent
+  when: host_age_identity_decrypt.rc != 0
+  changed_when: false
+  no_log: true
+  diff: false
+
+# sed prints nothing and answers by status alone: 0 when the first line is exactly the entry's word.
+- name: Check the access word this value states, by status alone
+  ansible.builtin.command:
+    argv:
+      - sed
+      - -n
+      - '1{/^branchleft-sealed-v1 access={{ host_age_identity_one.group }}$/!q1};q'
+      - '{{ host_age_identity_work_dir }}/{{ host_age_identity_one.name }}.env'
+  register: host_age_identity_word
+  when: host_age_identity_one_state == 'ok'
+  changed_when: false
+  failed_when: false
+  no_log: true
+  diff: false
+
+- name: Mark a value whose access word differs from its entry
+  ansible.builtin.set_fact:
+    host_age_identity_one_state: wrong-access
+  when:
+    - host_age_identity_one_state == 'ok'
+    - host_age_identity_word.rc != 0
+
+# The line is `branchleft-sealed-v1 access=<group>` and one newline (the + 1); the value is everything
+# after it, byte for byte.
+- name: Drop the first line, keeping the value byte for byte
+  ansible.builtin.command:
+    argv:
+      - dd
+      - 'if={{ host_age_identity_work_dir }}/{{ host_age_identity_one.name }}.env'
+      - 'of={{ host_age_identity_work_dir }}/{{ host_age_identity_one.name }}.plain'
+      - iflag=skip_bytes
+      - 'skip={{ ("branchleft-sealed-v1 access=" ~ host_age_identity_one.group) | length + 1 }}'
+      - status=none
+  when: host_age_identity_one_state == 'ok'
+  changed_when: false
+  no_log: true
+  diff: false
+
+- name: Look at the size of this value, never its bytes
+  ansible.builtin.stat:
+    path: '{{ host_age_identity_work_dir }}/{{ host_age_identity_one.name }}.plain'
+    get_checksum: false
+  register: host_age_identity_size
+  when: host_age_identity_one_state == 'ok'
+  no_log: true
+  diff: false
+
+- name: Mark an empty value, so an old value is never overwritten with nothing
+  ansible.builtin.set_fact:
+    host_age_identity_one_state: empty
+  when:
+    - host_age_identity_one_state == 'ok'
+    - host_age_identity_size.stat.size == 0
+
+# grep answers by status alone: 1 when no line holds a non-blank character. 2 is a fault, so it stops the run.
+- name: Look for a blank value, by status alone
+  ansible.builtin.command:
+    argv:
+      - grep
+      - -q
+      - '[^[:space:]]'
+      - '{{ host_age_identity_work_dir }}/{{ host_age_identity_one.name }}.plain'
+  register: host_age_identity_blank
+  when: host_age_identity_one_state == 'ok'
+  changed_when: false
+  failed_when: host_age_identity_blank.rc > 1
+  no_log: true
+  diff: false
+
+- name: Mark a blank value, so a good value is never replaced by nothing
+  ansible.builtin.set_fact:
+    host_age_identity_one_state: blank
+  when:
+    - host_age_identity_one_state == 'ok'
+    - host_age_identity_blank.rc == 1
+
+- name: Remove the working decrypted file of the value, now that it is judged
+  ansible.builtin.file:
+    path: '{{ host_age_identity_work_dir }}/{{ host_age_identity_one.name }}.env'
+    state: absent
+  when: host_age_identity_one_state == 'ok'
+  changed_when: false
+  no_log: true
+  diff: false
+
+- name: Remove the working files of a value that is not ok, whatever state it is in
+  ansible.builtin.file:
+    path: '{{ host_age_identity_work_dir }}/{{ host_age_identity_one.name }}.{{ item }}'
+    state: absent
+  loop:
+    - env
+    - plain
+  when: host_age_identity_one_state != 'ok'
+  changed_when: false
+  no_log: true
+  diff: false
+
+- name: Record this value's state, in list order
+  ansible.builtin.set_fact:
+    host_age_identity_judged: "{{ host_age_identity_judged + [{'name': host_age_identity_one.name, 'state': host_age_identity_one_state}] }}"
