@@ -242,10 +242,12 @@ the play's own variables `control_plane_db_identity_hostnames` (four hostnames) 
 the owner's file for the host: the `control_plane_db` role reads the same
 variables, so the two cannot disagree, and this role adds no second home for them.
 
-- **The token** is the sign-in service's own `reconciler.pat` (`0600`, in a `0700` directory). The role
-  stats it and refuses (`control_plane[identity-token]`) unless it is a regular file of uid 1000 at
-  `0600` in a `0700` directory. It is mounted read-only into the container and the reconciler reads it
-  itself. The role never reads, copies or widens it, passes only its path, and the task that runs the
+- **The token** is the sign-in service's own `reconciler.pat`, in a `0700` directory. The service creates it
+  with mode `0644`; an apply takes exactly that mode, on a plain file of uid 1000 in that directory, down to `0600`, and
+  touches no other. The role then stats it and refuses (`control_plane[identity-token]`) unless it is a
+  regular file of uid 1000 at `0600` in a `0700` directory. It is mounted read-only into the container and
+  the reconciler reads it itself. The role never reads, copies or widens it, passes only its path, and the
+  task that runs the
   container has `no_log`. A canary token in the scenario is looked for in every argument, every recorded
   call and the run's whole log.
 - **What the log shows.** One line for each object: `created`, `updated`, `unchanged` or `drift`, then its
@@ -305,7 +307,12 @@ variables, so the two cannot disagree, and this role adds no second home for the
     something would be created or differs; 4 the sign-in service could not be read; 2 the configuration is
     unusable, or the image has no `--check`; anything else is `unexpected`. Nothing there fails the plan or
     records a problem. If a task fails (a token file open to others, for example), one line names it and the
-    plan goes on. An apply runs nothing from this step.
+    plan goes on.
+  - An apply with the reconciler **off** runs the same read-only check, never the reconciler. It leaves the
+    exit code and the kinds of object that would be created or differ, and no name, in
+    `/var/lib/branchleft/control-plane/identity-check.json` (`root:root`, `0600`), which `host-look` prints in
+    `etc-branchleft` as `signin_check_*`. The file is removed at the start of every apply, so a check that was
+    refused or skipped leaves none.
   - With the reconciler **on**, a plan by default runs nothing, says that the reconciler would run, and still
     refuses missing hostnames. With both variables on, exit 3 fails the plan, and so does any other non-zero
     exit: an object still to create then keeps the apply from starting.

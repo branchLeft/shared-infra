@@ -21,7 +21,8 @@ control_plane_allow_unhealthy_nextcloud: false
 # (control_plane_db_identity_hostnames) the reconciler is configured with.
 control_plane_identity_enabled: false
 
-# Whether a plan runs the reconciler's read-only --check and prints what differs in the sign-in service.
+# Whether a plan runs the reconciler's read-only --check and prints what differs in the sign-in service, and
+# whether an apply with the reconciler off runs it and leaves the kinds it named for host-look.
 # On exactly while control_plane_identity_enabled is off, so the list can be read before the reconciler is
 # first run; it then never fails the plan and records no problem. With the reconciler on, the default is a
 # plan that runs nothing: with both on, a plan that finds an object to create is refused, so the apply

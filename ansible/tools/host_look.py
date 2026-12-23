@@ -459,6 +459,11 @@ SECRET_STAT_FILES: Final[tuple[tuple[str, str], ...]] = (
     ("demo1_dns_token", "/run/pull-trigger-delivery/demo1-dns-token"),  # demo1
     # ops1: made by the control_plane_db delivery
     ("control_plane_prospect_url", "/etc/branchleft/control-plane/prospect-database-url"),  # ops1
+    # ops1: made by the sign-in service on its first start; the control_plane role closes it to 0600
+    (
+        "control_plane_signin_token",
+        "/var/lib/branchleft/control-plane/zitadel-state/reconciler.pat",
+    ),  # ops1
 )
 SECRET_STAT_PATHS: Final[frozenset[str]] = frozenset(path for _slug, path in SECRET_STAT_FILES)
 # The only directories a digested file may sit in, and the file names never digested whatever the
@@ -609,6 +614,10 @@ FACT_FILES: Final[Mapping[str, tuple[str, ...]]] = {
     # its outcome word, its exit code and which kinds it names; no name, detail or other text is
     # printed (`_identity_outcome`).
     "identity-outcome": ("/var/lib/branchleft/control-plane/identity-outcome.json",),
+    # ops1: what the read-only identity check found, written by an apply of the control_plane role
+    # while the reconciler is off. Read whole for its exit code and the kinds it names; no other
+    # text is printed (`_identity_check`).
+    "identity-check": ("/var/lib/branchleft/control-plane/identity-check.json",),
     # Any host: the memory file, then the root filesystem and the two directories' filesystems.
     # Each path is read by `statvfs` (totals and free bytes, never the path) and `/` is allowed for
     # this read alone (`assert_fact_path`). Free is the space an unprivileged user may use.
@@ -1504,6 +1513,7 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
         Fact("owners"),
         Fact("signin-settings"),
         Fact("identity-outcome"),
+        Fact("identity-check"),
     ),
     # The edge's Caddy: its state, image and directory mount; the digest of the Caddyfile its
     # running process reads and of the host's; and whether the two agree.
@@ -2613,6 +2623,15 @@ _IDENTITY_OUTCOME_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "signin_run_exit": _EXIT_OR_NONE,
     **{f"signin_run_kind_{kind}": _BOOL for kind in (*RUN_KINDS, "other")},
 }
+# The kinds of object the identity check names, and the word printed for each: `none`, `create`,
+# `differs`, or `both`. Any kind outside the list is counted under `other` and never printed.
+IDENTITY_KINDS: Final = RUN_KINDS
+IDENTITY_FOUND: Final = ("none", "create", "differs", "both")
+_IDENTITY_CHECK_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "signin_check_status": _enum(*READ_STATUS, "malformed"),
+    "signin_check_exit": re.compile(r"25[0-5]|2[0-4]\d|1\d\d|\d{1,2}"),
+    **{f"signin_check_{kind}": _enum(*IDENTITY_FOUND) for kind in (*IDENTITY_KINDS, "other")},
+}
 
 _MIB_OR_ABSENT: Final = re.compile(r"\d{1,9}|absent")
 # An age X25519 public key: `age1` and 58 characters of bech32.
@@ -2932,6 +2951,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
         _OWNERS_SCHEMA,
         _SIGNIN_SETTINGS_SCHEMA,
         _IDENTITY_OUTCOME_SCHEMA,
+        _IDENTITY_CHECK_SCHEMA,
     ),
     "listeners": _schema(
         {
@@ -4777,10 +4797,51 @@ def _identity_outcome(out: Out, raw: Raw) -> None:
     out.put("signin_run_kind_other", bool(named - set(RUN_KINDS)))
 
 
+def _word_set(value: object) -> frozenset[str] | None:
+    """The words of a JSON list of strings, or None for anything else."""
+    if not isinstance(value, list) or not all(isinstance(word, str) for word in value):
+        return None
+    return frozenset(str(word) for word in value)
+
+
+def _found(create: bool, differs: bool) -> str:
+    """The word of `IDENTITY_FOUND` for one kind of object."""
+    return IDENTITY_FOUND[int(create) + 2 * int(differs)]
+
+
+def _identity_check(out: Out, raw: Raw) -> None:
+    """What the read-only identity check found: its exit code (0 to 255) and, for each kind of
+    object, whether some would be created, some differ, both or none. A file that is not exactly an
+    object of the three keys, with the types the role writes, prints its status word alone. No text
+    of the file is printed."""
+    state = raw.lines[0] if raw.lines else "absent"
+    text = raw.lines[1] if len(raw.lines) > 1 else ""
+    document = _json_object(state, text) or {}
+    create, differs = _word_set(document.get("create")), _word_set(document.get("differs"))
+    code = document.get("exit")
+    if (
+        set(document) != {"create", "differs", "exit"}
+        or create is None
+        or differs is None
+        or type(code) is not int
+        or not 0 <= code <= 255
+    ):
+        status = "malformed" if state == "ok" else _pick(state, READ_STATUS, "unreadable")
+        out.put("signin_check_status", status)
+        return
+    out.put("signin_check_status", "ok")
+    out.put("signin_check_exit", code)
+    for kind in IDENTITY_KINDS:
+        out.put(f"signin_check_{kind}", _found(kind in create, kind in differs))
+    known = frozenset(IDENTITY_KINDS)
+    out.put("signin_check_other", _found(bool(create - known), bool(differs - known)))
+
+
 def fmt_etc_branchleft(out: Out, results: Sequence[Raw]) -> None:
     """The count of entries in seven directories, whether they are root-only, three owners, the
-    sign-in settings' ids and tenant count, and the identity step's outcome record."""
-    *directories, owners, signin, identity = results
+    sign-in settings' ids and tenant count, the identity step's outcome record, and what the
+    identity check found."""
+    *directories, owners, signin, identity, identity_check = results
     for prefix, raw in zip(
         (
             "etc_branchleft",
@@ -4798,6 +4859,7 @@ def fmt_etc_branchleft(out: Out, results: Sequence[Raw]) -> None:
     _owners(out, owners)
     _signin_settings(out, signin)
     _identity_outcome(out, identity)
+    _identity_check(out, identity_check)
 
 
 def _address_class(local: str) -> str:

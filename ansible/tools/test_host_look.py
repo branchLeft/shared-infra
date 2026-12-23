@@ -942,6 +942,12 @@ SIGNIN_PLANTED = json.dumps(
 )
 
 
+# The identity check's answer with a tenant name and an address planted among its kinds.
+IDENTITY_CHECK_PLANTED = json.dumps(
+    {"exit": 3, "create": ["application", TENANT], "differs": ["application", IP]}
+)
+
+
 class HostileFiles(look.Files):
     """The three file steps, answering with fixed rows; a digest and a floor are planted too."""
 
@@ -986,6 +992,7 @@ class HostileFiles(look.Files):
             "status-uptime": ("ok", STATUS_UPTIME_TEXT),
             "signin-settings": ("ok", SIGNIN_PLANTED),
             "identity-outcome": ("ok", _outcome_text(OUTCOME_CANARY, [OUTCOME_CANARY], 3)),
+            "identity-check": ("ok", IDENTITY_CHECK_PLANTED),
             "host-age-public": ("ok", AGE_PUBLIC_KEY + "\n"),
             "approval-signing-public": ("ok", SSH_PUBLIC_KEY + "\n"),
             "edge-live-colours": ("ok", f"{TENANT}.sites.example.test b 40000 40001\n"),
@@ -2294,6 +2301,10 @@ NEW_FIELDS: dict[str, tuple[str, ...]] = {
         "signin_run_kind_policy",
         "signin_run_kind_restriction",
         "signin_run_kind_other",
+        "signin_check_status",
+        "signin_check_exit",
+        "signin_check_application",
+        "signin_check_other",
         "counter_volume_state",
         "counter_volume_owner_uid",
         "counter_volume_owner_gid",
@@ -2870,6 +2881,7 @@ class NamedReadGuardTests(unittest.TestCase):
         "status-uptime": ("/var/lib/branchleft/status-uptime/report.json",),
         "signin-settings": ("/etc/branchleft/control-plane/identity-outputs.json",),
         "identity-outcome": ("/var/lib/branchleft/control-plane/identity-outcome.json",),
+        "identity-check": ("/var/lib/branchleft/control-plane/identity-check.json",),
         "host-age-public": ("/etc/branchleft/host-age.pub",),
         "approval-signing-public": ("/etc/branchleft/approval-signing.pub",),
         "edge-live-colours": ("/etc/branchleft/edge-tenants/live-colours.txt",),
@@ -3114,6 +3126,7 @@ class NewFieldSabotageTests(unittest.TestCase):
                     "owners": 9,
                     "signin-settings": 2,
                     "identity-outcome": 2,
+                    "identity-check": 2,
                 }
                 return look.Raw(
                     0, ("ok", junk) * (counts[name] // 2) + (("ok",) * (counts[name] % 2))
@@ -5933,8 +5946,10 @@ class SigninSettingsTests(unittest.TestCase):
 
     def test_the_check_reads_the_sign_in_settings_last_so_earlier_positions_hold(self) -> None:
         steps = look.CHECKS["etc-branchleft"]
-        self.assertEqual(steps[-2], look.Fact("signin-settings"))
-        self.assertEqual(steps[-3], look.Fact("owners"))
+        self.assertEqual(steps[-1], look.Fact("identity-check"))
+        self.assertEqual(steps[-2], look.Fact("identity-outcome"))
+        self.assertEqual(steps[-3], look.Fact("signin-settings"))
+        self.assertEqual(steps[-4], look.Fact("owners"))
 
     def test_the_planted_values_reach_no_output_and_the_fields_are_counts(self) -> None:
         text = look.run_check("etc-branchleft", hostile_runner, HostileFiles())
@@ -6081,8 +6096,8 @@ class IdentityOutcomeTests(unittest.TestCase):
 
     def test_the_check_reads_the_identity_outcome_after_the_sign_in_settings(self) -> None:
         steps = look.CHECKS["etc-branchleft"]
-        self.assertEqual(steps[-1], look.Fact("identity-outcome"))
-        self.assertEqual(steps[-2], look.Fact("signin-settings"))
+        self.assertEqual(steps[-2], look.Fact("identity-outcome"))
+        self.assertEqual(steps[-3], look.Fact("signin-settings"))
 
     def test_the_fact_is_the_file_the_role_writes_and_the_age_is_left_out(self) -> None:
         self.assertEqual(
@@ -6093,6 +6108,97 @@ class IdentityOutcomeTests(unittest.TestCase):
         role = role_file.read_text(encoding="utf-8")
         self.assertIn("control_plane_identity_state_dir: /var/lib/branchleft/control-plane", role)
         self.assertNotIn("signin_run_age_minutes", look.SCHEMAS["etc-branchleft"])
+
+
+class IdentityCheckTests(unittest.TestCase):
+    """What the read-only identity check found: its exit code and a word for each kind of object,
+    never a name and never any other text of the file."""
+
+    def _text(self, state: str, text: str) -> str:
+        out = look.Out(look.SCHEMAS["etc-branchleft"])
+        look._identity_check(out, look.Raw(0, (state, text)))
+        return out.text()
+
+    def _fields(self, state: str, text: str) -> dict[str, str]:
+        return dict(allowed_lines("etc-branchleft", self._text(state, text)))
+
+    def test_each_kind_says_whether_it_would_be_created_differs_both_or_neither(self) -> None:
+        text = json.dumps(
+            {"exit": 3, "create": ["application", "role"], "differs": ["application", "text"]}
+        )
+        self.assertEqual(
+            self._fields("ok", text),
+            {
+                "signin_check_status": "ok",
+                "signin_check_exit": "3",
+                "signin_check_organisation": "none",
+                "signin_check_project": "none",
+                "signin_check_role": "create",
+                "signin_check_application": "both",
+                "signin_check_grant": "none",
+                "signin_check_smtp": "none",
+                "signin_check_user": "none",
+                "signin_check_text": "differs",
+                "signin_check_policy": "none",
+                "signin_check_restriction": "none",
+                "signin_check_other": "none",
+            },
+        )
+
+    def test_a_kind_outside_the_list_is_other_and_is_never_printed(self) -> None:
+        text = json.dumps({"exit": 3, "create": [TENANT], "differs": ["idp"]})
+        printed = self._text("ok", text)
+        self.assertEqual(self._fields("ok", text)["signin_check_other"], "both")
+        self.assertNotIn(TENANT, printed)
+        self.assertNotIn("idp", printed)
+        self.assertNotIn("fields_rejected", printed)
+
+    def test_a_clean_check_reads_zero_and_every_kind_none(self) -> None:
+        fields = self._fields("ok", json.dumps({"exit": 0, "create": [], "differs": []}))
+        self.assertEqual(fields.pop("signin_check_status"), "ok")
+        self.assertEqual(fields.pop("signin_check_exit"), "0")
+        self.assertEqual(set(fields.values()), {"none"})
+
+    def test_any_other_shape_is_malformed_and_nothing_else(self) -> None:
+        good: dict[str, object] = {"exit": 3, "create": ["role"], "differs": []}
+        for text in (
+            "{not json",
+            json.dumps([good]),
+            json.dumps({**good, "exit": "3"}),
+            json.dumps({**good, "exit": True}),
+            json.dumps({**good, "exit": None}),
+            json.dumps({**good, "exit": 256}),
+            json.dumps({**good, "exit": -1}),
+            json.dumps({**good, "create": "role"}),
+            json.dumps({**good, "differs": [{"role": 1}]}),
+            json.dumps({**good, "extra": 1}),
+            json.dumps({"exit": 3, "create": []}),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self._fields("ok", text), {"signin_check_status": "malformed"})
+
+    def test_a_missing_file_prints_its_state_word_alone(self) -> None:
+        for state in ("absent", "unreadable", "too-large"):
+            self.assertEqual(self._fields(state, ""), {"signin_check_status": state})
+
+    def test_the_role_writes_the_file_and_the_token_the_look_reads(self) -> None:
+        role = (ROOT / "ansible/roles/control_plane/tasks/_identity.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("control_plane_identity_state_dir: /var/lib/branchleft/control-plane", role)
+        self.assertIn("'{{ control_plane_identity_state_dir }}/identity-check.json'", role)
+        self.assertIn("'{{ control_plane_identity_state_dir }}/zitadel-state'", role)
+        self.assertIn("'{{ control_plane_identity_pat_dir }}/reconciler.pat'", role)
+        self.assertEqual(
+            look.FACT_FILES["identity-check"],
+            ("/var/lib/branchleft/control-plane/identity-check.json",),
+        )
+        self.assertEqual(
+            dict(look.SECRET_STAT_FILES)["control_plane_signin_token"],
+            "/var/lib/branchleft/control-plane/zitadel-state/reconciler.pat",
+        )
+        for paths in look.FACT_FILES.values():
+            self.assertFalse([path for path in paths if path.endswith(".pat")])
 
 
 def _backup_fields(metrics: tuple[str, str], now: float) -> dict[str, str]:

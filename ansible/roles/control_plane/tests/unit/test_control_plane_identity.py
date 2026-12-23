@@ -40,17 +40,17 @@ INCLUDE = "Run the identity reconciler"
 ENABLED = "control_plane_identity_enabled | ansible.builtin.bool"
 OUTER_WHEN = (
     "control_plane_identity_enabled | ansible.builtin.bool"
-    " or (ansible_check_mode and control_plane_identity_check_supported | ansible.builtin.bool)"
+    " or control_plane_identity_check_supported | ansible.builtin.bool"
 )
 HOST_REFUSAL = "Refuse the identity configuration when a hostname is empty or not a hostname"
 SAY_PLAN = "Say that a plan does not run the identity reconciler"
 STAT = "Look at the service account's token and its directory"
 CHECK_CODE = "Show the identity check's exit code and what it means, when the switch is off"
-UNREAD = "Say that the identity list could not be read, in a plan that does not enable the step"
+UNREAD = "Say that the identity list could not be read, in a run that does not enable the step"
 COMPARE = "Record Nextcloud after the deploy and fail if it changed"
 ISOLATION = "Apply the isolation policy when its reconciler or its unit changed"
 CHECK_BLOCK = (
-    "Check the identity configuration against the sign-in service, in a plan on a supported image"
+    "Check the identity configuration against the sign-in service, read-only, on a supported image"
 )
 CHECK_RUN = "Run the identity reconciler's --check on the configuration it reads on stdin"
 CHECK_SHOW = "Show what the identity check finds for each object"
@@ -65,6 +65,15 @@ APPLY_BLOCK = (
 PAT_REFUSAL = (
     "Refuse a service account token that is absent, a link, not the image user's, or open to others"
 )
+PAT_LOOK = "Look at the service account's token as the sign-in service left it"
+PAT_CLOSE = "Close the service account's token to every account but the image user's"
+CHECK_FORGET = "Remove what an earlier run's identity check found"
+CHECK_LEAVE = "Leave what the identity check found for host-look, as kinds alone"
+CHECK_WHEN = (
+    "control_plane_identity_check_supported | ansible.builtin.bool"
+    " and (ansible_check_mode or not control_plane_identity_enabled | ansible.builtin.bool)"
+)
+APPLY_WHEN = "not ansible_check_mode and control_plane_identity_enabled | ansible.builtin.bool"
 PRE_CHECKS_WHEN = (
     "not ansible_check_mode or control_plane_identity_check_supported | ansible.builtin.bool"
 )
@@ -80,7 +89,7 @@ RECORD_WRITES = (REMOVE_RECORD, WRITE_RUNNING, WRITE_CLEAN, WRITE_FAILED)
 
 # The tasks that make and remove the scratch directory report no change, because it is not state of
 # the host. The plan's check run reads the instance and changes nothing, so it reports no change
-# either. No other task of the file may.
+# either, and nor does the file that says what the check found. No other task of the file may.
 QUIET = {
     "Make the scratch directory for the reconciler's configuration and outputs",
     "Write the reconciler's configuration",
@@ -90,6 +99,8 @@ QUIET = {
     *RECORD_WRITES,
     STARTED_PORTAL,
     STARTED_CONSOLE,
+    CHECK_FORGET,
+    CHECK_LEAVE,
 }
 
 
@@ -188,7 +199,7 @@ class PlacementTests(unittest.TestCase):
         self.assertEqual(option["type"], "bool")
         self.assertIs(option["default"], False)
 
-    def test_the_whole_file_runs_when_enabled_or_checked_in_a_plan(self) -> None:
+    def test_the_whole_file_runs_when_enabled_or_when_the_check_is_supported(self) -> None:
         self.assertEqual(_tasks(IDENTITY)[0].get("when"), OUTER_WHEN)
 
 
@@ -268,6 +279,54 @@ class TokenTests(unittest.TestCase):
         self.assertIn("== '0600'", condition)
         self.assertIn("== '0700'", condition)
         self.assertIn("isreg", condition)
+
+    def test_the_token_is_only_ever_narrowed_and_only_from_the_mode_the_service_makes(self) -> None:
+        by_name = _by_name()
+        close = _section(by_name[PAT_CLOSE], "ansible.builtin.file")
+        self.assertEqual(
+            close,
+            {
+                "path": "{{ control_plane_identity_pat_file }}",
+                "state": "file",
+                "mode": "0600",
+                "follow": False,
+            },
+        )
+        names = list(by_name)
+        self.assertLess(names.index(PAT_LOOK), names.index(PAT_CLOSE))
+        self.assertLess(names.index(PAT_CLOSE), names.index(STAT))
+        folder = {"exists": True, "isdir": True, "mode": "0700"}
+        good = {"exists": True, "isreg": True, "uid": 1000, "mode": "0644"}
+        cases: tuple[tuple[dict[str, object], dict[str, object], bool, bool], ...] = (
+            (folder, good, False, True),
+            (folder, good, True, False),
+            (folder, {**good, "mode": "0600"}, False, False),
+            (folder, {**good, "mode": "0666"}, False, False),
+            (folder, {**good, "mode": "0640"}, False, False),
+            (folder, {**good, "uid": 0}, False, False),
+            (folder, {**good, "isreg": False}, False, False),
+            (folder, {"exists": False}, False, False),
+            ({**folder, "mode": "0755"}, good, False, False),
+            ({**folder, "isdir": False}, good, False, False),
+            ({"exists": False}, {"exists": False}, False, False),
+        )
+        conditions = by_name[PAT_CLOSE]["when"]
+        assert isinstance(conditions, list)  # noqa: S101
+        for directory, stat, plan, expected in cases:
+            context = {
+                "ansible_check_mode": plan,
+                "control_plane_identity_pat_made": {
+                    "results": [{"stat": directory}, {"stat": stat}]
+                },
+                "control_plane_identity_image_user": "1000:1000",
+            }
+            with self.subTest(directory=directory, stat=stat, plan=plan):
+                self.assertIs(all(_holds(str(c), context) for c in conditions), expected)
+        # No other task sets a mode, an owner or any content on the token.
+        for task in _flat(_tasks(IDENTITY)):
+            for module in ("ansible.builtin.file", "ansible.builtin.copy"):
+                if module in task and task.get("name") != PAT_CLOSE:
+                    self.assertNotIn("pat_", str(task[module]), task.get("name"))
 
 
 class DriftAndFailureTests(unittest.TestCase):
@@ -395,7 +454,7 @@ class PlanTests(unittest.TestCase):
             "Reconcile the identity configuration, then clear the scratch directory "
             "and the run's output"
         ]
-        self.assertEqual(work["when"], "not ansible_check_mode")
+        self.assertEqual(work["when"], APPLY_WHEN)
 
     def test_the_hostnames_are_refused_only_when_the_switch_is_on(self) -> None:
         refusal = _by_name()[
@@ -434,12 +493,9 @@ class CheckPlanTests(unittest.TestCase):
         self.assertEqual(option["type"], "bool")
         self.assertNotIn("default", option)
 
-    def test_the_check_block_runs_only_in_a_plan_on_a_supported_image(self) -> None:
+    def test_the_check_block_runs_in_a_plan_or_with_the_reconciler_off(self) -> None:
         block = next(task for task in _flat(_tasks(IDENTITY)) if task.get("name") == CHECK_BLOCK)
-        self.assertEqual(
-            block["when"],
-            "ansible_check_mode and control_plane_identity_check_supported | ansible.builtin.bool",
-        )
+        self.assertEqual(block["when"], CHECK_WHEN)
         self.assertEqual(
             _block_names(CHECK_BLOCK),
             [
@@ -543,6 +599,84 @@ class CheckPlanTests(unittest.TestCase):
         names = list(by_name)
         self.assertLess(names.index(PAT_REFUSAL), names.index(CHECK_BLOCK))
         self.assertLess(names.index(PAT_REFUSAL), names.index(RUN))
+
+
+class CheckInAnApplyTests(unittest.TestCase):
+    """An apply with the reconciler off runs the read-only check and never the reconciler."""
+
+    def test_which_part_runs_in_each_combination(self) -> None:
+        by_name = _by_name()
+        # (plan, enabled, supported) -> (the check runs, the reconciler runs)
+        expected = {
+            (True, True, True): (True, False),
+            (True, True, False): (False, False),
+            (True, False, True): (True, False),
+            (True, False, False): (False, False),
+            (False, True, True): (False, True),
+            (False, True, False): (False, True),
+            (False, False, True): (True, False),
+            (False, False, False): (False, False),
+        }
+        for (plan, enabled, supported), (checks, reconciles) in expected.items():
+            context = {
+                "ansible_check_mode": plan,
+                "control_plane_identity_enabled": enabled,
+                "control_plane_identity_check_supported": supported,
+            }
+            with self.subTest(plan=plan, enabled=enabled, supported=supported):
+                outer = _holds(str(_tasks(IDENTITY)[0]["when"]), context)
+                check = _holds(str(by_name[CHECK_BLOCK]["when"]), context)
+                apply = _holds(str(by_name[APPLY_BLOCK]["when"]), context)
+                self.assertIs(outer and check, checks)
+                self.assertIs(outer and apply, reconciles)
+
+    def test_every_task_that_writes_to_the_service_sits_in_the_guarded_block(self) -> None:
+        self.assertIn(RUN, _block_names(APPLY_BLOCK))
+        commands = {
+            str(task["name"])
+            for task in _flat(_tasks(IDENTITY))
+            if "ansible.builtin.command" in task
+        }
+        self.assertEqual(commands, {RUN, RESTART, CHECK_IMAGE, CHECK_RUN})
+        self.assertIn(RESTART, _block_names(APPLY_BLOCK))
+
+    def test_an_earlier_answer_is_removed_before_anything_can_fail(self) -> None:
+        self.assertEqual(list(_by_name())[1], CHECK_FORGET)
+        forget = _by_name()[CHECK_FORGET]
+        self.assertEqual(forget["when"], "not ansible_check_mode")
+        self.assertEqual(_section(forget, "ansible.builtin.file")["state"], "absent")
+
+    def test_the_record_holds_the_exit_code_and_kinds_alone(self) -> None:
+        record = _section(_by_name()[CHECK_LEAVE], "ansible.builtin.copy")
+        self.assertEqual(
+            (record["owner"], record["group"], record["mode"]), ("root", "root", "0600")
+        )
+        self.assertEqual(
+            str(record["content"]).split(),
+            (
+                "{{ {'exit': control_plane_identity_check.rc, "
+                "'create': control_plane_identity_check_create, "
+                "'differs': control_plane_identity_check_differs} "
+                "| ansible.builtin.to_json(sort_keys=True) }}"
+            ).split(),
+        )
+        create = _pattern("control_plane_identity_create_kind_pattern")
+        differs = _pattern("control_plane_identity_differs_kind_pattern")
+        self.assertEqual(create.sub(r"\1", "would-create application Name One"), "application")
+        self.assertEqual(differs.sub(r"\1", "differs grant tenant-example"), "grant")
+        for line in ("as-wanted role x", "summary 1 as-wanted", "would-create Bad x", "differs"):
+            self.assertIsNone(create.match(line), line)
+            self.assertIsNone(differs.match(line), line)
+
+    def test_the_record_is_left_only_by_an_apply_that_ran_the_check(self) -> None:
+        self.assertEqual(
+            _by_name()[CHECK_LEAVE]["when"],
+            [
+                "not ansible_check_mode",
+                "not control_plane_identity_enabled | ansible.builtin.bool",
+                "(control_plane_identity_check | default({})).rc is defined",
+            ],
+        )
 
 
 class OrderingAndImageTests(unittest.TestCase):
@@ -899,7 +1033,6 @@ class SwitchTableTests(unittest.TestCase):
     def test_a_plan_or_apply_with_the_switch_off_and_no_check_runs_nothing(self) -> None:
         self.assertEqual(self._running(True, False, False), set())
         self.assertEqual(self._running(False, False, False), set())
-        self.assertEqual(self._running(False, False, True), set())
 
     def test_a_plan_with_the_switch_on_and_the_check_supported_runs_the_refusing_check(
         self,
@@ -926,8 +1059,11 @@ class SwitchTableTests(unittest.TestCase):
         self.assertEqual(self._running(False, True, False), expected)
         self.assertEqual(self._running(False, True, True), expected)
 
-    def test_the_switch_off_apply_runs_nothing_from_the_file(self) -> None:
-        self.assertEqual(self._running(False, False, True), set())
+    def test_an_apply_with_the_switch_off_runs_the_check_and_never_the_reconciler(self) -> None:
+        self.assertEqual(
+            self._running(False, False, True),
+            {STAT, PAT_REFUSAL, CHECK_IMAGE, CHECK_RUN, CHECK_SHOW, CHECK_CODE},
+        )
 
 
 class ExitCodeLineTests(unittest.TestCase):

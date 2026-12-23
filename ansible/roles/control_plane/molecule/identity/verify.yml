@@ -554,6 +554,11 @@
         quiet: true
         fail_msg: A plan with the reconciler off failed on the token file, or read the list with it open to others.
 
+    - name: Open the token file in a way the sign-in service never does
+      ansible.builtin.file:
+        path: '{{ control_plane_verify_pat }}'
+        mode: '0666'
+
     - name: Apply the role with a token file open to others
       ansible.builtin.include_tasks: tasks/run_role.yml
 
@@ -624,6 +629,11 @@
         control_plane_case_record_before_off: '{{ control_plane_case_record_text }}'
       no_log: true
 
+    - name: Leave the token file as the sign-in service makes it
+      ansible.builtin.file:
+        path: '{{ control_plane_verify_pat }}'
+        mode: '0644'
+
     - name: Apply the role with the reconciler switched off
       ansible.builtin.include_tasks: tasks/run_role.yml
       vars:
@@ -632,16 +642,47 @@
     - name: Read what the stand-in recorded with the reconciler off
       ansible.builtin.include_tasks: tasks/read_state.yml
 
-    - name: Assert a host that does not enable it never starts the reconciler
+    - name: Look at the token file and at what the check left with the reconciler off
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        get_checksum: false
+      loop:
+        - '{{ control_plane_verify_pat }}'
+        - /var/lib/branchleft/control-plane/identity-check.json
+      register: control_plane_verify_off_stats
+
+    - name: Read what the check left with the reconciler off
+      ansible.builtin.slurp:
+        src: /var/lib/branchleft/control-plane/identity-check.json
+      register: control_plane_verify_off_record
+
+    - name: Assert a host that does not enable it runs the read-only check, leaves its kinds and never reconciles
       ansible.builtin.assert:
         that:
           - not control_plane_case_failed
+          - control_plane_case_problem == ''
           - control_plane_case_runs | length == control_plane_verify_runs_before_plan | int
+          - control_plane_case_checks | length == 2
+          - control_plane_case_checks[1].token_read_only
+          - control_plane_case_checks[1].token_mount.mode == '0600'
+          - not control_plane_case_checks[1].work_mount.exists
           - not control_plane_case_stats.results[0].stat.exists
+          - not control_plane_case_stats.results[1].stat.exists
+          - control_plane_verify_off_stats.results[0].stat.mode == '0600'
+          - control_plane_verify_off_stats.results[1].stat.mode == '0600'
+          - control_plane_verify_off_stats.results[1].stat.uid == 0
+          - control_plane_verify_off_found.exit == 3
+          - control_plane_verify_off_found.create == ['application', 'organisation', 'project', 'role']
+          - control_plane_verify_off_found.differs == []
+          - control_plane_verify_off_found | length == 3
         quiet: true
-        fail_msg: A host that did not enable the reconciler ran it.
+        fail_msg: >-
+          A host that did not enable the reconciler ran it, did not close the token file, or did not leave what
+          the read-only check found as kinds alone.
+      vars:
+        control_plane_verify_off_found: >-
+          {{ control_plane_verify_off_record.content | ansible.builtin.b64decode | ansible.builtin.from_json }}
 
-    # ----- A scratch directory a killed run left is removed, and the apply goes on -----
     - name: Read the identity outcome record after the switch-off apply
       ansible.builtin.include_tasks: tasks/read_outcome.yml
 
@@ -652,6 +693,24 @@
         quiet: true
         fail_msg: An apply with the reconciler switched off changed the identity outcome record.
 
+    - name: Apply the role with the reconciler switched on again
+      ansible.builtin.include_tasks: tasks/run_role.yml
+
+    - name: Look for the check's answer after the reconciler ran
+      ansible.builtin.stat:
+        path: /var/lib/branchleft/control-plane/identity-check.json
+        get_checksum: false
+      register: control_plane_verify_stale_record
+
+    - name: Assert the earlier answer of the check is gone
+      ansible.builtin.assert:
+        that:
+          - not control_plane_case_failed
+          - not control_plane_verify_stale_record.stat.exists
+        quiet: true
+        fail_msg: An earlier answer of the identity check outlived the apply that enabled the reconciler.
+
+    # ----- A scratch directory a killed run left is removed, and the apply goes on -----
     - name: Leave a scratch directory, as a killed run does
       ansible.builtin.file:
         path: '{{ control_plane_verify_work }}'

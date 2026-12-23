@@ -7,7 +7,7 @@ through the mounts it is given, prints one status line per object and writes the
 state of what it mounted at the moment of the call, and never the token. It starts no container and
 opens no network connection.
 
-It answers the read-only check of a plan (`--check`, the configuration on stdin) with one line per
+It answers the read-only check (`--check`, the configuration on stdin) with one line per
 object, a line that quotes the token, and exit 3, and it says that the image is on the host. It also
 answers restart, by recording the names it was given.
 

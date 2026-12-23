@@ -7,10 +7,10 @@
 #
 # The rules this file holds, each proven by the role's `identity` scenario and its unit tests:
 # - The service account's token is read by the reconciler from its own 0600 file, which is mounted
-#   into the one-off container read-only. This role only stats the file. The token is never read into
-#   a variable, never in an argument or an environment value, and the task that runs the reconciler
-#   has no_log. Only the reconciler's status lines are printed, and of each only its status, kind and
-#   name: the rest of a line (a detail in brackets) is withheld.
+#   into the one-off container read-only. This role stats the file and takes 0644 down to 0600. The
+#   token is never read into a variable, never in an argument or an environment value, and the task
+#   that runs the reconciler has no_log. Only the reconciler's status lines are printed, and of each
+#   only its status, kind and name: the rest of a line (a detail in brackets) is withheld.
 # - Drift is never overwritten. A drift line, or any other failure, skips the install of the
 #   identifiers, so the file the stack reads is the last good one.
 # - A failure here does not stop the rest of the run. It is recorded plainly in
@@ -32,15 +32,20 @@
 #   there prints one plain line that the list could not be read (README, "What a plan shows").
 #   With the reconciler on and the check off, a plan says that it would run, with a debug line that is
 #   not a change.
+# - An apply with the reconciler off runs that same read-only check, never the reconciler, and leaves the
+#   check's exit code and the kinds of object it named in one small file of root's, which host-look prints.
+#   No name is in it. Nothing there fails the apply either.
+# - The sign-in service makes its token file readable to all (0644), inside a directory that only its own
+#   user may enter. An apply takes that down to 0600. It never makes, reads or widens the file.
 #
 # The hostnames and the tenant list are the play's own variables in the
 # owner's file for the host (the names the control_plane_db role takes), so the two roles read one
-# value and cannot disagree. An apply runs nothing here unless control_plane_identity_enabled is set.
+# value and cannot disagree. An apply never starts the reconciler unless control_plane_identity_enabled is set.
 
-- name: Run the identity reconciler when the host enables it, or check it in a plan on a supported image
+- name: Run the identity reconciler when the host enables it, or its read-only check on a supported image
   when: >-
     control_plane_identity_enabled | ansible.builtin.bool
-    or (ansible_check_mode and control_plane_identity_check_supported | ansible.builtin.bool)
+    or control_plane_identity_check_supported | ansible.builtin.bool
   vars:
     # Constants, not inputs. A block variable outranks an inventory or play variable of the same name
     # (only an extra variable beats it, which the pull route never passes).
@@ -103,7 +108,27 @@
     control_plane_identity_check_lines: >-
       {{ (control_plane_identity_check.stdout_lines | default([]))
          | select('match', control_plane_identity_check_pattern) | list }}
+    # What the check found, for host-look: its exit code, and the kinds (the second word of a line) of the
+    # objects it would create and of those that differ. A name is never kept.
+    control_plane_identity_check_record_file: '{{ control_plane_identity_state_dir }}/identity-check.json'
+    control_plane_identity_create_kind_pattern: '^would-create\s+([a-z][a-z0-9_-]{0,31})\s.*$'
+    control_plane_identity_differs_kind_pattern: '^differs\s+([a-z][a-z0-9_-]{0,31})\s.*$'
+    control_plane_identity_check_create: >-
+      {{ control_plane_identity_check_lines | select('match', control_plane_identity_create_kind_pattern)
+         | map('regex_replace', control_plane_identity_create_kind_pattern, '\1') | unique | sort | list }}
+    control_plane_identity_check_differs: >-
+      {{ control_plane_identity_check_lines | select('match', control_plane_identity_differs_kind_pattern)
+         | map('regex_replace', control_plane_identity_differs_kind_pattern, '\1') | unique | sort | list }}
   block:
+    # First, before anything can fail, so an earlier run's answer is never read as this run's: a check
+    # that is refused or skipped leaves no file.
+    - name: Remove what an earlier run's identity check found
+      ansible.builtin.file:
+        path: '{{ control_plane_identity_check_record_file }}'
+        state: absent
+      when: not ansible_check_mode
+      changed_when: false
+
     # The outcome facts of this run start empty, so no rescue reads an earlier run's kinds or exit.
     - name: Reset the outcome facts of this run, before anything can fail
       ansible.builtin.set_fact:
@@ -154,6 +179,35 @@
           would be created.
       when: ansible_check_mode and not control_plane_identity_check_supported | ansible.builtin.bool
 
+    # The sign-in service creates its token file with mode 0644, whatever the directory. Only that exact
+    # mode, on a plain file of the image user in a real 0700 directory, is taken down to 0600. Any other
+    # mode, owner or kind was not made by the service, so it is left as it is and refused below.
+    - name: Look at the service account's token as the sign-in service left it
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        get_checksum: false
+      loop:
+        - '{{ control_plane_identity_pat_dir }}'
+        - '{{ control_plane_identity_pat_file }}'
+      register: control_plane_identity_pat_made
+      when: not ansible_check_mode
+
+    - name: Close the service account's token to every account but the image user's
+      ansible.builtin.file:
+        path: '{{ control_plane_identity_pat_file }}'
+        state: file
+        mode: '0600'
+        follow: false
+      when:
+        - not ansible_check_mode
+        - control_plane_identity_pat_made.results[0].stat.exists
+        - control_plane_identity_pat_made.results[0].stat.isdir
+        - control_plane_identity_pat_made.results[0].stat.mode == '0700'
+        - control_plane_identity_pat_made.results[1].stat.exists
+        - control_plane_identity_pat_made.results[1].stat.isreg
+        - control_plane_identity_pat_made.results[1].stat.uid | string == control_plane_identity_image_user.split(':')[0]
+        - control_plane_identity_pat_made.results[1].stat.mode == '0644'
+
     # The sign-in service writes this file on its first start; this role never makes, copies or
     # widens it. Its directory is what keeps it from every other account. A plan reads it only when
     # the plan runs the check, which mounts the file read-only.
@@ -184,13 +238,16 @@
           start; this role never creates, copies or widens it. The reconciler was not run.
       when: not ansible_check_mode or control_plane_identity_check_supported | ansible.builtin.bool
 
-    # A plan on an image that has --check runs the reconciler's read-only check. It reads the instance and
+    # A plan, and an apply with the reconciler off, runs the reconciler's read-only check on an image that
+    # has --check. It reads the instance and
     # changes nothing: its configuration goes on stdin, so no file is written to the host, and the scratch
     # directory is not made. The image user and the token mount are those of the apply. The check's reason
     # for check_mode false: it must run in a plan, and it is read-only (--check writes no identifiers file,
     # no password file and changes nothing in the instance).
-    - name: Check the identity configuration against the sign-in service, in a plan on a supported image
-      when: ansible_check_mode and control_plane_identity_check_supported | ansible.builtin.bool
+    - name: Check the identity configuration against the sign-in service, read-only, on a supported image
+      when: >-
+        control_plane_identity_check_supported | ansible.builtin.bool
+        and (ansible_check_mode or not control_plane_identity_enabled | ansible.builtin.bool)
       block:
         # A host whose image is not on it yet is not a failed plan: the check is skipped and the plan says
         # so. docker image inspect reads the local store only, and makes no change.
@@ -276,8 +333,25 @@
                   {{ control_plane_identity_check.rc | default('none') }}, not 0. Its text is withheld because it may
                   quote a request. The lines it printed: {{ control_plane_identity_check_lines }}
 
+    - name: Leave what the identity check found for host-look, as kinds alone
+      ansible.builtin.copy:
+        content: >-
+          {{ {'exit': control_plane_identity_check.rc, 'create': control_plane_identity_check_create,
+              'differs': control_plane_identity_check_differs} | ansible.builtin.to_json(sort_keys=True) }}
+        dest: '{{ control_plane_identity_check_record_file }}'
+        owner: root
+        group: root
+        mode: '0600'
+      when:
+        - not ansible_check_mode
+        - not control_plane_identity_enabled | ansible.builtin.bool
+        - (control_plane_identity_check | default({})).rc is defined
+      changed_when: false
+
+    # The only part that writes to the sign-in service. An apply reaches this file with the switch off too,
+    # for the check above, so the switch is asked again here.
     - name: Reconcile the identity configuration, then clear the scratch directory and the run's output
-      when: not ansible_check_mode
+      when: not ansible_check_mode and control_plane_identity_enabled | ansible.builtin.bool
       block:
         # A killed run can leave the scratch directory behind; it is removed, not reused.
         - name: Look at the scratch directory an earlier run may have left
@@ -573,13 +647,13 @@
         msg: '{{ control_plane_identity_problem }}'
       when: control_plane_identity_enabled | ansible.builtin.bool
 
-    # A plan that only checks records nothing and never fails: it names the failed task in one plain line
+    # A run that only checks records no problem and never fails: it names the failed task in one plain line
     # and goes on. The failed task's own message is not shown, because it may belong to a task with no_log.
-    - name: Say that the identity list could not be read, in a plan that does not enable the step
+    - name: Say that the identity list could not be read, in a run that does not enable the step
       ansible.builtin.debug:
         msg: >-
           The identity check list could not be read: the task {{ ansible_failed_task.name | default('unknown') }}
-          did not complete. Nothing was changed, and the plan goes on.
+          did not complete. Nothing was changed in the sign-in service, and the run goes on.
       when: not control_plane_identity_enabled | ansible.builtin.bool
 
     # The word of the failed task, through the one map above, and the kinds that word may name. Only an
