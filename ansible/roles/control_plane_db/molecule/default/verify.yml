@@ -2062,7 +2062,9 @@
               - "'PORTAL_TENANT_PASSWORD_FILE' not in (verify_adds[0].argv | join(' '))"
               - "'PORTAL_OWNER_PASSWORD_FILE' not in (verify_adds[0].argv | join(' '))"
               - "'PORTAL_MIGRATOR_PASSWORD_FILE' not in (verify_adds[0].argv | join(' '))"
-              - control_plane_db_verify_pg.given == ['portal_account_maker_login', 'portal_documents_reader_login', 'portal_prospect_login', 'portal_provisioner_login']
+              - >-
+                control_plane_db_verify_pg.given == ['portal_account_maker_login', 'portal_documents_reader_login',
+                'portal_prospect_login', 'portal_provisioner_login']
             quiet: true
             fail_msg: The principals run was given a file it should not be, was not given a new login's password, or a staged file was at the wrong mode.
 
@@ -2150,7 +2152,9 @@
               - control_plane_db_verify_pg.given_passwords.portal_provisioner_login != control_plane_db_verify_pg.given_passwords.portal_prospect_login
               - control_plane_db_verify_pg.given_passwords.portal_documents_reader_login != control_plane_db_verify_pg.given_passwords.portal_prospect_login
               - control_plane_db_verify_pg.given_passwords.portal_documents_reader_login != control_plane_db_verify_pg.given_passwords.portal_provisioner_login
-              - control_plane_db_verify_pg.given_passwords.portal_account_maker_login != control_plane_db_verify_pg.given_passwords.portal_documents_reader_login
+              - >-
+                control_plane_db_verify_pg.given_passwords.portal_account_maker_login
+                != control_plane_db_verify_pg.given_passwords.portal_documents_reader_login
               - control_plane_db_verify_pg.given_passwords.portal_account_maker_login != control_plane_db_verify_pg.given_passwords.portal_prospect_login
               - control_plane_db_verify_pg.given_passwords.portal_account_maker_login != control_plane_db_verify_pg.given_passwords.portal_provisioner_login
             quiet: true
