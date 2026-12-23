@@ -46,7 +46,7 @@ the host's private inputs, then `roles/host_baseline`, then `roles/deploy_toolin
 `roles/pull_trigger`, then `roles/host_inputs`, `roles/broker_deploy`, `roles/demo1_build`,
 `roles/demo1_egress_spool`, `roles/spool_path_account`, `roles/host_look`, `roles/host_tls_identity`,
 `roles/node_exporter_public`, and `roles/export_bundler` last, and not `roles/host_baseline` or `roles/egress_nat`.
-`playbooks/bootstrap/HOST.yml` (`dbt1`, `appt1`) is the owner's hand bootstrap of a host: the two pull
+`playbooks/bootstrap/HOST.yml` (`app1`, `appt1`, `dbt1`, `micros1`, `ops1`) is the owner's hand bootstrap of a host: the two pull
 roles and no other, plus the seeding tool of the host's inputs at one fixed root-only path, pinned by `checks/check_enrolment.py` (R12), so the first apply of every service role
 is the gated one.
 The other trees hold only what those hosts need. Delivery is `.github/workflows/release.yml`, which
