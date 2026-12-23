@@ -1293,13 +1293,13 @@ tests:
   # SNDSAccessLinkExpiringSoon: the only alert in this group that fires BEFORE
   # an outage. 26 days since the link was first seen is past the 25-day
   # threshold, leaving four days to rotate before Microsoft starts answering
-  # 404.
-  - interval: 1h
+  # 404. The first-seen time is negative because the test clock starts at 0.
+  - interval: 1m
     input_series:
       - series: 'snds_access_link_first_seen_timestamp_seconds'
-        values: '0x624'
+        values: '-2245800x10'
     alert_rule_test:
-      - eval_time: 624h
+      - eval_time: 10m
         alertname: SNDSAccessLinkExpiringSoon
         exp_alerts:
           - exp_labels:
@@ -1314,12 +1314,12 @@ tests:
   # 24 days is inside the threshold -- a link rotated three weeks ago must not
   # page. Without this case the comparison could be inverted or the threshold
   # set to zero and the firing case above would still pass.
-  - interval: 1h
+  - interval: 1m
     input_series:
       - series: 'snds_access_link_first_seen_timestamp_seconds'
-        values: '0x576'
+        values: '-2073000x10'
     alert_rule_test:
-      - eval_time: 576h
+      - eval_time: 10m
         alertname: SNDSAccessLinkExpiringSoon
         exp_alerts: []
 
