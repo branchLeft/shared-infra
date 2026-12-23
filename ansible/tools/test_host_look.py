@@ -1495,7 +1495,7 @@ class FieldSabotageTests(unittest.TestCase):
             for step in steps:
                 if isinstance(step, look.Run):
                     raw_text += hostile_runner(step.argv, 1)[1]
-                elif isinstance(step, look.EachContainer):
+                elif isinstance(step, (look.EachContainer, look.EachContainerRootfs)):
                     raw_text += hostile_runner((look.DOCKER, "ps", "--format", "{{.Names}}"), 1)[1]
                 elif isinstance(step, look.Fact):
                     raw_text += "".join(HostileFiles().fact(step.name).lines)
@@ -1527,6 +1527,84 @@ class FieldSabotageTests(unittest.TestCase):
                 "mail-spool-queue",
             ):
                 self.assertTrue(any(plant in raw_text for plant in PLANTS), check)
+
+class EdgeRootfsTests(unittest.TestCase):
+    """The read-only root filesystem of each running container: a service name from a closed list,
+    and `true`, `false` or `unreadable`. A failed inspect is never a boolean."""
+
+    NAMES = ("tenant-caddy-1", "tenant-media-1", "tenant-odd-1")
+
+    def runner(self, listing: tuple[int, str], answers: dict[str, tuple[int, str]]) -> look.Runner:
+        def run(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if tuple(argv[:2]) == (look.DOCKER, "ps"):
+                return listing
+            if tuple(argv[:2]) == (look.DOCKER, "inspect"):
+                return answers[argv[-1]]
+            raise look.NotReadOnly("unexpected-command")
+
+        return run
+
+    def test_each_container_prints_its_service_and_whether_its_root_is_read_only(self) -> None:
+        planted = "planted-secret-token-7731"
+        runner = self.runner(
+            (0, "\n".join(self.NAMES) + "\n"),
+            {
+                self.NAMES[0]: (0, "readonly=true service=caddy"),
+                self.NAMES[1]: (0, "readonly=false service=media-cache"),
+                self.NAMES[2]: (0, f"readonly=false service={planted}"),
+            },
+        )
+        got = _fields("edge-rootfs-readonly", runner=runner)
+        self.assertEqual(got["rootfs_state"], "read")
+        self.assertEqual(got["rootfs_containers"], "3")
+        self.assertEqual(got["rootfs_1_service"], "caddy")
+        self.assertEqual(got["rootfs_1_readonly"], "true")
+        self.assertEqual(got["rootfs_2_service"], "media-cache")
+        self.assertEqual(got["rootfs_2_readonly"], "false")
+        self.assertEqual(got["rootfs_3_service"], "other")
+        self.assertEqual(got["rootfs_3_readonly"], "false")
+        text = _look("edge-rootfs-readonly", runner=runner)
+        self.assertNotIn(planted, text)
+        for name in self.NAMES:
+            self.assertNotIn(name, text)
+
+    def test_an_inspect_that_fails_is_unreadable_even_when_its_text_says_true(self) -> None:
+        # Without the fallback to `unreadable` on a failed inspect, this text prints `true`.
+        runner = self.runner(
+            (0, self.NAMES[0] + "\n"), {self.NAMES[0]: (1, "readonly=true service=caddy")}
+        )
+        got = _fields("edge-rootfs-readonly", runner=runner)
+        self.assertEqual(got["rootfs_1_readonly"], "unreadable")
+        self.assertEqual(got["rootfs_1_service"], "none")
+
+    def test_an_answer_of_another_shape_is_unreadable_never_a_boolean(self) -> None:
+        runner = self.runner(
+            (0, self.NAMES[0] + "\n"), {self.NAMES[0]: (0, "Error: no such container")}
+        )
+        got = _fields("edge-rootfs-readonly", runner=runner)
+        self.assertEqual(got["rootfs_1_readonly"], "unreadable")
+        self.assertEqual(got["rootfs_1_service"], "none")
+
+    def test_an_empty_service_label_prints_none(self) -> None:
+        runner = self.runner(
+            (0, self.NAMES[0] + "\n"), {self.NAMES[0]: (0, "readonly=true service=")}
+        )
+        got = _fields("edge-rootfs-readonly", runner=runner)
+        self.assertEqual(got["rootfs_1_service"], "none")
+        self.assertEqual(got["rootfs_1_readonly"], "true")
+
+    def test_a_failed_listing_prints_its_state_word_alone(self) -> None:
+        got = _fields("edge-rootfs-readonly", runner=self.runner((1, ""), {}))
+        self.assertEqual(got["rootfs_state"], "unreadable")
+        self.assertNotIn("rootfs_containers", got)
+
+    def test_the_format_reads_only_the_read_only_flag_and_the_compose_service_label(self) -> None:
+        self.assertIn(".HostConfig.ReadonlyRootfs", look.ROOTFS_FORMAT)
+        self.assertIn('"com.docker.compose.service"', look.ROOTFS_FORMAT)
+        for forbidden in ("Env", "Name", "Image", "Mounts", "Id"):
+            self.assertNotIn(forbidden, look.ROOTFS_FORMAT)
+        look.assert_read_only(look.EachContainerRootfs())
+
 
 
 class ClientTests(unittest.TestCase):

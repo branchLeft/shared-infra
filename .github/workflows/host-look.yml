@@ -54,6 +54,7 @@ on:
           - demo-export-manifest
           - docker-user-chain
           - edge-live-colour
+          - edge-rootfs-readonly
           - edget-caddy-upstreams
           - etc-branchleft
           - file-stat
