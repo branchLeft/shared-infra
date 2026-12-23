@@ -253,8 +253,8 @@ first-time provisioning — is called out explicitly below.
    trigger applies that playbook from the signed commit on `main`, after a plan
    job and the owner's approval. The playbook's roles, in order: `ansible_runtime`,
    `pull_trigger`, `host_inputs`, `host_baseline` (`00`, `10`, `20`),
-   `owner_login_keys`, `mx1_stack` (`30`, `63`, `65`, `70`), `mail_reconcilers`,
-   `mx1_abuse_page`. mx1 has no `owner_vars` file, so **no program step can be
+   `owner_login_keys`, `mx1_stack` (`30`, `63`, `65`, `70`), `mx1_abuse_page`,
+   `mail_reconcilers` (last: its zone check refuses by design). mx1 has no `owner_vars` file, so **no program step can be
    requested through the pull**: `mail_reconcilers` on this route is a plain
    apply that only places its programs in `/root/mail-provision` and runs none
    of them. The program steps are therefore run by hand, in 2c below, after that

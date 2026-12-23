@@ -39,8 +39,8 @@ programs are placed:
   messages): a stranger can write to a return path. An existing account is not updated. A second run
   changes nothing; an absent domain is named in the output and changes nothing.
 
-None of the switches has a tag, so a step request skips them, and none runs in check mode: a dry run
-may find the programs absent or an old version. In check mode each enabled switch plans instead. The
+None of the switches has a tag, so a step request skips them, and none makes a write in check mode: a
+dry run may find the programs absent or an old version. In check mode each enabled switch plans instead. The
 delivery report plan reads mx1 with `--read-only` and names its changes under three fixed task names
 (`A delivery report mailbox is not made yet`, `A delivery report mailbox waits for its domain`,
 `The delivery report mailboxes could not be read`), so a plan's log shows them without any address.
@@ -122,7 +122,8 @@ reports a write (`set `, `created the account`, `created the credential`); the p
 is JSON with exactly the program's five keys (the fifth, `ssh_public_key`, is the public half as
 one `ssh-rsa` line), the constant domain and selector, a boolean `changed`, and one record whose
 name, type and whole value are the closed ones. The public half is written only after those checks
-pass, and only if the line is exactly 372 characters of an RSA-2048 key with exponent 65537. Every task that runs a program has `no_log: true`; on failure a separate
+pass, and only if the line is `ssh-rsa`, a space, then exactly 372 base64 characters of an RSA-2048 key with
+exponent 65537. Every task that runs a program has `no_log: true`; on failure a separate
 task shows only output lines matching a closed refusal pattern, cut to 200 characters. The
 programs echo an API error body on failure; that line matches nothing and is withheld.
 
@@ -159,7 +160,7 @@ and says so.
 
 ## How it is delivered
 
-`playbooks/mx1.yml` applies this role, after `host_baseline` and `mx1_stack`, as a plain apply
+`playbooks/mx1.yml` applies this role, last, after `host_baseline`, `mx1_stack` and `mx1_abuse_page`, as a plain apply
 only. It places the programs, and runs the three switches that `owner_vars/mx1.yml` turns on: the
 sites sending domain's DKIM key (on), the collector (off) and the delivery report mailboxes (on). The gated pull's step allow-list holds
 only the control plane's three steps, and that file holds only the three switches, so no step of this

@@ -4,7 +4,7 @@
 mail_reconcilers_step: ''
 mail_reconcilers_credential: ''
 # Switches a plain apply reads. Off by default: a plain apply runs them only when the owner's
-# variables turn one on, and never in check mode.
+# variables turn one on. In check mode each one plans and writes nothing.
 mail_reconcilers_sites_key_enabled: false
 mail_reconcilers_collector_enabled: false
 # Makes the delivery report mailbox outcomes@ on each return-path domain when it is absent; runs after the sites_key switch.

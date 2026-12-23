@@ -19,8 +19,8 @@ MX1_ROLES = [
     "host_baseline",
     "owner_login_keys",
     "mx1_stack",
-    "mail_reconcilers",
     "mx1_abuse_page",
+    "mail_reconcilers",
 ]
 MAIL_ONLY = ("mx1_stack", "mail_reconcilers", "mx1_abuse_page")
 
@@ -49,6 +49,13 @@ class Mx1Playbook(unittest.TestCase):
     def test_host_roles_lists_the_same_five(self) -> None:
         self.assertEqual(_host_roles()["mx1"], MX1_ROLES)
 
+    def test_mail_reconcilers_is_the_last_role_so_its_zone_refusal_stops_no_other_role(self) -> None:
+        # The zone check refuses by design. Every role after mail_reconcilers would be stopped by it,
+        # so the abuse-report page, which only needs mx1_stack, must come before it.
+        self.assertEqual(_applied_after_the_pull_roles()[-1], "mail_reconcilers")
+        self.assertEqual(_host_roles()["mx1"][-1], "mail_reconcilers")
+        self.assertEqual(MX1_ROLES[-1], "mail_reconcilers")
+
     def test_the_two_mail_roles_are_on_no_other_hosts_row(self) -> None:
         for host, roles in _host_roles().items():
             if host != "mx1":
@@ -65,7 +72,7 @@ class Mx1Playbook(unittest.TestCase):
                 with self.subTest(playbook=path.name, role=role):
                     self.assertNotIn(f"../roles/{role}", text)
 
-    def test_the_host_loads_its_owner_file_which_holds_only_the_two_switches(self) -> None:
+    def test_the_host_loads_its_owner_file_which_holds_only_the_three_switches(self) -> None:
         self.assertTrue((ANSIBLE / "owner_vars" / "mx1.yml").exists())
         self.assertIn("../owner_vars/mx1.yml", _text_of("playbooks/mx1.yml"))
         self.assertNotIn("no owner_vars file", _text_of("playbooks/mx1.yml"))

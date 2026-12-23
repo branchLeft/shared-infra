@@ -25,7 +25,7 @@ argument_specs:
         default: false
         description: >-
           On a plain apply, makes the sites sending domain and its one DKIM key and prints the one
-          DNS line to publish. Off by default; never run in check mode.
+          DNS line to publish. Off by default; in check mode it plans and writes nothing.
       mail_reconcilers_collector_enabled:
         type: bool
         default: false
