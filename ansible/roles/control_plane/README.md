@@ -287,8 +287,11 @@ variables, so the two cannot disagree, and this role adds no second home for the
 - **A changed file reaches the portal and the console.** `copy` replaces the file by rename, and a
   container that was started on the old file keeps it (Compose mounts the one file as a secret), so the role
   restarts the portal and the console (`docker restart control-plane-portal-1 control-plane-console-1`)
-  when, and only when, the install changed the file. A repeat apply on the same identifiers restarts
-  nothing. If the restart fails, the failure is recorded like any other and the run ends red.
+  when either started before the file's last change, read from the containers' start times
+  (`docker inspect`) and the file's modification time. A repeat apply on the same identifiers restarts
+  nothing, because both containers then started after the file. If the restart fails, the failure is
+  recorded like any other and the run ends red, and the next apply restarts both again, since they still
+  started before the file. The one after that restarts nothing.
 - **No journey test user.** The reconciler creates no sign-in user and takes no password file; the
   journey test user was removed from production identity. A user left on the live instance by an earlier
   run is not removed by this role.

@@ -268,6 +268,66 @@
         quiet: true
         fail_msg: Identifiers that did not change restarted the containers.
 
+    # ----- A restart that fails is tried again on the next run, and the run after that restarts nothing -----
+    - name: Make the stand-in's restart fail, and put the reconciler back to the identifiers it wrote first
+      ansible.builtin.copy:
+        content: ok
+        dest: '{{ control_plane_verify_mode_file }}'
+        mode: '0644'
+
+    - name: Let the stand-in's restart fail
+      ansible.builtin.copy:
+        content: fail
+        dest: /var/tmp/fake-docker/restart_fail
+        mode: '0644'
+
+    - name: Apply the role when the identifiers change and the restart fails
+      ansible.builtin.include_tasks: tasks/run_role.yml
+
+    - name: Read what the stand-in recorded after the failed restart
+      ansible.builtin.include_tasks: tasks/read_state.yml
+
+    - name: Assert the identifiers were installed, the restart was attempted once and the run ended red
+      ansible.builtin.assert:
+        that:
+          - "'control_plane[identity-step]' in control_plane_case_problem"
+          - control_plane_case_restarts | length == 3
+        quiet: true
+        fail_msg: A failed restart was not recorded, or was not attempted once.
+
+    - name: Let the stand-in's restart succeed again
+      ansible.builtin.file:
+        path: /var/tmp/fake-docker/restart_fail
+        state: absent
+
+    - name: Apply the role again on the same identifiers after the failed restart
+      ansible.builtin.include_tasks: tasks/run_role.yml
+
+    - name: Read what the stand-in recorded after the retry
+      ansible.builtin.include_tasks: tasks/read_state.yml
+
+    - name: Assert the retry restarted both containers and ended clean
+      ansible.builtin.assert:
+        that:
+          - control_plane_case_problem == ''
+          - control_plane_case_restarts == [control_plane_verify_containers, control_plane_verify_containers, control_plane_verify_containers, control_plane_verify_containers]
+        quiet: true
+        fail_msg: The retry after a failed restart did not restart the portal and the console, or did not end clean.
+
+    - name: Apply the role once more on the same identifiers
+      ansible.builtin.include_tasks: tasks/run_role.yml
+
+    - name: Read what the stand-in recorded after the run that follows the retry
+      ansible.builtin.include_tasks: tasks/read_state.yml
+
+    - name: Assert the run after the retry restarted nothing
+      ansible.builtin.assert:
+        that:
+          - control_plane_case_problem == ''
+          - control_plane_case_restarts | length == 4
+        quiet: true
+        fail_msg: The run after a successful restart restarted the containers again.
+
     # ----- An identifiers file that names no tenant is refused when the installed one names one -----
     - name: Put the stand-in in the behaviour that writes identifiers naming no tenant
       ansible.builtin.copy:
@@ -295,8 +355,8 @@
           - "'1 tenant organisations' in control_plane_case_problem"
           - "'demo-tenant' not in control_plane_case_problem"
           - "'org-demo' not in control_plane_case_problem"
-          - control_plane_verify_outputs_after_empty.content | ansible.builtin.b64decode | ansible.builtin.from_json == control_plane_verify_new_outputs
-          - control_plane_case_restarts | length == 2
+          - control_plane_verify_outputs_after_empty.content | ansible.builtin.b64decode | ansible.builtin.from_json == control_plane_verify_expected_outputs
+          - control_plane_case_restarts | length == 4
           - not control_plane_case_stats.results[1].stat.exists
         quiet: true
         fail_msg: Identifiers that name no tenant were written, or restarted the containers, or were not refused by name.

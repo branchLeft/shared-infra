@@ -26,7 +26,9 @@ RUN = "Run the identity reconciler against the sign-in service on this host"
 DRIFT = "Refuse drift between the sign-in service and the committed configuration"
 FAILED = "Refuse a reconciler run that did not end clean"
 INSTALL = "Install the identifiers the stack reads"
-RESTART = "Restart the portal and the console on the identifiers, only when the file changed"
+RESTART = "Restart the portal and the console on the identifiers, when either started before the file changed"  # noqa: E501 - the name of the task, as the role file prints it
+STARTED = "Read the start time of the portal and the console (read only)"
+DUE = "Decide whether the portal or the console started before the identifiers file last changed"
 TENANTS = "Refuse identifiers that would drop a tenant the installed identifiers name"
 RECORD = "Record that the identity step did not complete, so the run ends red after the other roles"
 INCLUDE = "Run the identity reconciler"
@@ -81,6 +83,7 @@ QUIET = {
     CHECK_RUN,
     CHECK_IMAGE,
     *RECORD_WRITES,
+    STARTED,
 }
 
 
@@ -279,16 +282,22 @@ class DriftAndFailureTests(unittest.TestCase):
         )
         block = inner["block"]
         assert isinstance(block, list)  # noqa: S101
+        names = [task["name"] for task in block]
         # The clean outcome record is written after the restart, and is the last task of the apply.
-        self.assertEqual([block[-3]["name"], block[-2]["name"]], [INSTALL, RESTART])
-        self.assertEqual(block[-1]["name"], WRITE_CLEAN)
-        install = block[-3]["ansible.builtin.copy"]
+        self.assertEqual([block[-2]["name"], block[-1]["name"]], [RESTART, WRITE_CLEAN])
+        self.assertLess(names.index(INSTALL), names.index(STARTED))
+        self.assertLess(names.index(STARTED), names.index(DUE))
+        self.assertLess(names.index(DUE), names.index(RESTART))
+        install = next(task for task in block if task["name"] == INSTALL)["ansible.builtin.copy"]
         self.assertEqual(install["owner"], "root")
         self.assertEqual(str(install["group"]), "1000")
         self.assertEqual(install["mode"], "0640")
         self.assertIs(install["remote_src"], True)
         self.assertEqual(install["dest"], "{{ control_plane_identity_outputs_file }}")
-        self.assertEqual(block[-3]["register"], "control_plane_identity_installed")
+        self.assertEqual(
+            next(task for task in block if task["name"] == INSTALL)["register"],
+            "control_plane_identity_installed",
+        )
 
     def test_the_two_refusals_judge_the_drift_lines_and_the_exit_status(self) -> None:
         by_name = _by_name()
@@ -671,7 +680,19 @@ class KeepGoingTests(unittest.TestCase):
 
 
 class RestartTests(unittest.TestCase):
-    def test_the_restart_is_only_for_a_changed_file_and_names_the_two_containers(self) -> None:
+    def test_the_restart_is_due_when_a_container_started_before_the_file_last_changed(self) -> None:
+        by_name = _by_name()
+        started = by_name[STARTED]
+        self.assertIs(started["changed_when"], False)
+        self.assertIs(started["failed_when"], False)
+        self.assertEqual(started["ansible.builtin.command"]["argv"][:2], ["docker", "inspect"])
+        due = by_name[DUE]["ansible.builtin.set_fact"]
+        self.assertIn(
+            "control_plane_identity_started.rc != 0", due["control_plane_identity_restart_due"]
+        )
+        self.assertIn("< control_plane_identity_file_at", due["control_plane_identity_restart_due"])
+
+    def test_the_restart_is_only_for_a_due_restart_and_names_the_two_containers(self) -> None:
         restart = _by_name()[RESTART]
         self.assertEqual(
             _section(restart, "ansible.builtin.command")["argv"],
@@ -683,7 +704,7 @@ class RestartTests(unittest.TestCase):
             ],
         )
         self.assertEqual(
-            restart["when"], "control_plane_identity_installed is ansible.builtin.changed"
+            restart["when"], "control_plane_identity_restart_due | ansible.builtin.bool"
         )
         self.assertIs(restart["changed_when"], True)
 
