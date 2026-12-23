@@ -8364,6 +8364,22 @@ class TrialAndCertTests(unittest.TestCase):
                 self.assertIsNone(look._tenant_served_name(json.dumps(value)))
         self.assertIsNone(look._tenant_served_name("{not json"))
 
+    def test_a_hostile_sub_is_refused_and_the_name_check_refuses_it_on_its_own(self) -> None:
+        hostile = ["a.b", "a/b", "a&domain=x", "a\n", 'a"', "a b", "-a", "a-"]
+        for sub in hostile:
+            descriptor = {"kind": "tenant", "hostname": {"kind": "ours", "sub": sub}}
+            with self.subTest(sub=sub):
+                self.assertIsNone(look._tenant_served_name(json.dumps(descriptor)))
+        # With the label check taken out, the name check alone must refuse every sub that is not a
+        # hostname's characters. `a.b` is left out: a dot is a valid hostname character, so only the
+        # label check refuses it (a two-level tenant name), and that is asserted above.
+        permissive = re.compile(r"[\s\S]*")
+        with mock.patch.object(look, "EDGE_SUB", permissive):
+            for sub in (s for s in hostile if s != "a.b"):
+                descriptor = {"kind": "tenant", "hostname": {"kind": "ours", "sub": sub}}
+                with self.subTest(sub=sub, check="name only"):
+                    self.assertIsNone(look._tenant_served_name(json.dumps(descriptor)))
+
     def test_the_status_words_come_from_the_ask_endpoint_and_a_failed_connect_is_unreachable(
         self,
     ) -> None:
