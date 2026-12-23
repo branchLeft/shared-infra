@@ -842,6 +842,8 @@ def _context(check_mode: bool, enabled: bool, supported: bool) -> dict[str, obje
         "control_plane_identity_enabled": enabled,
         "control_plane_identity_check_supported": supported,
         "control_plane_identity_check_image": {"rc": 0},
+        # Set during the run. True here, so the table shows that a restart that is due still needs an apply.
+        "control_plane_identity_restart_due": True,
     }
 
 

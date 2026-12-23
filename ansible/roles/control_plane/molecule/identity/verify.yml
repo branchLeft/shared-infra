@@ -310,7 +310,9 @@
       ansible.builtin.assert:
         that:
           - control_plane_case_problem == ''
-          - control_plane_case_restarts == [control_plane_verify_containers, control_plane_verify_containers, control_plane_verify_containers, control_plane_verify_containers]
+          - >-
+            control_plane_case_restarts ==
+            [control_plane_verify_containers, control_plane_verify_containers, control_plane_verify_containers, control_plane_verify_containers]
         quiet: true
         fail_msg: The retry after a failed restart did not restart the portal and the console, or did not end clean.
 
