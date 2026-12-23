@@ -80,7 +80,7 @@ tenant compose with more than one `ghost-*` service. The caller chooses three:
 - `size`: `small`, `standard` or `large`, which the host maps to its own cpu, process and file caps
   (`SIZES`, the same numbers as the platform's renderer states).
 - `mail`: true or false, whether the Ghost joins the spool's network for this uid.
-- `environment`: 1 to 137 names and values (`MAX_ENVIRONMENT`, the size of `ENVIRONMENT_NAMES`).
+- `environment`: 1 to 139 names and values (`MAX_ENVIRONMENT`, the size of `ENVIRONMENT_NAMES`).
   A name is one the platform's renderer produces (the
   set `ENVIRONMENT_NAMES` in the program) and no other; any other name is `field-environment`. A value is a number, a boolean, text of printable ASCII with no `$` (so no compose
   reference), or `{"secret": "GHOST_NAME"}`, which the host writes as a reference to that key of
@@ -344,7 +344,9 @@ because they live in files a role change may not edit (`ansible/checks/`, `ansib
   `tests/unit/contract/tenant-entry.json` (this role may not import it, ANS-12). The unit tests hold
   `ENVIRONMENT_NAMES` and `SIZES` equal to that copy in both directions. When the platform's file
   changes, copy the new file over the old one and bring the program to it in the same change; never
-  edit the copy in place.
+  edit the copy in place. The file also names the controller's verbs (`entryVerbs`), the five exit
+  codes (`entryExitCodes`) and the status keys it reads (`entryStatusKeys`); the unit tests hold the
+  program to those too.
 - A bump of the ghost-platform pin moves the commit and the digest together, and the volume program
   at the new commit must still be the one `tenant_onboarding` pins, because the secrets program
   imports it.

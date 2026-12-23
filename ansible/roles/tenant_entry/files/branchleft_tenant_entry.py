@@ -96,6 +96,7 @@ ENV_KEY_PATTERN: Final = re.compile(r"\A[A-Za-z][A-Za-z0-9_]{0,99}\Z")
 ENVIRONMENT_NAMES: Final = frozenset(
     {
         "BRANCHLEFT_ALLOW_LOCAL_STORAGE",
+        "BRANCHLEFT_DEMO_SLUG",
         "VERDICT_HOST_INBOUND_PORT",
         "VERDICT_HOST_INBOUND_TLS",
         "adapters__sso__BreakGlassSSO__publicKey",
@@ -138,6 +139,7 @@ ENVIRONMENT_NAMES: Final = frozenset(
         "privacy__useGravatar",
         "privacy__useUpdateCheck",
         "security__allowWebhookInternalIPs",
+        "sendWelcomeEmail",
         "signupForm__url",
         "sodoSearch__styles",
         "sodoSearch__url",
