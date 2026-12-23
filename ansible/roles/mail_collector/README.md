@@ -109,14 +109,16 @@ also holds `identity`:
 | `slug`        | The host's name: lowercase letters, digits and hyphens, unique in the list               |
 | `kind`        | `demo` or `tenant`                                                                       |
 | `app_host_ip` | The private IPv4 address the collector dials (10/8, 172.16/12, 192.168/16)               |
-| `identity`    | `sites`. Required on a `tenant` host, which serves many sites under one parent domain; refused on a `demo` host |
+| `identity`    | `sites`: required on `tenant`, refused on `demo`                                         |
 
 For each entry the role writes `<slug>.json` (root's, `0644`) holding `slug`, `kind`, `appHostIp` and
 `expiresAt`, which is always `null`: a host leaves the drain list by leaving this list, not by a
 date. A tenant host's file also holds `mail`: `{"identity": {"kind": "sites", "parent": ...}}`. The
 parent is a constant in `vars/main.yml`, `sites.publicpress.co.uk`, the same zone the customer sites
 are named from (a unit test holds the two equal). An entry can never state a parent itself. A demo
-host's file is unchanged: four keys and no `mail`. Then it removes a descriptor of a host that has left the list, but only if the role wrote it.
+host's file is unchanged: four keys and no `mail`.
+
+Then it removes a descriptor of a host that has left the list, but only if the role wrote it.
 The role knows which it wrote from its record: one empty file for each descriptor, named for it, in
 `descriptors.owned` beside the descriptor directory (not in it, because the collector reads every
 `.json` name in that one). A file the record does not name is never removed, whatever it is called.
@@ -132,15 +134,16 @@ The role knows which it wrote from its record: one empty file for each descripto
   and a running collector then withholds every heartbeat ping, which is the alarm.
 - **No secret.** The argument spec refuses any key but the ones above, and the template names the
   fields it writes and never iterates the entry, so there is nowhere for a token or a password to
-  go. A `parent` or `mail` key in an entry is refused: the parent is never typed by hand. The address is the private one the estate already publishes in `addressPlan.ts`, or an alias
-  on ops1 when the path to the host is a tunnel.
-- **Refused before anything is written.** A key besides the three, a missing key, a slug that is not
-  a plain lowercase name (so a file name cannot climb out of the directory), a kind that is not
-  `demo` or `tenant`, an address that is not private IPv4, two entries with one slug, a tenant host
-  without `identity: sites` (it would be written and skipped by the collector without a word), a
-  demo host with `identity`, and a demo host while `mail_collector_demo_mail_domain` is empty each
-  stop the run with the directory as it
-  was. The message names the entry's place in the list, never a value.
+  go. A `parent` or `mail` key in an entry is refused: the parent is never typed by hand. The
+  address is the private one the estate already publishes in `addressPlan.ts`, or an alias on ops1
+  when the path to the host is a tunnel.
+- **Refused before anything is written.** A key the table above does not name, a missing key, a
+  slug that is not a plain lowercase name (so a file name cannot climb out of the directory), a kind
+  that is not `demo` or `tenant`, an address that is not private IPv4, two entries with one slug, a
+  tenant host without `identity: sites` (it would be written and skipped by the collector without a
+  word), a demo host with `identity`, and a demo host while `mail_collector_demo_mail_domain` is
+  empty each stop the run with the directory as it was. The message names the entry's place in the
+  list, never a value.
 - **Hand placement is left alone.** A descriptor put on ops1 by hand stays, and the collector drains
   it, because the collector reads whatever `.json` file it finds. The role neither lists nor removes
   it: put the host in the list, or remove the file yourself. A hand-placed file under a listed host's
