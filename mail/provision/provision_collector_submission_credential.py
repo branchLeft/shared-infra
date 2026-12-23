@@ -24,6 +24,12 @@ MAIN_DOMAIN = "branchleft.co.uk"
 # Each must already exist on the server (provision_sending_domain.py).
 COLLECTOR_SENDING_DOMAINS: tuple[str, ...] = ("trypublicpress.co.uk",)
 
+# The platform's own domain: never a sending domain. Its sub-name is the one
+# parent the collector may send as and sign for, under a single shared key.
+PLATFORM_DOMAIN = "publicpress.co.uk"
+COLLECTOR_PARENT_DOMAIN = "sites.publicpress.co.uk"
+PARENT_SELECTOR = "bl"
+
 # With mustMatchSender off for this account, its own address grants nothing.
 COLLECTOR_ACCOUNT_LOCAL = "collector"
 COLLECTOR_ACCOUNT_DOMAIN = "trypublicpress.co.uk"
@@ -49,9 +55,21 @@ DEFAULT_IS_SENDER_ALLOWED = (
 )
 DEFAULT_MAIL_STAGE_HOOK = "false"
 
+# SenderAuth.dkimSignDomain as shipped at the pinned version; the lab read it there.
+SHIPPED_SIGN_BRANCH = {
+    "if": "is_local_domain(sender_domain) && !is_empty(authenticated_as)",
+    "then": "sender_domain",
+}
+DEFAULT_DKIM_SIGN_DOMAIN = {"match": {"0": SHIPPED_SIGN_BRANCH}, "else": "false"}
+
 _LABEL = r"(?!-)[a-z0-9-]{1,63}(?<!-)"
 _DOMAIN_RE = re.compile(rf"^(?:{_LABEL}\.)+[a-z]{{2,63}}$")
 _LOCAL_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{0,63}$")
+# One term of a sender rule this script writes: `sender_domain == 'x'` or `ends_with(...)`.
+_PLAIN_NAME = r"[a-z0-9-]+(?:\.[a-z0-9-]+)+"
+_SENDER_TERM_RE = re.compile(
+    rf"sender_domain == '{_PLAIN_NAME}'|ends_with\(sender_domain, '\.{_PLAIN_NAME}'\)"
+)
 
 
 class Refused(Exception):
@@ -60,18 +78,28 @@ class Refused(Exception):
 
 def validate_sending_domains(domains: tuple[str, ...], main_domain: str = MAIN_DOMAIN) -> None:
     """Raises Refused unless every domain is a plain lower-case name outside
-    the main domain. The pattern also keeps a quote out of the expression."""
+    the main domain and the platform domain. The pattern also keeps a quote
+    out of the expression."""
     if not domains:
         raise Refused("no sending domains: the collector would be able to send as nothing")
     for domain in domains:
         if not _DOMAIN_RE.match(domain):
             raise Refused(f"{domain!r} is not a plain lower-case domain name")
-        if domain == main_domain or domain.endswith("." + main_domain):
-            raise Refused(
-                f"{domain!r} is the main domain or under it; the collector must never send as it"
-            )
+        for root in (main_domain, PLATFORM_DOMAIN):
+            if domain == root or domain.endswith("." + root):
+                raise Refused(
+                    f"{domain!r} is {root!r} or under it; the collector must never send as it"
+                )
     if len(set(domains)) != len(domains):
         raise Refused(f"duplicate sending domain in {domains!r}")
+
+
+def validate_parent_domain(name: str) -> str:
+    """Accepts exactly COLLECTOR_PARENT_DOMAIN. Signing and sending for every
+    name under it is granted by this one value, so nothing else is accepted."""
+    if name != COLLECTOR_PARENT_DOMAIN:
+        raise Refused(f"{name!r} is not the collector's parent domain {COLLECTOR_PARENT_DOMAIN!r}")
+    return name
 
 
 def collector_address(local: str = COLLECTOR_ACCOUNT_LOCAL, domain: str = COLLECTOR_ACCOUNT_DOMAIN) -> str:
@@ -84,17 +112,65 @@ def collector_condition(address: str) -> str:
     return f"authenticated_as == '{address}'"
 
 
-def sender_domain_check(domains: tuple[str, ...]) -> str:
+def sender_domain_check(domains: tuple[str, ...], parents: tuple[str, ...] = ()) -> str:
     # Stalwart's own isSenderAllowed default uses `||`, so it parses.
-    return " || ".join(f"sender_domain == '{domain}'" for domain in domains)
+    terms = [f"sender_domain == '{domain}'" for domain in domains]
+    for parent in parents:
+        terms += [f"sender_domain == '{parent}'", f"ends_with(sender_domain, '.{parent}')"]
+    return " || ".join(terms)
 
 
-def build_is_sender_allowed(address: str, domains: tuple[str, ...]) -> dict[str, Any]:
+def build_is_sender_allowed(
+    address: str, domains: tuple[str, ...], parents: tuple[str, ...] = ()
+) -> dict[str, Any]:
     validate_sending_domains(domains)
+    for parent in parents:
+        validate_parent_domain(parent)
     return {
-        "match": {"0": {"if": collector_condition(address), "then": sender_domain_check(domains)}},
+        "match": {
+            "0": {"if": collector_condition(address), "then": sender_domain_check(domains, parents)}
+        },
         "else": DEFAULT_IS_SENDER_ALLOWED,
     }
+
+
+def build_dkim_sign_domain(address: str, parent: str = COLLECTOR_PARENT_DOMAIN) -> dict[str, Any]:
+    """Signs mail from the collector for names under `parent` as `parent`
+    itself, under its one key. The shipped branch and else stay unchanged."""
+    validate_parent_domain(parent)
+    return {
+        "match": {
+            "0": {
+                "if": (
+                    f"authenticated_as == '{address}' && (sender_domain == '{parent}' "
+                    f"|| ends_with(sender_domain, '.{parent}'))"
+                ),
+                "then": f"'{parent}'",
+            },
+            "1": SHIPPED_SIGN_BRANCH,
+        },
+        "else": DEFAULT_DKIM_SIGN_DOMAIN["else"],
+    }
+
+
+def _is_our_sender_then(then: Any) -> bool:
+    """True only for a `||` list of this script's own two term forms."""
+    terms = [term.strip() for term in _normalise(then).split("||")]
+    return all(_SENDER_TERM_RE.fullmatch(term) for term in terms)
+
+
+def plan_dkim_sign_domain(current: Any, target: dict[str, Any]) -> dict[str, Any] | None:
+    """None if `current` is already this script's expression; `target` if it
+    is Stalwart's shipped one. Anything else, absent included, is Refused:
+    the signing rule is never written over a value this script does not know."""
+    if _same_expression(current, target):
+        return None
+    if _same_expression(current, DEFAULT_DKIM_SIGN_DOMAIN):
+        return target
+    raise Refused(
+        f"SenderAuth.dkimSignDomain holds a value this script did not write ({current!r}); "
+        "reconcile it by hand before re-running"
+    )
 
 
 def build_must_match_sender(address: str) -> dict[str, Any]:
@@ -150,6 +226,10 @@ def plan_expression(current: Any, target: dict[str, Any], default_else: str, nam
         is_default_else
         and len(current_matches) == 1
         and _normalise(current_matches[0].get("if", "")) == _normalise(target["match"]["0"]["if"])
+        and (
+            _normalise(current_matches[0].get("then", "")) == _normalise(target["match"]["0"]["then"])
+            or _is_our_sender_then(current_matches[0].get("then", ""))
+        )
     ):
         return target
     raise Refused(
@@ -208,6 +288,29 @@ def plan_credential(account_exists: bool, exists_remotely: bool, recorded_locall
 def _domain_ids(auth: tuple[str, str]) -> dict[str, str]:
     domains = configure_stalwart._jmap_call(auth, "x:Domain/get", {})["list"]
     return {domain["name"]: domain["id"] for domain in domains}
+
+
+def check_parent_key(parent_id: str | None, signatures: list[dict[str, Any]]) -> None:
+    """Refused unless the parent exists with exactly one active key, under
+    PARENT_SELECTOR. Two active keys would sign each message twice."""
+    hint = f"run provision_sending_domain.py {COLLECTOR_PARENT_DOMAIN} --dkim-only first"
+    if parent_id is None:
+        raise Refused(f"{COLLECTOR_PARENT_DOMAIN} does not exist here; {hint}")
+    active = [s for s in signatures if s.get("domainId") == parent_id and s.get("stage") == "active"]
+    if len(active) != 1:
+        raise Refused(
+            f"{COLLECTOR_PARENT_DOMAIN} has {len(active)} active DKIM key(s); exactly one is required "
+            f"(selector {PARENT_SELECTOR!r}); {hint}"
+        )
+    if active[0].get("selector") != PARENT_SELECTOR:
+        raise Refused(
+            f"{COLLECTOR_PARENT_DOMAIN}'s active key is under selector {active[0].get('selector')!r}, "
+            f"not {PARENT_SELECTOR!r}; {hint}"
+        )
+
+
+def _signatures(auth: tuple[str, str]) -> list[dict[str, Any]]:
+    return list(configure_stalwart._jmap_call(auth, "x:DkimSignature/get", {})["list"])
 
 
 def _find_account(auth: tuple[str, str], local: str, domain_id: str) -> str | None:
@@ -326,20 +429,29 @@ def main(argv: list[str] | None = None) -> int:
         return revoke()
     dry_run = "--dry-run" in args
     address = collector_address()
-    is_sender_allowed = build_is_sender_allowed(address, COLLECTOR_SENDING_DOMAINS)
+    is_sender_allowed = build_is_sender_allowed(
+        address, COLLECTOR_SENDING_DOMAINS, (COLLECTOR_PARENT_DOMAIN,)
+    )
     must_match_sender = build_must_match_sender(address)
+    dkim_sign_domain = build_dkim_sign_domain(address)
 
     auth = configure_stalwart._load_credentials()
 
     # Every read and every refusal happens before the first write.
     domain_ids = _domain_ids(auth)
-    missing = [d for d in (COLLECTOR_ACCOUNT_DOMAIN, *COLLECTOR_SENDING_DOMAINS) if d not in domain_ids]
+    missing = [
+        d for d in (COLLECTOR_ACCOUNT_DOMAIN, *COLLECTOR_SENDING_DOMAINS, COLLECTOR_PARENT_DOMAIN)
+        if d not in domain_ids
+    ]
     if missing:
         raise Refused(f"domain(s) {missing} do not exist here; run provision_sending_domain.py first")
+    check_parent_key(domain_ids[COLLECTOR_PARENT_DOMAIN], _signatures(auth))
 
+    sender_auth = _get_singleton(auth, "SenderAuth")
     mail_stage = _get_singleton(auth, "MtaStageMail")
     auth_stage = _get_singleton(auth, "MtaStageAuth")
     check_mail_stage_hooks(mail_stage)
+    sign_patch = plan_dkim_sign_domain(sender_auth.get("dkimSignDomain"), dkim_sign_domain)
     mail_patch = plan_expression(
         mail_stage.get("isSenderAllowed"), is_sender_allowed, DEFAULT_IS_SENDER_ALLOWED,
         "MtaStageMail.isSenderAllowed",
@@ -363,6 +475,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if dry_run:
         planned = [
+            *(["set SenderAuth.dkimSignDomain"] if sign_patch is not None else []),
             *(["set MtaStageMail.isSenderAllowed"] if mail_patch is not None else []),
             *(["set MtaStageAuth.mustMatchSender"] if auth_patch is not None else []),
             *([f"create the account {address}"] if account_id is None else []),
@@ -374,9 +487,13 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
-    # Domain restriction first, so the collector is never exempt from the
-    # exact-address check without already being held to its domains.
+    # Signing first, then the sender rule, then the exact-address relaxation:
+    # a name is accepted only once it is signed and held to its domains.
     changed = False
+    if sign_patch is not None:
+        _set_singleton(auth, "SenderAuth", {"dkimSignDomain": sign_patch})
+        print("provision_collector_submission_credential: set SenderAuth.dkimSignDomain")
+        changed = True
     if mail_patch is not None:
         _set_singleton(auth, "MtaStageMail", {"isSenderAllowed": mail_patch})
         print("provision_collector_submission_credential: set MtaStageMail.isSenderAllowed")
@@ -412,13 +529,20 @@ def main(argv: list[str] | None = None) -> int:
         print("provision_collector_submission_credential: credential already provisioned, no-op")
 
     # Proves storage, not enforcement: check_collector_sender_scope.py does that.
+    stored_sign = _get_singleton(auth, "SenderAuth").get("dkimSignDomain")
     stored_mail = _get_singleton(auth, "MtaStageMail").get("isSenderAllowed")
     stored_auth = _get_singleton(auth, "MtaStageAuth").get("mustMatchSender")
-    if not (_same_expression(stored_mail, is_sender_allowed) and _same_expression(stored_auth, must_match_sender)):
+    if not (
+        _same_expression(stored_sign, dkim_sign_domain)
+        and _same_expression(stored_mail, is_sender_allowed)
+        and _same_expression(stored_auth, must_match_sender)
+    ):
         raise RuntimeError("read-back does not match what was written; the sender scope is NOT in place")
+    domains = ", @".join((*COLLECTOR_SENDING_DOMAINS, COLLECTOR_PARENT_DOMAIN))
     print(
         "provision_collector_submission_credential: sender scope stored -- "
-        f"{address} may send as @{', @'.join(COLLECTOR_SENDING_DOMAINS)} only"
+        f"{address} may send as @{domains} only; mail for names under {COLLECTOR_PARENT_DOMAIN} "
+        f"is signed as {COLLECTOR_PARENT_DOMAIN}"
     )
     return 0
 
