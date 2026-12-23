@@ -1,5 +1,4 @@
 import { blockedPageErrorBlock } from '../edge/blockedPage';
-import { noSiteAnswerLines } from './noSitePage';
 import type { EdgePosture } from '../edge/posture';
 import {
   ACCESS_LOG,
@@ -18,6 +17,7 @@ import {
   uploadGuard,
   type Block,
 } from '../edge/render';
+import { noSiteAnswerLines } from './noSitePage';
 
 // Why: the tenant edge's names are data, never text in this repository. Pure strings,
 // spliced into the tenant Caddyfile. See render.md, "Tenant names are data".
