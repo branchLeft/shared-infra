@@ -871,6 +871,8 @@ class EdgeUpstreams:
 class UptimeSamples:
     """The independent uptime collector's sample files (`UPTIME_SAMPLES_DIR`): the count of samples
     in the last day, the number of endpoint files and the newest sample's time. Read to count."""
+
+
 class SpoolQueue:
     """The mail spool's queue: the count of recipients in each status, the age of the newest
     batch and the age of the oldest recipient not yet drained. One fixed file (`SPOOL_DB_PATH`),
@@ -1288,9 +1290,7 @@ DEMO_STATES: Final[tuple[str, ...]] = (
 )
 _DEMO_STATE_LIST_SQL: Final = ", ".join(f"'{state}'" for state in DEMO_STATES)
 _TRIAL_COUNT_SQL: Final = (
-    " || '|' || ".join(
-        f"count(*) FILTER (WHERE to_state = '{state}')" for state in DEMO_STATES
-    )
+    " || '|' || ".join(f"count(*) FILTER (WHERE to_state = '{state}')" for state in DEMO_STATES)
     + f" || '|' || count(*) FILTER (WHERE to_state NOT IN ({_DEMO_STATE_LIST_SQL}))"
 )
 PORTAL_TRIAL_STATES_QUERY: Final = (
@@ -6539,6 +6539,8 @@ def fmt_uptime_independent(out: Out, results: Sequence[Raw]) -> None:
         else datetime.fromtimestamp(int(newest), UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     )
     out.put("uptime_independent_newest", stamp)
+
+
 def fmt_mail_spool_queue(out: Out, results: Sequence[Raw]) -> None:
     """The mail spool's queue: the state word, and only when it is `ok` the count of recipients in
     each shim status, the count in any other status, the newest batch's age in whole minutes and
@@ -6561,9 +6563,9 @@ def fmt_mail_spool_queue(out: Out, results: Sequence[Raw]) -> None:
 
 _PORTAL_TRIAL_LINE: Final = re.compile(r"\d{1,9}(?:\|\d{1,9})*")
 _EDGE_CERT_LINE: Final = re.compile(
-    r"(served|unserved) (" + "|".join(re.escape(w) for w in _EDGE_CERT_WORDS + (
-        "no-served-name", "no-descriptor-dir"
-    )) + r")"
+    r"(served|unserved) ("
+    + "|".join(re.escape(w) for w in _EDGE_CERT_WORDS + ("no-served-name", "no-descriptor-dir"))
+    + r")"
 )
 
 
@@ -6572,8 +6574,10 @@ def fmt_portal_trial_states(out: Out, results: Sequence[Raw]) -> None:
     answer prints `portal_trials_status: unreadable` and no count, so it never reads as a zero."""
     answer = _single_answer(results[0])
     counts = answer.split("|") if answer is not None else []
-    if answer is None or _PORTAL_TRIAL_LINE.fullmatch(answer) is None or (
-        len(counts) != len(DEMO_STATES) + 1
+    if (
+        answer is None
+        or _PORTAL_TRIAL_LINE.fullmatch(answer) is None
+        or (len(counts) != len(DEMO_STATES) + 1)
     ):
         out.put("portal_trials_status", "unreadable")
         return

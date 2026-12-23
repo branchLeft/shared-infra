@@ -8271,6 +8271,8 @@ class MailSpoolQueueTests(unittest.TestCase):
             look.SPOOL_DB_PATH.endswith("/branchleft-mail-spool-data/_data/spool.sqlite")
         )
         self.assertIn("mail-spool-queue", look.CHECKS)
+
+
 class _RefusedConnection:
     """A stand-in connection whose request fails the way a refused connect does."""
 
