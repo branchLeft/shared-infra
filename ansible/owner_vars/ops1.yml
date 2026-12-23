@@ -123,3 +123,8 @@ health_collector_host_hosts:
 # them together. The host key is the delivery look demo1-ssh-host-key.
 broker_tunnel_client_demo1_address: '2.28.114.186'
 broker_tunnel_client_demo1_host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJDCYvp0Y4zUS8B8npr/KbVmhiC0DGziZt3NK0CsKyhx'
+#
+# The mail collector's image (the mail_collector role), pinned by digest: built, scanned and attested by
+# mail-collector-image.yml from ghost-platform main ccf50b19. The pin alone starts nothing: the collector
+# also needs a sending server (mail_collector_smtp_host) and a listed host, and neither is set here.
+mail_collector_image: 'ghcr.io/branchleft/mail-collector@sha256:fe5d8ae03a36463810dbccbed288a3301d46522d75a76ce52993502c90c46de1'
