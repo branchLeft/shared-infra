@@ -53,7 +53,7 @@ file is world-readable.
 ## Sealed values
 
 A value a host must receive is sealed on the owner's machine to the host's public key, committed as
-`files/sealed/ops1/<name>.age`, and listed in `host_age_identity_sealed`. Each entry states `name`, `src`
+`files/sealed/<host>/<name>.age`, and listed in `host_age_identity_sealed`. Each entry states `name`, `src`
 (the file under `files/`), `dest` (always `/etc/branchleft/sealed/<name>`), `owner`, `group` and `mode`,
 and only one of these pairs is allowed, read by one group at most:
 
@@ -62,11 +62,14 @@ and only one of these pairs is allowed, read by one group at most:
 | root, root, 0600                    | root only                       |
 | root, provisioning-controller, 0640 | root and the controller's group |
 
+`provisioning-controller` is for ops1 only: that group exists only there, and the tool refuses it for any other host.
+
 The first task refuses any entry outside this list before anything is copied.
 
-**Sealing (the owner's one command).** `ansible/tools/seal_host_value.py` is given the name and the
-access and nothing else; it never takes a typed or pasted key. It takes the recipient from the newest
-successful `host-look.yml` dispatch on `main` whose log has the line for host `ops1` and check
+**Sealing (the owner's one command).** `ansible/tools/seal_host_value.py` is given the host, the name and
+the access, and nothing else; it never takes a typed or pasted key. HOST is one of `ops1`, `db1`, `edge1`
+and `app1`, the four hosts whose playbook runs this role; any other host is refused. It takes the recipient
+from the newest successful `host-look.yml` dispatch on `main` whose log has the line for that HOST and check
 `host-age-key`. If that one run holds no single well-formed key it refuses, and never tries an older run.
 It shows the host, the run's link and time, and the key with its sha256, and reads the value only after
 the owner types `yes`. The value is read with echo off up to Ctrl-D, every byte kept, and goes to `age` on
@@ -75,10 +78,10 @@ empty value and an existing `.age` file. To replace a value on purpose the owner
 says which file and which previous ciphertext it replaced (rotate the credential at its source first;
 the old file stays in git history). The card is one line:
 
-    python3 ansible/tools/seal_host_value.py NAME ACCESS
+    python3 ansible/tools/seal_host_value.py HOST NAME ACCESS
 
-where ACCESS is `root` or `provisioning-controller`. Then the owner commits the new `.age` file under
-`files/sealed/ops1/` and adds its entry to `host_age_identity_sealed`.
+where ACCESS is `root` or `provisioning-controller` (ops1 only). Then the owner commits the new `.age` file
+under `files/sealed/<host>/` and adds its entry to `host_age_identity_sealed`.
 
 **The access word.** What is sealed is one line, `branchleft-sealed-v1 access=<word>`, then the value. The
 word is the entry's group, so a file sealed as `root` and listed with the controller's group (or the other

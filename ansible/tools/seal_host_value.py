@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Seal one value to ops1's age key, for the owner to commit under the host_age_identity role.
+"""Seal one value to a host's age key, for the owner to commit under the host_age_identity role.
 
 The owner runs one line:
 
-    python3 ansible/tools/seal_host_value.py NAME ACCESS [--replace]
+    python3 ansible/tools/seal_host_value.py HOST NAME ACCESS [--replace]
 
+HOST is one of ops1, db1, edge1 and app1: the hosts whose playbook runs the role. Nothing else.
 The recipient is never typed or pasted. The program takes it from the NEWEST successful run of
-host-look.yml on main (a dispatch) whose log has the line for host ops1 and the check host-age-key.
+host-look.yml on main (a dispatch) whose log has the line for HOST and the check host-age-key.
 If that run does not hold exactly one well-formed key it refuses; it never falls back to an older
 run. It shows the host, the run's link and time and the key's fingerprint, and reads the value only
 after the owner types yes. The value is read with echo off, up to Ctrl-D; every byte is kept. It
@@ -15,7 +16,8 @@ argument, log or message.
 
 The sealed bytes are one line stating the access word, then the value. The role refuses a file whose
 word differs from its entry's. Access is a closed list: `root` (root 0600) or
-`provisioning-controller` (root, that group, 0640).
+`provisioning-controller` (root, that group, 0640). `provisioning-controller` is for ops1 only: that
+group exists only there.
 
 A sealed file is never overwritten. `--replace` replaces one on purpose and says what it replaced.
 """
@@ -34,17 +36,14 @@ from pathlib import Path
 from typing import Final, NamedTuple, Protocol
 
 REPO_ROOT: Final = Path(__file__).resolve().parents[2]
-SEALED_DIR: Final = (
-    REPO_ROOT / "ansible" / "roles" / "host_age_identity" / "files" / "sealed" / "ops1"
-)
+SEALED_ROOT: Final = REPO_ROOT / "ansible" / "roles" / "host_age_identity" / "files" / "sealed"
 REPO: Final = "branchLeft/shared-infra"
-HOST: Final = "ops1"
+HOSTS: Final = ("ops1", "db1", "edge1", "app1")
 CHECK: Final = "host-age-key"
 WORKFLOW: Final = "host-look.yml"
 BRANCH: Final = "main"
 EVENT: Final = "workflow_dispatch"
 RUN_LIMIT: Final = "30"
-HEADER_LINE: Final = f"host-look host={HOST} check={CHECK} exit=0"
 STATUS_FIELD: Final = "host_age_public_status: "
 KEY_FIELD: Final = "host_age_public_key: "
 ENVELOPE_PREFIX: Final = "branchleft-sealed-v1 access="
@@ -59,6 +58,8 @@ ACCESS: Final[dict[str, tuple[str, str, str]]] = {
     "root": ("root", "root", "0600"),
     "provisioning-controller": ("root", "provisioning-controller", "0640"),
 }
+# The one host that has the provisioning-controller group.
+CONTROLLER_HOST: Final = "ops1"
 
 
 class RefusalError(Exception):
@@ -101,14 +102,44 @@ def check_name(name: str) -> str:
     return name
 
 
-def check_access(access: str) -> tuple[str, str, str]:
-    """Return the owner, group and mode for a closed access word, else refuse.
+def check_host(host: str) -> str:
+    """Return the host when it is one of the four, else refuse.
 
     Raises:
-        RefusalError: when the word is not on the list.
+        RefusalError: when the host is not on the list.
+    """
+    if host not in HOSTS:
+        message = f"host {host!r} is not one of {list(HOSTS)}"
+        raise RefusalError(message)
+    return host
+
+
+def header_line(host: str) -> str:
+    """The whole line that opens one host's host-age-key look in its log."""
+    return f"host-look host={host} check={CHECK} exit=0"
+
+
+def sealed_folder(host: str) -> Path:
+    """The folder a host's sealed files are written to: sealed/<host>/."""
+    return SEALED_ROOT / host
+
+
+def check_access(host: str, access: str) -> tuple[str, str, str]:
+    """Return the owner, group and mode for a closed access word, else refuse.
+
+    The provisioning-controller word is for the controller host only.
+
+    Raises:
+        RefusalError: when the word is not on the list, or is not allowed for this host.
     """
     if access not in ACCESS:
         message = f"access {access!r} is not one of {sorted(ACCESS)}"
+        raise RefusalError(message)
+    if access == "provisioning-controller" and host != CONTROLLER_HOST:
+        message = (
+            f"access 'provisioning-controller' is for {CONTROLLER_HOST} only; "
+            f"{host} has no such group"
+        )
         raise RefusalError(message)
     return ACCESS[access]
 
@@ -123,18 +154,19 @@ def log_texts(log: str) -> list[str]:
     return texts
 
 
-def keys_after_header(log: str) -> list[str] | None:
-    """The well-formed keys printed after the ops1 host-age-key header, or None without a header.
+def keys_after_header(log: str, host: str) -> list[str] | None:
+    """The well-formed keys printed after the host's host-age-key header, or None without one.
 
     Raises:
         RefusalError: when the log holds the header more than once.
     """
     texts = log_texts(log)
-    starts = [i for i, text in enumerate(texts) if text == HEADER_LINE]
+    line = header_line(host)
+    starts = [i for i, text in enumerate(texts) if text == line]
     if not starts:
         return None
     if len(starts) > 1:
-        message = f"the log holds the line {HEADER_LINE!r} {len(starts)} times"
+        message = f"the log holds the line {line!r} {len(starts)} times"
         raise RefusalError(message)
     keys: list[str] = []
     ok = False
@@ -153,12 +185,12 @@ def fingerprint(key: str) -> str:
     return hashlib.sha256(key.encode("ascii")).hexdigest()
 
 
-def newest_look(runs_json: str, fetch_log: Callable[[int], str]) -> Look:
-    """Return the key of the newest successful ops1 host-age-key look on main.
+def newest_look(runs_json: str, fetch_log: Callable[[int], str], host: str) -> Look:
+    """Return the key of the newest successful host-age-key look of this host on main.
 
-    Runs are taken newest first. A run whose log has no header line for ops1 and host-age-key is
-    not that look and is passed over. The first run that has one is the look: it must hold exactly
-    one well-formed key, and if it does not this refuses and never tries an older run.
+    Runs are taken newest first. A run whose log has no header line for this host and host-age-key
+    is not that look and is passed over. The first run that has one is the look: it must hold
+    exactly one well-formed key, and if it does not this refuses and never tries an older run.
 
     Raises:
         RefusalError: when that run holds no single well-formed key, or no run has the header.
@@ -172,17 +204,17 @@ def newest_look(runs_json: str, fetch_log: Callable[[int], str]) -> Look:
     ]
     runs.sort(key=lambda run: str(run["createdAt"]), reverse=True)
     for run in runs:
-        keys = keys_after_header(fetch_log(int(run["databaseId"])))
+        keys = keys_after_header(fetch_log(int(run["databaseId"])), host)
         if keys is None:
             continue
         if len(keys) != 1:
             message = (
-                f"the newest {HOST} {CHECK} look ({run['url']}) holds {len(keys)} well-formed "
+                f"the newest {host} {CHECK} look ({run['url']}) holds {len(keys)} well-formed "
                 "keys, not one; refusing, and not using an older run"
             )
             raise RefusalError(message)
         return Look(str(run["url"]), keys[0], str(run["createdAt"]))
-    message = f"no successful {WORKFLOW} dispatch on {BRANCH} looked at {HOST} for {CHECK}"
+    message = f"no successful {WORKFLOW} dispatch on {BRANCH} looked at {host} for {CHECK}"
     raise RefusalError(message)
 
 
@@ -278,6 +310,7 @@ def write_replacing(out: Path, data: bytes) -> None:
 
 
 def run(  # noqa: PLR0913
+    host: str,
     name: str,
     access: str,
     read: Callable[[], bytes],
@@ -287,17 +320,20 @@ def run(  # noqa: PLR0913
     runs_json: Callable[[], str] = fetch_runs,
     log_of: Callable[[int], str] = fetch_log,
     encrypt: Callable[[bytes, str], bytes] = encrypt,
-    sealed_dir: Path = SEALED_DIR,
+    sealed_dir: Path | None = None,
     say: Callable[[str], None] = print,
 ) -> str:
-    """Seal the value and return the message the owner sees.
+    """Seal the value for one host and return the message the owner sees.
 
     Raises:
-        RefusalError: before anything is written, with the reason.
+        RefusalError: before anything is written, with the reason. A refused host or access word
+            is refused before any log is fetched and before the value is read.
     """
+    check_host(host)
     check_name(name)
-    owner, group, mode = check_access(access)
-    out = sealed_dir / f"{name}.age"
+    owner, group, mode = check_access(host, access)
+    folder = sealed_dir if sealed_dir is not None else sealed_folder(host)
+    out = folder / f"{name}.age"
     old: bytes | None = out.read_bytes() if out.exists() else None
     if old is not None and not replace:
         message = (
@@ -309,9 +345,9 @@ def run(  # noqa: PLR0913
     if old is None and replace:
         message = f"nothing to replace: {out.name} does not exist; run without --replace"
         raise RefusalError(message)
-    look = newest_look(runs_json(), log_of)
+    look = newest_look(runs_json(), log_of, host)
     say(
-        f"host: {HOST}\ncheck: {CHECK} (workflow {WORKFLOW} on {BRANCH})\n"
+        f"host: {host}\ncheck: {CHECK} (workflow {WORKFLOW} on {BRANCH})\n"
         f"run: {look.url}\nrun time: {look.created}\n"
         f"key: {look.key}\nkey sha256: {fingerprint(look.key)}"
     )
@@ -329,7 +365,7 @@ def run(  # noqa: PLR0913
         )
         raise RefusalError(message)
     cipher = encrypt(envelope(access, value), look.key)
-    sealed_dir.mkdir(parents=True, exist_ok=True)
+    folder.mkdir(parents=True, exist_ok=True)
     if old is None:
         try:
             write_new(out, cipher)
@@ -344,7 +380,7 @@ def run(  # noqa: PLR0913
             f"{hashlib.sha256(old).hexdigest()[:16]}...)"
         )
     return (
-        f"sealed {len(value)} bytes for {HOST} as {name} ({owner}:{group} {mode}) {what}\n"
+        f"sealed {len(value)} bytes for {host} as {name} ({owner}:{group} {mode}) {what}\n"
         "commit that file and add its entry to host_age_identity_sealed."
     )
 
@@ -358,13 +394,16 @@ def explain_failure(error: subprocess.CalledProcessError) -> str:
 def main(argv: Sequence[str] | None = None) -> int:
     """Seal one value read from the terminal. Return the exit status."""
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n", maxsplit=1)[0])
+    parser.add_argument("host", choices=HOSTS)
     parser.add_argument("name")
     parser.add_argument("access", choices=sorted(ACCESS))
     parser.add_argument("--replace", action="store_true", help="replace an existing sealed file")
     args = parser.parse_args(argv)
 
     def confirm() -> bool:
-        sys.stderr.write(f"Type yes to seal {args.name} to this key (anything else stops): ")
+        sys.stderr.write(
+            f"Type yes to seal {args.name} to {args.host}'s key (anything else stops): "
+        )
         sys.stderr.flush()
         return sys.stdin.buffer.readline().strip() == b"yes"
 
@@ -378,6 +417,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         message = run(
+            args.host,
             args.name,
             args.access,
             read,
