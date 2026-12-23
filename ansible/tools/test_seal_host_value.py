@@ -10,11 +10,16 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import io
+import os
+import pty
+import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import termios
+import threading
 import unittest
 from collections.abc import Callable
 from pathlib import Path
@@ -470,20 +475,19 @@ class ReadValueTests(unittest.TestCase):
         events: list[str] = []
 
         def get(_fd: int) -> list[object]:
-            return [0, 0, 0, termios.ECHO, 0, 0, [b"\x00"] * 32]
+            return [0, 0, 0, termios.ECHO | termios.ICANON, 0, 0, [b"\x00"] * 32]
 
-        def put(_fd: int, _when: int, attrs: list[object]) -> None:
-            events.append("echo-on" if int(str(attrs[3])) & termios.ECHO else "echo-off")
+        def put(_fd: int, when: int, attrs: list[object]) -> None:
+            self.assertEqual(when, termios.TCSAFLUSH)
+            flags = int(str(attrs[3])) & (termios.ECHO | termios.ICANON)
+            self.assertIn(flags, (0, termios.ECHO | termios.ICANON))
+            events.append("echo-on" if flags else "echo-off")
 
-        def flush(_fd: int, _which: int) -> None:
-            events.append("flush")
-            pending.clear()
-
-        def read_one(_fd: int, _size: int) -> bytes:
-            if not pending:
-                return b""
-            chunk = bytes(pending[:1])
-            del pending[:1]
+        def read_one(_fd: int, size: int) -> bytes:
+            chunk = bytes(pending[:size])
+            del pending[:size]
+            if size > 1:
+                events.append("discard")
             return chunk
 
         def waiting(
@@ -499,7 +503,6 @@ class ReadValueTests(unittest.TestCase):
         with (
             mock.patch.object(termios, "tcgetattr", get),
             mock.patch.object(termios, "tcsetattr", put),
-            mock.patch.object(termios, "tcflush", flush),
             mock.patch("os.read", read_one),
             mock.patch("select.select", waiting),
         ):
@@ -519,20 +522,28 @@ class ReadValueTests(unittest.TestCase):
         events, _value, _error = self.read_terminal(b"x\n")
         self.assertLess(events.index("echo-off"), events.index("prompt"))
 
-    def test_a_two_line_paste_is_refused_and_flushed_before_echo_comes_back(self) -> None:
-        events, value, error = self.read_terminal(b"one\ntwo\n")
-        self.assertIsNone(value)
-        self.assertIn("more than one line", error)
-        self.assertLess(events.index("flush"), len(events) - 1)
-        self.assertEqual(events[-1], "echo-on")
-        self.assertLess(events.index("flush"), events.index("echo-on", events.index("prompt")))
+    def test_a_paste_of_two_lines_is_refused_and_thrown_away_before_echo_comes_back(self) -> None:
+        for paste in (b"one\ntwo\n", b"one\ntwo", b"\nSECRET", b"one\n\n"):
+            with self.subTest(paste=paste):
+                events, value, error = self.read_terminal(paste)
+                self.assertIsNone(value)
+                self.assertIn("more than one line", error)
+                self.assertEqual(events, ["echo-off", "prompt", "discard", "echo-on"])
+
+    def test_a_control_key_among_the_characters_is_refused(self) -> None:
+        for typed in (b"ab\x7fc\n", b"ab\x1b[D\n", b"ab\x04\n", b"ab\rc\n"):
+            with self.subTest(typed=typed):
+                _events, value, error = self.read_terminal(typed)
+                self.assertIsNone(value)
+                self.assertIn("control key", error)
+        _events, value, _error = self.read_terminal("tab\tand \u00a3\n".encode())
+        self.assertEqual(value, "tab\tand \u00a3".encode())
 
     def test_a_line_that_reaches_the_limit_is_refused_and_never_cut(self) -> None:
         events, value, error = self.read_terminal(b"x" * seal.LINE_LIMIT + b"\n")
         self.assertIsNone(value)
-        self.assertIn("too long", error)
-        self.assertEqual(events[-1], "echo-on")
-        self.assertIn("flush", events)
+        self.assertIn("bytes or more", error)
+        self.assertEqual(events[-2:], ["discard", "echo-on"])
 
     def test_a_line_just_under_the_limit_is_kept_whole(self) -> None:
         events, value, error = self.read_terminal(b"x" * (seal.LINE_LIMIT - 2) + b"\n")
@@ -560,6 +571,87 @@ class ReadValueTests(unittest.TestCase):
             value = seal.read_value(pipe, lambda: prompts.append("prompt"))
         self.assertEqual(value, b"whole\nvalue ")
         self.assertEqual(prompts, ["prompt"])
+
+
+class TerminalWindow(threading.Thread):
+    """The other end of a pseudo-terminal: it types, and reads the screen all the while.
+
+    A terminal whose screen nobody reads holds up the program, which then hangs instead of failing.
+    """
+
+    def __init__(self, master: int, typed: bytes) -> None:
+        super().__init__(daemon=True)
+        self.master, self.typed, self.screen = master, typed, b""
+        self.closing = threading.Event()
+        os.set_blocking(master, False)
+
+    def run(self) -> None:
+        while not self.closing.is_set():
+            can_read, can_write, _ = select.select(
+                [self.master], [self.master] if self.typed else [], [], 0.05
+            )
+            if can_read:
+                self.screen += os.read(self.master, 65536)
+            if can_write:
+                with contextlib.suppress(BlockingIOError):
+                    self.typed = self.typed[os.write(self.master, self.typed[:256]) :]
+
+
+class RealTerminalTests(unittest.TestCase):
+    """The same reading on a real pseudo-terminal: nothing typed is shown or left for the shell."""
+
+    def setUp(self) -> None:
+        # A reading that never ends must fail the test, not hold the whole run.
+        def too_long(_signal: int, _frame: object) -> None:
+            self.fail("the program still waits for input after 15 seconds")
+
+        before = signal.signal(signal.SIGALRM, too_long)
+        self.addCleanup(signal.signal, signal.SIGALRM, before)
+        self.addCleanup(signal.alarm, 0)
+
+    def type_and_read(self, typed: bytes) -> tuple[bytes | None, str, bytes, bytes]:
+        """Type at the prompt; return the value, the error, the screen and what is left."""
+        master, slave = pty.openpty()
+        window = TerminalWindow(master, typed)
+        terminal = mock.Mock()
+        terminal.isatty.return_value = True
+        terminal.fileno.return_value = slave
+        value: bytes | None = None
+        error = ""
+        before = termios.tcgetattr(slave)
+        signal.alarm(15)
+        try:
+            value = seal.read_value(terminal, window.start)
+        except seal.RefusalError as refusal:
+            error = str(refusal)
+        finally:
+            signal.alarm(0)
+            self.assertEqual(termios.tcgetattr(slave)[3], before[3])
+            # Look for leftovers key by key: line by line, a part without Enter would not be seen.
+            quiet = list(before)
+            quiet[3] = int(quiet[3]) & ~(termios.ECHO | termios.ICANON)
+            termios.tcsetattr(slave, termios.TCSANOW, quiet)
+            left = b""
+            while select.select([slave], [], [], 0.2)[0]:
+                left += os.read(slave, 65536)
+            window.closing.set()
+            window.join(5)
+            os.close(slave)
+            os.close(master)
+        return value, error, window.screen, left
+
+    def test_a_value_is_kept_whole_and_never_shown(self) -> None:
+        for value in (b'it\'s $HOME \\n "quoted"  ', b"x" * 5000):
+            with self.subTest(length=len(value)):
+                self.assertEqual(self.type_and_read(value + b"\n"), (value, "", b"", b""))
+
+    def test_no_part_of_a_refused_paste_is_shown_or_left_for_the_shell(self) -> None:
+        for paste in (b"one\nSECRET", b"\nSECRET", b"one\nSECRET\nthree\n", b"\n\nSECRET\n"):
+            with self.subTest(paste=paste):
+                value, error, screen, left = self.type_and_read(paste)
+                self.assertIsNone(value)
+                self.assertIn("more than one line", error)
+                self.assertEqual((screen, left), (b"", b""))
 
 
 class HostTests(Harness):

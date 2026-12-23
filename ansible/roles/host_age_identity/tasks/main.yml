@@ -10,22 +10,36 @@
 # Gated by the owner's per-host switch. With it false nothing below is included, so a playbook
 # that does not turn it on changes nothing on the host. Each host makes its own key pair here; the
 # private half never leaves the host, and only the public half is published.
-- name: Make the host's age identity and publish its public half
-  ansible.builtin.include_tasks: _identity.yml
+#
+# When a task here stops the play, the status file is removed first. It would describe an earlier run,
+# and a value that was to be replaced would still read `ok new`.
+- name: Make the identity and install the values sealed to it
   when: host_age_identity_enabled | bool
+  block:
+    - name: Make the host's age identity and publish its public half
+      ansible.builtin.include_tasks: _identity.yml
 
-- name: Decrypt the values sealed to this host, when there are any
-  ansible.builtin.include_tasks: _sealed.yml
-  when:
-    - host_age_identity_enabled | bool
-    - host_age_identity_sealed | length > 0
+    - name: Decrypt the values sealed to this host, when there are any
+      ansible.builtin.include_tasks: _sealed.yml
+      when: host_age_identity_sealed | length > 0
 
-# With no value listed, the status file of an earlier run would describe values that are gone.
-- name: Remove the status file when no sealed value is listed
-  ansible.builtin.file:
-    path: '{{ host_age_identity_status_file }}'
-    state: absent
-  when:
-    - host_age_identity_enabled | bool
-    - host_age_identity_sealed | length == 0
-    - not ansible_check_mode
+    # With no value listed, the status file of an earlier run would describe values that are gone.
+    - name: Remove the status file when no sealed value is listed
+      ansible.builtin.file:
+        path: '{{ host_age_identity_status_file }}'
+        state: absent
+      when:
+        - host_age_identity_sealed | length == 0
+        - not ansible_check_mode
+  rescue:
+    - name: Remove the status of an earlier run, since this one stopped
+      ansible.builtin.file:
+        path: '{{ host_age_identity_status_file }}'
+        state: absent
+      when: not ansible_check_mode
+
+    - name: Stop the play, as the task that failed asked
+      ansible.builtin.fail:
+        msg: >-
+          host_age_identity stopped at the task "{{ ansible_failed_task.name | default("unknown") }}" (its own
+          message is above). No status of the sealed values is kept.

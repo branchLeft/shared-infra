@@ -3,7 +3,7 @@
 
 The owner runs one line, with no login:
 
-    python3 ansible/tools/seal_host_value.py HOST NAME:ACCESS [NAME:ACCESS ...] [--replace]
+    python3 -I ansible/tools/seal_host_value.py HOST NAME:ACCESS [NAME:ACCESS ...] [--replace]
 
 HOST is one of ops1, db1, edge1 and app1: the hosts whose playbook runs the role. Nothing else.
 The recipient is the committed file ansible/roles/host_age_identity/files/sealed/HOST/recipient.pub
@@ -45,7 +45,7 @@ import sys
 import termios
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Final, NamedTuple, Protocol
+from typing import Any, Final, NamedTuple, Protocol
 
 REPO_ROOT: Final = Path(__file__).resolve().parents[2]
 SEALED_ROOT: Final = REPO_ROOT / "ansible" / "roles" / "host_age_identity" / "files" / "sealed"
@@ -65,8 +65,10 @@ ACCESS: Final[dict[str, tuple[str, str, str]]] = {
 }
 # The one host that has the provisioning-controller group.
 CONTROLLER_HOST: Final = "ops1"
-# A terminal in line mode cuts a line at this many bytes (macOS); a line that reaches it is refused.
-LINE_LIMIT: Final = 1024
+# The longest value taken from a terminal, far above any key or password; a longer one is refused.
+LINE_LIMIT: Final = 65536
+# A key that is not a character: Backspace, Escape (an arrow key) and the like. A tab is allowed.
+CONTROL_PATTERN: Final = re.compile(rb"[\x00-\x08\x0a-\x1f\x7f]")
 # How long to wait after a line for more input that a paste would already have sent.
 PASTE_WAIT_SECONDS: Final = 0.3
 
@@ -262,18 +264,22 @@ def more_waiting(fd: int) -> bool:
     return bool(ready)
 
 
+def discard_waiting(fd: int) -> None:
+    """Throw away input until none has come for PASTE_WAIT_SECONDS: the rest of a refused paste."""
+    while more_waiting(fd):
+        if not os.read(fd, 4096):
+            break
+
+
 def value_of_line(line: bytes, more: bool) -> bytes:
     """The value one terminal line holds, without its line end.
 
     Raises:
-        RefusalError: for a line that reaches LINE_LIMIT, a line with no Enter at its end, or a
-            paste (more input already waiting).
+        RefusalError: for a line that reaches LINE_LIMIT, a line with no Enter at its end, a paste
+            (more input already waiting), or a control key among the characters.
     """
     if len(line) >= LINE_LIMIT:
-        message = (
-            f"the value is too long for this way of typing it (a line of {LINE_LIMIT} bytes "
-            "or more); nothing was sealed"
-        )
+        message = f"the value has {LINE_LIMIT} bytes or more; nothing was sealed"
         raise RefusalError(message)
     if not line.endswith(b"\n"):
         message = "the value must end with Enter; nothing was sealed"
@@ -281,36 +287,55 @@ def value_of_line(line: bytes, more: bool) -> bytes:
     if more:
         message = "the paste had more than one line; nothing was sealed"
         raise RefusalError(message)
-    return line[:-1]
+    value = line[:-1]
+    if CONTROL_PATTERN.search(value):
+        message = (
+            "a control key (Backspace, an arrow) is among the characters, and it would be part of "
+            "the value; nothing was sealed. Run the program again and paste the value once"
+        )
+        raise RefusalError(message)
+    return value
+
+
+def key_by_key(saved: list[Any]) -> list[Any]:
+    """The terminal's settings with echo off and each key delivered at once, not line by line.
+
+    Line by line, a terminal hides the last part of a paste that does not end with Enter, and cuts
+    a long line. That hidden part would reach the shell, on the screen, when the program ends.
+    """
+    quiet = list(saved)
+    quiet[3] = int(quiet[3]) & ~(termios.ECHO | termios.ICANON)
+    control = list(quiet[6])
+    control[termios.VMIN], control[termios.VTIME] = 1, 0
+    quiet[6] = control
+    return quiet
 
 
 def read_value(stdin: Source, prompt: Callable[[], None]) -> bytes:
     """Read one value: on a terminal one line without its line end, typed with echo off.
 
     Echo goes off before the prompt is printed and comes back whatever happens. A refusal first
-    discards the waiting input, while echo is still off, so the rest of a secret is never shown.
+    throws away the waiting input, while echo is still off, and the settings come back with a flush
+    (TCSAFLUSH), so no part of a secret is shown or reaches the shell.
     Not a terminal: the prompt is printed and the whole input is read, every byte kept.
 
     Raises:
-        RefusalError: for a line that reaches LINE_LIMIT, a line with no Enter at its end, or a
-            paste of more than one line.
+        RefusalError: for what `value_of_line` refuses.
     """
     if not stdin.isatty():
         prompt()
         return stdin.read()
     fd = stdin.fileno()
     saved = termios.tcgetattr(fd)
-    quiet = list(saved)
-    quiet[3] = int(quiet[3]) & ~termios.ECHO
-    termios.tcsetattr(fd, termios.TCSADRAIN, quiet)
+    termios.tcsetattr(fd, termios.TCSAFLUSH, key_by_key(saved))
     try:
         prompt()
         return value_of_line(read_line(fd), more_waiting(fd))
     except RefusalError:
-        termios.tcflush(fd, termios.TCIFLUSH)
+        discard_waiting(fd)
         raise
     finally:
-        termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+        termios.tcsetattr(fd, termios.TCSAFLUSH, saved)
 
 
 def check_items(host: str, items: Sequence[Item], folder: Path, replace: bool) -> None:

@@ -247,36 +247,6 @@
           failed_when: host_age_identity_group_before.rc == 0
           when: not host_age_identity_orphan_marker.stat.exists
 
-        - name: Keep an ordinary account's eyes on every sealed destination while the role installs
-          ansible.builtin.copy:
-            dest: /tmp/host-age-watch.py
-            mode: '0644'
-            content: |
-              import os, sys, time
-              names = ["e2e-root", "e2e-ctl"]
-              end = time.time() + float(sys.argv[1])
-              seen = []
-              while time.time() < end:
-                  for name in names:
-                      try:
-                          with open("/etc/branchleft/sealed/" + name, "rb") as handle:
-                              if handle.read(1):
-                                  seen.append(name)
-                      except OSError:
-                          pass
-                  if seen:
-                      break
-              open("/tmp/watch.result", "w").write(",".join(seen) + "\n")
-
-        - name: Start the watcher as an ordinary account
-          ansible.builtin.command:
-            argv: [runuser, -u, nobody, --, python3, /tmp/host-age-watch.py, '25']
-          async: 60
-          poll: 0
-          register: host_age_identity_watch
-          changed_when: false
-          when: not host_age_identity_orphan_marker.stat.exists
-
         - name: Look for the files already placed, so a re-run seals nothing again
           ansible.builtin.stat:
             path: /root/repo/ansible/roles/host_age_identity/files/sealed/ops1/e2e-ctl.age
@@ -299,6 +269,7 @@
               - --screen
               - /root/seal-e2e/owner.screen
               - python3
+              - -I
               - /root/repo/ansible/tools/seal_host_value.py
               - ops1
               - e2e-root:root
@@ -445,6 +416,47 @@
             dest: '{{ host_age_identity_e2e_dir }}/e2e-line.age'
             flat: true
 
+        # The watcher starts just before the role installs, looks until it is told to stop, and says how it ended,
+        # so an empty result cannot come from a watcher that was already gone.
+        - name: Keep an ordinary account's eyes on every sealed destination while the role installs
+          ansible.builtin.copy:
+            dest: /tmp/host-age-watch.py
+            mode: '0644'
+            content: |
+              import os, time
+              names = ["e2e-root", "e2e-ctl", "e2e-line"]
+              end = time.time() + 300
+              seen, ended = [], "ran out of time"
+              open("/tmp/watch.started", "w").write("started\n")
+              while time.time() < end and not seen:
+                  for name in names:
+                      try:
+                          with open("/etc/branchleft/sealed/" + name, "rb") as handle:
+                              if handle.read(1):
+                                  seen.append(name)
+                      except OSError:
+                          pass
+                  if os.path.exists("/tmp/watch.stop"):
+                      ended = "told to stop"
+                      break
+              open("/tmp/watch.result", "w").write(ended + ":" + ",".join(seen) + "\n")
+          when: not host_age_identity_orphan_marker.stat.exists
+
+        - name: Start the watcher as an ordinary account
+          ansible.builtin.command:
+            argv: [runuser, -u, nobody, --, python3, /tmp/host-age-watch.py]
+          async: 330
+          poll: 0
+          register: host_age_identity_watch
+          changed_when: false
+          when: not host_age_identity_orphan_marker.stat.exists
+
+        - name: Wait until the watcher looks
+          ansible.builtin.wait_for:
+            path: /tmp/watch.started
+            timeout: 30
+          when: not host_age_identity_orphan_marker.stat.exists
+
         - name: Apply the role with the sealed values listed
           ansible.builtin.include_role:
             name: branchleft.host_age_identity
@@ -471,6 +483,13 @@
                 group: root
                 mode: '0600'
 
+        - name: Tell the watcher to stop, now that the role has installed the values
+          ansible.builtin.copy:
+            dest: /tmp/watch.stop
+            content: "stop\n"
+            mode: '0644'
+          when: not host_age_identity_orphan_marker.stat.exists
+
         # The one-line block must open to exactly the 56 bytes that were typed: the role installed them, no more, no less.
         - name: Look at the installed one-line value, by its size and sha256 only
           ansible.builtin.stat:
@@ -489,10 +508,19 @@
 
         # Each committed recipient the owner has made must be accepted by this container's age. The rehearsal seals
         # the fixed made-up text seal-rehearsal, so the armored block printed below is encrypted made-up text and
-        # safe to show. With no committed recipient the list is empty and nothing runs.
+        # safe to show. ops1's recipient is committed, so an empty list means the look itself is broken.
         - name: Look for the committed recipients
           ansible.builtin.set_fact:
-            host_age_identity_rehearsal_keys: '{{ lookup("ansible.builtin.fileglob", playbook_dir ~ "/../../files/sealed/*/recipient.pub", wantlist=true) }}'
+            host_age_identity_rehearsal_hosts: "{{ host_age_identity_rehearsal_hosts | default([]) + [item] }}"
+          loop: [ops1, db1, edge1, app1]
+          when: (playbook_dir ~ "/../../files/sealed/" ~ item ~ "/recipient.pub") is file
+
+        - name: Refuse a look that did not find ops1's committed recipient
+          ansible.builtin.assert:
+            that:
+              - "'ops1' in host_age_identity_rehearsal_hosts | default([])"
+            quiet: true
+            fail_msg: The scenario did not find the committed recipient of ops1.
 
         - name: Seal the rehearsal text to each committed recipient with the container's age
           ansible.builtin.command:
@@ -500,12 +528,10 @@
               - age
               - -a
               - -r
-              - '{{ lookup("ansible.builtin.file", item) | trim }}'
+              - '{{ lookup("ansible.builtin.file", playbook_dir ~ "/../../files/sealed/" ~ item ~ "/recipient.pub") | trim }}'
             stdin: "branchleft-sealed-v1 access=root\nseal-rehearsal"
             stdin_add_newline: false
-          loop: '{{ host_age_identity_rehearsal_keys }}'
-          loop_control:
-            label: '{{ item | basename }}'
+          loop: '{{ host_age_identity_rehearsal_hosts }}'
           register: host_age_identity_rehearsal
           changed_when: false
 
@@ -514,7 +540,7 @@
             msg: '{{ item.stdout_lines }}'
           loop: '{{ host_age_identity_rehearsal.results }}'
           loop_control:
-            label: '{{ item.item | basename }}'
+            label: '{{ item.item }}'
 
         - name: Wait for the watcher
           ansible.builtin.async_status:
@@ -534,9 +560,9 @@
         - name: Refuse any moment at which an ordinary account could read a value
           ansible.builtin.assert:
             that:
-              - (host_age_identity_watch_seen.content | b64decode | trim) == ''
+              - (host_age_identity_watch_seen.content | b64decode | trim) == 'told to stop:'
             quiet: true
-            fail_msg: An ordinary account read a sealed value while the role was installing it.
+            fail_msg: An ordinary account read a sealed value during the install, or the watcher did not last through it.
           when: not host_age_identity_orphan_marker.stat.exists
 
         - name: Look at the installed values and the staging folder
@@ -781,6 +807,13 @@
 
         # Case three: the age program is missing. The identity's first check stops the play before any value is
         # opened. The program is put back in the always section, so the next run has it again.
+        - name: Leave a status file, as an earlier good run would
+          ansible.builtin.copy:
+            dest: /etc/branchleft/sealed-status-no-age
+            content: "e2e-good ok new\n"
+            mode: '0644'
+          when: not host_age_identity_orphan_marker.stat.exists
+
         - name: Move the age program aside, so the first check finds no program
           ansible.builtin.command:
             argv: [mv, /usr/bin/age, /root/age.moved]
@@ -819,3 +852,15 @@
               - host_age_identity_age_refused | default(false) | bool
             quiet: true
             fail_msg: The role went on with the age program missing.
+
+        - name: Look for the status file of the run before the one that stopped
+          ansible.builtin.stat:
+            path: /etc/branchleft/sealed-status-no-age
+          register: host_age_identity_stopped_status
+
+        - name: Refuse a stopped run that left an earlier run's status behind
+          ansible.builtin.assert:
+            that:
+              - not host_age_identity_stopped_status.stat.exists
+            quiet: true
+            fail_msg: The role stopped and left a status file that describes an earlier run.

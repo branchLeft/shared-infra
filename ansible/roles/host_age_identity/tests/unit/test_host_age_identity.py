@@ -69,12 +69,16 @@ class SwitchTests(unittest.TestCase):
     def test_the_include_is_gated(self) -> None:
         document = load(MAIN)
         assert isinstance(document, list)
-        task = next(
-            t
-            for t in cast(list[Node], document)
-            if "Make the host's age identity" in str(t.get("name"))
-        )
-        self.assertEqual(task["when"], f"{SWITCH} | bool")
+        # The first task only sets the facts to "not judged"; everything else is in the gated block.
+        self.assertEqual(len(document), 2)
+        block = cast(Node, document[1])
+        self.assertEqual(block["when"], f"{SWITCH} | bool")
+        includes = [
+            t["ansible.builtin.include_tasks"]
+            for t in cast(list[Node], block["block"])
+            if "ansible.builtin.include_tasks" in t
+        ]
+        self.assertEqual(includes, ["_identity.yml", "_sealed.yml"])
 
 
 class IdentityTests(unittest.TestCase):
@@ -451,9 +455,24 @@ class SealedValueTests(unittest.TestCase):
     def test_the_status_is_removed_when_no_value_is_listed_and_not_in_check_mode(self) -> None:
         main = load(MAIN)
         assert isinstance(main, list)
-        removal = next(t for t in main if "Remove the status file" in str(t.get("name")))
-        self.assertIn("not ansible_check_mode", removal["when"])
-        self.assertIn("host_age_identity_sealed | length == 0", removal["when"])
+        removal = self._named(flatten(main), "Remove the status file when no sealed value")
+        self.assertIn("not ansible_check_mode", cast(list[str], removal["when"]))
+        self.assertIn("host_age_identity_sealed | length == 0", cast(list[str], removal["when"]))
+
+    def test_a_play_that_stops_removes_the_earlier_status_and_still_fails(self) -> None:
+        # Left behind, it would say `ok new` for a value this run was to replace.
+        main = load(MAIN)
+        assert isinstance(main, list)
+        rescue = cast(list[dict[str, object]], cast(dict[str, object], main[1])["rescue"])
+        self.assertEqual(len(rescue), 2)
+        removal = cast(dict[str, object], rescue[0]["ansible.builtin.file"])
+        self.assertEqual(removal["path"], "{{ host_age_identity_status_file }}")
+        self.assertEqual(removal["state"], "absent")
+        self.assertEqual(rescue[0]["when"], "not ansible_check_mode")
+        # Only the failed task's name is repeated: its result could hold more than a name.
+        failure = str(cast(dict[str, object], rescue[1]["ansible.builtin.fail"])["msg"])
+        self.assertIn("ansible_failed_task.name", failure)
+        self.assertNotIn("ansible_failed_result", failure)
 
     def test_nothing_is_written_in_check_mode(self) -> None:
         # Check mode: the whole decrypt block is skipped, the judging and status are inside it, and

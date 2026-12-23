@@ -107,6 +107,7 @@ LOCKOUT_PATHS = [
 # The service register and its checker: the register's `live` flag is the owner's declaration.
 REGISTER_PATHS = [
     "ansible/service_register.yml",
+    "ansible/tools/seal_host_value.py",
     "ansible/tools/service_register.py",
 ]
 
@@ -460,6 +461,12 @@ class CodeownersTests(unittest.TestCase):
         # Live mail is the owner's: every file under /mail/, the mx1 playbook and variables, and
         # the DNS directory, documents included.
         self.assert_owned(NEVER_LIST_PATHS)
+
+    def test_the_program_that_reads_the_owners_secrets_is_owned(self) -> None:
+        # A change to it could send a typed secret elsewhere, or seal it to another key.
+        self.assert_owned(["ansible/tools/seal_host_value.py"])
+        # The agent's half sees ciphertext only, so it stays with the reviewer App.
+        self.assert_unowned(["ansible/tools/sealed_files.py"])
 
     def test_the_service_register_and_its_checker_are_owned(self) -> None:
         self.assert_owned(REGISTER_PATHS)

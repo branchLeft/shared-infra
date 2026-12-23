@@ -69,7 +69,10 @@ The first task refuses any entry outside this list before anything is copied.
 **Sealing (the owner's one command).** The owner runs `ansible/tools/seal_host_value.py` on their own Mac.
 No login is needed, and `gh` is not used:
 
-    python3 ansible/tools/seal_host_value.py HOST NAME:ACCESS [NAME:ACCESS ...] [--replace]
+    python3 -I ansible/tools/seal_host_value.py HOST NAME:ACCESS [NAME:ACCESS ...] [--replace]
+
+It is run from a clean checkout of `main`. `-I` keeps python from loading any other file of the folder as one of
+its own modules. A change to the program needs the owner's approval (`.github/CODEOWNERS`).
 
 HOST is one of `ops1`, `db1`, `edge1` and `app1`, the four hosts whose playbook runs this role. ACCESS is
 `root` or `provisioning-controller` (ops1 only).
@@ -83,7 +86,8 @@ host, the key, its sha256 and the names, and asks for `yes` once.
 
 Each value is typed on its own line and ends when you press Enter. Nothing is echoed. After each value the
 program says how many characters it read, never the value. A paste of more than one line stops the run, and so
-does a line of 1024 bytes or more. Nothing is sealed in either case.
+does a control key such as Backspace among the characters. Nothing is sealed in either case, and the rest of the
+paste is thrown away, so it never reaches the screen or the shell.
 
 The program writes no file. When every value is sealed, it prints one block per value on standard output.
 Copy the whole text, from the first `SEALED` line to the last `END` line, into the card. An agent then runs
