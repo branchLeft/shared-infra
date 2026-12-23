@@ -73,7 +73,7 @@ environment where a later reader could find it.
 
 Bounded against what the lock actually wraps, not a round number: the
 guarded sequence runs `systemctl restart` on a `Type=oneshot` unit whose
-`TimeoutStartSec=600` (branchleft-compose@.service) makes that single call
+`TimeoutStartSec=600` (`branchleft-compose@.service`) makes that single call
 block for up to ten minutes on a legitimate slow pull-plus-health-wait, and
 a failed restart's rollback path runs a _second_ such restart under the
 same lock acquisition -- so a single ordinary (non-buggy) deploy that fails

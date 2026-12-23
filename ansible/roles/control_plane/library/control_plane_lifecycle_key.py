@@ -139,7 +139,7 @@ def _public_hex(seed: bytes) -> str:
     openssl = shutil.which("openssl")
     if openssl is None:
         raise KeyRefusedError("openssl-missing")
-    # The argument list is fixed, has no shell and carries no input from outside (S603).
+    # The argument list is fixed, has no shell and carries no input from outside.
     completed = subprocess.run(  # noqa: S603
         [openssl, "pkey", "-inform", "DER", "-pubout", "-outform", "DER"],
         input=PKCS8_PREFIX + seed,
