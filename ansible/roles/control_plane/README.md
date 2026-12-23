@@ -480,10 +480,11 @@ its host side in place; it does not build or pull its image.
   is refused by name, before anything is written: opening trials to the public is the owner's decision.
   With `listed`, the environment file names the program's three settings, and the list file
   (`/etc/branchleft/demo-lifecycle/arrival-accounts`, `demo-lifecycle:root 0400`, always present) holds the
-  owner's address. A missing or malformed address gives an empty list: nobody is mailed, and the play
-  does not stop. Off, the list is emptied on the next run, so the address does not stay in the file. The
-  page address (`control_plane_lifecycle_trial_page_url`) is empty until the owner confirms it, so
-  `listed` stops the worker at start, naming the variable and never its value.
+  owner's sealed address, and never an address given in the host's inputs. A missing or malformed sealed
+  address gives an empty list: nobody is mailed, and the play does not stop. Off, the list is emptied on
+  the next run, so the address does not stay in the file. The page address
+  (`control_plane_lifecycle_trial_page_url`) is `https://portal.publicpress.co.uk/`, so with `listed` real
+  mail goes to the one sealed address, with that page address in it.
 - **When the timer runs.** One expression, `control_plane_lifecycle_ready` in `vars/main.yml`: the
   three inputs are set and every file and directory in `control_plane_lifecycle_required_paths`
   exists (the signing key, the two copies, the estate file and the sink directory). Then the timer is

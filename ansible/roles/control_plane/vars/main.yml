@@ -554,12 +554,14 @@ control_plane_lifecycle_trial_page_url: https://portal.publicpress.co.uk/
 # switch is off, or the owner's address is not one plain address, it is empty and nobody is mailed.
 control_plane_lifecycle_arrival_list_file: '{{ control_plane_lifecycle_config_dir }}/arrival-accounts'
 control_plane_lifecycle_arrival_list_path: /run/lifecycle/arrival-accounts
-# The list's text: the owner's address and a line feed only when listed and the address is valid;
-# otherwise nothing. The owner's address is the only address the list can ever hold.
+# The list's text: the sealed owner address and a line feed only when listed and the sealed address is
+# valid; otherwise nothing. It reads the sealed fact alone, never the owner address the copy uses, so an
+# address given in the host's inputs can never reach the list. The task that writes it gives a string
+# even when this renders to nothing (see tasks/_demo_lifecycle_worker.yml).
 control_plane_lifecycle_arrival_list_text: |
   {% if control_plane_lifecycle_arrival_accounts == 'listed'
-        and (control_plane_lifecycle_owner_email | default('', true) | string) is match(control_plane_lifecycle_owner_email_pattern) -%}
-  {{ control_plane_lifecycle_owner_email }}
+        and (control_plane_lifecycle_sealed_owner_email | default('', true) | string) is match(control_plane_lifecycle_owner_email_pattern) -%}
+  {{ control_plane_lifecycle_sealed_owner_email }}
   {% endif -%}
 # The three settings the program reads, present only when listed. Appended to the environment file.
 control_plane_lifecycle_arrival_env_text: |

@@ -371,12 +371,20 @@
   no_log: true
   diff: false
 
-- name: Read the sealed owner address when the host's inputs give none
+# The sealed address, set fresh on every run from the sealed file alone. The trial mail list reads only
+# this fact, so an address given in the host's inputs can never reach the list.
+- name: Set the sealed owner address to empty before the sealed file is read
+  ansible.builtin.set_fact:
+    control_plane_lifecycle_sealed_owner_email: ''
+  no_log: true
+  diff: false
+
+# The sealed file is read whenever it is a regular file, also when the host's inputs give an address.
+- name: Read the sealed owner address when the sealed file is there
   ansible.builtin.slurp:
     src: '{{ control_plane_lifecycle_sealed_owner_email_file }}'
   register: control_plane_sealed_owner_email_raw
   when:
-    - (control_plane_lifecycle_owner_email | length) == 0
     - control_plane_sealed_owner_email_stat.stat.exists | default(false)
     - control_plane_sealed_owner_email_stat.stat.isreg | default(false)
   no_log: true
@@ -384,9 +392,8 @@
 
 - name: Take the sealed owner address only when it is one plain address
   ansible.builtin.set_fact:
-    control_plane_lifecycle_owner_email: "{{ control_plane_sealed_owner_email_raw.content | ansible.builtin.b64decode | ansible.builtin.trim }}"
+    control_plane_lifecycle_sealed_owner_email: "{{ control_plane_sealed_owner_email_raw.content | ansible.builtin.b64decode | ansible.builtin.trim }}"
   when:
-    - (control_plane_lifecycle_owner_email | length) == 0
     - control_plane_sealed_owner_email_raw.content is defined
     - >-
       (control_plane_sealed_owner_email_raw.content | ansible.builtin.b64decode | ansible.builtin.trim)
@@ -394,9 +401,19 @@
   no_log: true
   diff: false
 
+# The copy's owner address keeps the host's input first; the sealed address is used only when no input is given.
+- name: Take the sealed owner address for the worker when the host's inputs give none
+  ansible.builtin.set_fact:
+    control_plane_lifecycle_owner_email: "{{ control_plane_lifecycle_sealed_owner_email }}"
+  when:
+    - (control_plane_lifecycle_owner_email | length) == 0
+    - (control_plane_lifecycle_sealed_owner_email | length) > 0
+  no_log: true
+  diff: false
+
 - name: Say the sealed owner address was refused, never its value
   ansible.builtin.debug:
-    msg: the sealed owner address is not one plain address; the demo lifecycle worker stays off
+    msg: the sealed owner address is not one plain address and is not used
   when:
     - control_plane_sealed_owner_email_raw.content is defined
     - >-

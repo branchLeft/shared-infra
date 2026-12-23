@@ -2,19 +2,26 @@
 
 The switch decides whose trial mail may go to a real prospect address. It is off by default. When it
 is 'listed', the worker's environment file names the program's three settings, and a list file holds
-exactly the owner's address, or nothing when that address is not one plain address. 'everyone' is
-refused by name, before anything is written. A missing or malformed address never stops the play
-and never widens the list. No task that handles the address shows it.
+exactly the sealed owner address, or nothing when that address is not one plain address. The list
+never holds an address given in the host's inputs. 'everyone' is refused by name, before anything is
+written. A missing or malformed address never stops the play and never widens the list. No task that
+handles the address shows it.
 
-Each rule is proven by sabotage in the same run: the shipped text passes, then a copy with that one
-mechanism undone fails and the test names the mechanism.
+The texts are tested as written in vars/main.yml and tasks/, never as rendered with the shipped
+switch: a test of a rendered text would compare nothing. Each rule is proven by sabotage in the same
+run: the shipped text passes, then a copy with that one mechanism undone fails and names it.
 """
 
+import re
 import unittest
 from collections.abc import Mapping
 
+from ansible.parsing.dataloader import DataLoader
+from ansible.plugins.loader import init_plugin_loader
+from ansible.template import Templar, trust_as_template
 from sink_support import (
     MAIN_TASKS,
+    ROLE,
     _args,
     _environment,
     _mapping,
@@ -23,12 +30,20 @@ from sink_support import (
     _tasks,
     _text,
     _truth,
+    _written,
 )
 
 WORKER_TASKS = MAIN_TASKS.parent / "_demo_lifecycle_worker.yml"
 REFUSE_SWITCH = "Refuse a trial mail switch that is neither empty nor listed"
 LIST_TASK = "Write the trial mail list the worker reads, empty unless the switch is listed"
+ENV_TASK = "Write the demo lifecycle worker's environment file from its three inputs"
+SEALED_RESET = "Set the sealed owner address to empty before the sealed file is read"
+SEALED_READ = "Read the sealed owner address when the sealed file is there"
+SEALED_TAKE = "Take the sealed owner address only when it is one plain address"
+OWNER_INPUT = "Set the worker's owner address from the host's input, or empty when none is given"
+OWNER_COPY = "Take the sealed owner address for the worker when the host's inputs give none"
 OWNER = "owner@example.invalid"
+SEALED = "sealed@example.invalid"
 PAGE = "https://portal.example.invalid/trial"
 PROGRAM_NAMES = (
     "LIFECYCLE_ARRIVAL_ACCOUNTS",
@@ -36,10 +51,35 @@ PROGRAM_NAMES = (
     "LIFECYCLE_TRIAL_PAGE_URL",
 )
 LIST_PATH = "/run/lifecycle/arrival-accounts"
+# The variables and facts that hold the address or read it. A task naming one of them handles it.
+ADDRESS_NAMES = (
+    "demo_lifecycle_owner_email",
+    "control_plane_lifecycle_owner_email",
+    "control_plane_lifecycle_sealed_owner_email",
+    "control_plane_sealed_owner_email_raw",
+    "control_plane_lifecycle_arrival_list_text",
+)
+# The tasks that handle the address, by name. The sweep must find exactly these.
+HANDLING = {
+    OWNER_INPUT,
+    SEALED_RESET,
+    SEALED_READ,
+    SEALED_TAKE,
+    OWNER_COPY,
+    LIST_TASK,
+}
 
 
 def _render(text: str, context: Mapping[str, object]) -> str:
     return _environment().from_string(text).render(**context)
+
+
+def _ansible(text: str, values: Mapping[str, object]) -> object:
+    """Template one string with Ansible's own templating, as a task would, and return its value."""
+    init_plugin_loader()
+    loader = DataLoader()
+    loader.set_basedir(str(ROLE))
+    return Templar(loader=loader, variables=dict(values)).template(trust_as_template(text))
 
 
 def _switch_expression(text: str) -> str:
@@ -91,7 +131,7 @@ class SwitchTests(unittest.TestCase):
 
     def test_no_assert_refuses_a_listed_switch_because_of_the_address(self) -> None:
         # A missing or malformed address never stops the play: the only assert on the switch is the
-        # allowed-values one, and no assert reads the owner's address together with it.
+        # allowed-values one, and no assert reads the sealed address together with it.
         for task in _tasks(_text(MAIN_TASKS)):
             if "ansible.builtin.assert" not in task:
                 continue
@@ -102,7 +142,7 @@ class SwitchTests(unittest.TestCase):
 
 class ListTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.text = str(_resolved_vars()["control_plane_lifecycle_arrival_list_text"])
+        self.text = str(_written("control_plane_lifecycle_arrival_list_text"))
 
     def test_off_the_list_is_empty_even_with_a_good_address(self) -> None:
         self.assertEqual(
@@ -110,40 +150,57 @@ class ListTests(unittest.TestCase):
                 self.text,
                 {
                     "control_plane_lifecycle_arrival_accounts": "",
-                    "control_plane_lifecycle_owner_email": OWNER,
+                    "control_plane_lifecycle_sealed_owner_email": SEALED,
                 },
             ),
             "",
         )
 
-    def test_listed_with_the_owner_address_it_holds_that_address_alone(self) -> None:
+    def test_listed_with_the_sealed_address_it_holds_that_address_alone(self) -> None:
         rendered = _render(
             self.text,
             {
                 "control_plane_lifecycle_arrival_accounts": "listed",
-                "control_plane_lifecycle_owner_email": OWNER,
+                "control_plane_lifecycle_sealed_owner_email": SEALED,
             },
         )
-        self.assertEqual(rendered, f"{OWNER}\n")
-        self.assertEqual(rendered.splitlines(), [OWNER])
+        self.assertEqual(rendered, f"{SEALED}\n")
+        self.assertEqual(rendered.splitlines(), [SEALED])
 
-    def test_listed_with_no_or_a_malformed_address_holds_nothing(self) -> None:
-        for address in ("", "not an address", "owner@example.invalid; drop", "a b@example.invalid"):
+    def test_listed_with_no_or_a_malformed_sealed_address_holds_nothing(self) -> None:
+        for address in (
+            "",
+            "not an address",
+            "sealed@example.invalid; drop",
+            "a b@example.invalid",
+        ):
             with self.subTest(address_shape=len(address)):
                 rendered = _render(
                     self.text,
                     {
                         "control_plane_lifecycle_arrival_accounts": "listed",
-                        "control_plane_lifecycle_owner_email": address,
+                        "control_plane_lifecycle_sealed_owner_email": address,
                     },
                 )
                 self.assertEqual(rendered, "", "no address that is not one plain address is listed")
         rendered = _render(self.text, {"control_plane_lifecycle_arrival_accounts": "listed"})
         self.assertEqual(rendered, "", "an absent address holds nothing, and does not fail")
 
+    def test_the_list_reads_the_sealed_fact_and_never_the_copy_address(self) -> None:
+        # An address given in the host's inputs reaches the copy's fact, never the list's.
+        rendered = _render(
+            self.text,
+            {
+                "control_plane_lifecycle_arrival_accounts": "listed",
+                "control_plane_lifecycle_owner_email": OWNER,
+                "control_plane_lifecycle_sealed_owner_email": "",
+            },
+        )
+        self.assertEqual(rendered, "", "the input address must not be listed")
+
     def test_sabotage_a_malformed_address_is_listed_once_the_check_is_undone(self) -> None:
         check = (
-            " and (control_plane_lifecycle_owner_email | default('', true) | string)"
+            " and (control_plane_lifecycle_sealed_owner_email | default('', true) | string)"
             " is match(control_plane_lifecycle_owner_email_pattern)"
         )
         self.assertIn(check, self.text, "the sabotage must find the check")
@@ -152,16 +209,70 @@ class ListTests(unittest.TestCase):
             broken,
             {
                 "control_plane_lifecycle_arrival_accounts": "listed",
-                "control_plane_lifecycle_owner_email": "a b@example.invalid",
+                "control_plane_lifecycle_sealed_owner_email": "a b@example.invalid",
             },
         )
-        # Red mechanism: undone, a malformed address is written to the list.
+        # Red mechanism: undone, a malformed sealed address is written to the list.
         self.assertEqual(rendered, "a b@example.invalid\n")
+
+
+class ListContentTests(unittest.TestCase):
+    """The list task's content, templated by Ansible: it must be a string in every case."""
+
+    def setUp(self) -> None:
+        self.list_raw = str(_written("control_plane_lifecycle_arrival_list_text"))
+        self.pattern = str(_written("control_plane_lifecycle_owner_email_pattern"))
+        task = _named(_tasks(_text(WORKER_TASKS)))[LIST_TASK]
+        self.content = str(_args(task, "copy")["content"])
+
+    def _content(self, accounts: str, sealed: str) -> object:
+        list_text = _ansible(
+            self.list_raw,
+            {
+                "control_plane_lifecycle_arrival_accounts": accounts,
+                "control_plane_lifecycle_sealed_owner_email": sealed,
+                "control_plane_lifecycle_owner_email_pattern": self.pattern,
+            },
+        )
+        return _ansible(self.content, {"control_plane_lifecycle_arrival_list_text": list_text})
+
+    def _assert_string(self, value: object, case: str) -> None:
+        self.assertIsInstance(
+            value,
+            str,
+            f"{case}: the list content is {value!r}, not a string; "
+            "the default of control_plane_lifecycle_arrival_list_text is missing",
+        )
+
+    def test_off_the_content_is_an_empty_string(self) -> None:
+        value = self._content("", SEALED)
+        self._assert_string(value, "off")
+        self.assertEqual(value, "")
+
+    def test_listed_with_a_good_sealed_address_is_that_address_and_a_line_feed(self) -> None:
+        value = self._content("listed", SEALED)
+        self._assert_string(value, "listed with a good address")
+        self.assertEqual(value, f"{SEALED}\n")
+
+    def test_listed_with_no_sealed_address_is_an_empty_string(self) -> None:
+        value = self._content("listed", "")
+        self._assert_string(value, "listed with none")
+        self.assertEqual(value, "")
+
+    def test_listed_with_a_bad_sealed_address_is_an_empty_string(self) -> None:
+        value = self._content("listed", "a b@example.invalid")
+        self._assert_string(value, "listed with a bad address")
+        self.assertEqual(value, "")
+
+    def test_the_content_reads_the_list_text_through_the_default(self) -> None:
+        self.assertEqual(
+            self.content, '{{ control_plane_lifecycle_arrival_list_text | default("", true) }}'
+        )
 
 
 class EnvTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.text = str(_resolved_vars()["control_plane_lifecycle_arrival_env_text"])
+        self.text = str(_written("control_plane_lifecycle_arrival_env_text"))
 
     def test_off_the_environment_file_names_nothing_about_arrival(self) -> None:
         rendered = _render(self.text, {"control_plane_lifecycle_arrival_accounts": ""})
@@ -187,6 +298,26 @@ class EnvTests(unittest.TestCase):
         self.assertEqual(
             tuple(line.split("=", 1)[0] for line in rendered.splitlines()), PROGRAM_NAMES
         )
+
+    def test_off_the_environment_file_is_byte_for_byte_the_one_before_the_switch(self) -> None:
+        # Before the switch the file was the base text alone. Off, the joined file must equal it,
+        # as Ansible templates the copy's content: a None from the arrival text would break this.
+        base = "LIFECYCLE_BROKER_URL=http://10.0.0.1:18090\n"
+        arrival_off = _ansible(self.text, {"control_plane_lifecycle_arrival_accounts": ""})
+        content = str(_args(_named(_tasks(_text(WORKER_TASKS)))[ENV_TASK], "copy")["content"])
+        value = _ansible(
+            content,
+            {
+                "control_plane_lifecycle_env_text": base,
+                "control_plane_lifecycle_arrival_env_text": arrival_off,
+            },
+        )
+        self.assertIsInstance(
+            value,
+            str,
+            f"the env content is {value!r}, not a string; the arrival env text default is missing",
+        )
+        self.assertEqual(value, base)
 
     def test_listed_always_carries_an_https_page_address_the_program_takes(self) -> None:
         page = str(_resolved_vars()["control_plane_lifecycle_trial_page_url"])
@@ -248,9 +379,8 @@ class ListTaskTests(unittest.TestCase):
         self.assertIs(task["diff"], False)
         self.assertNotIn("register", task)
 
-    def test_the_list_is_written_from_the_list_text_alone(self) -> None:
+    def test_the_list_is_written_to_the_list_file(self) -> None:
         copy = _args(self.tasks[LIST_TASK], "copy")
-        self.assertEqual(copy["content"], "{{ control_plane_lifecycle_arrival_list_text }}")
         self.assertEqual(copy["dest"], "{{ control_plane_lifecycle_arrival_list_file }}")
 
     def test_sabotage_the_list_is_shown_once_its_no_log_is_undone(self) -> None:
@@ -265,19 +395,22 @@ class ListTaskTests(unittest.TestCase):
                 _named(_tasks(broken))[LIST_TASK]["no_log"], True, "the list task must not show it"
             )
 
-    def test_every_task_that_handles_the_address_keeps_no_log_and_no_diff(self) -> None:
+    def test_the_tasks_that_handle_the_address_are_exactly_the_named_ones(self) -> None:
+        # Found by what a task reads or writes: a name it uses, never a word in its title. Asserts
+        # and the debug line show no value and are left out.
+        found: dict[str, Mapping[str, object]] = {}
         for path in (MAIN_TASKS, WORKER_TASKS):
             for task in _tasks(_text(path)):
-                name = str(task.get("name"))
-                if "ansible.builtin.assert" in task:
-                    fail = str(_mapping(task["ansible.builtin.assert"]).get("fail_msg", ""))
-                    self.assertNotIn("{{", fail, name)
+                if "ansible.builtin.assert" in task or "ansible.builtin.debug" in task:
                     continue
-                if not any(key in str(task) for key in ("owner_email", "arrival", "sealed")):
-                    continue
-                with self.subTest(task=name):
-                    self.assertIs(task.get("no_log"), True, name)
-                    self.assertIs(task.get("diff"), False, name)
+                body = str({key: value for key, value in task.items() if key != "name"})
+                if any(re.search(rf"\b{name}\b", body) for name in ADDRESS_NAMES):
+                    found[str(task.get("name"))] = task
+        self.assertEqual(set(found), HANDLING)
+        for name, task in found.items():
+            with self.subTest(task=name):
+                self.assertIs(task.get("no_log"), True, name)
+                self.assertIs(task.get("diff"), False, name)
 
 
 if __name__ == "__main__":

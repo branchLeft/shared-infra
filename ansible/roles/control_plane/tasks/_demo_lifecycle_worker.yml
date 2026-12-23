@@ -152,7 +152,9 @@
 # logged. Docker reads the file as root.
 - name: Write the demo lifecycle worker's environment file from its three inputs
   ansible.builtin.copy:
-    content: '{{ control_plane_lifecycle_env_text }}{{ control_plane_lifecycle_arrival_env_text }}'
+    # The arrival text renders to nothing while the switch is off, and Ansible then gives None, not '': the
+    # default keeps the file byte for byte what it was before the switch existed.
+    content: '{{ control_plane_lifecycle_env_text }}{{ control_plane_lifecycle_arrival_env_text | default("", true) }}'
     dest: '{{ control_plane_lifecycle_env_file }}'
     owner: root
     group: root
@@ -208,7 +210,8 @@
 # never printed, never diffed, no result kept.
 - name: Write the trial mail list the worker reads, empty unless the switch is listed
   ansible.builtin.copy:
-    content: '{{ control_plane_lifecycle_arrival_list_text }}'
+    # Renders to nothing while the switch is off, which Ansible gives as None; the default makes it ''.
+    content: '{{ control_plane_lifecycle_arrival_list_text | default("", true) }}'
     dest: '{{ control_plane_lifecycle_arrival_list_file }}'
     owner: '{{ control_plane_lifecycle_account.name }}'
     group: '{{ control_plane_lifecycle_secret_copy_group }}'

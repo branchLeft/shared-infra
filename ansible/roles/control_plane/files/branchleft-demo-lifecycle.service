@@ -9,9 +9,10 @@
 # What the container is given, and nothing else:
 #  - the sink directory and its own state directory, read and write;
 #  - the database login address, the broker signing key, the estate description, the mail login and
-#    the trial mail list (the owner's address, or empty while the switch is off), each a single file, read only. The database login address and the mail login are the role's
-#    own copies, in /etc/branchleft/demo-lifecycle, owned by the worker's account and readable by
-#    it alone: the originals stay root-only and are never mounted. The signing key is put there by
+#    the trial mail list (the owner's sealed address, or empty while the switch is off), each a single
+#    file, read only. The database login address and the mail login are the role's own copies, in
+#    /etc/branchleft/demo-lifecycle, owned by the worker's account and readable by it alone: the
+#    originals stay root-only and are never mounted. The signing key is put there by
 #    the work that opens the tunnel to the broker, and the role neither makes nor changes it;
 #  - the public settings of the one environment file the role writes.
 # The broker's address in that file is a private address of this host, which a container on the

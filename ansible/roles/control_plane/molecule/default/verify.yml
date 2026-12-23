@@ -1829,6 +1829,26 @@
         control_plane_verify_estate_read: >-
           {{ control_plane_verify_lifecycle_files.results[1].content | ansible.builtin.b64decode | ansible.builtin.from_json }}
 
+    # The trial mail switch ships off, so the list file is present and empty, and the environment file
+    # names none of the three arrival settings.
+    - name: Read the trial mail list the worker reads
+      ansible.builtin.slurp:
+        src: /etc/branchleft/demo-lifecycle/arrival-accounts
+      register: control_plane_verify_arrival_list
+      no_log: true
+
+    - name: Assert the trial mail list is present and empty while the switch is off
+      ansible.builtin.assert:
+        that:
+          - control_plane_verify_arrival_list.content is defined
+          - (control_plane_verify_arrival_list.content | ansible.builtin.b64decode) == ''
+          - >-
+            (control_plane_verify_lifecycle_files.results[0].content | ansible.builtin.b64decode)
+            is not search('LIFECYCLE_ARRIVAL|LIFECYCLE_TRIAL_PAGE_URL')
+        quiet: true
+        fail_msg: The trial mail list is not empty, or the environment file names an arrival setting, while the switch is off.
+      no_log: true
+
     - name: Run the role with a loopback broker address
       block:
         - name: Apply the role with the tunnel's loopback address, which a container cannot reach
