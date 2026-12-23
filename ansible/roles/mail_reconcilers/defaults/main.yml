@@ -9,3 +9,5 @@ mail_reconcilers_sites_key_enabled: false
 mail_reconcilers_collector_enabled: false
 # Makes the delivery report mailbox outcomes@ on each return-path domain when it is absent; runs after the sites_key switch.
 mail_reconcilers_return_path_enabled: false
+# The zone the sites DKIM record is compared with: the checkout's copy, read on the controller.
+mail_reconcilers_zone_file: '{{ role_path }}/../../../hetzner/dns/publicpress.co.uk.json'

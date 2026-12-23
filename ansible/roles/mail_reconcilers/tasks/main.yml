@@ -108,3 +108,10 @@
 - name: Run the collector, when the collector switch is on
   ansible.builtin.import_tasks: _collector.yml
   when: mail_reconcilers_step == '' and not ansible_check_mode and mail_reconcilers_collector_enabled
+
+# The last task of the role, in a plan and in a real run: the zone's record for the sites key against
+# the key on this mail server. It reads the checkout and changes nothing, and it comes last so that a
+# wrong record never stops the rest of the role (_sites_key_zone_record.yml).
+- name: Compare the sites DKIM record in the zone's code with the key on this mail server
+  ansible.builtin.import_tasks: _sites_key_zone_record.yml
+  when: mail_reconcilers_step == ''

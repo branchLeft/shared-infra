@@ -64,7 +64,9 @@
       sites_refused: 'REFUSED: the sites_key program did not answer'
       unreachable: 'provision_sending_domain: could not reach the Stalwart API'
     # The sites_key key the stand-in answers with, and the one line a run prints for it.
-    verify_sites_public: THROWAWAYPUBLICHALF0123456789abcdefABCDEF
+    verify_sites_public: MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyHE2D0GDrHJ/7lX0qIhpjijWRDQW8KCpGCIRzxXcv8UGaXl3YGS6fC0wSa/QZIm+FohDlPyoDUdkPCq5TQ+cMa0iikQXgwZ0CVDn1mS1x5dc7ESc09HqvLLG1fiRqiqsVtg+R9hKP1kwK72yUpu6s+OzP1yNy7F0dXpfStCpkXEI/MTGpRRcpUeVpZqAcVq4w5s+0v+YaRRoKQBJdIFnvApVoEytxTlMkZ1P86v5t5HQVbt4guX4WqT4UX1fLSnVkITS/vkIGhbmkifTsxqOUFjp4Fi3z5yIUgPqpD7ESTRZ6QYPXnx6mHl4/0JF0OASHIvtRkeTj1da50MM3av9gwIDAQAB
+    verify_sites_ssh: 'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQDIcTYPQYOscn/uVfSoiGmOKNZENBbwoKkYIhHPFdy/xQZpeXdgZLp8LTBJr9Bkib4WiEOU/KgNR2Q8KrlND5wxrSKKRBeDBnQJUOfWZLXHl1zsRJzT0eq8ssbV+JGqKqxW2D5H2Eo/WTArvbJSm7qz47M/XI3LsXR1el9K0KmRcQj8xMalFFylR5WlmoBxWrjDmz7S/5hpFGgpAEl0gWe8ClWgTK3FOUyRnU/zq/m3kdBVu3iC5fhapPhRfV8tKdWQhNL++QgaFuaSJ9OzGo5QWOngWLfPnIhSA+qkPsRJNFnpBg9efHqYeXj/QkXQ4BIci+1GR5OPV1rnQwzdq/2D'
+    verify_sites_value: 'v=DKIM1; k=rsa; h=sha256; p={{ verify_sites_public }}'
     verify_sites_line: 'bl._domainkey.sites.publicpress.co.uk. 3600 IN TXT'
     # Cases: tag (or tags), the step and credential sent with -e, and what to expect.
     verify_guard_cases:
@@ -787,3 +789,151 @@
               - mail_reconcilers_verify_log_scan.rc == 1
             quiet: true
             fail_msg: A throwaway secret is in the log of the run, so a task that handles it is missing no_log.
+
+    # 6c. The public half of the sites key reaches one file, root 0444, holding only the ssh line; a file
+    # changed by hand is put right; the zone's record is compared last: absent passes, the same passes,
+    # and a different value refuses in words with the record left as it was.
+    - name: The sites public half and the zone check
+      when: verify_sections | length == 0 or 'sites' in verify_sections
+      block:
+        - name: Reset with no domain, and run a plain apply with sites_key on and the real zone
+          ansible.builtin.include_tasks: tasks/reset.yml
+          vars:
+            reset_files: '{{ verify_file_sets.admin }}'
+            reset_state: '{{ verify_states.none }}'
+
+        - name: Remove any public half left by an earlier case
+          ansible.builtin.file:
+            path: /etc/branchleft/mail-sending/sites-dkim.pub
+            state: absent
+
+        - name: Run a plain apply with sites_key on, which writes the public half
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: sites_key on, public half written
+            plain_extra: { mail_reconcilers_sites_key_enabled: true, mail_reconcilers_collector_enabled: false }
+
+        - name: Look at the public half the run wrote
+          ansible.builtin.stat:
+            path: /etc/branchleft/mail-sending/sites-dkim.pub
+            get_checksum: false
+          register: mail_reconcilers_verify_public_stat
+
+        - name: Read the public half the run wrote
+          ansible.builtin.slurp:
+            src: /etc/branchleft/mail-sending/sites-dkim.pub
+          register: mail_reconcilers_verify_public_file
+          no_log: true
+
+        - name: Assert the file is root 0444 and holds exactly the one ssh line, and the run printed the DNS line
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - mail_reconcilers_verify_public_stat.stat.exists
+              - mail_reconcilers_verify_public_stat.stat.isreg
+              - mail_reconcilers_verify_public_stat.stat.mode == '0444'
+              - mail_reconcilers_verify_public_stat.stat.pw_name == 'root'
+              - (mail_reconcilers_verify_public_file.content | ansible.builtin.b64decode) == verify_sites_ssh ~ "\n"
+              - "'PRIVATE KEY' not in (mail_reconcilers_verify_public_file.content | ansible.builtin.b64decode)"
+              - verify_sites_line in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)
+            quiet: true
+            fail_msg: The public half of the sites key is not the one ssh line, root 0444, or the run did not print the DNS line.
+          no_log: true
+
+        - name: Change the public half by hand, so it is drift
+          ansible.builtin.copy:
+            content: "ssh-rsa AAAAtampered\n"
+            dest: /etc/branchleft/mail-sending/sites-dkim.pub
+            owner: root
+            group: root
+            mode: '0644'
+
+        - name: Run a plain apply with sites_key on, which puts the public half right
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: sites_key on, public half changed by hand
+            plain_extra: { mail_reconcilers_sites_key_enabled: true, mail_reconcilers_collector_enabled: false }
+
+        - name: Read the public half again, after the run put it right
+          ansible.builtin.slurp:
+            src: /etc/branchleft/mail-sending/sites-dkim.pub
+          register: mail_reconcilers_verify_public_fixed
+          no_log: true
+
+        - name: Look at the mode of the public half after the run put it right
+          ansible.builtin.stat:
+            path: /etc/branchleft/mail-sending/sites-dkim.pub
+            get_checksum: false
+          register: mail_reconcilers_verify_public_fixed_stat
+
+        - name: Assert the run put the one ssh line back at 0444
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - (mail_reconcilers_verify_public_fixed.content | ansible.builtin.b64decode) == verify_sites_ssh ~ "\n"
+              - mail_reconcilers_verify_public_fixed_stat.stat.mode == '0444'
+            quiet: true
+            fail_msg: A file changed by hand was not put right by the next plain apply.
+          no_log: true
+
+        # The three cases of the zone's record. Each case runs a plain apply with its own zone file.
+        - name: Make the zone file that has no sites record
+          ansible.builtin.copy:
+            content: '{"rrsets": []}'
+            dest: /var/tmp/zone-absent.json
+            mode: '0644'
+
+        - name: Run a plain apply with that zone
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: zone with no sites record
+            plain_extra: { mail_reconcilers_sites_key_enabled: true, mail_reconcilers_collector_enabled: false, mail_reconcilers_zone_file: /var/tmp/zone-absent.json }
+
+        - name: Assert an absent zone record passes and says it is not published yet
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - "'not published yet' in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)"
+            quiet: true
+            fail_msg: An absent sites record in the zone's code did not pass as not published yet.
+
+        - name: Make the zone file whose sites record is the key on this server, split as the zone form splits it
+          ansible.builtin.copy:
+            content: "{{ {'rrsets': [{'name': 'bl._domainkey.sites', 'type': 'TXT', 'ttl': 3600, 'values': ['\"' ~ verify_sites_value[:255] ~ '\" \"' ~ verify_sites_value[255:] ~ '\"']}]} | to_nice_json }}"
+            dest: /var/tmp/zone-same.json
+            mode: '0644'
+
+        - name: Run a plain apply with that zone
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: zone with the same sites record
+            plain_extra: { mail_reconcilers_sites_key_enabled: true, mail_reconcilers_collector_enabled: false, mail_reconcilers_zone_file: /var/tmp/zone-same.json }
+
+        - name: Assert the same record passes and says the zone publishes the key
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - "'publishes the key this mail server shows' in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)"
+            quiet: true
+            fail_msg: The same sites record in the zone's code did not pass.
+
+        - name: Make the zone file whose sites record differs from the key on this server
+          ansible.builtin.copy:
+            content: '{"rrsets": [{"name": "bl._domainkey.sites", "type": "TXT", "ttl": 3600, "values": ["\"v=DKIM1; k=rsa; h=sha256; p=OLDKEY\""]}]}'
+            dest: /var/tmp/zone-different.json
+            mode: '0644'
+
+        - name: Run a plain apply with that zone
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: zone with a different sites record
+            plain_extra: { mail_reconcilers_sites_key_enabled: true, mail_reconcilers_collector_enabled: false, mail_reconcilers_zone_file: /var/tmp/zone-different.json }
+
+        - name: Assert a different record refuses in words, after the rest of the role ran
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc != 0
+              - "'REFUSED: the DNS record for the sites signing key in the zone' in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)"
+              - (mail_reconcilers_verify_public_fixed.content | ansible.builtin.b64decode) == verify_sites_ssh ~ "\n"
+            quiet: true
+            fail_msg: A different sites record in the zone's code did not refuse in words, or the refusal changed the public half.

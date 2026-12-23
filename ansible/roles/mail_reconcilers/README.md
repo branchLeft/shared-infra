@@ -26,7 +26,10 @@ programs are placed:
   and selector held in `vars/main.yml`, with `--dkim-only --json`. It makes the domain and its one
   DKIM key if they are absent, and a second run makes no write and reports no change. It prints
   one line on every run, starting `DNS LINE TO PUBLISH: `, the record in zone form for the owner to
-  copy. The private half never leaves Stalwart.
+  copy. The private half never leaves Stalwart. The same run writes the public half, as one `ssh-rsa`
+  line, to `/etc/branchleft/mail-sending/sites-dkim.pub` (root, mode 0444). A changed or absent file
+  is put right by the next approved apply; in a plan it shows as a change and is not written.
+  The zone check (below) reads that key from the program's answer, not from the file.
 - `mail_reconcilers_collector_enabled` runs the collector's dry run and then its real run, as the
   `collector` step does.
 - `mail_reconcilers_return_path_enabled` runs `provision_mailboxes.py --return-path-only`, which makes
@@ -73,6 +76,8 @@ loosen them.
 ## What it changes on a host
 
 - `/root/mail-provision` and the twenty programs, on every plain apply.
+- `/etc/branchleft/mail-sending/sites-dkim.pub`, the public half of the sites key, when the sites
+  switch is on (see The switches). Nothing else in the role writes it.
 - A step changes what its program changes through Stalwart's API; the programs write
   `/root/.stalwart-service-credentials` and `/root/.stalwart-mailbox-credentials`, which the role
   checks and never reads. `configure` and `collector` restart Stalwart when they change
@@ -114,8 +119,10 @@ under `check_mode: false`, and starts the real run only if the dry run exited 0 
 `sender scope stored`. The collector reports changed only when its real run prints a line that
 reports a write (`set `, `created the account`, `created the credential`); the pattern is in
 `vars/main.yml`, and a repeat run reports no change. The sites switch refuses unless the answer
-is JSON with exactly the program's four keys, the constant domain and selector, a boolean
-`changed`, and one record whose name, type and whole value are the closed ones. Every task that runs a program has `no_log: true`; on failure a separate
+is JSON with exactly the program's five keys (the fifth, `ssh_public_key`, is the public half as
+one `ssh-rsa` line), the constant domain and selector, a boolean `changed`, and one record whose
+name, type and whole value are the closed ones. The public half is written only after those checks
+pass, and only if the line is exactly 372 characters of an RSA-2048 key with exponent 65537. Every task that runs a program has `no_log: true`; on failure a separate
 task shows only output lines matching a closed refusal pattern, cut to 200 characters. The
 programs echo an API error body on failure; that line matches nothing and is withheld.
 
@@ -140,6 +147,15 @@ that logs every request, so a case can say a refusal made zero calls, and a stan
 The stand-in reports bootstrap mode while its `bootstrap` file exists, so the refusal case runs
 `configure` against a server in that state and counts one call, the read of the account.
 Throwaway secrets are searched for in every request's output and in the whole run's log.
+
+## The zone check
+
+The last task of a plan and of a real run compares the sites DKIM TXT record in the zone's code
+(`hetzner/dns/publicpress.co.uk.json` in the checkout, `mail_reconcilers_zone_file`) with the key
+this mail server shows. No record in the zone is reported as not published yet, and changes nothing.
+A record that differs refuses the run, after every other task, with a message that names the fix.
+It reads only the checkout on the controller. A run with the sites switch off has no key to compare,
+and says so.
 
 ## How it is delivered
 

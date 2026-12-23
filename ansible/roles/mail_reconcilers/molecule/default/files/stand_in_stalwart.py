@@ -23,7 +23,7 @@ SECRET = f"{HOME}/secret"
 SENT_KEY = f"{HOME}/sent-key"
 
 # The public half every created DKIM key is answered with: a fixed throwaway, not a key.
-THROWAWAY_PUBLIC_KEY = "THROWAWAYPUBLICHALF0123456789abcdefABCDEF"
+THROWAWAY_PUBLIC_KEY = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyHE2D0GDrHJ/7lX0qIhpjijWRDQW8KCpGCIRzxXcv8UGaXl3YGS6fC0wSa/QZIm+FohDlPyoDUdkPCq5TQ+cMa0iikQXgwZ0CVDn1mS1x5dc7ESc09HqvLLG1fiRqiqsVtg+R9hKP1kwK72yUpu6s+OzP1yNy7F0dXpfStCpkXEI/MTGpRRcpUeVpZqAcVq4w5s+0v+YaRRoKQBJdIFnvApVoEytxTlMkZ1P86v5t5HQVbt4guX4WqT4UX1fLSnVkITS/vkIGhbmkifTsxqOUFjp4Fi3z5yIUgPqpD7ESTRZ6QYPXnx6mHl4/0JF0OASHIvtRkeTj1da50MM3av9gwIDAQAB"  # a public key made for this test; its private half was discarded
 
 
 def read(path: str) -> str:

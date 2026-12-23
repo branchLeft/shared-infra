@@ -11,6 +11,9 @@ Each fails when the text it reads changes, so a sabotaged copy of the role goes 
 import fnmatch
 import json
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from typing import cast
@@ -658,6 +661,7 @@ def _answer(**changes: object) -> dict[str, object]:
         "records": [
             {"name": "bl._domainkey.sites.publicpress.co.uk", "type": "TXT", "value": GOOD_VALUE}
         ],
+        "ssh_public_key": "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ" + "A" * 342,
     }
     answer.update(changes)
     return answer
@@ -1060,6 +1064,177 @@ def _module_task(file: str, module: str) -> Task:
     if len(found) != 1:
         raise AssertionError(f"{len(found)} {module} tasks in {file}")
     return found[0]
+
+
+FAKE_SSH_LINE = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ" + "A" * 342
+SITES_ZONE_NAME = "bl._domainkey.sites"
+
+
+def _sites_context(stdout: str, rc: int = 0) -> dict[str, object]:
+    constants = _vars()
+    return {
+        "mail_reconcilers_run": {"rc": rc, "stdout": stdout},
+        "mail_reconcilers_sites_key_domain": constants["mail_reconcilers_sites_key_domain"],
+        "mail_reconcilers_sites_key_selector": constants["mail_reconcilers_sites_key_selector"],
+        "mail_reconcilers_sites_key_record_name": constants["mail_reconcilers_sites_key_record_name"],
+        "mail_reconcilers_sites_key_value_pattern": constants["mail_reconcilers_sites_key_value_pattern"],
+        "mail_reconcilers_sites_key_public_pattern": constants["mail_reconcilers_sites_key_public_pattern"],
+    }
+
+
+def _when(task: Task) -> list[str]:
+    """Return the conditions of a task's when, as a list."""
+    value = task.get("when", [])
+    return [value] if isinstance(value, str) else [str(v) for v in cast(list[object], value)]
+
+
+def _ssh_keys(bits: int, count: int) -> list[str]:
+    """Return `count` public lines made at run time by ssh-keygen, for a key of the given size."""
+    lines: list[str] = []
+    with tempfile.TemporaryDirectory() as tmp:
+        for i in range(count):
+            path = Path(tmp) / f"key{bits}-{i}.pem"
+            subprocess.run(
+                ["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", f"rsa_keygen_bits:{bits}", "-out", str(path)],
+                check=True,
+                capture_output=True,
+            )
+            path.chmod(0o600)
+            done = subprocess.run(["ssh-keygen", "-y", "-f", str(path)], check=True, capture_output=True, text=True)
+            lines.append(done.stdout.strip())
+    return lines
+
+
+class PublicHalfTests(unittest.TestCase):
+    """The public half of the sites key reaches a file once, checked as one ssh line, and the zone's
+    record is compared last. Only the public half is named here: nothing private is read by the role."""
+
+    def test_the_answer_check_names_the_public_key_with_the_other_four_fields(self) -> None:
+        conditions = _that(_assert_named("_sites_key_answer.yml", "Refuse a sites_key answer that"))
+        with_key = json.dumps(_answer(ssh_public_key=FAKE_SSH_LINE))
+        self.assertTrue(_ansible_holds(conditions, **_sites_context(with_key)))
+        self.assertFalse(_ansible_holds(conditions, **_sites_context(json.dumps(_answer()))))
+        extra = json.dumps({**_answer(ssh_public_key=FAKE_SSH_LINE), "private": "x"})
+        self.assertFalse(_ansible_holds(conditions, **_sites_context(extra)))
+
+    @unittest.skipUnless(shutil.which("ssh-keygen") and shutil.which("openssl"), "ssh-keygen or openssl missing")
+    def test_the_pattern_passes_a_2048_bit_key_line_and_refuses_every_other_shape(self) -> None:
+        pattern = str(_vars()["mail_reconcilers_sites_key_public_pattern"])
+        for line in _ssh_keys(2048, 3):
+            self.assertIsNotNone(re.match(pattern, line), line)
+        for line in _ssh_keys(1024, 1) + _ssh_keys(4096, 1):
+            self.assertIsNone(re.match(pattern, line), line[:40])
+        good = _ssh_keys(2048, 1)[0]
+        for bad in (
+            good + " operator@host",
+            good + "\n",
+            good[:-1],
+            good + "A",
+            good.replace("ssh-rsa ", "ssh-ed25519 "),
+            good[:-2] + "==",
+            "-----BEGIN PRIVATE KEY-----",
+        ):
+            self.assertIsNone(re.match(pattern, bad), bad[-20:])
+
+    def test_the_public_file_is_checked_before_it_is_written_and_is_root_0444(self) -> None:
+        tasks = _tasks("_sites_key_public.yml")
+        modules = [_module(t) for t in tasks]
+        self.assertEqual(modules, ["file", "assert", "copy"])
+        directory, check, write = tasks
+        self.assertEqual(directory["ansible.builtin.file"]["mode"], "0755")
+        self.assertEqual(directory["ansible.builtin.file"]["state"], "directory")
+        self.assertEqual(directory["ansible.builtin.file"]["owner"], "root")
+        copy = write["ansible.builtin.copy"]
+        self.assertEqual(copy["mode"], "0444")
+        self.assertEqual(copy["owner"], "root")
+        self.assertEqual(copy["group"], "root")
+        self.assertEqual(copy["dest"], "{{ mail_reconcilers_sites_key_public_file }}")
+        self.assertEqual(copy["content"], "{{ (mail_reconcilers_run.stdout | from_json).ssh_public_key }}\n")
+        self.assertIs(write.get("no_log"), True)
+        self.assertIs(check.get("no_log"), True)
+        self.assertIs(directory.get("no_log", False), False)
+
+    @unittest.skipUnless(shutil.which("ssh-keygen") and shutil.which("openssl"), "ssh-keygen or openssl missing")
+    def test_the_check_before_the_write_holds_for_a_real_line_only(self) -> None:
+        check = _assert_named("_sites_key_public.yml", "Refuse a sites public key")
+        conditions = _that(check)
+        good = json.dumps(_answer(ssh_public_key=_ssh_keys(2048, 1)[0]))
+        self.assertTrue(_ansible_holds(conditions, **_sites_context(good)))
+        bad = json.dumps(_answer(ssh_public_key=_ssh_keys(4096, 1)[0]))
+        self.assertFalse(_ansible_holds(conditions, **_sites_context(bad)))
+
+    def test_the_public_file_task_is_reached_by_the_answer_for_both_the_plan_and_the_real_run(self) -> None:
+        last = _tasks("_sites_key_answer.yml")[-1]
+        self.assertEqual(last.get("ansible.builtin.import_tasks"), "_sites_key_public.yml")
+
+    def test_the_public_file_and_its_directory_are_the_fixed_constants(self) -> None:
+        constants = _vars()
+        self.assertEqual(constants["mail_reconcilers_sites_key_public_dir"], "/etc/branchleft/mail-sending")
+        self.assertEqual(
+            constants["mail_reconcilers_sites_key_public_file"],
+            "/etc/branchleft/mail-sending/sites-dkim.pub",
+        )
+
+    def test_the_zone_check_is_the_last_task_of_the_role_in_file_order(self) -> None:
+        main = _tasks("main.yml")
+        imports = [str(t.get("ansible.builtin.import_tasks", "")) for t in main]
+        self.assertEqual(imports[-1], "_sites_key_zone_record.yml")
+        collector = max(i for i, name in enumerate(imports) if name == "_collector.yml")
+        self.assertLess(imports.index("_sites_key.yml"), collector)
+        self.assertEqual(main[-1].get("when"), "mail_reconcilers_step == ''")
+
+    def test_the_zone_check_only_reads_and_refuses_in_words(self) -> None:
+        tasks = _tasks("_sites_key_zone_record.yml")
+        self.assertLessEqual({_module(t) for t in tasks}, {"set_fact", "debug", "fail"})
+        refusals = [t for t in tasks if _module(t) == "fail"]
+        self.assertEqual(len(refusals), 1)
+        self.assertIn(
+            "REFUSED: the DNS record for the sites signing key in the zone's code is not the key on this "
+            "mail server. Correct the record from the public key this mail server shows.",
+            str(refusals[0]["ansible.builtin.fail"]["msg"]),
+        )
+
+    def test_the_zone_refusal_fires_only_for_a_published_value_that_differs(self) -> None:
+        refusal = next(t for t in _tasks("_sites_key_zone_record.yml") if _module(t) == "fail")
+        conditions = _when(refusal)
+        record = {"name": SITES_ZONE_NAME, "type": "TXT", "value": "v=DKIM1; k=rsa; p=GOOD"}
+        self.assertTrue(
+            _holds(conditions, mail_reconcilers_sites_key_record=record, mail_reconcilers_zone_sites_values=["v=DKIM1; k=rsa; p=OLD"])
+        )
+        self.assertFalse(
+            _holds(conditions, mail_reconcilers_sites_key_record=record, mail_reconcilers_zone_sites_values=[])
+        )
+        self.assertFalse(
+            _holds(conditions, mail_reconcilers_sites_key_record=record, mail_reconcilers_zone_sites_values=["v=DKIM1; k=rsa; p=GOOD"])
+        )
+
+    def test_the_not_published_line_is_said_only_for_no_record_with_a_key(self) -> None:
+        notice = next(
+            t for t in _tasks("_sites_key_zone_record.yml")
+            if _module(t) == "debug" and "not published yet" in str(t["ansible.builtin.debug"]["msg"])
+        )
+        conditions = _when(notice)
+        record = {"name": SITES_ZONE_NAME, "type": "TXT", "value": "v=DKIM1; k=rsa; p=GOOD"}
+        self.assertTrue(_holds(conditions, mail_reconcilers_sites_key_record=record, mail_reconcilers_zone_sites_values=[]))
+        self.assertFalse(
+            _holds(conditions, mail_reconcilers_sites_key_record=record, mail_reconcilers_zone_sites_values=["x"])
+        )
+
+    def test_the_zone_file_default_is_the_real_zone_in_the_checkout(self) -> None:
+        defaults = _load(ROLE / "defaults" / "main.yml")
+        self.assertEqual(
+            cast(dict[str, object], defaults)["mail_reconcilers_zone_file"],
+            "{{ role_path }}/../../../hetzner/dns/publicpress.co.uk.json",
+        )
+        self.assertTrue((ROLE / "../../../hetzner/dns/publicpress.co.uk.json").resolve().is_file())
+
+    def test_the_zone_name_is_the_record_name_without_the_zone_suffix(self) -> None:
+        constants = _vars()
+        self.assertEqual(constants["mail_reconcilers_sites_key_zone_name"], SITES_ZONE_NAME)
+        self.assertEqual(
+            str(constants["mail_reconcilers_sites_key_record_name"]),
+            SITES_ZONE_NAME + ".publicpress.co.uk",
+        )
 
 
 if __name__ == "__main__":

@@ -1,0 +1,40 @@
+---
+# The last check of the role: the sites DKIM record in the zone's code, against the key this mail
+# server shows. It reads the checkout on the controller and changes nothing. No record yet is not an
+# error. A record that differs is refused in words, after every other task of the role has run.
+
+- name: Read the zone's code for the sites DKIM record
+  ansible.builtin.set_fact:
+    mail_reconcilers_zone_text: "{{ lookup('ansible.builtin.file', mail_reconcilers_zone_file) }}"
+
+# Each TXT value is quoted strings that DNS joins, so they are joined the same way before comparing.
+- name: Hold the values the zone publishes for the sites DKIM name, each joined from its strings
+  ansible.builtin.set_fact:
+    mail_reconcilers_zone_sites_values: >-
+      {{ (mail_reconcilers_zone_text | from_json).rrsets
+         | selectattr('name', 'equalto', mail_reconcilers_sites_key_zone_name)
+         | selectattr('type', 'equalto', 'TXT')
+         | map(attribute='values') | flatten
+         | map('regex_findall', '"([^"]*)"') | map('join', '') | list }}
+
+- name: Say that the zone does not publish the sites DKIM record yet
+  ansible.builtin.debug:
+    msg: 'sites DKIM record: not published yet in the zone''s code. Nothing is changed.'
+  when: mail_reconcilers_sites_key_record is defined and mail_reconcilers_zone_sites_values | length == 0
+
+- name: Say that the zone's sites DKIM record is the key this mail server shows
+  ansible.builtin.debug:
+    msg: 'sites DKIM record: the zone''s code publishes the key this mail server shows.'
+  when: mail_reconcilers_sites_key_record is defined and mail_reconcilers_zone_sites_values | length > 0 and mail_reconcilers_sites_key_record.value in mail_reconcilers_zone_sites_values
+
+- name: Say that the zone is not compared, because this run did not read the sites key
+  ansible.builtin.debug:
+    msg: 'sites DKIM record: not compared, because this run did not read the key on this mail server.'
+  when: mail_reconcilers_sites_key_record is not defined
+
+- name: Refuse a zone whose sites DKIM record is not the key on this mail server
+  ansible.builtin.fail:
+    msg: >-
+      REFUSED: the DNS record for the sites signing key in the zone's code is not the key on this mail
+      server. Correct the record from the public key this mail server shows.
+  when: mail_reconcilers_sites_key_record is defined and mail_reconcilers_zone_sites_values | length > 0 and mail_reconcilers_sites_key_record.value not in mail_reconcilers_zone_sites_values

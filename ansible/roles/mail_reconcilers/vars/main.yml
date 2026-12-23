@@ -159,6 +159,13 @@ mail_reconcilers_sites_key_domain: sites.publicpress.co.uk
 mail_reconcilers_sites_key_selector: bl
 mail_reconcilers_sites_key_record_name: 'bl._domainkey.sites.publicpress.co.uk'
 mail_reconcilers_sites_key_value_pattern: '^v=DKIM1; k=rsa; h=sha256; p=[A-Za-z0-9+/]+={0,2}\Z'
+# The public half of the key, written as one ssh line for the zone's check. An RSA-2048 key with
+# exponent 65537 is 279 bytes, so 372 characters with no padding: the 30 characters of the fixed
+# prefix, then 342 more. ssh-keygen -y gives exactly this line (the unit tests prove it).
+mail_reconcilers_sites_key_public_dir: /etc/branchleft/mail-sending
+mail_reconcilers_sites_key_public_file: /etc/branchleft/mail-sending/sites-dkim.pub
+mail_reconcilers_sites_key_public_pattern: '^ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ[A-Za-z0-9+/]{342}\Z'
+mail_reconcilers_sites_key_zone_name: 'bl._domainkey.sites'
 
 # Those lines of the last program run's output, each cut to 200 characters.
 mail_reconcilers_shown_lines: >-
