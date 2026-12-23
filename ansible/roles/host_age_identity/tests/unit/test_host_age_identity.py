@@ -18,6 +18,9 @@ line to the identity file task; drop no_log from the public copy.
 """
 
 import ast
+import posixpath
+import re
+import subprocess  # noqa: S404
 import tempfile
 import unittest
 from pathlib import Path, PurePosixPath
@@ -610,11 +613,211 @@ class ToolHostsTests(unittest.TestCase):
     """The sealing tool takes exactly the hosts whose playbook runs the role."""
 
     def test_the_tool_hosts_are_the_hosts_whose_playbook_lists_the_role(self) -> None:
-        hosts = tool_constant("HOSTS")
+        hosts = cast(tuple[str, ...], tool_constant("HOSTS"))
         self.assertIsInstance(hosts, tuple)
         self.assertEqual(set(hosts), playbook_hosts())
         self.assertEqual(len(set(hosts)), len(hosts))
         self.assertTrue(hosts)
+
+
+SEALED_KEY = "host_age_identity_sealed"
+REPO = ROLE.parents[2]
+ANSIBLE = ROLE.parents[1]
+SEALED_PREFIX = "ansible/roles/host_age_identity/files/sealed/"
+DEFAULTS_REL = "ansible/roles/host_age_identity/defaults/main.yml"
+SPEC_REL = "ansible/roles/host_age_identity/meta/argument_specs.yml"
+PLAYBOOK_DIR = re.compile(r"\{\{\s*playbook_dir\s*\}\}")
+
+
+def key_holders(node: object, path: tuple[str, ...] = ()) -> list[tuple[tuple[str, ...], object]]:
+    """Every mapping that holds the sealed-list key at any depth: (the keys above it, its value)."""
+    found: list[tuple[tuple[str, ...], object]] = []
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == SEALED_KEY:
+                found.append((path, value))
+            found.extend(key_holders(value, (*path, str(key))))
+    elif isinstance(node, list):
+        for index, item in enumerate(node):
+            found.extend(key_holders(item, (*path, str(index))))
+    return found
+
+
+def allowed_reason(rel: str, path: tuple[str, ...], value: object) -> str | None:
+    """Why the sealed list may be set here, or None. Each reason is one exact place."""
+    parts = PurePosixPath(rel).parts
+    if parts[:2] == ("ansible", "owner_vars") and len(parts) == 3 and path == ():
+        return "the host's owner file" if isinstance(value, list) else None
+    if rel == DEFAULTS_REL and path == () and value == []:
+        return "the role's default, which stays empty"
+    is_spec = path[-1:] == ("options",) and isinstance(value, dict) and "type" in value
+    if rel == SPEC_REL and is_spec:
+        return "the argument spec describes the variable and sets nothing"
+    if "molecule" in parts:
+        return "a Molecule scenario"
+    return None
+
+
+def sealed_key_violations(rel: str, document: object) -> list[str]:
+    """The places in one YAML document that set the sealed list with no allowed reason."""
+    problems: list[str] = []
+    for path, value in key_holders(document):
+        if allowed_reason(rel, path, value) is None:
+            where = "/".join(path) or "the top level"
+            problems.append(f"{rel}: {SEALED_KEY} is set under {where}")
+    return problems
+
+
+def yaml_documents(path: Path) -> list[object]:
+    """Every document of one YAML file."""
+    return list(yaml.safe_load_all(path.read_text(encoding="utf-8")))
+
+
+def loaded_owner_vars(playbook: object) -> set[str]:
+    """The repository paths of the owner_vars files that a playbook loads in vars_files."""
+    loaded: set[str] = set()
+    if not isinstance(playbook, list):
+        return loaded
+    for play in playbook:
+        if not isinstance(play, dict) or not isinstance(play.get("vars_files"), list):
+            continue
+        for item in play["vars_files"]:
+            if isinstance(item, str):
+                expanded = PLAYBOOK_DIR.sub("ansible/playbooks", item)
+                loaded.add(posixpath.normpath(expanded))
+    return loaded
+
+
+def unloaded_entries(host: str, entries: object, playbook: object) -> list[str]:
+    """A problem when an owner file lists sealed entries and its playbook does not load it."""
+    if not isinstance(entries, list) or not entries:
+        return []
+    owner_file = f"ansible/owner_vars/{host}.yml"
+    if owner_file in loaded_owner_vars(playbook):
+        return []
+    return [f"{owner_file} lists sealed entries, but ansible/playbooks/{host}.yml does not load it"]
+
+
+def stray_age_files(paths: list[str]) -> list[str]:
+    """The .age files under ansible/ that are not in the role's sealed folder."""
+    return [
+        path
+        for path in paths
+        if path.startswith("ansible/")
+        and path.endswith(".age")
+        and not path.startswith(SEALED_PREFIX)
+    ]
+
+
+class SealedListPlacementTests(unittest.TestCase):
+    """The sealed list is set only where a value may come from, never by a play, role or group."""
+
+    ENTRY = [{"name": "db-pass", "src": "sealed/ops1/db-pass.age"}]
+
+    def test_each_allowed_place_passes_and_each_other_place_is_reported(self) -> None:
+        cases: list[tuple[str, object, int]] = [
+            ("ansible/owner_vars/ops1.yml", {SEALED_KEY: self.ENTRY}, 0),
+            ("ansible/owner_vars/sub/ops1.yml", {SEALED_KEY: self.ENTRY}, 1),
+            ("ansible/owner_vars/ops1.yml", {"nested": {SEALED_KEY: self.ENTRY}}, 1),
+            (DEFAULTS_REL, {SEALED_KEY: []}, 0),
+            (DEFAULTS_REL, {SEALED_KEY: self.ENTRY}, 1),
+            (SPEC_REL, {"argument_specs": {"main": {"options": {SEALED_KEY: {"type": "x"}}}}}, 0),
+            (SPEC_REL, {"argument_specs": {"main": {"options": {SEALED_KEY: {"default": []}}}}}, 1),
+            (
+                "ansible/roles/host_age_identity/molecule/default/converge.yml",
+                [{"vars": {SEALED_KEY: self.ENTRY}}],
+                0,
+            ),
+            ("ansible/playbooks/db1.yml", [{"vars": {SEALED_KEY: self.ENTRY}}], 1),
+            (
+                "ansible/roles/provisioning_controller_host/tasks/main.yml",
+                [{"vars": {SEALED_KEY: self.ENTRY}}],
+                1,
+            ),
+            ("ansible/group_vars/all.yml", {SEALED_KEY: self.ENTRY}, 1),
+            (
+                "ansible/roles/x/tasks/main.yml",
+                [{"ansible.builtin.set_fact": {SEALED_KEY: self.ENTRY}}],
+                1,
+            ),
+        ]
+        for rel, document, expected in cases:
+            with self.subTest(rel=rel, expected=expected):
+                self.assertEqual(len(sealed_key_violations(rel, document)), expected)
+
+    def test_every_yaml_file_under_ansible_sets_the_list_only_where_allowed(self) -> None:
+        problems: list[str] = []
+        for path in sorted(ANSIBLE.rglob("*")):
+            if path.suffix not in {".yml", ".yaml"} or not path.is_file():
+                continue
+            rel = path.relative_to(REPO).as_posix()
+            try:
+                documents = yaml_documents(path)
+            except yaml.YAMLError as error:
+                problems.append(f"{rel} does not parse as YAML: {error}")
+                continue
+            for document in documents:
+                problems.extend(sealed_key_violations(rel, document))
+        self.assertEqual(problems, [])
+
+
+class SealedEntryLoadTests(unittest.TestCase):
+    """A host's owner file with sealed entries is loaded by its playbook in vars_files."""
+
+    ENTRY = [{"name": "db-pass"}]
+
+    def test_a_loaded_owner_file_passes_and_a_missing_one_is_reported(self) -> None:
+        loaded = [{"hosts": "x", "vars_files": ["{{ playbook_dir }}/../owner_vars/db1.yml"]}]
+        other = [{"hosts": "x", "vars_files": ["{{ playbook_dir }}/../owner_vars/ops1.yml"]}]
+        inline = [{"hosts": "x", "vars": {"a": "{{ playbook_dir }}/../owner_vars/db1.yml"}}]
+        self.assertEqual(unloaded_entries("db1", self.ENTRY, loaded), [])
+        self.assertEqual(len(unloaded_entries("db1", self.ENTRY, other)), 1)
+        self.assertEqual(len(unloaded_entries("db1", self.ENTRY, inline)), 1)
+        self.assertEqual(unloaded_entries("db1", [], other), [])
+
+    def test_every_owner_file_with_entries_is_loaded_by_its_playbook(self) -> None:
+        problems: list[str] = []
+        for owner_vars in sorted((ANSIBLE / "owner_vars").glob("*.yml")):
+            entries = list_entries(owner_vars)
+            if not entries:
+                continue
+            playbook = ANSIBLE / "playbooks" / f"{owner_vars.stem}.yml"
+            if not playbook.is_file():
+                problems.append(f"{owner_vars.stem}.yml lists sealed entries and has no playbook")
+                continue
+            problems.extend(unloaded_entries(owner_vars.stem, entries, load(playbook)))
+        self.assertEqual(problems, [])
+
+
+class SealedFileLocationTests(unittest.TestCase):
+    """A sealed .age file is committed only in the role's sealed folder."""
+
+    def test_the_rule_reports_each_age_file_outside_the_folder(self) -> None:
+        self.assertEqual(
+            stray_age_files(
+                [
+                    "ansible/roles/host_age_identity/files/sealed/ops1/db-pass.age",
+                    "ansible/roles/host_age_identity/files/sealed-old/x.age",
+                    "ansible/owner_vars/x.age",
+                    "docs/elsewhere.age",
+                    "ansible/roles/host_age_identity/README.md",
+                ]
+            ),
+            [
+                "ansible/roles/host_age_identity/files/sealed-old/x.age",
+                "ansible/owner_vars/x.age",
+            ],
+        )
+
+    def test_no_tracked_age_file_under_ansible_is_outside_the_sealed_folder(self) -> None:
+        listed = subprocess.run(  # noqa: S603
+            ["git", "ls-files", "-z", "--", "ansible"],  # noqa: S607
+            cwd=REPO,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        self.assertEqual(stray_age_files(listed.split("\0")), [])
 
 
 if __name__ == "__main__":
