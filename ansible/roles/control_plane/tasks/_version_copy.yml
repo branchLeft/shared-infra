@@ -54,7 +54,7 @@
       control_plane[version-held]: a sign-in service version change was held on this host, and the pin in the stack's
       compose file is not the version the hold was made with. Nothing was delivered, and the stack still runs the version
       it ran. The previous version must not start on the changed database. The sign-in service's own log and the restore
-      in the private runbook come first; the pin is set back only after that.
+      in the private runbook come first. That runbook clears this hold; only then can the pin be set back.
 
 - name: Look for the sign-in service's container of the stack
   ansible.builtin.command:
