@@ -54,8 +54,8 @@ provisioning_controller_host_owners_file: /var/lib/branchleft/provisioning-contr
 # controller refuses the whole run configuration on an unknown key in sshEntry.inputs (its parser's
 # "sshEntry.inputs has unknown keys"), so the key goes on only with a bundle that reads it. This is
 # code, not an owner input: it is flipped in the same change that moves the bundle digest to a release
-# that reads the key. True with provisioning-controller-v0.1.4 (owner_vars/ops1.yml), a release whose parser
-# accepts sshEntry.inputs.ownersFile.
+# that reads the key. True since provisioning-controller-v0.1.4, whose parser accepts
+# sshEntry.inputs.ownersFile; the release in use is pinned in owner_vars/ops1.yml.
 provisioning_controller_host_owners_key_enabled: true
 # Where the controller reads its tenants and approvals: the two files above (off, the default), or the
 # portal database (on). On, the config names source "database" and neither file; the controller refuses
