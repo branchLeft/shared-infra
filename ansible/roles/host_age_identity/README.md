@@ -74,8 +74,9 @@ No login is needed, and `gh` is not used:
 It is run from a clean checkout of `main`. `-I` keeps python from loading any other file of the folder as one of
 its own modules. A change to the program needs the owner's approval (`.github/CODEOWNERS`).
 
-HOST is one of `ops1`, `db1`, `edge1` and `app1`, the four hosts whose playbook runs this role. ACCESS is
-`root` or `provisioning-controller` (ops1 only).
+HOST is one of `ops1`, `db1`, `edge1`, `app1` and `micros1`, the hosts this role may run on (`HOST_AGE_IDENTITY_HOSTS`
+in the enrolment check, which every host's list in `checks/host_roles/` must match). ACCESS is `root` or
+`provisioning-controller` (ops1 only).
 
 The recipient is the committed file `files/sealed/HOST/recipient.pub`. It holds the host's public key, and an
 agent records it from the newest `host-look.yml` run. The program refuses if that file is missing or malformed.
