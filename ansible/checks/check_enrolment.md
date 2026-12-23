@@ -184,7 +184,7 @@ is not loaded there.
   (`HOST_AGE_IDENTITY_HOSTS`: app1, db1, edge1, micros1 and ops1): `host_age_identity_enabled`, a bool, and
   `host_age_identity_sealed`, a list. A list that is not empty needs the bool to be true, since the role skips the
   list while the switch is off. What an entry holds is the role's rule alone.
-  micros1 alone may also hold `storage_gateway_master_secret_replace`, a bool, optional, the owner's switch to replace a
+  micros1 alone may also hold `storage_gateway_master_secret_replace`, a bool, optional, the switch to replace a
   master secret already in place with a different one (absent is false). Any other host refuses the key, and a value that
   is not a bool is refused.
   The `host_tls_identity` role adds one, `host_tls_identity_peer_cert`, text, allowed on the hosts that

@@ -2269,7 +2269,7 @@ class Sabotage(unittest.TestCase):
         self._assert_one("R10 owner_vars/edget.yml: must hold")
 
     # The storage gateway's replace switch is micros1's alone, and a bool. micros1's owner_vars file
-    # is not in the tree until its playbook is, so the rule is read from the table and the checker.
+    # comes in a later change than this rule, so the rule is read from the table and the checker.
     def test_r10_the_storage_replace_key_is_micros1s_alone(self) -> None:
         for host, keys in OWNER_VARS_KEYS.items():
             with self.subTest(host=host):
