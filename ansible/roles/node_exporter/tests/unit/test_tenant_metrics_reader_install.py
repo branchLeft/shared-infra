@@ -25,7 +25,9 @@ TENANT_DIR = "/var/lib/branchleft/tenant-metrics-exporter"
 
 
 def load_program() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("branchleft_tenant_metrics_reader_install", PROGRAM)
+    spec = importlib.util.spec_from_file_location(
+        "branchleft_tenant_metrics_reader_install", PROGRAM
+    )
     if spec is None or spec.loader is None:
         raise ImportError(str(PROGRAM))
     module = importlib.util.module_from_spec(spec)
@@ -37,7 +39,9 @@ def load_program() -> ModuleType:
 
 
 def role_var(name: str) -> str:
-    match = re.search(rf"^{re.escape(name)}: (\S+)$", VARS.read_text(encoding="utf-8"), re.MULTILINE)
+    match = re.search(
+        rf"^{re.escape(name)}: (\S+)$", VARS.read_text(encoding="utf-8"), re.MULTILINE
+    )
     if match is None:
         raise KeyError(name)
     return match.group(1)
@@ -80,7 +84,9 @@ class ReaderService(unittest.TestCase):
 
     def test_it_writes_to_the_tenant_directory_and_reads_the_docker_volumes(self) -> None:
         self.assertEqual(self.exec_start[self.exec_start.index("--output") + 1], TENANT_DIR)
-        self.assertEqual(self.exec_start[self.exec_start.index("--volumes-root") + 1], "/var/lib/docker/volumes")
+        self.assertEqual(
+            self.exec_start[self.exec_start.index("--volumes-root") + 1], "/var/lib/docker/volumes"
+        )
 
     def test_the_program_defaults_match_the_unit(self) -> None:
         program = load_program()
@@ -98,10 +104,13 @@ class ReaderService(unittest.TestCase):
         self.assertEqual(self.service["ReadWritePaths"], TENANT_DIR)
 
     def test_a_run_that_hangs_is_stopped_well_before_the_next_timer_tick(self) -> None:
-        # The timer fires every 60 seconds; a run stopped at 30 seconds leaves room for the next one.
+        # The timer fires every 60 seconds; a run stopped at 30 seconds leaves room for the next
+        # one.
         self.assertEqual(self.service["TimeoutStartSec"], "30s")
         timer_interval = int(unit_lines(TIMER, "Timer")["OnUnitActiveSec"].removesuffix("s"))
-        self.assertLessEqual(int(self.service["TimeoutStartSec"].removesuffix("s")) * 2, timer_interval)
+        self.assertLessEqual(
+            int(self.service["TimeoutStartSec"].removesuffix("s")) * 2, timer_interval
+        )
 
 
 class ReaderTimer(unittest.TestCase):
@@ -127,7 +136,10 @@ class RoleTasks(unittest.TestCase):
         self.assertIn("when: not ansible_check_mode", TASKS.read_text(encoding="utf-8"))
 
     def test_the_program_is_installed_where_the_unit_runs_it(self) -> None:
-        self.assertEqual(role_var("node_exporter_tenant_metrics_reader_bin"), "/usr/local/sbin/branchleft-tenant-metrics-reader")
+        self.assertEqual(
+            role_var("node_exporter_tenant_metrics_reader_bin"),
+            "/usr/local/sbin/branchleft-tenant-metrics-reader",
+        )
 
 
 if __name__ == "__main__":

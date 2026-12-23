@@ -9,8 +9,8 @@ write, and that the series list equals the monitoring's own list.
 import importlib.util
 import os
 import re
-import sys
 import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -73,7 +73,8 @@ class ReaderTest(unittest.TestCase):
         self._dir.cleanup()
 
     def run_reader(self) -> tuple[int, list[str]]:
-        return PROG.run(self.tree.root, self.out, 1_700_000_000.0)
+        result: tuple[int, list[str]] = PROG.run(self.tree.root, self.out, 1_700_000_000.0)
+        return result
 
     def tenant_text(self, slug: str) -> str:
         return (self.out / f"{slug}.prom").read_text(encoding="utf-8")
@@ -84,18 +85,28 @@ class ReaderTest(unittest.TestCase):
 
 class DesignFixtures(ReaderTest):
     def test_four_fixtures_keep_only_the_valid_blog_file(self) -> None:
-        self.tree.put("blog", SERIES_OK + 'scanning_storage_uploads_refused_total{tenant="blog",reason="verdict"} 2\n')
+        self.tree.put(
+            "blog",
+            SERIES_OK
+            + 'scanning_storage_uploads_refused_total{tenant="blog",reason="verdict"} 2\n',
+        )
         self.tree.put("news", 'scanning_storage_unconfigured_instances{tenant="blog"} 9\n')
         link = self.tree.outside / "outside.prom"
-        link.write_text('scanning_storage_unconfigured_instances{tenant="link"} 0\n', encoding="utf-8")
+        link.write_text(
+            'scanning_storage_unconfigured_instances{tenant="link"} 0\n', encoding="utf-8"
+        )
         data = self.tree.data("link")
         os.symlink(link, data / "scanner.prom")
-        self.tree.put("big", "scanning_storage_unconfigured_instances{tenant=\"big\"} 1\n" + "# x\n" * 70000)
+        self.tree.put(
+            "big", 'scanning_storage_unconfigured_instances{tenant="big"} 1\n' + "# x\n" * 70000
+        )
 
         written, notes = self.run_reader()
 
         self.assertEqual(written, 1)
-        self.assertEqual(sorted(p.name for p in self.out.glob("*.prom")), ["blog.prom", "reader.prom"])
+        self.assertEqual(
+            sorted(p.name for p in self.out.glob("*.prom")), ["blog.prom", "reader.prom"]
+        )
         text = self.tenant_text("blog")
         for line in text.splitlines():
             if line and not line.startswith("#"):
@@ -120,9 +131,12 @@ class Refusals(ReaderTest):
         self.assertTrue(any("blog: refused" in note for note in notes))
 
     def test_symlink_to_a_valid_file_for_its_own_slug_is_refused(self) -> None:
-        # The target passes every rule except the link itself, so only the no-follow check refuses it.
+        # The target passes every rule except the link itself, so only the no-follow check
+        # refuses it.
         target = self.tree.outside / "scanner.prom"
-        target.write_text('scanning_storage_unconfigured_instances{tenant="blog"} 0\n', encoding="utf-8")
+        target.write_text(
+            'scanning_storage_unconfigured_instances{tenant="blog"} 0\n', encoding="utf-8"
+        )
         os.symlink(target, self.tree.data("blog") / "scanner.prom")
         self.run_reader()
         self.assertNoSeries("blog")
@@ -141,7 +155,7 @@ class Refusals(ReaderTest):
         self.assertNoSeries("blog")
 
     def test_invalid_utf8_is_refused(self) -> None:
-        self.tree.put("blog", b"scanning_storage_unconfigured_instances{tenant=\"blog\"} \xff\n")
+        self.tree.put("blog", b'scanning_storage_unconfigured_instances{tenant="blog"} \xff\n')
         self.run_reader()
         self.assertNoSeries("blog")
 
@@ -177,7 +191,9 @@ class Refusals(ReaderTest):
         self.tree.put("reader", 'scanning_storage_unconfigured_instances{tenant="reader"} 0\n')
         self.run_reader()
         heartbeat = (self.out / "reader.prom").read_text(encoding="utf-8")
-        self.assertIn("branchleft_tenant_metrics_reader_run_timestamp_seconds 1700000000.000", heartbeat)
+        self.assertIn(
+            "branchleft_tenant_metrics_reader_run_timestamp_seconds 1700000000.000", heartbeat
+        )
         self.assertNotIn("scanning_storage", heartbeat)
 
 
@@ -197,12 +213,14 @@ class RenameRace(ReaderTest):
         def rename_before_second_check(fd: int) -> os.stat_result:
             calls["n"] += 1
             if calls["n"] == 2:
-                replace_by_rename(path, 'scanning_storage_unconfigured_instances{tenant="blog"} 7\n')
+                replace_by_rename(
+                    path, 'scanning_storage_unconfigured_instances{tenant="blog"} 7\n'
+                )
             return real_fstat(fd)
 
         with mock.patch.object(PROG.os, "fstat", rename_before_second_check):
             self.run_reader()
-        self.assertIn('} 7', self.tenant_text("blog"))
+        self.assertIn("} 7", self.tenant_text("blog"))
         self.assertEqual(calls["n"], 4)
 
     def test_a_file_unlinked_before_the_first_check_is_retried(self) -> None:
@@ -213,12 +231,14 @@ class RenameRace(ReaderTest):
         def rename_before_first_check(fd: int) -> os.stat_result:
             calls["n"] += 1
             if calls["n"] == 1:
-                replace_by_rename(path, 'scanning_storage_unconfigured_instances{tenant="blog"} 8\n')
+                replace_by_rename(
+                    path, 'scanning_storage_unconfigured_instances{tenant="blog"} 8\n'
+                )
             return real_fstat(fd)
 
         with mock.patch.object(PROG.os, "fstat", rename_before_first_check):
             self.run_reader()
-        self.assertIn('} 8', self.tenant_text("blog"))
+        self.assertIn("} 8", self.tenant_text("blog"))
 
     def test_a_file_replaced_on_every_try_is_refused_after_three_tries(self) -> None:
         path = self.tree.put("blog", SERIES_OK)
@@ -234,7 +254,10 @@ class RenameRace(ReaderTest):
             self.run_reader()
         self.assertNoSeries("blog")
         self.assertEqual(calls["n"], PROG.READ_ATTEMPTS)
-        self.assertIn('branchleft_tenant_metrics_file_state{tenant="blog",state="refused"} 1', self.state_text())
+        self.assertIn(
+            'branchleft_tenant_metrics_file_state{tenant="blog",state="refused"} 1',
+            self.state_text(),
+        )
 
     def test_a_hard_link_is_refused_at_once_without_a_retry(self) -> None:
         path = self.tree.put("blog", SERIES_OK)
@@ -266,7 +289,10 @@ class StateGauge(ReaderTest):
     def test_a_bad_line_leaves_a_refused_series_and_no_tenant_file(self) -> None:
         self.tree.put("blog", SERIES_OK + "bad line\n")
         self.run_reader()
-        self.assertIn('branchleft_tenant_metrics_file_state{tenant="blog",state="refused"} 1', self.state_text())
+        self.assertIn(
+            'branchleft_tenant_metrics_file_state{tenant="blog",state="refused"} 1',
+            self.state_text(),
+        )
         self.assertNoSeries("blog")
 
     def test_the_slug_comes_from_the_volume_not_the_file(self) -> None:
@@ -280,14 +306,21 @@ class StateGauge(ReaderTest):
 BAD_PAYLOADS = {
     "label_starting_with_two_underscores": SERIES_OK.replace("} 0", ',__x="1"} 0'),
     "unknown_label": 'scanning_storage_unconfigured_instances{tenant="blog",host="a"} 0\n',
-    "unknown_label_on_refused_uploads": 'scanning_storage_uploads_refused_total{tenant="blog",kind="x"} 1\n',
+    "unknown_label_on_refused_uploads": (
+        'scanning_storage_uploads_refused_total{tenant="blog",kind="x"} 1\n'
+    ),
     "allowed_label_missing": 'scanning_storage_uploads_refused_total{tenant="blog"} 1\n',
     "nan_value": 'scanning_storage_unconfigured_instances{tenant="blog"} NaN\n',
     "infinite_value": 'scanning_storage_unconfigured_instances{tenant="blog"} +Inf\n',
     "negative_value": 'scanning_storage_unconfigured_instances{tenant="blog"} -1\n',
-    "over_long_line": "# HELP scanning_storage_unconfigured_instances " + "x" * 1100 + "\n" + SERIES_OK,
+    "over_long_line": "# HELP scanning_storage_unconfigured_instances "
+    + "x" * 1100
+    + "\n"
+    + SERIES_OK,
     "duplicate_series": SERIES_OK + 'scanning_storage_unconfigured_instances{tenant="blog"} 1\n',
-    "twenty_thousand_digits": 'scanning_storage_unconfigured_instances{tenant="blog"} ' + "1" * 20000 + "x\n",
+    "twenty_thousand_digits": 'scanning_storage_unconfigured_instances{tenant="blog"} '
+    + "1" * 20000
+    + "x\n",
 }
 
 
@@ -312,10 +345,14 @@ class Hardening(ReaderTest):
     def test_the_output_line_is_built_from_the_parsed_values(self) -> None:
         self.tree.put(
             "blog",
-            'scanning_storage_uploads_refused_total{reason="verdict",tenant="blog"} 2 1700000000000\n',
+            'scanning_storage_uploads_refused_total{reason="verdict",tenant="blog"} 2 '
+            "1700000000000\n",
         )
         self.run_reader()
-        self.assertIn('scanning_storage_uploads_refused_total{tenant="blog",reason="verdict"} 2.0', self.tenant_text("blog"))
+        self.assertIn(
+            'scanning_storage_uploads_refused_total{tenant="blog",reason="verdict"} 2.0',
+            self.tenant_text("blog"),
+        )
         self.assertNotIn("1700000000000", self.tenant_text("blog"))
 
     def test_a_number_node_exporter_would_refuse_refuses_the_file(self) -> None:
@@ -368,13 +405,18 @@ class Hardening(ReaderTest):
 
         def failing_for_news(root_fd: int, volume: str) -> bytes:
             if volume == "ghost-news-metrics":
-                raise RuntimeError("an unexpected failure at one site")
-            return real_read_site(root_fd, volume)
+                message = "an unexpected failure at one site"
+                raise RuntimeError(message)
+            data: bytes = real_read_site(root_fd, volume)
+            return data
 
         with mock.patch.object(PROG, "read_site", failing_for_news):
             self.run_reader()
         self.assertTrue((self.out / "blog.prom").exists())
-        self.assertIn("branchleft_tenant_metrics_reader_run_timestamp_seconds", (self.out / "reader.prom").read_text(encoding="utf-8"))
+        self.assertIn(
+            "branchleft_tenant_metrics_reader_run_timestamp_seconds",
+            (self.out / "reader.prom").read_text(encoding="utf-8"),
+        )
 
 
 class NoDocker(ReaderTest):
@@ -386,7 +428,9 @@ class NoDocker(ReaderTest):
         self.assertEqual(written, 0)
         self.assertNoSeries("blog")
         heartbeat = (self.out / "reader.prom").read_text(encoding="utf-8")
-        self.assertIn("branchleft_tenant_metrics_reader_run_timestamp_seconds 1700000000.000", heartbeat)
+        self.assertIn(
+            "branchleft_tenant_metrics_reader_run_timestamp_seconds 1700000000.000", heartbeat
+        )
 
 
 class LabelRule(ReaderTest):
@@ -396,7 +440,9 @@ class LabelRule(ReaderTest):
         self.assertNoSeries("blog")
 
     def test_a_second_tenant_label_is_refused(self) -> None:
-        self.tree.put("blog", 'scanning_storage_unconfigured_instances{tenant="blog",tenant="news"} 0\n')
+        self.tree.put(
+            "blog", 'scanning_storage_unconfigured_instances{tenant="blog",tenant="news"} 0\n'
+        )
         self.run_reader()
         self.assertNoSeries("blog")
 
@@ -460,7 +506,9 @@ class StaleOutput(ReaderTest):
         self.run_reader()
         heartbeat = (self.out / "reader.prom").read_text(encoding="utf-8")
         self.assertNotIn("tenant=", heartbeat)
-        self.assertIn("branchleft_tenant_metrics_reader_run_timestamp_seconds 1700000000.000", heartbeat)
+        self.assertIn(
+            "branchleft_tenant_metrics_reader_run_timestamp_seconds 1700000000.000", heartbeat
+        )
 
 
 class Shape(ReaderTest):
@@ -474,7 +522,7 @@ class Shape(ReaderTest):
         )
         self.run_reader()
         text = self.tenant_text("blog")
-        self.assertIn("scanning_storage_unconfigured_instances{tenant=\"blog\"} 0", text)
+        self.assertIn('scanning_storage_unconfigured_instances{tenant="blog"} 0', text)
         self.assertNotIn("held_uploads", text)
 
     def test_a_duplicate_series_is_refused(self) -> None:
@@ -497,7 +545,11 @@ class SeriesListParity(unittest.TestCase):
         # The reader's own two names are listed beside the adapter's five, so the rule that reads
         # them is covered by the same list.
         names = set(
-            re.findall(r"^\s{2}((?:scanning_storage_|branchleft_tenant_metrics_)[a-z_]+):", block, re.MULTILINE)
+            re.findall(
+                r"^\s{2}((?:scanning_storage_|branchleft_tenant_metrics_)[a-z_]+):",
+                block,
+                re.MULTILINE,
+            )
         )
         expected = set(PROG.SERIES) | {PROG.HEARTBEAT_METRIC, PROG.STATE_METRIC}
         self.assertEqual(names, expected)

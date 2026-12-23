@@ -3,13 +3,14 @@
 
 Each tenant volume is a Docker named volume called ghost-<slug>-metrics. Its file is scanner.prom
 under the volume's data directory, <volume>/_data/scanner.prom. For every such volume this program
-opens that file without following any link, checks it, keeps the series the monitoring's list names
-whose tenant label equals the slug taken from the volume name, and writes <slug>.prom into the output
-directory. Anything it refuses is dropped whole, counted, and the output for that slug is removed, so
-an old file never looks fresh. Every run also writes reader.prom, a heartbeat with no tenant label.
+opens that file without following any link, checks it, keeps the series the monitoring's list
+names whose tenant label equals the slug taken from the volume name, and writes <slug>.prom into
+the output directory. Anything it refuses is dropped whole, counted, and the output for that slug
+is removed, so an old file never looks fresh. Every run also writes reader.prom, a heartbeat with
+no tenant label.
 
-The program runs as root from a systemd timer. The tenant owns the volume, so nothing read from it is
-trusted: every path component is opened relative to a directory already open, with no-follow.
+The program runs as root from a systemd timer. The tenant owns the volume, so nothing read from it
+is trusted: every path component is opened relative to a directory already open, with no-follow.
 """
 
 from __future__ import annotations
@@ -47,8 +48,8 @@ MARKER = "# written by branchleft_tenant_metrics_reader"
 TENANT_LABEL = "tenant"
 
 # The series the monitoring's own list names, each with the exact label names beyond `tenant` that
-# the adapter writes on it (adapters/scanning-storage/src/metrics.md). A test holds the keys equal to
-# the scanning_storage_ keys of EXTERNAL_METRICS in hetzner/monitoring/metricCrosscheck.ts.
+# the adapter writes on it (adapters/scanning-storage/src/metrics.md). A test holds the keys equal
+# to the scanning_storage_ keys of EXTERNAL_METRICS in hetzner/monitoring/metricCrosscheck.ts.
 SERIES_LABELS: dict[str, tuple[str, ...]] = {
     "scanning_storage_freeze_incomplete_total": (),
     "scanning_storage_metrics_written_timestamp_seconds": (),
@@ -95,7 +96,7 @@ class Reason(enum.Enum):
     VALUE_NOT_ALLOWED = "a value is not a finite, non-negative number"
 
 
-class Refused(Exception):
+class RefusedError(Exception):
     """A site's file that must not be exported."""
 
     def __init__(self, reason: Reason) -> None:
@@ -103,11 +104,11 @@ class Refused(Exception):
         self.reason = reason
 
 
-class Missing(Exception):
+class MissingError(Exception):
     """A site with no metrics file yet."""
 
 
-class Replaced(Exception):
+class ReplacedError(Exception):
     """The file was replaced or changed under an open descriptor; a fresh open may succeed."""
 
 
@@ -133,22 +134,22 @@ def open_metrics_file(parent_fd: int) -> int:
 def read_pinned(fd: int) -> bytes:
     """Read one already open file: checked by its descriptor, read at most the limit plus one byte.
 
-    A file the site replaced by rename (link count 0, or a moved ctime or identity) raises Replaced,
-    so the caller opens it again. A link count above 1 is refused at once.
+    A file the site replaced by rename (link count 0, or a moved ctime or identity) raises
+    ReplacedError, so the caller opens it again. A link count above 1 is refused at once.
 
     Raises:
-        Replaced: the open file was unlinked or changed while it was checked or read.
-        Refused: not a regular file, hard-linked, or too large.
+        ReplacedError: the open file was unlinked or changed while it was checked or read.
+        RefusedError: not a regular file, hard-linked, or too large.
     """
     before = os.fstat(fd)
     if not stat.S_ISREG(before.st_mode):
-        raise Refused(Reason.NOT_REGULAR)
+        raise RefusedError(Reason.NOT_REGULAR)
     if before.st_nlink == 0:
-        raise Replaced()
+        raise ReplacedError()
     if before.st_nlink > 1:
-        raise Refused(Reason.HARD_LINKED)
+        raise RefusedError(Reason.HARD_LINKED)
     if before.st_size > MAX_BYTES:
-        raise Refused(Reason.TOO_LARGE)
+        raise RefusedError(Reason.TOO_LARGE)
     chunks: list[bytes] = []
     total = 0
     while total <= MAX_BYTES:
@@ -158,10 +159,10 @@ def read_pinned(fd: int) -> bytes:
         chunks.append(chunk)
         total += len(chunk)
     if total > MAX_BYTES:
-        raise Refused(Reason.TOO_LARGE)
+        raise RefusedError(Reason.TOO_LARGE)
     after = os.fstat(fd)
     if _identity(after) != _identity(before):
-        raise Replaced()
+        raise ReplacedError()
     return b"".join(chunks)
 
 
@@ -183,42 +184,44 @@ def read_site(root_fd: int, volume: str) -> bytes:
     opens the whole path again from the volume directory. READ_ATTEMPTS tries in all, then refused.
 
     Raises:
-        Missing: the volume holds no metrics file yet.
-        Refused: a link, a non-regular file, a file that fails the read rules, or a file replaced on
-            every try.
+        MissingError: the volume holds no metrics file yet.
+        RefusedError: a link, a non-regular file, a file that fails the read rules, or a file
+            replaced on every try.
     """
     for _ in range(READ_ATTEMPTS):
         try:
             return read_once(root_fd, volume)
-        except Replaced:
+        except ReplacedError:
             continue
-    raise Refused(Reason.CHANGED)
+    raise RefusedError(Reason.CHANGED)
 
 
 def read_once(root_fd: int, volume: str) -> bytes:
     """One try at read_site: open the path from its directory and read the file.
 
     Raises:
-        Missing, Refused, Replaced: as read_site, for this try only.
+        MissingError: the volume holds no metrics file yet.
+        RefusedError: a link, a non-regular file, or a file that fails the read rules.
+        ReplacedError: the file was replaced while this try opened or read it.
     """
     try:
         volume_fd = open_directory(root_fd, volume)
     except OSError as error:
-        raise Refused(Reason.OPEN_FAILED) from error
+        raise RefusedError(Reason.OPEN_FAILED) from error
     try:
         try:
             data_fd = open_directory(volume_fd, DATA_DIRECTORY)
         except FileNotFoundError as error:
-            raise Missing() from error
+            raise MissingError() from error
         except OSError as error:
-            raise Refused(Reason.OPEN_FAILED) from error
+            raise RefusedError(Reason.OPEN_FAILED) from error
         try:
             try:
                 fd = open_metrics_file(data_fd)
             except FileNotFoundError as error:
-                raise Missing() from error
+                raise MissingError() from error
             except OSError as error:
-                raise Refused(Reason.OPEN_FAILED) from error
+                raise RefusedError(Reason.OPEN_FAILED) from error
             try:
                 return read_pinned(fd)
             finally:
@@ -230,10 +233,10 @@ def read_once(root_fd: int, volume: str) -> bytes:
 
 
 def parse_labels(line: str, start: int) -> tuple[tuple[tuple[str, str], ...], int]:
-    """Parse a {name="value",...} block that begins at start. Return the labels and the next position.
+    """Parse a {name="value",...} block at start. Return the labels and the next position.
 
     Raises:
-        Refused: the block is not well formed, or a label name is repeated.
+        RefusedError: the block is not well formed, or a label name is repeated.
     """
     labels: list[tuple[str, str]] = []
     position = start + 1
@@ -242,16 +245,16 @@ def parse_labels(line: str, start: int) -> tuple[tuple[tuple[str, str], ...], in
             return tuple(labels), position + 1
         name_match = LABEL_NAME.match(line, position)
         if name_match is None:
-            raise Refused(Reason.NOT_A_SAMPLE)
+            raise RefusedError(Reason.NOT_A_SAMPLE)
         name = name_match.group()
         position = name_match.end()
         if line[position : position + 2] != '="':
-            raise Refused(Reason.NOT_A_SAMPLE)
+            raise RefusedError(Reason.NOT_A_SAMPLE)
         position += 2
         characters: list[str] = []
         while True:
             if position >= len(line):
-                raise Refused(Reason.NOT_A_SAMPLE)
+                raise RefusedError(Reason.NOT_A_SAMPLE)
             character = line[position]
             if character == '"':
                 position += 1
@@ -260,31 +263,31 @@ def parse_labels(line: str, start: int) -> tuple[tuple[tuple[str, str], ...], in
                 escaped = line[position + 1 : position + 2]
                 decoded = {"\\": "\\", '"': '"', "n": "\n"}.get(escaped)
                 if decoded is None:
-                    raise Refused(Reason.NOT_A_SAMPLE)
+                    raise RefusedError(Reason.NOT_A_SAMPLE)
                 characters.append(decoded)
                 position += 2
                 continue
             characters.append(character)
             position += 1
         if any(existing == name for existing, _ in labels):
-            raise Refused(Reason.NOT_A_SAMPLE)
+            raise RefusedError(Reason.NOT_A_SAMPLE)
         labels.append((name, "".join(characters)))
         separator = line[position : position + 1]
         if separator == ",":
             position += 1
         elif separator != "}":
-            raise Refused(Reason.NOT_A_SAMPLE)
+            raise RefusedError(Reason.NOT_A_SAMPLE)
 
 
 def parse_sample(line: str) -> Sample:
     """Parse one plain sample line, with its labels unescaped.
 
     Raises:
-        Refused: the line is not a plain sample.
+        RefusedError: the line is not a plain sample.
     """
     name_match = METRIC_NAME.match(line)
     if name_match is None:
-        raise Refused(Reason.NOT_A_SAMPLE)
+        raise RefusedError(Reason.NOT_A_SAMPLE)
     name = name_match.group()
     position = name_match.end()
     labels: tuple[tuple[str, str], ...] = ()
@@ -292,14 +295,14 @@ def parse_sample(line: str) -> Sample:
         labels, position = parse_labels(line, position)
     tail = SAMPLE_TAIL.fullmatch(line, position)
     if tail is None:
-        raise Refused(Reason.NOT_A_SAMPLE)
-    token = tail.group("value")
-    if len(token) > MAX_VALUE_CHARS or SAMPLE_VALUE.fullmatch(token) is None:
-        raise Refused(Reason.NOT_A_SAMPLE)
+        raise RefusedError(Reason.NOT_A_SAMPLE)
+    number = tail.group("value")
+    if len(number) > MAX_VALUE_CHARS or SAMPLE_VALUE.fullmatch(number) is None:
+        raise RefusedError(Reason.NOT_A_SAMPLE)
     timestamp = tail.group("timestamp")
     if timestamp is not None and SAMPLE_TIMESTAMP.fullmatch(timestamp) is None:
-        raise Refused(Reason.NOT_A_SAMPLE)
-    return Sample(name=name, labels=labels, value=float(token))
+        raise RefusedError(Reason.NOT_A_SAMPLE)
+    return Sample(name=name, labels=labels, value=float(number))
 
 
 def parse_text(text: str, slug: str) -> list[Sample]:
@@ -310,22 +313,23 @@ def parse_text(text: str, slug: str) -> list[Sample]:
     plain sample (length, count, grammar), then dropped.
 
     Raises:
-        Refused: a line is too long or there are too many, a line is not a plain sample or a HELP
-            or TYPE comment, a kept series' label or value is wrong, or a kept series appears twice.
+        RefusedError: a line is too long or there are too many, a line is not a plain sample or a
+            HELP or TYPE comment, a kept series' label or value is wrong, or a kept series appears
+            twice.
     """
     lines = text.split("\n")
     if len(lines) > MAX_LINES:
-        raise Refused(Reason.TOO_MANY_LINES)
+        raise RefusedError(Reason.TOO_MANY_LINES)
     kept: list[Sample] = []
     seen: set[tuple[str, tuple[tuple[str, str], ...]]] = set()
     for line in lines:
         if line == "":
             continue
         if len(line.encode("utf-8")) > MAX_LINE_BYTES:
-            raise Refused(Reason.LINE_TOO_LONG)
+            raise RefusedError(Reason.LINE_TOO_LONG)
         if line.startswith("#"):
             if HELP_OR_TYPE.fullmatch(line) is None:
-                raise Refused(Reason.NOT_A_SAMPLE)
+                raise RefusedError(Reason.NOT_A_SAMPLE)
             continue
         # Every line must be a plain sample in the exposition grammar; past that, a series outside
         # SERIES is dropped: its labels, tenant and value are neither judged nor copied, so the
@@ -335,19 +339,19 @@ def parse_text(text: str, slug: str) -> list[Sample]:
             continue
         tenants = [value for key, value in sample.labels if key == TENANT_LABEL]
         if tenants != [slug]:
-            raise Refused(Reason.TENANT_LABEL)
+            raise RefusedError(Reason.TENANT_LABEL)
         # The exact label names the series may carry: tenant, and the adapter's own labels for it.
         # A name beyond that set, a missing one, or a repeated one refuses the whole file.
         names = {key for key, _ in sample.labels}
         if names != {TENANT_LABEL, *SERIES_LABELS.get(sample.name, ())}:
-            raise Refused(Reason.LABEL_NOT_ALLOWED)
+            raise RefusedError(Reason.LABEL_NOT_ALLOWED)
         key = (sample.name, tuple(sorted(sample.labels)))
         if key in seen:
-            raise Refused(Reason.DUPLICATE_SERIES)
+            raise RefusedError(Reason.DUPLICATE_SERIES)
         seen.add(key)
         if sample.name in SERIES:
             if not math.isfinite(sample.value) or sample.value < 0:
-                raise Refused(Reason.VALUE_NOT_ALLOWED)
+                raise RefusedError(Reason.VALUE_NOT_ALLOWED)
             kept.append(sample)
     return kept
 
@@ -381,7 +385,8 @@ def render_heartbeat(now: float, states: dict[str, str]) -> str:
         f"# HELP {HEARTBEAT_METRIC} Unix time this reader last ran.",
         f"# TYPE {HEARTBEAT_METRIC} gauge",
         f"{HEARTBEAT_METRIC} {now:.3f}",
-        f"# HELP {STATE_METRIC} State of each tenant metrics file this run: ok, missing or refused.",
+        f"# HELP {STATE_METRIC} State of each tenant metrics file this run: "
+        "ok, missing or refused.",
         f"# TYPE {STATE_METRIC} gauge",
     ]
     for slug, state in sorted(states.items()):
@@ -485,13 +490,13 @@ def export_site(root_fd: int, volume: str, slug: str, output: Path, notes: list[
     except UnicodeDecodeError:
         notes.append(f"{slug}: refused ({Reason.NOT_UTF8.value})")
         return "refused"
-    except Missing:
+    except MissingError:
         notes.append(f"{slug}: no metrics file")
         return "missing"
-    except Refused as refusal:
+    except RefusedError as refusal:
         notes.append(f"{slug}: refused ({refusal.reason.value})")
         return "refused"
-    except Exception:
+    except Exception:  # noqa: BLE001 - one site's unexpected failure must not stop the others
         notes.append(f"{slug}: refused (an unexpected error at this site; the rest still ran)")
         return "refused"
     return "ok"
