@@ -218,17 +218,83 @@ LOCKOUT_DIRECTORIES = tuple(
     )
 )
 
-# The release programs in ansible/checks: the whole directory is owned, its Markdown released.
-CHECKS_PATHS = [
-    "ansible/checks/test_codeowners.py",
-    "ansible/checks/codeowners_match.py",
-    "ansible/checks/check_pins.py",
+# The files in ansible/checks that decide a release, a host, a never-return, go-live or an approval,
+# or are the proof or tests of one (kind (i) in CODEOWNERS). Each must be owned.
+DECIDER_PATHS = [
+    "ansible/checks/release_steps.py",
+    "ansible/checks/release_cut.py",
+    "ansible/checks/release_gate.py",
+    "ansible/checks/release_select.py",
+    "ansible/checks/release_record.py",
+    "ansible/checks/delivery_select.py",
     "ansible/checks/check_delivery.py",
     "ansible/checks/check_enrolment.py",
+    "ansible/checks/check_pins.py",
+    "ansible/checks/ci_select.py",
+    "ansible/checks/go_live.py",
+    "ansible/checks/risk_class.py",
     "ansible/checks/risk_class.json",
+    "ansible/checks/return_never.py",
+    "ansible/checks/return_never.json",
+    "ansible/checks/return_never_record.py",
+    "ansible/checks/return_never_sample.json",
+    "ansible/checks/sabotage_risk_class.py",
+    "ansible/checks/delivered_hosts.json",
+    "ansible/checks/accepted_gaps.py",
+    "ansible/checks/accepted_gaps.json",
+    "ansible/checks/blocking_shards.py",
+    "ansible/checks/blocking_shards.json",
+    "ansible/checks/codeowners_match.py",
+    "ansible/checks/merge_group_proof.py",
+    "ansible/checks/third_party_images.yml",
+    "ansible/checks/pip-requirements.txt",
     "ansible/checks/host_roles/edge1.yml",
-    "ansible/checks/test_edge_single_home.py",
+    "ansible/checks/test_codeowners.py",
+    "ansible/checks/test_release_steps.py",
+    "ansible/checks/test_check_delivery.py",
+    "ansible/checks/test_check_pins.py",
+    "ansible/checks/test_risk_class.py",
+    "ansible/checks/test_return_never.py",
+    "ansible/checks/test_merge_group_proof.py",
 ]
+
+# Files in ansible/checks that decide nothing: lints, runners, per-host baselines and their tests.
+# Released with the rest of the directory (the Markdown too).
+KEPT_CHECKS_PATHS = [
+    "ansible/checks/check_secret_no_log.py",
+    "ansible/checks/secret_no_log_baseline.yml",
+    "ansible/checks/test_check_secret_no_log.py",
+    "ansible/checks/check_required_inputs.py",
+    "ansible/checks/offline_render.py",
+    "ansible/checks/sabotage_offline_render.py",
+    "ansible/checks/run_check_tests.py",
+    "ansible/checks/hand_installers.yml",
+    "ansible/checks/deploy_tooling_vars.py",
+    "ansible/checks/shard_results.py",
+    "ansible/checks/daily_red_issue.py",
+    "ansible/checks/test_edge_single_home.py",
+    "ansible/checks/test_plan_output_size.py",
+]
+
+# A file a decider names by its file name (or imports by module name) is a decider's input. The
+# closure test follows those names from every owned file here and from the two workflows that run
+# a decider, and every file it reaches that is not Markdown must be owned.
+REFERENCED_NAME = re.compile(r"(?<![\w.-])([A-Za-z_][\w-]*\.(?:py|json|yml|txt))(?![\w-])")
+IMPORTED_MODULE = re.compile(r"^(?:from|import)[ \t]+([A-Za-z_]\w*)", re.M)
+CHECKS_RUN_BY_WORKFLOW = re.compile(r"ansible/checks/([\w./-]+)")
+DECIDER_WORKFLOWS = ("release.yml", "ansible-environment-probe.yml")
+
+
+def code_of(text: str) -> str:
+    """The text without its comment lines and trailing comments: a name in a comment is a note,
+    not a read or an import, so it does not bring its file into a decider's inputs."""
+    kept = []
+    for line in text.splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        kept.append(re.sub(r"\s#.*$", "", line))
+    return "\n".join(kept)
+
 
 # The directories whose Markdown CODEOWNERS releases again after owning the directory whole.
 RELEASED_DIRECTORIES = (
@@ -244,7 +310,6 @@ RELEASED_DIRECTORIES = (
 OWNED_DIRECTORIES = (
     ".claude/",
     ".github/",
-    "ansible/checks/",
     *LOCKOUT_DIRECTORIES,
     "ansible/trust/",
     "hetzner/dns/",
@@ -447,18 +512,52 @@ class CodeownersTests(unittest.TestCase):
         # The rest of the role is legible, so it stays with the reviewer App.
         self.assert_unowned(["ansible/roles/host_age_identity/tasks/main.yml"])
 
-    def test_the_checks_directory_is_owned_whole(self) -> None:
-        # Derived from the checkout: every non-Markdown file under ansible/checks/ is the owner's,
-        # including a new one, so removing the directory line turns this red for each file.
-        self.assert_owned(CHECKS_PATHS)
-        files = [
-            f
-            for f in repository_files()
-            if f.startswith("ansible/checks/") and not f.endswith(".md")
-        ]
-        self.assertGreaterEqual(len(files), 50)
-        self.assert_owned(files)
-        self.assert_owned(["ansible/checks/check_a_new_gate.py"])
+    def test_the_deciders_in_ansible_checks_are_owned(self) -> None:
+        # Removing one decider's line turns this red for that file.
+        self.assert_owned(DECIDER_PATHS)
+        self.assert_owned(["ansible/checks/host_roles/a_new_host.yml"])
+
+    def test_the_rest_of_ansible_checks_is_released(self) -> None:
+        # Tests, lints, runners and per-host baselines that decide nothing have no owner.
+        self.assert_unowned(KEPT_CHECKS_PATHS)
+        self.assert_unowned(["ansible/checks/check_a_new_lint.py"])
+
+    def test_every_file_a_decider_imports_or_reads_is_owned(self) -> None:
+        # Closure: start from every owned, non-test program or list in ansible/checks/ and from the
+        # files the two decider workflows run; follow each file name a file names (or module it
+        # imports) inside ansible/checks/. Every file reached that is not Markdown must be owned, so
+        # a new input of a decider cannot be unowned by accident.
+        checks = ROOT / "ansible" / "checks"
+        names = {p.name for p in checks.iterdir() if p.is_file()}
+        seeds = {
+            n
+            for n in names
+            if not n.endswith(".md")
+            and not n.startswith("test_")
+            and owners_of(f"ansible/checks/{n}", self.rules) == [OWNER]
+        }
+        for workflow in DECIDER_WORKFLOWS:
+            text = code_of((ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8"))
+            seeds |= {m for m in CHECKS_RUN_BY_WORKFLOW.findall(text) if m in names}
+        self.assertGreaterEqual(len(seeds), len(DECIDER_PATHS) - 10)
+        reached = set(seeds)
+        queue = sorted(seeds)
+        while queue:
+            name = queue.pop()
+            if name.startswith("test_"):
+                # A test is proof of a decider, never its input: a name in a test is not followed.
+                continue
+            text = code_of((checks / name).read_text(encoding="utf-8"))
+            named = {m for m in REFERENCED_NAME.findall(text) if m in names}
+            modules = {f"{m}.py" for m in IMPORTED_MODULE.findall(text)}
+            for ref in (named | (modules & names)) - reached:
+                reached.add(ref)
+                queue.append(ref)
+        for name in sorted(reached):
+            if name.endswith(".md"):
+                continue
+            with self.subTest(file=name):
+                self.assertEqual([OWNER], owners_of(f"ansible/checks/{name}", self.rules))
 
     def test_the_lockout_and_data_roles_are_owned(self) -> None:
         # Kind (h): the eight lock-out roles and the four data roles, each owned whole.
@@ -514,11 +613,14 @@ class CodeownersTests(unittest.TestCase):
 
     def test_lockfiles_and_version_pins_are_not_the_owners(self) -> None:
         pin_name = re.compile(r"pnpm-lock\.yaml|\.nvmrc|(pip-)?requirements\.(txt|in|yml)")
-        # Under /mail/ they are the owner's with the rest of the directory.
+        # Under /mail/ they are the owner's with the rest of the directory. The one pin that
+        # decides (the pip that check_pins reads) is a decider, so it is owned.
         pins = [
             f
             for f in repository_files()
-            if pin_name.fullmatch(os.path.basename(f)) and not f.startswith(OWNED_DIRECTORIES)
+            if pin_name.fullmatch(os.path.basename(f))
+            and not f.startswith(OWNED_DIRECTORIES)
+            and f not in DECIDER_PATHS
         ]
         self.assertGreaterEqual(len(pins), 10)
         self.assert_unowned(pins)
@@ -581,6 +683,8 @@ class CodeownersTests(unittest.TestCase):
             + REGISTER_PATHS
             + DOCUMENT_PATHS
             + RELEASED_PATHS
+            + DECIDER_PATHS
+            + KEPT_CHECKS_PATHS
             + [sample.path for sample in SAMPLES]
         )
         for path in listed:

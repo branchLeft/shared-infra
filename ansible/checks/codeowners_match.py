@@ -105,7 +105,8 @@ SAMPLES: tuple[Sample, ...] = (
     Sample("LICENSE", "doc: the licence", True),
     Sample("hetzner-host/LICENSE", "doc: a licence", True),
     Sample("hetzner/edge/publicpress/index.html", "doc: the launch page", True),
-    # The release programs in ansible/checks: the whole directory is the owner's.
+    # The deciders in ansible/checks: the files that decide a release, its host, the never-list,
+    # go-live or an approval, and the proof of them. The rest of the directory is released.
     Sample("ansible/checks/test_codeowners.py", "checks: the review rule's proof", True),
     Sample("ansible/checks/codeowners_match.py", "checks: the review rule's matcher", True),
     Sample("ansible/checks/check_delivery.py", "checks: a release gate check", True),
