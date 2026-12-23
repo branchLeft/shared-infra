@@ -69,6 +69,7 @@ on:
           - journal-ssh
           - journal-ssh-keys
           - listeners
+          - mail-spool-queue
           - portal-billing
           - portal-controller-grants
           - portal-db-look

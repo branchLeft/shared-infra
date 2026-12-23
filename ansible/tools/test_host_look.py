@@ -20,6 +20,7 @@ import json
 import os
 import re
 import socket
+import sqlite3
 import tempfile
 import threading
 import unittest
@@ -28,6 +29,7 @@ from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import ModuleType
+from typing import Final
 from unittest import mock
 
 import host_look as look
@@ -1506,6 +1508,8 @@ class FieldSabotageTests(unittest.TestCase):
             # CaddyConfigTests.test_the_content_is_never_printed.
             # file-stat reads Stat steps (owner, mode and digest), not planted text. Its no-content
             # property is FileStatTests.test_the_content_is_never_printed.
+            # mail-spool-queue reads a SQLite database (SpoolQueue), not planted text; its output
+            # is held to exact fields by MailSpoolQueueTests, which prints no row or address.
             if check not in (
                 "delivery",
                 "demo-export-manifest",
@@ -1520,6 +1524,7 @@ class FieldSabotageTests(unittest.TestCase):
                 # and TCP words, and sample counts. Their no-content tests are in NewCheckTests.
                 "edget-caddy-upstreams",
                 "uptime-independent-count",
+                "mail-spool-queue",
             ):
                 self.assertTrue(any(plant in raw_text for plant in PLANTS), check)
 
@@ -8025,3 +8030,121 @@ class TenantColourTests(unittest.TestCase):
         self.assertEqual(dict(look.TENANT_COLOUR_OFFSETS), dict(router.TENANT_COLOUR_OFFSETS))
         self.assertEqual(look.TENANT_HEALTH_OFFSET, router.TENANT_HEALTH_OFFSET)
         self.assertEqual(look.COLOUR_HEADER, router.COLOUR_HEADER)
+
+
+SPOOL_NOW: Final = 1_800_000_000.0
+SPOOL_SCHEMA: Final = (
+    "CREATE TABLE queue_batches (batch_id TEXT PRIMARY KEY, domain TEXT NOT NULL,"
+    " email_id TEXT, payload TEXT NOT NULL, created_at REAL NOT NULL, completed_at REAL,"
+    " lease_id TEXT);"
+    "CREATE TABLE queue_recipients (id TEXT NOT NULL, batch_id TEXT NOT NULL,"
+    " recipient TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',"
+    " drain_count INTEGER NOT NULL DEFAULT 0, available_at REAL NOT NULL, held_until REAL,"
+    " last_error TEXT, PRIMARY KEY (batch_id, recipient));"
+)
+
+
+def _make_spool(
+    path: Path,
+    batches: Sequence[tuple[str, float]],
+    recipients: Sequence[tuple[str, str]],
+) -> None:
+    """A spool database with the shim's two queue tables: batches as (id, created_at), recipients as
+    (batch id, status). Only the columns the look reads carry real values."""
+    connection = sqlite3.connect(path)
+    connection.executescript(SPOOL_SCHEMA)
+    for batch_id, created in batches:
+        connection.execute(
+            "INSERT INTO queue_batches (batch_id, domain, payload, created_at)"
+            " VALUES (?, 'example.test', '{}', ?)",
+            (batch_id, created),
+        )
+    for index, (batch_id, status) in enumerate(recipients):
+        connection.execute(
+            "INSERT INTO queue_recipients (id, batch_id, recipient, status, available_at)"
+            " VALUES (?, ?, ?, ?, 0)",
+            (f"id-{index}", batch_id, f"r{index}@example.test", status),
+        )
+    connection.commit()
+    connection.close()
+
+
+class SpoolFiles(look.Files):
+    """The real files class with the spool read pointed at one test database."""
+
+    def __init__(self, path: str) -> None:
+        self.path = path
+
+    def spool_queue(self) -> look.Raw:
+        return look.spool_queue_summary(self.path, now=lambda: SPOOL_NOW)
+
+
+def _spool_fields(path: str) -> dict[str, str]:
+    return dict(allowed_lines("mail-spool-queue", _look("mail-spool-queue", SpoolFiles(path))))
+
+
+class MailSpoolQueueTests(unittest.TestCase):
+    """The mail spool's queue look: a good answer, an empty one, and an unreadable source, which
+    must read as `unreadable` and never as zero."""
+
+    def setUp(self) -> None:
+        self._dir = tempfile.TemporaryDirectory()
+        self.root = Path(self._dir.name)
+
+    def tearDown(self) -> None:
+        self._dir.cleanup()
+
+    def test_a_good_queue_prints_the_counts_and_the_oldest_undrained_age(self) -> None:
+        database = self.root / "spool.sqlite"
+        _make_spool(
+            database,
+            batches=[("b1", SPOOL_NOW - 7200), ("b2", SPOOL_NOW - 100)],
+            recipients=[("b1", "pending"), ("b1", "held"), ("b1", "sent"), ("b2", "failed")],
+        )
+        fields = _spool_fields(str(database))
+        self.assertEqual(
+            fields,
+            {
+                "mail_spool_state": "ok",
+                "mail_spool_pending": "1",
+                "mail_spool_held": "1",
+                "mail_spool_failed": "1",
+                "mail_spool_oldest_undrained_hours": "2",
+            },
+        )
+
+    def test_an_empty_queue_prints_zeros_and_no_age(self) -> None:
+        database = self.root / "spool.sqlite"
+        _make_spool(database, batches=[("b1", SPOOL_NOW - 50)], recipients=[("b1", "sent")])
+        self.assertEqual(
+            _spool_fields(str(database)),
+            {
+                "mail_spool_state": "ok",
+                "mail_spool_pending": "0",
+                "mail_spool_held": "0",
+                "mail_spool_failed": "0",
+                "mail_spool_oldest_undrained_hours": "none",
+            },
+        )
+
+    def test_an_unreadable_source_prints_its_state_and_never_a_count(self) -> None:
+        garbage = self.root / "garbage.sqlite"
+        garbage.write_bytes(b"not a database at all" * 50)
+        no_tables = self.root / "empty.sqlite"
+        sqlite3.connect(no_tables).close()
+        for path, state in (
+            (garbage, "unreadable"),
+            (no_tables, "unreadable"),
+            (self.root / "absent.sqlite", "absent"),
+            (self.root, "not-regular"),
+        ):
+            fields = _spool_fields(str(path))
+            self.assertEqual(fields, {"mail_spool_state": state}, str(path))
+
+    def test_the_fixed_path_is_the_mail_spool_volume_the_role_mounts(self) -> None:
+        role = (ROOT / "ansible" / "roles" / "demo1_egress_spool" / "vars" / "main.yml").read_text()
+        self.assertIn("demo1_egress_spool_volume: branchleft-mail-spool-data", role)
+        self.assertTrue(
+            look.SPOOL_DB_PATH.endswith("/branchleft-mail-spool-data/_data/spool.sqlite")
+        )
+        self.assertIn("mail-spool-queue", look.CHECKS)
