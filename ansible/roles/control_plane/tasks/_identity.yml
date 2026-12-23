@@ -512,7 +512,7 @@
             control_plane_identity_mtime: '{{ control_plane_identity_outputs_now.stat.mtime | default(0) }}'
             control_plane_identity_file_at: >-
               {{ '%Y-%m-%dT%H:%M:%S' | ansible.builtin.strftime(control_plane_identity_mtime | int, utc=true)
-                 ~ '.' ~ '%06d' | format(((control_plane_identity_mtime - (control_plane_identity_mtime | int)) * 1000000) | int) }}
+                 ~ '.' ~ '%06d' | format((((control_plane_identity_mtime | float) - (control_plane_identity_mtime | int)) * 1000000) | int) }}
           diff: false
 
         # A handler would run at the end of the play or at the next flush of a later role, not here, and a
