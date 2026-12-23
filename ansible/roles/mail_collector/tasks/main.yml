@@ -2,7 +2,7 @@
 # The role installs the mail collector on ops1 as a container unit. It makes the account the
 # collector runs as, its directories, the two public environment files and the unit, and starts
 # the unit only when the image is a real digest and a sending target is set. It never writes the
-# credentials file (the owner places it). It writes one descriptor for each host in
+# credentials file (mail_collector_inputs makes it, before this role). It writes one descriptor for each host in
 # mail_collector_hosts and removes only a descriptor it wrote itself, so the list is the drain list
 # and a file put there by hand is never deleted.
 #
@@ -141,6 +141,35 @@
   ansible.builtin.set_fact:
     mail_collector_run: '{{ mail_collector_image != mail_collector_image_placeholder and mail_collector_smtp_host | length > 0 }}'
 
+# The unit's state as it is before this run changes anything. systemd_service with only a name
+# reads it and changes nothing. A unit that is not installed yet has no status, and counts as not
+# running. Read before the first change, and before the handlers that may restart the unit.
+- name: Read the unit's state before anything in this role changes it
+  ansible.builtin.systemd_service:
+    name: '{{ mail_collector_unit }}'
+  register: mail_collector_unit_before
+  check_mode: false
+  failed_when: false
+
+# A unit in its restart loop (activating, auto-restart) is not running: it does not work, so it does not
+# count as a unit that may be left running on an older value.
+- name: Note whether the unit was already running, before this run
+  ansible.builtin.set_fact:
+    mail_collector_unit_was_running: >-
+      {{ (mail_collector_unit_before.status | default({})).ActiveState | default('') in ['active', 'activating', 'reloading']
+      and (mail_collector_unit_before.status | default({})).SubState | default('') != 'auto-restart' }}
+
+# The collector may run when the settings say it should, a host is listed, and either its inputs
+# are ready (the mail_collector_inputs role's state, which this role reads and never sets; the
+# words are the same there) or it was already running on a value kept from an earlier run. A
+# running unit is then left running, because the host-age check's rule says a service already
+# running on an older kept value is left as it is. A missing state counts as held.
+- name: Note whether the collector may run
+  ansible.builtin.set_fact:
+    mail_collector_may_run: >-
+      {{ mail_collector_run | bool and (mail_collector_hosts | default([]) | length) > 0
+      and (mail_collector_inputs_state | default('held') == 'ready' or mail_collector_unit_was_running | bool) }}
+
 # --- What the role stands on. It asserts these and never makes or changes them.
 - name: Look at docker and the parent directories
   ansible.builtin.stat:
@@ -182,7 +211,7 @@
 # --- The credentials file, if the owner has placed it. Only its owner and mode are read, never its
 # content, and never a checksum of it. A file anyone else can read stops the run before the unit
 # can use it.
-- name: Look at the credentials file the owner places
+- name: Look at the credentials file mail_collector_inputs makes
   ansible.builtin.stat:
     path: '{{ mail_collector_credentials_file }}'
     follow: false
@@ -440,15 +469,159 @@
     get_attributes: false
   register: mail_collector_unit_stat
 
-# The role owns this unit, so it converges it either way: on when the image and the sending target
-# are set, off when either is not. A unit whose settings, descriptors or credentials are not yet on
-# the host stays inactive on a condition, and the next apply starts it once they are. A fresh host
-# in check mode has no unit file yet and is skipped.
-- name: Hold the collector to the state the inputs ask for
+# The stamp is the inode and mtime of the credentials file when the unit was last started or
+# restarted. It holds no value. A stamp that is missing or cannot be read counts as a different file.
+# The stamp's own text is read with slurp, so the no-slurp rule of this role exempts this one read.
+- name: Read the credentials file the collector was last started with
+  ansible.builtin.slurp:
+    src: '{{ mail_collector_started_stamp_file }}'
+  register: mail_collector_stamp_read
+  failed_when: false
+  check_mode: false
+
+- name: Note whether the collector already runs the credentials file in place
+  ansible.builtin.set_fact:
+    mail_collector_credentials_identity: >-
+      {{ mail_collector_credentials_stat.stat.inode | default(0) }} {{ mail_collector_credentials_stat.stat.mtime | default(0) }}
+    mail_collector_started_with_now: >-
+      {{ (mail_collector_stamp_read.content | default('') | b64decode | trim)
+      == (mail_collector_credentials_stat.stat.inode | default(0) ~ ' ' ~
+      mail_collector_credentials_stat.stat.mtime | default(0)) }}
+
+# The role owns this unit, so it converges it either way: running when the collector may run, held
+# off (stopped and disabled, so a reboot does not start it on an older credentials.env) when it may
+# not. A unit whose settings or credentials are not yet on the host stays inactive on a condition.
+# A fresh host in check mode has no unit file yet, and check mode changes nothing here at all.
+- name: Hold the collector running, since it may run
   ansible.builtin.systemd_service:
     name: '{{ mail_collector_unit }}'
-    enabled: '{{ mail_collector_run | bool }}'
-    state: "{{ 'started' if mail_collector_run | bool else 'stopped' }}"
+    enabled: true
+    state: started
   when:
+    - mail_collector_may_run | bool
     - mail_collector_unit_stat.stat.exists
     - mail_collector_account_present
+    - not ansible_check_mode
+
+- name: Hold the collector off, since it may not run
+  ansible.builtin.systemd_service:
+    name: '{{ mail_collector_unit }}'
+    enabled: false
+    state: stopped
+  when:
+    - not mail_collector_may_run | bool
+    - mail_collector_unit_stat.stat.exists
+    - mail_collector_account_present
+    - not ansible_check_mode
+
+# A running collector whose credentials file is not the one it started with is restarted, and only
+# then is the stamp written, so a run that dies before the restart is restarted by the next run.
+# Neither happens for a held collector, which is left as it is, nor in check mode.
+- name: Restart the collector, for a credentials file it has not started with
+  ansible.builtin.systemd_service:
+    name: '{{ mail_collector_unit }}'
+    state: restarted
+  when:
+    - mail_collector_may_run | bool
+    - mail_collector_inputs_state | default('held') == 'ready'
+    - mail_collector_unit_was_running | bool
+    - not mail_collector_started_with_now | bool
+    - mail_collector_unit_stat.stat.exists
+    - mail_collector_account_present
+    - not ansible_check_mode
+
+- name: Record the credentials file the collector now runs with
+  ansible.builtin.copy:
+    dest: '{{ mail_collector_started_stamp_file }}'
+    content: "{{ mail_collector_credentials_identity }}\n"
+    owner: root
+    group: root
+    mode: '0644'
+  when:
+    - mail_collector_may_run | bool
+    - mail_collector_inputs_state | default('held') == 'ready'
+    - mail_collector_unit_stat.stat.exists
+    - mail_collector_account_present
+    - not ansible_check_mode
+
+- name: Say that the collector is held off, and why
+  ansible.builtin.debug:
+    msg: >-
+      The collector is held off: it runs only with a listed host and ready inputs (inputs state
+      {{ mail_collector_inputs_state | default('held') }}, hosts listed {{ mail_collector_hosts | default([]) | length }}).
+      It is stopped and disabled, so a reboot does not start it on an older credentials.env.
+  when:
+    - mail_collector_run | bool
+    - not mail_collector_may_run | bool
+    - not ansible_check_mode
+
+- name: Say that the collector is left running on an older value
+  ansible.builtin.debug:
+    msg: >-
+      The collector is left running on a value kept from an earlier run. Its inputs are not ready
+      ({{ mail_collector_inputs_state | default('held') }}). It keeps the value it already has. A
+      changed setting restarts it on that value; a changed credentials file does not, until the
+      inputs are ready.
+  when:
+    - mail_collector_run | bool
+    - mail_collector_may_run | bool
+    - mail_collector_inputs_state | default('held') != 'ready'
+    - not ansible_check_mode
+
+- name: "Check mode: the collector's unit is not changed here, nor its state or metrics files"
+  ansible.builtin.debug:
+    msg: >-
+      Check mode changes nothing about the collector's unit, its state file or its metrics file. The
+      apply decides them from the inputs' state.
+  when: ansible_check_mode
+
+# --- The state the look and the alert read. Written after the unit is handled, on every real run,
+# so it describes what this run did. The look reads the state file (no value in it, only the
+# decision and its reason); the alert reads the two gauges.
+- name: Work out the collector's decision and its reason
+  ansible.builtin.set_fact:
+    mail_collector_decision: >-
+      {{ 'on' if (mail_collector_may_run | bool and
+      mail_collector_inputs_state | default('held') == 'ready')
+      else ('left-running' if mail_collector_may_run | bool else 'off') }}
+    mail_collector_reason: >-
+      {{ 'ready' if (mail_collector_may_run | bool and
+      mail_collector_inputs_state | default('held') == 'ready')
+      else ('not-configured' if not (mail_collector_run | bool)
+      else ('value-not-usable' if mail_collector_may_run | bool
+      else ('no-host-listed' if (mail_collector_hosts | default([]) | length) == 0
+      else 'value-not-usable'))) }}
+
+# The directory the node exporter reads. It is made here the way the control-plane backup role
+# makes it (root, 0755), so the first apply writes the file whichever role ran first.
+- name: Make sure the textfile directory the exporter reads exists
+  ansible.builtin.file:
+    path: '{{ mail_collector_metrics_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Write the collector's state for the look
+  ansible.builtin.copy:
+    dest: '{{ mail_collector_state_file }}'
+    content: "{{ mail_collector_decision }} {{ mail_collector_reason }}\n"
+    owner: root
+    group: root
+    mode: '0644'
+  when: not ansible_check_mode
+
+- name: Write the collector's metrics for the alert rule and the look
+  ansible.builtin.copy:
+    dest: '{{ mail_collector_metrics_dir }}/{{ mail_collector_metrics_file }}'
+    content: |
+      # HELP mail_collector_left_running_on_older_value 1 when the collector is left running on a value kept from an earlier run, 0 otherwise.
+      # TYPE mail_collector_left_running_on_older_value gauge
+      mail_collector_left_running_on_older_value {{ 1 if mail_collector_decision == 'left-running' else 0 }}
+      # HELP mail_collector_held_off 1 when the collector is held off because its inputs are not usable, 0 otherwise.
+      # TYPE mail_collector_held_off gauge
+      mail_collector_held_off {{ 1 if (mail_collector_decision == 'off' and mail_collector_reason == 'value-not-usable') else 0 }}
+    owner: root
+    group: root
+    mode: '0644'
+  when: not ansible_check_mode

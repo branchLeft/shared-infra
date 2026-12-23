@@ -5,12 +5,14 @@ sabotaged copy and green on the file as shipped (the pull request records both).
 look for a forbidden thing are first shown able to find it, on text made to hold it.
 
 The collector holds three secrets (the sending user and password, the drain token and the
-heartbeat URL) and none of them is a value here: they are a root-only file the owner places, which
-the unit waits for. A collector that cannot start is not a pass, so every test below that guards
+heartbeat URL) and none of them is a value here: they are a root-only file that
+mail_collector_inputs makes, which the unit waits for.
+A collector that cannot start is not a pass, so every test below that guards
 the unit also guards the host's side of that rule: with no settings, no descriptor or no
 credentials the unit does not run, and with an input missing the role holds it off.
 """
 
+import base64
 import re
 import unittest
 from collections.abc import Mapping
@@ -29,7 +31,7 @@ ENV_TEMPLATE = ROLE / "templates" / "collector.env.j2"
 IMAGE = "ghcr.io/branchleft/mail-collector@sha256:" + "a" * 64
 
 # The settings the collector's own reader takes from the environment (services/mail-collector/src
-# config.ts): the public ones this role writes, and the four the owner's file holds. A name outside
+# config.ts): the public ones this role writes, and the keys the input file holds. A name outside
 # both would be ignored by the collector, so the check for it is a check that the role does not
 # drift from the reader.
 PUBLIC_NAMES = [
@@ -53,9 +55,12 @@ ALLOWED_PREFIXES = (
     "/etc/branchleft/mail-collector",
     "/var/lib/branchleft/mail-collector",
     "/etc/systemd/system/mail-collector.service",
+    # The exporter's own file for the collector's two gauges. Its directory is allowed by name only.
+    "/var/lib/branchleft/backup-worker-exporter/mail_collector_state.prom",
 )
+ALLOWED_EXACT = ("/var/lib/branchleft/backup-worker-exporter",)
 WRITING_MODULES = {"copy", "template", "file"}
-FORBIDDEN_MODULES = {"shell", "command", "script", "raw", "slurp", "pipe", "fetch", "lineinfile"}
+FORBIDDEN_MODULES = {"shell", "command", "script", "raw", "pipe", "fetch", "lineinfile"}
 CHANGING_MODULES = {"group", "user", "file", "copy", "template", "systemd_service", "meta"}
 
 
@@ -528,8 +533,15 @@ class TaskTests(unittest.TestCase):
         for task in tasks():
             self.assertNotIn(module_of(task), FORBIDDEN_MODULES, task.get("name"))
         text = (ROLE / "tasks" / "main.yml").read_text(encoding="utf-8")
-        self.assertNotRegex(text, r"lookup\(|query\(|\bpipe\b|\bslurp\b")
+        self.assertNotRegex(text, r"lookup\(|query\(|\bpipe\b")
         self.assertNotRegex(text, r"no_log:\s*(false|no)")
+
+    def test_the_only_slurp_reads_the_stamp_and_nothing_else(self) -> None:
+        text = (ROLE / "tasks" / "main.yml").read_text(encoding="utf-8")
+        self.assertEqual(1, len(re.findall(r"ansible\.builtin\.slurp\b", text)))
+        reads = [t for t in tasks() if module_of(t) == "slurp"]
+        self.assertEqual([STAMP_READ_TASK], [str(t.get("name", "")) for t in reads])
+        self.assertEqual("{{ mail_collector_started_stamp_file }}", args_of(reads[0])["src"])
 
     def test_no_literal_destination_is_outside_the_roles_own_paths(self) -> None:
         seen: list[str] = []
@@ -544,7 +556,7 @@ class TaskTests(unittest.TestCase):
                 render(str(args[key]), variables) for key in ("dest", "path") if key in args
             )
         self.assertGreaterEqual(len(seen), 6)
-        outside = [p for p in seen if not p.startswith(ALLOWED_PREFIXES)]
+        outside = [p for p in seen if p not in ALLOWED_EXACT and not p.startswith(ALLOWED_PREFIXES)]
         self.assertEqual(outside, [])
 
     def test_the_role_never_writes_the_credentials_file(self) -> None:
@@ -616,7 +628,7 @@ class TaskTests(unittest.TestCase):
     def test_the_hosts_are_judged_and_the_demo_domain_required_before_anything_changes(
         self,
     ) -> None:
-        first_change = next(i for i, t in enumerate(tasks()) if module_of(t) in CHANGING_MODULES)
+        first_change = next(i for i, t in enumerate(tasks()) if _is_change(t))
         for start in (
             "Refuse a host list",
             "Refuse a host entry",
@@ -738,14 +750,14 @@ class TaskTests(unittest.TestCase):
             "item.stat.isdir", "\n".join(map(str, cast("list[object]", args_of(check)["that"])))
         )
         names = [str(task.get("name")) for task in tasks()]
-        first_change = next(i for i, t in enumerate(tasks()) if module_of(t) in CHANGING_MODULES)
+        first_change = next(i for i, t in enumerate(tasks()) if _is_change(t))
         for start in ("Make the descriptor directory", "Make the record directory"):
             self.assertLess(names.index(str(check["name"])), names.index(start))
         self.assertLess(tasks().index(look), tasks().index(check))
         self.assertLess(tasks().index(check), first_change)
 
     def test_the_inputs_are_refused_before_anything_changes(self) -> None:
-        first_change = next(i for i, t in enumerate(tasks()) if module_of(t) in CHANGING_MODULES)
+        first_change = next(i for i, t in enumerate(tasks()) if _is_change(t))
         before = tasks()[:first_change]
         self.assertGreaterEqual(len([t for t in before if module_of(t) == "assert"]), 4)
         text = "\n".join(str(t) for t in before)
@@ -755,7 +767,7 @@ class TaskTests(unittest.TestCase):
     def test_a_demo_mail_domain_that_is_set_and_not_a_bare_domain_stops_the_run(self) -> None:
         check = named("Refuse a demo mail domain")
         self.assertEqual(module_of(check), "assert")
-        first_change = next(i for i, t in enumerate(tasks()) if module_of(t) in CHANGING_MODULES)
+        first_change = next(i for i, t in enumerate(tasks()) if _is_change(t))
         self.assertLess(tasks().index(check), first_change)
         for good in ("", "demo.example", "a.b.example"):
             with self.subTest(good=good):
@@ -798,7 +810,7 @@ class TaskTests(unittest.TestCase):
                 "{{ mail_collector_container_pin_dir }}",
             ],
         )
-        first_change = next(i for i, t in enumerate(tasks()) if module_of(t) in CHANGING_MODULES)
+        first_change = next(i for i, t in enumerate(tasks()) if _is_change(t))
         self.assertLess(tasks().index(check), first_change)
         for good in (
             "/state/dedupe.json",
@@ -839,14 +851,15 @@ class TaskTests(unittest.TestCase):
                 variables = {"mail_collector_image": image, "mail_collector_smtp_host": host}
                 self.assertEqual(render(run_template, variables), expected)
 
-    def test_the_collector_is_held_off_unless_it_is_meant_to_run(self) -> None:
-        hold = args_of(named("Hold the collector"))
-        for run, enabled, state in (("False", "False", "stopped"), ("True", "True", "started")):
-            with self.subTest(run=run):
-                variables = {"mail_collector_run": run == "True"}
-                self.assertEqual(render(str(hold["enabled"]), variables), enabled)
-                self.assertEqual(render(str(hold["state"]), variables), state)
-        self.assertEqual(hold["name"], "{{ mail_collector_unit }}")
+    def test_the_collector_is_held_off_unless_it_may_run(self) -> None:
+        running = args_of(named("Hold the collector running"))
+        off = args_of(named("Hold the collector off"))
+        self.assertIs(running["enabled"], True)
+        self.assertEqual(running["state"], "started")
+        self.assertIs(off["enabled"], False)
+        self.assertEqual(off["state"], "stopped")
+        self.assertEqual(running["name"], "{{ mail_collector_unit }}")
+        self.assertEqual(off["name"], "{{ mail_collector_unit }}")
 
     def test_the_settings_are_written_only_when_the_collector_is_meant_to_run(self) -> None:
         write = named("Write the collector's settings")
@@ -866,7 +879,7 @@ class TaskTests(unittest.TestCase):
             (True, True, False),
         ):
             with self.subTest(run=run, check=check):
-                variables = {"mail_collector_run": run, "ansible_check_mode": check}
+                variables = {"mail_collector_may_run": run, "ansible_check_mode": check}
                 expression = "{{ " + str(restart["when"]) + " }}"
                 self.assertEqual(render(expression, variables), str(restarts))
 
@@ -892,6 +905,346 @@ class TaskTests(unittest.TestCase):
         install = named("Install the collector unit")
         self.assertEqual(module_of(install), "copy")
         self.assertNotIn("content", args_of(install))
+
+
+HANDLERS = ROLE / "handlers" / "main.yml"
+CONTROL_PLANE_BACKUP = ROLE.parent / "control_plane_backup"
+DECISION_TASK = "Work out the collector's decision and its reason"
+MAY_RUN_TASK = "Note whether the collector may run"
+READ_STATE_TASK = "Read the unit's state before anything in this role changes it"
+HOLD_RUNNING_TASK = "Hold the collector running, since it may run"
+HOLD_OFF_TASK = "Hold the collector off, since it may not run"
+HELD_OFF_NOTE = "Say that the collector is held off, and why"
+LEFT_RUNNING_NOTE = "Say that the collector is left running on an older value"
+CHECK_MODE_NOTE = "Check mode: the collector's unit is not changed here"
+STATE_FILE_TASK = "Write the collector's state for the look"
+METRICS_TASK = "Write the collector's metrics for the alert rule and the look"
+METRICS_DIR_TASK = "Make sure the textfile directory the exporter reads exists"
+GAUGE_LEFT = "mail_collector_left_running_on_older_value"
+GAUGE_HELD = "mail_collector_held_off"
+
+
+def _evaluate(
+    state: str,
+    *,
+    run: bool = True,
+    hosts: list[str] | None = None,
+    was_running: bool = False,
+    check_mode: bool = False,
+) -> dict[str, str]:
+    """Evaluate the real expressions of the decision, as the role runs them, and render the metrics.
+
+    Returns the rendered values of the may-run flag, the decision and the reason, and the two
+    gauges read back from the rendered metrics file text.
+    """
+    variables: dict[str, object] = {
+        "mail_collector_run": run,
+        "mail_collector_inputs_state": state,
+        "mail_collector_unit_was_running": was_running,
+        "mail_collector_hosts": hosts if hosts is not None else ["demo"],
+        "ansible_check_mode": check_mode,
+    }
+    may_args = args_of(named(MAY_RUN_TASK))
+    may_run = render(str(may_args["mail_collector_may_run"]), variables)
+    variables["mail_collector_may_run"] = may_run == "True"
+    decision_args = cast("dict[str, object]", named(DECISION_TASK)["ansible.builtin.set_fact"])
+    values = {key: render(str(value), variables) for key, value in decision_args.items()}
+    variables.update({"mail_collector_decision": values["mail_collector_decision"]})
+    variables.update({"mail_collector_reason": values["mail_collector_reason"]})
+    metrics = render(str(args_of(named(METRICS_TASK))["content"]), variables)
+    gauges = {
+        GAUGE_LEFT: _gauge(metrics, GAUGE_LEFT),
+        GAUGE_HELD: _gauge(metrics, GAUGE_HELD),
+    }
+    return {
+        "may_run": may_run,
+        "decision": values["mail_collector_decision"],
+        "reason": values["mail_collector_reason"],
+        **gauges,
+    }
+
+
+def _gauge(text: str, name: str) -> str:
+    """Return the value of the gauge line of this name.
+
+    Raises:
+        AssertionError: when the gauge line is missing.
+    """
+    for line in text.splitlines():
+        if line.startswith(name + " "):
+            return line.split(" ", 1)[1]
+    message = f"the metrics text has no line for {name}"
+    raise AssertionError(message)
+
+
+def _is_change(task: dict[str, object]) -> bool:
+    """Return whether the task changes something. The unit's state read changes nothing."""
+    return module_of(task) in CHANGING_MODULES and str(task.get("name", "")) != READ_STATE_TASK
+
+
+def _when(task: dict[str, object], variables: Mapping[str, object]) -> bool:
+    """Return whether every `when` condition of the task holds for the variables."""
+    conditions = task.get("when", [])
+    if isinstance(conditions, str):
+        conditions = [conditions]
+    return all(
+        render("{{ " + str(c) + " }}", variables) == "True" for c in cast("list[str]", conditions)
+    )
+
+
+class StateAndMetricsTests(unittest.TestCase):
+    """The unit's state is read first, held by the inputs' state, and shown to the look."""
+
+    def test_the_unit_state_is_read_before_any_change(self) -> None:
+        index = next(i for i, t in enumerate(tasks()) if str(t.get("name", "")) == READ_STATE_TASK)
+        first_change = next(i for i, t in enumerate(tasks()) if _is_change(t))
+        self.assertLess(index, first_change)
+        read = named(READ_STATE_TASK)
+        self.assertEqual("systemd_service", module_of(read))
+        self.assertFalse(read.get("check_mode", True))
+        self.assertFalse(read.get("failed_when", True))
+
+    def test_the_hold_tasks_follow_the_may_run_flag_and_skip_check_mode(self) -> None:
+        running = named(HOLD_RUNNING_TASK)
+        off = named(HOLD_OFF_TASK)
+        base = {
+            "mail_collector_may_run": True,
+            "mail_collector_unit_stat": {"stat": {"exists": True}},
+            "mail_collector_account_present": True,
+            "ansible_check_mode": False,
+        }
+        self.assertTrue(_when(running, base))
+        self.assertFalse(_when(off, base))
+        held = {**base, "mail_collector_may_run": False}
+        self.assertTrue(_when(off, held))
+        self.assertFalse(_when(running, held))
+        for task in (running, off):
+            self.assertFalse(_when(task, {**base, "ansible_check_mode": True}))
+
+    def test_a_held_collector_is_stopped_and_disabled_and_says_why(self) -> None:
+        self.assertEqual(False, args_of(named(HOLD_OFF_TASK))["enabled"])
+        self.assertEqual("stopped", args_of(named(HOLD_OFF_TASK))["state"])
+        held_note = cast("dict[str, object]", named(HELD_OFF_NOTE)["ansible.builtin.debug"])
+        left_note = cast("dict[str, object]", named(LEFT_RUNNING_NOTE)["ansible.builtin.debug"])
+        self.assertIn("held off", str(held_note["msg"]))
+        self.assertIn("left running", str(left_note["msg"]))
+
+    def test_check_mode_says_the_apply_decides(self) -> None:
+        note = named(CHECK_MODE_NOTE)
+        self.assertTrue(_when(note, {"ansible_check_mode": True}))
+        self.assertFalse(_when(note, {"ansible_check_mode": False}))
+
+    def test_the_handler_restarts_only_when_the_collector_may_run(self) -> None:
+        handlers = cast("list[dict[str, object]]", load(HANDLERS))
+        restart = next(h for h in handlers if h.get("name") == "Restart the mail collector")
+        base = {"ansible_check_mode": False}
+        self.assertTrue(_when(restart, {**base, "mail_collector_may_run": True}))
+        self.assertFalse(_when(restart, {**base, "mail_collector_may_run": False}))
+        self.assertFalse(
+            _when(restart, {"ansible_check_mode": True, "mail_collector_may_run": True})
+        )
+
+    def test_the_state_file_is_written_with_the_decision_and_reason(self) -> None:
+        task = named(STATE_FILE_TASK)
+        args = args_of(task)
+        self.assertEqual("{{ mail_collector_state_file }}", args["dest"])
+        self.assertEqual("0644", args["mode"])
+        self.assertEqual("root", args["owner"])
+        self.assertIn("mail_collector_decision", str(args["content"]))
+        self.assertIn("mail_collector_reason", str(args["content"]))
+        self.assertFalse(_when(task, {"ansible_check_mode": True}))
+
+    def test_the_metrics_names_and_file_are_pinned(self) -> None:
+        self.assertEqual(
+            "mail_collector_state.prom", role_vars().get("mail_collector_metrics_file")
+        )
+        exporter = cast("dict[str, object]", load(CONTROL_PLANE_BACKUP / "vars" / "main.yml"))
+        self.assertEqual(
+            exporter["control_plane_backup_metrics_dir"],
+            role_vars().get("mail_collector_metrics_dir"),
+        )
+        args = args_of(named(METRICS_TASK))
+        self.assertEqual(
+            "{{ mail_collector_metrics_dir }}/{{ mail_collector_metrics_file }}", args["dest"]
+        )
+        self.assertEqual("0644", args["mode"])
+        content = str(args["content"])
+        self.assertIn(f"# HELP {GAUGE_LEFT} ", content)
+        self.assertIn(f"# TYPE {GAUGE_LEFT} gauge", content)
+        self.assertIn(f"# HELP {GAUGE_HELD} ", content)
+        self.assertIn(f"# TYPE {GAUGE_HELD} gauge", content)
+
+    def test_the_metrics_directory_is_made_the_way_the_backup_role_makes_it(self) -> None:
+        directory = args_of(named(METRICS_DIR_TASK))
+        self.assertEqual("{{ mail_collector_metrics_dir }}", directory["path"])
+        self.assertEqual("directory", directory["state"])
+        self.assertEqual("root", directory["owner"])
+        self.assertEqual("root", directory["group"])
+        self.assertEqual("0755", directory["mode"])
+
+    def test_an_accepted_and_judged_collector_is_on_and_both_gauges_are_zero(self) -> None:
+        got = _evaluate("ready")
+        self.assertEqual(
+            {
+                "may_run": "True",
+                "decision": "on",
+                "reason": "ready",
+                GAUGE_LEFT: "0",
+                GAUGE_HELD: "0",
+            },
+            got,
+        )
+
+    def test_a_value_not_usable_with_no_older_file_is_held_off(self) -> None:
+        # Cases a, b and d: a value is missing or refused, and the unit was not running.
+        got = _evaluate("held")
+        self.assertEqual("False", got["may_run"])
+        self.assertEqual("off", got["decision"])
+        self.assertEqual("value-not-usable", got["reason"])
+        self.assertEqual("0", got[GAUGE_LEFT])
+        self.assertEqual("1", got[GAUGE_HELD])
+
+    def test_a_value_not_usable_with_the_unit_running_is_left_running(self) -> None:
+        got = _evaluate("held", was_running=True)
+        self.assertEqual("True", got["may_run"])
+        self.assertEqual("left-running", got["decision"])
+        self.assertEqual("value-not-usable", got["reason"])
+        self.assertEqual("1", got[GAUGE_LEFT])
+        self.assertEqual("0", got[GAUGE_HELD])
+
+    def test_no_host_listed_leaves_both_gauges_zero(self) -> None:
+        got = _evaluate("held", hosts=[])
+        self.assertEqual("off", got["decision"])
+        self.assertEqual("no-host-listed", got["reason"])
+        self.assertEqual("0", got[GAUGE_LEFT])
+        self.assertEqual("0", got[GAUGE_HELD])
+
+    def test_an_unconfigured_collector_leaves_both_gauges_zero(self) -> None:
+        got = _evaluate("held", run=False)
+        self.assertEqual("off", got["decision"])
+        self.assertEqual("not-configured", got["reason"])
+        self.assertEqual("0", got[GAUGE_LEFT])
+        self.assertEqual("0", got[GAUGE_HELD])
+
+
+STAMP_READ_TASK = "Read the credentials file the collector was last started with"
+IDENTITY_TASK = "Note whether the collector already runs the credentials file in place"
+RESTART_TASK = "Restart the collector, for a credentials file it has not started with"
+STAMP_TASK = "Record the credentials file the collector now runs with"
+STAMP_PATH = "/etc/branchleft/mail-collector/credentials.started"
+
+
+def _started_with_now(stamp_text: str, inode: int = 7, mtime: float = 1.5) -> dict[str, str]:
+    """Render the values of the identity task, as the role runs them, for one stamp text."""
+    variables: dict[str, object] = {
+        "mail_collector_stamp_read": {"content": base64.b64encode(stamp_text.encode()).decode()},
+        "mail_collector_credentials_stat": {"stat": {"inode": inode, "mtime": mtime}},
+    }
+    args = cast("dict[str, object]", named(IDENTITY_TASK)["ansible.builtin.set_fact"])
+    return {key: render(str(value), variables) for key, value in args.items()}
+
+
+def _running_on(state: str, started: bool) -> dict[str, object]:
+    """The variables of a run on a unit that was running, with the stamp check's answer."""
+    return {
+        "mail_collector_may_run": True,
+        "mail_collector_inputs_state": state,
+        "mail_collector_unit_was_running": True,
+        "mail_collector_unit_stat": {"stat": {"exists": True}},
+        "mail_collector_account_present": True,
+        "mail_collector_started_with_now": started,
+        "ansible_check_mode": False,
+    }
+
+
+class StampAndHostTests(unittest.TestCase):
+    """A listed host is needed to run. A running collector restarts when its credentials file is
+    not the one it started with. The stamp records inode and mtime, never a value."""
+
+    def test_no_listed_host_holds_a_running_collector_off_and_says_so(self) -> None:
+        got = _evaluate("held", hosts=[], was_running=True)
+        self.assertEqual("False", got["may_run"])
+        self.assertEqual(("off", "no-host-listed"), (got["decision"], got["reason"]))
+        self.assertEqual(
+            {GAUGE_LEFT: "0", GAUGE_HELD: "0"},
+            {GAUGE_LEFT: got[GAUGE_LEFT], GAUGE_HELD: got[GAUGE_HELD]},
+        )
+
+    def test_no_listed_host_holds_a_ready_collector_off_too(self) -> None:
+        got = _evaluate("ready", hosts=[], was_running=True)
+        self.assertEqual("False", got["may_run"])
+        self.assertEqual(("off", "no-host-listed"), (got["decision"], got["reason"]))
+
+    def test_the_same_stamp_restarts_nothing(self) -> None:
+        got = _started_with_now("7 1.5")
+        self.assertEqual("True", got["mail_collector_started_with_now"])
+        self.assertFalse(_when(named(RESTART_TASK), _running_on("ready", started=True)))
+
+    def test_a_differing_stamp_restarts(self) -> None:
+        got = _started_with_now("3 1.5")
+        self.assertEqual("False", got["mail_collector_started_with_now"])
+        self.assertTrue(_when(named(RESTART_TASK), _running_on("ready", started=False)))
+
+    def test_an_absent_stamp_on_a_running_collector_restarts(self) -> None:
+        got = _started_with_now("")
+        self.assertEqual("False", got["mail_collector_started_with_now"])
+        self.assertTrue(_when(named(RESTART_TASK), _running_on("ready", started=False)))
+
+    def test_a_left_running_collector_restarts_nothing_and_its_stamp_is_untouched(self) -> None:
+        held = _running_on("held", started=False)
+        self.assertFalse(_when(named(RESTART_TASK), held))
+        self.assertFalse(_when(named(STAMP_TASK), held))
+
+    def test_the_stamp_is_written_after_the_restart_task(self) -> None:
+        names = [str(t.get("name", "")) for t in tasks()]
+        self.assertLess(names.index(RESTART_TASK), names.index(STAMP_TASK))
+        self.assertLess(names.index(HOLD_RUNNING_TASK), names.index(RESTART_TASK))
+
+    def test_nothing_is_restarted_or_stamped_in_check_mode(self) -> None:
+        check = {**_running_on("ready", started=False), "ansible_check_mode": True}
+        self.assertFalse(_when(named(RESTART_TASK), check))
+        self.assertFalse(_when(named(STAMP_TASK), check))
+
+    def test_the_stamp_is_a_root_file_in_the_config_directory_under_a_name_no_reader_takes(
+        self,
+    ) -> None:
+        got = args_of(named(STAMP_TASK))
+        self.assertEqual("{{ mail_collector_started_stamp_file }}", got["dest"])
+        self.assertEqual(STAMP_PATH, role_vars()["mail_collector_started_stamp_file"])
+        self.assertEqual(("0644", "root", "root"), (str(got["mode"]), got["owner"], got["group"]))
+        name = Path(STAMP_PATH).name
+        self.assertNotIn(name, {"credentials.env", "collector.env", "unit.env"})
+        self.assertFalse(name.endswith(".json"))
+        self.assertEqual("/etc/branchleft/mail-collector", str(Path(STAMP_PATH).parent))
+
+
+WAS_RUNNING_TASK = "Note whether the unit was already running, before this run"
+
+
+def _was_running(active: str, sub: str) -> str:
+    """Render the was-running flag, as the role runs it, for one ActiveState and SubState."""
+    variables: dict[str, object] = {
+        "mail_collector_unit_before": {"status": {"ActiveState": active, "SubState": sub}}
+    }
+    args = cast("dict[str, object]", named(WAS_RUNNING_TASK)["ansible.builtin.set_fact"])
+    return render(str(args["mail_collector_unit_was_running"]), variables)
+
+
+class RestartLoopTests(unittest.TestCase):
+    """A unit in its restart loop (activating, auto-restart) does not work, so it does not count as
+    running. Any other activating or running state does."""
+
+    def test_a_unit_in_its_restart_loop_does_not_count_as_running(self) -> None:
+        self.assertEqual("False", _was_running("activating", "auto-restart"))
+
+    def test_activating_with_another_substate_counts_as_running(self) -> None:
+        self.assertEqual("True", _was_running("activating", "start"))
+        self.assertEqual("True", _was_running("activating", "start-pre"))
+
+    def test_active_and_reloading_count_as_running_and_inactive_does_not(self) -> None:
+        self.assertEqual("True", _was_running("active", "running"))
+        self.assertEqual("True", _was_running("reloading", "reload"))
+        self.assertEqual("False", _was_running("inactive", "dead"))
 
 
 if __name__ == "__main__":

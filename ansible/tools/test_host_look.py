@@ -995,6 +995,7 @@ class HostileFiles(look.Files):
             "owners": OWNER_LINES,
             "jump-keys": ("ok", JUMP_KEY_FILE_TEXT),
             "backup-status": ("ok", BACKUP_METRICS, "ok", BACKUP_FAILURE),
+            "mail-collector-state": ("ok", f"on ready {SECRET_PATH}\n"),
             "status-uptime": ("ok", STATUS_UPTIME_TEXT),
             "signin-settings": ("ok", SIGNIN_PLANTED),
             "identity-outcome": ("ok", _outcome_text(OUTCOME_CANARY, [OUTCOME_CANARY], 3)),
@@ -2970,6 +2971,7 @@ class NamedReadGuardTests(unittest.TestCase):
             "/var/lib/branchleft/backup-worker-exporter/control_plane_backup_failed.prom",
         ),
         "resources": ("/proc/meminfo", "/", "/var/backups", "/var/lib/docker"),
+        "mail-collector-state": ("/etc/branchleft/mail-collector/state",),
         "status-uptime": ("/var/lib/branchleft/status-uptime/report.json",),
         "signin-settings": ("/etc/branchleft/control-plane/identity-outputs.json",),
         "identity-outcome": ("/var/lib/branchleft/control-plane/identity-outcome.json",),
@@ -7728,6 +7730,78 @@ class PortalNewReadsTests(unittest.TestCase):
                 for word in PLANTS:
                     self.assertNotIn(word, text)
                 allowed_lines(check, text)
+
+
+class MailCollectorStateFiles(look.Files):
+    """Answers the collector's state file with a planted state word and text; others as they are."""
+
+    def __init__(self, state: str, text: str) -> None:
+        self.state = state
+        self.text = text
+
+    def fact(self, name: str) -> look.Raw:
+        if name == "mail-collector-state":
+            return look.Raw(0, (self.state, self.text))
+        return super().fact(name)
+
+
+MAIL_COLLECTOR_STATE_TEXT = "mail_collector_decision"
+MAIL_COLLECTOR_STATE_KEYS = (
+    "mail_collector_state_status",
+    "mail_collector_decision",
+    "mail_collector_reason",
+)
+
+
+class MailCollectorStateTests(unittest.TestCase):
+    """The unit-status check prints the collector's decision and reason from its state file: two
+    closed words and the status word, never the file's text. The file is the role's own state."""
+
+    def fields(self, state: str, text: str) -> dict[str, str]:
+        got = _look("unit-status", files=MailCollectorStateFiles(state, text))
+        return {
+            name: value
+            for name, value in allowed_lines("unit-status", got)
+            if name in MAIL_COLLECTOR_STATE_KEYS
+        }
+
+    def test_an_on_decision_is_printed_as_its_words(self) -> None:
+        got = self.fields("ok", "on ready\n")
+        self.assertEqual(
+            {
+                "mail_collector_state_status": "ok",
+                "mail_collector_decision": "on",
+                "mail_collector_reason": "ready",
+            },
+            got,
+        )
+
+    def test_a_held_running_collector_is_printed_as_left_running(self) -> None:
+        got = self.fields("ok", "left-running value-not-usable\n")
+        self.assertEqual("left-running", got["mail_collector_decision"])
+        self.assertEqual("value-not-usable", got["mail_collector_reason"])
+
+    def test_a_missing_file_prints_absent_and_no_decision(self) -> None:
+        got = self.fields("absent", "")
+        self.assertEqual({"mail_collector_state_status": "absent"}, got)
+
+    def test_a_file_with_other_words_prints_malformed_and_never_its_text(self) -> None:
+        # A planted stand-in shaped like a secret line, never a real one.
+        planted = "COLLECTOR_SMTP_PASS=CANARYplantedPASS0123456789"
+        got_text = _look("unit-status", files=MailCollectorStateFiles("ok", planted + "\n"))
+        self.assertNotIn("CANARYplanted", got_text)
+        got = self.fields("ok", planted + "\n")
+        self.assertEqual({"mail_collector_state_status": "malformed"}, got)
+
+    def test_a_decision_word_not_in_the_closed_list_is_malformed(self) -> None:
+        got = self.fields("ok", "on sometimes\n")
+        self.assertEqual({"mail_collector_state_status": "malformed"}, got)
+
+    def test_the_state_file_is_the_roles_variable(self) -> None:
+        role = ROOT / "ansible" / "roles" / "mail_collector" / "vars" / "main.yml"
+        text = role.read_text(encoding="utf-8")
+        self.assertIn(f"mail_collector_state_file: {look.MAIL_COLLECTOR_STATE_FILE}", text)
+        self.assertEqual((look.MAIL_COLLECTOR_STATE_FILE,), look.FACT_FILES["mail-collector-state"])
 
 
 class HostAgeKeyTests(unittest.TestCase):

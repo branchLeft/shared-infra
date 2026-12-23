@@ -24,10 +24,25 @@ mail_collector_descriptor_dir: /etc/branchleft/mail-collector/descriptors
 mail_collector_descriptor_record_dir: /etc/branchleft/mail-collector/descriptors.owned
 mail_collector_unit_env_file: /etc/branchleft/mail-collector/unit.env
 mail_collector_env_file: /etc/branchleft/mail-collector/collector.env
+
+# The decision the role made on this run, for the look: one line, `<decision> <reason>`, no value.
+# The decision is on, off or left-running; the reason is ready, not-configured, no-host-listed or
+# value-not-usable. The look reads it as a fact (ansible/tools/host_look.py, check unit-status).
+mail_collector_state_file: /etc/branchleft/mail-collector/state
+
+# The stamp the restart rule reads: the inode and mtime of the credentials file the unit was last
+# started or restarted with. It holds no value, and its name matches no file the collector reads.
+mail_collector_started_stamp_file: /etc/branchleft/mail-collector/credentials.started
+
+# The textfile directory the node exporter reads (the same one the control-plane backup role
+# writes to, held equal by a test). The file holds two gauges for the alert rule and the look; the
+# alert rule itself is written elsewhere (hetzner/monitoring) and reads these two names.
+mail_collector_metrics_dir: /var/lib/branchleft/backup-worker-exporter
+mail_collector_metrics_file: mail_collector_state.prom
 mail_collector_state_dir: /var/lib/branchleft/mail-collector
 
-# The one file the role names and never writes. The owner places it, root's and mode 0600, with
-# the sending user and password, the drain token and the heartbeat URL, one NAME=value per line.
+# The one file the role names and never writes. The mail_collector_inputs role makes it, root's and
+# mode 0600, with the sending user and password and the heartbeat URL, one NAME=value per line.
 # If it exists and is not root's and 0600, the role stops (it never reads it).
 mail_collector_credentials_file: /etc/branchleft/mail-collector/credentials.env
 mail_collector_credentials_mode: '0600'

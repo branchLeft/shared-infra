@@ -383,6 +383,18 @@ then. A run that is only waiting (a first backup) exits 0, so only a stopped run
 unit. The relay has its own rule because no timer starts it: it runs again only when the
 approvals or owners file changes, or after a reboot.
 
+## The mail collector's value rules
+
+`MailCollectorOnOlderValue` and `MailCollectorHeldOff` are warnings in the `mail-delivery`
+group. They read two unlabelled gauges, `mail_collector_left_running_on_older_value` and
+`mail_collector_held_off`, which the `mail_collector` Ansible role writes as a textfile on ops1
+on every apply. Each fires when its gauge is `1` for 10 minutes. The first means the collector
+still runs on an older password or alarm address because the new one was refused; the second
+means it is held off because one was missing or refused. The old value stays in use until the
+new one is sealed again and delivered, so the first alert says so in its description. Both
+clear after a delivery that accepts both values. `alert_rules_test.yml` holds a promtool case
+for each rule and one showing that neither raises the other.
+
 ## The `scanner` rule group
 
 Watches the upload scanner inside each tenant's Ghost process. The series are
