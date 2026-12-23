@@ -271,9 +271,9 @@ first-time provisioning — is called out explicitly below.
      so an apply changes nothing about the key.
    - **A new server** (Path B / D): the programs are placed, then the sites key switch
      refuses before it makes anything, with the program's words: `REFUSED:
-     /root/.stalwart-admin-credentials is absent. The owner places it by the one-time
-     Stalwart bootstrap (README, Named limits), and no step runs without it. No program
-     ran.` That refusal fails the role's run, so the delivery report switch and the zone
+/root/.stalwart-admin-credentials is absent. The owner places it by the one-time
+Stalwart bootstrap (README, Named limits), and no step runs without it. No program
+ran.` That refusal fails the role's run, so the delivery report switch and the zone
      check of that run do not run either. Step 40 by hand writes the credential file.
      The next approved plain apply then makes the sites domain and its key, and the two
      `outcomes@` mailboxes. Mail signed with the new key fails DKIM until the record
@@ -282,8 +282,8 @@ first-time provisioning — is called out explicitly below.
      this server shows. Today `hetzner/dns/publicpress.co.uk.json` has no such
      record, so the check passes and says `not published yet`. It refuses only once a
      record exists that differs: `REFUSED: the DNS record for the sites signing key in
-     the zone's code is not the key on this mail server. Correct the record from the
-     public key this mail server shows.` A new key therefore needs that record added
+the zone's code is not the key on this mail server. Correct the record from the
+public key this mail server shows.` A new key therefore needs that record added
      from the program's `DNS LINE TO PUBLISH` output before sending resumes.
    - **Step 50 by hand** (`python3 provision_mailboxes.py`, no flags) makes
      `outcomes@trypublicpress.co.uk` when that domain exists. It does not touch

@@ -16,7 +16,7 @@
       - --return-path-only
   environment: '{{ mail_reconcilers_program_environment }}'
   register: mail_reconcilers_run
-  changed_when: "mail_reconcilers_run.rc == 0 and mail_reconcilers_run.stdout is search('\"created\"')"
+  changed_when: 'mail_reconcilers_run.rc == 0 and mail_reconcilers_run.stdout is search(''"created"'')'
   failed_when: false
   no_log: true
   when: not ansible_check_mode

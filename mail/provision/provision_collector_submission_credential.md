@@ -54,11 +54,11 @@ All through the loopback admin API, the same `x:<Type>/get` and
    expression's `else` stays Stalwart's shipped default, so every other
    account behaves exactly as before.
 
-| Setting                        | Collector's branch                                                                                                                          | Everyone else (shipped default)                                             |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| Setting                        | Collector's branch                                                                                                                                                                                   | Everyone else (shipped default)                                                                 |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
 | `SenderAuth.dkimSignDomain`    | `authenticated_as == 'collector@…' && (sender_domain == 'sites.publicpress.co.uk' \|\| ends_with(sender_domain, '.sites.publicpress.co.uk'))` → `'sites.publicpress.co.uk'`, then the shipped branch | `is_local_domain(sender_domain) && !is_empty(authenticated_as)` → `sender_domain`, else `false` |
-| `MtaStageMail.isSenderAllowed` | `sender_domain == 'trypublicpress.co.uk' \|\| sender_domain == 'sites.publicpress.co.uk' \|\| ends_with(sender_domain, '.sites.publicpress.co.uk')` | `!is_empty(authenticated_as) \|\| !key_exists('spam-block', sender_domain)` |
-| `MtaStageAuth.mustMatchSender` | `false`                                                                                                                                     | `true`                                                                      |
+| `MtaStageMail.isSenderAllowed` | `sender_domain == 'trypublicpress.co.uk' \|\| sender_domain == 'sites.publicpress.co.uk' \|\| ends_with(sender_domain, '.sites.publicpress.co.uk')`                                                  | `!is_empty(authenticated_as) \|\| !key_exists('spam-block', sender_domain)`                     |
+| `MtaStageAuth.mustMatchSender` | `false`                                                                                                                                                                                              | `true`                                                                                          |
 
 `SenderAuth.dkimSignDomain` is the setting the lab read on `SenderAuth` at
 the pinned version (`git show 065eb3ba:mail/signing-key-spike/README.md`).
@@ -130,7 +130,7 @@ write, and writes nothing.
 - **The parent missing, or not having exactly one active DKIM key under the
   selector `bl`.** Two active keys would sign each message twice. The script
   creates neither; `provision_sending_domain.py sites.publicpress.co.uk
-  --dkim-only` does.
+--dkim-only` does.
 - **`SenderAuth.dkimSignDomain` holding anything but Stalwart's shipped value
   or this script's own.** An absent value counts as unrecognised.
 - **A sender rule whose `then` is not a `||` list of this script's own two

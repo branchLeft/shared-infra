@@ -26,7 +26,7 @@
       and mail_reconcilers_plan_program_stat.stat.isreg
       and (mail_reconcilers_plan_program_stat.stat.pw_name | default('')) == 'root'
       and (mail_reconcilers_plan_program_stat.stat.checksum | default('')) ==
-        (lookup('ansible.builtin.file', mail_reconcilers_programs_dir ~ '/' ~ plan_program, rstrip=False) | hash('sha256'))
+      (lookup('ansible.builtin.file', mail_reconcilers_programs_dir ~ '/' ~ plan_program, rstrip=False) | hash('sha256'))
       and mail_reconcilers_plan_admin_stat.stat.exists
       and mail_reconcilers_plan_admin_stat.stat.isreg
       and (mail_reconcilers_plan_admin_stat.stat.pw_name | default('')) == 'root'

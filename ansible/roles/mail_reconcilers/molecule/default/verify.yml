@@ -40,11 +40,30 @@
           d2: { id: d2, name: trypublicpress.co.uk }
           d4: { id: d4, name: sites.publicpress.co.uk, dkimManagement: { '@type': Manual } }
         DkimSignature:
-          k4: { id: k4, '@type': Dkim1RsaSha256, domainId: d4, selector: bl, stage: active, publicKey: THROWAWAYPUBLICHALF0123456789abcdefABCDEF }
+          k4:
+            {
+              id: k4,
+              '@type': Dkim1RsaSha256,
+              domainId: d4,
+              selector: bl,
+              stage: active,
+              publicKey: THROWAWAYPUBLICHALF0123456789abcdefABCDEF,
+            }
         SenderAuth:
           singleton:
             id: singleton
-            dkimSignDomain: { match: { '0': { if: 'is_local_domain(sender_domain) && !is_empty(authenticated_as)', then: sender_domain } }, else: 'false' }
+            dkimSignDomain:
+              {
+                match:
+                  {
+                    '0':
+                      {
+                        if: 'is_local_domain(sender_domain) && !is_empty(authenticated_as)',
+                        then: sender_domain,
+                      },
+                  },
+                else: 'false',
+              }
       # The delivery report mailboxes: the two return-path domains, and the outcomes accounts a case holds.
       return_path:
         Domain:
@@ -58,14 +77,32 @@
           d2: { id: d2, name: trypublicpress.co.uk }
           d3: { id: d3, name: sites.publicpress.co.uk, dkimManagement: { '@type': Manual } }
         Account:
-          a5: { id: a5, name: outcomes, domainId: d2, quotas: { maxDiskQuota: 209715200, maxEmails: 20000 } }
+          a5:
+            {
+              id: a5,
+              name: outcomes,
+              domainId: d2,
+              quotas: { maxDiskQuota: 209715200, maxEmails: 20000 },
+            }
       return_path_both_made:
         Domain:
           d2: { id: d2, name: trypublicpress.co.uk }
           d3: { id: d3, name: sites.publicpress.co.uk, dkimManagement: { '@type': Manual } }
         Account:
-          a5: { id: a5, name: outcomes, domainId: d2, quotas: { maxDiskQuota: 209715200, maxEmails: 20000 } }
-          a6: { id: a6, name: outcomes, domainId: d3, quotas: { maxDiskQuota: 209715200, maxEmails: 20000 } }
+          a5:
+            {
+              id: a5,
+              name: outcomes,
+              domainId: d2,
+              quotas: { maxDiskQuota: 209715200, maxEmails: 20000 },
+            }
+          a6:
+            {
+              id: a6,
+              name: outcomes,
+              domainId: d3,
+              quotas: { maxDiskQuota: 209715200, maxEmails: 20000 },
+            }
       return_path_no_quota:
         Domain:
           d2: { id: d2, name: trypublicpress.co.uk }
@@ -73,9 +110,18 @@
         Account:
           a5: { id: a5, name: outcomes, domainId: d2 }
       sites:
-        Domain: { d3: { id: d3, name: sites.publicpress.co.uk, dkimManagement: { '@type': Manual } } }
+        Domain:
+          { d3: { id: d3, name: sites.publicpress.co.uk, dkimManagement: { '@type': Manual } } }
         DkimSignature:
-          k3: { id: k3, '@type': Dkim1RsaSha256, domainId: d3, selector: bl, stage: active, publicKey: '{{ verify_sites_public }}' }
+          k3:
+            {
+              id: k3,
+              '@type': Dkim1RsaSha256,
+              domainId: d3,
+              selector: bl,
+              stage: active,
+              publicKey: '{{ verify_sites_public }}',
+            }
     verify_labels:
       website: info-website-submission
       blog: blog-ghost-smtp
@@ -388,7 +434,11 @@
           ansible.builtin.include_tasks: tasks/plain.yml
           vars:
             plain_name: both switches off
-            plain_extra: { mail_reconcilers_sites_key_enabled: false, mail_reconcilers_collector_enabled: false }
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: false,
+                mail_reconcilers_collector_enabled: false,
+              }
 
         - name: Read the stand-in's calls
           ansible.builtin.include_tasks: tasks/calls.yml
@@ -412,7 +462,11 @@
           ansible.builtin.include_tasks: tasks/plain.yml
           vars:
             plain_name: sites_key on, no domain
-            plain_extra: { mail_reconcilers_sites_key_enabled: true, mail_reconcilers_collector_enabled: false }
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: true,
+                mail_reconcilers_collector_enabled: false,
+              }
 
         - name: Read the stand-in's calls
           ansible.builtin.include_tasks: tasks/calls.yml
@@ -498,7 +552,11 @@
           ansible.builtin.include_tasks: tasks/plain.yml
           vars:
             plain_name: sites_key on, second run
-            plain_extra: { mail_reconcilers_sites_key_enabled: true, mail_reconcilers_collector_enabled: false }
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: true,
+                mail_reconcilers_collector_enabled: false,
+              }
 
         - name: Read the stand-in's calls, which now include the second run's
           ansible.builtin.include_tasks: tasks/calls.yml
@@ -526,7 +584,11 @@
           ansible.builtin.include_tasks: tasks/plain.yml
           vars:
             plain_name: sites_key on in check mode, key present
-            plain_extra: { mail_reconcilers_sites_key_enabled: true, mail_reconcilers_collector_enabled: false }
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: true,
+                mail_reconcilers_collector_enabled: false,
+              }
             plain_check: true
 
         - name: Read the stand-in's calls
@@ -555,7 +617,11 @@
           ansible.builtin.include_tasks: tasks/plain.yml
           vars:
             plain_name: sites_key on in check mode, key absent
-            plain_extra: { mail_reconcilers_sites_key_enabled: true, mail_reconcilers_collector_enabled: false }
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: true,
+                mail_reconcilers_collector_enabled: false,
+              }
             plain_check: true
 
         - name: Read the stand-in's calls
@@ -600,7 +666,11 @@
           ansible.builtin.include_tasks: tasks/plain.yml
           vars:
             plain_name: sites_key plan while the API fails
-            plain_extra: { mail_reconcilers_sites_key_enabled: true, mail_reconcilers_collector_enabled: false }
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: true,
+                mail_reconcilers_collector_enabled: false,
+              }
             plain_check: true
 
         - name: Read the stand-in's calls
@@ -644,7 +714,11 @@
           ansible.builtin.include_tasks: tasks/plain.yml
           vars:
             plain_name: sites_key on while the API fails
-            plain_extra: { mail_reconcilers_sites_key_enabled: true, mail_reconcilers_collector_enabled: false }
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: true,
+                mail_reconcilers_collector_enabled: false,
+              }
 
         - name: Read the stand-in's calls
           ansible.builtin.include_tasks: tasks/calls.yml
@@ -683,7 +757,8 @@
           vars:
             ask_name: the collector step with sites_key on
             ask_tags: mail_reconcilers_collector
-            ask_extra: { mail_reconcilers_step: collector, mail_reconcilers_sites_key_enabled: true }
+            ask_extra:
+              { mail_reconcilers_step: collector, mail_reconcilers_sites_key_enabled: true }
 
         - name: Read the stand-in's calls
           ansible.builtin.include_tasks: tasks/calls.yml
@@ -707,13 +782,21 @@
           ansible.builtin.include_tasks: tasks/plain.yml
           vars:
             plain_name: collector on, first run
-            plain_extra: { mail_reconcilers_sites_key_enabled: false, mail_reconcilers_collector_enabled: true }
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: false,
+                mail_reconcilers_collector_enabled: true,
+              }
 
         - name: Run a plain apply with the collector switch on, again
           ansible.builtin.include_tasks: tasks/plain.yml
           vars:
             plain_name: collector on, second run
-            plain_extra: { mail_reconcilers_sites_key_enabled: false, mail_reconcilers_collector_enabled: true }
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: false,
+                mail_reconcilers_collector_enabled: true,
+              }
 
         - name: Assert the collector's second run finished clean and changed nothing
           ansible.builtin.assert:
@@ -753,7 +836,11 @@
           ansible.builtin.include_tasks: tasks/plain.yml
           vars:
             plain_name: sites_key plan with an altered program
-            plain_extra: { mail_reconcilers_sites_key_enabled: true, mail_reconcilers_collector_enabled: false }
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: true,
+                mail_reconcilers_collector_enabled: false,
+              }
             plain_check: true
 
         - name: Read the stand-in's calls
@@ -790,7 +877,12 @@
           ansible.builtin.include_tasks: tasks/plain.yml
           vars:
             plain_name: delivery report, both domains, none made
-            plain_extra: { mail_reconcilers_sites_key_enabled: false, mail_reconcilers_collector_enabled: false, mail_reconcilers_return_path_enabled: true }
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: false,
+                mail_reconcilers_collector_enabled: false,
+                mail_reconcilers_return_path_enabled: true,
+              }
 
         - name: Read the stand-in's calls
           ansible.builtin.include_tasks: tasks/calls.yml
@@ -864,7 +956,12 @@
           ansible.builtin.include_tasks: tasks/plain.yml
           vars:
             plain_name: delivery report, second run
-            plain_extra: { mail_reconcilers_sites_key_enabled: false, mail_reconcilers_collector_enabled: false, mail_reconcilers_return_path_enabled: true }
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: false,
+                mail_reconcilers_collector_enabled: false,
+                mail_reconcilers_return_path_enabled: true,
+              }
 
         - name: Read the stand-in's calls, which now include the second run's
           ansible.builtin.include_tasks: tasks/calls.yml
@@ -888,7 +985,12 @@
           ansible.builtin.include_tasks: tasks/plain.yml
           vars:
             plain_name: delivery report, sites domain absent
-            plain_extra: { mail_reconcilers_sites_key_enabled: false, mail_reconcilers_collector_enabled: false, mail_reconcilers_return_path_enabled: true }
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: false,
+                mail_reconcilers_collector_enabled: false,
+                mail_reconcilers_return_path_enabled: true,
+              }
 
         - name: Read the stand-in's calls
           ansible.builtin.include_tasks: tasks/calls.yml
@@ -912,7 +1014,12 @@
           ansible.builtin.include_tasks: tasks/plain.yml
           vars:
             plain_name: sites key and delivery report on, sites domain absent
-            plain_extra: { mail_reconcilers_sites_key_enabled: true, mail_reconcilers_collector_enabled: false, mail_reconcilers_return_path_enabled: true }
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: true,
+                mail_reconcilers_collector_enabled: false,
+                mail_reconcilers_return_path_enabled: true,
+              }
 
         - name: Read the stand-in's calls
           ansible.builtin.include_tasks: tasks/calls.yml
@@ -964,7 +1071,12 @@
           ansible.builtin.include_tasks: tasks/plain.yml
           vars:
             plain_name: delivery report plan, both present
-            plain_extra: { mail_reconcilers_sites_key_enabled: false, mail_reconcilers_collector_enabled: false, mail_reconcilers_return_path_enabled: true }
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: false,
+                mail_reconcilers_collector_enabled: false,
+                mail_reconcilers_return_path_enabled: true,
+              }
             plain_check: true
 
         - name: Read the stand-in's calls
@@ -991,7 +1103,12 @@
           ansible.builtin.include_tasks: tasks/plain.yml
           vars:
             plain_name: delivery report plan, one mailbox absent
-            plain_extra: { mail_reconcilers_sites_key_enabled: false, mail_reconcilers_collector_enabled: false, mail_reconcilers_return_path_enabled: true }
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: false,
+                mail_reconcilers_collector_enabled: false,
+                mail_reconcilers_return_path_enabled: true,
+              }
             plain_check: true
 
         - name: Read the stand-in's calls
@@ -1026,7 +1143,12 @@
           ansible.builtin.include_tasks: tasks/plain.yml
           vars:
             plain_name: delivery report plan, domain absent
-            plain_extra: { mail_reconcilers_sites_key_enabled: false, mail_reconcilers_collector_enabled: false, mail_reconcilers_return_path_enabled: true }
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: false,
+                mail_reconcilers_collector_enabled: false,
+                mail_reconcilers_return_path_enabled: true,
+              }
             plain_check: true
 
         - name: Read the stand-in's calls
@@ -1053,7 +1175,12 @@
           ansible.builtin.include_tasks: tasks/plain.yml
           vars:
             plain_name: delivery report, account without a quota
-            plain_extra: { mail_reconcilers_sites_key_enabled: false, mail_reconcilers_collector_enabled: false, mail_reconcilers_return_path_enabled: true }
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: false,
+                mail_reconcilers_collector_enabled: false,
+                mail_reconcilers_return_path_enabled: true,
+              }
 
         - name: Read the stand-in's calls
           ansible.builtin.include_tasks: tasks/calls.yml
@@ -1164,7 +1291,11 @@
           ansible.builtin.include_tasks: tasks/plain.yml
           vars:
             plain_name: sites_key on, public half written
-            plain_extra: { mail_reconcilers_sites_key_enabled: true, mail_reconcilers_collector_enabled: false }
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: true,
+                mail_reconcilers_collector_enabled: false,
+              }
 
         - name: Look at the public half the run wrote
           ansible.builtin.stat:
@@ -1205,7 +1336,11 @@
           ansible.builtin.include_tasks: tasks/plain.yml
           vars:
             plain_name: sites_key on, public half changed by hand
-            plain_extra: { mail_reconcilers_sites_key_enabled: true, mail_reconcilers_collector_enabled: false }
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: true,
+                mail_reconcilers_collector_enabled: false,
+              }
 
         - name: Read the public half again, after the run put it right
           ansible.builtin.slurp:
@@ -1246,7 +1381,11 @@
           ansible.builtin.include_tasks: tasks/plain.yml
           vars:
             plain_name: sites_key on in check mode, folder gone
-            plain_extra: { mail_reconcilers_sites_key_enabled: true, mail_reconcilers_collector_enabled: false }
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: true,
+                mail_reconcilers_collector_enabled: false,
+              }
             plain_check: true
 
         - name: Look at the folder and the file after the plan
@@ -1275,7 +1414,11 @@
           ansible.builtin.include_tasks: tasks/plain.yml
           vars:
             plain_name: sites_key on, folder gone
-            plain_extra: { mail_reconcilers_sites_key_enabled: true, mail_reconcilers_collector_enabled: false }
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: true,
+                mail_reconcilers_collector_enabled: false,
+              }
 
         - name: Look at the folder and the public half after the real run
           ansible.builtin.stat:
@@ -1302,7 +1445,11 @@
           ansible.builtin.include_tasks: tasks/plain.yml
           vars:
             plain_name: sites_key on, folder gone, second run
-            plain_extra: { mail_reconcilers_sites_key_enabled: true, mail_reconcilers_collector_enabled: false }
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: true,
+                mail_reconcilers_collector_enabled: false,
+              }
 
         - name: Assert the second run changed nothing
           ansible.builtin.assert:
@@ -1352,7 +1499,7 @@
 
         - name: Make the zone file whose sites record is the key on this server
           ansible.builtin.copy:
-            content: "{{ mail_reconcilers_verify_zone_same | to_nice_json }}"
+            content: '{{ mail_reconcilers_verify_zone_same | to_nice_json }}'
             dest: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/zone-same.json"
             mode: '0644'
           delegate_to: localhost
