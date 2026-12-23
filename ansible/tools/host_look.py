@@ -554,6 +554,11 @@ SPOOL_SECONDS_PER_MINUTE: Final = 60
 # `Date.now() / 1000`.
 SPOOL_COUNT_SQL: Final = "SELECT status, COUNT(*) FROM queue_recipients GROUP BY status"
 SPOOL_NEWEST_SQL: Final = "SELECT MAX(created_at) FROM queue_batches"
+# The count of batches whose creation time is not a number: a text, a blob or a null. Any such row
+# makes the answer unreadable, because MAX and MIN would otherwise hide it.
+SPOOL_TYPE_SQL: Final = (
+    "SELECT count(*) FROM queue_batches WHERE typeof(created_at) NOT IN ('integer', 'real')"
+)
 SPOOL_OLDEST_SQL: Final = (
     "SELECT MIN(queue_batches.created_at) FROM queue_recipients"
     " INNER JOIN queue_batches ON queue_batches.batch_id = queue_recipients.batch_id"
@@ -666,8 +671,10 @@ ROOTFS_FORMAT: Final = (
     'service={{index .Config.Labels "com.docker.compose.service"}}'
 )
 ROOTFS_FORMATS: Final[frozenset[str]] = frozenset({ROOTFS_FORMAT})
-# The services of the tenant edge's compose file (hetzner/edge-t/stack/compose.yml).
-EDGE_SERVICES: Final[tuple[str, ...]] = ("caddy", "crowdsec", "media-cache")
+# The services of the tenant edge's project: its compose file (hetzner/edge-t/stack/compose.yml) and
+# the certificate check's override beside it (compose.override.yml.j2). A test holds this list equal
+# to both files' services, so a new service turns it red until the list names it.
+EDGE_SERVICES: Final[tuple[str, ...]] = ("caddy", "crowdsec", "media-cache", "odask")
 # The one more `docker inspect` text: each container's environment, printed as fixed words only. The
 # range prints `env-key` for an entry whose first nine characters are `NODE_ENV=` and
 # `env-production` for the entry `NODE_ENV=production`; no entry, name or value is ever printed.
@@ -3936,11 +3943,29 @@ def _read_small(path: str, limit: int) -> Raw | str:
         return Raw(2)
 
 
-def _whole_age(now: float, moment: float | None, unit_seconds: int) -> str:
-    """The age of `moment` at `now` in whole units, never negative; `none` when there is none."""
+def _whole_age(now: float, moment: object, unit_seconds: int) -> str:
+    """The age of `moment` at `now` in whole units, never negative; `none` when there is none, and
+    `unreadable` when the value is not a number (a text, a blob or a bool is never an age)."""
     if moment is None:
         return "none"
+    if isinstance(moment, bool) or not isinstance(moment, int | float):
+        return "unreadable"
     return str(max(0, int((now - float(moment)) // unit_seconds)))
+
+
+def _spool_sidecars(path: str) -> tuple[bool, bool] | None:
+    """Whether the spool's write-ahead log (`-wal`) and its shared-memory index (`-shm`) exist, or
+    None when either cannot be asked about (the look then reads nothing)."""
+    found: list[bool] = []
+    for suffix in ("-wal", "-shm"):
+        try:
+            Path(path + suffix).lstat()
+            found.append(True)
+        except FileNotFoundError:
+            found.append(False)
+        except OSError:
+            return None
+    return found[0], found[1]
 
 
 def spool_queue_summary(path: str, now: Callable[[], float] = time.time) -> Raw:
@@ -3958,7 +3983,14 @@ def spool_queue_summary(path: str, now: Callable[[], float] = time.time) -> Raw:
         return Raw(0, ("unreadable",))
     if not stat.S_ISREG(info.st_mode):
         return Raw(0, ("not-regular",))
-    uri = f"{Path(path).as_uri()}?mode=ro"
+    # The sidecars decide how the file may be opened, and nothing else may be created beside it. A
+    # WAL database read with its -shm present (ro) creates nothing; with neither -wal nor -shm it is
+    # read immutable, which makes no file. A -wal without its -shm is not read at all.
+    before = _spool_sidecars(path)
+    if before is None or before == (True, False):
+        return Raw(0, ("unreadable",))
+    uri_mode = "mode=ro" if before[1] else "mode=ro&immutable=1"
+    uri = f"{Path(path).as_uri()}?{uri_mode}"
     try:
         connection = sqlite3.connect(uri, uri=True, timeout=5)
     except sqlite3.Error:
@@ -3971,6 +4003,7 @@ def spool_queue_summary(path: str, now: Callable[[], float] = time.time) -> Raw:
             ).fetchall()
             if {row[0] for row in found} != set(SPOOL_TABLES):
                 return Raw(0, ("unreadable",))
+            typed_wrong = connection.execute(SPOOL_TYPE_SQL).fetchone()[0]
             by_status = dict(connection.execute(SPOOL_COUNT_SQL).fetchall())
             newest_row = connection.execute(SPOOL_NEWEST_SQL).fetchone()
             oldest_row = connection.execute(SPOOL_OLDEST_SQL).fetchone()
@@ -3978,21 +4011,19 @@ def spool_queue_summary(path: str, now: Callable[[], float] = time.time) -> Raw:
         return Raw(0, ("unreadable",))
     finally:
         connection.close()
+    # A change to the sidecars during the read makes the answer unknown, never a zero.
+    if _spool_sidecars(path) != before or typed_wrong:
+        return Raw(0, ("unreadable",))
     current = now()
     newest = newest_row[0] if newest_row else None
     oldest = oldest_row[0] if oldest_row else None
+    newest_age = _whole_age(current, newest, SPOOL_SECONDS_PER_MINUTE)
+    oldest_age = _whole_age(current, oldest, SPOOL_SECONDS_PER_HOUR)
+    if "unreadable" in (newest_age, oldest_age):
+        return Raw(0, ("unreadable",))
     counts = [str(int(by_status.get(status, 0))) for status in SPOOL_STATUSES]
     other = sum(int(n) for status, n in by_status.items() if status not in SPOOL_STATUSES)
-    return Raw(
-        0,
-        (
-            "ok",
-            *counts,
-            str(other),
-            _whole_age(current, newest, SPOOL_SECONDS_PER_MINUTE),
-            _whole_age(current, oldest, SPOOL_SECONDS_PER_HOUR),
-        ),
-    )
+    return Raw(0, ("ok", *counts, str(other), newest_age, oldest_age))
 
 
 def _pin_digest(path: str) -> Raw:

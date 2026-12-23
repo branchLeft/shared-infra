@@ -8444,3 +8444,138 @@ class TrialAndCertTests(unittest.TestCase):
         address = ipaddress.IPv4Address(look.EDGE_ODASK_ADDRESS)
         self.assertTrue(any(address in net for net in look.TENANT_BIND_NETWORKS))
         self.assertTrue(look.EDGE_UNSERVED_NAME.endswith(".invalid"))
+
+
+SPOOL_NULLABLE_SCHEMA = """
+CREATE TABLE queue_batches (batch_id TEXT PRIMARY KEY, domain TEXT NOT NULL,
+    email_id TEXT, payload TEXT NOT NULL, created_at, completed_at REAL, lease_id TEXT);
+CREATE TABLE queue_recipients (id TEXT NOT NULL, batch_id TEXT NOT NULL,
+    recipient TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+    drain_count INTEGER NOT NULL DEFAULT 0, available_at REAL NOT NULL, held_until REAL,
+    last_error TEXT, PRIMARY KEY (batch_id, recipient));
+"""
+
+
+def _listing(directory: Path) -> list[tuple[str, int, int, int]]:
+    """Each entry's name, owner, group and mode: what a look must never change."""
+    rows = []
+    for entry in directory.iterdir():
+        info = entry.stat()
+        rows.append((entry.name, info.st_uid, info.st_gid, info.st_mode))
+    return sorted(rows)
+
+
+class SpoolSidecarTests(unittest.TestCase):
+    """The spool look creates no file beside the live spool, and reads a value that is not a number
+    as `unreadable`. A WAL database is opened read-only only with its -shm present, read immutable
+    only with neither -wal nor -shm, and any other state, or a change between the check and the
+    read, is `unreadable`. Red then green: the listing before and after each state is compared.
+    """
+
+    def _clean_wal_database(self, directory: Path) -> Path:
+        """A spool in WAL mode with no writer open: its -wal and -shm are gone after the close."""
+        database = directory / "spool.sqlite"
+        _make_spool(database, batches=[("b1", SPOOL_NOW - 120)], recipients=[("b1", "pending")])
+        connection = sqlite3.connect(database)
+        connection.execute("PRAGMA journal_mode=WAL").fetchall()
+        connection.close()
+        return database
+
+    def test_no_sidecar_files_reads_immutable_and_creates_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            database = self._clean_wal_database(directory)
+            self.assertFalse((directory / "spool.sqlite-wal").exists())
+            self.assertFalse((directory / "spool.sqlite-shm").exists())
+            before = _listing(directory)
+            raw = look.spool_queue_summary(str(database), now=lambda: SPOOL_NOW)
+            self.assertEqual(raw.lines[0], "ok")
+            self.assertEqual(_listing(directory), before)
+
+    def test_a_live_wal_with_its_shm_reads_read_only_and_creates_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            database = directory / "spool.sqlite"
+            writer = sqlite3.connect(database)
+            writer.execute("PRAGMA journal_mode=WAL").fetchall()
+            writer.executescript(SPOOL_SCHEMA)
+            writer.execute(
+                "INSERT INTO queue_batches (batch_id, domain, payload, created_at)"
+                " VALUES ('b1', 'example.test', '{}', ?)",
+                (SPOOL_NOW - 120,),
+            )
+            writer.execute(
+                "INSERT INTO queue_recipients (id, batch_id, recipient, status, available_at)"
+                " VALUES ('id-0', 'b1', 'r0@example.test', 'pending', 0)"
+            )
+            writer.commit()
+            self.assertTrue((directory / "spool.sqlite-shm").exists())
+            before = _listing(directory)
+            try:
+                raw = look.spool_queue_summary(str(database), now=lambda: SPOOL_NOW)
+                after = _listing(directory)
+            finally:
+                writer.close()
+            self.assertEqual(raw.lines[0], "ok")
+            self.assertEqual(raw.lines[1], "1")
+            self.assertEqual(after, before)
+
+    def test_a_wal_without_its_shm_is_unreadable_and_creates_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            database = self._clean_wal_database(directory)
+            (directory / "spool.sqlite-wal").write_bytes(b"not a write-ahead log")
+            before = _listing(directory)
+            raw = look.spool_queue_summary(str(database), now=lambda: SPOOL_NOW)
+            self.assertEqual(raw, look.Raw(0, ("unreadable",)))
+            self.assertEqual(_listing(directory), before)
+
+    def test_a_change_between_the_check_and_the_read_is_unreadable_never_zero(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            database = self._clean_wal_database(directory)
+            states = [(False, False), (True, False)]
+            with mock.patch.object(look, "_spool_sidecars", side_effect=states):
+                raw = look.spool_queue_summary(str(database), now=lambda: SPOOL_NOW)
+            self.assertEqual(raw, look.Raw(0, ("unreadable",)))
+
+    def test_a_created_at_that_is_not_a_number_is_unreadable(self) -> None:
+        for value in ("soon", None, b"\x01"):
+            with self.subTest(value=value):
+                with tempfile.TemporaryDirectory() as tmp:
+                    database = Path(tmp) / "spool.sqlite"
+                    connection = sqlite3.connect(database)
+                    connection.executescript(SPOOL_NULLABLE_SCHEMA)
+                    connection.execute(
+                        "INSERT INTO queue_batches (batch_id, domain, payload, created_at)"
+                        " VALUES ('b1', 'example.test', '{}', ?)",
+                        (value,),
+                    )
+                    connection.execute(
+                        "INSERT INTO queue_recipients"
+                        " (id, batch_id, recipient, status, available_at)"
+                        " VALUES ('id-0', 'b1', 'r0@example.test', 'pending', 0)"
+                    )
+                    connection.commit()
+                    connection.close()
+                    raw = look.spool_queue_summary(str(database), now=lambda: SPOOL_NOW)
+                self.assertEqual(raw, look.Raw(0, ("unreadable",)))
+
+    def test_whole_age_refuses_a_value_that_is_not_a_number(self) -> None:
+        self.assertEqual(look._whole_age(SPOOL_NOW, "soon", 60), "unreadable")
+        self.assertEqual(look._whole_age(SPOOL_NOW, b"\x01", 60), "unreadable")
+        self.assertEqual(look._whole_age(SPOOL_NOW, None, 60), "none")
+
+
+class EdgeServiceListTests(unittest.TestCase):
+    """`EDGE_SERVICES` is the edge project's services, the compose file's and the certificate
+    check's override, so a new service turns this red until the list names it."""
+
+    def test_the_list_is_the_services_of_the_edge_project(self) -> None:
+        services: set[str] = set()
+        for name in ("compose.yml", "compose.override.yml.j2"):
+            text = (ROOT / "hetzner" / "edge-t" / "stack" / name).read_text()
+            document = yaml.safe_load(text)
+            services |= set(document["services"])
+        self.assertEqual(set(look.EDGE_SERVICES), services)
+        self.assertIn("odask", look.EDGE_SERVICES)
