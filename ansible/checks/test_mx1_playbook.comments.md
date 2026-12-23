@@ -9,7 +9,7 @@ check_enrolment.py (R2, R9) holds a playbook to the host's list in host_roles/<h
 leaves the order after the pull roles free. For the mail host the order carries meaning, so this
 file pins it, and pins what keeps the mail reconcilers' steps off:
 
-  * host_inputs first, because it sets the optional publish token the last role takes;
+  * host_inputs first, because it sets the optional publish token mx1_abuse_page takes;
   * host_baseline next, because mx1_stack needs the Docker it installs;
   * mx1_stack before mail_reconcilers, the order the mail host has always been provisioned in;
   * mx1_abuse_page before mail_reconcilers, because it reads the mailbox through the Stalwart that
