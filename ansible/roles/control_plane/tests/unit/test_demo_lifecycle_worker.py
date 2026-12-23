@@ -15,10 +15,10 @@ import ast
 import json
 import re
 import unittest
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
-from jinja2 import Environment
+from jinja2 import Environment, meta
 from jinja2.exceptions import UndefinedError
 from sink_support import (
     DEFAULTS,
@@ -36,7 +36,6 @@ from sink_support import (
     _items,
     _mapping,
     _named,
-    _resolved_vars,
     _tasks,
     _text,
     _truth,
@@ -107,6 +106,47 @@ def _native(rendered: str) -> object:
         return ast.literal_eval(rendered)
     except (ValueError, SyntaxError):
         return rendered
+
+
+def _fill(value: object, environment: Environment, known: Mapping[str, object]) -> object:
+    """Return a value with every string inside it rendered."""
+    if isinstance(value, str):
+        return environment.from_string(value).render(**known) if "{{" in value else value
+    if isinstance(value, list):
+        return [_fill(item, environment, known) for item in value]
+    if isinstance(value, Mapping):
+        return {key: _fill(item, environment, known) for key, item in value.items()}
+    return value
+
+
+def _names(value: object, environment: Environment) -> set[str]:
+    """Return the names the strings inside a value use."""
+    if isinstance(value, str):
+        return meta.find_undeclared_variables(environment.parse(value)) if "{{" in value else set()
+    parts = value.values() if isinstance(value, Mapping) else value
+    if isinstance(parts, str) or not isinstance(parts, Iterable):
+        return set()
+    return {name for part in parts for name in _names(part, environment)}
+
+
+def _resolved_vars(text: str | None = None) -> dict[str, object]:
+    """Return vars/main.yml filled in from the same file, lists and mappings included.
+
+    A value is rendered once, after every value of the file it uses. Rendered a second time, a value
+    that keeps braces of its own (a raw block's output) would be read as a template. A value that
+    needs a registered result stays as written, and so does one that uses it.
+    """
+    environment = _environment()
+    merged = dict(_mapping(_yaml(text if text is not None else _text(VARS))))
+    waiting = {key: _names(value, environment) & set(merged) for key, value in merged.items()}
+    while ready := [key for key, needs in waiting.items() if not needs & set(waiting)]:
+        for key in ready:
+            try:
+                merged[key] = _fill(merged[key], environment, merged)
+                del waiting[key]
+            except UndefinedError:
+                waiting[key] = {key}
+    return merged
 
 
 def _render_native(value: object, merged: Mapping[str, object], environment: Environment) -> object:

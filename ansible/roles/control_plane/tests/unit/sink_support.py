@@ -101,12 +101,11 @@ def _text(path: Path) -> str:
 
 
 def _regex_search(value: object, pattern: str) -> str | None:
-    """Ansible's regex_search without back references: the first match's text, or None.
-
-    None is what Ansible returns when nothing matches, so a source that lacks the line gives None.
-    """
+    """Return what ansible.builtin.regex_search returns: the match, its first group, or None."""
     match = re.search(pattern, str(value))
-    return match.group(0) if match else None
+    if match is None:
+        return None
+    return match.group(1) if match.re.groups else match.group()
 
 
 def _environment() -> Environment:
@@ -128,11 +127,11 @@ def _environment() -> Environment:
     environment.filters["ansible.builtin.regex_replace"] = lambda value, pattern, replace: re.sub(
         pattern, replace, str(value)
     )
+    environment.filters["ansible.builtin.regex_search"] = _regex_search
     environment.filters["ansible.builtin.bool"] = lambda value: str(value).lower() in {"true", "1"}
     environment.filters["ansible.builtin.to_nice_json"] = lambda value: json.dumps(
         value, indent=4, sort_keys=True
     )
-    environment.filters["ansible.builtin.regex_search"] = _regex_search
     # Ansible's `is changed` reads the registered result's `changed` key, false when absent.
     environment.tests["changed"] = lambda value: bool(value.get("changed", False))
     environment.tests["match"] = lambda value, pattern: bool(re.match(pattern, str(value)))
@@ -149,17 +148,6 @@ def _written(name: str, text: str | None = None) -> object:
     return _mapping(_yaml(text if text is not None else _text(VARS)))[name]
 
 
-def _fill(value: object, environment: Environment, merged: Mapping[str, object]) -> object:
-    """Return a value with every string inside it rendered."""
-    if isinstance(value, str):
-        return environment.from_string(value).render(**merged) if "{{" in value else value
-    if isinstance(value, list):
-        return [_fill(item, environment, merged) for item in value]
-    if isinstance(value, Mapping):
-        return {key: _fill(item, environment, merged) for key, item in value.items()}
-    return value
-
-
 def _resolved_vars(text: str | None = None) -> dict[str, object]:
     """Return vars/main.yml with each plain `{{ name }}` filled in from the same file.
 
@@ -167,12 +155,18 @@ def _resolved_vars(text: str | None = None) -> dict[str, object]:
     """
     environment = _environment()
     merged = dict(_mapping(_yaml(text if text is not None else _text(VARS))))
+    # A value is rendered once, when its names resolve: a rendered value may keep braces of its own
+    # (a raw block's output), and rendering it again would read them as a template.
+    rendered: set[str] = set()
     for _ in range(6):
         for key, value in list(merged.items()):
+            if key in rendered or not (isinstance(value, str) and "{{" in value):
+                continue
             try:
-                merged[key] = _fill(value, environment, merged)
+                merged[key] = environment.from_string(value).render(**merged)
             except UndefinedError:
                 continue
+            rendered.add(key)
     return merged
 
 
