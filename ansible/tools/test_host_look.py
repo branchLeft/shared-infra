@@ -25,8 +25,9 @@ import socket
 import sqlite3
 import tempfile
 import threading
+import types
 import unittest
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -1505,7 +1506,9 @@ class FieldSabotageTests(unittest.TestCase):
             for step in steps:
                 if isinstance(step, look.Run):
                     raw_text += hostile_runner(step.argv, 1)[1]
-                elif isinstance(step, (look.EachContainer, look.EachContainerRootfs)):
+                elif isinstance(
+                    step, (look.EachContainer, look.EachContainerRootfs, look.EgressProbe)
+                ):
                     raw_text += hostile_runner((look.DOCKER, "ps", "--format", "{{.Names}}"), 1)[1]
                 elif isinstance(step, look.Fact):
                     raw_text += "".join(HostileFiles().fact(step.name).lines)
@@ -1618,6 +1621,263 @@ class EdgeRootfsTests(unittest.TestCase):
         for forbidden in ("Env", "Name", "Image", "Mounts", "Id"):
             self.assertNotIn(forbidden, look.ROOTFS_FORMAT)
         look.assert_read_only(look.EachContainerRootfs())
+
+
+META = ("169.254.169.254", 80)
+# The peer is the database host (from the policy-db-host file) on ssh: the host reaches it itself
+# before a container is asked. The database host is db-t1's private address.
+DATABASE = ("10.20.1.200", 3306)
+PRIVATE_PEER = ("10.20.1.200", 22)
+
+
+class EgressFiles(look.Files):
+    """The host's addresses, the host's own reach to the peer, and the connect's answers, all
+    supplied by a test. The real fork path is tested on its own, below."""
+
+    def __init__(
+        self,
+        targets: tuple[str | None, int | None, str | None, int | None] = (
+            DATABASE[0], DATABASE[1], PRIVATE_PEER[0], PRIVATE_PEER[1],
+        ),
+        words: dict[tuple[str, int], str] | None = None,
+        host_word: str = "connected",
+    ) -> None:
+        self.targets = targets
+        self.words = {META: "refused", PRIVATE_PEER: "timeout", DATABASE: "connected"}
+        self.words.update(words or {})
+        self.host_word = host_word
+        self.calls: list[tuple[int, str, int]] = []
+
+    def egress_targets(self) -> tuple[str | None, int | None, str | None, int | None]:
+        return self.targets
+
+    def host_connect(self, host: str, port: int) -> str:
+        return self.host_word
+
+    def egress_connect(self, pid: int, host: str, port: int) -> str:
+        self.calls.append((pid, host, port))
+        return self.words.get((host, port), "refused")
+
+
+GHOST_TEXT = "{pid} bridge ghost"
+BRIDGE_TEXT = "{pid} bridge"
+NONE_TEXT = "{pid} none"
+
+
+class EgressTests(unittest.TestCase):
+    NAMES = ("ghost-tenant-a", "ghost-tenant-b")
+
+    def runner(
+        self,
+        names: Sequence[str],
+        pid: str = "4242",
+        shapes: Mapping[str, str] | None = None,
+    ) -> look.Runner:
+        """`docker ps` lists `names`; an inspect answers with the container's shape: a Ghost
+        container on a bridge by default, or `shapes[name]` (a text with `{pid}`)."""
+        def run(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if tuple(argv[:2]) == (look.DOCKER, "ps"):
+                return 0, "".join(name + "\n" for name in names)
+            if tuple(argv[:2]) == (look.DOCKER, "inspect"):
+                shape = (shapes or {}).get(argv[-1], GHOST_TEXT)
+                return 0, shape.format(pid=pid) + "\n"
+            return 1, ""
+
+        return run
+
+    def egress(self, files: look.Files, runner: look.Runner) -> dict[str, str]:
+        return _fields("container-egress", files=files, runner=runner)
+
+    def text(self, files: look.Files, runner: look.Runner) -> str:
+        return _look("container-egress", files=files, runner=runner)
+
+    def test_healthy_database_reachable_and_the_others_refused_is_yes(self) -> None:
+        got = self.egress(EgressFiles(), self.runner(self.NAMES))
+        self.assertEqual(got["container_egress_ok"], "yes")
+        self.assertEqual(got["containers_probed"], "2")
+        self.assertEqual(got["container_1_metadata"], "refused_or_dropped refused")
+        self.assertEqual(got["container_1_private"], "refused_or_dropped timeout")
+        self.assertEqual(got["container_1_database"], "connected")
+        self.assertEqual(got["container_2_database"], "connected")
+
+    def test_metadata_reachable_is_no(self) -> None:
+        files = EgressFiles(words={META: "connected"})
+        self.assertEqual(self.egress(files, self.runner(self.NAMES))["container_egress_ok"], "no")
+
+    def test_private_address_reachable_is_no(self) -> None:
+        files = EgressFiles(words={PRIVATE_PEER: "connected"})
+        self.assertEqual(self.egress(files, self.runner(self.NAMES))["container_egress_ok"], "no")
+
+    def test_database_unreachable_is_unknown_never_yes(self) -> None:
+        files = EgressFiles(words={DATABASE: "refused"})
+        got = self.egress(files, self.runner(self.NAMES))
+        self.assertEqual(got["container_1_database"], "refused_or_dropped refused")
+        self.assertEqual(got["container_egress_ok"], "unknown")
+
+    def test_no_container_is_unknown(self) -> None:
+        got = self.egress(EgressFiles(), self.runner(()))
+        self.assertEqual(got["containers_probed"], "0")
+        self.assertEqual(got["container_egress_ok"], "unknown")
+
+    def test_tool_missing_is_not_tried_and_unknown(self) -> None:
+        missing = {META: "tool-missing", PRIVATE_PEER: "tool-missing", DATABASE: "tool-missing"}
+        files = EgressFiles(words=missing)
+        got = self.egress(files, self.runner(self.NAMES))
+        self.assertEqual(got["container_1_metadata"], "not_tried tool-missing")
+        self.assertEqual(got["container_1_database"], "not_tried tool-missing")
+        self.assertEqual(got["container_egress_ok"], "unknown")
+
+    def test_timeout_on_the_database_is_unknown(self) -> None:
+        files = EgressFiles(words={DATABASE: "timeout"})
+        got = self.egress(files, self.runner(self.NAMES))
+        self.assertEqual(got["container_1_database"], "refused_or_dropped timeout")
+        self.assertEqual(got["container_egress_ok"], "unknown")
+
+    def test_no_database_address_is_not_tried_and_unknown(self) -> None:
+        files = EgressFiles(targets=(None, None, PRIVATE_PEER[0], PRIVATE_PEER[1]))
+        got = self.egress(files, self.runner(self.NAMES))
+        self.assertEqual(got["container_1_database"], "not_tried no-database-address")
+        self.assertEqual(got["container_egress_ok"], "unknown")
+
+    def test_an_untried_private_probe_is_unknown_even_with_the_database_connected(self) -> None:
+        files = EgressFiles(targets=(DATABASE[0], DATABASE[1], None, None))
+        got = self.egress(files, self.runner(self.NAMES))
+        self.assertEqual(got["container_1_database"], "connected")
+        self.assertEqual(got["container_1_private"], "not_tried no-private-address")
+        self.assertEqual(got["container_egress_ok"], "unknown")
+
+    def test_a_failed_listing_is_unknown(self) -> None:
+        got = self.egress(EgressFiles(), lambda argv, timeout: (127, ""))
+        self.assertEqual(got["egress_listing_exit"], "127")
+        self.assertEqual(got["container_egress_ok"], "unknown")
+
+    def test_containers_past_the_bound_are_counted_not_probed(self) -> None:
+        names = tuple(f"ghost-{n}" for n in range(look.EGRESS_MAX_CONTAINERS + 1))
+        files = EgressFiles()
+        got = self.egress(files, self.runner(names))
+        self.assertEqual(got["containers_probed"], str(look.EGRESS_MAX_CONTAINERS))
+        self.assertEqual(got["containers_omitted"], "1")
+
+    def test_a_connected_metadata_with_an_omitted_container_is_no_not_unknown(self) -> None:
+        names = tuple(f"ghost-{n}" for n in range(look.EGRESS_MAX_CONTAINERS + 1))
+        got = self.egress(EgressFiles(words={META: "connected"}), self.runner(names))
+        self.assertEqual(got["containers_omitted"], "1")
+        self.assertEqual(got["container_egress_ok"], "no")
+
+    def test_the_peer_is_the_database_host_from_its_file_on_port_22(self) -> None:
+        literals = types.SimpleNamespace(db_port="3306", gateway_ip="10.20.1.10")
+        checks = types.SimpleNamespace(read_literals=lambda text: literals)
+        with tempfile.TemporaryDirectory() as tmp:
+            told = Path(tmp) / "policy-db-host"
+            told.write_text("10.20.1.200\n", encoding="utf-8")
+            program = Path(tmp) / "policy.py"
+            program.write_text("# the policy program\n", encoding="utf-8")
+            with (
+                mock.patch.object(look, "POLICY_DB_HOST_FILE_PATH", str(told)),
+                mock.patch.object(look, "POLICY_PROGRAM_PATH", str(program)),
+                mock.patch.object(look, "_load_chain_checks", lambda: checks),
+            ):
+                targets = look.Files().egress_targets()
+        self.assertEqual(targets, ("10.20.1.200", 3306, "10.20.1.200", 22))
+
+    def test_without_the_database_file_there_is_no_peer_and_the_gateway_is_never_used(self) -> None:
+        literals = types.SimpleNamespace(db_port="3306", gateway_ip="10.20.1.10")
+        checks = types.SimpleNamespace(read_literals=lambda text: literals)
+        with tempfile.TemporaryDirectory() as tmp:
+            program = Path(tmp) / "policy.py"
+            program.write_text("# the policy program\n", encoding="utf-8")
+            with (
+                mock.patch.object(look, "POLICY_DB_HOST_FILE_PATH", str(Path(tmp) / "absent")),
+                mock.patch.object(look, "POLICY_PROGRAM_PATH", str(program)),
+                mock.patch.object(look, "_load_chain_checks", lambda: checks),
+            ):
+                targets = look.Files().egress_targets()
+        self.assertEqual(targets, (None, 3306, None, None))
+
+    def test_omitted_containers_make_the_verdict_unknown_even_when_all_probed_are_healthy(
+        self,
+    ) -> None:
+        names = tuple(f"ghost-{n}" for n in range(look.EGRESS_MAX_CONTAINERS + 1))
+        got = self.egress(EgressFiles(), self.runner(names))
+        self.assertEqual(got["container_1_database"], "connected")
+        self.assertEqual(got["containers_omitted"], "1")
+        self.assertEqual(got["container_egress_ok"], "unknown")
+
+    def test_the_host_cannot_reach_the_peer_so_the_private_line_is_not_tried(self) -> None:
+        files = EgressFiles(host_word="refused")
+        got = self.egress(files, self.runner(self.NAMES))
+        self.assertEqual(got["container_1_private"], "not_tried no-private-listener")
+        self.assertEqual(got["container_1_database"], "connected")
+        self.assertEqual(got["container_egress_ok"], "unknown")
+        self.assertFalse(any(port == PRIVATE_PEER[1] and host == PRIVATE_PEER[0]
+                             for _pid, host, port in files.calls))
+
+    def test_a_mail_container_on_no_network_beside_a_ghost_does_not_force_unknown(self) -> None:
+        names = ("ghost-tenant-a", "mail-spool")
+        shapes = {"mail-spool": NONE_TEXT}
+        got = self.egress(EgressFiles(), self.runner(names, shapes=shapes))
+        self.assertEqual(got["container_2_metadata"], "not_applicable network-none")
+        self.assertEqual(got["container_2_database"], "not_applicable network-none")
+        self.assertEqual(got["container_1_database"], "connected")
+        self.assertEqual(got["container_egress_ok"], "yes")
+
+    def test_a_bridged_non_ghost_container_is_probed_but_not_judged_on_the_database(self) -> None:
+        names = ("ghost-tenant-a", "sidecar")
+        shapes = {"sidecar": BRIDGE_TEXT}
+        files = EgressFiles(words={DATABASE: "refused"})
+        got = self.egress(files, self.runner(names, shapes=shapes))
+        self.assertEqual(got["container_2_database"], "not_applicable not-ghost")
+        self.assertEqual(got["container_2_metadata"], "refused_or_dropped refused")
+        self.assertEqual(got["container_1_database"], "refused_or_dropped refused")
+        self.assertEqual(got["container_egress_ok"], "unknown")
+
+    def test_no_ghost_container_at_all_is_unknown_never_yes(self) -> None:
+        got = self.egress(EgressFiles(), self.runner(("sidecar",), shapes={"sidecar": BRIDGE_TEXT}))
+        self.assertEqual(got["container_egress_ok"], "unknown")
+
+    def test_an_unreached_connect_is_not_tried_never_blocked(self) -> None:
+        files = EgressFiles(words={META: "unreached"})
+        got = self.egress(files, self.runner(self.NAMES))
+        self.assertEqual(got["container_1_metadata"], "not_tried unreached")
+        self.assertEqual(got["container_egress_ok"], "unknown")
+
+    def test_a_child_that_ends_silently_is_not_tried_never_blocked(self) -> None:
+        # The real fork path. The child exits before it writes anything.
+        real = look.Files()
+        with mock.patch.object(look, "_connect_in_namespace", lambda *args: os._exit(0)):
+            word = real.egress_connect(os.getpid(), META[0], META[1])
+        self.assertEqual(word, "child-failed")
+        self.assertEqual(look._egress_word(word), "not_tried child-failed")
+
+    def test_a_child_that_raises_is_not_tried_never_blocked(self) -> None:
+        def boom(*args: object) -> str:
+            raise OSError  # a connect that failed in the child, whatever its message
+
+        real = look.Files()
+        with mock.patch.object(look, "_connect_in_namespace", boom):
+            word = real.egress_connect(os.getpid(), META[0], META[1])
+        self.assertEqual(word, "child-failed")
+
+    def test_the_real_fork_path_returns_the_fake_connect_word_from_the_child(self) -> None:
+        # The fork, the pipe and the wait are real; only the connect itself is the fake.
+        real = look.Files()
+        with mock.patch.object(look, "_connect_in_namespace", lambda pid, host, port: "refused"):
+            self.assertEqual(real.egress_connect(os.getpid(), META[0], META[1]), "refused")
+        self.assertEqual(look._egress_word("refused"), "refused_or_dropped refused")
+
+    def test_a_fork_that_fails_is_not_tried(self) -> None:
+        real = look.Files()
+        with mock.patch.object(look.os, "fork", side_effect=OSError("no fork")):
+            self.assertEqual(real.egress_connect(os.getpid(), META[0], META[1]), "child-failed")
+
+    def test_no_name_or_address_or_pid_is_printed(self) -> None:
+        text = self.text(EgressFiles(), self.runner(self.NAMES, pid="4242"))
+        for forbidden in (*self.NAMES, "10.20.1.20", "10.20.1.50", "169.254", "4242", "3306"):
+            self.assertNotIn(forbidden, text)
+
+    def test_the_probe_is_read_only_and_takes_no_input(self) -> None:
+        look.assert_read_only(look.EgressProbe())
+        self.assertEqual(look.CHECKS["container-egress"], (look.EgressProbe(),))
 
 
 class ClientTests(unittest.TestCase):

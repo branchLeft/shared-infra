@@ -46,6 +46,7 @@ on:
           - approval-signing-key
           - backup-status
           - caddy-config
+          - container-egress
           - container-health
           - containers
           - controller-pass

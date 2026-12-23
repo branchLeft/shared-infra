@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import ctypes
 import grp
 import hashlib
 import http.client
@@ -736,6 +737,13 @@ class EachContainerRootfs:
 
 
 @dataclass(frozen=True)
+class EgressProbe:
+    """One TCP connect each, from inside each running container's network namespace, to the
+    metadata service, to one other private address and to the database. No input: the addresses
+    come from the host's own files, and nothing from the step is read."""
+
+
+@dataclass(frozen=True)
 class Tail:
     """The last lines of one named file, read by this program and not by a command."""
 
@@ -907,6 +915,7 @@ Step = (
     | Run
     | EachContainer
     | EachContainerRootfs
+    | EgressProbe
     | NamedContainers
     | Tail
     | Digest
@@ -967,6 +976,31 @@ CADDY_INSPECT_ARGVS: Final[frozenset[tuple[str, ...]]] = frozenset(
 )
 CADDY_PS_ARGV: Final = (DOCKER, "ps", "--format", "{{.Names}}")
 CADDY_PID: Final = re.compile(r"[1-9][0-9]{0,9}")
+# The container egress look (`container-egress`): from inside each running container's network
+# namespace, one TCP connect each to the metadata service, to one other private address of the ring
+# and to the database. Nothing is sent. The addresses come from the host's own files and the policy
+# program's text and are never printed. The database connect is the control: without it, no `yes`.
+EGRESS_MAX_CONTAINERS: Final = 8
+EGRESS_METADATA: Final = ("169.254.169.254", 80)
+# Only a `refused` or a `timeout` of a connect that started counts as blocked. Anything else is
+# `not_tried` with its word: the look could not tell, so it does not claim the traffic was stopped.
+EGRESS_CONNECT_WORDS: Final = (
+    "connected", "refused", "timeout", "unreached", "tool-missing", "no-namespace", "child-failed",
+)
+# The peer for the private line: the database host the host was told, on ssh. Every estate host
+# runs ssh.service
+# (`UNITS`), and the host must reach it itself before a container's answer counts.
+EGRESS_PEER_PORT: Final = 22
+# The Ghost content mount (the tenant entry's CONTENT_MOUNT). A container that mounts it is a Ghost
+# container: the database line is judged for it, and for no other.
+GHOST_CONTENT_MOUNT: Final = "/var/lib/ghost/content"
+# One inspect per container: its pid, its network mode and whether it mounts the Ghost content. The
+# mode is read only to see `none`; nothing else of the container is read.
+EGRESS_INSPECT_FORMAT: Final = (
+    '{{.State.Pid}} {{.HostConfig.NetworkMode}}'
+    '{{range .Mounts}}{{if eq .Destination "' + GHOST_CONTENT_MOUNT + '"}} ghost{{end}}{{end}}'
+)
+EGRESS_INSPECT_LINE: Final = re.compile(r"([1-9][0-9]{0,9}) ([A-Za-z0-9_.:-]{1,80})( ghost)?")
 # The edge's Caddyfile on the host, read for its site blocks and `reverse_proxy` upstreams
 # (`edge-caddy-upstreams`). Upstreams are probed by a TCP connect only, and only at IPv4 addresses
 # in `TENANT_BIND_NETWORKS` (the private networks the tenant router probes already reach); a name
@@ -1725,6 +1759,9 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # Each running container's compose service name (a closed list, else `other`) and whether its
     # root filesystem is read-only; `unreadable` when its inspect did not answer.
     "edge-rootfs-readonly": (EachContainerRootfs(),),
+    # Whether a running container can reach the metadata service or another private address, and
+    # whether it reaches the database (the control). One word per connect; `container_egress_ok`.
+    "container-egress": (EgressProbe(),),
     # The mode, owner, group and age of each listed secret file, from its metadata alone.
     "secret-file-mode": tuple(SecretStat(path) for _slug, path in SECRET_STAT_FILES),
     "demo-export-manifest": (ExportManifest(),),
@@ -1805,6 +1842,8 @@ def assert_read_only(step: Step) -> None:
         assert_fact_path(step.path)
     elif isinstance(step, EachContainerRootfs):
         pass  # the format and the names are fixed in code; nothing from the step is read
+    elif isinstance(step, EgressProbe):
+        pass  # no input: the names, the pids and the addresses are read in code
     elif isinstance(step, EachContainer):
         if step.format not in INSPECT_FORMATS:
             raise NotReadOnly("inspect-format-not-allowed")
@@ -2912,7 +2951,34 @@ def _stat_schema(prefix: str) -> dict[str, re.Pattern[str]]:
     }
 
 
+_EGRESS_WORD: Final = _enum(
+    "connected",
+    "refused_or_dropped refused",
+    "refused_or_dropped timeout",
+    "not_tried no-namespace",
+    "not_tried tool-missing",
+    "not_tried unreached",
+    "not_tried child-failed",
+    "not_tried no-metadata-address",
+    "not_tried no-private-address",
+    "not_tried no-private-listener",
+    "not_tried no-database-address",
+    "not_applicable network-none",
+    "not_applicable not-ghost",
+)
+
 SCHEMAS: Final[Mapping[str, Schema]] = {
+    "container-egress": _schema(
+        {
+            "egress_listing_exit": _INT,
+            "containers_probed": _INT,
+            "containers_omitted": _INT,
+            "container_egress_ok": _enum("yes", "no", "unknown"),
+            "container_#_metadata": _EGRESS_WORD,
+            "container_#_private": _EGRESS_WORD,
+            "container_#_database": _EGRESS_WORD,
+        }
+    ),
     "delivery": _schema(
         {
             "last_applied_commit": _COMMIT,
@@ -3591,6 +3657,81 @@ def _tcp_word(host: str, port: int, budget: list[int]) -> str:
 
 class Files:
     """The file-reading step kinds, on the real filesystem. A test supplies another."""
+
+    def egress_targets(self) -> tuple[str | None, int | None, str | None, int | None]:
+        """The database host the host was told, the database port its policy carries, and one peer
+        of the ring: the database host itself, on ssh (port 22). Each is None when the host does not
+        give one. Read here; none is printed.
+        The peer is only tried after the host itself has reached it (`host_connect`)."""
+        told = _read_small(POLICY_DB_HOST_FILE_PATH, POLICY_TEXT_LIMIT)
+        policy = _read_small(POLICY_PROGRAM_PATH, POLICY_TEXT_LIMIT)
+        if not isinstance(policy, str):
+            return None, None, None, None
+        checks = _load_chain_checks()
+        if checks is None:
+            return None, None, None, None
+        try:
+            literals = checks.read_literals(policy)
+        except Exception:  # noqa: BLE001 (a policy the chain module cannot read gives no addresses)
+            return None, None, None, None
+        told_text = told.strip() if isinstance(told, str) else ""
+        db_host = told_text if _private_ipv4(told_text) else None
+        db_port_text = literals.db_port
+        db_port = (
+            int(db_port_text)
+            if _ASCII_PORT.fullmatch(db_port_text) and 0 < int(db_port_text) <= 65535
+            else None
+        )
+        # The peer is the database host itself, on ssh. The policy admits a container to the
+        # database port alone, so a container's connect to 22 is refused by the subnet drop, while
+        # the host's own connect is not forwarded and is the precondition.
+        peer, peer_port = (db_host, EGRESS_PEER_PORT) if db_host is not None else (None, None)
+        return db_host, db_port, peer, peer_port
+
+    def host_connect(self, host: str, port: int) -> str:
+        """One TCP connect from this process's own namespace: the host's own reach. Returns a word
+        of `EGRESS_CONNECT_WORDS`. Nothing is sent."""
+        return _connect_here(host, port)
+
+    def egress_connect(self, pid: int, host: str, port: int) -> str:
+        """One TCP connect from inside network namespace `pid`. It is made in a forked child, so
+        this process keeps its own namespace; the child writes one word, which is returned."""
+        try:
+            read_end, write_end = os.pipe()
+        except OSError:
+            return "child-failed"
+        try:
+            child = os.fork()
+        except OSError:
+            os.close(read_end)
+            os.close(write_end)
+            return "child-failed"
+        if child == 0:
+            # The child never returns into the look: its whole life is this try, and it ends in
+            # os._exit. A failure, or any exit before the write, leaves the pipe empty.
+            try:
+                os.close(read_end)
+                word = _connect_in_namespace(pid, host, port)
+                os.write(write_end, word.encode("ascii"))
+            except BaseException:  # noqa: BLE001, S110 (the child never goes on: an empty pipe)
+                pass  # the parent reads an empty pipe as `child-failed`
+            finally:
+                os._exit(0)  # noqa: SLF001 (the child must not run the parent's exit handlers)
+        os.close(write_end)
+        chunks: list[bytes] = []
+        try:
+            while chunk := os.read(read_end, 64):
+                chunks.append(chunk)
+        except OSError:
+            chunks = []
+        finally:
+            os.close(read_end)
+            try:
+                os.waitpid(child, 0)
+            except OSError:
+                pass
+        word = b"".join(chunks).decode("ascii", errors="replace").strip()
+        return word if word in EGRESS_CONNECT_WORDS else "child-failed"
 
     def edge_cert_ask(self) -> Raw:
         """Two lines: `served WORD` for the served name and `unserved WORD` for the fixed unserved
@@ -4288,11 +4429,134 @@ def _caddy_config(runner: Runner) -> Raw:
     return Raw(0, (state.strip(), running, host))
 
 
+def _private_ipv4(text: str) -> bool:
+    """Whether `text` is an IPv4 address of a private range: not loopback, not link-local (so the
+    metadata service's own address is not one of them)."""
+    try:
+        address = ipaddress.IPv4Address(text)
+    except ValueError:
+        return False
+    return address.is_private and not address.is_loopback and not address.is_link_local
+
+
+def _connect_in_namespace(pid: int, host: str, port: int) -> str:
+    """In the calling process only, which is the forked child of `Files.egress_connect`: enter the
+    network namespace of `pid` with setns(2), then make one TCP connect. Returns one word of
+    `EGRESS_CONNECT_WORDS`. Nothing is sent."""
+    try:
+        libc = ctypes.CDLL("libc.so.6", use_errno=True)
+        setns = libc.setns
+    except (OSError, AttributeError):
+        return "tool-missing"
+    setns.argtypes = (ctypes.c_int, ctypes.c_int)
+    setns.restype = ctypes.c_int
+    try:
+        fd = os.open(f"/proc/{pid}/ns/net", os.O_RDONLY)
+    except OSError:
+        return "no-namespace"
+    try:
+        entered = setns(fd, 0) == 0
+    finally:
+        os.close(fd)
+    if not entered:
+        return "no-namespace"
+    return _connect_here(host, port)
+
+
+def _connect_here(host: str, port: int) -> str:
+    """One TCP connect from the calling process's own namespace. Refused and timed out are the two
+    blocked words; any other failure is `unreached` and never counts as blocked."""
+    try:
+        with socket.create_connection((host, port), timeout=PROBE_SECONDS):
+            return "connected"
+    except ConnectionRefusedError:
+        return "refused"
+    except TimeoutError:
+        return "timeout"
+    except OSError:
+        return "unreached"
+
+
+def _egress_inspect(text: str) -> tuple[int, bool, bool] | None:
+    """The pid, whether the network mode is `none`, and whether the Ghost content is mounted; None
+    when the answer is not that shape (the container is then judged as not inspected)."""
+    match = EGRESS_INSPECT_LINE.fullmatch(text.strip())
+    if match is None:
+        return None
+    pid, mode, ghost = match.groups()
+    return int(pid), mode == "none", ghost is not None
+
+
+def _egress_word(word: str) -> str:
+    """The printed word of one connect: `connected`; `refused_or_dropped` with its reason; or
+    `not_tried` with why no connect was made."""
+    if word == "connected":
+        return "connected"
+    if word in ("refused", "timeout"):
+        return f"refused_or_dropped {word}"
+    return f"not_tried {word}"
+
+
+def _probe_word(files: Files, pid: int | None, target: tuple[str, int] | None, missing: str) -> str:
+    """One connect's printed word: not tried when the address is unknown or the namespace is not."""
+    if target is None:
+        return f"not_tried {missing}"
+    if pid is None:
+        return "not_tried no-namespace"
+    return _egress_word(files.egress_connect(pid, target[0], target[1]))
+
+
+def _container_egress(runner: Runner, files: Files) -> Raw:
+    """One line per probed running container, its three words joined by `|` (metadata, private,
+    database), after a leading `omitted=N` line that counts the containers past the bound. Each
+    container is named by position only; its name is used to inspect it and never returned."""
+    code, listing = runner((DOCKER, "ps", "--format", "{{.Names}}"), STEP_SECONDS)
+    if code != 0:
+        return Raw(code)
+    db_host, db_port, peer, peer_port = files.egress_targets()
+    db_target = (db_host, db_port) if db_host and db_port else None
+    # The peer is tried from the container only when the host reaches it itself first.
+    peer_target: tuple[str, int] | None = None
+    peer_missing = "no-private-address"
+    if peer is not None and peer_port is not None:
+        if files.host_connect(peer, peer_port) == "connected":
+            peer_target = (peer, peer_port)
+        else:
+            peer_missing = "no-private-listener"
+    names = [
+        name for name in (line.strip() for line in listing.splitlines())
+        if CONTAINER_NAME.fullmatch(name)
+    ]
+    lines = [f"omitted={max(0, len(names) - EGRESS_MAX_CONTAINERS)}"]
+    for name in names[:EGRESS_MAX_CONTAINERS]:
+        _, text = runner((DOCKER, "inspect", "--format", EGRESS_INSPECT_FORMAT, name), STEP_SECONDS)
+        parsed = _egress_inspect(text)
+        if parsed is None:
+            words = ("not_tried no-namespace",) * 3
+        else:
+            pid, network_none, ghost = parsed
+            if network_none:
+                # Nothing can leave a container with no network: none of its three lines is judged.
+                words = ("not_applicable network-none",) * 3
+            else:
+                words = (
+                    _probe_word(files, pid, EGRESS_METADATA, "no-metadata-address"),
+                    _probe_word(files, pid, peer_target, peer_missing),
+                    _probe_word(files, pid, db_target, "no-database-address")
+                    if ghost
+                    else "not_applicable not-ghost",
+                )
+        lines.append("|".join(words))
+    return Raw(0, tuple(lines))
+
+
 def run_step(step: Step, runner: Runner, files: Files) -> Raw:
     """Run one step that has passed `assert_read_only`, and return what it read."""
     assert_read_only(step)
     if isinstance(step, CaddyConfig):
         return _caddy_config(runner)
+    if isinstance(step, EgressProbe):
+        return _container_egress(runner, files)
     if isinstance(step, Run):
         code, text = runner(step.argv, STEP_SECONDS)
         return Raw(code, tuple(text.splitlines()))
@@ -4881,6 +5145,55 @@ def _owner_secret(out: Out, raw: Raw) -> None:
         out.put("provisioning_owner_login_secret_mounted", "unreadable")
     else:
         out.put("provisioning_owner_login_secret_mounted", "yes" if found[1] else "no")
+
+
+def _egress_verdict(rows: Sequence[tuple[str, str, str]], omitted: int) -> str:
+    """`no` when the metadata service or the peer connected in any judged container. `yes` only when
+    nothing was omitted, every Ghost container's database connect succeeded (the control, and at
+    least one Ghost container must be judged), and no metadata or peer probe was not tried.
+    Otherwise `unknown`. A `not_applicable` word is a line the policy keeps off on purpose.
+    """
+    if any(word == "connected" for metadata, other, _db in rows for word in (metadata, other)):
+        return "no"
+    if omitted > 0:
+        return "unknown"
+    ghosts = [
+        database for _metadata, _other, database in rows
+        if not database.startswith("not_applicable")
+    ]
+    if not ghosts or any(database != "connected" for database in ghosts):
+        return "unknown"
+    probes = [
+        word for metadata, other, _db in rows for word in (metadata, other)
+        if not word.startswith("not_applicable")
+    ]
+    if any(word.startswith("not_tried") for word in probes):
+        return "unknown"
+    return "yes"
+
+
+def fmt_container_egress(out: Out, results: Sequence[Raw]) -> None:
+    """Per probed container, by position: the word of each of the three connects; then how many
+    containers were past the bound, and the summary word. A listing that failed is `unknown`."""
+    (raw,) = results
+    _exit(out, "egress_listing_exit", raw)
+    rows: list[tuple[str, str, str]] = []
+    omitted = 0
+    if raw.code == 0:
+        for line in raw.lines:
+            if line.startswith("omitted="):
+                omitted = int(line.removeprefix("omitted="))
+                continue
+            parts = [part.strip() for part in line.split("|")]
+            if len(parts) == 3:
+                rows.append((parts[0], parts[1], parts[2]))
+    out.put("containers_probed", len(rows))
+    out.put("containers_omitted", omitted)
+    for index, (metadata, other, database) in enumerate(rows, start=1):
+        out.put(f"container_{index}_metadata", metadata)
+        out.put(f"container_{index}_private", other)
+        out.put(f"container_{index}_database", database)
+    out.put("container_egress_ok", _egress_verdict(rows, omitted) if raw.code == 0 else "unknown")
 
 
 def fmt_container_health(out: Out, results: Sequence[Raw]) -> None:
@@ -6922,6 +7235,7 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "secret-file-mode": fmt_secret_file_mode,
     "edge-live-colour": fmt_edge_live_colour,
     "edge-rootfs-readonly": fmt_edge_rootfs,
+    "container-egress": fmt_container_egress,
     "demo-export-manifest": fmt_demo_export_manifest,
 }
 
