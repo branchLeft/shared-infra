@@ -320,9 +320,6 @@ DIGEST_FIELDS: Final[Mapping[str, str]] = {
     # The tenant entry program (tenant_entry role), whose restack refuses a change to the
     # break-glass sign-in settings: its digest equals the sha256 of the same file on main.
     "/usr/local/sbin/branchleft-tenant-entry": "tenant_entry_program",
-    "/etc/pull-trigger/config.json": "pull_trigger_config",
-    "/etc/sudoers.d/ansible-ci": "sudoers_ansible_ci",
-    "/etc/sudoers.d/ansible-look": "sudoers_ansible_look",
     "/etc/systemd/system/branchleft-broker.service": "unit_file_broker",
     "/etc/systemd/system/provisioning-controller.service": "unit_file_provisioning_controller",
     "/etc/systemd/system/ring-controller.service": "unit_file_ring_controller",
@@ -361,9 +358,8 @@ DIGEST_FIELDS: Final[Mapping[str, str]] = {
     f"{DEMO_RELEASE_DIRECTORY}/render_slot_sudoers.py": "demo_release_render_slot_sudoers",
     f"{DEMO_RELEASE_DIRECTORY}/branchleft_slot.py": "demo_release_slot_wrapper",
     f"{DEMO_RELEASE_DIRECTORY}/demo_sidecar.py": "demo_release_sidecar",
-    # demo1: the slot sudoers grant (`render_slot_sudoers.py`) and the health router's template unit
-    # (`render_router_unit.py`): both are rendered files a delivery puts in place.
-    "/etc/sudoers.d/branchleft-slot": "sudoers_branchleft_slot",
+    # demo1: the health router's template unit (`render_router_unit.py`): a rendered file a delivery
+    # puts in place. The slot sudoers grant is owner and mode only (`FACT_FILES["owners"]`).
     "/etc/systemd/system/branchleft-health-router@.service": "unit_file_health_router",
     # edge1: three files of the monitoring stack the `monitoring_stack` role delivers by byte copy
     # (`monitoring_stack_files`): Alertmanager's template (placeholder names, no value), the alert
@@ -471,8 +467,6 @@ DIGEST_DIRECTORIES: Final[frozenset[str]] = frozenset(
         # The demo host's release directory, by its `current` link: one exact directory.
         DEMO_RELEASE_DIRECTORY,
         "/usr/local/sbin",
-        "/etc/pull-trigger",
-        "/etc/sudoers.d",
         "/etc/systemd/system",
         "/opt/branchleft/db/provision",
         "/opt/branchleft/website",
@@ -576,16 +570,23 @@ FACT_FILES: Final[Mapping[str, tuple[str, ...]]] = {
     # and the kernel's route tables.
     "resolver": ("/etc/resolv.conf",),
     "routes": ("/proc/net/route", "/proc/net/ipv6_route"),
-    # The owner, group and mode of five paths, by `lstat`: never read, never digested. In this
+    # The owner, group and mode of nine paths, by `lstat`: never read, never digested. In this
     # order: the website's failure counter volume directory, the counter file in it (app1), the slot
-    # wrapper's lock directory (demo1), the broker's state root (`broker_deploy`), and the edge's
-    # entry grant on edget (`edge_entry`, its sudoers file).
+    # wrapper's lock directory (demo1), the broker's state root (`broker_deploy`), the edge's entry
+    # grant on edget (`edge_entry`, its sudoers file), the three sudoers grants that were digested
+    # before (the look's, the CI login's and the broker's slot grant), and the pull trigger's
+    # config, which lists the signers root applies. Their text is rendered from templates, so a
+    # digest of it could be checked against guessed text.
     "owners": (
         "/var/lib/docker/volumes/website_contact-metrics/_data",
         "/var/lib/docker/volumes/website_contact-metrics/_data/contact-send-failures.count",
         "/run/branchleft",
         "/var/lib/branchleft",
         "/etc/sudoers.d/edge-entry",
+        "/etc/sudoers.d/ansible-ci",
+        "/etc/sudoers.d/ansible-look",
+        "/etc/sudoers.d/branchleft-slot",
+        "/etc/pull-trigger/config.json",
     ),
     # The jump hosts' one key file (the ci_jump role's `ci_jump_key_file`): public key lines with
     # their forwarding options. Read for the controller's line alone, by key fingerprint, and only
@@ -2250,6 +2251,10 @@ _OWNER_PREFIXES: Final = (
     "run_branchleft_dir",
     "state_root",
     "sudoers_edge_entry",
+    "sudoers_ansible_ci",
+    "sudoers_ansible_look",
+    "sudoers_branchleft_slot",
+    "pull_trigger_config",
 )
 _OWNERS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     **{f"{prefix}_state": _enum(*DIR_STATE) for prefix in _OWNER_PREFIXES},

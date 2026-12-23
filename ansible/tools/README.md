@@ -610,7 +610,7 @@ Second batch, the same rules (no new check name). `delivery` (demo1) prints `dem
 and `files` of each `ghost-<slug>-content` volume's data (a `size` directory under `images` left out,
 links never followed, a walk stopped at 200000 entries says so). On demo1 those volumes are the demo
 slots'; on other hosts the count is of their tenants' media, as a number. `files-sha256` and
-`delivery` add `sha256_sudoers_branchleft_slot` and `sha256_unit_file_health_router`. `unit-status`
+`delivery` add `sha256_unit_file_health_router`. `unit-status`
 prints, for each slot of the demo host, the load, active and sub state of its two colour units and
 its health router, and `slot_N_colour_X_health`: one loopback GET of the router with the colour's
 upstream header, answered `200`, `503`, `404`, `other-status`, `refused`, `timeout` or `error`. The
@@ -1712,3 +1712,17 @@ and cannot run: it is a skipped, listed role.
   `relay_runs_departures_left_out` and `relay_departures_left_out`, the
   count of `relay: N departure(s) left out of the ledger` lines and their total. Counts only: no approval,
   slug or address is read out.
+
+## edge_limit_sender.py: the capped limit test sender
+
+Sends plain GET requests at a capped rate to one named target, and prints one summary line: counts by status, requests sent, timeouts, dropped connections, median and slowest times, and why it stopped. The output holds no address, no header and no body; a refusal prints a fixed reason, never the value it refused. The caps are constants in the module: 16 requests a second at peak, 4 requests open at once, and 600 seconds in all (a 480-second ramp, then a 120-second hold), which makes 9600 requests at most. The targets are a closed table in the module, and the command takes only a name. Extra words on the command line are refused without being echoed. It refuses while the table holds the placeholder, and it refuses an address whose host is not printable ASCII without spaces, has labels longer than 63 characters or a host longer than 253, or whose path is not printable ASCII.
+
+Name lookup: the name is looked up once, before the first request, under its own deadline of 10 seconds. A failed lookup, or one past that deadline, refuses the run before anything is sent. Every request then connects to that first address; the name stays the TLS server name, the certificate's name and the Host header, so the certificate is still checked against the name. The lookup runs on a daemon thread, so a lookup that never returns cannot keep the process open.
+
+Deadline: each request has one deadline of 10 seconds, from its connect to the last byte read. A request not finished by then is a timeout, and its socket is cut at once, including during the TLS handshake, so a slow trickle cannot outlive it. Requests run on daemon threads, so a request that never returns cannot keep the process open either.
+
+Stopping: the run stops once five bad answers in a row have been recorded, counted in the order the requests were sent. A bad answer is a 5xx, a timeout, or a dropped or refused connection; any other answer, a 429 included, starts the count again. The stop reason is `cut-off` when a 429 was seen earlier and the bad run holds no 5xx (the limit looks like it is blocking us; the edge's own counts say whether it was), and `distress` otherwise. The stop is latched when it is reached and nothing later clears it. After a stop, the requests still open get at most one deadline; one still running then is counted as a timeout. The run sends for 600 seconds in all, and the summary comes at most one deadline after sending stops.
+
+One run at a time: the workflow's concurrency group holds that, and it is not checked here. Two runs together would double every cap.
+
+Tests: `test_edge_limit_sender.py`, which run on a local HTTPS server on 127.0.0.1, a trickling server for the deadline, scripted answers, a stubbed slow lookup, a stuck worker in a child process, and odd host names, with an injected clock. No test contacts a real host.

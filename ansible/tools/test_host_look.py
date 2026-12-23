@@ -586,6 +586,34 @@ class ExistingListEntryTests(unittest.TestCase):
         self.assertNotIn(self.NEW_STATS[1], look.EXPORT_DIGEST_FIELDS)
         self.assertIn(self.NEW_STATS[1], look.FACT_FILES["owners"])
 
+    PRIVILEGED_RULES = (
+        "/etc/sudoers.d/ansible-ci",
+        "/etc/sudoers.d/ansible-look",
+        "/etc/sudoers.d/branchleft-slot",
+        "/etc/pull-trigger/config.json",
+    )
+
+    def test_no_privileged_rule_file_is_in_any_list_that_prints_a_digest(self) -> None:
+        # Every list whose entries get a SHA-256 printed: the delivered digests, the export
+        # digests and the file-stat digest. A rule's text is rendered from templates on main, so a
+        # digest of it lets anyone test guessed text against the log.
+        digested = (*look.DIGEST_FIELDS, *look.EXPORT_DIGEST_FIELDS, *look.STAT_PATHS)
+        for path in digested:
+            with self.subTest(path):
+                self.assertFalse(path.startswith("/etc/sudoers.d/"))
+                self.assertFalse(path.startswith("/etc/pull-trigger/"))
+        for path in self.PRIVILEGED_RULES:
+            with self.subTest(path):
+                self.assertNotIn(path, digested)
+                self.assertIn(path, look.FACT_FILES["owners"])
+                self.assertNotIn(path, look.DIGEST_PATHS)
+                with self.assertRaises(look.NotReadOnly):
+                    look.assert_digest_path(path)
+
+    def test_the_sudoers_directory_is_not_a_digest_directory(self) -> None:
+        self.assertNotIn("/etc/sudoers.d", look.DIGEST_DIRECTORIES)
+        self.assertNotIn("/etc/pull-trigger", look.DIGEST_DIRECTORIES)
+
 
 def _journal_line(minute: int, ident: str, message: str) -> str:
     return f"2026-12-02T10:{minute:02d}:00+0000 ops1 {ident}[12]: {message}"
@@ -876,6 +904,10 @@ OWNER_LINES = (
     "present dir 0755 0 0",
     "present dir 0755 0 0",
     "present file 0440 0 0",
+    "present file 0440 0 0",
+    "present file 0440 0 0",
+    "present file 0440 0 0",
+    "present file 0644 0 0",
 )
 
 
@@ -1211,7 +1243,7 @@ class FieldTests(unittest.TestCase):
         got = self.fields("files-sha256")
         digests = {name: value for name, value in got.items() if name.startswith("sha256_")}
         self.assertEqual(len(digests), len(look.DIGEST_FIELDS) + len(look.EXPORT_DIGEST_FIELDS))
-        self.assertEqual(got["sha256_sudoers_ansible_ci"], DIGEST_A)
+        self.assertNotIn("sha256_sudoers_ansible_ci", got)
         self.assertEqual(got["sha256_export_bundler_cli"], DIGEST_A)
         self.assertEqual(got["sha256_db_dump_nightly"], DIGEST_A)
 
@@ -2143,7 +2175,6 @@ NEW_DIGESTS = {
     ),
 }
 BATCH2_DIGESTS = {
-    "/etc/sudoers.d/branchleft-slot": "sha256_sudoers_branchleft_slot",
     "/etc/systemd/system/branchleft-health-router@.service": "sha256_unit_file_health_router",
 }
 SLOT_FIELDS = tuple(
@@ -2260,6 +2291,18 @@ NEW_FIELDS: dict[str, tuple[str, ...]] = {
         "sudoers_edge_entry_state",
         "sudoers_edge_entry_mode",
         "sudoers_edge_entry_owner_uid",
+        "sudoers_ansible_ci_state",
+        "sudoers_ansible_ci_mode",
+        "sudoers_ansible_ci_owner_uid",
+        "sudoers_ansible_look_state",
+        "sudoers_ansible_look_mode",
+        "sudoers_ansible_look_owner_uid",
+        "sudoers_branchleft_slot_state",
+        "sudoers_branchleft_slot_mode",
+        "sudoers_branchleft_slot_owner_uid",
+        "pull_trigger_config_state",
+        "pull_trigger_config_mode",
+        "pull_trigger_config_owner_uid",
     ),
     "listeners": (
         "default_route_v4_status",
@@ -2798,6 +2841,10 @@ class NamedReadGuardTests(unittest.TestCase):
             "/run/branchleft",
             "/var/lib/branchleft",
             "/etc/sudoers.d/edge-entry",
+            "/etc/sudoers.d/ansible-ci",
+            "/etc/sudoers.d/ansible-look",
+            "/etc/sudoers.d/branchleft-slot",
+            "/etc/pull-trigger/config.json",
         ),
         "jump-keys": ("/etc/ssh/authorized_keys.d/branchleft-jump",),
         "backup-status": (
@@ -3048,7 +3095,7 @@ class NewFieldSabotageTests(unittest.TestCase):
                     "demo-edge": 2,
                     "routes": 4,
                     "resolver": 2,
-                    "owners": 5,
+                    "owners": 9,
                     "signin-settings": 2,
                 }
                 return look.Raw(
@@ -3698,9 +3745,10 @@ class BatchTwoTests(unittest.TestCase):
         with self.assertRaises(look.NotReadOnly):
             look.assert_read_only(look.Answer("0", "c"))
 
-    def test_the_router_unit_and_the_sudoers_grant_are_digest_paths(self) -> None:
+    def test_the_router_unit_is_a_digest_path_and_the_sudoers_grant_is_refused(self) -> None:
         look.assert_digest_path("/etc/systemd/system/branchleft-health-router@.service")
-        look.assert_digest_path("/etc/sudoers.d/branchleft-slot")
+        with self.assertRaises(look.NotReadOnly):
+            look.assert_digest_path("/etc/sudoers.d/branchleft-slot")
 
     def test_the_media_count_leaves_out_size_links_and_other_volumes(self) -> None:
         import tempfile
