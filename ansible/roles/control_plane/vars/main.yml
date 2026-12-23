@@ -188,6 +188,7 @@ control_plane_image_pattern: '\A[a-z0-9][^\s@]*@sha256:[0-9a-f]{64}\Z'
 control_plane_stack_files:
   - compose.yml
   - compose.init.yml
+  - placement/estate.json
   - postgres/pg_hba.conf
 
 # The database's access rules, as a path below the project directory. The role delivers them
@@ -204,8 +205,10 @@ control_plane_stack_files_in_block:
 # them before it copies. The database's access rules sit alone in `postgres`, because the
 # compose file mounts that whole directory into the db container (and not the single file:
 # a delivered file replaces the old one by rename, which a single-file bind mount does not
-# follow), so the container sees that one file and nothing else of the stack.
+# follow), so the container sees that one file and nothing else of the stack. The console's
+# placement settings sit alone in `placement` for the same reason.
 control_plane_stack_dirs:
+  - placement
   - postgres
 
 # Where the access rules were before they moved into `postgres`. The role removes this
@@ -253,12 +256,14 @@ control_plane_stack_files_hidden:
   - compose.yml
   - compose.init.yml
 
-# The copies this run kept of the files it replaced (the compose files and the interpolation file),
+# The copies this run kept of the files it replaced (the compose files, the placement settings and
+# the interpolation file),
 # each with its path and its copy. A file that was not replaced has no copy and is not listed, and
 # nothing is listed on a first deploy, in check mode or when a second apply changes nothing. The
-# registers are the two delivery tasks'; the loops of the block and its rescue read this list.
+# registers are the delivery tasks'; the loops of the block and its rescue read this list.
 control_plane_kept_stack_copies: >-
   {{ ((control_plane_compose_delivery | default({})).results | default([])
+      + (control_plane_other_delivery | default({})).results | default([])
       + [control_plane_env_delivery | default({}), control_plane_override_delivery | default({})])
      | selectattr('backup_file', 'defined') | list }}
 

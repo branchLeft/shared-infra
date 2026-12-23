@@ -599,6 +599,8 @@
   register: control_plane_compose_delivery
   diff: false
 
+# Kept beside it like the compose files: the console refuses to start on a wrong placement file, so
+# a start that fails on a new one is undone only if the old one goes back too.
 - name: Deliver the stack's other files
   ansible.builtin.copy:
     src: 'stack/{{ item }}'
@@ -606,6 +608,8 @@
     owner: root
     group: root
     mode: '0644'
+    backup: true
+  register: control_plane_other_delivery
   loop: '{{ control_plane_stack_files | difference(control_plane_stack_files_hidden) | difference(control_plane_stack_files_in_block) }}'
 
 # Compose reads this file from the project directory. It sets whether the provisioning API runs

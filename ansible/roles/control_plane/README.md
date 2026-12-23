@@ -34,12 +34,13 @@ It does these, in order:
    and mode of both files back to the values in `control_plane_secret_files`
    (`vars/main.yml`), so a file widened by hand is corrected. It never changes
    the content of either file.
-3. Makes the `postgres` subdirectory of `/opt/branchleft/control-plane`, then copies
-   `compose.yml`, `compose.init.yml` and `postgres/pg_hba.conf` from
+3. Makes the `placement` and `postgres` subdirectories of `/opt/branchleft/control-plane`, then copies
+   `compose.yml`, `compose.init.yml`, `placement/estate.json` and `postgres/pg_hba.conf` from
    `hetzner/control-plane/stack/` into `/opt/branchleft/control-plane`, as
    `root:root` mode `0644` in `0755` directories. The database's access rules sit alone
    in `postgres/` because the compose file mounts that directory (not the single file)
-   into the `db` container.
+   into the `db` container. The placement settings are mounted into the console the same way; see
+   "The placement settings" below.
    3a. Writes `/opt/branchleft/control-plane/.env`, the file Compose reads for the
    `${VAR:-}` references in `compose.yml`, from the one switch
    `control_plane_provisioning_enabled`: five lines that turn the provisioning API on and point the
@@ -76,6 +77,21 @@ new one. The sign-in service's data lives in a Docker volume, and `docker compos
 is not run by any task (a unit test fails on `down`, `rm`, `-v`, `--volumes` and
 `--force-recreate` in any command of the role).
 
+### The placement settings
+
+`placement/estate.json` tells the owner console where an approved customer's site goes: the hosts
+that take sites, in the order they are filled, how many sites one host may hold (our own test site
+counts), the media bucket, and the image a new site starts on. It holds no secret. The console
+refuses to start on a file it cannot accept, so the stack test holds the file to the console's rules.
+
+`perHostLimit` is a first guess, not a measurement: 3 sites at 640 MB each is 1,920 MB of limits on a
+4 GB server, which leaves room for the system and the health routers. Set it again from what the first
+site really uses, and when a site gains another container. One pull request changes it, as below.
+
+To change it, edit the file and the checksum `CONSOLE_PLACEMENT_SHA256` in `compose.yml` together; the
+stack test prints the right value. The console reads the file only at start, and Compose recreates a
+service only when its configuration changed, so the checksum is what makes a change take effect.
+
 ### How a changed pg_hba.conf reaches the running database
 
 A merged change to `postgres/pg_hba.conf` takes effect on the next gated apply, with no
@@ -106,8 +122,8 @@ hand step:
    changes. A first deploy has no file to keep: nothing is put back there, and the apply
    still fails.
 
-   The compose files and the interpolation file (`.env`) are kept the same way, in the
-   project directory, and the block removes those copies as its last task. The rescue puts
+   The compose files, the placement settings and the interpolation file (`.env`) are kept the
+   same way, each beside the file it replaces, and the block removes those copies as its last task. The rescue puts
    them back first, then clears the stack unit's failed state and start limit and starts the
    unit on them, with `failed_when: false`, and the refusal says whether the start was
    accepted. Why: the deploy wrapper restores only the image pin when a start fails. On 8 Dec
@@ -586,8 +602,8 @@ keeps the running image unless `control_plane_app_image` is given. On ops1 that 
   `/etc/branchleft/control-plane/zitadel-masterkey` (`0400`, `1000:1000`), each
   created once, with their content written once. On every run their owner, group
   and mode are set back to these values, and their content is not changed.
-- `/opt/branchleft/control-plane` (`0755`), its `postgres` subdirectory (`0755`) and its
-  three files (`0644`), one of them `postgres/pg_hba.conf`. The old
+- `/opt/branchleft/control-plane` (`0755`), its `placement` and `postgres` subdirectories (`0755`) and its
+  four files (`0644`), among them `placement/estate.json` and `postgres/pg_hba.conf`. The old
   `/opt/branchleft/control-plane/pg_hba.conf` is removed after the deploy wrapper.
 - The running database's configuration is reloaded on every apply (no restart, no
   dropped connection).
