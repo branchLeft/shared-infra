@@ -2,9 +2,9 @@
 # this file first in the delivery block's rescue, before the undo below it.
 #
 # The undo puts the previous compose files back and starts the unit on them, which starts the previous version on
-# a database the new version may already have changed. That is not done here until ghost-platform's rehearsal
-# (pull request 1689) has shown the previous version runs correctly on such a database: the switch is
-# control_plane_previous_version_proven_on_changed_database in vars/main.yml, off today.
+# a database the new version may already have changed. That is done only for a version change ghost-platform's
+# rehearsal (pull request 1689) has shown the previous version survives: the switch is
+# control_plane_previous_version_proven_on_changed_database in vars/main.yml, true for the rehearsed pin alone.
 #
 # Off, the start is classified by the sign-in containers that exist after it. A container that never started in
 # this run, or no container at all (the image could not be pulled, say), leaves the database as it was, and the

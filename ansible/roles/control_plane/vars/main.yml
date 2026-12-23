@@ -406,11 +406,13 @@ control_plane_zitadel_pinned_digest: '{{ control_plane_zitadel_compose_image | a
 # The format the undo reads each sign-in container with: its image, then when it started (zero for a container that never did).
 control_plane_zitadel_inspect_format: '{% raw %}{{.Config.Image}} {{.State.StartedAt}}{% endraw %}'
 
-# The switch of the undo after a failed start on a sign-in version change (tasks/_version_undo.yml). Off today.
-# It becomes true only when ghost-platform's rehearsal (ghost-platform pull request 1689) has shown that the previous
-# sign-in version starts and runs correctly on a database the new version has changed. True keeps the present undo
-# in every case: the previous compose files go back and the unit starts the previous version at once.
-control_plane_previous_version_proven_on_changed_database: false
+# The switch of the undo after a failed start on a sign-in version change (tasks/_version_undo.yml). It is true only
+# while the compose file pins the version named here, the one ghost-platform's rehearsal (ghost-platform pull request
+# 1689) upgraded to before it showed the previous version running correctly on the changed database. Any other pin
+# turns it off by itself, so a later version change is held until it has a rehearsal of its own. True keeps the
+# present undo: the previous compose files go back and the unit starts the previous version at once.
+control_plane_rehearsed_sign_in_digest: sha256:4faf6b9c782592d2292f608baa730b9f93d24bba0104d0eb77475e7f6be95323
+control_plane_previous_version_proven_on_changed_database: '{{ control_plane_zitadel_pinned_digest == control_plane_rehearsed_sign_in_digest }}'
 
 # The version hold's list (tasks/_version_copy.yml reads it and keeps its content from before the run; tasks/main.yml
 # writes it immediately before the compose files are delivered, puts it back as it was after the earlier compose files

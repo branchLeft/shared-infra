@@ -176,14 +176,16 @@ apply stops with nothing delivered. How long a copy takes on `ops1` is not measu
 **A held start, and the switch.** Once the wrapper has started the new version, a start that did not go
 through is handled by `tasks/_version_undo.yml`, included first in the delivery block's rescue. The rescue
 used to put the previous compose files back and start the unit on them at once. That starts the previous
-version on a database the new version may already have changed. The previous version is never started that
-way until ghost-platform's rehearsal (pull request 1689) has shown it runs correctly on such a database.
-Until then, when the new version's start may have reached the database, the role stops the sign-in
+version on a database the new version may already have changed. The previous version is started that way only
+for a version change ghost-platform's rehearsal (pull request 1689) has run, and in which the previous version
+ran correctly on the changed database. The rehearsal has shown this for the change from 4.19.4 to 4.23.2.
+For any other change, when the new version's start may have reached the database, the role stops the sign-in
 container by name, leaves it down, keeps the database up, and ends the run red with
 `control_plane[version-start-failed]`. The sign-in container is stopped with `docker stop` because the
 compose unit has no `ExecStop`, so `systemctl stop` would stop nothing. The switch that changes this is
-`control_plane_previous_version_proven_on_changed_database` in `vars/main.yml`, false today; true keeps the
-present undo in every case.
+`control_plane_previous_version_proven_on_changed_database` in `vars/main.yml`. It is true only while the
+compose file pins the digest in `control_plane_rehearsed_sign_in_digest`, so a later pin turns it off without an
+edit. Change that digest only after the rehearsal has said yes for the new version.
 
 Three states are told apart from the containers that exist after the start. **Started:** a sign-in container
 whose start time is at or after the copy began. **Never started:** no such container, or none started since,
@@ -218,7 +220,7 @@ every pin. A failure after the write and before the start keeps the list: the ne
 When the new version's container is seen never to have started, the rescue first puts the earlier compose files back,
 then the list goes back to exactly what it was before the run, or is removed if there was none. It is cleared once the
 new version has started healthy. An unknown state keeps it. The private runbook clears this hold, and the switch
-`control_plane_previous_version_proven_on_changed_database` lifts the refusal once it is true.
+`control_plane_previous_version_proven_on_changed_database` lifts the refusal while it is true.
 
 **The first apply after the directory mount ships** is the one that recreates the `db`
 container: the compose file's mount line changed, so Compose recreates it once, on the new

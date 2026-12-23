@@ -605,8 +605,20 @@ class UndoStateTests(unittest.TestCase):
             candidate = self._candidate(needed=needed, failed=failed, units=True, proven=False)
             self.assertIs(self._held(candidate=candidate, state="started"), False)
 
-    def test_the_switch_is_off_today(self) -> None:
-        self.assertIs(_vars()["control_plane_previous_version_proven_on_changed_database"], False)
+    def test_the_switch_is_on_for_the_rehearsed_pin_alone(self) -> None:
+        role = _vars()
+        switch = role["control_plane_previous_version_proven_on_changed_database"]
+        rehearsed = role["control_plane_rehearsed_sign_in_digest"]
+        for pinned, expected in ((rehearsed, True), (DIGEST_NEW, False), ("", False)):
+            with self.subTest(pinned=pinned):
+                self.assertIs(
+                    _true(
+                        switch,
+                        control_plane_zitadel_pinned_digest=pinned,
+                        control_plane_rehearsed_sign_in_digest=rehearsed,
+                    ),
+                    expected,
+                )
 
     def test_the_held_branch_stops_the_container_by_name_and_fails_without_commands_or_paths(
         self,
@@ -661,7 +673,7 @@ class VersionHoldTests(unittest.TestCase):
         self.copy_tasks = _tasks(COPY)
         self.main_block = _by_name(_tasks(TASKS))[DELIVERY_BLOCK]["block"]
         self.main = _by_name(self.main_block)
-        self.proven = _vars()["control_plane_previous_version_proven_on_changed_database"]
+        self.proven = False  # these tests are of a version change that has no rehearsal
         self.list_template = _fact(self.copy[LIST_MARKER], "control_plane_hold_marker_digests")
         self.additions_template = _fact(self.copy[ADDITIONS], "control_plane_hold_marker_additions")
         self.refuse_expression = self._refuse_expression()
