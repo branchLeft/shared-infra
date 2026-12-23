@@ -8,19 +8,7 @@ beside the key. The private half is linked to ``<path>`` only once it is whole; 
 replaces a file. The bytes of an existing key are never rewritten: only its owner and mode are
 corrected, and a public half that is missing or holds another key is written again.
 
-Stops, and what each leaves behind:
-- after the working directory is made, before ``ssh-keygen`` ends: the working directory holds
-  partial files and no ``<path>``; the next run removes its two known names and the directory,
-  then makes the pair again.
-- after ``ssh-keygen`` ends, before the private half is linked: the working directory holds a whole
-  pair and no ``<path>``; the next run removes it and makes a new pair.
-- after the private half is linked, before the public half is linked: ``<path>`` is whole and has
-  two names (the second in the working directory); the next run keeps the key, writes the public
-  half from the private one, and removes the working directory.
-- after the public half is linked, before the working directory is removed: the next run keeps
-  the key and removes the leftovers.
-Every run that finds a file it does not know (in the working directory or as a second name of the
-key) refuses it by code and changes nothing more.
+The README's `When the making of a key is stopped` says what each stop leaves behind.
 
 Check mode writes nothing and reports what it would do. Nothing secret is in an argument, a
 message, a result or the log: ``ssh-keygen`` is run with its output captured, its standard input
