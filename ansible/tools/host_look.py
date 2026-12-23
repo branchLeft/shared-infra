@@ -1268,10 +1268,10 @@ PORTAL_PLACEMENT_ARGV: Final[tuple[str, ...]] = _portal_db_argv(
     PORTAL_PLACEMENT_QUERY, PORTAL_STATEMENT_MS
 )
 
-# The trial read (`portal-trial-states`): how many trials are in each state. A trial is a demo, and
-# its state is the `to_state` of its newest `demo_state_event` row (the highest sequence). The states
-# are the portal's DEMO_STATES (portal/data/src/demoStates.ts), in that order, then one count of any
-# state outside that list. Counts only: no demo id, label or address is read out.
+# The trial read (`portal-trial-states`): how many trials are in each state. A trial is a demo,
+# and its state is the `to_state` of its newest `demo_state_event` row (the highest sequence). The
+# states are the portal's DEMO_STATES (portal/data/src/demoStates.ts), in that order, then one
+# count of any state outside that list. Counts only: no demo id, label or address is read out.
 DEMO_STATES: Final[tuple[str, ...]] = (
     "VERIFIED",
     "WAITING",
@@ -1302,11 +1302,12 @@ PORTAL_TRIAL_STATES_ARGV: Final[tuple[str, ...]] = _portal_db_argv(
     PORTAL_TRIAL_STATES_QUERY, PORTAL_STATEMENT_MS
 )
 
-# The certificate check on the tenant edge (odask, the on-demand TLS ask). Its ask endpoint sits on
-# the edge's Compose network at `edge_stack_odask_address` (ansible/roles/edge_stack/vars/main.yml, a
-# test holds the two equal). The host sends one plain GET of `/?domain=NAME` and keeps only the
-# status code. The served name is the first tenant descriptor's own hostname, derived as render-core's
-# `servedHostnameOf` does for an `ours` name; it is never printed. The unserved name is fixed and
+# The certificate check on the tenant edge (odask, the on-demand TLS ask). Its ask endpoint sits
+# on the edge's Compose network at `edge_stack_odask_address` (ansible/roles/edge_stack/vars/
+# main.yml; a test holds the two equal). The host sends one plain GET of `/?domain=NAME` and keeps
+# only the status code. The served name is the first tenant descriptor's own hostname, derived as
+# render-core's `servedHostnameOf` does for an `ours` name; it is never printed. The unserved name
+# is fixed and
 # under `.invalid`, which no tenant can hold. A served name is never throttled; each unserved ask
 # spends one token of the service's miss bucket.
 EDGE_ODASK_ADDRESS: Final = "172.30.53.2"
@@ -1521,7 +1522,7 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # The edge's Caddyfile on the host: each site block's label hash, and each reverse_proxy
     # upstream's host hash, port and TCP-connect word (`fmt_edge_upstreams`). Nothing is requested.
     "edget-caddy-upstreams": (EdgeUpstreams(),),
-    # The certificate check's answer for a served name and for an unserved one (`fmt_edge_cert_check`).
+    # The certificate check's answer for a served and an unserved name (`fmt_edge_cert_check`).
     "edget-cert-check": (EdgeCertAsk(),),
     # The independent uptime collector's samples in the last day, its endpoint files and the newest
     # sample (`fmt_uptime_independent`). Counts and a time only.
@@ -3862,7 +3863,7 @@ class Files:
 
 def _tenant_served_name(text: str) -> str | None:
     """The name a tenant descriptor serves, when it is an `ours` tenant with a plain label. Matches
-    render-core's `servedHostnameOf`: a demo serves nothing here. Returns None for any other shape."""
+    render-core's `servedHostnameOf`: a demo serves nothing here. None for any other shape."""
     try:
         descriptor = json.loads(text)
     except (ValueError, RecursionError):

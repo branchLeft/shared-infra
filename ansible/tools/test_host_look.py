@@ -14,8 +14,10 @@ import ast
 import base64
 import functools
 import hashlib
+import http.client
 import importlib.util
 import io
+import ipaddress
 import json
 import os
 import re
@@ -8280,7 +8282,7 @@ class _RefusedConnection:
         self.args = args
 
     def request(self, *args: object) -> None:
-        raise ConnectionRefusedError("connect refused by a name the output must never show")
+        raise ConnectionRefusedError
 
     def close(self) -> None:
         return None
@@ -8361,7 +8363,8 @@ class TrialAndCertTests(unittest.TestCase):
         demo = {"kind": "demo", "hostname": {"kind": "ours", "sub": "acme"}}
         theirs = {"kind": "tenant", "hostname": {"kind": "theirs", "fqdn": "example.org"}}
         upper = {"kind": "tenant", "hostname": {"kind": "ours", "sub": "Acme"}}
-        for value in (demo, theirs, upper, [], "text"):
+        values: tuple[object, ...] = (demo, theirs, upper, [], "text")
+        for value in values:
             with self.subTest(value=value):
                 self.assertIsNone(look._tenant_served_name(json.dumps(value)))
         self.assertIsNone(look._tenant_served_name("{not json"))
@@ -8385,14 +8388,14 @@ class TrialAndCertTests(unittest.TestCase):
     def test_the_status_words_come_from_the_ask_endpoint_and_a_failed_connect_is_unreachable(
         self,
     ) -> None:
-        with mock.patch.object(look.http.client, "HTTPConnection", _StatusConnection):
+        with mock.patch.object(http.client, "HTTPConnection", _StatusConnection):
             _StatusConnection.status = 200
             self.assertEqual(look._ask_word("acme.example"), "200")
             _StatusConnection.status = 403
             self.assertEqual(look._ask_word("acme.example"), "403")
             _StatusConnection.status = 500
             self.assertEqual(look._ask_word("acme.example"), "other")
-        with mock.patch.object(look.http.client, "HTTPConnection", _RefusedConnection):
+        with mock.patch.object(http.client, "HTTPConnection", _RefusedConnection):
             self.assertEqual(look._ask_word("acme.example"), "unreachable")
 
     def test_the_check_prints_both_words_and_never_the_served_name(self) -> None:
@@ -8438,6 +8441,6 @@ class TrialAndCertTests(unittest.TestCase):
         text = (ROOT / "ansible" / "roles" / "edge_stack" / "vars" / "main.yml").read_text()
         self.assertIn(f"edge_stack_odask_address: {look.EDGE_ODASK_ADDRESS}\n", text)
         self.assertIn(f"platformZone: {look.EDGE_PLATFORM_ZONE}\n", text)
-        address = look.ipaddress.IPv4Address(look.EDGE_ODASK_ADDRESS)
+        address = ipaddress.IPv4Address(look.EDGE_ODASK_ADDRESS)
         self.assertTrue(any(address in net for net in look.TENANT_BIND_NETWORKS))
         self.assertTrue(look.EDGE_UNSERVED_NAME.endswith(".invalid"))
