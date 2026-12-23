@@ -1,0 +1,77 @@
+---
+# The machine's hop group, its hop volume, and one directory per slot in that volume. Imported
+# untagged by hop.yml (a plain apply) and by the guarded PROVISION_TENANT_VOLUMES step, so the
+# directory exists before a sidecar mounts it: Docker refuses a subpath mount whose directory is
+# missing (proven on the throwaway volume in the branch's PR body). Every task is idempotent.
+#
+# Check mode: the volume create is a skipped command, so it is shown by the "would be" task
+# below rather than as a change. The directories are checked only when the volume exists,
+# because the mountpoint is unknown before it does (see the README, "Check mode").
+
+- name: Make the hop group with its fixed gid
+  ansible.builtin.group:
+    name: '{{ tenant_onboarding_hop_group }}'
+    gid: '{{ tenant_onboarding_hop_gid }}'
+    system: true
+    state: present
+
+- name: Read whether the hop volume exists
+  ansible.builtin.command:
+    argv:
+      - docker
+      - volume
+      - ls
+      - --quiet
+      - --filter
+      - 'name=^{{ tenant_onboarding_hop_volume }}$'
+  register: tenant_onboarding_hop_ls
+  # A read: it changes nothing, so it runs in check mode too and reports no change.
+  check_mode: false
+  changed_when: false
+
+- name: Show in check mode that the hop volume would be created
+  ansible.builtin.debug:
+    msg: 'Would create the hop volume {{ tenant_onboarding_hop_volume }}.'
+  when: ansible_check_mode and (tenant_onboarding_hop_volume not in tenant_onboarding_hop_ls.stdout_lines)
+
+- name: Create the hop volume when it is missing
+  ansible.builtin.command:
+    argv:
+      - docker
+      - volume
+      - create
+      - '{{ tenant_onboarding_hop_volume }}'
+  when: tenant_onboarding_hop_volume not in tenant_onboarding_hop_ls.stdout_lines
+  changed_when: true
+
+- name: Read the hop volume's mountpoint
+  ansible.builtin.command:
+    argv:
+      - docker
+      - volume
+      - inspect
+      - '{{ tenant_onboarding_hop_volume }}'
+      - --format
+      - '{{json .Mountpoint}}'
+  register: tenant_onboarding_hop_mount
+  # A read: runs in check mode too. A missing volume is not an error in check mode, because
+  # the volume was not created there; any other failure in a real run fails the apply.
+  check_mode: false
+  changed_when: false
+  failed_when: tenant_onboarding_hop_mount.rc != 0 and not ansible_check_mode
+
+# The directories are made as root, under the mountpoint, the way the tenant program sets its
+# volumes' owners. The mode is setgid, so a socket a sidecar makes inside takes the hop group.
+# no_log: the loop item is a tenant UID, and the log must not name a tenant.
+- name: Make each held slot's directory in the hop volume
+  ansible.builtin.file:
+    path: '{{ (tenant_onboarding_hop_mount.stdout | from_json) }}/slot-{{ item }}'
+    state: directory
+    owner: root
+    group: '{{ tenant_onboarding_hop_group }}'
+    mode: '{{ tenant_onboarding_hop_dir_mode }}'
+  loop: '{{ tenant_onboarding_hop_uids | default([]) }}'
+  loop_control:
+    label: 'slot directory'
+  when: tenant_onboarding_hop_mount.rc == 0
+  no_log: true
