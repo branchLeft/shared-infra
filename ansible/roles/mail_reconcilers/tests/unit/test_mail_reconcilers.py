@@ -462,7 +462,8 @@ class SecretHandlingTests(unittest.TestCase):
                 self.assertIs(task.get("no_log"), True, f"{name}: {task['name']}")
                 self.assertIs(task.get("failed_when"), False, f"{name}: {task['name']}")
         # The plan's read, and its two fixed-name reports, which run nothing but carry the same rules.
-        self.assertEqual(seen, 10)
+        # The delivery report switch adds its real run, its plan's read and its three fixed-name reports.
+        self.assertEqual(seen, 15)
 
     def test_the_role_never_reads_or_writes_a_secret_itself(self) -> None:
         for name, task in _all_tasks():
@@ -627,8 +628,8 @@ class SystemMailboxTests(unittest.TestCase):
         )
         self.assertRegex(
             program,
-            r"(?m)^RETURN_PATH_DOMAIN = COLLECTOR_ACCOUNT_DOMAIN$",
-            msg="return path domain",
+            r'(?m)^RETURN_PATH_DOMAINS = \(COLLECTOR_ACCOUNT_DOMAIN, "sites\.publicpress\.co\.uk"\)$',
+            msg="return path domains",
         )
 
 
@@ -870,6 +871,195 @@ class SitesKeyTests(unittest.TestCase):
             '{"domain": name, "selector": selector, "changed": not plan.is_noop, "records": records}',
         ):
             self.assertIn(text, program, text)
+
+
+RP_ADDRESSES = ["outcomes@trypublicpress.co.uk", "outcomes@sites.publicpress.co.uk"]
+RP_FIXED_NAMES = (
+    "A delivery report mailbox is not made yet",
+    "A delivery report mailbox waits for its domain",
+    "The delivery report mailboxes could not be read",
+)
+
+
+def _rp_stdout(*statuses: str) -> str:
+    return json.dumps(dict(zip(RP_ADDRESSES, statuses)))
+
+
+def _rp_named(file: str, name: str) -> Task:
+    found = [t for t in _tasks(file) if t.get("name") == name]
+    if len(found) != 1:
+        raise AssertionError(f"{len(found)} tasks named {name!r} in {file}")
+    return found[0]
+
+
+class ReturnPathTests(unittest.TestCase):
+    """The delivery report mailboxes switch: its switch, its order, its real run and its three plan names."""
+
+    def _real_holds(self, stdout: str, rc: int = 0) -> bool:
+        conditions = _that(_assert_named("_return_path.yml", "Refuse a delivery report answer"))
+        context = {
+            "mail_reconcilers_run": {"rc": rc, "stdout": stdout},
+            "mail_reconcilers_return_path_addresses": RP_ADDRESSES,
+        }
+        return _ansible_holds(conditions, **context)
+
+    def test_the_switch_is_false_by_default_and_the_addresses_are_the_two_constants(self) -> None:
+        defaults = cast(dict[str, object], _load(ROLE / "defaults" / "main.yml"))
+        self.assertIs(defaults["mail_reconcilers_return_path_enabled"], False)
+        self.assertEqual(_vars()["mail_reconcilers_return_path_addresses"], RP_ADDRESSES)
+
+    def test_the_program_builds_the_same_two_addresses_from_its_domains(self) -> None:
+        program = (PROGRAMS / "provision_mailboxes.py").read_text(encoding="utf-8")
+        self.assertIn(
+            'RETURN_PATH_DOMAINS = (COLLECTOR_ACCOUNT_DOMAIN, "sites.publicpress.co.uk")', program
+        )
+
+    def test_the_imports_are_untagged_and_switch_on_plain_apply_or_check_mode_only(self) -> None:
+        main = _tasks("main.yml")
+        real = [t for t in main if t.get("ansible.builtin.import_tasks") == "_return_path.yml"]
+        plan = [t for t in main if t.get("ansible.builtin.import_tasks") == "_return_path_plan.yml"]
+        self.assertEqual(len(real), 1)
+        self.assertEqual(len(plan), 1)
+        self.assertNotIn("tags", real[0])
+        self.assertNotIn("tags", plan[0])
+        self.assertEqual(
+            real[0]["when"],
+            "mail_reconcilers_step == '' and not ansible_check_mode and mail_reconcilers_return_path_enabled",
+        )
+        self.assertEqual(
+            plan[0]["when"],
+            "mail_reconcilers_step == '' and ansible_check_mode and mail_reconcilers_return_path_enabled",
+        )
+
+    def test_the_order_is_sites_key_then_return_path_then_collector(self) -> None:
+        names = [t.get("ansible.builtin.import_tasks") for t in _tasks("main.yml")]
+        sites_plan = names.index("_sites_key_plan.yml")
+        return_plan = names.index("_return_path_plan.yml")
+        sites = names.index("_sites_key.yml")
+        real = names.index("_return_path.yml")
+        collector = len(names) - 1 - names[::-1].index("_collector.yml")
+        self.assertLess(sites_plan, return_plan)
+        self.assertLess(sites, real)
+        self.assertLess(real, collector)
+
+    def test_the_real_run_is_the_program_with_return_path_only_and_no_target(self) -> None:
+        run = _module_task("_return_path.yml", "command")
+        argv = cast(dict[str, list[str]], run["ansible.builtin.command"])["argv"]
+        self.assertEqual(argv[1:], ["--return-path-only"])
+        self.assertNotIn("--read-only", argv)
+        self.assertEqual(run["when"], "not ansible_check_mode")
+        self.assertIs(run.get("no_log"), True)
+
+    def test_the_real_run_changes_only_for_a_created_address(self) -> None:
+        run = _module_task("_return_path.yml", "command")
+        expression = str(run["changed_when"])
+        context = {"mail_reconcilers_run": {"rc": 0, "stdout": _rp_stdout("created", "present")}}
+        self.assertTrue(_ansible_holds([expression], **context))
+        for stdout, rc in (
+            (_rp_stdout("present", "domain-absent"), 0),
+            (_rp_stdout("present", "present"), 0),
+            ("not json", 0),
+            (_rp_stdout("created", "present"), 1),
+        ):
+            with self.subTest(stdout=stdout, rc=rc):
+                self.assertFalse(
+                    _ansible_holds([expression], mail_reconcilers_run={"rc": rc, "stdout": stdout})
+                )
+
+    def test_the_real_answer_passes_only_as_the_two_addresses_with_its_three_words(self) -> None:
+        for good in (
+            _rp_stdout("created", "present"),
+            _rp_stdout("present", "domain-absent"),
+            _rp_stdout("created", "created"),
+        ):
+            self.assertTrue(self._real_holds(good), good)
+        for bad in (
+            _rp_stdout("would-create", "present"),
+            _rp_stdout("present"),
+            json.dumps({"outcomes@other.example.test": "present", RP_ADDRESSES[1]: "present"}),
+            _rp_stdout("present", "present") .replace("present", "PRESENT"),
+            json.dumps({**json.loads(_rp_stdout("present", "present")), "extra@x.test": "present"}),
+            "",
+            "provision_mailboxes: refused, nothing written",
+        ):
+            self.assertFalse(self._real_holds(bad), bad)
+        self.assertFalse(self._real_holds(_rp_stdout("created", "present"), rc=1))
+
+    def test_the_plan_names_its_three_tasks_with_fixed_plain_names(self) -> None:
+        names = [str(t.get("name")) for t in _tasks("_return_path_plan.yml")]
+        for fixed in RP_FIXED_NAMES:
+            self.assertEqual(names.count(fixed), 1, fixed)
+            self.assertRegex(fixed, r"^[A-Za-z0-9 ]+$")
+        self.assertEqual(len(RP_FIXED_NAMES), 3)
+
+    def test_each_fixed_plan_task_runs_nothing_and_reports_a_change(self) -> None:
+        for fixed in RP_FIXED_NAMES:
+            task = _rp_named("_return_path_plan.yml", fixed)
+            self.assertEqual(_module(task), "command", fixed)
+            argv = cast(dict[str, list[str]], task["ansible.builtin.command"])["argv"]
+            self.assertEqual(argv, ["/bin/true"], fixed)
+            self.assertIs(task["changed_when"], True, fixed)
+            self.assertIs(task["check_mode"], False, fixed)
+
+    def test_would_create_names_the_not_made_task_and_only_for_a_read_plan(self) -> None:
+        when = str(_rp_named("_return_path_plan.yml", RP_FIXED_NAMES[0])["when"])
+        ready = {"mail_reconcilers_rp_plan_ready": True}
+        self.assertTrue(
+            _ansible_holds([when], **ready, mail_reconcilers_run={"rc": 0, "stdout": _rp_stdout("would-create", "present")})
+        )
+        self.assertFalse(
+            _ansible_holds([when], **ready, mail_reconcilers_run={"rc": 0, "stdout": _rp_stdout("present", "domain-absent")})
+        )
+        self.assertFalse(_ansible_holds([when], mail_reconcilers_rp_plan_ready=False))
+
+    def test_domain_absent_names_the_waits_task_even_when_the_sites_switch_is_on(self) -> None:
+        task = _rp_named("_return_path_plan.yml", RP_FIXED_NAMES[1])
+        when = str(task["when"])
+        self.assertNotIn("mail_reconcilers_sites_key_enabled", when)
+        context = {"mail_reconcilers_rp_plan_ready": True}
+        self.assertTrue(
+            _ansible_holds([when], **context, mail_reconcilers_run={"rc": 0, "stdout": _rp_stdout("present", "domain-absent")})
+        )
+        self.assertFalse(
+            _ansible_holds([when], **context, mail_reconcilers_run={"rc": 0, "stdout": _rp_stdout("created", "present")})
+        )
+
+    def test_a_plan_that_did_not_read_names_the_could_not_read_task(self) -> None:
+        when = str(_rp_named("_return_path_plan.yml", RP_FIXED_NAMES[2])["when"])
+        self.assertTrue(_ansible_holds([when], mail_reconcilers_rp_plan_ready=False))
+        self.assertTrue(
+            _ansible_holds([when], mail_reconcilers_rp_plan_ready=True, mail_reconcilers_run={"rc": 1, "stdout": ""})
+        )
+        self.assertFalse(
+            _ansible_holds(
+                [when],
+                mail_reconcilers_rp_plan_ready=True,
+                mail_reconcilers_run={"rc": 0, "stdout": _rp_stdout("present", "present")},
+            )
+        )
+
+    def test_the_plan_refuses_an_exit_2_and_an_answer_it_does_not_understand(self) -> None:
+        names = [str(t.get("name")) for t in _tasks("_return_path_plan.yml")]
+        fails = [t for t in _tasks("_return_path_plan.yml") if _module(t) == "fail"]
+        self.assertEqual(len(fails), 1)
+        when = str(fails[0]["when"])
+        ready = {"mail_reconcilers_rp_plan_ready": True, "mail_reconcilers_return_path_addresses": RP_ADDRESSES}
+        self.assertTrue(_ansible_holds([f"not ({when})"], **ready, mail_reconcilers_run={"rc": 0, "stdout": _rp_stdout("present", "would-create")}))
+        self.assertTrue(_ansible_holds([when], **ready, mail_reconcilers_run={"rc": 2, "stdout": ""}))
+        self.assertTrue(_ansible_holds([when], **ready, mail_reconcilers_run={"rc": 0, "stdout": "junk"}))
+        self.assertFalse(_ansible_holds([when], **ready, mail_reconcilers_run={"rc": 1, "stdout": ""}))
+        self.assertTrue(names)
+
+    def test_the_plan_shows_when_the_sites_switch_expects_the_domain(self) -> None:
+        debugs = [t for t in _tasks("_return_path_plan.yml") if _module(t) == "debug"]
+        self.assertTrue(any("mail_reconcilers_sites_key_enabled" in str(t.get("when")) for t in debugs))
+
+
+def _module_task(file: str, module: str) -> Task:
+    found = [t for t in _tasks(file) if _module(t) == module]
+    if len(found) != 1:
+        raise AssertionError(f"{len(found)} {module} tasks in {file}")
+    return found[0]
 
 
 if __name__ == "__main__":

@@ -7,3 +7,5 @@ mail_reconcilers_credential: ''
 # variables turn one on, and never in check mode.
 mail_reconcilers_sites_key_enabled: false
 mail_reconcilers_collector_enabled: false
+# Makes the delivery report mailbox outcomes@ on each return-path domain when it is absent; runs after the sites_key switch.
+mail_reconcilers_return_path_enabled: false

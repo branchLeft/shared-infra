@@ -32,6 +32,13 @@ argument_specs:
         description: >-
           On a plain apply, runs the collector's dry run and then its real run, as the collector
           step does. Off by default; never run in check mode.
+      mail_reconcilers_return_path_enabled:
+        type: bool
+        default: false
+        description: >-
+          On a plain apply, makes the delivery report mailbox outcomes@ on each of its two domains
+          when it is absent, after the sites_key switch. Off by default; in check mode it reads mx1
+          and writes nothing.
       mail_reconcilers_credential:
         type: str
         default: ''

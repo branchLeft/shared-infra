@@ -87,6 +87,10 @@
   ansible.builtin.import_tasks: _sites_key_plan.yml
   when: mail_reconcilers_step == '' and ansible_check_mode and mail_reconcilers_sites_key_enabled
 
+- name: Plan the delivery report mailboxes in check mode, when their switch is on
+  ansible.builtin.import_tasks: _return_path_plan.yml
+  when: mail_reconcilers_step == '' and ansible_check_mode and mail_reconcilers_return_path_enabled
+
 - name: Show what the collector switch would do in a real run
   ansible.builtin.debug:
     msg: 'collector: a real run would run the collector dry run, then the real run that creates its credential and sender scope.'
@@ -95,6 +99,11 @@
 - name: Make the sites sending domain and its DKIM key, when the sites_key switch is on
   ansible.builtin.import_tasks: _sites_key.yml
   when: mail_reconcilers_step == '' and not ansible_check_mode and mail_reconcilers_sites_key_enabled
+
+# After the sites_key switch: the sites domain it makes is one of the two return-path domains.
+- name: Make the delivery report mailboxes, when their switch is on
+  ansible.builtin.import_tasks: _return_path.yml
+  when: mail_reconcilers_step == '' and not ansible_check_mode and mail_reconcilers_return_path_enabled
 
 - name: Run the collector, when the collector switch is on
   ansible.builtin.import_tasks: _collector.yml

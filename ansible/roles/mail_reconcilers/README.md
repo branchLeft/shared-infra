@@ -2,8 +2,8 @@
 
 This role places the mail host's reconciler programs on it and runs four steps on request:
 reconcile Stalwart's settings, create the mailboxes, create one submission credential, and
-create the mail collector's credential with its sender scope. Two switches, read by a plain
-apply, run the collector and make the sites sending domain's DKIM key. It follows the order the
+create the mail collector's credential with its sender scope. Three switches, read by a plain
+apply, run the collector, make the sites sending domain's DKIM key and make the delivery report mailboxes. It follows the order the
 standard sets for a role README (ANS-14).
 
 ## What the role does, and what it does not
@@ -19,7 +19,7 @@ again once the domain exists.
 
 ## The switches
 
-Two inputs, both `bool` and `false` by default, are read by a **plain apply** only, after the
+Three inputs, all `bool` and `false` by default, are read by a **plain apply** only, after the
 programs are placed:
 
 - `mail_reconcilers_sites_key_enabled` runs `provision_sending_domain.py` for the one sites domain
@@ -29,10 +29,18 @@ programs are placed:
   copy. The private half never leaves Stalwart.
 - `mail_reconcilers_collector_enabled` runs the collector's dry run and then its real run, as the
   `collector` step does.
+- `mail_reconcilers_return_path_enabled` runs `provision_mailboxes.py --return-path-only`, which makes
+  `outcomes@` on each of the two return-path domains (`trypublicpress.co.uk`, then
+  `sites.publicpress.co.uk`) when it is absent, and prints one JSON answer. It runs after the
+  sites_key switch, which makes the sites domain. A new account gets a size quota (200 MiB, 20000
+  messages): a stranger can write to a return path. An existing account is not updated. A second run
+  changes nothing; an absent domain is named in the output and changes nothing.
 
-Neither switch has a tag, so a step request skips them, and neither runs in check mode: a dry run
-may find the programs absent or an old version. In check mode each enabled switch prints one line
-saying what a real run would do.
+None of the switches has a tag, so a step request skips them, and none runs in check mode: a dry run
+may find the programs absent or an old version. In check mode each enabled switch plans instead. The
+delivery report plan reads mx1 with `--read-only` and names its changes under three fixed task names
+(`A delivery report mailbox is not made yet`, `A delivery report mailbox waits for its domain`,
+`The delivery report mailboxes could not be read`), so a plan's log shows them without any address.
 
 The programs hold the logic and its idempotence, so the role writes no marker and holds no
 secret. It decides whether a program may run, from what, and what is shown if it fails. It makes
@@ -136,9 +144,9 @@ Throwaway secrets are searched for in every request's output and in the whole ru
 ## How it is delivered
 
 `playbooks/mx1.yml` applies this role, after `host_baseline` and `mx1_stack`, as a plain apply
-only. It places the programs, and runs the two switches that `owner_vars/mx1.yml` turns on: the
-sites sending domain's DKIM key (on) and the collector (off). The gated pull's step allow-list holds
-only the control plane's three steps, and that file holds only the two switches, so no step of this
+only. It places the programs, and runs the three switches that `owner_vars/mx1.yml` turns on: the
+sites sending domain's DKIM key (on), the collector (off) and the delivery report mailboxes (on). The gated pull's step allow-list holds
+only the control plane's three steps, and that file holds only the three switches, so no step of this
 role can be requested through the pull. The hand procedure in the mail runbooks is unchanged, and so is the
 owner's merge of any change to this role. A run that touches mx1 is the owner's to approve. The sites key's DNS line is seen in two places: in the plan
 of the next release, and in the daily drift check, on the run's summary page, after the apply that makes the key.

@@ -164,3 +164,10 @@ mail_reconcilers_sites_key_value_pattern: '^v=DKIM1; k=rsa; h=sha256; p=[A-Za-z0
 mail_reconcilers_shown_lines: >-
   {{ (mail_reconcilers_run.stdout_lines + mail_reconcilers_run.stderr_lines)
      | select('match', mail_reconcilers_refusal_line_pattern) | map('truncate', 200) | list }}
+
+# The delivery report mailboxes: the program that makes them and the two addresses it answers with,
+# in its order. The answer is checked whole against these before any of it is used.
+mail_reconcilers_return_path_program: provision_mailboxes.py
+mail_reconcilers_return_path_addresses:
+  - outcomes@trypublicpress.co.uk
+  - outcomes@sites.publicpress.co.uk
