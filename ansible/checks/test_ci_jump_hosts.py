@@ -566,12 +566,13 @@ class Sabotage(unittest.TestCase):
         self._expect("hop 2 is 10.20.1.210, which edge1's controller key does not permit")
 
     def test_the_controller_third_hop_to_an_unpermitted_target_is_red(self) -> None:
+        # 10.20.1.202 is permitted now (micros1's gateway row), so the refused target is one no key permits.
         self._edit(
             ROLE_VARS,
             "provisioning_controller_host_app_t1_address: 10.20.1.201",
-            "provisioning_controller_host_app_t1_address: 10.20.1.202",
+            "provisioning_controller_host_app_t1_address: 10.20.1.203",
         )
-        self._expect("hop 3 is 10.20.1.202")
+        self._expect("hop 3 is 10.20.1.203")
 
     def test_dropping_the_role_from_edget_is_red(self) -> None:
         self._edit(
