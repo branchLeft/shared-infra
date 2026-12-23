@@ -39,8 +39,13 @@ const ESTATE_HOSTNAMES: readonly string[] = [
 /** The estate's own domain, which no tenant file has a reason to name at all. */
 const ESTATE_DOMAIN = 'branchleft.co.uk';
 
-/** What in `text` names the estate: a registered hostname, or its domain. */
-function estateNames(text: string): string[] {
+// The refusal page tells a visitor whom to write to. An address in a page's words is not a
+// name this edge serves, so that one address is set aside, and only as a whole word.
+const CONTACT_ADDRESS = /(?<![a-z0-9._+-])info@branchleft[.]co[.]uk(?![a-z0-9.-]*[a-z0-9])/gi;
+
+/** What in `whole` names the estate: a registered hostname, or its domain. */
+function estateNames(whole: string): string[] {
+  const text = whole.replaceAll(CONTACT_ADDRESS, '');
   const found = ESTATE_HOSTNAMES.filter((hostname) => {
     const pattern = new RegExp(
       `(?<![a-z0-9.-])${hostname.replaceAll('.', '[.]')}(?![a-z0-9-])`,
@@ -105,6 +110,17 @@ describe('no hostname of the estate reaches the tenant stack', () => {
     expect(estateNames(renderGhostAdminAppsecConfig(sites))).toContain('blog.branchleft.co.uk');
     expect(estateNames(renderAdminProbingScenario(sites))).toContain('blog.branchleft.co.uk');
     expect(estateNames(renderGhostBruteForceScenario(sites))).toContain('blog.branchleft.co.uk');
+  });
+
+  it('control: only the contact address is set aside, not a name that looks like it', () => {
+    expect(estateNames('write to info@branchleft.co.uk and say')).toEqual([]);
+    for (const text of [
+      'reverse_proxy branchleft.co.uk',
+      'other@branchleft.co.uk',
+      'info@branchleft.co.uk.example',
+    ]) {
+      expect(estateNames(text), text).toContain(ESTATE_DOMAIN);
+    }
   });
 
   it('names none in any file the renderer produces', () => {
