@@ -1020,6 +1020,11 @@ class PlanOutputsTests(unittest.TestCase):
         self.assertEqual(self.judge(self.read({"nope": 1})).reason, verdict.REASON_PLAN_SHAPE)
         bad_diff = {"resourcePlans": {ESTATE_URN: {"goal": {"outputDiff": []}}}}
         self.assertEqual(self.judge(self.read(bad_diff)).reason, verdict.REASON_PLAN_SHAPE)
+        odd_delete = {"resourcePlans": {ESTATE_URN: {"goal": {"outputDiff": {"deletes": [1]}}}}}
+        self.assertEqual(self.judge(self.read(odd_delete)).reason, verdict.REASON_PLAN_SHAPE)
+        entry = {"goal": {"outputDiff": {"adds": {"unread": "x"}}}}
+        two_roots = {"resourcePlans": {ESTATE_URN: entry, f"{ESTATE_URN}-second": entry}}
+        self.assertEqual(self.judge(self.read(two_roots)).reason, verdict.REASON_PLAN_SHAPE)
 
     def test_a_plan_listing_no_changed_output_is_drift(self) -> None:
         result = self.judge(self.read(saved_plan(ESTATE_URN)))

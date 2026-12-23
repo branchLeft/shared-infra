@@ -215,10 +215,12 @@ SAVE_PLAN = re.compile(r"--save-plan (\S+)")
 
 def plan_flag_problems(drift: Mapping) -> list[str]:
     """Each stack whose outputs another stack reads (verdict.CONSUMED_OUTPUTS) is judged with its saved plan:
-    its check passes --plan, and its job writes that file with --save-plan. A stack nobody reads passes none."""
+    its check passes --plan, and its job writes that file with --save-plan, always with --refresh: a plan saved
+    without one cannot name an output that changed at the supplier. A stack nobody reads passes none."""
     found: list[str] = []
     for name, job in drift["jobs"].items():
         runs = [s["run"] for s in job.get("steps", []) if isinstance(s.get("run"), str)]
+        saving = [line for run in runs for line in run.splitlines() if "--save-plan" in line]
         saved = {m for run in runs for m in SAVE_PLAN.findall(run)}
         for run in runs:
             for stack in CHECK_STACK.findall(run):
@@ -228,6 +230,8 @@ def plan_flag_problems(drift: Mapping) -> list[str]:
                         found.append(f"{name}: check --stack {stack} does not pass --plan preview-plan.json")
                     elif "preview-plan.json" not in saved:
                         found.append(f"{name}: --plan preview-plan.json is never written by --save-plan")
+                    elif any("--refresh" not in line for line in saving):
+                        found.append(f"{name}: a plan is saved without --refresh, though the verdict reads its outputs")
                 elif passed:
                     found.append(f"{name}: check --stack {stack} passes --plan, though no other stack reads it")
     return found
@@ -437,6 +441,17 @@ class SabotageTests(unittest.TestCase):
         step = next(s for s in mutated["jobs"]["network"]["steps"] if "check --stack network" in str(s.get("run", "")))
         step["run"] = step["run"].replace("--plan preview-plan.json ", "")
         self.assertTrue(any(p.startswith("network: check --stack network") for p in plan_flag_problems(mutated)))
+
+    def test_a_consumed_stack_whose_plan_can_be_saved_without_a_refresh(self) -> None:
+        for name in ("network", "estate"):
+            with self.subTest(stack=name):
+                mutated = copy.deepcopy(self.drift)
+                step = next(s for s in mutated["jobs"][name]["steps"] if "--save-plan" in str(s.get("run", "")))
+                step["run"] += " \\\n  || pulumi preview --stack production --save-plan preview-plan.json > /dev/null"
+                self.assertEqual(
+                    plan_flag_problems(mutated),
+                    [f"{name}: a plan is saved without --refresh, though the verdict reads its outputs"],
+                )
 
     def test_a_preview_without_refresh(self) -> None:
         def change(d: Mapping) -> None:
