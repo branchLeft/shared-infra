@@ -11,7 +11,7 @@ import base64
 import hashlib
 import os
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import cast
 
@@ -176,7 +176,10 @@ def task_vars(env: jinja2.Environment, task: dict[str, Value], context: Context)
     declared = task.get("vars")
     if not isinstance(declared, dict):
         return {}
-    return {key: value_of(env, value, context) for key, value in cast(dict[str, Value], declared).items()}
+    return {
+        key: value_of(env, value, context)
+        for key, value in cast(dict[str, Value], declared).items()
+    }
 
 
 def loop_items(env: jinja2.Environment, task: dict[str, Value], context: Context) -> list[Value]:
@@ -193,20 +196,21 @@ def evaluate(env: jinja2.Environment, expression: str, context: Context) -> Valu
     return env.compile_expression(_expression(expression), undefined_to_none=False)(**context)
 
 
-def assertion_results(task: dict[str, Value], context: Context) -> list[Value]:
-    """Each `that` expression of an assert task, evaluated for each loop item, in order."""
+def assertion_results(task: dict[str, Value], context: Context) -> Iterator[Value]:
+    """Each `that` expression of an assert task, for each loop item, in order, one at a time.
+
+    Ansible stops at the first condition that does not hold, so a later one may rely on it.
+    """
     env = environment()
     assertion = task.get("ansible.builtin.assert")
     if not isinstance(assertion, dict):
         raise TypeError("the task is not an assert")
     expressions = cast(list[str], cast(dict[str, Value], assertion)["that"])
-    results: list[Value] = []
     for item in loop_items(env, task, context):
         local: Context = {**context, "item": item}
         local.update(task_vars(env, task, local))
         for expression in expressions:
-            results.append(evaluate(env, expression, local))
-    return results
+            yield evaluate(env, expression, local)
 
 
 def set_fact_value(task: dict[str, Value], name: str, context: Context) -> Value:
