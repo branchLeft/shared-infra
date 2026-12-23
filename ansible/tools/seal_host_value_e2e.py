@@ -20,8 +20,6 @@ from typing import Final
 
 import seal_host_value as seal
 
-# The fixture is the look of ops1, the one host the role tests on.
-E2E_HOST: Final = "ops1"
 MADE_UP_KEY: Final = "age1qpzry9x8gf2tvdw0s3jn54khce6muqpzry9x8gf2tvdw0s3jn54khce6mu"
 RUNS: Final = json.dumps(
     [
@@ -44,7 +42,6 @@ def main(argv: Sequence[str]) -> int:
     log = Path(fixture).read_text(encoding="utf-8").replace(MADE_UP_KEY, key)
     value = sys.stdin.buffer.read()
     message = seal.run(
-        E2E_HOST,
         name,
         access,
         lambda: value,

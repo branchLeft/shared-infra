@@ -17,10 +17,8 @@ drop `creates:` or the `not exists` guard from the identity task; add `force: tr
 line to the identity file task; drop no_log from the public copy.
 """
 
-import ast
-import tempfile
 import unittest
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import cast
 
 import yaml
@@ -505,116 +503,6 @@ class SealedValueTests(unittest.TestCase):
         guards = [t for t in tasks if "ansible.builtin.assert" in t and "size" in str(t)]
         self.assertEqual(len(guards), 1)
         self.assertIn("'gt', 0", str(guards[0]))
-
-
-def list_entries(owner_vars: Path) -> list[dict[str, str]]:
-    """The host_age_identity_sealed entries of one owner_vars file, or none when it has no list."""
-    data = load(owner_vars)
-    if not isinstance(data, dict) or not isinstance(data.get("host_age_identity_sealed"), list):
-        return []
-    return cast(list[dict[str, str]], data["host_age_identity_sealed"])
-
-
-def sealed_entry_problems(host: str, entries: list[dict[str, str]], files_root: Path) -> list[str]:
-    """What is wrong with a host's entries: each src is sealed/<host>/<name>.age and exists."""
-    problems: list[str] = []
-    for entry in entries:
-        name, src = str(entry.get("name", "")), str(entry.get("src", ""))
-        expected = f"sealed/{host}/{name}.age"
-        if PurePosixPath(src).is_absolute():
-            problems.append(f"{name}: src {src!r} is absolute")
-        elif ".." in PurePosixPath(src).parts:
-            problems.append(f"{name}: src {src!r} has a '..' part")
-        elif src != expected:
-            problems.append(f"{name}: src {src!r} is not {expected!r}")
-        elif not (files_root / src).is_file():
-            problems.append(f"{name}: {src!r} is missing under files/")
-    return problems
-
-
-def lists_role(node: object, role: str = "host_age_identity") -> bool:
-    """Whether a playbook node names the role: as `role: <path>/<role>` or as a bare list item."""
-    if isinstance(node, dict):
-        named = node.get("role")
-        if isinstance(named, str) and PurePosixPath(named).name == role:
-            return True
-        return any(lists_role(value, role) for value in node.values())
-    if isinstance(node, list):
-        return any(
-            (isinstance(item, str) and PurePosixPath(item).name == role) or lists_role(item, role)
-            for item in node
-        )
-    return False
-
-
-def playbook_hosts() -> set[str]:
-    """The hosts whose ansible/playbooks/<host>.yml lists the host_age_identity role."""
-    playbooks = ROLE.parents[1] / "playbooks"
-    return {path.stem for path in playbooks.glob("*.yml") if lists_role(load(path))}
-
-
-def tool_constant(name: str) -> object:
-    """A module-level constant of the sealing tool, read from its source without importing it.
-
-    Raises:
-        AssertionError: when the tool has no such constant.
-    """
-    tree = ast.parse((ROLE.parents[1] / "tools" / "seal_host_value.py").read_text(encoding="utf-8"))
-    for node in tree.body:
-        if (
-            isinstance(node, ast.AnnAssign)
-            and isinstance(node.target, ast.Name)
-            and node.target.id == name
-            and node.value is not None
-        ):
-            return ast.literal_eval(node.value)
-    message = f"the tool has no constant {name}"
-    raise AssertionError(message)
-
-
-class SealedFolderTests(unittest.TestCase):
-    """A sealed entry lives in its own host's folder under files/, and the file is there."""
-
-    def test_every_listed_sealed_entry_is_in_its_hosts_folder_and_its_file_exists(self) -> None:
-        for owner_vars in sorted((ROLE.parents[1] / "owner_vars").glob("*.yml")):
-            entries = list_entries(owner_vars)
-            with self.subTest(host=owner_vars.stem):
-                problems = sealed_entry_problems(owner_vars.stem, entries, ROLE / "files")
-                self.assertEqual(problems, [])
-
-    def test_the_rule_passes_a_right_entry_and_reports_each_wrong_one(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            files = Path(tmp)
-            (files / "sealed" / "ops1").mkdir(parents=True)
-            (files / "sealed" / "ops1" / "db-pass.age").write_bytes(b"x")
-            (files / "sealed" / "db1").mkdir(parents=True)
-            (files / "sealed" / "db1" / "other.age").write_bytes(b"x")
-            cases = {
-                "right": ([{"name": "db-pass", "src": "sealed/ops1/db-pass.age"}], None),
-                "other host": ([{"name": "other", "src": "sealed/db1/other.age"}], "is not"),
-                "absolute": ([{"name": "db-pass", "src": "/etc/passwd"}], "is absolute"),
-                "dotdot": ([{"name": "db-pass", "src": "sealed/ops1/../ops1/db-pass.age"}], "'..'"),
-                "missing": ([{"name": "gone", "src": "sealed/ops1/gone.age"}], "missing"),
-            }
-            for label, (entries, expected) in cases.items():
-                with self.subTest(label):
-                    problems = sealed_entry_problems("ops1", entries, files)
-                    if expected is None:
-                        self.assertEqual(problems, [])
-                    else:
-                        self.assertEqual(len(problems), 1)
-                        self.assertIn(expected, problems[0])
-
-
-class ToolHostsTests(unittest.TestCase):
-    """The sealing tool takes exactly the hosts whose playbook runs the role."""
-
-    def test_the_tool_hosts_are_the_hosts_whose_playbook_lists_the_role(self) -> None:
-        hosts = tool_constant("HOSTS")
-        self.assertIsInstance(hosts, tuple)
-        self.assertEqual(set(hosts), playbook_hosts())
-        self.assertEqual(len(set(hosts)), len(hosts))
-        self.assertTrue(hosts)
 
 
 if __name__ == "__main__":

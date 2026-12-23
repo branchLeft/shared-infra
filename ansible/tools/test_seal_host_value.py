@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import functools
 import hashlib
-import io
 import json
 import shutil
 import subprocess
@@ -20,7 +19,6 @@ import termios
 import unittest
 from collections.abc import Callable
 from pathlib import Path
-from typing import NoReturn
 from unittest import mock
 
 import seal_host_value as seal
@@ -67,11 +65,6 @@ def logs(table: dict[int, str]) -> Callable[[int], str]:
     return lambda run_id: table[run_id]
 
 
-def newest(runs_json: str, fetch_log: Callable[[int], str], host: str = "ops1") -> seal.Look:
-    """The newest look of one host: ops1 unless a test names another."""
-    return seal.newest_look(runs_json, fetch_log, host)
-
-
 T1 = "2026-12-20T03:00:00Z"
 T2 = "2026-12-20T02:00:00Z"
 T3 = "2026-12-20T01:00:00Z"
@@ -81,11 +74,11 @@ class RealLogShapeTests(unittest.TestCase):
     """Written first: red at 47da70ad, where the key line is only found without any prefix."""
 
     def test_the_key_is_found_in_a_log_with_the_run_view_prefix(self) -> None:
-        found = newest(runs((1, T1)), logs({1: RUNVIEW}))
+        found = seal.newest_look(runs((1, T1)), logs({1: RUNVIEW}))
         self.assertEqual(found[1], FIXTURE_KEY)
 
     def test_the_key_is_found_in_a_log_with_the_api_prefix_and_a_leading_bom(self) -> None:
-        found = newest(runs((1, T1)), logs({1: "\ufeff" + API}))
+        found = seal.newest_look(runs((1, T1)), logs({1: "\ufeff" + API}))
         self.assertEqual(found[1], FIXTURE_KEY)
 
 
@@ -94,52 +87,56 @@ class NewestOps1LookTests(unittest.TestCase):
 
     def test_another_hosts_newer_key_is_never_taken(self) -> None:
         table = {1: look_log(host="app1", key=OTHER_KEY), 2: look_log(key=FIXTURE_KEY)}
-        found = newest(runs((1, T1), (2, T2)), logs(table))
+        found = seal.newest_look(runs((1, T1), (2, T2)), logs(table))
         self.assertEqual(found[1], FIXTURE_KEY)
 
     def test_a_look_of_another_check_is_not_the_run(self) -> None:
         other_check = look_log().replace("check=host-age-key", "check=backup-status")
         table = {1: other_check, 2: look_log(key=FIXTURE_KEY)}
-        found = newest(runs((1, T1), (2, T2)), logs(table))
+        found = seal.newest_look(runs((1, T1), (2, T2)), logs(table))
         self.assertEqual(found[1], FIXTURE_KEY)
 
     def test_a_newest_run_without_a_key_refuses_and_never_falls_back(self) -> None:
         for status, key in (("absent", None), ("malformed", None), ("ok", "age1short")):
             table = {1: look_log(status=status, key=key), 2: look_log(key=FIXTURE_KEY)}
             with self.subTest(status=status), self.assertRaises(seal.RefusalError):
-                newest(runs((1, T1), (2, T2)), logs(table))
+                seal.newest_look(runs((1, T1), (2, T2)), logs(table))
 
     def test_a_run_with_two_keys_refuses(self) -> None:
         two = look_log(key=FIXTURE_KEY) + look_log(key=OTHER_KEY).splitlines()[-1] + "\n"
         with self.assertRaises(seal.RefusalError):
-            newest(runs((1, T1)), logs({1: two}))
+            seal.newest_look(runs((1, T1)), logs({1: two}))
 
     def test_two_header_lines_for_ops1_in_one_log_refuse(self) -> None:
         with self.assertRaises(seal.RefusalError):
-            newest(runs((1, T1)), logs({1: RUNVIEW + RUNVIEW}))
+            seal.newest_look(runs((1, T1)), logs({1: RUNVIEW + RUNVIEW}))
 
     def test_a_header_with_a_failed_exit_is_not_the_run(self) -> None:
         failed = look_log().replace("exit=0", "exit=1")
-        found = newest(runs((1, T1), (2, T2)), logs({1: failed, 2: look_log()}))
+        found = seal.newest_look(runs((1, T1), (2, T2)), logs({1: failed, 2: look_log()}))
         self.assertEqual(found[1], FIXTURE_KEY)
 
     def test_the_newest_by_time_wins_whatever_the_list_order(self) -> None:
         table = {1: look_log(key=OTHER_KEY), 2: look_log(key=FIXTURE_KEY)}
-        found = newest(runs((1, T3), (2, T1)), logs(table))
+        found = seal.newest_look(runs((1, T3), (2, T1)), logs(table))
         self.assertEqual(found[1], FIXTURE_KEY)
 
     def test_no_run_for_ops1_at_all_refuses(self) -> None:
         with self.assertRaises(seal.RefusalError):
-            newest(runs((1, T1)), logs({1: look_log(host="app1")}))
+            seal.newest_look(runs((1, T1)), logs({1: look_log(host="app1")}))
 
     def test_a_run_that_is_not_a_dispatch_on_main_or_not_a_success_is_skipped(self) -> None:
         listed = json.loads(runs((1, T1), (2, T2)))
         listed[0]["headBranch"] = "feature"
-        found = newest(json.dumps(listed), logs({1: look_log(key=OTHER_KEY), 2: look_log()}))
+        found = seal.newest_look(
+            json.dumps(listed), logs({1: look_log(key=OTHER_KEY), 2: look_log()})
+        )
         self.assertEqual(found[1], FIXTURE_KEY)
         listed = json.loads(runs((1, T1), (2, T2)))
         listed[0]["event"] = "push"
-        found = newest(json.dumps(listed), logs({1: look_log(key=OTHER_KEY), 2: look_log()}))
+        found = seal.newest_look(
+            json.dumps(listed), logs({1: look_log(key=OTHER_KEY), 2: look_log()})
+        )
         self.assertEqual(found[1], FIXTURE_KEY)
 
     def test_the_run_list_is_asked_for_dispatches_on_main_that_succeeded(self) -> None:
@@ -161,13 +158,13 @@ class NameAndAccessTests(unittest.TestCase):
                 seal.check_name(bad)
 
     def test_access_is_one_of_the_closed_list(self) -> None:
-        self.assertEqual(seal.check_access("ops1", "root"), ("root", "root", "0600"))
+        self.assertEqual(seal.check_access("root"), ("root", "root", "0600"))
         self.assertEqual(
-            seal.check_access("ops1", "provisioning-controller"),
+            seal.check_access("provisioning-controller"),
             ("root", "provisioning-controller", "0640"),
         )
         with self.assertRaises(seal.RefusalError):
-            seal.check_access("ops1", "world")
+            seal.check_access("world")
 
     def test_the_fingerprint_is_the_sha256_of_the_key(self) -> None:
         self.assertEqual(
@@ -199,22 +196,19 @@ class Harness(unittest.TestCase):
     def go(
         self,
         *,
-        host: str = "ops1",
         access: str = "root",
         yes: bool = True,
         replace: bool = False,
         table: dict[int, str] | None = None,
         encrypt: Callable[[bytes, str], bytes] | None = None,
-        runs_text: str | None = None,
     ) -> str:
         return seal.run(
-            host,
             "db-pass",
             access,
             self.read_value,
             lambda: yes,
             replace=replace,
-            runs_json=lambda: runs_text or runs((1, T1)),
+            runs_json=lambda: runs((1, T1)),
             log_of=logs(table or {1: RUNVIEW}),
             encrypt=encrypt or self.encrypt,
             sealed_dir=self.sealed,
@@ -351,87 +345,6 @@ class NothingLeaksTests(Harness):
         argv = fake.call_args.args[0]
         self.assertNotIn(SECRET.decode(), " ".join(argv))
         self.assertEqual(fake.call_args.kwargs["input"], SECRET)
-
-
-def refuse_on_any_call(*_args: object) -> NoReturn:
-    """A stand-in that fails the test if the program reaches it: a log fetch or a value read.
-
-    Raises:
-        AssertionError: always.
-    """
-    message = "a log was fetched or a value was read"
-    raise AssertionError(message)
-
-
-class HostTests(Harness):
-    """Each host has its own look and folder. Other hosts are refused, and so is the word."""
-
-    def test_a_log_with_only_an_ops1_key_is_refused_for_db1(self) -> None:
-        with self.assertRaises(seal.RefusalError) as caught:
-            self.go(host="db1", table={1: RUNVIEW})
-        self.assertIn("db1", str(caught.exception))
-        self.assertEqual(self.value_reads, 0)
-        self.assertEqual(self.keys, [])
-
-    def test_db1_takes_its_own_key_even_when_a_newer_ops1_run_exists(self) -> None:
-        table = {1: look_log(host="ops1", key=OTHER_KEY), 2: look_log(host="db1", key=FIXTURE_KEY)}
-        self.go(host="db1", table=table, runs_text=runs((1, T1), (2, T2)))
-        self.assertEqual(self.keys, [FIXTURE_KEY])
-        self.assertIn("db1", self.said[0])
-
-    def test_a_host_outside_the_four_is_refused_before_any_log_or_value(self) -> None:
-        for bad in ("ops2", "app2", "OPS1", ""):
-            with self.subTest(host=bad), self.assertRaises(seal.RefusalError):
-                seal.run(
-                    bad,
-                    "db-pass",
-                    "root",
-                    refuse_on_any_call,
-                    refuse_on_any_call,
-                    runs_json=refuse_on_any_call,
-                    log_of=refuse_on_any_call,
-                    sealed_dir=self.sealed,
-                    say=self.said.append,
-                )
-        with mock.patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(SystemExit):
-            seal.main(["ops2", "db-pass", "root"])
-
-    def test_provisioning_controller_on_db1_is_refused_before_any_log_or_value(self) -> None:
-        with self.assertRaises(seal.RefusalError) as caught:
-            seal.run(
-                "db1",
-                "db-pass",
-                "provisioning-controller",
-                refuse_on_any_call,
-                refuse_on_any_call,
-                runs_json=refuse_on_any_call,
-                log_of=refuse_on_any_call,
-                sealed_dir=self.sealed,
-                say=self.said.append,
-            )
-        self.assertIn("ops1 only", str(caught.exception))
-        self.assertFalse(self.sealed.exists())
-
-    def test_the_output_folder_is_the_chosen_hosts(self) -> None:
-        self.assertEqual(seal.sealed_folder("db1").name, "db1")
-        self.assertEqual(seal.sealed_folder("db1").parent, seal.SEALED_ROOT)
-        with mock.patch.object(seal, "SEALED_ROOT", self.tmp / "root"):
-            seal.run(
-                "db1",
-                "db-pass",
-                "root",
-                self.read_value,
-                lambda: True,
-                runs_json=lambda: runs((1, T1)),
-                log_of=logs({1: look_log(host="db1")}),
-                encrypt=self.encrypt,
-                say=self.said.append,
-            )
-        self.assertTrue((self.tmp / "root" / "db1" / "db-pass.age").is_file())
-        self.assertFalse((self.tmp / "root" / "ops1").exists())
-
-    def test_the_header_names_the_host_the_check_and_exit_zero(self) -> None:
-        self.assertEqual(seal.header_line("db1"), "host-look host=db1 check=host-age-key exit=0")
 
 
 class FakeTerminal:
