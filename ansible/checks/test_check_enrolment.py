@@ -1874,10 +1874,10 @@ class Sabotage(unittest.TestCase):
                     )
                 )
                 | RING_CONTROLLER_OPTIONAL_TEXT_KEYS
-                | MAIL_COLLECTOR_KEYS
-                | SPOOL_OPS1_KEYS,
-                "appt1": SPOOL_APPT1_KEYS,
+                | SPOOL_OPS1_KEYS
+                | MAIL_COLLECTOR_KEYS,
                 "edget": SPOOL_JUMP_VARS | frozenset(("edge_stack_first_image",)),
+                "appt1": SPOOL_APPT1_KEYS,
             },
             dict(OPTIONAL_OWNER_KEYS),
         )

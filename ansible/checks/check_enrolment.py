@@ -154,10 +154,6 @@ HEALTH_COLLECTOR_HOSTS_KEY = "health_collector_host_hosts"
 # exactly console, portal, frontdoor and identity, each text (the role holds the hostname pattern).
 IDENTITY_HOSTNAMES_KEY = "control_plane_db_identity_hostnames"
 IDENTITY_HOSTNAME_NAMES = frozenset(("console", "portal", "frontdoor", "identity"))
-# The address the demo lifecycle worker reaches the demo broker on, through the broker_tunnel_client
-# forward. Text only: the demo lifecycle role holds the shape (a private IPv4 http URL), so only the
-# type is read here.
-DEMO_LIFECYCLE_BROKER_URL_KEY = "demo_lifecycle_broker_url"
 # See check_enrolment.comments.md, block 11. The mail spool on app-t1 (appt1): the switch is a bool,
 # the digest and the path account's two values are text, and all four are optional, since the role
 # does nothing until its inputs are set. ops1 holds two more for its own path table.
@@ -173,6 +169,10 @@ SPOOL_APPT1_KEYS = frozenset((SPOOL_SWITCH_KEY,)) | SPOOL_TEXT_KEYS
 SPOOL_PATHS_HOSTS_KEY = "spool_paths_hosts"
 SPOOL_PATHS_ALIAS_KEY = "spool_paths_alias_block"
 SPOOL_OPS1_KEYS = frozenset((SPOOL_PATHS_HOSTS_KEY, SPOOL_PATHS_ALIAS_KEY))
+# The address the demo lifecycle worker reaches the demo broker on, through the broker_tunnel_client
+# forward. Text only: the demo lifecycle role holds the shape (a private IPv4 http URL), so only the
+# type is read here.
+DEMO_LIFECYCLE_BROKER_URL_KEY = "demo_lifecycle_broker_url"
 # Keys a host's file may omit, by host. Every other allowed key is required.
 OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
     "ops1": frozenset(
@@ -256,8 +256,8 @@ OWNER_VARS_KEYS = {
     host: _BASE_OWNER_KEYS.get(host, frozenset())
     | (JUMP_VARS if host in JUMP_HOSTS else frozenset())
     | (SPOOL_JUMP_VARS if host in SPOOL_JUMP_HOSTS else frozenset())
-    | (frozenset((HOST_TLS_KEY,)) if host in HOST_TLS_HOSTS else frozenset())
     | (SPOOL_OPS1_KEYS if host == "ops1" else frozenset())
+    | (frozenset((HOST_TLS_KEY,)) if host in HOST_TLS_HOSTS else frozenset())
     for host in (*_BASE_OWNER_KEYS, *JUMP_HOSTS, *HOST_TLS_HOSTS)
 }
 STEPS_KEY = "pull_trigger_steps"
@@ -1104,6 +1104,24 @@ def _spool_key_problems(doc: dict[str, object]) -> list[str]:
     return problems
 
 
+def _spool_owner_problems(doc: dict[str, object]) -> list[str]:
+    """The types of the mail spool's values. The role holds their shapes (a digest, a key, an
+    address), so only the types are read here."""
+    problems: list[str] = []
+    if SPOOL_SWITCH_KEY in doc and not isinstance(doc[SPOOL_SWITCH_KEY], bool):
+        problems.append(f"{SPOOL_SWITCH_KEY} must be a bool")
+    problems.extend(
+        f"{key} must be text"
+        for key in sorted(SPOOL_TEXT_KEYS)
+        if key in doc and not isinstance(doc[key], str)
+    )
+    if SPOOL_PATHS_HOSTS_KEY in doc and not isinstance(doc[SPOOL_PATHS_HOSTS_KEY], list):
+        problems.append(f"{SPOOL_PATHS_HOSTS_KEY} must be a list")
+    if SPOOL_PATHS_ALIAS_KEY in doc and not isinstance(doc[SPOOL_PATHS_ALIAS_KEY], str):
+        problems.append(f"{SPOOL_PATHS_ALIAS_KEY} must be text")
+    return problems
+
+
 def _step_login_problems(doc: dict[str, object]) -> list[str]:
     """The types of the ci_step_login values. What a key or an address may look like is the
     role's rule alone (vars/main.yml), so only the types are read here."""
@@ -1135,24 +1153,6 @@ def _mail_collector_problems(doc: dict[str, object]) -> list[str]:
     )
     if MAIL_COLLECTOR_SECURE_KEY in doc and not isinstance(doc[MAIL_COLLECTOR_SECURE_KEY], bool):
         problems.append(f"{MAIL_COLLECTOR_SECURE_KEY} must be a bool")
-    return problems
-
-
-def _spool_owner_problems(doc: dict[str, object]) -> list[str]:
-    """The types of the mail spool's values. The role holds their shapes (a digest, a key, an
-    address), so only the types are read here."""
-    problems: list[str] = []
-    if SPOOL_SWITCH_KEY in doc and not isinstance(doc[SPOOL_SWITCH_KEY], bool):
-        problems.append(f"{SPOOL_SWITCH_KEY} must be a bool")
-    problems.extend(
-        f"{key} must be text"
-        for key in sorted(SPOOL_TEXT_KEYS)
-        if key in doc and not isinstance(doc[key], str)
-    )
-    if SPOOL_PATHS_HOSTS_KEY in doc and not isinstance(doc[SPOOL_PATHS_HOSTS_KEY], list):
-        problems.append(f"{SPOOL_PATHS_HOSTS_KEY} must be a list")
-    if SPOOL_PATHS_ALIAS_KEY in doc and not isinstance(doc[SPOOL_PATHS_ALIAS_KEY], str):
-        problems.append(f"{SPOOL_PATHS_ALIAS_KEY} must be text")
     return problems
 
 
