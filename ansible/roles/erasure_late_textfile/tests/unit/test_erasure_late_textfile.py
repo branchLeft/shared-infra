@@ -1,8 +1,8 @@
 """Unit tests for the erasure waiting reader: what it writes, what it refuses, and what it leaves.
 
-The console is a fake runner. The reader is loaded from files/ and run in a temporary directory, so
-these tests need no Docker and no host. Each refusal must leave the file exactly as it was, must never
-write a zero count, and must print neither the console's answer nor a secret.
+The console is a fake runner. The reader is loaded from files/ and run in a temporary
+directory, so these tests need no Docker and no host. Each refusal must leave the file exactly as
+it was, must never write a zero count, and must print neither the console's answer nor a secret.
 """
 
 import importlib.util
@@ -77,9 +77,7 @@ class ReaderTests(unittest.TestCase):
         return code, err.getvalue()
 
     def test_waiting_with_an_oldest_writes_count_and_oldest(self) -> None:
-        code, _ = self.run_main(
-            fake_runner(f'{{"waiting": 3, "oldest_requested_at": {OLDEST}}}\n')
-        )
+        code, _ = self.run_main(fake_runner(f'{{"waiting": 3, "oldest_requested_at": {OLDEST}}}\n'))
         self.assertEqual(code, 0)
         text = self.output.read_text(encoding="utf-8")
         self.assertIn("branchleft_erasure_waiting 3\n", text)
@@ -140,12 +138,17 @@ class ReaderTests(unittest.TestCase):
 class UnitAgreementTests(unittest.TestCase):
     def test_units_and_switch_names_match_vars(self) -> None:
         text = ROLE_VARS.read_text(encoding="utf-8")
-        self.assertIn("erasure_late_textfile_service: branchleft-erasure-late-textfile.service", text)
+        self.assertIn(
+            "erasure_late_textfile_service: branchleft-erasure-late-textfile.service", text
+        )
         self.assertIn("erasure_late_textfile_timer: branchleft-erasure-late-textfile.timer", text)
         self.assertTrue((UNIT_DIR / "branchleft-erasure-late-textfile.service").is_file())
         self.assertTrue((UNIT_DIR / "branchleft-erasure-late-textfile.timer").is_file())
         self.assertIn("branchleft_erasure_late_switch", text)
-        self.assertIn("--container control-plane-console-1", (UNIT_DIR / "branchleft-erasure-late-textfile.service").read_text(encoding="utf-8"))
+        self.assertIn(
+            "--container control-plane-console-1",
+            (UNIT_DIR / "branchleft-erasure-late-textfile.service").read_text(encoding="utf-8"),
+        )
 
 
 if __name__ == "__main__":
