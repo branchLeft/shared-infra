@@ -273,6 +273,10 @@ class UnitFileTests(unittest.TestCase):
         self.assertEqual(unit_values(self.text, "StartLimitBurst"), ["5"])
         self.assertEqual(unit_values(self.text, "StartLimitIntervalSec"), ["600"])
 
+    def test_every_volume_flag_stands_as_its_own_word(self) -> None:
+        # A missing space joins two options into one word: `:ro--volume` is not a flag at all.
+        self.assertNotRegex(LOCAL_UNIT.read_text(encoding="utf-8"), r"\S--")
+
 
 class RenderedFilesTests(unittest.TestCase):
     """The configuration and the environment hold public values and what the service reads."""
@@ -762,6 +766,15 @@ class LocalAnswerOffTests(unittest.TestCase):
         )
         self.assertNotIn("safety_service_image", cast(dict[str, object], ops1.get("vars", {})))
 
+    def test_micros1_pins_the_local_answer_image_to_the_same_build(self) -> None:
+        micros1 = cast(list[dict[str, object]], load(ROLES.parent / "playbooks" / "micros1.yml"))[0]
+        micros1_vars = cast(dict[str, object], micros1["vars"])
+        self.assertEqual(
+            micros1_vars["safety_service_local_answer_image"],
+            "ghcr.io/branchleft/content-safety@sha256:"
+            "c7a0ec293f67a0bf1cc13a886c9b5720db6f27e431184305afa317fa3dcd0066",
+        )
+
     def test_the_local_image_is_the_signed_build_with_the_local_answer(self) -> None:
         self.assertEqual(role_defaults()["safety_service_local_answer_image"], LOCAL_IMAGE)
 
@@ -887,8 +900,16 @@ class LocalAnswerOnTests(unittest.TestCase):
         sealed = "/etc/branchleft/sealed/arachnid-"
         creds = "/etc/branchleft/arachnid/"
         for name_start, src, dest in (
-            ("Copy the listed sealed hash-source username", sealed + "username", creds + "username"),
-            ("Copy the listed sealed hash-source password", sealed + "password", creds + "password"),
+            (
+                "Copy the listed sealed hash-source username",
+                sealed + "username",
+                creds + "username",
+            ),
+            (
+                "Copy the listed sealed hash-source password",
+                sealed + "password",
+                creds + "password",
+            ),
         ):
             copy = named(name_start)
             self.assertEqual(copy["no_log"], True)
@@ -907,14 +928,20 @@ class LocalAnswerOnTests(unittest.TestCase):
             (ROLES.parent / "playbooks" / "micros1.yml").read_text(encoding="utf-8")
         )
         roles = [
-            entry for play in playbook for entry in play.get("roles", [])
+            entry
+            for play in playbook
+            for entry in play.get("roles", [])
             if "safety_" in str(entry.get("role", ""))
         ]
         names = [str(entry["role"]) for entry in roles]
         self.assertEqual(names, ["../roles/safety_service", "../roles/safety_channel_key"])
         key_entry = roles[1]
-        self.assertEqual(key_entry.get("vars", {}).get("safety_channel_key_owner"), "content-safety")
-        self.assertEqual(key_entry.get("vars", {}).get("safety_channel_key_group"), "content-safety")
+        self.assertEqual(
+            key_entry.get("vars", {}).get("safety_channel_key_owner"), "content-safety"
+        )
+        self.assertEqual(
+            key_entry.get("vars", {}).get("safety_channel_key_group"), "content-safety"
+        )
 
     def test_the_answer_folder_is_a_small_tmpfs_the_group_enters_and_nothing_else_can(self) -> None:
         text = render_as_ansible(MOUNT_TEMPLATE.read_text(encoding="utf-8"), local_vars())
@@ -937,6 +964,13 @@ class LocalAnswerOnTests(unittest.TestCase):
             "safety_service_arachnid_base_url | length > 0",
             str(cast("dict[str, object]", refusal["ansible.builtin.assert"])["that"]),
         )
+
+    def test_the_login_copies_restart_the_service_when_they_change(self) -> None:
+        for name in (
+            "Copy the listed sealed hash-source username into the credential directory",
+            "Copy the listed sealed hash-source password into the credential directory",
+        ):
+            self.assertIn("Restart the content-safety service", str(named(name)["notify"]))
 
     def test_the_unit_installed_is_the_local_one_only_while_the_switch_is_on(self) -> None:
         plain = named("Install the service unit")

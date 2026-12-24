@@ -21,6 +21,7 @@
     deploy_tooling_host_class: internal
     # The signed content-safety build micros1 runs, pinned here so the role default (the image ops1 runs) stays as it is.
     safety_service_image: ghcr.io/branchleft/content-safety@sha256:c7a0ec293f67a0bf1cc13a886c9b5720db6f27e431184305afa317fa3dcd0066
+    safety_service_local_answer_image: ghcr.io/branchleft/content-safety@sha256:c7a0ec293f67a0bf1cc13a886c9b5720db6f27e431184305afa317fa3dcd0066
   vars_files:
     - '{{ playbook_dir }}/includes/pull_trigger_common.yml'
     - '{{ playbook_dir }}/../trust/micros1.yml'
