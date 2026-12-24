@@ -7129,9 +7129,128 @@ _CERTIFICATE_FILE: Final = re.compile(
 )
 
 
+class _DerError(ValueError):
+    """A DER shape that the database certificate check does not accept."""
+
+
+@dataclass(frozen=True)
+class _Der:
+    """One DER element: its tag, its contents and its whole encoding."""
+
+    tag: int
+    body: bytes
+    raw: bytes
+
+
+def _der_element(data: bytes, pos: int) -> tuple[_Der, int]:
+    """The element that starts at `pos`, and the position after it. Only one-byte tags and definite,
+    minimal lengths are read, and the element must end inside `data`.
+
+    Raises:
+        _DerError: for a tag, a length or an end that is not one of those.
+    """
+    if pos + 2 > len(data) or data[pos] & 0x1F == 0x1F:
+        raise _DerError("tag")
+    first = data[pos + 1]
+    start = pos + 2
+    if first & 0x80:
+        count = first & 0x7F
+        if not 1 <= count <= 4 or start + count > len(data) or data[start] == 0:
+            raise _DerError("length")
+        length = int.from_bytes(data[start : start + count], "big")
+        if length < 0x80:
+            raise _DerError("length")
+        start += count
+    else:
+        length = first
+    end = start + length
+    if end > len(data):
+        raise _DerError("length")
+    return _Der(data[pos], data[start:end], data[pos:end]), end
+
+
+def _der_children(data: bytes) -> list[_Der]:
+    """Every element of `data`, in order, with no bytes left over."""
+    children: list[_Der] = []
+    pos = 0
+    while pos < len(data):
+        element, pos = _der_element(data, pos)
+        children.append(element)
+    return children
+
+
+def _der_shape(data: bytes, tags: tuple[int, ...]) -> list[_Der]:
+    """The children of `data`, which must have exactly these tags in this order.
+
+    Raises:
+        _DerError: when the tags are not these, in this order.
+    """
+    children = _der_children(data)
+    if [child.tag for child in children] != list(tags):
+        raise _DerError("shape")
+    return children
+
+
+_SEQUENCE: Final = 0x30
+_SET: Final = 0x31
+_TIME_TAGS: Final = (0x17, 0x18)
+_STRING_TAGS: Final = (0x0C, 0x13)
+_COMMON_NAME_OID: Final = bytes.fromhex("0603550403")
+_BASIC_CONSTRAINTS_OID: Final = bytes.fromhex("0603551d13")
+_CA_COMMON_NAME: Final = re.compile(
+    r"MySQL_Server_[0-9A-Za-z.\-]{1,32}_Auto_Generated_CA_Certificate"
+)
+
+
+def _check_ca_certificate(der: bytes) -> bool:
+    """Whether `der` is one certificate of the one shape accepted: v3, self-signed, a commonName
+    of the database's CA name, exactly one extension (basicConstraints, CA true), and nothing else.
+    The signature is not verified; hidden bytes inside a field are not detected."""
+    (certificate,) = _der_shape(der, (_SEQUENCE,))
+    signed = _der_shape(certificate.body, (_SEQUENCE, _SEQUENCE, 0x03))
+    if signed[2].body[:1] != b"\x00" or len(signed[2].body) < 2:
+        return False
+    tbs = _der_shape(
+        signed[0].body, (0xA0, 0x02, _SEQUENCE, _SEQUENCE, _SEQUENCE, _SEQUENCE, _SEQUENCE, 0xA3)
+    )
+    version, serial, _, issuer, validity, subject, key_info, extensions = tbs
+    if _der_shape(version.body, (0x02,))[0].body != b"\x02" or not serial.body:
+        return False
+    if issuer.raw != subject.raw:
+        return False
+    times = _der_children(validity.body)
+    if len(times) != 2 or any(time.tag not in _TIME_TAGS for time in times):
+        return False
+    (rdn,) = _der_shape(subject.body, (_SET,))
+    (name,) = _der_shape(rdn.body, (_SEQUENCE,))
+    parts = _der_children(name.body)
+    if len(parts) != 2 or parts[0].raw != _COMMON_NAME_OID or parts[1].tag not in _STRING_TAGS:
+        return False
+    if _CA_COMMON_NAME.fullmatch(parts[1].body.decode("ascii")) is None:
+        return False
+    _der_shape(key_info.body, (_SEQUENCE, 0x03))
+    (extension_list,) = _der_shape(extensions.body, (_SEQUENCE,))
+    extension_items = _der_children(extension_list.body)
+    if len(extension_items) != 1 or extension_items[0].tag != _SEQUENCE:
+        return False
+    fields = _der_children(extension_items[0].body)
+    if not fields or fields[0].raw != _BASIC_CONSTRAINTS_OID:
+        return False
+    value, optional = fields[-1], fields[1:-1]
+    if value.tag != 0x04:
+        return False
+    if optional and not (
+        len(optional) == 1 and optional[0].tag == 0x01 and optional[0].body == b"\xff"
+    ):
+        return False
+    (constraints,) = _der_shape(value.body, (_SEQUENCE,))
+    (ca_flag,) = _der_shape(constraints.body, (0x01,))
+    return ca_flag.body == b"\xff"
+
+
 def _certificate_body(text: str) -> str | None:
     """The base64 body of a file that is exactly one certificate block, on one line, when it decodes
-    strictly and starts as a DER sequence; otherwise None."""
+    strictly and passes `_check_ca_certificate`; otherwise None."""
     found = _CERTIFICATE_FILE.fullmatch(text)
     if found is None:
         return None
@@ -7140,9 +7259,10 @@ def _certificate_body(text: str) -> str | None:
         return None
     try:
         der = base64.b64decode(body, validate=True)
-    except binascii.Error:
+        valid = _check_ca_certificate(der)
+    except ValueError:
         return None
-    return body if der[:1] == b"\x30" else None
+    return body if valid else None
 
 
 def _database_certificate(out: Out, raw: Raw) -> None:

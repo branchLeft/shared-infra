@@ -8479,8 +8479,52 @@ class ApprovalSigningKeyTests(unittest.TestCase):
 
 PLANTED_PASSWORD: Final = "Plant" + "x" * 38  # 43 characters, a password's shape; never a real one
 DATABASE_VERIFIER: Final = "$A$005$" + "a" * 20 + "B" * 43
-CERTIFICATE_DER: Final = b"\x30\x82\x01\x90" + bytes(396)  # 400 bytes: a DER sequence, not a key
-CERTIFICATE_BODY: Final = base64.b64encode(CERTIFICATE_DER).decode("ascii")
+# A self-signed test CA certificate of the one accepted shape: v3, the MySQL CA subject, and one
+# basicConstraints extension saying CA true. Only its text is kept here; its key was not.
+CA_CERTIFICATE_PEM: Final = """-----BEGIN CERTIFICATE-----
+MIICczCCAhmgAwIBAgIJAMSiRef9Tx4zMAoGCCqGSM49BAMCMDwxOjA4BgNVBAMM
+MU15U1FMX1NlcnZlcl84LjAuMzZfQXV0b19HZW5lcmF0ZWRfQ0FfQ2VydGlmaWNh
+dGUwHhcNMjYxMjI0MTQyODM2WhcNMzYxMjIxMTQyODM2WjA8MTowOAYDVQQDDDFN
+eVNRTF9TZXJ2ZXJfOC4wLjM2X0F1dG9fR2VuZXJhdGVkX0NBX0NlcnRpZmljYXRl
+MIIBSzCCAQMGByqGSM49AgEwgfcCAQEwLAYHKoZIzj0BAQIhAP////8AAAABAAAA
+AAAAAAAAAAAA////////////////MFsEIP////8AAAABAAAAAAAAAAAAAAAA////
+///////////8BCBaxjXYqjqT57PrvVV2mIa8ZR0GsMxTsPY7zjw+J9JgSwMVAMSd
+NgiG5wSTamZ44ROdJreBn36QBEEEaxfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5
+RdiYwpZP40Li/hp/m47n60p8D54WK84zV2sxXs7LtkBoN79R9QIhAP////8AAAAA
+//////////+85vqtpxeehPO5ysL8YyVRAgEBA0IABAWjLSSPVfdgqDzca8g58CWY
+j3LNU+6N6YkCaVKP14FDyMrm9rO5AgCFu46B18ZmJIHYNgOQNwYZR2JVo3cI8cCj
+EDAOMAwGA1UdEwQFMAMBAf8wCgYIKoZIzj0EAwIDSAAwRQIgE1NUETvZflhJjUi0
+X7bOosuXZxVh6yLiDpwbPu+KVTgCIQDyPFKRl9w0WLXZH+VJOocGLVGdYdo7Jg3z
+kJuUHrvN8w==
+-----END CERTIFICATE-----
+"""
+# The same certificate with one more extension (subject key identifier): refused.
+EXTRA_EXTENSION_PEM: Final = """-----BEGIN CERTIFICATE-----
+MIICkTCCAjigAwIBAgIJAM423sVh0HUGMAoGCCqGSM49BAMCMDwxOjA4BgNVBAMM
+MU15U1FMX1NlcnZlcl84LjAuMzZfQXV0b19HZW5lcmF0ZWRfQ0FfQ2VydGlmaWNh
+dGUwHhcNMjYxMjI0MTQyODQwWhcNMzYxMjIxMTQyODQwWjA8MTowOAYDVQQDDDFN
+eVNRTF9TZXJ2ZXJfOC4wLjM2X0F1dG9fR2VuZXJhdGVkX0NBX0NlcnRpZmljYXRl
+MIIBSzCCAQMGByqGSM49AgEwgfcCAQEwLAYHKoZIzj0BAQIhAP////8AAAABAAAA
+AAAAAAAAAAAA////////////////MFsEIP////8AAAABAAAAAAAAAAAAAAAA////
+///////////8BCBaxjXYqjqT57PrvVV2mIa8ZR0GsMxTsPY7zjw+J9JgSwMVAMSd
+NgiG5wSTamZ44ROdJreBn36QBEEEaxfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5
+RdiYwpZP40Li/hp/m47n60p8D54WK84zV2sxXs7LtkBoN79R9QIhAP////8AAAAA
+//////////+85vqtpxeehPO5ysL8YyVRAgEBA0IABO59dosDJWIrYzz9542NNMOX
+1dbFv7pEUTKtPyUM9sRkCR4FUn4vj3jkF2yfQhYTCKEaLKhmk4KYWeH2R9xNtsOj
+LzAtMAwGA1UdEwQFMAMBAf8wHQYDVR0OBBYEFHbrzGI9KZnR5ERuCzupgoSA9bnG
+MAoGCCqGSM49BAMCA0cAMEQCIHoFr/pedtk3zpIWEuaNHt/WAd7pDEA+hXasb443
++mdFAiA0eEEosRq+jBKnjOv5m9VHRlbGxAhpt9aWQgzWXRvSpg==
+-----END CERTIFICATE-----
+"""
+
+
+def _body_of(pem: str) -> str:
+    """The base64 lines of one PEM block, joined: the form the check prints."""
+    return "".join(pem.splitlines()[1:-1])
+
+
+CERTIFICATE_BODY: Final = _body_of(CA_CERTIFICATE_PEM)
+CERTIFICATE_DER: Final = base64.b64decode(CERTIFICATE_BODY)
 
 
 def _pem(body: str, label: str = "CERTIFICATE") -> str:
@@ -8625,6 +8669,75 @@ class DatabaseLoginTests(unittest.TestCase):
             look.assert_fact_path(look.DATABASE_CA_FILE, "database-login-verifier")
         with self.assertRaises(look.NotReadOnly):
             look.assert_fact_path(look.DATABASE_CA_FILE + "x.pem", "database-ca-certificate")
+
+
+def _der(tag: int, body: bytes) -> bytes:
+    """One DER element with a definite, minimal length."""
+    if len(body) < 0x80:
+        head = bytes([len(body)])
+    else:
+        count = (len(body).bit_length() + 7) // 8
+        head = bytes([0x80 | count]) + len(body).to_bytes(count, "big")
+    return bytes([tag]) + head + body
+
+
+class CertificateShapeTests(unittest.TestCase):
+    """The database's CA certificate is accepted only in its one shape. Key material, a repeated or
+    trailing certificate, another subject or issuer, and an extra extension are all refused, and
+    the text of a refused file is never printed."""
+
+    def test_the_fixture_certificate_is_accepted(self) -> None:
+        self.assertEqual(CERTIFICATE_BODY, look._certificate_body(CA_CERTIFICATE_PEM))
+
+    def test_a_certificate_with_one_more_extension_is_refused(self) -> None:
+        self.assertIsNone(look._certificate_body(EXTRA_EXTENSION_PEM))
+
+    def test_a_pkcs1_key_relabelled_as_a_certificate_is_refused(self) -> None:
+        integers = b"".join(_der(0x02, b"\x00" + bytes([index]) * 120) for index in range(1, 4))
+        pem = _pem_of(_der(0x30, _der(0x02, b"\x00") + integers))
+        self.assertIsNotNone(look._DATABASE_CA_BODY.fullmatch(_body_of(pem)))
+        self.assertIsNone(look._certificate_body(pem))
+
+    def test_a_pkcs8_key_relabelled_as_a_certificate_is_refused(self) -> None:
+        algorithm = _der(0x30, _der(0x06, bytes.fromhex("2a864886f70d010101")))
+        pem = _pem_of(_der(0x30, _der(0x02, b"\x00") + algorithm + _der(0x04, bytes(400))))
+        self.assertIsNotNone(look._DATABASE_CA_BODY.fullmatch(_body_of(pem)))
+        self.assertIsNone(look._certificate_body(pem))
+
+    def test_the_certificate_repeated_is_refused(self) -> None:
+        self.assertIsNone(look._certificate_body(_pem_of(CERTIFICATE_DER * 2)))
+
+    def test_a_trailing_byte_after_the_certificate_is_refused(self) -> None:
+        self.assertIsNone(look._certificate_body(_pem_of(CERTIFICATE_DER + b"\x00")))
+
+    def test_another_subject_is_refused(self) -> None:
+        der = CERTIFICATE_DER.replace(b"MySQL_Server_8.0.36", b"Other_Server_8.0.36")
+        self.assertEqual(2, CERTIFICATE_DER.count(b"MySQL_Server_8.0.36"))
+        self.assertIsNone(look._certificate_body(_pem_of(der)))
+
+    def test_a_certificate_not_signed_by_itself_is_refused(self) -> None:
+        # The issuer name comes first in the certificate: only that occurrence is changed.
+        der = CERTIFICATE_DER.replace(b"MySQL_Server_8.0.36", b"Other_Server_8.0.36", 1)
+        self.assertIsNone(look._certificate_body(_pem_of(der)))
+
+    def test_the_element_reader_refuses_a_length_that_is_not_minimal_or_runs_past_its_parent(
+        self,
+    ) -> None:
+        for bad in (
+            b"\x30\x81\x05\x02\x01\x00\x05\x00",  # long form for a length under 0x80
+            b"\x30\x82\x00\x05\x02\x01\x00\x05\x00",  # a leading zero in the length
+            b"\x30\x05\x02\x01\x00",  # the contents run past the end
+            b"\x30\x80\x02\x01\x00\x00\x00",  # an indefinite length
+            b"\x02\x01\x00\x00",  # bytes left over after the last element
+        ):
+            with self.subTest(bad=bad.hex()):
+                with self.assertRaises(look._DerError):
+                    look._der_children(bad)
+
+
+def _pem_of(der: bytes) -> str:
+    """The PEM block of some DER bytes, as the host would hold them."""
+    return _pem(base64.b64encode(der).decode("ascii"))
 
 
 class EdgeLiveColourTests(unittest.TestCase):

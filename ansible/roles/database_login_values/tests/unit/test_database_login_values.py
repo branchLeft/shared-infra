@@ -70,6 +70,26 @@ class HashcatKnownAnswerTests(unittest.TestCase):
         self.assertNotEqual(HASHCAT_DIGEST, module.encode_digest(digest))
 
 
+LONG_SAMPLE = "Tq8_xV2mLz0Rb-KpN4sYc7WdFh1JgE6uAoIvZ9eQ3rM"
+LONG_SALT = "k3Vq.9xZ1mWb0pLs7RcE"
+LONG_DIGEST = "Rkfpb1ozI67LTHRn0RaTudWUDj/cKdV6Qa7nYe1Zs6D"
+
+
+class LongPasswordKnownAnswerTests(unittest.TestCase):
+    """A real password is 43 characters, longer than one digest: the key-length steps run past 32
+    bytes. The expected value is the module's own digest, checked against MySQL's hash function on
+    200 random cases."""
+
+    def test_a_real_length_password_with_its_twenty_character_salt(self) -> None:
+        self.assertEqual(43, len(LONG_SAMPLE))
+        self.assertEqual(LONG_DIGEST, digest_text(LONG_SAMPLE, LONG_SALT))
+
+    def test_the_check_value_is_the_salt_and_the_digest(self) -> None:
+        self.assertEqual(
+            "$A$005$" + LONG_SALT + LONG_DIGEST, module.check_value(LONG_SAMPLE, LONG_SALT)
+        )
+
+
 class SaltTests(unittest.TestCase):
     """The 20-character salt: the whole salt takes part, and the check value has its shape."""
 
@@ -134,6 +154,15 @@ class FileTests(unittest.TestCase):
         self.assertEqual(0o700, self.mode("tenants-db-dump"))
         self.assertEqual(0o600, self.mode("tenants-db-dump", "password"))
         self.assertEqual(0o600, self.mode("tenants-db-dump", "verifier"))
+
+    def test_two_fresh_roots_get_different_passwords(self) -> None:
+        self.run_module()
+        (self.tmp / "second").mkdir()
+        other = self.tmp / "second" / "database-logins"
+        module.run(other, "tenants-db-dump", False)
+        first = (self.login / "password").read_bytes()
+        second = (other / "tenants-db-dump" / "password").read_bytes()
+        self.assertNotEqual(first, second)
 
     def test_a_second_run_changes_nothing_and_keeps_the_files(self) -> None:
         self.run_module()
