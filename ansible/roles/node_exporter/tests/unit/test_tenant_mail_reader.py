@@ -58,8 +58,18 @@ class MailReaderTest(unittest.TestCase):
         return directory
 
     def run_reader(self) -> tuple[int, list[str]]:
-        result: tuple[int, list[str]] = reader.run(self.opt, self.out, 1000.0, owner_uid=OWNER)
-        return result
+        result: tuple[int, list[str], bool] = reader.run(
+            self.opt, self.out, 1000.0, owner_uid=OWNER
+        )
+        return result[0], result[1]
+
+    def heartbeat_value(self, metric: str) -> str:
+        text = (self.out / reader.HEARTBEAT_FILE).read_text(encoding="utf-8")
+        for line in text.splitlines():
+            if line.startswith(metric + " "):
+                value: str = line.rsplit(" ", 1)[1]
+                return value
+        raise AssertionError("heartbeat line missing")  # noqa: EM101,TRY003
 
     def gauge(self, slug: str) -> str | None:
         path = self.out / f"{slug}{reader.OUTPUT_SUFFIX}"
@@ -184,6 +194,33 @@ class SabotageGuard(MailReaderTest):
         self.run_reader()
         self.assertEqual(self.gauge("alpha"), "1")
         self.assertEqual(self.gauge("bravo"), "0")
+
+
+class ReadFailed(MailReaderTest):
+    """The read-failed gauge: 1 when a site could not be judged; on the heartbeat, no tenant."""
+
+    def test_clean_run_is_zero(self) -> None:
+        self.site("alpha", stack("stub"))
+        self.run_reader()
+        self.assertEqual(self.heartbeat_value(reader.FAILED_METRIC), "0")
+
+    def test_missing_site_is_not_a_failure(self) -> None:
+        self.site("alpha", None)
+        self.run_reader()
+        self.assertEqual(self.heartbeat_value(reader.FAILED_METRIC), "0")
+
+    def test_unknown_mail_value_is_one(self) -> None:
+        self.site("alpha", stack("smtp"))
+        self.run_reader()
+        self.assertEqual(self.heartbeat_value(reader.FAILED_METRIC), "1")
+
+    def test_unreadable_stack_is_one_and_heartbeat_still_runs(self) -> None:
+        self.site("alpha", "not json")
+        self.run_reader()
+        self.assertEqual(self.heartbeat_value(reader.FAILED_METRIC), "1")
+        self.assertIn(
+            reader.HEARTBEAT_METRIC, (self.out / reader.HEARTBEAT_FILE).read_text(encoding="utf-8")
+        )
 
 
 if __name__ == "__main__":

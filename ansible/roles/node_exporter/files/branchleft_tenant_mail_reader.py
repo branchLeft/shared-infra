@@ -48,6 +48,7 @@ MARKER = "# written by branchleft_tenant_mail_reader"
 TENANT_LABEL = "tenant"
 HELD_METRIC = "branchleft_tenant_mail_held"
 HEARTBEAT_METRIC = "branchleft_tenant_mail_reader_run_timestamp_seconds"
+FAILED_METRIC = "branchleft_tenant_mail_reader_read_failed"
 
 
 class Reason(enum.Enum):
@@ -179,13 +180,19 @@ def render_site(slug: str, held: int) -> str:
     return "\n".join(lines) + "\n"
 
 
-def render_heartbeat(now: float) -> str:
-    """Return mail-reader.prom: the time this reader last ran, with no tenant label."""
+def render_heartbeat(now: float, failed: bool) -> str:
+    """Return mail-reader.prom: the run time, and whether a site could not be judged.
+
+    The failure gauge has no tenant label: a failure names no site, only that one happened.
+    """
     lines = [
         MARKER,
         f"# HELP {HEARTBEAT_METRIC} Unix time this reader last ran.",
         f"# TYPE {HEARTBEAT_METRIC} gauge",
         f"{HEARTBEAT_METRIC} {now:.3f}",
+        f"# HELP {FAILED_METRIC} 1 when a site's settings could not be judged this run, else 0.",
+        f"# TYPE {FAILED_METRIC} gauge",
+        f"{FAILED_METRIC} {1 if failed else 0}",
     ]
     return "\n".join(lines) + "\n"
 
@@ -249,49 +256,60 @@ def list_sites(opt_fd: int) -> list[str]:
     return sorted(names)
 
 
-def export_site(opt_fd: int, slug: str, output: Path, owner_uid: int, notes: list[str]) -> bool:
-    """Write one site's gauge and return True, or write nothing and return False.
+def export_site(opt_fd: int, slug: str, output: Path, owner_uid: int, notes: list[str]) -> str:
+    """Write one site's gauge and return its state: written, missing or refused.
 
-    A missing site is silent. Any refusal is named by its rule and the site's file is removed.
+    A missing site is silent. Any refusal is named by its rule, and the site's file is removed.
     """
     try:
         held = read_held(opt_fd, slug, owner_uid)
     except MissingError:
-        return False
+        return "missing"
     except RefusedError as refusal:
         notes.append(f"{slug}: refused ({refusal.reason.value})")
-        return False
+        return "refused"
     write_atomically(output, f"{slug}{OUTPUT_SUFFIX}", render_site(slug, held))
-    return True
+    return "written"
 
 
-def run(opt_root: Path, output: Path, now: float, owner_uid: int) -> tuple[int, list[str]]:
-    """Export every site under the opt root. Return the count written and the notes."""
+def run(opt_root: Path, output: Path, now: float, owner_uid: int) -> tuple[int, list[str], bool]:
+    """Export every site under the opt root.
+
+    Return the count written, the notes, and whether a site could not be judged (failed).
+    A missing site is not a failure: a site with no stack is not a tenant yet.
+    """
     notes: list[str] = []
     written: set[str] = set()
+    failed = False
     try:
         opt_fd = os.open(opt_root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     except FileNotFoundError:
         # A host with no platform stacks writes no gauge, and the heartbeat still runs.
-        return finish(output, written, notes, now)
+        return finish(output, written, notes, now, failed=False)
     try:
         for slug in list_sites(opt_fd):
             try:
-                if export_site(opt_fd, slug, output, owner_uid, notes):
-                    written.add(slug)
+                state = export_site(opt_fd, slug, output, owner_uid, notes)
             except Exception:  # noqa: BLE001 - one site's failure must not stop the others
                 notes.append(f"{slug}: refused (an unexpected error; the rest still ran)")
+                state = "refused"
+            if state == "written":
+                written.add(slug)
+            if state == "refused":
+                failed = True
     finally:
         os.close(opt_fd)
-    return finish(output, written, notes, now)
+    return finish(output, written, notes, now, failed=failed)
 
 
-def finish(output: Path, written: set[str], notes: list[str], now: float) -> tuple[int, list[str]]:
+def finish(
+    output: Path, written: set[str], notes: list[str], now: float, failed: bool
+) -> tuple[int, list[str], bool]:
     """Remove the gauge of every site not written this run, then write the heartbeat last."""
     for name in remove_stale(output, written):
         notes.append(f"{name}: removed (its site was refused or missing this run)")
-    write_atomically(output, HEARTBEAT_FILE, render_heartbeat(now))
-    return len(written), notes
+    write_atomically(output, HEARTBEAT_FILE, render_heartbeat(now, failed))
+    return len(written), notes, failed
 
 
 def main(argv: list[str]) -> int:
@@ -299,7 +317,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--opt-root", type=Path, default=Path(DEFAULT_OPT_ROOT))
     parser.add_argument("--output", type=Path, default=Path(DEFAULT_OUTPUT))
     args = parser.parse_args(argv)
-    written, notes = run(args.opt_root, args.output, time.time(), owner_uid=0)
+    written, notes, _failed = run(args.opt_root, args.output, time.time(), owner_uid=0)
     for note in notes:
         print(note, file=sys.stderr)
     refused = sum(1 for note in notes if "refused" in note)
