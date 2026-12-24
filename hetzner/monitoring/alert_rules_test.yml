@@ -4119,6 +4119,50 @@ tests:
         alertname: SafetyHashSourceDown
         exp_alerts: []
 
+  # A configured service that failed or crash-loops and left no gauge file: the failed state pages.
+  - interval: 1m
+    input_series:
+      - series: 'node_systemd_unit_state{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100", name="content-safety.service", state="active"}'
+        values: '0x20'
+      - series: 'node_systemd_unit_state{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100", name="content-safety.service", state="failed"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: SafetyHashSourceDown
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: SafetyHashSourceDown
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              expected_up: 'true'
+              host: ops1
+              instance: 10.20.1.50:9100
+              job: node
+              name: content-safety.service
+              state: failed
+            exp_annotations:
+              summary: 'The picture-safety service is not judging uploads.'
+              description: 'Uploads are held while it is down, so nothing new is published. Three things set this alert: its hash source has not answered; the service is stopped after it was set up; or it runs without writing its gauge. The gauge keeps its last value while no uploads come in. On ops1, read journalctl -u content-safety for the hash-lookup-failed lines, which carry only the outcome.'
+
+  # A configured unit stopped on purpose (inactive, never failed) with no gauge file: silent.
+  # So is a host whose only units are other services: the content-safety unit is never seen there.
+  - interval: 1m
+    input_series:
+      - series: 'node_systemd_unit_state{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100", name="content-safety.service", state="inactive"}'
+        values: '1x20'
+      - series: 'node_systemd_unit_state{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100", name="content-safety.service", state="failed"}'
+        values: '0x20'
+      - series: 'node_systemd_unit_state{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100", name="ssh.service", state="failed"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: SafetyHashSourceDown
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: SafetyHashSourceDown
+        exp_alerts: []
+
   # The service runs but writes no gauge: the missing metric pages rather than staying silent.
   - interval: 1m
     input_series:
