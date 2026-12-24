@@ -13,6 +13,7 @@ it off.
 
 import json
 import re
+import subprocess
 import unittest
 from collections.abc import Mapping
 from pathlib import Path
@@ -52,6 +53,10 @@ ALLOWED_PREFIXES = (
     "/etc/branchleft/arachnid",
     "/var/lib/branchleft/safety-service",
     "/etc/systemd/system/content-safety.service",
+    # The local answer's own paths (workspace#6094): the gauge folder the service writes, and the
+    # mount unit of the answer folder, which the role writes only while its switch is on.
+    "/var/lib/branchleft/safety-exporter",
+    "/etc/systemd/system/run-safety\\x2danswer.mount",
 )
 WRITING_MODULES = {"copy", "template", "file"}
 FORBIDDEN_MODULES = {"shell", "command", "script", "raw", "slurp", "pipe", "fetch", "lineinfile"}
@@ -612,7 +617,11 @@ class TaskTests(unittest.TestCase):
     def test_the_configuration_is_written_only_when_the_service_is_meant_to_run(self) -> None:
         write = named("Write the configuration")
         self.assertEqual(module_of(write), "template")
-        self.assertEqual(write["when"], "safety_service_run | bool")
+        # Written when the service is meant to run, and under the local answer only once the group's
+        # number is known, so a configuration never names a group number it does not have.
+        conditions = cast("list[str]", write["when"])
+        self.assertEqual(conditions[0], "safety_service_run | bool")
+        self.assertIn("safety_service_answer_gid", conditions[1])
         remove = named("Remove the configuration")
         self.assertEqual(args_of(remove)["state"], "absent")
         self.assertEqual(remove["when"], "not safety_service_run | bool")
@@ -653,6 +662,230 @@ class TaskTests(unittest.TestCase):
         install = named("Install the service unit")
         self.assertEqual(module_of(install), "copy")
         self.assertNotIn("content", args_of(install))
+
+
+LOCAL_IMAGE = (
+    "ghcr.io/branchleft/content-safety@sha256:"
+    "1efa9ebecb8b8fe487a52e0d2a6be135ea65ac7cf3167fd11f1f220ebb26bd54"
+)
+LOCAL_UNIT = ROLE / "files" / "content-safety-local.service"
+MOUNT_TEMPLATE = ROLE / "templates" / "safety-answer.mount.j2"
+ORIGIN = "https://hash-source.example"
+ROOT_REPO = ROLE.parents[2]
+BASE_REF = "519527718"
+ANSWER_GID = "61234"
+BASE_PREFIX = "ansible/roles/safety_service/"
+
+
+def render_as_ansible(text: str, variables: Mapping[str, object]) -> str:
+    """Render a template as Ansible does: trim_blocks on, so a block tag leaves no blank line."""
+    merged: dict[str, object] = {**role_defaults(), **role_vars(), **variables}
+    environment = jinja2.Environment(  # noqa: S701
+        undefined=jinja2.StrictUndefined, keep_trailing_newline=True, trim_blocks=True
+    )
+    environment.filters.update(FilterModule().filters())
+    environment.filters.update(MathFilterModule().filters())
+    environment.tests.update(TestModule().tests())
+    for _ in range(5):
+        merged = {key: _render_value(environment, value, merged) for key, value in merged.items()}
+    return environment.from_string(text).render(**merged)
+
+
+def base_text(path: str) -> str:
+    """A file of the role as it stood at the base commit, read from git, not the working tree."""
+    result = subprocess.run(  # noqa: S603
+        ["/usr/bin/git", "show", f"{BASE_REF}:{BASE_PREFIX}{path}"],  # noqa: S607
+        cwd=ROOT_REPO,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return result.stdout
+
+
+def local_vars(**extra: object) -> dict[str, object]:
+    """The variables of a host with the local answer on and the answer group's number read."""
+    return {
+        "safety_service_arachnid_base_url": ORIGIN,
+        "safety_service_hosts": [],
+        "safety_service_local_answer_enabled": True,
+        "safety_service_answer_gid": ANSWER_GID,
+        "safety_service_uid": "990",
+        "safety_service_gid": "990",
+        **extra,
+    }
+
+
+class LocalAnswerOffTests(unittest.TestCase):
+    """With the switch off, the rendered files are those the service had before the local answer."""
+
+    def off(self) -> dict[str, object]:
+        return {
+            "safety_service_uid": "990",
+            "safety_service_gid": "990",
+            "safety_service_arachnid_base_url": ORIGIN,
+            "safety_service_hosts": [HOST],
+        }
+
+    def test_the_environment_file_is_byte_identical_with_the_switch_off(self) -> None:
+        now = render_as_ansible(ENV_TEMPLATE.read_text(encoding="utf-8"), self.off())
+        before = render_as_ansible(base_text("templates/service.env.j2"), self.off())
+        self.assertEqual(now, before)
+
+    def test_the_configuration_is_byte_identical_with_the_switch_off(self) -> None:
+        now = render_as_ansible(CONFIG_TEMPLATE.read_text(encoding="utf-8"), self.off())
+        before = render_as_ansible(base_text("templates/config.json.j2"), self.off())
+        self.assertEqual(now, before)
+
+    def test_the_unit_with_the_switch_off_is_the_unit_as_it_was(self) -> None:
+        self.assertEqual(
+            UNIT.read_text(encoding="utf-8"), base_text("files/content-safety.service")
+        )
+
+    def test_the_default_image_is_the_one_ops1_runs_and_the_switch_is_off(self) -> None:
+        self.assertEqual(
+            role_defaults()["safety_service_image"],
+            "ghcr.io/branchleft/content-safety@sha256:"
+            "306cb9b35751a65de78d14ac2fd6076431270a5371d6c544e94549e4991f4b98",
+        )
+        self.assertIs(role_defaults()["safety_service_local_answer_enabled"], False)
+
+    def test_the_local_image_is_the_signed_build_with_the_local_answer(self) -> None:
+        self.assertEqual(role_defaults()["safety_service_local_answer_image"], LOCAL_IMAGE)
+
+
+class LocalAnswerOnTests(unittest.TestCase):
+    """With the switch on: one socket, the origin only as its dial, and bounded resources."""
+
+    def config(self, **extra: object) -> dict[str, object]:
+        rendered = render_as_ansible(
+            CONFIG_TEMPLATE.read_text(encoding="utf-8"), local_vars(**extra)
+        )
+        return cast("dict[str, object]", json.loads(rendered))
+
+    def test_the_configuration_holds_the_socket_and_no_host(self) -> None:
+        config = self.config()
+        self.assertEqual(config["hosts"], [])
+        # A host listed while the answer is on is not dialled: the rendered list is still empty.
+        self.assertEqual(self.config(safety_service_hosts=[HOST])["hosts"], [])
+        self.assertEqual(
+            config["localAnswer"],
+            {
+                "socketPath": "/run/safety-answer/answer.sock",
+                "socketGroupId": int(ANSWER_GID),
+                "kind": "tenant",
+                "safety": {"near": True, "exact": True},
+                "deadlineMs": 1500,
+                "maxConcurrent": 8,
+                "maxQuestionBytes": 16384,
+            },
+        )
+
+    def test_the_configuration_holds_the_gauge_and_the_cache_bound(self) -> None:
+        config = self.config()
+        self.assertEqual(
+            config["hashSourceGauge"],
+            {
+                "textfile": "/var/lib/branchleft/safety-exporter/safety_hash_source.prom",
+                "failuresBeforeDown": 3,
+            },
+        )
+        self.assertEqual(config["cache"], {"negativeTtlMs": 86400000, "maxEntries": 100000})
+
+    def test_the_configuration_has_only_keys_the_service_reads_in_local_mode(self) -> None:
+        self.assertEqual(
+            set(self.config()),
+            {"arachnid", "audit", "cache", "channel", "hashSourceGauge", "hosts", "localAnswer"},
+        )
+
+    def test_the_environment_names_the_local_image_and_the_answer_group(self) -> None:
+        text = render_as_ansible(ENV_TEMPLATE.read_text(encoding="utf-8"), local_vars())
+        self.assertIn(f"SAFETY_SERVICE_IMAGE={LOCAL_IMAGE}\n", text)
+        self.assertIn(f"SAFETY_SERVICE_ANSWER_GROUP={ANSWER_GID}\n", text)
+
+    def test_the_local_unit_bounds_memory_processes_and_log(self) -> None:
+        text = LOCAL_UNIT.read_text(encoding="utf-8")
+        for flag in (
+            "--memory 256m",
+            "--memory-swap 256m",
+            "--pids-limit 64",
+            "--cpus 0.5",
+            "--log-opt max-size=10m",
+            "--log-opt max-file=3",
+            "--read-only",
+            "--cap-drop ALL",
+            "--no-new-privileges",
+        ):
+            if flag == "--no-new-privileges":
+                self.assertIn("no-new-privileges", text)
+            else:
+                self.assertIn(flag, text)
+
+    def test_the_local_unit_mounts_the_answer_and_gauge_folders_and_joins_the_group(self) -> None:
+        text = LOCAL_UNIT.read_text(encoding="utf-8")
+        self.assertIn("--volume /run/safety-answer:/run/safety-answer:rw", text)
+        self.assertIn(
+            "--volume /var/lib/branchleft/safety-exporter:/var/lib/branchleft/safety-exporter:rw",
+            text,
+        )
+        self.assertIn("--group-add ${SAFETY_SERVICE_ANSWER_GROUP}", text)
+        self.assertIn(
+            "RequiresMountsFor=/run/safety-answer /var/lib/branchleft/safety-exporter", text
+        )
+
+    def test_the_local_unit_publishes_no_port(self) -> None:
+        self.assertNotIn("--publish", LOCAL_UNIT.read_text(encoding="utf-8"))
+        self.assertNotIn(" -p ", LOCAL_UNIT.read_text(encoding="utf-8"))
+
+    def test_the_local_unit_still_waits_for_its_key_and_both_credential_files(self) -> None:
+        text = LOCAL_UNIT.read_text(encoding="utf-8")
+        for path in (
+            "/etc/branchleft/safety-service/config.json",
+            "/etc/branchleft/content-safety/channel-signing.key",
+            "/etc/branchleft/arachnid/username",
+            "/etc/branchleft/arachnid/password",
+        ):
+            self.assertIn(f"ConditionPathExists={path}", text)
+
+    def test_the_answer_folder_is_a_small_tmpfs_the_group_enters_and_nothing_else_can(self) -> None:
+        text = render_as_ansible(MOUNT_TEMPLATE.read_text(encoding="utf-8"), local_vars())
+        self.assertIn("What=tmpfs", text)
+        self.assertIn("Where=/run/safety-answer", text)
+        self.assertIn(
+            f"Options=size=1m,nr_inodes=16,noexec,nosuid,nodev,mode=0750,uid=990,gid={ANSWER_GID}",
+            text,
+        )
+
+    def test_the_role_refuses_the_local_answer_with_a_host_listed_or_no_origin(self) -> None:
+        refusal = named(
+            "Refuse the local answer without the hash source's origin, or with a host listed"
+        )
+        self.assertIn(
+            "safety_service_hosts | length == 0",
+            str(cast("dict[str, object]", refusal["ansible.builtin.assert"])["that"]),
+        )
+        self.assertIn(
+            "safety_service_arachnid_base_url | length > 0",
+            str(cast("dict[str, object]", refusal["ansible.builtin.assert"])["that"]),
+        )
+
+    def test_the_unit_installed_is_the_local_one_only_while_the_switch_is_on(self) -> None:
+        install = named("Install the service unit, the local answer's while its switch is on")
+        src = str(args_of(install)["src"])
+        self.assertIn("safety_service_local_answer_enabled", src)
+        self.assertIn("safety_service_local_unit", src)
+
+    def test_the_answer_group_is_made_only_while_the_switch_is_on(self) -> None:
+        self.assertEqual(
+            named("Make the local answer's group")["when"],
+            "safety_service_local_answer_enabled | bool",
+        )
+
+    def test_the_mount_is_installed_and_removed_by_the_switch(self) -> None:
+        install = named("Install the local answer's folder mount while its switch is on")
+        self.assertIn("safety_service_local_answer_enabled | bool", str(install["when"]))
+        removal = named("Remove the local answer's folder mount when its switch is off")
+        self.assertEqual(removal["when"][0], "not (safety_service_local_answer_enabled | bool)")  # type: ignore[index]
 
 
 if __name__ == "__main__":
