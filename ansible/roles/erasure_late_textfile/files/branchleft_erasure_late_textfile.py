@@ -32,9 +32,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Final
 
-DEFAULT_OUTPUT: Final = (
-    "/var/lib/branchleft/backup-worker-exporter/branchleft_erasure_waiting.prom"
-)
+DEFAULT_OUTPUT: Final = "/var/lib/branchleft/backup-worker-exporter/branchleft_erasure_waiting.prom"
 DEFAULT_CONTAINER: Final = "control-plane-console-1"
 DOCKER: Final = "/usr/bin/docker"
 # The console's read, run from its working directory inside the container.
@@ -148,12 +146,14 @@ def render(report: Report, now: int) -> str:
     ]
     if report.oldest is not None:
         lines += [
-            "# HELP branchleft_erasure_oldest_requested_timestamp_seconds Unix time the oldest waiting request was made.",
+            "# HELP branchleft_erasure_oldest_requested_timestamp_seconds "
+            "Unix time of the oldest waiting request.",
             "# TYPE branchleft_erasure_oldest_requested_timestamp_seconds gauge",
             f"{OLDEST_NAME} {report.oldest}",
         ]
     lines += [
-        "# HELP branchleft_erasure_waiting_last_success_timestamp_seconds Unix time of the last good read.",
+        "# HELP branchleft_erasure_waiting_last_success_timestamp_seconds "
+        "Last good read, Unix time.",
         "# TYPE branchleft_erasure_waiting_last_success_timestamp_seconds gauge",
         f"{SUCCESS_NAME} {now}",
     ]
