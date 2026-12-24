@@ -165,12 +165,12 @@ It also enables the unit.
 
 With the container bind address set, it also writes these, and only then:
 
-| Path                                                                       | Owner | Mode                | What                               |
-| -------------------------------------------------------------------------- | ----- | ------------------- | ---------------------------------- |
-| `/etc/branchleft/broker-tunnel/trial-broker.nft`                           | root  | `0600`              | The rule file                      |
-| `/etc/systemd/system/branchleft-trial-broker-rule.service`                 | root  | `0644`              | The rule unit, enabled and started |
-| `/etc/systemd/system/branchleft-broker-tunnel.service.d/trial-broker.conf` | root  | `0644`              | The drop-in                        |
-| `/etc/systemd/system/nftables.service.d/branchleft-never-runs.conf`        | root  | `0644`              | Keeps nftables.service from running |
+| Path                                                                       | Owner | Mode   | What                                |
+| -------------------------------------------------------------------------- | ----- | ------ | ----------------------------------- |
+| `/etc/branchleft/broker-tunnel/trial-broker.nft`                           | root  | `0600` | The rule file                       |
+| `/etc/systemd/system/branchleft-trial-broker-rule.service`                 | root  | `0644` | The rule unit, enabled and started  |
+| `/etc/systemd/system/branchleft-broker-tunnel.service.d/trial-broker.conf` | root  | `0644` | The drop-in                         |
+| `/etc/systemd/system/nftables.service.d/branchleft-never-runs.conf`        | root  | `0644` | Keeps nftables.service from running |
 
 It also creates the Docker network `branchleft-trial-broker` (unless it exists and matches), and installs `nftables` behind that drop-in.
 
