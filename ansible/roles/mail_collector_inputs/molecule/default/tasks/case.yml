@@ -75,13 +75,15 @@
         quiet: true
       when: scenario_case.file is defined
   always:
-    - name: Remove what a case moved aside or linked
+    - name: Remove what a case moved aside, linked or changed
       ansible.builtin.file:
         path: '{{ item }}'
         state: absent
       loop:
         - '{{ scenario_sealed_password }}.aside'
         - '{{ scenario_sealed_url }}.aside'
+        - '{{ scenario_sealed_password }}'
+        - '{{ scenario_sealed_url }}'
         - '{{ scenario_credentials }}.real'
         - '{{ scenario_credentials }}'
 

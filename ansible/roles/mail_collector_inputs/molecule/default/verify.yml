@@ -7,28 +7,34 @@
   vars:
     scenario_listed: [{ slug: example-host }]
     scenario_cases:
+      # A sealed file is judged only while a host is listed: with none, nothing is made from it.
       - name: one sealed file missing is refused by name
         commands:
           - [mv, '{{ scenario_sealed_url }}', '{{ scenario_sealed_url }}.aside']
+        hosts: '{{ scenario_listed }}'
         expect: 'sealed-missing:collector-heartbeat-url'
       - name: both sealed files missing and no file is refused by both names
         commands:
           - [mv, '{{ scenario_sealed_url }}', '{{ scenario_sealed_url }}.aside']
           - [mv, '{{ scenario_sealed_password }}', '{{ scenario_sealed_password }}.aside']
           - [rm, -f, '{{ scenario_credentials }}']
+        hosts: '{{ scenario_listed }}'
         expect: 'sealed-missing:collector-smtp-password,collector-heartbeat-url'
       - name: a sealed link is refused
         commands:
           - [mv, '{{ scenario_sealed_password }}', '{{ scenario_sealed_password }}.aside']
           - [ln, -s, '{{ scenario_sealed_password }}.aside', '{{ scenario_sealed_password }}']
+        hosts: '{{ scenario_listed }}'
         expect: 'sealed-file:collector-smtp-password'
       - name: a group-readable sealed file is refused
         commands:
           - [chmod, '0640', '{{ scenario_sealed_password }}']
+        hosts: '{{ scenario_listed }}'
         expect: 'sealed-file:collector-smtp-password'
       - name: a sealed file with two lines is refused
         commands:
           - [sh, -c, 'echo second >> {{ scenario_sealed_password }}']
+        hosts: '{{ scenario_listed }}'
         expect: 'sealed-value:collector-smtp-password'
       - name: a sealed URL that is not the plain ping is refused
         commands:
@@ -36,6 +42,7 @@
             - -i
             - 's#.*#https://example.com/x#'
             - '{{ scenario_sealed_url }}'
+        hosts: '{{ scenario_listed }}'
         expect: 'sealed-value:collector-heartbeat-url'
       - name: a link in place of the credentials file is refused and not replaced
         commands:
