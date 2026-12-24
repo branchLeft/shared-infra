@@ -354,6 +354,22 @@ class RenderedFilesTests(unittest.TestCase):
         self.assertEqual(dict(pairs)["SAFETY_SERVICE_USER"], "921:922")
 
 
+class GaugeFileTests(unittest.TestCase):
+    """The gauge file is one .prom file in the gauge directory, which is not the state directory."""
+
+    def test_the_gauge_file_ends_in_prom_and_sits_in_the_gauge_directory(self) -> None:
+        file = str(role_vars()["safety_service_gauge_file"])
+        self.assertTrue(file.endswith(".prom"))
+        self.assertEqual(file.rsplit("/", 1)[0], role_vars()["safety_service_gauge_dir"])
+
+    def test_the_gauge_directory_is_outside_the_state_secrets_and_credential_directories(self) -> None:
+        gauge = str(role_vars()["safety_service_gauge_dir"])
+        for name in ("safety_service_state_dir", "safety_service_secrets_dir", "safety_service_credential_dir"):
+            other = str(role_vars()[name])
+            self.assertNotEqual(gauge, other, name)
+            self.assertFalse(gauge.startswith(other + "/"), name)
+
+
 class PinsTests(unittest.TestCase):
     """The names the role pins equal the names the roles beside it own."""
 
