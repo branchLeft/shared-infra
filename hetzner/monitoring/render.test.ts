@@ -259,7 +259,7 @@ describe('the rendered Prometheus config', () => {
   }
 
   // See render.test.comments.md, block 3.
-  const JOBS_WITHOUT_EXPECTED_UP: readonly string[] = ['release_watcher', 'tenant_image'];
+  const JOBS_WITHOUT_EXPECTED_UP: readonly string[] = ['release_watcher', 'release_held', 'tenant_image'];
 
   it('gives every scrape job an expected_up label, so HostOrServiceDown can see it, unless the job is named in the exemption list above', () => {
     const rendered = renderPrometheusConfig(sites);

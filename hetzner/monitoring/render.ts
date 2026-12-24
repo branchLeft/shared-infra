@@ -190,6 +190,9 @@ export const STALWART_METRICS_PASSWORD_FILE = '/etc/prometheus/mx1-metrics-passw
 export const RELEASE_WATCHER_HOST = 'raw.githubusercontent.com';
 export const RELEASE_WATCHER_METRICS_PATH =
   '/branchLeft/ghost-platform/state/release-watcher/release-watcher.prom';
+/** The held-release gauge promote-candidate writes to ghost-platform's state/release-held branch. */
+export const RELEASE_HELD_METRICS_PATH =
+  '/branchLeft/ghost-platform/state/release-held/release-held.prom';
 
 /** The newest attested tenant image, written by the same repository's image push, on its own state branch. */
 export const TENANT_IMAGE_METRICS_PATH =
@@ -456,6 +459,16 @@ export function renderPrometheusConfig(
     '    scrape_interval: 2m',
     '    scheme: https',
     `    metrics_path: ${TENANT_IMAGE_METRICS_PATH}`,
+    '    static_configs:',
+    `      - targets: ['${RELEASE_WATCHER_HOST}:443']`,
+    '        labels: {host: github}',
+    // The held-release gauge, read the same way as release-watcher.prom and
+    // with no expected_up label, for the same reason. It holds no series
+    // while nothing is held, so an empty file is a healthy target.
+    '  - job_name: release_held',
+    '    scrape_interval: 2m',
+    '    scheme: https',
+    `    metrics_path: ${RELEASE_HELD_METRICS_PATH}`,
     '    static_configs:',
     `      - targets: ['${RELEASE_WATCHER_HOST}:443']`,
     '        labels: {host: github}',
@@ -1880,6 +1893,20 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     // render.md#the-release-watcher-scrape-path. Warning, which Alertmanager
     // routes to the on-host mailbox: a stalled version watcher is an alert,
     // never a page, and its fix is a repository change the agents make.
+    '  - name: release-held',
+    '    rules:',
+    '      - alert: GhostReleaseHeld',
+    '        expr: ghost_platform_release_held_info == 1',
+    '        labels:',
+    '          severity: critical',
+    '        annotations:',
+    '          summary: "Ghost release {{ $labels.version }} was held back and is not rolling out."',
+    '          description: >-',
+    '            The release check refused {{ $labels.version }} (from {{ $labels.from_version }})',
+    '            at source {{ $labels.source }}, for: {{ $labels.reason }}. The old version keeps',
+    '            serving. The gauge is written by promote-candidate in ghost-platform to its',
+    '            state/release-held branch; it clears when a release replaces the held candidate.',
+    '            Alertmanager sends this once per held version (route GhostReleaseHeld).',
     '  - name: release-watcher',
     '    rules:',
     '      - alert: ReleaseWatcherStale',
@@ -2013,6 +2040,25 @@ export function renderAlertmanagerTemplate(
     '      group_wait: 0s',
     '      group_interval: 1m',
     '      repeat_interval: 1m',
+    // A held release is sent once per held version, not on the page and
+    // email repeat intervals: the group is the version, and it repeats only
+    // after a year. Both nodes stop the chain, so the generic critical nodes
+    // below never see it.
+    '    - matchers:',
+    '        - alertname = "GhostReleaseHeld"',
+    `      receiver: ${PAGE_RECEIVER_NAME}`,
+    "      group_by: ['alertname', 'version']",
+    '      group_wait: 10s',
+    '      group_interval: 1m',
+    '      repeat_interval: 8760h',
+    '      continue: true',
+    '    - matchers:',
+    '        - alertname = "GhostReleaseHeld"',
+    '      receiver: email',
+    "      group_by: ['alertname', 'version']",
+    '      group_wait: 30s',
+    '      group_interval: 1h',
+    '      repeat_interval: 8760h',
     // See render.comments.md, block 47.
     '    - matchers:',
     '        - severity = "critical"',
