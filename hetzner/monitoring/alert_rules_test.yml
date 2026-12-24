@@ -4200,3 +4200,22 @@ tests:
       - expr: ALERTS{alertname="SweegoReadingFailedOrStopped", alertstate="firing"}
         eval_time: 50m
         exp_samples: []
+
+  # SweegoNewsletterWaitOver28Days, the page: 2419200 seconds is exactly 28 days and is quiet; one
+  # second more pages. The seven-day warning fires on the same series from the 7-day mark.
+  - interval: 1m
+    input_series:
+      - series: 'mail_collector_sweego_newsletters_oldest_wait_seconds{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true"}'
+        values: '2419200x10 2419201x10 0x10'
+    promql_expr_test:
+      - expr: ALERTS{alertname="SweegoNewsletterWaitOver28Days", alertstate="firing"}
+        eval_time: 5m
+        exp_samples: []
+      - expr: ALERTS{alertname="SweegoNewsletterWaitOver28Days", alertstate="firing"}
+        eval_time: 15m
+        exp_samples:
+          - labels: 'ALERTS{alertname="SweegoNewsletterWaitOver28Days", alertstate="firing", severity="page", job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true"}'
+            value: 1
+      - expr: ALERTS{alertname="SweegoNewsletterWaitOver28Days", alertstate="firing"}
+        eval_time: 30m
+        exp_samples: []
