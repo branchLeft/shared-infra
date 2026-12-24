@@ -4072,15 +4072,15 @@ tests:
     input_series:
       - series: 'branchleft_tenant_mail_held{job="node", expected_up="true", instance="10.20.1.30:9100", host="app1", tenant="t-closed"}'
         values: '1x120'
-      - series: 'branchleft_tenant_public_open{job="node", instance="10.20.2.1:9100", host="edge-t", tenant="t-closed"}'
+      - series: 'branchleft_tenant_public_open{job="node", expected_up="true", instance="10.20.2.1:9100", host="edge-t", tenant="t-closed"}'
         values: '0x120'
       - series: 'branchleft_tenant_mail_held{job="node", expected_up="true", instance="10.20.1.30:9100", host="app1", tenant="t-open"}'
         values: '1x120'
-      - series: 'branchleft_tenant_public_open{job="node", instance="10.20.2.1:9100", host="edge-t", tenant="t-open"}'
+      - series: 'branchleft_tenant_public_open{job="node", expected_up="true", instance="10.20.2.1:9100", host="edge-t", tenant="t-open"}'
         values: '1x120'
       - series: 'branchleft_tenant_mail_held{job="node", expected_up="true", instance="10.20.1.30:9100", host="app1", tenant="t-notheld"}'
         values: '0x120'
-      - series: 'branchleft_tenant_public_open{job="node", instance="10.20.2.1:9100", host="edge-t", tenant="t-notheld"}'
+      - series: 'branchleft_tenant_public_open{job="node", expected_up="true", instance="10.20.2.1:9100", host="edge-t", tenant="t-notheld"}'
         values: '1x120'
     promql_expr_test:
       - expr: ALERTS{alertname="TenantMailHeldAndOpen", alertstate="firing"}
