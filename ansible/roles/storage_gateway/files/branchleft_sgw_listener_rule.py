@@ -36,6 +36,8 @@ MAX_PORT = 65535
 # fail2ban inserts its own jump at the top of INPUT whenever it starts; the jump to this
 # program's chain may sit below those and nothing else.
 FAIL2BAN_JUMP = re.compile(r"^-A INPUT .*-j f2b-[A-Za-z0-9_-]+$")
+# The admin port's source and port, both checked and normal, or None when the admin port is off.
+Admin = tuple[str, str]
 
 
 class Transient(Exception):  # noqa: N818 -- a signal to retry, not an error name
@@ -102,17 +104,36 @@ def normal(line: str) -> tuple[str, ...]:
     return tuple(out)
 
 
-def wanted_rules(source: str, host: str, port: str) -> tuple[tuple[str, ...], ...]:
-    """The chain's three rules, in order, in their normal form."""
-    return (
-        normal(f"-A {CHAIN} -s {host} -i lo -p tcp --dport {port} -j ACCEPT"),
-        normal(f"-A {CHAIN} -s {source} -p tcp --dport {port} -j ACCEPT"),
-        normal(f"-A {CHAIN} -p tcp --dport {port} -j DROP"),
-    )
+def chain_lines(
+    source: str, host: str, port: str, admin: Admin | None = None
+) -> list[str]:
+    """The chain's rules as `iptables` takes them: the tenant port's three, then, when admin is
+    on, the admin port's three. Every admin rule names the admin port alone, so the tenant rules
+    never see its traffic and the admin rules never see the tenant port's."""
+    lines = [
+        f"-A {CHAIN} -s {host} -i lo -p tcp --dport {port} -j ACCEPT",
+        f"-A {CHAIN} -s {source} -p tcp --dport {port} -j ACCEPT",
+        f"-A {CHAIN} -p tcp --dport {port} -j DROP",
+    ]
+    if admin is not None:
+        admin_source, admin_port = admin
+        lines += [
+            f"-A {CHAIN} -s {host} -i lo -p tcp --dport {admin_port} -j ACCEPT",
+            f"-A {CHAIN} -s {admin_source} -p tcp --dport {admin_port} -j ACCEPT",
+            f"-A {CHAIN} -p tcp --dport {admin_port} -j DROP",
+        ]
+    return lines
 
 
-def restore_text(source: str, host: str, port: str) -> str:
-    """The `iptables-restore --noflush` input that makes the chain exactly the three rules.
+def wanted_rules(
+    source: str, host: str, port: str, admin: Admin | None = None
+) -> tuple[tuple[str, ...], ...]:
+    """The chain's rules, in order, in their normal form."""
+    return tuple(normal(line) for line in chain_lines(source, host, port, admin))
+
+
+def restore_text(source: str, host: str, port: str, admin: Admin | None = None) -> str:
+    """The `iptables-restore --noflush` input that makes the chain exactly the wanted rules.
 
     The chain is declared (so it exists whether or not it did), emptied and refilled inside
     one transaction, and no other chain of the table is named.
@@ -121,9 +142,7 @@ def restore_text(source: str, host: str, port: str) -> str:
         "*filter",
         f":{CHAIN} - [0:0]",
         f"-F {CHAIN}",
-        f"-A {CHAIN} -s {host} -i lo -p tcp --dport {port} -j ACCEPT",
-        f"-A {CHAIN} -s {source} -p tcp --dport {port} -j ACCEPT",
-        f"-A {CHAIN} -p tcp --dport {port} -j DROP",
+        *chain_lines(source, host, port, admin),
         # standards-allow-next-line DB-1 COMMIT ends an iptables-restore transaction and is not SQL
         "COMMIT",
     ]
@@ -218,35 +237,39 @@ def jump_place(live: Live) -> int | None:
     return place
 
 
-def chain_is_right(live: Live, source: str, host: str, port: str) -> bool:
-    """Whether the chain exists and holds exactly the three rules, in order."""
-    return live.chain_declared and live.chain_rules == wanted_rules(source, host, port)
+def chain_is_right(
+    live: Live, source: str, host: str, port: str, admin: Admin | None = None
+) -> bool:
+    """Whether the chain exists and holds exactly the wanted rules, in order."""
+    return live.chain_declared and live.chain_rules == wanted_rules(source, host, port, admin)
 
 
-def differences(live: Live, source: str, host: str, port: str) -> list[str]:
+def differences(
+    live: Live, source: str, host: str, port: str, admin: Admin | None = None
+) -> list[str]:
     """Lines that say what a run would change; empty when everything is in place."""
-    wanted = wanted_rules(source, host, port)
+    wanted = wanted_rules(source, host, port, admin)
     found: list[str] = []
     if not live.chain_declared:
         found.append(f"+ chain {CHAIN}")
     found.extend(f"- {' '.join(rule)}" for rule in live.chain_rules if rule not in wanted)
     found.extend(f"+ {' '.join(rule)}" for rule in wanted if rule not in live.chain_rules)
-    if not found and not chain_is_right(live, source, host, port):
-        # The same three rules in the wrong order: the drop would sit above an accept.
+    if not found and not chain_is_right(live, source, host, port, admin):
+        # The same rules in the wrong order: a drop would sit above an accept.
         found.append(f"~ the rules of {CHAIN} are not in order: accepts first, drop last")
     if jump_place(live) is None:
         found.append(f"+ {jump_line()}")
     return found
 
 
-def load_chain(source: str, host: str, port: str) -> None:
-    """Make the chain exactly the three rules, in one transaction.
+def load_chain(source: str, host: str, port: str, admin: Admin | None = None) -> None:
+    """Make the chain exactly the wanted rules, in one transaction.
 
     Raises:
         Transient: the restore did not run to completion or exited non-zero.
     """
     argv = ["iptables-restore", "--noflush", "-w", LOCK_WAIT_SECONDS]
-    loaded = run(argv, restore_text(source, host, port))
+    loaded = run(argv, restore_text(source, host, port, admin))
     if loaded is None:
         raise Transient(
             1, f"{PREFIX}: could not load {CHAIN}: {' '.join(argv)} did not run to completion"
@@ -276,18 +299,18 @@ def insert_jump() -> None:
         )
 
 
-def apply_once(source: str, host: str, port: str) -> None:
+def apply_once(source: str, host: str, port: str, admin: Admin | None = None) -> None:
     """Make the chain and the jump what they should be, once.
 
     Raises:
         Transient: a command failed in a way a later attempt may not.
     """
     live = read_live()
-    if not chain_is_right(live, source, host, port):
-        load_chain(source, host, port)
+    if not chain_is_right(live, source, host, port, admin):
+        load_chain(source, host, port, admin)
     if jump_place(live) is None:
         insert_jump()
-    left = differences(read_live(), source, host, port)
+    left = differences(read_live(), source, host, port, admin)
     if left:
         die(
             f"{PREFIX}: the table still differs after the load:",
@@ -295,14 +318,22 @@ def apply_once(source: str, host: str, port: str) -> None:
         )
 
 
-def ensure(source: str, host: str, port: str, *, check_only: bool, retry_delay: int) -> int:
+def ensure(
+    source: str,
+    host: str,
+    port: str,
+    *,
+    check_only: bool,
+    retry_delay: int,
+    admin: Admin | None = None,
+) -> int:
     """Make the chain and the jump what they should be, or only say what would change."""
     for tool in ("iptables", "iptables-restore"):
         if shutil.which(tool) is None:
             die(f"{PREFIX}: {tool} is not installed: apply the host_baseline role first")
     if check_only:
         try:
-            found = differences(read_live(), source, host, port)
+            found = differences(read_live(), source, host, port, admin)
         except Transient as failure:
             die(*failure.lines, status=failure.status)
         for line in found:
@@ -313,7 +344,7 @@ def ensure(source: str, host: str, port: str, *, check_only: bool, retry_delay: 
 
     for attempt in range(1, ATTEMPTS + 1):
         try:
-            apply_once(source, host, port)
+            apply_once(source, host, port, admin)
         except Transient as failure:
             if attempt == ATTEMPTS:
                 die(
@@ -345,6 +376,16 @@ def main() -> None:
     )
     parser.add_argument("--port", required=True, help="the gateway's TCP port")
     parser.add_argument(
+        "--admin-source",
+        default=None,
+        help="the one source address admitted to the admin port (give with --admin-port)",
+    )
+    parser.add_argument(
+        "--admin-port",
+        default=None,
+        help="the admin listener's TCP port (give with --admin-source)",
+    )
+    parser.add_argument(
         "--check",
         action="store_true",
         help="change nothing; print the difference and exit 3 if there is one",
@@ -365,7 +406,31 @@ def main() -> None:
             f"{MAX_RETRY_DELAY_SECONDS}",
             status=2,
         )
-    sys.exit(ensure(source, host, port, check_only=arguments.check, retry_delay=int(delay)))
+    admin: Admin | None = None
+    if (arguments.admin_source is None) != (arguments.admin_port is None):
+        die(f"{PREFIX}: --admin-source and --admin-port are given together or not at all", status=2)
+    if arguments.admin_source is not None and arguments.admin_port is not None:
+        admin_source = single_address(arguments.admin_source, "--admin-source")
+        admin_port = unprivileged_port(arguments.admin_port, "--admin-port")
+        if admin_port == port:
+            die(f"{PREFIX}: --admin-port is the tenant port {port}; they must differ", status=2)
+        if admin_source == source:
+            die(
+                f"{PREFIX}: --admin-source is the tenant client {source}; the tenant client "
+                "may not reach the admin port",
+                status=2,
+            )
+        admin = (admin_source, admin_port)
+    sys.exit(
+        ensure(
+            source,
+            host,
+            port,
+            check_only=arguments.check,
+            retry_delay=int(delay),
+            admin=admin,
+        )
+    )
 
 
 if __name__ == "__main__":

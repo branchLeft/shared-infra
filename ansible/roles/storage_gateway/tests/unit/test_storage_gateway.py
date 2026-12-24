@@ -10,7 +10,10 @@ these tests guard above all is that the tenant port is reachable from one privat
 nowhere else, and that the probe reports it when that stops being true.
 """
 
+import ast
+import base64
 import contextlib
+import hashlib
 import io
 import json
 import re
@@ -22,6 +25,7 @@ from typing import cast
 import jinja2
 import storage_gateway_probe as probe
 from ansible.plugins.filter.core import FilterModule
+from ansible.plugins.test.core import TestModule
 from ruamel.yaml import YAML
 
 ROLE = Path(__file__).resolve().parents[2]
@@ -58,6 +62,11 @@ GATEWAY_ENV_NAMES = {
     "STORAGE_GATEWAY_WRITE_SWITCHES_FILE",
     "STORAGE_GATEWAY_MASTER_SECRET_FILE",
     "STORAGE_GATEWAY_MAX_CONCURRENT_UPLOADS",
+    "STORAGE_GATEWAY_ADMIN_KEYS_FILE",
+    "STORAGE_GATEWAY_ADMIN_LISTEN_HOST",
+    "STORAGE_GATEWAY_ADMIN_LISTEN_PORT",
+    "STORAGE_GATEWAY_ADMIN_ALLOW_NON_LOOPBACK",
+    "STORAGE_GATEWAY_ADMIN_ERASURE_CALLER_ABSENT",
 }
 REQUIRED_GATEWAY_ENV_NAMES = {
     "STORAGE_GATEWAY_REGION",
@@ -123,13 +132,36 @@ def render(text: str, variables: Mapping[str, object] | None = None) -> str:
     """Render a Jinja string with the role's vars, defaults and any extra values."""
     merged: dict[str, object] = {**role_defaults(), **role_vars(), **(variables or {})}
     # Ansible text, unit files and environment files, never HTML, so there is nothing to escape.
-    environment = jinja2.Environment(  # noqa: S701
-        undefined=jinja2.StrictUndefined, keep_trailing_newline=True
-    )
-    environment.filters.update(FilterModule().filters())
+    environment = expression_environment()
     for _ in range(5):
         merged = {key: _render_value(environment, value, merged) for key, value in merged.items()}
     return environment.from_string(text).render(**merged)
+
+
+def expression_environment() -> jinja2.Environment:
+    """A Jinja environment with Ansible's filters and tests, as a play renders templates.
+
+    Ansible renders with trim_blocks on, so a block tag on its own line leaves no blank line.
+    """
+    environment = jinja2.Environment(  # noqa: S701
+        undefined=jinja2.StrictUndefined, keep_trailing_newline=True, trim_blocks=True
+    )
+    environment.filters.update(FilterModule().filters())
+    environment.tests.update(TestModule().tests())
+    return environment
+
+
+def evaluate(text: str, overrides: Mapping[str, object] | None = None) -> str:
+    """Render one Jinja expression or `{{ }}` string against the role's values, unstripped."""
+    scope: dict[str, object] = {**role_defaults(), **role_vars(), **inputs(), **(overrides or {})}
+    return expression_environment().from_string(text).render(**scope)
+
+
+def task_named(name: str) -> dict[str, object]:
+    """Return the one task of the role's main task file with this name."""
+    found = [task for task in tasks() if task["name"] == name]
+    assert len(found) == 1, name  # noqa: S101 - a test helper
+    return found[0]
 
 
 def _render_value(
@@ -149,6 +181,8 @@ def inputs() -> dict[str, object]:
         "storage_gateway_private_address": PRIVATE,
         "storage_gateway_uid": "997",
         "storage_gateway_gid": "996",
+        # Set by a task on a host, from the admin inputs; off here, as a host with none given.
+        "storage_gateway_admin_on": False,
     }
 
 
@@ -307,32 +341,48 @@ class RuleTest(unittest.TestCase):
         self.assertIn("Before=storage-gateway.service", text)
         self.assertNotIn("ExecStop=", text)
 
-    def test_every_call_of_the_rule_program_in_the_tasks_names_all_three_required_arguments(
+    def test_every_call_of_the_rule_program_in_the_tasks_uses_the_one_argument_list(
         self,
     ) -> None:
-        """A check call without `--self-address` exits 2 and fails the run on a host."""
-        dest = "{{ storage_gateway_rule_program_dest }}"
+        """A check call without `--self-address` exits 2 and fails the run on a host.
+
+        The two calls take one argument list, built once. The list names all three required
+        arguments, and the admin pair only when the admin listener is on.
+        """
         calls = []
         for task in tasks("_listener_rule.yml"):
             command = task.get("ansible.builtin.command")
-            if isinstance(command, dict) and command["argv"][0] == dest:
-                calls.append((str(task["name"]), [str(word) for word in command["argv"]]))
+            if isinstance(command, dict) and "--check" in str(command["argv"]):
+                calls.append((str(task["name"]), command["argv"]))
         self.assertEqual(len(calls), 2, calls)
         for name, argv in calls:
             with self.subTest(name):
-                self.assertEqual(
-                    argv,
-                    [
-                        dest,
-                        "--allow-source",
-                        "{{ storage_gateway_client_address }}",
-                        "--self-address",
-                        "{{ storage_gateway_private_address }}",
-                        "--port",
-                        "{{ storage_gateway_port }}",
-                        "--check",
-                    ],
-                )
+                self.assertEqual(argv, "{{ storage_gateway_rule_args + ['--check'] }}")
+        built = next(
+            task
+            for task in tasks("_listener_rule.yml")
+            if task["name"] == "Build the rule program's arguments"
+        )
+        expression = str(cast("dict[str, object]", built["ansible.builtin.set_fact"])[
+            "storage_gateway_rule_args"
+        ])
+        dest = str(role_vars()["storage_gateway_rule_program_dest"])
+        off = ast.literal_eval(evaluate(expression, {"storage_gateway_admin_on": False}))
+        self.assertEqual(
+            off,
+            [
+                dest,
+                "--allow-source",
+                "10.20.1.201",
+                "--self-address",
+                PRIVATE,
+                "--port",
+                "8443",
+            ],
+        )
+        on = ast.literal_eval(evaluate(expression, {"storage_gateway_admin_on": True}))
+        self.assertEqual(on[: len(off)], off)
+        self.assertEqual(on[len(off) :], ["--admin-source", "10.20.1.50", "--admin-port", "8444"])
 
     def test_the_client_is_the_app_host_and_is_not_the_gateway_host(self) -> None:
         plan = ADDRESS_PLAN_TS.read_text(encoding="utf-8")
@@ -447,6 +497,9 @@ class InterfaceTest(unittest.TestCase):
                 "storage_gateway_upstream_endpoint",
                 "storage_gateway_region",
                 "storage_gateway_max_concurrent_uploads",
+                "storage_gateway_admin_controller_public_key",
+                "storage_gateway_admin_erasure_public_key",
+                "storage_gateway_admin_erasure_caller_absent",
             },
         )
 
@@ -533,7 +586,7 @@ class TasksTest(unittest.TestCase):
             if self.module(task) == "command":
                 with self.subTest(task["name"]):
                     arguments = cast("dict[str, object]", task["ansible.builtin.command"])
-                    self.assertIsInstance(arguments["argv"], list)
+                    self.assertIsInstance(arguments["argv"], (list, str))
                     self.assertIn("changed_when", task)
 
     def test_every_input_is_refused_before_the_first_task_that_changes_anything(self) -> None:
@@ -621,6 +674,228 @@ class TasksTest(unittest.TestCase):
         self.assertNotIn("ansible.posix.mount", text)
         self.assertFalse((ROLE / "tasks" / "_spool.yml").exists())
         self.assertNotIn("volume", json.dumps(role_vars()).lower())
+
+
+CONTROLLER_KEY = base64.b64encode(bytes(range(32))).decode("ascii")
+ERASURE_KEY = base64.b64encode(bytes(range(1, 33))).decode("ascii")
+N_SHAPE = "Refuse an admin key that is not a base64 Ed25519 public key, or a switch that is not a boolean"
+N_NO_CONTROLLER = "Refuse the erasure key or the caller-absent switch without the controller key"
+N_NEITHER = "Refuse a controller key given with neither the erasure key nor the caller-absent switch"
+N_BOTH = "Refuse the erasure key given together with the caller-absent switch"
+N_EQUAL = "Refuse the two admin callers' keys being equal"
+
+
+def admin_overrides(controller: str, erasure: str, absent: object) -> dict[str, object]:
+    """The three admin inputs as a host would be given them."""
+    return {
+        "storage_gateway_admin_controller_public_key": controller,
+        "storage_gateway_admin_erasure_public_key": erasure,
+        "storage_gateway_admin_erasure_caller_absent": absent,
+    }
+
+
+def failing_admin_refusals(controller: str, erasure: str, absent: object) -> list[str]:
+    """The names of the admin refusals whose conditions fail for these inputs."""
+    refusals = [
+        task
+        for task in tasks()
+        if str(task["name"]).startswith("Refuse") and "admin" in json.dumps(task)
+    ]
+    failing: list[str] = []
+    for task in refusals:
+        arguments = cast("dict[str, object]", task["ansible.builtin.assert"])
+        for expression in cast("list[str]", arguments["that"]):
+            result = evaluate("{{ " + expression + " }}", admin_overrides(controller, erasure, absent))
+            if result.strip() != "True":
+                failing.append(str(task["name"]))
+                break
+    return failing
+
+
+class AdminTest(unittest.TestCase):
+    """The admin listener is off unless the controller's key comes with exactly one more input."""
+
+    def test_the_five_admin_refusals_are_in_the_task_file(self) -> None:
+        refusals = [t for t in tasks() if str(t["name"]).startswith("Refuse") and "admin" in json.dumps(t)]
+        self.assertEqual(len(refusals), 5)
+        self.assertEqual(
+            {str(t["name"]) for t in refusals},
+            {N_SHAPE, N_NO_CONTROLLER, N_NEITHER, N_BOTH, N_EQUAL},
+        )
+
+    def test_the_admin_is_off_with_no_inputs_given(self) -> None:
+        expression = str(
+            cast("dict[str, object]", task_named("Note whether the admin listener is served")[
+                "ansible.builtin.set_fact"
+            ])["storage_gateway_admin_on"]
+        )
+        self.assertEqual(evaluate(expression).strip(), "False")
+        self.assertEqual(failing_admin_refusals("", "", False), [])
+
+    def test_the_admin_is_on_with_the_controller_and_exactly_one_more(self) -> None:
+        expression = str(
+            cast("dict[str, object]", task_named("Note whether the admin listener is served")[
+                "ansible.builtin.set_fact"
+            ])["storage_gateway_admin_on"]
+        )
+        for controller, erasure, absent, want in (
+            (CONTROLLER_KEY, ERASURE_KEY, False, "True"),
+            (CONTROLLER_KEY, "", True, "True"),
+            (CONTROLLER_KEY, "", False, "False"),
+            ("", "", False, "False"),
+        ):
+            with self.subTest(controller=bool(controller), erasure=bool(erasure), absent=absent):
+                self.assertEqual(
+                    evaluate(expression, admin_overrides(controller, erasure, absent)).strip(), want
+                )
+
+    def test_the_valid_combinations_pass_every_refusal(self) -> None:
+        for controller, erasure, absent in (
+            (CONTROLLER_KEY, ERASURE_KEY, False),
+            (CONTROLLER_KEY, "", True),
+            ("", "", False),
+        ):
+            with self.subTest(erasure=bool(erasure), absent=absent):
+                self.assertEqual(failing_admin_refusals(controller, erasure, absent), [])
+
+    def test_each_refused_combination_is_refused_by_the_named_check(self) -> None:
+        cases = (
+            (CONTROLLER_KEY, "", False, N_NEITHER, "controller key with neither"),
+            ("", ERASURE_KEY, False, N_NO_CONTROLLER, "erasure key without controller"),
+            ("", "", True, N_NO_CONTROLLER, "caller-absent without controller"),
+            (CONTROLLER_KEY, ERASURE_KEY, True, N_BOTH, "erasure key and caller-absent"),
+            (CONTROLLER_KEY, CONTROLLER_KEY, False, N_EQUAL, "equal keys"),
+            ("not-a-key", ERASURE_KEY, False, N_SHAPE, "controller not base64"),
+            (CONTROLLER_KEY[:-1], ERASURE_KEY, False, N_SHAPE, "controller 43 characters"),
+            (CONTROLLER_KEY + "A", ERASURE_KEY, False, N_SHAPE, "controller 45 characters"),
+            (CONTROLLER_KEY[:-1] + "\n", ERASURE_KEY, False, N_SHAPE, "trailing line break"),
+            (CONTROLLER_KEY, ERASURE_KEY, "yes", N_SHAPE, "caller-absent not a boolean"),
+        )
+        for controller, erasure, absent, named, label in cases:
+            with self.subTest(label):
+                self.assertIn(named, failing_admin_refusals(controller, erasure, absent))
+
+    def test_the_key_pattern_takes_44_characters_for_32_bytes_only(self) -> None:
+        pattern = str(role_vars()["storage_gateway_admin_key_pattern"])
+        self.assertIsNotNone(re.match(pattern, CONTROLLER_KEY))
+        for bad in (CONTROLLER_KEY[:-1], CONTROLLER_KEY + "A", CONTROLLER_KEY + "\n", CONTROLLER_KEY[:-1] + "-", "=" * 44):
+            with self.subTest(bad):
+                self.assertIsNone(re.match(pattern, bad))
+
+    def test_the_callers_file_holds_exactly_the_keys_given_as_json(self) -> None:
+        expression = str(
+            cast("dict[str, object]", task_named("Build the admin callers' keys file text from the public keys given")[
+                "ansible.builtin.set_fact"
+            ])["storage_gateway_admin_callers_text"]
+        )
+        both = evaluate(expression, admin_overrides(CONTROLLER_KEY, ERASURE_KEY, False))
+        self.assertEqual(
+            json.loads(both), {"provisioning-controller": CONTROLLER_KEY, "erasure-job": ERASURE_KEY}
+        )
+        alone = evaluate(expression, admin_overrides(CONTROLLER_KEY, "", True))
+        self.assertEqual(json.loads(alone), {"provisioning-controller": CONTROLLER_KEY})
+        self.assertNotIn("\n", both)
+
+    def test_the_digest_is_the_sha256_of_the_exact_bytes_written(self) -> None:
+        text_expression = str(
+            cast("dict[str, object]", task_named("Build the admin callers' keys file text from the public keys given")[
+                "ansible.builtin.set_fact"
+            ])["storage_gateway_admin_callers_text"]
+        )
+        text = evaluate(text_expression, admin_overrides(CONTROLLER_KEY, ERASURE_KEY, False))
+        digest_expression = str(
+            cast("dict[str, object]", task_named("Take the digest of the admin callers' keys file text")[
+                "ansible.builtin.set_fact"
+            ])["storage_gateway_admin_callers_digest"]
+        )
+        digest = evaluate(digest_expression, {"storage_gateway_admin_callers_text": text}).strip()
+        self.assertEqual(digest, hashlib.sha256(text.encode("utf-8")).hexdigest())
+        written = evaluate(
+            str(cast("dict[str, object]", task_named("Write the admin callers' keys file")["ansible.builtin.copy"])["content"]),
+            {"storage_gateway_admin_callers_text": text},
+        )
+        self.assertEqual(written, text)
+        self.assertEqual(hashlib.sha256(written.encode("utf-8")).hexdigest(), digest)
+
+    def test_the_files_are_root_read_only_and_written_only_when_on(self) -> None:
+        for name, dest in (
+            ("Write the admin callers' keys file", "storage_gateway_admin_keys_file"),
+            ("Write its SHA-256 digest beside the admin callers' keys file", "storage_gateway_admin_digest_file"),
+        ):
+            with self.subTest(name):
+                task = task_named(name)
+                arguments = cast("dict[str, object]", task["ansible.builtin.copy"])
+                self.assertEqual(arguments["dest"], "{{ " + dest + " }}")
+                self.assertEqual(arguments["mode"], "0444")
+                self.assertEqual(arguments["owner"], "root")
+                self.assertEqual(arguments["group"], "root")
+                self.assertIn("storage_gateway_admin_on | bool", json.dumps(task["when"]))
+                self.assertIn("Restart the storage gateway", task["notify"])
+
+    def test_both_files_are_removed_when_the_admin_is_off(self) -> None:
+        task = task_named("Remove the admin callers' keys file and its digest when the admin listener is off")
+        arguments = cast("dict[str, object]", task["ansible.builtin.file"])
+        self.assertEqual(arguments["state"], "absent")
+        self.assertEqual(
+            task["loop"],
+            ["{{ storage_gateway_admin_keys_file }}", "{{ storage_gateway_admin_digest_file }}"],
+        )
+        self.assertEqual(task["when"], "not (storage_gateway_admin_on | bool)")
+
+    def test_both_files_are_in_the_keys_directory_the_container_already_mounts(self) -> None:
+        vars_ = role_vars()
+        self.assertEqual(str(vars_["storage_gateway_admin_keys_file"]).rsplit("/", 1)[0], KEYS_DIR)
+        self.assertEqual(str(vars_["storage_gateway_admin_digest_file"]).rsplit("/", 1)[0], KEYS_DIR)
+
+    def test_the_admin_source_is_ops1_as_the_address_plan_holds_it(self) -> None:
+        plan = ADDRESS_PLAN_TS.read_text(encoding="utf-8")
+        ops1 = re.search(r"HOST_IPS = \{[^}]*ops1: '([0-9.]+)'", plan)
+        self.assertIsNotNone(ops1)
+        assert ops1 is not None  # noqa: S101 - narrows the type
+        self.assertEqual(role_vars()["storage_gateway_admin_source"], ops1.group(1))
+        self.assertNotEqual(ops1.group(1), PRIVATE)
+
+    def test_the_gateway_environment_is_unchanged_when_the_admin_is_off(self) -> None:
+        text = render(CONTAINER_ENV_TEMPLATE.read_text(encoding="utf-8"), inputs())
+        self.assertNotIn("ADMIN", text)
+        self.assertTrue(text.endswith("STORAGE_GATEWAY_MAX_CONCURRENT_UPLOADS=8\n"))
+        self.assertNotIn("\n\n", text)
+
+    def test_the_gateway_environment_names_the_admin_when_on(self) -> None:
+        text = render(
+            CONTAINER_ENV_TEMPLATE.read_text(encoding="utf-8"),
+            {**inputs(), "storage_gateway_admin_on": True},
+        )
+        values = EnvironmentTest.values(text)
+        self.assertEqual(values["STORAGE_GATEWAY_ADMIN_KEYS_FILE"], role_vars()["storage_gateway_admin_keys_file"])
+        self.assertEqual(values["STORAGE_GATEWAY_ADMIN_LISTEN_HOST"], PRIVATE)
+        self.assertEqual(values["STORAGE_GATEWAY_ADMIN_LISTEN_PORT"], "8444")
+        self.assertEqual(values["STORAGE_GATEWAY_ADMIN_ALLOW_NON_LOOPBACK"], "true")
+        self.assertNotIn("STORAGE_GATEWAY_ADMIN_ERASURE_CALLER_ABSENT", values)
+        self.assertTrue(set(env_names(text)) <= GATEWAY_ENV_NAMES)
+        self.assertNotIn("\n\n", text)
+
+    def test_the_caller_absent_setting_is_named_only_when_it_is_true(self) -> None:
+        on = render(
+            CONTAINER_ENV_TEMPLATE.read_text(encoding="utf-8"),
+            {**inputs(), "storage_gateway_admin_on": True, "storage_gateway_admin_erasure_caller_absent": True},
+        )
+        self.assertEqual(EnvironmentTest.values(on)["STORAGE_GATEWAY_ADMIN_ERASURE_CALLER_ABSENT"], "true")
+        off = render(
+            CONTAINER_ENV_TEMPLATE.read_text(encoding="utf-8"),
+            {**inputs(), "storage_gateway_admin_on": True, "storage_gateway_admin_erasure_caller_absent": False},
+        )
+        self.assertNotIn("STORAGE_GATEWAY_ADMIN_ERASURE_CALLER_ABSENT", off)
+
+    def test_the_rule_unit_passes_the_admin_pair_only_when_on(self) -> None:
+        want = " --admin-source 10.20.1.50 --admin-port 8444"
+        on = render(RULE_UNIT_TEMPLATE.read_text(encoding="utf-8"), {**inputs(), "storage_gateway_admin_on": True})
+        execs = [line for line in on.splitlines() if line.startswith(("ExecStart=", "ExecReload="))]
+        self.assertEqual(len(execs), 2)
+        for line in execs:
+            self.assertTrue(line.endswith(want), line)
+        off = render(RULE_UNIT_TEMPLATE.read_text(encoding="utf-8"), inputs())
+        self.assertNotIn("--admin", off)
 
 
 class ProbeTest(unittest.TestCase):

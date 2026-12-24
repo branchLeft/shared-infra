@@ -32,15 +32,16 @@ The role:
    refuses such a file and a unit that can never start is worse than a run that says so.
 7. Installs the tenant port's input rule and its boot unit, before the gateway unit.
 8. Writes the two environment files of paths and public values, and installs the gateway's unit, the
-   probe program, and the probe's service and timer.
+   probe program, and the probe's service and timer. When the admin listener is on, it also writes
+   the admin callers' keys file and its digest; when off, it removes both (see "The admin listener").
 9. Holds the gateway enabled and started when all five files are there, and disabled and stopped
    otherwise. It holds the probe's timer enabled and started always.
 
 The role does not make the server or the firewall (Pulumi, `hetzner/tenants.ts`, behind
 its enable flag, and a spend that is the owner's), does not place the master secret, the storage key
 or the TLS key (the owner does, and no role handles a value), does not make the TLS certificate, does
-not pull the image ahead of the first start (Docker pulls it by digest when the unit first runs), and
-does not serve the gateway's admin interface (see the named limits).
+not pull the image ahead of the first start (Docker pulls it by digest when the unit first runs). It
+serves the gateway's admin interface only when its callers' keys are given (see "The admin listener").
 
 ## Private network only, and TLS
 
@@ -85,6 +86,41 @@ the decided per-tenant upload ceiling, 128 MiB
 Decision 1, "Body size"), not to the gateway's code maximum: eight slots of 128 MiB are 1 GiB, on
 the 40 GB local disk of the single CX23 that is this host. Raising a tenant's ceiling above 128 MiB,
 or the slots above 8, is a change that rechecks that figure first (a unit test holds it).
+
+## The admin listener
+
+The gateway's admin interface mints and revokes tenant credentials. The role serves it only when
+both the controller's public key and the erasure job's are given, or the controller's alone with
+the caller-absent switch. Off by default, the role renders today's files and rules exactly.
+
+| Input                                        | Default | Meaning                                                              |
+| -------------------------------------------- | ------- | -------------------------------------------------------------------- |
+| `storage_gateway_admin_controller_public_key` | `''`    | The provisioning controller's Ed25519 public key (base64, 44 chars) |
+| `storage_gateway_admin_erasure_public_key`    | `''`    | The erasure job's public key; different from the controller's       |
+| `storage_gateway_admin_erasure_caller_absent` | `false` | `true` when the erasure job is not a caller (no erasure key)        |
+
+The keys are public values, not secrets. Refused before any change: a key that is not 44 base64
+characters for 32 bytes; a switch that is not a boolean; the controller's key given with neither the
+erasure key nor the switch; the erasure key given with the switch; the erasure key or the switch
+with no controller key; and two equal keys.
+
+When on, the role writes `admin-callers.json` and `admin-callers.json.sha256` into the keys
+directory, root's and `0444`. The JSON holds the callers' keys (`provisioning-controller`, and
+`erasure-job` unless the switch is true), written as JSON with no added line break, and the digest
+is the SHA-256 of those exact bytes. The directory is already mounted read-only, so no mount is
+added. A change restarts the gateway. When off, the role removes both files. The gateway's
+environment names the keys file, the listen host (the private address), the port `8444`, and
+`STORAGE_GATEWAY_ADMIN_ALLOW_NON_LOOPBACK=true`. With the switch true it also names
+`STORAGE_GATEWAY_ADMIN_ERASURE_CALLER_ABSENT=true`; otherwise that name is not written.
+
+The admin port is on the same private address as the tenant port, and the rule admits the
+operations host (`10.20.1.50`, `HOST_IPS.ops1`) and the host itself to it, and drops every other
+source. The gateway serves it over the same TLS as the tenant port.
+
+**Only an image built with `STORAGE_GATEWAY_ADMIN_ERASURE_CALLER_ABSENT` reads it.** An older image
+refuses to start when the admin listener is on without both keys, so turning on the switch needs an
+image that knows it. **Erasure needs its own key before any customer's media is stored:** with the
+switch, no erasure caller is admitted, so an erasure cannot be authorised until its key is given.
 
 ## Requirements
 
@@ -208,9 +244,12 @@ owner's placement of the five files.
 
 ## Named limits
 
-- **The admin interface is not served.** The gateway's admin listener, which mints and revokes
-  tenant credentials, stays off. Wiring it, and the provisioning controller's route to it, is a
-  later change; until then no tenant credential can be minted through this host.
+- **The admin interface is served only when its callers' keys are given.** It is off by default, and
+  see "The admin listener" for what turns it on. The provisioning controller's route to it is not
+  built by this role, and the operations host is the only source the rule admits to it.
+- **The admin listener's keys are tested, not proven against a live caller.** The Molecule scenario
+  checks the port's reachability, the two files and their digest, and the gateway's environment; it
+  does not run a signed admin request, which the gateway's own tests cover.
 - **The probe reads sockets and addresses, not firewall rules.** The rule's behaviour is proven by
   the Molecule connections; the probe is the second line.
 - **The probe's up check does not verify the certificate.** It asks the host's own private address

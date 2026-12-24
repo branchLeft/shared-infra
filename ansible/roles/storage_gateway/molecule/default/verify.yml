@@ -88,7 +88,54 @@
           - "'STORAGE_GATEWAY_TLS_CERT_FILE=' ~ scenario_tls_cert_file in container_lines"
           - "'STORAGE_GATEWAY_SPOOL_DIR=' ~ scenario_spool_dir in container_lines"
           - "'STORAGE_GATEWAY_STORE_ANCHOR_PATH=' ~ scenario_anchor_dir ~ '/generation' in container_lines"
+          - "'STORAGE_GATEWAY_ADMIN_KEYS_FILE=' ~ scenario_admin_keys_file in container_lines"
+          - "'STORAGE_GATEWAY_ADMIN_LISTEN_HOST=' ~ scenario_private_address in container_lines"
+          - "'STORAGE_GATEWAY_ADMIN_LISTEN_PORT=8444' in container_lines"
+          - "'STORAGE_GATEWAY_ADMIN_ALLOW_NON_LOOPBACK=true' in container_lines"
+          - "'STORAGE_GATEWAY_ADMIN_ERASURE_CALLER_ABSENT=true' not in container_lines"
           - container_lines | select('search', '0[.]0[.]0[.]0') | list | length == 0
+        quiet: true
+
+    # The admin callers' keys file and its digest: root's, read-only to all, the digest the SHA-256 of
+    # the file's exact bytes (the gateway refuses a mismatch), and the keys the two given. The copy
+    # adds no line break to either, so a digest over the text the role wrote is over the file.
+    - name: Look at the admin callers' keys file and its digest
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        follow: false
+        get_mime: false
+        get_attributes: false
+        checksum_algorithm: sha256
+      loop:
+        - '{{ scenario_admin_keys_file }}'
+        - '{{ scenario_admin_digest_file }}'
+      register: storage_gateway_v_admin_stats
+
+    - name: Read the admin callers' keys file and its digest
+      ansible.builtin.slurp:
+        src: '{{ item }}'
+      loop:
+        - '{{ scenario_admin_keys_file }}'
+        - '{{ scenario_admin_digest_file }}'
+      register: storage_gateway_v_admin_read
+
+    - name: Require the keys file and its digest to be root's and read-only, the digest to be the SHA-256 of the keys file's exact bytes, and the keys to be the two given
+      vars:
+        keys_stat: '{{ storage_gateway_v_admin_stats.results[0].stat }}'
+        digest_stat: '{{ storage_gateway_v_admin_stats.results[1].stat }}'
+        keys_bytes: '{{ storage_gateway_v_admin_read.results[0].content | b64decode }}'
+        digest_text: '{{ storage_gateway_v_admin_read.results[1].content | b64decode | trim }}'
+      ansible.builtin.assert:
+        that:
+          - keys_stat.exists
+          - keys_stat.pw_name == 'root'
+          - keys_stat.mode == '0444'
+          - digest_stat.exists
+          - digest_stat.pw_name == 'root'
+          - digest_stat.mode == '0444'
+          - keys_stat.checksum == digest_text
+          - digest_text == (keys_bytes | hash('sha256'))
+          - (keys_bytes | from_json) == {'provisioning-controller': 'QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=', 'erasure-job': 'QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI='}
         quiet: true
 
     - name: Look at the gateway unit, the rule unit and the probe timer
@@ -146,13 +193,16 @@
 
     # Nothing else of the firewall was written: the table holds this chain, the jump and nothing
     # more, and the policies are the ones the container started with.
-    - name: Require the table to hold the chain, its three rules in order and the one jump, and nothing else
+    - name: Require the table to hold the chain, its six rules in order (the tenant port's three, then the admin port's three) and the one jump, and nothing else
       vars:
         expected_rules:
           - '-A INPUT -j {{ scenario_rule_chain }}'
           - '-A {{ scenario_rule_chain }} -s {{ scenario_private_address }}/32 -i lo -p tcp -m tcp --dport 8443 -j ACCEPT'
           - '-A {{ scenario_rule_chain }} -s {{ scenario_client_address }}/32 -p tcp -m tcp --dport 8443 -j ACCEPT'
           - '-A {{ scenario_rule_chain }} -p tcp -m tcp --dport 8443 -j DROP'
+          - '-A {{ scenario_rule_chain }} -s {{ scenario_private_address }}/32 -i lo -p tcp -m tcp --dport 8444 -j ACCEPT'
+          - '-A {{ scenario_rule_chain }} -s {{ scenario_admin_address }}/32 -p tcp -m tcp --dport 8444 -j ACCEPT'
+          - '-A {{ scenario_rule_chain }} -p tcp -m tcp --dport 8444 -j DROP'
       ansible.builtin.assert:
         that:
           - storage_gateway_v_filter.stdout_lines | select('match', '^-A ') | list == expected_rules
@@ -200,13 +250,17 @@
               return "connected"
 
 
-          listeners = [listen(8443), listen(8444)]
+          listeners = [listen(8443), listen(8444), listen(8445)]
           print(json.dumps({
               "app_gateway_port": attempt("{{ scenario_client_address }}", 8443),
               "other_gateway_port": attempt("{{ scenario_other_address }}", 8443),
               "self_gateway_port": attempt(ADDRESS, 8443),
-              "app_other_port": attempt("{{ scenario_client_address }}", 8444),
-              "other_other_port": attempt("{{ scenario_other_address }}", 8444),
+              "app_admin_port": attempt("{{ scenario_client_address }}", 8444),
+              "other_admin_port": attempt("{{ scenario_other_address }}", 8444),
+              "admin_source_admin_port": attempt("{{ scenario_admin_address }}", 8444),
+              "self_admin_port": attempt(ADDRESS, 8444),
+              "app_other_port": attempt("{{ scenario_client_address }}", 8445),
+              "other_other_port": attempt("{{ scenario_other_address }}", 8445),
           }))
         dest: /var/tmp/storage-gateway-connection-probe.py
         owner: root
@@ -220,13 +274,18 @@
       changed_when: false
 
     # The host itself is accepted: the probe asks the gateway's readiness from this host, and the
-    # packet arrives over the loopback from the host's own address.
-    - name: Require only the app host and the host itself to reach the gateway's port, and no other port to be limited
+    # packet arrives over the loopback from the host's own address. The admin port admits the
+    # operations host alone, as the host itself; a port that is neither is never limited.
+    - name: Require the admin port to admit only the operations host and the host itself, the tenant port the app host and the host itself, and no other port to be limited
       vars:
         expected:
           app_gateway_port: connected
           other_gateway_port: timeout
           self_gateway_port: connected
+          app_admin_port: timeout
+          other_admin_port: timeout
+          admin_source_admin_port: connected
+          self_admin_port: connected
           app_other_port: connected
           other_other_port: connected
       ansible.builtin.assert:

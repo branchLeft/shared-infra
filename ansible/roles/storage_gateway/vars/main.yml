@@ -103,3 +103,16 @@ storage_gateway_origin_pattern: '^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])
 storage_gateway_region_pattern: '^[a-z][a-z0-9-]{1,30}\Z'
 storage_gateway_uploads_min: 1
 storage_gateway_uploads_max: 32
+# A public Ed25519 key: base64 of the raw 32 bytes, 43 characters and one padding sign. Anything
+# else is refused before any change.
+storage_gateway_admin_key_pattern: '^[A-Za-z0-9+/]{43}=\Z'
+
+# The admin listener. Fixed by the role: its port and the one source admitted to it (ops1, the
+# estate's operations host, HOST_IPS.ops1 in hetzner-host/addressPlan.ts, held by a test). The keys
+# file and its digest sit in the keys directory the container already mounts read-only, so no
+# mount is added. The gateway reads the file and refuses one that is not root's or is writable by
+# group or others, and it refuses a file whose SHA-256 differs from the digest beside it.
+storage_gateway_admin_port: 8444
+storage_gateway_admin_source: 10.20.1.50
+storage_gateway_admin_keys_file: /etc/branchleft/storage-gateway-keys/admin-callers.json
+storage_gateway_admin_digest_file: /etc/branchleft/storage-gateway-keys/admin-callers.json.sha256
