@@ -319,6 +319,8 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
   // ansible/roles/node_exporter/files/branchleft_tenant_metrics_reader.py on each app host.
   branchleft_tenant_metrics_reader_run_timestamp_seconds:
     'the tenant metrics reader, ansible/roles/node_exporter/files/branchleft_tenant_metrics_reader.py, on each host the node_exporter role runs on',
+  branchleft_tenant_mail_reader_run_timestamp_seconds:
+    'the tenant mail reader, ansible/roles/node_exporter/files/branchleft_tenant_mail_reader.py, on each host the node_exporter role runs on',
   branchleft_tenant_metrics_file_state:
     'the tenant metrics reader, ansible/roles/node_exporter/files/branchleft_tenant_metrics_reader.py, on each host the node_exporter role runs on',
   scanning_storage_freeze_incomplete_total:

@@ -1,0 +1,25 @@
+# Cases for the TenantMailReaderStopped rule, in their own file so promtool runs only these. Run it
+# alone, through slot.py. `rule_files` is relative to this file's own directory.
+evaluation_interval: 30s
+
+rule_files:
+  - stack/prometheus/alerts.yml
+
+tests:
+  # The heartbeat advances every sample on app1, so it is never older than ten minutes: silent.
+  # app2's heartbeat is frozen at 0, so it is stale from 600s and fires at 15m (silent at 5m).
+  - interval: 30s
+    input_series:
+      - series: 'branchleft_tenant_mail_reader_run_timestamp_seconds{job="node", instance="10.20.1.30:9100", host="app1", expected_up="true"}'
+        values: '0+30x60'
+      - series: 'branchleft_tenant_mail_reader_run_timestamp_seconds{job="node", instance="10.20.1.31:9100", host="app2", expected_up="true"}'
+        values: '0x60'
+    promql_expr_test:
+      - expr: ALERTS{alertname="TenantMailReaderStopped", alertstate="firing"}
+        eval_time: 5m
+        exp_samples: []
+      - expr: ALERTS{alertname="TenantMailReaderStopped", alertstate="firing"}
+        eval_time: 15m
+        exp_samples:
+          - labels: 'ALERTS{alertname="TenantMailReaderStopped", alertstate="firing", severity="warning", job="node", instance="10.20.1.31:9100", host="app2", expected_up="true"}'
+            value: 1

@@ -800,6 +800,19 @@ groups:
             host with no reader writes no heartbeat and this rule reads
             nothing. A warning, never a page.
 
+      - alert: TenantMailReaderStopped
+        expr: >-
+          time() - branchleft_tenant_mail_reader_run_timestamp_seconds{job="node", expected_up="true"} > 600
+        labels:
+          severity: warning
+        annotations:
+          summary: "The tenant mail reader on {{ $labels.host }} has not run for ten minutes."
+          description: >-
+            The reader writes whether each tenant's installed settings hold its
+            mail, every minute. Its heartbeat is older than ten minutes, so no
+            held-mail gauge on this host is current. A host with no reader
+            writes no heartbeat and this rule reads nothing. A warning, never a page.
+
       - alert: TenantMetricsFileRefused
         expr: >-
           branchleft_tenant_metrics_file_state{state="refused", job="node", expected_up="true"} == 1
