@@ -80,6 +80,10 @@ names_only_trees:
     the keypair broker_tunnel_client makes once on the host (regenerate: never); the content differs between two equal hosts
   /etc/branchleft/broker-tunnel/id_ed25519.pub: >-
     the public half of the broker tunnel's keypair; the content differs between two equal hosts
+  /etc/branchleft/tunnel-keys/tenants-db/id_ed25519: >-
+    the keypair tunnel_keys makes once on the host (regenerate: never); the content differs between two equal hosts
+  /etc/branchleft/tunnel-keys/tenants-db/id_ed25519.pub: >-
+    the public half of that keypair; the content differs between two equal hosts
   /etc/branchleft/host-age/identity.txt: >-
     the age identity host_age_identity makes once with age-keygen (creates: guard); the content differs between two equal hosts
   /etc/branchleft/host-age.pub: >-

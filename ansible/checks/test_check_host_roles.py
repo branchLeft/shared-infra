@@ -157,6 +157,7 @@ APPLIED_ON_MAIN = {
         "provisioning_controller_host",
         "tenant_backup_enrol",
         "health_collector_host",
+        "tunnel_keys",
         "broker_tunnel_client",
     ],
     "app1": [
@@ -655,6 +656,7 @@ class HostRoleLists(unittest.TestCase):
                 "provisioning_controller_host",
                 "tenant_backup_enrol",
                 "health_collector_host",
+                "tunnel_keys",
                 "broker_tunnel_client",
             ],
         )

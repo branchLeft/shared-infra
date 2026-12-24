@@ -19,13 +19,21 @@ provisioning_controller_host_db_t1_host_key: ''
 # the customerStack section). The register holds none of these, so the configuration names them. Only
 # the switch's own branch of the template writes them, and the role refuses a required one that is
 # empty or has the wrong shape (tasks/main.yml). The database host is the role's db-t1 address.
-# Size is the test site's size; the other values are not decided yet, so they stay empty.
+# Size is the test site's size. The region and address are those of the media buckets
+# (hetzner/mediaBuckets.ts), and a unit test holds them equal.
 provisioning_controller_host_customer_size: standard
 provisioning_controller_host_customer_database_host: '{{ provisioning_controller_host_db_t1_address }}'
 provisioning_controller_host_customer_database_port: 3306
-provisioning_controller_host_customer_s3_region: ''
-provisioning_controller_host_customer_s3_endpoint: ''
+provisioning_controller_host_customer_s3_region: nbg1
+provisioning_controller_host_customer_s3_endpoint: https://nbg1.your-objectstorage.com
 # The three optional values are written to the configuration only when set.
 provisioning_controller_host_customer_gateway_address: ''
 provisioning_controller_host_customer_gateway_region: ''
 provisioning_controller_host_customer_media_address: ''
+
+# The storage gateway's admin interface, both empty (off). Set together or not at all: the URL is the
+# https origin the controller reaches the admin interface at, and the certificate is the PEM text of the
+# public CA certificate that interface's certificate must chain to. Neither is a secret. Owner-set in
+# owner_vars/ops1.yml, as the bundle inputs are. The shapes are in meta/argument_specs.yml.
+provisioning_controller_host_storage_gateway_url: ''
+provisioning_controller_host_storage_gateway_ca_certificate: ''

@@ -22,6 +22,8 @@ HOST = "ops1"
 MADE_ONCE = (
     "/etc/branchleft/broker-tunnel/id_ed25519",
     "/etc/branchleft/broker-tunnel/id_ed25519.pub",
+    "/etc/branchleft/tunnel-keys/tenants-db/id_ed25519",
+    "/etc/branchleft/tunnel-keys/tenants-db/id_ed25519.pub",
     "/etc/branchleft/host-age/identity.txt",
     "/etc/branchleft/host-age.pub",
 )

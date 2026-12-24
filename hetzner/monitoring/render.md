@@ -538,6 +538,31 @@ nothing alerted. The alert rule is an owner merge; the gauge appears in
 Prometheus once the
 rendered `prometheus.yml` and `alerts.yml` are applied to edge1.
 
+## The `tenant-image` rule group
+
+The newest attested tenant image is a file in `branchLeft/ghost-platform`, on
+the `state/tenant-image` branch as `tenant-image.prom`, carrying
+`ghost_platform_tenant_image_info{digest}`. The `tenant_image` scrape job reads
+it from the same raw-content host as the release watcher, with the same
+two-minute interval and no `expected_up` label, so it adds no outgoing address.
+The slot side is `branchleft_slot_image_info{stack, digest}`, a node_exporter
+textfile on each app host that the `node` job already reads.
+
+`TenantImageBehind` fires, as a warning to the on-host mailbox, when a stack's
+digest is not the newest one, after `for: 48h`. Prometheus keeps each pending
+alert's start in its `ALERTS_FOR_STATE` series and restores it after a restart,
+while the outage is within `--rules.alert.for-outage-tolerance`, whose default
+is one hour; the stack sets no flag, so that default holds. A longer outage, or
+a sample missing for one evaluation, starts the clock again, so the alert can
+come up to 48 hours late. The neighbouring rules with long `for:` values accept the
+same. `TenantImageMetricAbsent` covers either gauge being absent, after
+`for: 30m` as `ReleaseWatcherStale` does. The `and on()` half of
+`TenantImageBehind` keeps it silent in that case, so only one alert speaks.
+
+The owner's blog runs an old image on purpose, so its stack name is left out of
+`TenantImageBehind`, in one place: `TENANT_IMAGE_EXEMPT_STACKS` in `render.ts`.
+Remove that entry when the blog has moved to the new platform.
+
 ## The storage-gateway rule group
 
 The storage gateway runs on `micros1` (`ansible/roles/storage_gateway`), and every tenant's media
