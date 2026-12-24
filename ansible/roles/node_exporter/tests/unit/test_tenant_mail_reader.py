@@ -150,6 +150,19 @@ class Refusals(MailReaderTest):
         self.run_reader()
         self.assertIsNone(self.gauge("alpha"))
 
+    def test_hard_linked_stack_file_refused(self) -> None:
+        directory = self.site("alpha", stack("stub"))
+        os.link(directory / "compose.yml", self.root / "second-name")
+        _, notes = self.run_reader()
+        self.assertIsNone(self.gauge("alpha"))
+        self.assertIn("alpha: refused (the stack file has more than one link)", notes)
+
+    def test_oversized_stack_file_refused(self) -> None:
+        self.site("alpha", stack("stub", {"padding": "x" * reader.MAX_BYTES}))
+        _, notes = self.run_reader()
+        self.assertIsNone(self.gauge("alpha"))
+        self.assertIn("alpha: refused (the stack file is larger than 256 KiB)", notes)
+
     def test_missing_stack_file_is_silent(self) -> None:
         self.site("alpha", None)
         _, notes = self.run_reader()
