@@ -841,9 +841,9 @@ class InputTests(unittest.TestCase):
                 f"OWNER_DUE_DILIGENCE_EMAIL={OWNER_EMAIL}",
                 "LIFECYCLE_SMTP_HOST=mx1.branchleft.co.uk",
                 "LIFECYCLE_SMTP_PORT=587",
-                "LIFECYCLE_SMTP_USER=sales@branchleft.co.uk",
+                "LIFECYCLE_SMTP_USER=collector@trypublicpress.co.uk",
                 "LIFECYCLE_SMTP_PASSWORD_FILE=/run/lifecycle/smtp-password",
-                "LIFECYCLE_SMTP_SENDER=sales@branchleft.co.uk",
+                "LIFECYCLE_SMTP_SENDER=collector@trypublicpress.co.uk",
             ],
         )
         self.assertIn("{{ demo_lifecycle_broker_url }}", text)
@@ -1210,11 +1210,19 @@ class SecretCopyTests(unittest.TestCase):
                 "/etc/branchleft/control-plane/provisioner-database-url": (
                     "/etc/branchleft/demo-lifecycle/database-url"
                 ),
-                str(_resolved_vars()["control_plane_portal_support_password_file"]): (
+                "/etc/branchleft/sealed/collector-smtp-password": (
                     "/etc/branchleft/demo-lifecycle/smtp-password"
                 ),
             },
         )
+
+    def test_the_worker_takes_nothing_from_the_portals_mail_password_file(self) -> None:
+        values = _resolved_vars()
+        portal = str(values["control_plane_portal_support_password_file"])
+        copies = _items(values["control_plane_lifecycle_secret_copies"])
+        for copy in copies:
+            self.assertNotIn(portal, [str(v) for v in _mapping(copy).values()])
+        self.assertNotIn(portal, _text(WORKER))
 
     def test_a_copy_is_made_only_from_an_original_that_exists_and_holds_a_value(self) -> None:
         task = _worker_task(COPY_TASK)
