@@ -7862,7 +7862,7 @@ class PortalNewReadsTests(unittest.TestCase):
                 self.assertIsNotNone(self.run_answer(check, "garbage"))
 
     def test_billing_prints_the_migration_flag_and_each_count_under_its_own_name(self) -> None:
-        text = self.run_answer("portal-billing", "1|3|2|5|4")
+        text = self.run_answer("portal-billing", "1|3|2|5|4|6")
         self.assertEqual(
             text,
             "portal_billing_status: read\n"
@@ -7870,15 +7870,22 @@ class PortalNewReadsTests(unittest.TestCase):
             "portal_billing_rows: 3\n"
             "portal_billing_overdue: 2\n"
             "portal_erasure_requests: 5\n"
-            "portal_erasure_requests_unapproved: 4\n",
+            "portal_erasure_requests_unapproved: 4\n"
+            "portal_signups_lapsed: 6\n",
         )
 
     def test_billing_an_unrecorded_migration_and_an_odd_answer(self) -> None:
         self.assertIn(
             "portal_billing_migration_recorded: false",
-            self.run_answer("portal-billing", "0|0|0|0|0"),
+            self.run_answer("portal-billing", "0|0|0|0|0|0"),
         )
-        for answer in ("1|3|2|5|Jane Example", "1|3|2|5|4|Jane", "ERROR: x", "1|3", "1|3|2|5|"):
+        for answer in (
+            "1|3|2|5|4|Jane Example",
+            "1|3|2|5|4|6|Jane",
+            "ERROR: x",
+            "1|3|2|5|4",
+            "1|3|2|5|4|",
+        ):
             with self.subTest(answer=answer):
                 text = self.run_answer("portal-billing", answer)
                 self.assertEqual(text, "portal_billing_status: unreadable\n")

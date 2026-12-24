@@ -1244,8 +1244,9 @@ PORTAL_HISTORY_ARGV: Final[tuple[str, ...]] = _portal_db_argv(PORTAL_HISTORY_QUE
 
 # The billing read (`portal-billing`): the billing table's row count, whether the migration that
 # adds it (0014) is recorded in drizzle's table, by its sha256, the customers marked overdue, the
-# requests to erase on file, and those from a customer with no approval. One line, `|`-separated,
-# counts only.
+# requests to erase on file, those from a customer with no approval, and the sign-ups the portal's
+# own clean-up may delete by age: 30 days old, no approval, not paid (the rule of its
+# `expire_signups`). One line, `|`-separated, counts only.
 BILLING_MIGRATION_HASH: Final = "c315f1dd75ce54950061fe7e5788d5a89f15b992f834d4aa855e1ee143806616"
 PORTAL_BILLING_QUERY: Final = (
     "SELECT (SELECT count(*) FROM drizzle.__drizzle_migrations WHERE hash = '"  # noqa: S608 (constant)
@@ -1255,6 +1256,13 @@ PORTAL_BILLING_QUERY: Final = (
     " || '|' || (SELECT count(*) FROM portal.tenant_erasure_request)"
     " || '|' || (SELECT count(*) FROM portal.tenant_erasure_request AS e WHERE NOT EXISTS"
     " (SELECT 1 FROM portal.approval AS a WHERE a.tenant_id = e.tenant_id))"
+    " || '|' || (SELECT count(*) FROM portal.tenant_register AS r"
+    " JOIN portal.account AS c ON c.account_id = r.account_id"
+    " WHERE r.kind = 'REAL' AND r.tenant_name IS NOT NULL AND c.signup_key IS NOT NULL"
+    " AND r.created_at <= now() - interval '30 days'"
+    " AND NOT EXISTS (SELECT 1 FROM portal.approval AS a WHERE a.tenant_id = r.tenant_id)"
+    " AND NOT EXISTS (SELECT 1 FROM portal.tenant_billing AS b"
+    " WHERE b.tenant_id = r.tenant_id AND b.payment_state = 'paid'))"
 )
 PORTAL_BILLING_ARGV: Final[tuple[str, ...]] = _portal_db_argv(
     PORTAL_BILLING_QUERY, PORTAL_STATEMENT_MS
@@ -2728,6 +2736,7 @@ _PORTAL_BILLING_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "portal_billing_overdue": _INT,
     "portal_erasure_requests": _INT,
     "portal_erasure_requests_unapproved": _INT,
+    "portal_signups_lapsed": _INT,
 }
 
 _PORTAL_DOCUMENTS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
@@ -6557,7 +6566,7 @@ def fmt_portal_db_look(out: Out, results: Sequence[Raw]) -> None:
     out.put("portal_db_look_approval_table", table == "1")
 
 
-_PORTAL_BILLING_LINE: Final = re.compile(r"(\d{1,3})\|" + r"(\d{1,9})\|" * 3 + r"(\d{1,9})\Z")
+_PORTAL_BILLING_LINE: Final = re.compile(r"(\d{1,3})\|" + r"(\d{1,9})\|" * 4 + r"(\d{1,9})\Z")
 _PORTAL_DOCUMENTS_LINE: Final = re.compile(r"(\d{1,9})\|(\d{1,9})\Z")
 _PORTAL_GRANTS_LINE: Final = re.compile(
     r"(none|[a-z_]+\.[A-Z]+(?:,[a-z_]+\.[A-Z]+)*)\|(\d{1,3})\|(\d{1,3})\Z"
@@ -6572,20 +6581,22 @@ def _single_answer(raw: Raw) -> str | None:
 
 def fmt_portal_billing(out: Out, results: Sequence[Raw]) -> None:
     """Whether the billing migration is recorded, the billing table's row count, the customers
-    marked overdue, the requests to erase on file and those with no approval. A failed or odd answer
-    prints `portal_billing_status: unreadable` and nothing of the answer."""
+    marked overdue, the requests to erase on file, those with no approval, and the sign-ups the
+    clean-up may delete by age. A failed or odd answer prints `portal_billing_status: unreadable`
+    and nothing of the answer."""
     answer = _single_answer(results[0])
     match = _PORTAL_BILLING_LINE.fullmatch(answer) if answer is not None else None
     if match is None:
         out.put("portal_billing_status", "unreadable")
         return
-    recorded, rows, overdue, requests, unapproved = match.groups()
+    recorded, rows, overdue, requests, unapproved, lapsed = match.groups()
     out.put("portal_billing_status", "read")
     out.put("portal_billing_migration_recorded", recorded != "0")
     out.put("portal_billing_rows", rows)
     out.put("portal_billing_overdue", overdue)
     out.put("portal_erasure_requests", requests)
     out.put("portal_erasure_requests_unapproved", unapproved)
+    out.put("portal_signups_lapsed", lapsed)
 
 
 def fmt_portal_documents(out: Out, results: Sequence[Raw]) -> None:
