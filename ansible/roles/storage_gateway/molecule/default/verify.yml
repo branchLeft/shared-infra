@@ -135,7 +135,7 @@
           - digest_stat.mode == '0444'
           - keys_stat.checksum == digest_text
           - digest_text == (keys_bytes | hash('sha256'))
-          - (keys_bytes | from_json) == {'provisioning-controller': 'QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=', 'erasure-job': 'QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI='}
+          - "(keys_bytes | from_json) == {'provisioning-controller': 'QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=', 'erasure-job': 'QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI='}"
         quiet: true
 
     - name: Look at the gateway unit, the rule unit and the probe timer
