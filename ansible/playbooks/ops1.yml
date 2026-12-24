@@ -142,6 +142,6 @@
     - role: ../roles/ring_controller_host # noqa: role-name[path]
     - role: ../roles/provisioning_controller_host # noqa: role-name[path]
     - role: ../roles/tenant_backup_enrol # noqa: role-name[path]
-    - role: ../roles/health_collector_host # noqa: role-name[path]
     - role: ../roles/tenants_paths # noqa: role-name[path]
+    - role: ../roles/health_collector_host # noqa: role-name[path]
     - role: ../roles/broker_tunnel_client # noqa: role-name[path]
