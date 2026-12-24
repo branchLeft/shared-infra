@@ -101,13 +101,6 @@
     quiet: true
     fail_msg: The controller's and the erasure job's public keys are equal; each caller holds its own key.
 
-# The admin listener is served only when the inputs above say so. Computed once, after the refusals.
-- name: Note whether the admin listener is served
-  ansible.builtin.set_fact:
-    storage_gateway_admin_on: >-
-      {{ storage_gateway_admin_controller_public_key | length > 0
-      and (storage_gateway_admin_erasure_public_key | length > 0 or storage_gateway_admin_erasure_caller_absent | bool) }}
-
 # --- The host's own private address. The play may run with gather_facts off (the pulled playbooks
 # do), so the role asks for the network facts itself, as node_exporter does. The result lists this
 # host's addresses, so no_log (ANS-16).

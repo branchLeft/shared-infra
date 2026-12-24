@@ -139,3 +139,10 @@ storage_gateway_tls_server_common_name: storage-gateway
 storage_gateway_tls_server_validity_days: 825
 # The server certificate is renewed by the role, from the same key and authority.
 storage_gateway_tls_server_renew_days: 90
+
+# The admin listener is served only when the inputs say so: the controller's key, and either the
+# erasure job's or a statement that it has no caller. A value of the role, not a fact a task sets,
+# so that the offline render can draw the templates that read it.
+storage_gateway_admin_on: >-
+  {{ storage_gateway_admin_controller_public_key | length > 0
+  and (storage_gateway_admin_erasure_public_key | length > 0 or storage_gateway_admin_erasure_caller_absent | bool) }}

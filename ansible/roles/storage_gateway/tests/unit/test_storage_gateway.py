@@ -181,7 +181,7 @@ def inputs() -> dict[str, object]:
         "storage_gateway_private_address": PRIVATE,
         "storage_gateway_uid": "997",
         "storage_gateway_gid": "996",
-        # Set by a task on a host, from the admin inputs; off here, as a host with none given.
+        # vars/main.yml works it out from the admin inputs; off here, as a host with none given.
         "storage_gateway_admin_on": False,
     }
 
@@ -1112,22 +1112,12 @@ class AdminTest(unittest.TestCase):
         )
 
     def test_the_admin_is_off_with_no_inputs_given(self) -> None:
-        expression = str(
-            cast(
-                "dict[str, object]",
-                task_named("Note whether the admin listener is served")["ansible.builtin.set_fact"],
-            )["storage_gateway_admin_on"]
-        )
+        expression = str(role_vars()["storage_gateway_admin_on"])
         self.assertEqual(evaluate(expression).strip(), "False")
         self.assertEqual(failing_admin_refusals("", "", False), [])
 
     def test_the_admin_is_on_with_the_controller_and_exactly_one_more(self) -> None:
-        expression = str(
-            cast(
-                "dict[str, object]",
-                task_named("Note whether the admin listener is served")["ansible.builtin.set_fact"],
-            )["storage_gateway_admin_on"]
-        )
+        expression = str(role_vars()["storage_gateway_admin_on"])
         for controller, erasure, absent, want in (
             (CONTROLLER_KEY, ERASURE_KEY, False, "True"),
             (CONTROLLER_KEY, "", True, "True"),
