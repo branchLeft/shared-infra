@@ -1017,6 +1017,20 @@ class MailHeartbeatTests(unittest.TestCase):
         added = render_alertmanager_config.set_mail_heartbeat_group("x\ngroups:\n", True)
         self.assertNotIn(HEARTBEAT_ADDRESS, added)
 
+    def test_unset_leaves_the_committed_rules_file_byte_identical(self) -> None:
+        # Before the address is set, the merged code must change nothing on edge1: the rules file
+        # the stack mounts is written back exactly as committed.
+        committed = (MODULE_PATH.parent / "prometheus" / "alerts.yml").read_bytes()
+        with tempfile.TemporaryDirectory() as tmp:
+            stack = pathlib.Path(tmp)
+            (stack / "prometheus").mkdir()
+            target = stack / "prometheus" / "alerts.yml"
+            target.write_bytes(committed)
+            for env in (dict(FULL_ENV), dict(FULL_ENV, MAIL_HEARTBEAT_ADDRESS="")):
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    render_alertmanager_config.write_mail_heartbeat_rules(stack, env)
+                self.assertEqual(target.read_bytes(), committed)
+
     def test_the_address_is_never_logged(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             stack = pathlib.Path(tmp)

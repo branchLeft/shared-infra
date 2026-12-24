@@ -292,6 +292,7 @@ class TableTests(unittest.TestCase):
         self.assertEqual(role | pager, tool_pairs("monitoring.env") - optional)
         tasks = (ROLES / "monitoring_stack" / "tasks" / "main.yml").read_text(encoding="utf-8")
         self.assertIn("regexp: '^MAIL_HEARTBEAT_ADDRESS='", tasks)
+        self.assertIn("monitoring_stack_mail_heartbeat_address is defined", tasks)
         self.assertEqual(
             f"{tool.CONFIG_DIR}/monitoring.env", str(monitoring["monitoring_stack_env_file"])
         )
