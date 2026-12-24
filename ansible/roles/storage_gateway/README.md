@@ -94,6 +94,11 @@ directory the probe writes to and binds the private address; `iptables` comes fr
 The roles run in the order of `ansible/checks/host_roles/micros1.yml`. The role imports no other role
 (ANS-12).
 
+The role refuses a host where `docker` or one of its parent directories is missing or is not root's
+alone. The one exception is the first plan. A plan makes nothing, so on a host the role was never
+applied to (its unit is not there) the plan names what is missing and goes on, and the delivery
+refuses if it is still missing. What is there and is wrong is refused in the first plan too.
+
 ## What it changes on a host
 
 Only these paths, all named in `vars/main.yml`: `/etc/branchleft/storage-gateway/` (the two
@@ -181,6 +186,16 @@ files, that the gateway, the rule unit and the probe's timer are on, what the un
 `docker` with, the filter table, the real connections, and the probe's three cases. The container
 carries `NET_ADMIN` for the rule and the loopback addresses, and no more.
 
+The `first_plan` scenario proves the plan an approver reads before the first delivery. Its container
+is the host as its first boot and the owner's bootstrap leave it, with no Docker. It runs the whole
+of `playbooks/micros1.yml` there with the command the host's trigger uses. It runs the playbook a
+second time with every failure passed over, so the log lists each role that refuses and not only the
+first. Then it applies this role for real, and requires the refusal.
+
+```text
+.venv/bin/python ansible/harness/run_harness.py ansible/roles/storage_gateway --scenario first_plan
+```
+
 ## How it is delivered, and what is not done yet
 
 The server does not exist, and creating it is a spend that is the owner's: its Pulumi declaration is
@@ -232,7 +247,8 @@ owner's placement of the five files.
   closed one; it does not prove the gateway answers a tenant, or that TLS is served. That is the
   gateway's own image checks and the first live read-back.
 - **The check-mode plan on a fresh host** cannot show the environment files, which need the
-  account's ids, so it prints only the account and directories it would make.
+  account's ids, so it prints only the account and directories it would make, and names what the
+  earlier roles have still to make.
 
 ## Clauses this role exercises
 

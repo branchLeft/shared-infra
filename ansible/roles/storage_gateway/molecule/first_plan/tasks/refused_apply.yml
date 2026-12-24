@@ -1,0 +1,36 @@
+---
+# Applies the role for real and requires it to stop at the task `refused_task`, with nothing made.
+- name: Start with no refusal noted
+  ansible.builtin.set_fact:
+    refused_at: ''
+
+- name: Apply the role and note where it stops
+  block:
+    - name: Apply the role
+      ansible.builtin.include_role:
+        name: branchleft.storage_gateway
+  rescue:
+    - name: Note the task that refused
+      ansible.builtin.set_fact:
+        refused_at: '{{ ansible_failed_task.name }}'
+
+- name: Look for what the role would have made
+  ansible.builtin.stat:
+    path: '{{ item }}'
+    follow: false
+  loop:
+    - '{{ scenario_config_dir }}'
+    - '{{ scenario_keys_dir }}'
+    - '{{ scenario_state_dir }}'
+    - '{{ scenario_unit }}'
+  register: refused_made
+
+- name: Require the refusal, and nothing made
+  ansible.builtin.assert:
+    that:
+      - refused_at == refused_task
+      - refused_made.results | selectattr('stat.exists') | list | length == 0
+    fail_msg: >-
+      The delivery did not refuse at the task "{{ refused_task }}" with nothing made. It stopped
+      at: {{ refused_at | default('no task', true) }}.
+    quiet: true

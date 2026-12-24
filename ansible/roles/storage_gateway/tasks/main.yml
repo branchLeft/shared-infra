@@ -69,6 +69,13 @@
       in the estate subnet, so the gateway would have no private address to bind.
 
 # --- What the role stands on. It asserts these and never makes or changes them.
+#
+# The roles before this one make them: host_baseline installs docker and node_exporter makes the
+# directories. A plan runs in check mode, which makes nothing (ANS-10), so the plan of a new host
+# meets none of them, and refusing there would leave the host with no plan to approve and so no
+# first delivery. That one plan names what is missing and goes on. The delivery never does, and
+# neither does a plan of a host this role has been applied to: there a missing docker is a fault,
+# and the plan has to show it. A thing that is there and is wrong is refused in every run.
 - name: Look at docker and the parent directories
   ansible.builtin.stat:
     path: '{{ item }}'
@@ -81,6 +88,29 @@
   loop_control:
     label: '{{ item }}'
 
+- name: Look for the gateway's unit, which a host this role has been applied to holds
+  ansible.builtin.stat:
+    path: '{{ storage_gateway_unit_dir }}/{{ storage_gateway_unit }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: storage_gateway_unit_before
+
+- name: Note whether this is the plan of a host the role was never applied to, and what is missing
+  ansible.builtin.set_fact:
+    storage_gateway_first_plan: '{{ ansible_check_mode and not storage_gateway_unit_before.stat.exists }}'
+    storage_gateway_missing: "{{ storage_gateway_stats.results | rejectattr('stat.exists') | map(attribute='item') | list }}"
+
+- name: Name what is missing in the plan of a host the role was never applied to
+  ansible.builtin.debug:
+    msg: >-
+      storage_gateway: not on this host yet: {{ storage_gateway_missing | join(', ') }}. The roles
+      before this one make them in the delivery, which refuses to go on if one is still missing.
+  when:
+    - storage_gateway_first_plan | bool
+    - storage_gateway_missing | length > 0
+
 - name: Require docker to be a root-owned regular file that only root can change
   ansible.builtin.assert:
     that:
@@ -91,6 +121,7 @@
       - not storage_gateway_stats.results[0].stat.woth
     quiet: true
     fail_msg: The docker client is missing, is not a regular file, is not root's or can be changed by others. The role does not install it.
+  when: not (storage_gateway_first_plan | bool) or storage_gateway_stats.results[0].stat.exists
 
 - name: Require each parent to be a root-owned directory that only root can change
   ansible.builtin.assert:
@@ -105,6 +136,7 @@
   loop: '{{ storage_gateway_stats.results[1:] }}'
   loop_control:
     label: '{{ item.item }}'
+  when: not (storage_gateway_first_plan | bool) or item.stat.exists
 
 # --- The account. System, no login, no home: it owns the keys directory, the state, the spool and
 # the anchor, and nothing else.

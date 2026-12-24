@@ -1,0 +1,192 @@
+---
+# The first plan of micros1, on a host that has nothing but its first boot and the owner's bootstrap.
+#
+# 1. The premise: no Docker client, no directory an earlier role makes, no unit of the gateway.
+# 2. The whole of playbooks/micros1.yml in check mode with every failure passed over, so the log
+#    names each task of each role that refuses. The host's own run stops at the first.
+# 3. The same playbook as the host's trigger runs it. It must pass, name what is missing, and leave the
+#    host as it was.
+# 4. The role applied for real on the same host. It must refuse, first for the missing Docker
+#    client and then, with a client there, for the missing directories, and must have made nothing.
+- name: Plan the whole of micros1's playbook on a new host
+  hosts: all
+  gather_facts: false
+  vars:
+    first_plan_dir: /root/checkout/ansible
+    first_plan_made_by_others:
+      - /usr/bin/docker
+      - /var/lib/branchleft
+      - /var/lib/branchleft/backup-worker-exporter
+    first_plan_made_by_the_role:
+      - '{{ scenario_config_dir }}'
+      - '{{ scenario_keys_dir }}'
+      - '{{ scenario_state_dir }}'
+      - '{{ scenario_unit }}'
+    # The arguments and the environment of the trigger (pull_trigger.py, PlaybookRunner). The one
+    # addition: the disk of a CI runner is often above the limit node_exporter holds a host to.
+    first_plan_command:
+      - /usr/local/bin/ansible-playbook
+      - -i
+      - localhost,
+      - --connection
+      - local
+      - --check
+      - --diff
+      - -e
+      - node_exporter_disk_stop_percent=100
+    first_plan_environment:
+      PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+      HOME: /root
+      ANSIBLE_CONFIG: '{{ first_plan_dir }}/first-plan.cfg'
+      LC_ALL: C.UTF-8
+      TZ: UTC
+      ANSIBLE_NOCOLOR: '1'
+      ANSIBLE_FORCE_COLOR: '0'
+      ANSIBLE_RETRY_FILES_ENABLED: '0'
+      COLUMNS: '10000'
+  tasks:
+    - name: Look at what the host holds before anything runs
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        follow: false
+      loop: '{{ first_plan_made_by_others + first_plan_made_by_the_role }}'
+      register: first_plan_before
+
+    - name: Require a host that has none of it, or the plan below proves nothing
+      ansible.builtin.assert:
+        that:
+          - not item.stat.exists
+        quiet: true
+        fail_msg: The test host already has {{ item.item }}, so this is not a first plan.
+      loop: '{{ first_plan_before.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+
+    # ----- Every refusal, not only the first -----
+
+    - name: Make an empty Ansible configuration, as the trigger does
+      ansible.builtin.copy:
+        content: ''
+        dest: '{{ first_plan_dir }}/first-plan.cfg'
+        owner: root
+        group: root
+        mode: '0600'
+
+    - name: Read the host's playbook
+      ansible.builtin.slurp:
+        src: '{{ first_plan_dir }}/playbooks/micros1.yml'
+      register: first_plan_playbook
+
+    - name: Write the same playbook with every failure passed over
+      ansible.builtin.copy:
+        content: >-
+          {{ first_plan_playbook.content | b64decode
+          | regex_replace('(?m)^  gather_facts: false$', '  gather_facts: false\n  ignore_errors: true') }}
+        dest: '{{ first_plan_dir }}/playbooks/micros1_every_refusal.yml'
+        owner: root
+        group: root
+        mode: '0600'
+
+    # Its output is long and is read by the tasks below, so it is kept out of the log here.
+    - name: Plan the playbook with every failure passed over
+      ansible.builtin.command:
+        argv: '{{ first_plan_command + [first_plan_dir ~ "/playbooks/micros1_every_refusal.yml"] }}'
+        chdir: '{{ first_plan_dir }}'
+      environment: "{{ first_plan_environment | combine({'ANSIBLE_STDOUT_CALLBACK': 'ansible.posix.json'}) }}"
+      register: first_plan_every
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: List each task that failed, with its role and its message
+      ansible.builtin.set_fact:
+        first_plan_refusals_text: >-
+          {%- set found = [] -%}
+          {%- for play in (first_plan_every.stdout | from_json).plays -%}
+          {%- for task in play.tasks -%}
+          {%- for result in task.hosts.values() if result.failed | default(false) -%}
+          {%- set items = result.results | default([]) | map(attribute='msg', default='') | reject('in', ['', 'All assertions passed']) | list -%}
+          {%- set _ = found.append(task.task.name ~ ': ' ~ (items | default([result.msg | default('no message')], true) | unique | join(' / '))) -%}
+          {%- endfor -%}
+          {%- endfor -%}
+          {%- endfor -%}
+          FOUND{{ found | to_json }}
+        first_plan_tasks_seen: "{{ (first_plan_every.stdout | from_json).plays | map(attribute='tasks') | flatten | length }}"
+
+    - name: Read that list back
+      ansible.builtin.set_fact:
+        first_plan_refusals: "{{ first_plan_refusals_text | regex_replace('^\\s*FOUND', '') | from_json }}"
+
+    - name: Say every refusal of the first plan
+      ansible.builtin.debug:
+        msg: "{{ ['FIRST PLAN: ' ~ first_plan_tasks_seen ~ ' tasks, ' ~ (first_plan_refusals | length) ~ ' refusals'] + first_plan_refusals }}"
+
+    # ----- The plan as the host runs it -----
+
+    - name: Plan the playbook as the host's trigger does
+      ansible.builtin.command:
+        argv: '{{ first_plan_command + [first_plan_dir ~ "/playbooks/micros1.yml"] }}'
+        chdir: '{{ first_plan_dir }}'
+      environment: '{{ first_plan_environment }}'
+      register: first_plan_run
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: Say how the plan ended
+      ansible.builtin.debug:
+        msg: >-
+          {{ ['exit ' ~ first_plan_run.rc]
+          + (first_plan_run.stdout_lines | select('search', 'storage_gateway: not on this host yet|^localhost +:|^fatal:|^failed:|ERROR') | list)
+          + (first_plan_run.stderr_lines | select('search', 'ERROR') | list) }}
+
+    - name: Require a plan that passes with no refusal, and that names what is missing
+      ansible.builtin.assert:
+        that:
+          - first_plan_refusals | length == 0
+          - first_plan_run.rc == 0
+          - first_plan_said | length == 1
+          - first_plan_made_by_others | reject('in', first_plan_said | first | default('')) | list | length == 0
+        fail_msg: >-
+          The first plan of micros1 does not pass on a new host, or does not name what is missing.
+          The two tasks above say which task of which role refused.
+        quiet: true
+      vars:
+        first_plan_said: "{{ first_plan_run.stdout_lines | select('search', 'storage_gateway: not on this host yet') | list }}"
+
+    - name: Look at the host again after the plans
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        follow: false
+      loop: '{{ first_plan_made_by_others + first_plan_made_by_the_role }}'
+      register: first_plan_after
+
+    - name: Require the plans to have made nothing
+      ansible.builtin.assert:
+        that:
+          - not item.stat.exists
+        quiet: true
+        fail_msg: A plan made {{ item.item }}.
+      loop: '{{ first_plan_after.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+
+    # ----- The delivery -----
+
+    - name: Require the delivery to refuse a host with no Docker client
+      ansible.builtin.include_tasks: tasks/refused_apply.yml
+      vars:
+        refused_task: Require docker to be a root-owned regular file that only root can change
+
+    - name: Put a client that does nothing where Docker's would be
+      ansible.builtin.copy:
+        content: "#!/bin/sh\nexit 0\n"
+        dest: /usr/bin/docker
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Require the delivery to refuse a host with no parent directory
+      ansible.builtin.include_tasks: tasks/refused_apply.yml
+      vars:
+        refused_task: Require each parent to be a root-owned directory that only root can change
