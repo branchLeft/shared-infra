@@ -88,17 +88,20 @@ optional ones are empty until set.
 
 ## The storage gateway's admin key
 
-Off until both `storage_gateway_url` and `storage_gateway_ca_certificate` are set. Set, the role makes
-the controller's Ed25519 admin key on the host (`library/provisioning_controller_host_gateway_key.py`, a
-copy of the ring controller's key module with the owner changed: the key is the controller's account's,
+Made on every apply, whether or not `storage_gateway_url` and `storage_gateway_ca_certificate` are set. The
+role makes the controller's Ed25519 admin key on the host (`library/provisioning_controller_host_gateway_key.py`,
+a copy of the ring controller's key module with the owner changed: the key is the controller's account's,
 mode 0400, in `/etc/branchleft/provisioning-controller/storage-gateway`, which root owns and the account
-cannot write). It never leaves the host. The public half is the base64 of its 32 raw bytes, written to
-`/etc/branchleft/provisioning-controller/storage-gateway.pub` (0444) and printed by a debug task. The CA
-certificate is written as the account's file, 0444. The configuration gains a `storageGateway` section
-(`uploadCeilingMib` is 128, a role variable). The section needs the route, so the role refuses it while
-the route inputs are unset. With the inputs empty, the rendered configuration is byte-for-byte what it
-was (`tests/unit/test_provisioning_controller_host_gateway.py` pins it). On a fresh host the key and the
-CA file wait for the next apply, because the account they name is made in the same run.
+cannot write). It never leaves the host, and nothing in the role removes it. The public half is the base64
+of its 32 raw bytes, written to `/etc/branchleft/provisioning-controller/storage-gateway.pub` (0444) and
+printed by a debug task. The key waits for the account it names: on a fresh host in check mode, where the
+account does not exist yet, the key, its folder and the public half are skipped and made on the next apply.
+
+Only the configuration waits for the gateway. Set both inputs, and the role writes the CA certificate as the
+account's file (0444) and adds a `storageGateway` section to the controller's configuration
+(`uploadCeilingMib` is 128, a role variable). The section needs the route, so the role refuses it while the
+route inputs are unset. With the inputs empty, the rendered configuration is byte-for-byte what it was
+(`tests/unit/test_provisioning_controller_host_gateway.py` pins it).
 
 ## Requirements
 
