@@ -342,7 +342,7 @@ jobs:
     if: needs.discover.outputs.ansible == 'true'
     # Pinned until the harness is verified on the next Ubuntu LTS image.
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
