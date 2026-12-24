@@ -2378,9 +2378,18 @@ class Sabotage(unittest.TestCase):
                 self.assertEqual(check(self.root), [])
 
     def test_r10_a_sealed_value_with_the_switch_off_is_refused(self) -> None:
+        # edge1's own file turns the switch on (the switch commit), so the case first takes that
+        # line out: a switch that is absent or false is what this test is about.
         for switch in ("", "host_age_identity_enabled: false\n"):
             with self.subTest(switch=switch):
                 self._reset()
+                path = self.ansible / "owner_vars" / "edge1.yml"
+                path.write_text(
+                    path.read_text(encoding="utf-8").replace(
+                        "host_age_identity_enabled: true\n", ""
+                    ),
+                    encoding="utf-8",
+                )
                 self._append("edge1", switch + self.SEALED_ENTRY.replace("HOST", "edge1"))
                 self._assert_one(
                     "R10 owner_vars/edge1.yml: host_age_identity_sealed needs "
