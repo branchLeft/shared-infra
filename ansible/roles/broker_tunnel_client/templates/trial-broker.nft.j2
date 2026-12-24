@@ -1,0 +1,16 @@
+# Written by the broker_tunnel_client role. Loaded by branchleft-trial-broker-rule.service.
+# This file defines one table of its own, and nothing else. The first two lines make the table
+# exist or empty it, so the load is one atomic transaction: the table is replaced whole or not at all,
+# and no other table on the host is flushed.
+#
+# The rule: the broker's forward listens on the trial network's gateway. Only a packet that came in on
+# that network's bridge may reach it. Any other interface is dropped here, before Docker's own filter
+# chains see it.
+add table inet {{ broker_tunnel_client_trial_table }}
+delete table inet {{ broker_tunnel_client_trial_table }}
+table inet {{ broker_tunnel_client_trial_table }} {
+    chain input {
+        type filter hook input priority -300; policy accept;
+        ip daddr {{ broker_tunnel_client_trial_gateway }} tcp dport {{ broker_tunnel_client_trial_port }} iifname != "{{ broker_tunnel_client_trial_bridge }}" drop
+    }
+}
