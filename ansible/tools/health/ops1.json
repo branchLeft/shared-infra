@@ -35,6 +35,10 @@
     {
       "timer": "branchleft-tenant-metrics-reader.timer",
       "service": "branchleft-tenant-metrics-reader.service"
+    },
+    {
+      "timer": "branchleft-erasure-late-textfile.timer",
+      "service": "branchleft-erasure-late-textfile.service"
     }
   ],
   "compose": [
