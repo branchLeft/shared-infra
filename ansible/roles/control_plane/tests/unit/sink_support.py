@@ -5,6 +5,7 @@ module states what it expects. Names with a leading underscore are this package'
 test modules next to it.
 """
 
+import hashlib
 import json
 import re
 import shlex
@@ -129,6 +130,17 @@ def _environment() -> Environment:
     )
     environment.filters["ansible.builtin.regex_search"] = _regex_search
     environment.filters["ansible.builtin.bool"] = lambda value: str(value).lower() in {"true", "1"}
+    # The access rules and the override checksums are read from the role's files (vars/main.yml).
+    environment.filters["hash"] = lambda value, algorithm="sha1": hashlib.new(
+        algorithm, str(value).encode("utf-8")
+    ).hexdigest()
+    environment.globals["lookup"] = lambda _name, path, rstrip=True: (
+        (Path(__file__).resolve().parents[2] / "files" / path).read_text(encoding="utf-8")
+        if not rstrip
+        else (Path(__file__).resolve().parents[2] / "files" / path)
+        .read_text(encoding="utf-8")
+        .rstrip("\n")
+    )
     environment.filters["ansible.builtin.to_nice_json"] = lambda value: json.dumps(
         value, indent=4, sort_keys=True
     )

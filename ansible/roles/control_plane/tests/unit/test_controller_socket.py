@@ -11,6 +11,7 @@ These tests read the real files of all three, never a copy. The control each one
 red on a sabotaged copy and green on the file as shipped; the pull request records both.
 """
 
+import hashlib
 import re
 import sys
 import unittest
@@ -27,6 +28,7 @@ CONTROLLER_STACK = STACK / "controller"
 sys.path.insert(0, str(ROOT / "ansible" / "tests" / "support"))
 
 from role_tasks import task_lines  # noqa: E402, F401  (the shared reader, kept for the path)
+from socket_rules import hba as rendered_hba  # noqa: E402
 
 SWITCH = "control_plane_db_controller_enabled"
 LOGIN = "portal_controller_login"
@@ -83,7 +85,7 @@ class SwitchTests(unittest.TestCase):
 
     def test_the_login_the_rule_names_is_the_login_the_role_creates(self) -> None:
         self.assertEqual(_vars("control_plane_db")["control_plane_db_controller_login"], LOGIN)
-        hba = (CONTROLLER_STACK / "postgres" / "pg_hba.conf").read_text(encoding="utf-8")
+        hba = rendered_hba(controller=True, api=False)
         self.assertEqual(
             1, len(re.findall(rf"^local\s+portal\s+{LOGIN}\s+scram-sha-256$", hba, re.M))
         )
@@ -141,7 +143,7 @@ class HbaTests(unittest.TestCase):
     """The access rules differ from the stack's own by the one rule, and only while on."""
 
     base = (STACK / "postgres" / "pg_hba.conf").read_text(encoding="utf-8")
-    on = (CONTROLLER_STACK / "postgres" / "pg_hba.conf").read_text(encoding="utf-8")
+    on = rendered_hba(controller=True, api=False)
 
     def test_the_rules_with_the_controller_are_the_stacks_rules_plus_one_rule_and_its_comment(
         self,
@@ -171,26 +173,26 @@ class HbaTests(unittest.TestCase):
             lines.index("local    all                 all                            reject"),
         )
 
-    def test_the_rule_is_delivered_only_while_the_switch_is_on(self) -> None:
+    def test_with_both_switches_off_the_stacks_own_file_is_delivered_byte_for_byte(self) -> None:
+        self.assertEqual(self.base, rendered_hba(controller=False, api=False))
+
+    def test_the_rendering_with_only_the_controller_is_the_file_the_first_change_shipped(
+        self,
+    ) -> None:
+        # The sha256 of the controller's rules as shipped before the API's login existed.
+        digest = hashlib.sha256(self.on.encode("utf-8")).hexdigest()
+        self.assertEqual("98714f30f0e8f96f8a32fbadc9a49ede25a7a2797e4725a5e89043b561b4ef51", digest)
+
+    def test_the_rules_are_rendered_into_the_one_delivery_task_from_the_stacks_own_file(
+        self,
+    ) -> None:
         variables = _vars("control_plane")
         self.assertEqual("stack/postgres/pg_hba.conf", variables["control_plane_hba_source"])
-        self.assertEqual(
-            "stack/controller/postgres/pg_hba.conf",
-            variables["control_plane_hba_source_controller"],
-        )
-        chosen = _tasks("control_plane")[
-            "Choose the access rules that carry the controller's one rule"
-        ]
-        self.assertEqual(
-            {"control_plane_hba_source": "{{ control_plane_hba_source_controller }}"},
-            chosen["ansible.builtin.set_fact"],
-        )
-        self.assertEqual(
-            "control_plane_controller_socket_enabled | ansible.builtin.bool", chosen["when"]
-        )
-        # The delivery task's destination is the stack's own file whichever source is used.
+        # The delivery task's destination is the stack's own file whichever switches are on.
         text = (ROLE / "tasks" / "main.yml").read_text(encoding="utf-8")
         self.assertIn("src: '{{ control_plane_hba_source }}'", text)
+        self.assertIn("content: '{{ control_plane_hba_rendered }}'", text)
+        self.assertIn("control_plane_hba_delivery_rendered", text)
         self.assertIn("dest: '{{ control_plane_project_dir }}/{{ control_plane_hba_file }}'", text)
 
 
@@ -259,10 +261,14 @@ class TaskTests(unittest.TestCase):
             "Look at the controller's group",
             "Refuse the controller's socket while",
             "Make the directory the database's controller socket",
-            "Deliver the compose override",
         ):
             with self.subTest(prefix=prefix):
                 self.assertEqual(self.ON, self._named(prefix)["when"])
+        # The override is delivered while either switch is on.
+        self.assertEqual(
+            "control_plane_any_socket_enabled | ansible.builtin.bool",
+            self._named("Deliver the compose override")["when"],
+        )
 
     def test_the_directory_is_the_databases_and_the_controllers_groups_and_closed_to_others(
         self,
@@ -326,10 +332,9 @@ class TaskTests(unittest.TestCase):
     ) -> None:
         remove = self._named("Remove the compose override this role delivered")
         conditions = cast(list[str], remove["when"])
-        self.assertIn(f"not ({self.ON})", conditions)
+        self.assertIn("not (control_plane_any_socket_enabled | ansible.builtin.bool)", conditions)
         joined = " ".join(conditions)
-        self.assertIn("checksum ==", joined)
-        self.assertIn("hash('sha256')", joined)
+        self.assertIn("checksum in control_plane_override_shipped_checksums", joined)
         stat = cast(
             dict[str, object],
             self._named("Look at the compose override on a host where")["ansible.builtin.stat"],
@@ -342,6 +347,10 @@ class TaskTests(unittest.TestCase):
         )
         self.assertIs(True, deliver["backup"])
         self.assertEqual("{{ control_plane_controller_override_source }}", deliver["src"])
+        self.assertEqual(
+            "stack/controller/compose.override.yml",
+            _vars("control_plane")["control_plane_override_source_controller"],
+        )
         self.assertEqual("{{ control_plane_controller_override_file }}", deliver["dest"])
         self.assertEqual(
             "control_plane_override_delivery",

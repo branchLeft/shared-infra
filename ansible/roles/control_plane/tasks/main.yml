@@ -588,6 +588,39 @@
     mode: '0755'
   loop: '{{ control_plane_stack_dirs }}'
 
+# ----- The provisioning API's password file, checked before anything of the sockets is written -----
+# The override mounts this file as the service's one secret. Looked at here, before the controller's or the
+# API's socket directory, the override, the access rules or any other socket file is made, so a refusal leaves
+# "nothing was changed" true. The control_plane_db role makes the file, with its login, on the delivery that
+# the switch on causes (see its _deliver.yml); the next apply finds it here.
+- name: Look at the provisioning API's password file, which the override mounts as a secret
+  ansible.builtin.stat:
+    path: '{{ control_plane_api_credential_file }}'
+  register: control_plane_api_credential_stat
+  when: control_plane_api_socket_enabled | ansible.builtin.bool
+
+- name: Refuse the provisioning API's socket while its password file is absent
+  ansible.builtin.assert:
+    that:
+      - control_plane_api_credential_stat.stat.exists
+    quiet: true
+    fail_msg: >-
+      control_plane[api-password-missing]: the provisioning API's socket is switched on but
+      {{ control_plane_api_credential_file }} does not exist. The control_plane_db role makes it, with the
+      login, when its switch is on and the portal image names the login; apply that first. Nothing was changed.
+  when:
+    - control_plane_api_socket_enabled | ansible.builtin.bool
+    - not ansible_check_mode
+
+# Recorded before any delivery of this run (the socket override below and the approval-signing one), so the
+# rescue of a failed start can tell an override this run made new (and removes) from one that was there before
+# (and is put back from its kept copy, which exists only for a file that was there).
+- name: Look at the compose override before this run delivers anything
+  ansible.builtin.stat:
+    path: '{{ control_plane_controller_override_file }}'
+    get_checksum: false
+  register: control_plane_override_before
+
 # ----- The provisioning controller's socket, only while its switch is on (vars/main.yml) -----
 # With the switch off nothing below changes anything: the override file is looked at and, if it is the very
 # file this role delivers, removed; a host that never had it reports no change. The directory the socket
@@ -612,11 +645,6 @@
       role makes the account and its group; apply it first, then switch the socket on. Nothing was made.
   when: control_plane_controller_socket_enabled | ansible.builtin.bool
 
-- name: Choose the access rules that carry the controller's one rule
-  ansible.builtin.set_fact:
-    control_plane_hba_source: '{{ control_plane_hba_source_controller }}'
-  when: control_plane_controller_socket_enabled | ansible.builtin.bool
-
 - name: Make the directory the database's controller socket lives in, closed to every account but the controller's
   ansible.builtin.file:
     path: '{{ control_plane_controller_socket_dir }}'
@@ -627,7 +655,64 @@
     follow: false
   when: control_plane_controller_socket_enabled | ansible.builtin.bool
 
-- name: Deliver the compose override that mounts the socket directory into the database
+- name: Look at who holds uid 1000 on this host, which the API's directory and password file are given to
+  ansible.builtin.getent:
+    database: passwd
+    key: '1000'
+    fail_key: false
+  register: control_plane_api_uid_1000
+  when: control_plane_api_socket_enabled | ansible.builtin.bool
+
+- name: Look at who holds gid 1000 on this host
+  ansible.builtin.getent:
+    database: group
+    key: '1000'
+    fail_key: false
+  register: control_plane_api_gid_1000
+  when: control_plane_api_socket_enabled | ansible.builtin.bool
+
+- name: Refuse the API's socket while a host account or group other than the expected ones holds 1000
+  ansible.builtin.assert:
+    that:
+      - control_plane_api_uid_1000_names | difference(control_plane_api_host_id_1000_allowed_names) | length == 0
+      - control_plane_api_gid_1000_names | difference(control_plane_api_host_id_1000_allowed_names) | length == 0
+    quiet: true
+    fail_msg: >-
+      control_plane[api-id-1000-held]: the provisioning API's socket is switched on, and its directory and
+      password file belong to the numbers uid 1000 and gid 1000, but this host names them: account(s)
+      {{ control_plane_api_uid_1000_names | difference(control_plane_api_host_id_1000_allowed_names) | join(', ') | default('none', true) }},
+      group(s) {{ control_plane_api_gid_1000_names | difference(control_plane_api_host_id_1000_allowed_names) | join(', ') | default('none', true) }}.
+      A host account at those numbers could open the socket and read the password. Remove or renumber it, or
+      name it in control_plane_api_host_id_1000_allowed_names (the owner's file). Nothing was made.
+  vars:
+    control_plane_api_uid_1000_names: >-
+      {{ (control_plane_api_uid_1000.ansible_facts.getent_passwd | default({})).keys() | list
+      | reject("equalto", "1000") | list }}
+    control_plane_api_gid_1000_names: >-
+      {{ (control_plane_api_gid_1000.ansible_facts.getent_group | default({})).keys() | list
+      | reject("equalto", "1000") | list }}
+  when: control_plane_api_socket_enabled | ansible.builtin.bool
+
+- name: Make the directory the database's provisioning API socket lives in, closed to every account but the image's group
+  ansible.builtin.file:
+    path: '{{ control_plane_api_socket_dir }}'
+    state: directory
+    owner: '{{ control_plane_api_socket_owner }}'
+    group: '{{ control_plane_api_socket_group }}'
+    mode: '{{ control_plane_api_socket_dir_mode }}'
+  when: control_plane_api_socket_enabled | ansible.builtin.bool
+
+- name: Choose the compose override that matches the switches that are on
+  ansible.builtin.set_fact:
+    control_plane_controller_override_source: >-
+      {{ control_plane_override_source_both
+         if (control_plane_controller_socket_enabled | ansible.builtin.bool and control_plane_api_socket_enabled | ansible.builtin.bool)
+         else (control_plane_override_source_controller
+               if control_plane_controller_socket_enabled | ansible.builtin.bool
+               else control_plane_override_source_api) }}
+  when: control_plane_any_socket_enabled | ansible.builtin.bool
+
+- name: Deliver the compose override that mounts the socket directories into the database
   ansible.builtin.copy:
     src: '{{ control_plane_controller_override_source }}'
     dest: '{{ control_plane_controller_override_file }}'
@@ -636,25 +721,25 @@
     mode: '0644'
     backup: true
   register: control_plane_override_delivery
-  when: control_plane_controller_socket_enabled | ansible.builtin.bool
+  when: control_plane_any_socket_enabled | ansible.builtin.bool
 
-- name: Look at the compose override on a host where the controller's socket is off
+- name: Look at the compose override on a host where no socket is on
   ansible.builtin.stat:
     path: '{{ control_plane_controller_override_file }}'
     get_checksum: true
     checksum_algorithm: sha256
   register: control_plane_override_stat
-  when: not (control_plane_controller_socket_enabled | ansible.builtin.bool)
+  when: not (control_plane_any_socket_enabled | ansible.builtin.bool)
 
-# Only the file this role delivers is removed. Any other file of that name is somebody's and stays.
-- name: Remove the compose override this role delivered when the controller's socket is switched off
+# Only a file this role delivers is removed. Any other file of that name is somebody's and stays.
+- name: Remove the compose override this role delivered when no socket is switched on
   ansible.builtin.file:
     path: '{{ control_plane_controller_override_file }}'
     state: absent
   when:
-    - not (control_plane_controller_socket_enabled | ansible.builtin.bool)
+    - not (control_plane_any_socket_enabled | ansible.builtin.bool)
     - control_plane_override_stat.stat.exists
-    - control_plane_override_stat.stat.checksum == (lookup('ansible.builtin.file', control_plane_controller_override_source, rstrip=false) | hash('sha256'))
+    - control_plane_override_stat.stat.checksum in control_plane_override_shipped_checksums
 
 # Every file the compose file mounts as a secret must be on the host before anything of this
 # run is delivered. On 8 Dec a compose file mounted a file the host did not have, the start
@@ -1026,6 +1111,10 @@
     # reads (it reads the one file it is told to). It exists only when this run changed the
     # rules, and the last task of the block removes it, so a run that changes nothing makes no
     # file, and a second apply of one commit reports zero changes.
+    # With no socket switch on, the stack's own file is delivered as a file (the plan's scan reads it). With one
+    # on, the same file plus one rule for each login whose socket is on is delivered as text. Each task keeps its
+    # own result, because a skipped task would otherwise overwrite the other's, and the next task names the one
+    # the tasks after it read.
     - name: Deliver the access rules, keeping the rules they replace
       ansible.builtin.copy:
         src: '{{ control_plane_hba_source }}'
@@ -1034,7 +1123,27 @@
         group: root
         mode: '0644'
         backup: true
-      register: control_plane_hba_delivery
+      register: control_plane_hba_delivery_plain
+      when: not (control_plane_any_socket_enabled | ansible.builtin.bool)
+
+    - name: Deliver the access rules with one rule for each login whose socket is on, keeping the rules they replace
+      ansible.builtin.copy:
+        content: '{{ control_plane_hba_rendered }}'
+        dest: '{{ control_plane_project_dir }}/{{ control_plane_hba_file }}'
+        owner: root
+        group: root
+        mode: '0644'
+        backup: true
+      register: control_plane_hba_delivery_rendered
+      when: control_plane_any_socket_enabled | ansible.builtin.bool
+
+    - name: Name the access rules delivery that the steps after it read
+      ansible.builtin.set_fact:
+        control_plane_hba_delivery:
+          backup_file: >-
+            {{ ((control_plane_hba_delivery_rendered
+            if (control_plane_any_socket_enabled | ansible.builtin.bool)
+            else control_plane_hba_delivery_plain).backup_file) | default('', true) }}
 
     # The next four tasks (the database start, the init phase and its stamp, the sign-in
     # service start) are for a host where the stack is not yet deployed: they start the database
@@ -1268,6 +1377,17 @@
         mode: '0644'
         remote_src: true
       when: (control_plane_hba_delivery | default({})).backup_file | default('', true) | length > 0
+
+    # A compose override this run made new has no kept copy, so the loop above cannot put it back, and the stack
+    # would start on it after the failed start: a mount of a file that may be missing. Removed here when this run
+    # made it, on the same terms as the kept copies: only after a start that did not go through.
+    - name: Remove the compose override this run made new, where the stack reads the files put back
+      ansible.builtin.file:
+        path: '{{ control_plane_controller_override_file }}'
+        state: absent
+      when:
+        - control_plane_stack_start_failed | ansible.builtin.bool
+        - not (control_plane_override_before.stat.exists | default(true))
 
     # The wrapper has already put the previous pin back, and two starts of the unit count against
     # its limit (five in an hour), so the failed state and the count are cleared before the start.
