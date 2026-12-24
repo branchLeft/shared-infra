@@ -53,15 +53,36 @@
     daemon_reload: true
   when: demo1_edge_unit_result is changed and not ansible_check_mode
 
-- name: Look for the live Caddyfile that go-live placed
+- name: Look for the live Caddyfile that go-live placed, by its checksum
   ansible.builtin.stat:
     path: '{{ demo1_edge_live_caddyfile }}'
     follow: false
-    get_checksum: false
+    get_checksum: true
+    checksum_algorithm: sha256
     get_mime: false
     get_attributes: false
   register: demo1_edge_live_stat
   check_mode: false
+
+# The copy of the Caddyfile the edge last started with. A start loads the live file, so the copy is what
+# the running edge holds; go-live may have changed the live file since, and a run that failed after go-live
+# leaves them apart, so the next run restarts the edge rather than trust the change flag of that run.
+- name: Look for the copy of the Caddyfile the edge last started with, by its checksum
+  ansible.builtin.stat:
+    path: '{{ demo1_edge_loaded_caddyfile }}'
+    follow: false
+    get_checksum: true
+    checksum_algorithm: sha256
+    get_mime: false
+    get_attributes: false
+  register: demo1_edge_loaded_stat
+  check_mode: false
+
+- name: Note whether the edge must restart, because what it loaded is not the live Caddyfile
+  ansible.builtin.set_fact:
+    demo1_edge_needs_restart: >-
+      {{ not (demo1_edge_loaded_stat.stat.exists | default(false))
+         or (demo1_edge_loaded_stat.stat.checksum | default('')) != (demo1_edge_live_stat.stat.checksum | default('')) }}
 
 - name: Say that the edge is NOT started while no live Caddyfile is placed
   ansible.builtin.debug:
@@ -78,7 +99,22 @@
   ansible.builtin.systemd_service:
     name: '{{ demo1_edge_unit_name }}'
     enabled: true
-    state: '{{ "restarted" if (demo1_edge_live_changed | default(false) | bool) else "started" }}'
+    state: '{{ "restarted" if (demo1_edge_needs_restart | default(false) | bool) else "started" }}'
+  when:
+    - demo1_edge_open | bool or demo1_edge_private | bool
+    - demo1_edge_live_stat.stat.isreg | default(false)
+    - not ansible_check_mode
+
+# Written only after the edge is enabled and started, so a run that fails before this point leaves the copy
+# as it was, and the next run sees the difference and restarts.
+- name: Record the Caddyfile the edge now loads
+  ansible.builtin.copy:
+    src: '{{ demo1_edge_live_caddyfile }}'
+    dest: '{{ demo1_edge_loaded_caddyfile }}'
+    remote_src: true
+    owner: root
+    group: root
+    mode: '0644'
   when:
     - demo1_edge_open | bool or demo1_edge_private | bool
     - demo1_edge_live_stat.stat.isreg | default(false)

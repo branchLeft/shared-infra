@@ -147,23 +147,64 @@ class OpeningTests(unittest.TestCase):
         self.assertIn("demo1_edge_go_live.rc != 0", refusal[0]["when"])
 
 
+class SwitchOffTests(unittest.TestCase):
+    """A switch that is off must leave no running edge: a run with it off, or a revert of the enabling change,
+    stops and disables the unit, so a later reboot starts nothing."""
+
+    def setUp(self) -> None:
+        self.main = tasks_of("main.yml")
+
+    def test_a_switch_off_stops_and_disables_a_running_edge(self) -> None:
+        stops = [t for t in self.main if "ansible.builtin.systemd_service" in t]
+        self.assertEqual(len(stops), 1)
+        task = stops[0]
+        self.assertCountEqual(
+            task["when"],
+            [
+                "not (demo1_edge_enabled | bool)",
+                "demo1_edge_unit_stat.stat.exists | default(false)",
+                "not ansible_check_mode",
+            ],
+        )
+        self.assertEqual(task["ansible.builtin.systemd_service"]["state"], "stopped")
+        self.assertIs(task["ansible.builtin.systemd_service"]["enabled"], False)
+
+    def test_the_switch_off_stop_looks_for_the_unit_first(self) -> None:
+        look = [t for t in self.main if "ansible.builtin.stat" in t]
+        self.assertEqual(len(look), 1)
+        self.assertEqual(look[0]["ansible.builtin.stat"]["path"], "{{ demo1_edge_unit_dest }}")
+
+
 class RestartTests(unittest.TestCase):
     def setUp(self) -> None:
         self.install = tasks_of("_install.yml")
 
-    def test_the_edge_restarts_only_when_the_live_caddyfile_changed(self) -> None:
+    def test_the_edge_restarts_when_what_it_loaded_differs_from_the_live_caddyfile(self) -> None:
         enable = next(t for t in self.install if "ansible.builtin.systemd_service" in t and "enabled" in t["ansible.builtin.systemd_service"])
         state = enable["ansible.builtin.systemd_service"]["state"]
-        self.assertIn("demo1_edge_live_changed", state)
+        self.assertIn("demo1_edge_needs_restart", state)
+        self.assertNotIn("demo1_edge_live_changed", state)
         self.assertIn("restarted", state)
         self.assertIn("started", state)
         self.assertNotIn("demo1_edge_unit_result", state)
 
-    def test_the_live_change_is_judged_by_checksum_before_and_after(self) -> None:
-        text = text_of("_open.yml")
-        self.assertIn("checksum_algorithm: sha256", text)
-        self.assertIn("demo1_edge_live_before.stat.checksum", text)
-        self.assertIn("demo1_edge_live_after.stat.checksum", text)
+    def test_the_needs_restart_flag_compares_the_loaded_copy_with_the_live_file(self) -> None:
+        flag = next(t for t in self.install if "ansible.builtin.set_fact" in t and "demo1_edge_needs_restart" in t["ansible.builtin.set_fact"])
+        text = flag["ansible.builtin.set_fact"]["demo1_edge_needs_restart"]
+        self.assertIn("demo1_edge_loaded_stat.stat.checksum", text)
+        self.assertIn("demo1_edge_live_stat.stat.checksum", text)
+        self.assertIn("demo1_edge_loaded_stat.stat.exists", text)
+
+    def test_the_loaded_copy_is_written_only_after_the_edge_is_enabled(self) -> None:
+        enable = next(i for i, t in enumerate(self.install) if "ansible.builtin.systemd_service" in t and "enabled" in t["ansible.builtin.systemd_service"])
+        copies = [i for i, t in enumerate(self.install) if "ansible.builtin.copy" in t and t["ansible.builtin.copy"].get("dest") == "{{ demo1_edge_loaded_caddyfile }}"]
+        self.assertEqual(len(copies), 1)
+        self.assertGreater(copies[0], enable)
+        self.assertIs(self.install[copies[0]]["ansible.builtin.copy"]["remote_src"], True)
+
+    def test_the_loaded_copy_lives_in_the_state_directory(self) -> None:
+        constants = load(ROLE / "vars" / "main.yml")
+        self.assertEqual(constants["demo1_edge_loaded_caddyfile"], "{{ demo1_edge_state_dir }}/loaded.Caddyfile")
 
 
 if __name__ == "__main__":

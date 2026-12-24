@@ -25,6 +25,8 @@ demo1_edge_check_dir: /var/lib/branchleft/demo-edge.check
 
 # Caddy's state, owned by the edge image's user.
 demo1_edge_state_dir: /var/lib/branchleft/demo-edge
+# What the edge last started with (a copy of the live Caddyfile), so a rerun after a failed apply restarts it.
+demo1_edge_loaded_caddyfile: '{{ demo1_edge_state_dir }}/loaded.Caddyfile'
 demo1_edge_data_dir: /var/lib/branchleft/demo-edge/data
 demo1_edge_config_mount_dir: /var/lib/branchleft/demo-edge/config
 

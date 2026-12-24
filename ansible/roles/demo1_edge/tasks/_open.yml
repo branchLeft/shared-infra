@@ -188,18 +188,6 @@
       changed_when: false
       when: not ansible_check_mode
 
-# What the live file was before go-live, so a run that installs the same file changes nothing and restarts nothing.
-- name: Note the live Caddyfile before go-live, by its checksum
-  ansible.builtin.stat:
-    path: '{{ demo1_edge_live_caddyfile }}'
-    follow: false
-    get_checksum: true
-    checksum_algorithm: sha256
-    get_mime: false
-    get_attributes: false
-  register: demo1_edge_live_before
-  check_mode: false
-
 - name: Hold the private switch's own-trial arguments, the slot list or none
   ansible.builtin.set_fact:
     demo1_edge_own_trial_args: >-
@@ -235,20 +223,3 @@
   when:
     - not ansible_check_mode
     - demo1_edge_go_live.rc != 0
-
-- name: Look at the live Caddyfile after go-live, by its checksum
-  ansible.builtin.stat:
-    path: '{{ demo1_edge_live_caddyfile }}'
-    follow: false
-    get_checksum: true
-    checksum_algorithm: sha256
-    get_mime: false
-    get_attributes: false
-  register: demo1_edge_live_after
-  check_mode: false
-
-- name: Note whether this run changed the live Caddyfile, which alone restarts the edge
-  ansible.builtin.set_fact:
-    demo1_edge_live_changed: >-
-      {{ (demo1_edge_live_before.stat.exists | default(false)) != (demo1_edge_live_after.stat.exists | default(false))
-         or (demo1_edge_live_before.stat.checksum | default('')) != (demo1_edge_live_after.stat.checksum | default('')) }}

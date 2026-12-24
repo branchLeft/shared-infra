@@ -12,7 +12,7 @@ Runs the demo edge on demo1: Caddy (the `demo-edge` image, Caddy with the Hetzne
 | `demo1_edge_open`    | false   | a pull request | Opens the demo to visitors. go-live runs with no own-trial door.                                                                                                                   |
 | `demo1_edge_private` | false   | a pull request | Opens only our own trials: go-live runs with `--own-trial-only` and exactly the slots of `demo1_build_edge_slots`. An empty list means `none`: the front door refuses every trial. |
 
-**On** (`enabled` true, one of `open` or `private` true): the role checks the candidate and runs the pinned go-live program. The live Caddyfile is written only by go-live, and the edge is restarted only when that file changed.
+**On** (`enabled` true, one of `open` or `private` true): the role checks the candidate and runs the pinned go-live program. The live Caddyfile is written only by go-live. The edge is restarted when the copy of the Caddyfile it last started with (`loaded.Caddyfile` in the state directory) is not the live file, so a run that failed after go-live is finished by the next run.
 
 **Off** (`enabled` true, `open` and `private` both false): the role removes the live Caddyfile, stops the edge and disables its unit, so no reboot starts it. Closing needs no DNS token, candidate or image: it checks only the pin and docker.
 
@@ -39,7 +39,7 @@ Every refusal comes before any write.
 6. Checks the candidate: a copy in a root-only scratch directory, run through `caddy validate` in the pinned image with `--network none`. A refusal removes the copy and changes nothing live. Caddy's message is withheld.
 7. With `demo1_edge_open` or `demo1_edge_private` true, runs the pinned go-live program (see "The switches"). A refusal by go-live stops the apply with its own sentence and leaves the live file as it was.
 8. Writes `/etc/systemd/system/branchleft-demo-edge.service`: `docker run --pull never --network host --user 65532:65532 --cap-drop ALL --cap-add NET_BIND_SERVICE`, with read-only mounts of the live Caddyfile and the token and writable `/data` and `/config`.
-9. Starts the edge only when the live Caddyfile exists. It restarts the edge only when go-live installed a different live Caddyfile in this run; a changed unit file alone takes effect at the next restart.
+9. Starts the edge only when the live Caddyfile exists. It restarts the edge when `loaded.Caddyfile` differs from the live file, or is missing; the copy is written after the edge starts. A changed unit file alone takes effect at the next restart.
 10. With both switches false, closes the door instead: removes the live Caddyfile, stops the edge and disables its unit (see "The switches").
 
 ## Opening the demo: `demo1_edge_open`
@@ -63,6 +63,6 @@ Every refusal comes before any write.
 
 ## Tests
 
-- `tests/unit/test_private_switch.py`: the switches are off by default; both switches true, or a bad slot list, is refused before any install task; closing removes the live Caddyfile and disables the edge; the private switch runs go-live with `--own-trial-only`; a go-live refusal stops the apply; a restart happens only when the live file changed.
+- `tests/unit/test_private_switch.py`: the switches are off by default; both switches true, or a bad slot list, is refused before any install task; closing removes the live Caddyfile and disables the edge; the private switch runs go-live with `--own-trial-only`; a go-live refusal stops the apply; a restart happens when the edge's loaded copy differs from the live file; a switch off stops and disables a running edge.
 - `molecule/default` (CI only): switch off; a closed run with no token; the open switch with no token (refused with its own message); the token, candidate and a stand-in image; the private switch with no slots (the stand-in go-live records `--own-trial-only none` and installs the file); a closed run removes the live file and disables the edge. Caddy itself is not run here; the stand-in docker records the calls.
 - `ansible/checks/test_demo1_edge_wired.py`: the role is in demo1's playbook after `demo1_gate`, and in the host's role list.
