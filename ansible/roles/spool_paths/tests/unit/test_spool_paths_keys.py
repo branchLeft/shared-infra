@@ -126,7 +126,8 @@ class DirectoryRefusalTest(unittest.TestCase):
         for kind, (stat, allowed) in cases.items():
             with self.subTest(kind=kind):
                 context: dict[str, object] = {"spool_paths_dir_stat": {"stat": stat}}
-                self.assertEqual(allowed, _evaluate(expression, context).strip() == "True")
+                rendered = _evaluate("{{ (" + expression + ") }}", context).strip()
+                self.assertEqual("True" if allowed else "False", rendered)
 
 
 class SharedJumpAccountTest(unittest.TestCase):

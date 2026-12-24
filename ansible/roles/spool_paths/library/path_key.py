@@ -234,6 +234,10 @@ def _make(path: str, comment: str, uid: int, gid: int, check_mode: bool) -> KeyR
     if check_mode:
         return KeyResult("would-make", True)
     _which_keygen()
+    # A regular file at the public name with no private half is an orphan of an earlier failed run;
+    # the pair made now replaces it. A link or any other kind there is refused before anything
+    # is changed.
+    orphan = _public_name_is_orphan(path)
     if _working_leftovers(path):
         _clean_working(path)
     working = _working_path(path)
@@ -262,11 +266,35 @@ def _make(path: str, comment: str, uid: int, gid: int, check_mode: bool) -> KeyR
     # The private half is whole now. If the public name is taken, the key is kept and the next run
     # repairs the public half, so the working directory is left for that run to clean.
     try:
-        os.link(public, _public_path(path))
+        if orphan:
+            # Replaces the orphan public file; the name was checked as a regular file, not a link.
+            os.replace(public, _public_path(path))
+        else:
+            os.link(public, _public_path(path))
     except FileExistsError:
         raise KeyRefusedError("already-there") from None
+    _sync_directory(os.path.dirname(path))
     _clean_working(path)
     return KeyResult("made", True)
+
+
+def _public_name_is_orphan(path: str) -> bool:
+    """Whether a regular file of the public name exists with no private half beside it.
+
+    Returns False when there is no public name. The name is looked at without following a link.
+
+    Raises:
+        KeyRefusedError: when the public name is a link or is not a regular file.
+    """
+    try:
+        info = os.lstat(_public_path(path))
+    except FileNotFoundError:
+        return False
+    if stat.S_ISLNK(info.st_mode):
+        raise KeyRefusedError("link")
+    if not stat.S_ISREG(info.st_mode):
+        raise KeyRefusedError("not-regular")
+    return True
 
 
 def _second_name_ok(path: str, info: os.stat_result) -> bool:
@@ -322,6 +350,24 @@ def _write_public(path: str, line: str, comment: str, uid: int, gid: int) -> Non
     _sync_directory(os.path.dirname(path))
 
 
+def _correct_owner_and_mode(path: str, info: os.stat_result, uid: int, gid: int) -> None:
+    """Set the owner and mode of the private half on the file that was checked, by its inode.
+
+    Raises:
+        KeyRefusedError: when the file opened is not the regular file that was checked.
+    """
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        now = os.fstat(fd)
+        if not stat.S_ISREG(now.st_mode) or (now.st_dev, now.st_ino) != (info.st_dev, info.st_ino):
+            raise KeyRefusedError("link")
+        os.fchown(fd, uid, gid)
+        os.fchmod(fd, PRIVATE_MODE)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def _keep(path: str, comment: str, uid: int, gid: int, check_mode: bool) -> KeyResult:
     """Keep the existing key; correct its owner and mode; repair the public half if it is wrong.
 
@@ -342,11 +388,18 @@ def _keep(path: str, comment: str, uid: int, gid: int, check_mode: bool) -> KeyR
     elif info.st_nlink != 1:
         raise KeyRefusedError("link")
     leftover = _working_leftovers(path)
-    line = _public_line(path)
-
     corrected = (
         stat.S_IMODE(info.st_mode) != PRIVATE_MODE or info.st_uid != uid or info.st_gid != gid
     )
+    if corrected and not check_mode:
+        # ssh-keygen refuses a private key that others can read, so the owner and mode are set
+        # before the key is read. The file is opened without following a link and must be the same
+        # file that was checked.
+        _correct_owner_and_mode(path, info, uid, gid)
+    if corrected and check_mode:
+        # Not read in check mode: while others can read it, ssh-keygen would refuse the key.
+        return KeyResult("would-repair", True)
+    line = _public_line(path)
     public = _public_path(path)
     try:
         public_info = os.lstat(public)
@@ -364,13 +417,6 @@ def _keep(path: str, comment: str, uid: int, gid: int, check_mode: bool) -> KeyR
         write_public = not _same_key(text, line)
 
     if not check_mode:
-        if corrected:
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-            try:
-                os.fchown(fd, uid, gid)
-                os.fchmod(fd, PRIVATE_MODE)
-            finally:
-                os.close(fd)
         if write_public:
             _write_public(path, line, comment, uid, gid)
         if leftover:
