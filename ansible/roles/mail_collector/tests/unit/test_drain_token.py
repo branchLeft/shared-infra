@@ -85,9 +85,14 @@ class TokenModuleTest(unittest.TestCase):
         shutil.rmtree(self.dir, ignore_errors=True)
 
     def _file(self, name: str, data: bytes, mode: int = READ_ONLY) -> str:
-        """Make a file in the scratch folder with the given bytes, and set its mode first."""
+        """Make a file in the scratch folder with the given bytes, owner, group and mode.
+
+        The group is set by hand: some systems give a new file its folder's group, and the module
+        would then refuse the file for its group and not for what the test is about.
+        """
         target = str(self.dir / name)
         Path(target).write_bytes(data)
+        os.chown(target, self.uid, self.gid)
         os.chmod(target, mode)
         return target
 
