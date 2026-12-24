@@ -1544,16 +1544,16 @@ class WorkerOrderTests(unittest.TestCase):
 
 
 class OwnKeyTaskTests(unittest.TestCase):
-    """The worker's own request-signing key: off by default, made and kept by the module, and its
+    """The worker's own request-signing key: on by default, made and kept by the module, and its
     public half alone published. Neither task may show or log a value."""
 
-    def test_the_switch_is_off_by_default_in_the_defaults_and_the_argument_spec(self) -> None:
-        self.assertIn("control_plane_lifecycle_own_key_enabled: false\n", _text(DEFAULTS))
+    def test_the_switch_is_on_by_default_in_the_defaults_and_the_argument_spec(self) -> None:
+        self.assertIn("control_plane_lifecycle_own_key_enabled: true\n", _text(DEFAULTS))
         spec = _text(SPECS).split("control_plane_lifecycle_own_key_enabled:", 1)
         self.assertEqual(2, len(spec), "the switch must be in meta/argument_specs.yml")
         block = re.split(r"\n {6}\S", spec[1], maxsplit=1)[0]
         self.assertIn("type: bool", block)
-        self.assertIn("default: false", block)
+        self.assertIn("default: true", block)
 
     def test_the_key_task_is_made_by_the_module_for_the_worker_and_only_when_on(self) -> None:
         task = _worker_task(KEY_TASK)
