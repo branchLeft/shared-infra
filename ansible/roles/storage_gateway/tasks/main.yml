@@ -260,6 +260,12 @@
     - '{{ storage_gateway_anchor_dir }}'
   when: storage_gateway_account_present
 
+# --- The role's own certificate authority and server pair. Made only when the account exists, so a
+# fresh host in check mode skips them; they are then made before the five files are looked at.
+- name: Make the role's own TLS pair, from its certificate authority
+  ansible.builtin.include_tasks: _tls.yml
+  when: storage_gateway_account_present
+
 # --- The five files the owner places. The role reads their status and never their content: a
 # missing file keeps the gateway off, and a file that is there but wrongly owned, moded or linked
 # stops the run, because a file the gateway would refuse is a unit that can never start.
