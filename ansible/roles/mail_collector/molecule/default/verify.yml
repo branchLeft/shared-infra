@@ -399,3 +399,23 @@
           - "'mail_collector_held_off 0' in (mail_collector_v_nohost_files.results[1].content | b64decode)"
           - "'mail_collector_left_running_on_older_value 0' in (mail_collector_v_nohost_files.results[1].content | b64decode)"
         quiet: true
+
+    # The harness ends by asking whether the converge play would still change a configured instance, so
+    # the instance is left as that play leaves it: both hosts listed and the collector on.
+    - name: Put the listed hosts and the ready inputs back
+      ansible.builtin.include_role:
+        name: branchleft.mail_collector
+      vars:
+        mail_collector_inputs_state: ready
+
+    - name: Read the unit after the hosts are listed again
+      ansible.builtin.systemd_service:
+        name: mail-collector.service
+      register: mail_collector_v_relisted_unit
+
+    - name: Require a host that is listed again to start the collector
+      ansible.builtin.assert:
+        that:
+          - mail_collector_v_relisted_unit.status.ActiveState == 'active'
+          - mail_collector_v_relisted_unit.status.UnitFileState == 'enabled'
+        quiet: true
