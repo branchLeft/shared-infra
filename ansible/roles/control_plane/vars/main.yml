@@ -375,8 +375,8 @@ control_plane_lifecycle_request_public_file: /etc/branchleft/broker-request-key.
 # is used only when the host's inputs give none (tasks/main.yml).
 control_plane_lifecycle_sealed_owner_email_file: /etc/branchleft/sealed/demo-lifecycle-owner-email
 # The mail login's password: the mail collector's own, opened from its sealed file by the
-# host_age_identity role earlier in the same play. The mail server lets that account send from the
-# demo mail domain only. The portal's own mail password file is not used here and stays as it is:
+# host_age_identity role earlier in the same play. The mail server lets that account send as any
+# name of the demo mail domain and no other, so the reader sees hello@ and never the login. The portal's own mail password file is not used here and stays as it is:
 # a value in it turns the portal's support pages on.
 control_plane_lifecycle_sealed_smtp_password_file: /etc/branchleft/sealed/collector-smtp-password
 control_plane_lifecycle_state_dir: /var/lib/branchleft/demo-lifecycle
@@ -541,7 +541,7 @@ control_plane_lifecycle_env_text: |
   LIFECYCLE_SMTP_PORT=587
   LIFECYCLE_SMTP_USER=collector@trypublicpress.co.uk
   LIFECYCLE_SMTP_PASSWORD_FILE=/run/lifecycle/smtp-password
-  LIFECYCLE_SMTP_SENDER=collector@trypublicpress.co.uk
+  LIFECYCLE_SMTP_SENDER=hello@trypublicpress.co.uk
 
 # The worker's service and timer, delivered as static files from files/. Neither has a line the
 # plan's secret scan reads as an assignment, so both show their diff; the plan-diff test fails if one

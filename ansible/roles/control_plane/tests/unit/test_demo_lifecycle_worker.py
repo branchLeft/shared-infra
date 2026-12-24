@@ -843,7 +843,7 @@ class InputTests(unittest.TestCase):
                 "LIFECYCLE_SMTP_PORT=587",
                 "LIFECYCLE_SMTP_USER=collector@trypublicpress.co.uk",
                 "LIFECYCLE_SMTP_PASSWORD_FILE=/run/lifecycle/smtp-password",
-                "LIFECYCLE_SMTP_SENDER=collector@trypublicpress.co.uk",
+                "LIFECYCLE_SMTP_SENDER=hello@trypublicpress.co.uk",
             ],
         )
         self.assertIn("{{ demo_lifecycle_broker_url }}", text)
