@@ -340,6 +340,7 @@ jobs:
           route ntfy-page alertname=TierTwoSafetyMatch severity=page tenant=acme
           route ntfy-page alertname=TenantFailedUnsafe severity=page tenant=acme
           route ntfy-page alertname=ReadersCannotRead severity=page tenant=acme
+          route ntfy-page alertname=SafetyHashSourceDown severity=page host=ops1
           # The edge ban is a warning, never a page (owner ruling 26 Nov): it
           # reaches the on-host mailbox and no ntfy receiver. The page
           # register holds it dormant, and pageRegister.test.ts pins that.
