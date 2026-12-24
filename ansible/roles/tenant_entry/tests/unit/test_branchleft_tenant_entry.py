@@ -1907,6 +1907,7 @@ class FrozenSettingTests(EntryTestCase):
         self.host.get_to("enable")
         self.env = environment_of(stack_parameters())
         self.env["adapters__sso__BreakGlassSSO__publicKey"] = KEY_A
+        self.env["adapters__sso__BreakGlassSSO__supportIdentity"] = "EXAMPLE_IDENTITY_A"
         self.env["adapters__sso__BreakGlassSSO__tenant"] = "example-tenant"
         self.env["adminToolbar__url"] = SCRIPT_ADDRESS
         self.env["url"] = SITE_ADDRESS
@@ -1961,6 +1962,39 @@ class FrozenSettingTests(EntryTestCase):
         )
         self.assertNotIn(KEY_B, err)
         self.assertNotIn(KEY_A, err)
+        self.assertEqual(self.compose.read_bytes(), before)
+
+    def test_a_support_identity_change_is_refused_naming_only_the_setting(self) -> None:
+        before = self.compose.read_bytes()
+        env = {**self.env, "adapters__sso__BreakGlassSSO__supportIdentity": "EXAMPLE_IDENTITY_B"}
+        code, out, err = self.restack_with(env)
+        self.assertEqual(
+            (code, out, err),
+            (
+                entry.EXIT_REFUSED,
+                "",
+                "refused: frozen-setting\n"
+                "settings: adapters__sso__BreakGlassSSO__supportIdentity\n",
+            ),
+        )
+        self.assertNotIn("EXAMPLE_IDENTITY_B", err)
+        self.assertNotIn("EXAMPLE_IDENTITY_A", err)
+        self.assertEqual(self.compose.read_bytes(), before)
+
+    def test_a_tenant_name_change_is_refused_naming_only_the_setting(self) -> None:
+        before = self.compose.read_bytes()
+        env = {**self.env, "adapters__sso__BreakGlassSSO__tenant": "EXAMPLE_TENANT_B"}
+        code, out, err = self.restack_with(env)
+        self.assertEqual(
+            (code, out, err),
+            (
+                entry.EXIT_REFUSED,
+                "",
+                "refused: frozen-setting\nsettings: adapters__sso__BreakGlassSSO__tenant\n",
+            ),
+        )
+        self.assertNotIn("EXAMPLE_TENANT_B", err)
+        self.assertNotIn("example-tenant", err)
         self.assertEqual(self.compose.read_bytes(), before)
 
     def test_every_setting_outside_the_short_list_is_frozen(self) -> None:
