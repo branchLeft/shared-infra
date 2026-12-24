@@ -6252,14 +6252,27 @@ def _attested_lines(out: Out, raw: Raw) -> None:
     out.put("entry_attested_verified_lines", matched)
 
 
+_STEP_DONE: Final = ("complete", "not-applicable")
+
+
 def _step_state_fields(out: Out, history: Sequence[_StateLine] | None) -> None:
-    """Each controller step's state in one run's history: the last event its key has there, by
-    the controller's own step names. `unreadable` for every step when no history was read."""
+    """Each controller step's state for the demo tenant, from its records across every approval, in
+    file order. A completion on record (`complete` or `not-applicable`) is not replaced by a later
+    started, failed or refused record: the last completion wins, as the controller's own
+    `completedDigests` keeps it. Otherwise the last event of the step is the state. complete means
+    a completion is on record; it does not say that the step's inputs are unchanged. A step key is
+    `TENANT/STEP`, so a record counts only through its tenant; run records carry no key and name no
+    step. `unreadable` for every step when the register was not read or holds no demo entry
+    (`history` is None); `absent` only when the demo entry is there and no record of the step is."""
     last: dict[str, str] = {}
     for record in history or ():
         state = _STEP_STATE_OF.get(record.event)
-        if state is not None and record.key is not None:
-            last[record.key.rpartition("/")[2]] = state
+        if state is None or record.key is None:
+            continue
+        step = record.key.rpartition("/")[2]
+        if last.get(step) in _STEP_DONE and state not in _STEP_DONE:
+            continue
+        last[step] = state
     for step in CONTROLLER_STEPS:
         word = "unreadable" if history is None else last.get(step, "absent")
         out.put(f"run_state_step_{_slug(step)}", word)
@@ -6300,8 +6313,8 @@ def _run_state(out: Out, raw: Raw, register: Raw) -> None:
     if records:
         out.put("run_state_first_record", min(record.at for record in records))
         out.put("run_state_last_record", max(record.at for record in records))
-    demo_runs = [h for h in by_approval.values() if any(r.tenant in demo for r in h if r.tenant)]
-    _step_state_fields(out, None if entries is None else (demo_runs[-1] if demo_runs else []))
+    demo_records = [record for record in records if record.tenant in demo]
+    _step_state_fields(out, demo_records if demo else None)
     for index, history in enumerate(list(by_approval.values())[-MAX_RUNS:], start=1):
         done: dict[str, str] = {}
         for record in history:

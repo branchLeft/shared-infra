@@ -440,6 +440,8 @@ printed; a complete run's `steps_complete` plus `steps_not_applicable` is its wh
 accepted only when its approval id, time, event and step key (`TENANT/STEP`, the step one of the
 controller's) have the controller's shapes; no id, key, digest, reason or tenant id is printed.
 
+Then `run_state_step_STEP`, one for each of the controller's steps, for the demo tenant across every approval (records in file order): `complete` or `not-applicable` when such a completion is on record (a later started, failed or refused record does not replace it; if both are on record, the later one), else the step's last event (`started`, `failed`, `digest-mismatch`), `absent` when the register's demo entry is there and no record names the step, and `unreadable` when the register was not read or holds no demo entry. complete means a completion is on record; it does not say that the step's inputs are unchanged.
+
 **Digests of delivered files.** `files-sha256` and `delivery` print `sha256_<name>` for each file in
 `DIGEST_FIELDS`: a 64-digit digest, or `absent`, `not-regular`, `too-large` or `unreadable`. `files-sha256`
 also prints `export_bundler_source_commit`: the commit id the export bundler was built from, read from

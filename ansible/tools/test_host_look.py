@@ -5032,6 +5032,100 @@ class RecordedRunsTests(unittest.TestCase):
         self.assertEqual(got["controller_runs_stopped"], "1")
 
 
+def _step_words(got: dict[str, str]) -> dict[str, str]:
+    return {step: got[f"run_state_step_{look._slug(step)}"] for step in look.CONTROLLER_STEPS}
+
+
+class RunStepStateTests(unittest.TestCase):
+    """Each step's state for the demo tenant, from every approval's records in file order."""
+
+    def words(self, *lines: str, register: tuple[str, str] | None = None) -> dict[str, str]:
+        text = "\n".join((*lines, ""))
+        return _step_words(_state_fields(text, register or _registered(TENANT, "demo-tenant")))
+
+    def test_a_completion_in_an_earlier_approval_stands_after_a_later_approval_without_it(
+        self,
+    ) -> None:
+        got = self.words(
+            _state(APPROVAL_A, "complete", "create-database"),
+            _state(APPROVAL_B, "started", "first-deploy"),
+            _state(APPROVAL_B, "complete", "first-deploy"),
+        )
+        self.assertEqual(got["create-database"], "complete")
+        self.assertEqual(got["first-deploy"], "complete")
+        self.assertEqual(got["publish-mail-dns"], "absent")
+
+    def test_a_later_started_does_not_hide_a_complete(self) -> None:
+        got = self.words(
+            _state(APPROVAL_A, "complete", "create-database"),
+            _state(APPROVAL_B, "started", "create-database"),
+        )
+        self.assertEqual(got["create-database"], "complete")
+
+    def test_a_later_refusal_does_not_hide_a_complete(self) -> None:
+        got = self.words(
+            _state(APPROVAL_A, "complete", "create-database"),
+            _state(APPROVAL_B, "digest-mismatch", "create-database"),
+        )
+        self.assertEqual(got["create-database"], "complete")
+
+    def test_not_applicable_sticks_against_later_started_and_failed(self) -> None:
+        got = self.words(
+            _state(APPROVAL_A, "not-applicable", "publish-mail-dns"),
+            _state(APPROVAL_B, "started", "publish-mail-dns"),
+            _state(APPROVAL_B, "step-failed", "publish-mail-dns", reason="x"),
+        )
+        self.assertEqual(got["publish-mail-dns"], "not-applicable")
+
+    def test_of_a_complete_and_a_not_applicable_the_later_one_is_the_state(self) -> None:
+        got = self.words(
+            _state(APPROVAL_A, "complete", "enrol-backups"),
+            _state(APPROVAL_B, "not-applicable", "enrol-backups"),
+        )
+        self.assertEqual(got["enrol-backups"], "not-applicable")
+
+    def test_without_a_completion_the_last_event_of_the_step_is_the_state(self) -> None:
+        got = self.words(
+            _state(APPROVAL_A, "step-failed", "first-deploy", reason="x"),
+            _state(APPROVAL_B, "started", "first-deploy"),
+        )
+        self.assertEqual(got["first-deploy"], "started")
+        got = self.words(
+            _state(APPROVAL_A, "started", "first-deploy"),
+            _state(APPROVAL_B, "step-failed", "first-deploy", reason="x"),
+        )
+        self.assertEqual(got["first-deploy"], "failed")
+
+    def test_the_register_read_without_a_demo_entry_makes_every_step_unreadable(self) -> None:
+        got = self.words(
+            _state(APPROVAL_A, "complete", "create-database"),
+            register=_registered(TENANT, f"slot-{LOGIN}"),
+        )
+        self.assertEqual(set(got.values()), {"unreadable"})
+
+    def test_a_register_not_read_makes_every_step_unreadable(self) -> None:
+        got = self.words(
+            _state(APPROVAL_A, "complete", "create-database"),
+            register=("absent", ""),
+        )
+        self.assertEqual(set(got.values()), {"unreadable"})
+
+    def test_a_demo_entry_with_no_record_of_a_step_makes_that_step_absent(self) -> None:
+        got = self.words(_state(APPROVAL_A, "started", "first-deploy"))
+        self.assertEqual(got["first-deploy"], "started")
+        self.assertEqual(got["create-database"], "absent")
+
+    def test_another_tenants_records_never_count(self) -> None:
+        got = self.words(
+            _state(APPROVAL_A, "complete", "create-database", tenant=OTHER_TENANT),
+            _state(APPROVAL_B, "started", "first-deploy", tenant=OTHER_TENANT),
+            _state(APPROVAL_B, "started", "publish-mail-dns"),
+        )
+        self.assertEqual(got["create-database"], "absent")
+        self.assertEqual(got["first-deploy"], "absent")
+        self.assertEqual(got["publish-mail-dns"], "started")
+
+
 class RunStateTests(unittest.TestCase):
     """The controller's run history, read for each approval's final event and step counts."""
 
