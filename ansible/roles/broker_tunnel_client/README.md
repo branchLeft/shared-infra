@@ -49,10 +49,10 @@ What it does not do, each on purpose:
 [`meta/argument_specs.yml`](meta/argument_specs.yml) declares the two inputs. On ops1 both are in
 [`owner_vars/ops1.yml`](../../owner_vars/ops1.yml). Empty text leaves the tunnel unconfigured.
 
-| Variable                                      | Default | Meaning                                                                                |
-| --------------------------------------------- | ------- | -------------------------------------------------------------------------------------- |
-| `broker_tunnel_client_demo1_address`          | none    | demo1's public IPv4 address                                                            |
-| `broker_tunnel_client_demo1_host_key`         | none    | demo1's `ssh-ed25519 <base64>` host key, no comment                                    |
+| Variable                                      | Default | Meaning                                                                                         |
+| --------------------------------------------- | ------- | ----------------------------------------------------------------------------------------------- |
+| `broker_tunnel_client_demo1_address`          | none    | demo1's public IPv4 address                                                                     |
+| `broker_tunnel_client_demo1_host_key`         | none    | demo1's `ssh-ed25519 <base64>` host key, no comment                                             |
 | `broker_tunnel_client_container_bind_address` | none    | Optional second forward: the trial broker network's gateway, `172.31.250.1`. Unset adds nothing |
 
 The paths, the remote account, the destination and the local end are constants in `vars/main.yml`
@@ -64,14 +64,14 @@ The demo lifecycle worker (`control_plane`) runs in a container, which cannot re
 `127.0.0.1` end. So, when the container bind address is set, the tunnel also listens on that one
 address, and this role makes the network a container needs to reach it:
 
-| What                  | Value                                | Where                                                 |
-| --------------------- | ------------------------------------ | ----------------------------------------------------- |
-| Docker network        | `branchleft-trial-broker`, `--internal` | `vars/main.yml`, made by `tasks/_trial_broker.yml`  |
-| Bridge interface      | `br-trialbk` (fixed name)            | the network's `com.docker.network.bridge.name`         |
-| Subnet and gateway    | `172.31.250.0/29`, `172.31.250.1`    | the network; the gateway is the bind address           |
-| Rule                  | `ip daddr 172.31.250.1 tcp dport 18090 iifname != "br-trialbk" drop` | `templates/trial-broker.nft.j2` |
-| Rule unit             | `branchleft-trial-broker-rule.service` (oneshot, no `ExecStop`) | `files/`              |
-| Tunnel drop-in        | `Requires=` and `After=` the rule unit | `files/trial-broker.conf`                          |
+| What               | Value                                                                | Where                                              |
+| ------------------ | -------------------------------------------------------------------- | -------------------------------------------------- |
+| Docker network     | `branchleft-trial-broker`, `--internal`                              | `vars/main.yml`, made by `tasks/_trial_broker.yml` |
+| Bridge interface   | `br-trialbk` (fixed name)                                            | the network's `com.docker.network.bridge.name`     |
+| Subnet and gateway | `172.31.250.0/29`, `172.31.250.1`                                    | the network; the gateway is the bind address       |
+| Rule               | `ip daddr 172.31.250.1 tcp dport 18090 iifname != "br-trialbk" drop` | `templates/trial-broker.nft.j2`                    |
+| Rule unit          | `branchleft-trial-broker-rule.service` (oneshot, no `ExecStop`)      | `files/`                                           |
+| Tunnel drop-in     | `Requires=` and `After=` the rule unit                               | `files/trial-broker.conf`                          |
 
 - The rule is a table of its own, `inet branchleft_trial_broker`, hooked at input with priority
   `-300`, so it runs before Docker's own filter chains. Its file adds and deletes that one table in
@@ -160,12 +160,12 @@ It also enables the unit.
 
 With the container bind address set, it also writes these, and only then:
 
-| Path                                                                 | Owner | Mode   | What                               |
-| -------------------------------------------------------------------- | ----- | ------ | ---------------------------------- |
-| `/etc/branchleft/broker-tunnel/trial-broker.nft`                     | root  | `0600` | The rule file                      |
-| `/etc/systemd/system/branchleft-trial-broker-rule.service`           | root  | `0644` | The rule unit, enabled and started |
-| `/etc/systemd/system/branchleft-broker-tunnel.service.d/trial-broker.conf` | root | `0644` | The drop-in                  |
-| `/etc/systemd/system/nftables.service`                               | root  | link to `/dev/null` | The mask                  |
+| Path                                                                       | Owner | Mode                | What                               |
+| -------------------------------------------------------------------------- | ----- | ------------------- | ---------------------------------- |
+| `/etc/branchleft/broker-tunnel/trial-broker.nft`                           | root  | `0600`              | The rule file                      |
+| `/etc/systemd/system/branchleft-trial-broker-rule.service`                 | root  | `0644`              | The rule unit, enabled and started |
+| `/etc/systemd/system/branchleft-broker-tunnel.service.d/trial-broker.conf` | root  | `0644`              | The drop-in                        |
+| `/etc/systemd/system/nftables.service`                                     | root  | link to `/dev/null` | The mask                           |
 
 It also creates the Docker network `branchleft-trial-broker` (unless it exists and matches), and installs `nftables`.
 
