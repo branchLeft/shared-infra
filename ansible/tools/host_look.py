@@ -591,6 +591,10 @@ APPROVAL_SIGNING_PUBLIC_FILE: Final = "/etc/branchleft/approval-signing.pub"
 # 64 lower-case hex digits and a line feed. Public by design; the role's defaults and the check's
 # test pin the same path.
 BROKER_REQUEST_PUBLIC_FILE: Final = "/etc/branchleft/broker-request-key.pub"
+# The provisioning controller's `current` link on ops1 points at `releases/<bundle sha256>`, the
+# release the role moved it to. The check prints that sha256's first 12 digits, never the path.
+CONTROLLER_RELEASES_DIR: Final = "/opt/branchleft/provisioning-controller/releases"
+CONTROLLER_CURRENT_LINK: Final = "/opt/branchleft/provisioning-controller/current"
 # ops1's image-only public half, written by the `ops1_image_push` role beside its private half,
 # which the role never prints or copies. The role's directory is root's and 0700 and
 # its `make_push_key.py` opens this file with mode 0644 and no chown, so the file is root's and 0644
@@ -899,6 +903,11 @@ class PublicKeyFile:
 
 
 @dataclass(frozen=True)
+class ControllerRelease:
+    """The `current` link of the provisioning controller: the release it points at, by digest."""
+
+
+@dataclass(frozen=True)
 class NamedContainers:
     """`docker inspect --format F NAME` for each running container of `PORTAL_STACK_CONTAINERS`."""
 
@@ -1025,6 +1034,7 @@ Step = (
     | Document
     | SecretStat
     | PublicKeyFile
+    | ControllerRelease
     | Pin
     | RegistryConfig
     | Answer
@@ -1922,6 +1932,7 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # and the zitadel database; counts and dates only, no row value.
     "identity-counts": (Run(IDENTITY_COUNTS_ARGV), Run(IDENTITY_DAYS_ARGV)),
     "host-age-key": (Fact("host-age-public"), Fact("host-age-sealed")),
+    "controller-release": (ControllerRelease(),),
     "approval-signing-key": (
         Fact("approval-signing-public"),
         Fact("broker-request-public"),
@@ -2044,6 +2055,8 @@ def assert_read_only(step: Step) -> None:
         if step.path not in PUBLIC_KEY_FILES:
             raise NotReadOnly("public-key-path-not-allowed")
         assert_fact_path(step.path, "public-key-file")
+    elif isinstance(step, ControllerRelease):
+        pass
     elif isinstance(step, NamedContainers):
         if step.format not in CONFIG_IMAGE_FORMATS:
             raise NotReadOnly("inspect-format-not-allowed")
@@ -3069,6 +3082,10 @@ _SSH_ED25519_PUBLIC_KEY: Final = re.compile(r"ssh-ed25519 [A-Za-z0-9+/]{68}")
 _BROKER_REQUEST_PUBLIC_KEY: Final = re.compile(r"[0-9a-f]{64}")
 # The image-only public half: the same 64 lower-case hex digits, printed only as that exact key.
 _IMAGE_PUSH_PUBLIC_KEY: Final = re.compile(r"[0-9a-f]{64}")
+_CONTROLLER_DIGEST: Final = re.compile(r"[0-9a-f]{64}")
+_CONTROLLER_RELEASE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "controller_release": re.compile(r"sha256:[0-9a-f]{12}|absent|unreadable|not-a-link|malformed"),
+}
 _APPROVAL_SIGNING_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "approval_signing_public_status": _enum(
         "ok", "absent", "unreadable", "not-regular", "too-large", "malformed"
@@ -3614,6 +3631,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     "identity-counts": _schema(_IDENTITY_COUNTS_SCHEMA),
     "host-age-key": _schema(_HOST_AGE_SCHEMA),
     "approval-signing-key": _schema(_APPROVAL_SIGNING_SCHEMA),
+    "controller-release": _schema(_CONTROLLER_RELEASE_SCHEMA),
     "secret-file-mode": _schema(_SECRET_STAT_SCHEMA),
     "edge-live-colour": _schema(_EDGE_LIVE_SCHEMA),
     "edge-rootfs-readonly": _schema(_ROOTFS_SCHEMA),
@@ -4519,6 +4537,29 @@ class Files:
         mode = f"{info.st_mode & 0o7777:04o} {info.st_uid} {info.st_gid} {int(info.st_mtime)}"
         return Raw(0, (mode,))
 
+    def controller_release(self) -> Raw:
+        """The sha256 release directory name the controller's `current` link points at, read by
+        `readlink` only and never followed. Codes: 1 absent, 2 unreadable, 3 not a link, 4 a target
+        that is not a digest directory under the releases directory."""
+        try:
+            info = Path(CONTROLLER_CURRENT_LINK).lstat()
+        except FileNotFoundError:
+            return Raw(1)
+        except OSError:
+            return Raw(2)
+        if not stat.S_ISLNK(info.st_mode):
+            return Raw(3)
+        try:
+            target = os.readlink(CONTROLLER_CURRENT_LINK)
+        except OSError:
+            return Raw(2)
+        name = os.path.basename(target)
+        if os.path.dirname(target) != CONTROLLER_RELEASES_DIR or not _CONTROLLER_DIGEST.fullmatch(
+            name
+        ):
+            return Raw(4)
+        return Raw(0, (name,))
+
     def public_key_file(self, path: str) -> Raw:
         """The owner and mode of one allowed public-key file, then its text. Codes: 1 absent, 2
         unreadable, 3 not a regular file (a link counts as one, and is never followed), 4 too large.
@@ -5235,6 +5276,8 @@ def run_step(step: Step, runner: Runner, files: Files) -> Raw:
         return files.secret_stat(step.path)
     if isinstance(step, PublicKeyFile):
         return files.public_key_file(step.path)
+    if isinstance(step, ControllerRelease):
+        return files.controller_release()
     if isinstance(step, Pin):
         return files.pin(step.path)
     if isinstance(step, RegistryConfig):
@@ -7179,6 +7222,18 @@ def fmt_approval_signing_key(out: Out, results: Sequence[Raw]) -> None:
         out.put("broker_request_public_status", "malformed" if state == "ok" else state)
 
 
+def fmt_controller_release(out: Out, results: Sequence[Raw]) -> None:
+    """`sha256:` and the first 12 digits of the release the controller's `current` link points at;
+    otherwise one word for why not. The path is never printed."""
+    raw = results[0]
+    words = {1: "absent", 2: "unreadable", 3: "not-a-link", 4: "malformed"}
+    if raw.code == 0 and raw.lines and _CONTROLLER_DIGEST.fullmatch(raw.lines[0]):
+        value = f"sha256:{raw.lines[0][:12]}"
+    else:
+        value = words.get(raw.code, "unreadable")
+    out.put("controller_release", value)
+
+
 def fmt_secret_file_mode(out: Out, results: Sequence[Raw]) -> None:
     """Each listed secret file's state, mode, owner and group ids, and age in whole days, from its
     metadata. No file is opened and no name or text is printed."""
@@ -8244,6 +8299,7 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "identity-counts": fmt_identity_counts,
     "host-age-key": fmt_host_age_key,
     "approval-signing-key": fmt_approval_signing_key,
+    "controller-release": fmt_controller_release,
     "secret-file-mode": fmt_secret_file_mode,
     "edge-live-colour": fmt_edge_live_colour,
     "edge-rootfs-readonly": fmt_edge_rootfs,

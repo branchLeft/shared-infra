@@ -50,6 +50,7 @@ on:
           - container-health
           - containers
           - controller-pass
+          - controller-release
           - delivery
           - demo-egress-chain
           - demo-export-manifest

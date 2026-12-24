@@ -1593,6 +1593,9 @@ class FieldSabotageTests(unittest.TestCase):
                 # Reads the tenant descriptors and the ask endpoint's status, not planted text. Its
                 # no-name property is in TrialAndCertTests (the served name is never printed).
                 "edget-cert-check",
+                # Reads the controller's `current` link target, not planted text; its digest-only
+                # output is held to exact values by ControllerReleaseTests.
+                "controller-release",
             ):
                 self.assertTrue(any(plant in raw_text for plant in PLANTS), check)
 
@@ -10694,3 +10697,57 @@ class DemoEdgeImageWordTests(unittest.TestCase):
         )
         pin = yaml.safe_load(role.read_text())["demo1_edge_image"]
         self.assertEqual(look.DEMO_EDGE_IMAGE, pin)
+
+
+class ControllerReleaseTests(unittest.TestCase):
+    """The controller check prints the digest of the release its current link points at, as
+    `sha256:` and 12 hex digits, or one word for why not. No path is printed."""
+
+    SHA = "a" * 63 + "b"
+
+    def run_with(self, build: "Callable[[Path], None]") -> dict[str, str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            releases = base / "releases"
+            releases.mkdir()
+            build(base)
+            with (
+                mock.patch.object(look, "CONTROLLER_CURRENT_LINK", str(base / "current")),
+                mock.patch.object(look, "CONTROLLER_RELEASES_DIR", str(releases)),
+            ):
+                text = look.run_check("controller-release", hostile_runner, look.Files())
+        return dict(allowed_lines("controller-release", text))
+
+    def test_a_current_link_to_a_release_prints_its_digest_in_twelve_hex_digits(self) -> None:
+        def build(base: Path) -> None:
+            (base / "releases" / self.SHA).mkdir()
+            (base / "current").symlink_to(base / "releases" / self.SHA)
+
+        got = self.run_with(build)
+        self.assertEqual(got, {"controller_release": f"sha256:{self.SHA[:12]}"})
+
+    def test_an_absent_link_says_absent(self) -> None:
+        self.assertEqual(self.run_with(lambda base: None), {"controller_release": "absent"})
+
+    def test_a_current_that_is_a_directory_not_a_link_says_not_a_link(self) -> None:
+        def build(base: Path) -> None:
+            (base / "current").mkdir()
+
+        self.assertEqual(self.run_with(build), {"controller_release": "not-a-link"})
+
+    def test_a_link_outside_the_releases_directory_or_not_a_digest_is_malformed(self) -> None:
+        def outside(base: Path) -> None:
+            (base / "elsewhere").mkdir()
+            (base / "current").symlink_to(base / "elsewhere")
+
+        def not_digest(base: Path) -> None:
+            (base / "releases" / "latest").mkdir()
+            (base / "current").symlink_to(base / "releases" / "latest")
+
+        self.assertEqual(self.run_with(outside), {"controller_release": "malformed"})
+        self.assertEqual(self.run_with(not_digest), {"controller_release": "malformed"})
+
+    def test_the_check_is_in_the_workflow_menu(self) -> None:
+        self.assertIn("controller-release", look.CHECKS)
+        workflow = (ROOT / ".github/workflows/host-look.yml").read_text(encoding="utf-8")
+        self.assertIn("          - controller-release\n", workflow)
