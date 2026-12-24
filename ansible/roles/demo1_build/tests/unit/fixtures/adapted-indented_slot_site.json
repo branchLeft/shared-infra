@@ -14,10 +14,7 @@
                   "routes": [
                     {
                       "handle": [
-                        {
-                          "handler": "reverse_proxy",
-                          "upstreams": [{ "dial": "127.0.0.1:9300" }]
-                        }
+                        { "handler": "reverse_proxy", "upstreams": [{ "dial": "127.0.0.1:9300" }] }
                       ]
                     }
                   ]
@@ -50,10 +47,7 @@
                                     }
                                   }
                                 },
-                                {
-                                  "handler": "request_body",
-                                  "max_size": 10485760
-                                },
+                                { "handler": "request_body", "max_size": 10485760 },
                                 {
                                   "handler": "subroute",
                                   "routes": [
@@ -65,10 +59,7 @@
                                           "routes": [
                                             {
                                               "handle": [
-                                                {
-                                                  "handler": "static_response",
-                                                  "status_code": 404
-                                                }
+                                                { "handler": "static_response", "status_code": 404 }
                                               ]
                                             }
                                           ]
@@ -110,12 +101,7 @@
                                           ]
                                         }
                                       ],
-                                      "match": [
-                                        {
-                                          "method": ["GET", "HEAD"],
-                                          "path": ["/start"]
-                                        }
-                                      ]
+                                      "match": [{ "method": ["GET", "HEAD"], "path": ["/start"] }]
                                     },
                                     {
                                       "group": "group6",
@@ -136,7 +122,11 @@
                                       ],
                                       "match": [
                                         {
-                                          "path": ["/__gate/login", "/__gate/enter"]
+                                          "path": [
+                                            "/__gate/login",
+                                            "/__gate/enter",
+                                            "/__gate/jost.woff2"
+                                          ]
                                         }
                                       ]
                                     },
@@ -156,16 +146,10 @@
                                                         {
                                                           "handle_response": [
                                                             {
-                                                              "match": {
-                                                                "status_code": [2]
-                                                              },
+                                                              "match": { "status_code": [2] },
                                                               "routes": [
                                                                 {
-                                                                  "handle": [
-                                                                    {
-                                                                      "handler": "vars"
-                                                                    }
-                                                                  ]
+                                                                  "handle": [{ "handler": "vars" }]
                                                                 }
                                                               ]
                                                             }
@@ -188,9 +172,7 @@
                                                             "uri": "/__gate/verify"
                                                           },
                                                           "upstreams": [
-                                                            {
-                                                              "dial": "127.0.0.1:8080"
-                                                            }
+                                                            { "dial": "127.0.0.1:8080" }
                                                           ]
                                                         }
                                                       ]
@@ -251,6 +233,582 @@
                                                             "/ghost/api/*/admin/themes/install",
                                                             "/ghost/api/*/admin/themes/install/"
                                                           ]
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["GET", "POST", "HEAD"],
+                                                          "path": [
+                                                            "/ghost/api/admin/db",
+                                                            "/ghost/api/admin/db/",
+                                                            "/ghost/api/*/admin/db",
+                                                            "/ghost/api/*/admin/db/"
+                                                          ]
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["GET", "POST", "HEAD"],
+                                                          "path_regexp": {
+                                                            "name": "adminRefusal1ByPattern",
+                                                            "pattern": "(?i)^/ghost/api/(?:(?:v[0-9]+|canary)/)?admin/db/?$"
+                                                          }
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST"],
+                                                          "path": [
+                                                            "/ghost/api/admin/posts/upload",
+                                                            "/ghost/api/admin/posts/upload/",
+                                                            "/ghost/api/*/admin/posts/upload",
+                                                            "/ghost/api/*/admin/posts/upload/"
+                                                          ]
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST"],
+                                                          "path_regexp": {
+                                                            "name": "adminRefusal2ByPattern",
+                                                            "pattern": "(?i)^/ghost/api/(?:(?:v[0-9]+|canary)/)?admin/posts/upload/?$"
+                                                          }
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST"],
+                                                          "path": [
+                                                            "/ghost/api/admin/settings/routes/yaml",
+                                                            "/ghost/api/admin/settings/routes/yaml/",
+                                                            "/ghost/api/*/admin/settings/routes/yaml",
+                                                            "/ghost/api/*/admin/settings/routes/yaml/"
+                                                          ]
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST"],
+                                                          "path_regexp": {
+                                                            "name": "adminRefusal3ByPattern",
+                                                            "pattern": "(?i)^/ghost/api/(?:(?:v[0-9]+|canary)/)?admin/settings/routes/yaml/?$"
+                                                          }
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST"],
+                                                          "path": [
+                                                            "/ghost/api/admin/redirects/upload",
+                                                            "/ghost/api/admin/redirects/upload/",
+                                                            "/ghost/api/*/admin/redirects/upload",
+                                                            "/ghost/api/*/admin/redirects/upload/"
+                                                          ]
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST"],
+                                                          "path_regexp": {
+                                                            "name": "adminRefusal4ByPattern",
+                                                            "pattern": "(?i)^/ghost/api/(?:(?:v[0-9]+|canary)/)?admin/redirects/upload/?$"
+                                                          }
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST", "PUT", "DELETE"],
+                                                          "path": [
+                                                            "/ghost/api/admin/integrations",
+                                                            "/ghost/api/admin/integrations/",
+                                                            "/ghost/api/*/admin/integrations",
+                                                            "/ghost/api/*/admin/integrations/"
+                                                          ]
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST", "PUT", "DELETE"],
+                                                          "path_regexp": {
+                                                            "name": "adminRefusal5ByPattern",
+                                                            "pattern": "(?i)^/ghost/api/(?:(?:v[0-9]+|canary)/)?admin/integrations/?$"
+                                                          }
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST", "PUT", "DELETE"],
+                                                          "path": [
+                                                            "/ghost/api/admin/integrations/*",
+                                                            "/ghost/api/admin/integrations/*/",
+                                                            "/ghost/api/*/admin/integrations/*",
+                                                            "/ghost/api/*/admin/integrations/*/"
+                                                          ]
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST", "PUT", "DELETE"],
+                                                          "path_regexp": {
+                                                            "name": "adminRefusal6ByPattern",
+                                                            "pattern": "(?i)^/ghost/api/(?:(?:v[0-9]+|canary)/)?admin/integrations/.*/?$"
+                                                          }
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST"],
+                                                          "path": [
+                                                            "/ghost/api/admin/integrations/*/api_key/*/refresh",
+                                                            "/ghost/api/admin/integrations/*/api_key/*/refresh/",
+                                                            "/ghost/api/*/admin/integrations/*/api_key/*/refresh",
+                                                            "/ghost/api/*/admin/integrations/*/api_key/*/refresh/"
+                                                          ]
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST"],
+                                                          "path_regexp": {
+                                                            "name": "adminRefusal7ByPattern",
+                                                            "pattern": "(?i)^/ghost/api/(?:(?:v[0-9]+|canary)/)?admin/integrations/.*/api_key/.*/refresh/?$"
+                                                          }
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST", "PUT", "DELETE"],
+                                                          "path": [
+                                                            "/ghost/api/admin/webhooks",
+                                                            "/ghost/api/admin/webhooks/",
+                                                            "/ghost/api/*/admin/webhooks",
+                                                            "/ghost/api/*/admin/webhooks/"
+                                                          ]
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST", "PUT", "DELETE"],
+                                                          "path_regexp": {
+                                                            "name": "adminRefusal8ByPattern",
+                                                            "pattern": "(?i)^/ghost/api/(?:(?:v[0-9]+|canary)/)?admin/webhooks/?$"
+                                                          }
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST", "PUT", "DELETE"],
+                                                          "path": [
+                                                            "/ghost/api/admin/webhooks/*",
+                                                            "/ghost/api/admin/webhooks/*/",
+                                                            "/ghost/api/*/admin/webhooks/*",
+                                                            "/ghost/api/*/admin/webhooks/*/"
+                                                          ]
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST", "PUT", "DELETE"],
+                                                          "path_regexp": {
+                                                            "name": "adminRefusal9ByPattern",
+                                                            "pattern": "(?i)^/ghost/api/(?:(?:v[0-9]+|canary)/)?admin/webhooks/.*/?$"
+                                                          }
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST"],
+                                                          "path": [
+                                                            "/ghost/api/admin/db/media/inline",
+                                                            "/ghost/api/admin/db/media/inline/",
+                                                            "/ghost/api/*/admin/db/media/inline",
+                                                            "/ghost/api/*/admin/db/media/inline/"
+                                                          ]
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST"],
+                                                          "path_regexp": {
+                                                            "name": "adminRefusal10ByPattern",
+                                                            "pattern": "(?i)^/ghost/api/(?:(?:v[0-9]+|canary)/)?admin/db/media/inline/?$"
+                                                          }
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["DELETE"],
+                                                          "path": [
+                                                            "/ghost/api/admin/db",
+                                                            "/ghost/api/admin/db/",
+                                                            "/ghost/api/*/admin/db",
+                                                            "/ghost/api/*/admin/db/"
+                                                          ]
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["DELETE"],
+                                                          "path_regexp": {
+                                                            "name": "adminRefusal11ByPattern",
+                                                            "pattern": "(?i)^/ghost/api/(?:(?:v[0-9]+|canary)/)?admin/db/?$"
+                                                          }
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST"],
+                                                          "path": [
+                                                            "/ghost/api/admin/db/backup",
+                                                            "/ghost/api/admin/db/backup/",
+                                                            "/ghost/api/*/admin/db/backup",
+                                                            "/ghost/api/*/admin/db/backup/"
+                                                          ]
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST"],
+                                                          "path_regexp": {
+                                                            "name": "adminRefusal12ByPattern",
+                                                            "pattern": "(?i)^/ghost/api/(?:(?:v[0-9]+|canary)/)?admin/db/backup/?$"
+                                                          }
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST", "GET", "HEAD"],
+                                                          "path": [
+                                                            "/ghost/api/admin/exports",
+                                                            "/ghost/api/admin/exports/",
+                                                            "/ghost/api/*/admin/exports",
+                                                            "/ghost/api/*/admin/exports/"
+                                                          ]
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST", "GET", "HEAD"],
+                                                          "path_regexp": {
+                                                            "name": "adminRefusal13ByPattern",
+                                                            "pattern": "(?i)^/ghost/api/(?:(?:v[0-9]+|canary)/)?admin/exports/?$"
+                                                          }
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST", "GET", "HEAD"],
+                                                          "path": [
+                                                            "/ghost/api/admin/exports/download",
+                                                            "/ghost/api/admin/exports/download/",
+                                                            "/ghost/api/*/admin/exports/download",
+                                                            "/ghost/api/*/admin/exports/download/"
+                                                          ]
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST", "GET", "HEAD"],
+                                                          "path_regexp": {
+                                                            "name": "adminRefusal14ByPattern",
+                                                            "pattern": "(?i)^/ghost/api/(?:(?:v[0-9]+|canary)/)?admin/exports/download/?$"
+                                                          }
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST"],
+                                                          "path": [
+                                                            "/ghost/api/admin/slack/test",
+                                                            "/ghost/api/admin/slack/test/",
+                                                            "/ghost/api/*/admin/slack/test",
+                                                            "/ghost/api/*/admin/slack/test/"
+                                                          ]
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST"],
+                                                          "path_regexp": {
+                                                            "name": "adminRefusal15ByPattern",
+                                                            "pattern": "(?i)^/ghost/api/(?:(?:v[0-9]+|canary)/)?admin/slack/test/?$"
+                                                          }
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["GET", "HEAD"],
+                                                          "path": [
+                                                            "/ghost/api/admin/members/stripe_connect",
+                                                            "/ghost/api/admin/members/stripe_connect/",
+                                                            "/ghost/api/*/admin/members/stripe_connect",
+                                                            "/ghost/api/*/admin/members/stripe_connect/"
+                                                          ]
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["GET", "HEAD"],
+                                                          "path_regexp": {
+                                                            "name": "adminRefusal16ByPattern",
+                                                            "pattern": "(?i)^/ghost/api/(?:(?:v[0-9]+|canary)/)?admin/members/stripe_connect/?$"
+                                                          }
                                                         }
                                                       ]
                                                     },
@@ -340,12 +898,8 @@
                                                             }
                                                           },
                                                           "upstreams": [
-                                                            {
-                                                              "dial": "127.0.0.1:9300"
-                                                            },
-                                                            {
-                                                              "dial": "127.0.0.1:9301"
-                                                            }
+                                                            { "dial": "127.0.0.1:9300" },
+                                                            { "dial": "127.0.0.1:9301" }
                                                           ]
                                                         }
                                                       ]
@@ -386,10 +940,7 @@
                                     }
                                   }
                                 },
-                                {
-                                  "handler": "request_body",
-                                  "max_size": 10485760
-                                },
+                                { "handler": "request_body", "max_size": 10485760 },
                                 {
                                   "handler": "subroute",
                                   "routes": [
@@ -401,10 +952,7 @@
                                           "routes": [
                                             {
                                               "handle": [
-                                                {
-                                                  "handler": "static_response",
-                                                  "status_code": 404
-                                                }
+                                                { "handler": "static_response", "status_code": 404 }
                                               ]
                                             }
                                           ]
@@ -446,12 +994,7 @@
                                           ]
                                         }
                                       ],
-                                      "match": [
-                                        {
-                                          "method": ["GET", "HEAD"],
-                                          "path": ["/start"]
-                                        }
-                                      ]
+                                      "match": [{ "method": ["GET", "HEAD"], "path": ["/start"] }]
                                     },
                                     {
                                       "group": "group15",
@@ -472,7 +1015,11 @@
                                       ],
                                       "match": [
                                         {
-                                          "path": ["/__gate/login", "/__gate/enter"]
+                                          "path": [
+                                            "/__gate/login",
+                                            "/__gate/enter",
+                                            "/__gate/jost.woff2"
+                                          ]
                                         }
                                       ]
                                     },
@@ -492,16 +1039,10 @@
                                                         {
                                                           "handle_response": [
                                                             {
-                                                              "match": {
-                                                                "status_code": [2]
-                                                              },
+                                                              "match": { "status_code": [2] },
                                                               "routes": [
                                                                 {
-                                                                  "handle": [
-                                                                    {
-                                                                      "handler": "vars"
-                                                                    }
-                                                                  ]
+                                                                  "handle": [{ "handler": "vars" }]
                                                                 }
                                                               ]
                                                             }
@@ -524,9 +1065,7 @@
                                                             "uri": "/__gate/verify"
                                                           },
                                                           "upstreams": [
-                                                            {
-                                                              "dial": "127.0.0.1:8080"
-                                                            }
+                                                            { "dial": "127.0.0.1:8080" }
                                                           ]
                                                         }
                                                       ]
@@ -587,6 +1126,582 @@
                                                             "/ghost/api/*/admin/themes/install",
                                                             "/ghost/api/*/admin/themes/install/"
                                                           ]
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["GET", "POST", "HEAD"],
+                                                          "path": [
+                                                            "/ghost/api/admin/db",
+                                                            "/ghost/api/admin/db/",
+                                                            "/ghost/api/*/admin/db",
+                                                            "/ghost/api/*/admin/db/"
+                                                          ]
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["GET", "POST", "HEAD"],
+                                                          "path_regexp": {
+                                                            "name": "adminRefusal1ByPattern",
+                                                            "pattern": "(?i)^/ghost/api/(?:(?:v[0-9]+|canary)/)?admin/db/?$"
+                                                          }
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST"],
+                                                          "path": [
+                                                            "/ghost/api/admin/posts/upload",
+                                                            "/ghost/api/admin/posts/upload/",
+                                                            "/ghost/api/*/admin/posts/upload",
+                                                            "/ghost/api/*/admin/posts/upload/"
+                                                          ]
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST"],
+                                                          "path_regexp": {
+                                                            "name": "adminRefusal2ByPattern",
+                                                            "pattern": "(?i)^/ghost/api/(?:(?:v[0-9]+|canary)/)?admin/posts/upload/?$"
+                                                          }
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST"],
+                                                          "path": [
+                                                            "/ghost/api/admin/settings/routes/yaml",
+                                                            "/ghost/api/admin/settings/routes/yaml/",
+                                                            "/ghost/api/*/admin/settings/routes/yaml",
+                                                            "/ghost/api/*/admin/settings/routes/yaml/"
+                                                          ]
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST"],
+                                                          "path_regexp": {
+                                                            "name": "adminRefusal3ByPattern",
+                                                            "pattern": "(?i)^/ghost/api/(?:(?:v[0-9]+|canary)/)?admin/settings/routes/yaml/?$"
+                                                          }
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST"],
+                                                          "path": [
+                                                            "/ghost/api/admin/redirects/upload",
+                                                            "/ghost/api/admin/redirects/upload/",
+                                                            "/ghost/api/*/admin/redirects/upload",
+                                                            "/ghost/api/*/admin/redirects/upload/"
+                                                          ]
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST"],
+                                                          "path_regexp": {
+                                                            "name": "adminRefusal4ByPattern",
+                                                            "pattern": "(?i)^/ghost/api/(?:(?:v[0-9]+|canary)/)?admin/redirects/upload/?$"
+                                                          }
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST", "PUT", "DELETE"],
+                                                          "path": [
+                                                            "/ghost/api/admin/integrations",
+                                                            "/ghost/api/admin/integrations/",
+                                                            "/ghost/api/*/admin/integrations",
+                                                            "/ghost/api/*/admin/integrations/"
+                                                          ]
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST", "PUT", "DELETE"],
+                                                          "path_regexp": {
+                                                            "name": "adminRefusal5ByPattern",
+                                                            "pattern": "(?i)^/ghost/api/(?:(?:v[0-9]+|canary)/)?admin/integrations/?$"
+                                                          }
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST", "PUT", "DELETE"],
+                                                          "path": [
+                                                            "/ghost/api/admin/integrations/*",
+                                                            "/ghost/api/admin/integrations/*/",
+                                                            "/ghost/api/*/admin/integrations/*",
+                                                            "/ghost/api/*/admin/integrations/*/"
+                                                          ]
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST", "PUT", "DELETE"],
+                                                          "path_regexp": {
+                                                            "name": "adminRefusal6ByPattern",
+                                                            "pattern": "(?i)^/ghost/api/(?:(?:v[0-9]+|canary)/)?admin/integrations/.*/?$"
+                                                          }
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST"],
+                                                          "path": [
+                                                            "/ghost/api/admin/integrations/*/api_key/*/refresh",
+                                                            "/ghost/api/admin/integrations/*/api_key/*/refresh/",
+                                                            "/ghost/api/*/admin/integrations/*/api_key/*/refresh",
+                                                            "/ghost/api/*/admin/integrations/*/api_key/*/refresh/"
+                                                          ]
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST"],
+                                                          "path_regexp": {
+                                                            "name": "adminRefusal7ByPattern",
+                                                            "pattern": "(?i)^/ghost/api/(?:(?:v[0-9]+|canary)/)?admin/integrations/.*/api_key/.*/refresh/?$"
+                                                          }
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST", "PUT", "DELETE"],
+                                                          "path": [
+                                                            "/ghost/api/admin/webhooks",
+                                                            "/ghost/api/admin/webhooks/",
+                                                            "/ghost/api/*/admin/webhooks",
+                                                            "/ghost/api/*/admin/webhooks/"
+                                                          ]
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST", "PUT", "DELETE"],
+                                                          "path_regexp": {
+                                                            "name": "adminRefusal8ByPattern",
+                                                            "pattern": "(?i)^/ghost/api/(?:(?:v[0-9]+|canary)/)?admin/webhooks/?$"
+                                                          }
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST", "PUT", "DELETE"],
+                                                          "path": [
+                                                            "/ghost/api/admin/webhooks/*",
+                                                            "/ghost/api/admin/webhooks/*/",
+                                                            "/ghost/api/*/admin/webhooks/*",
+                                                            "/ghost/api/*/admin/webhooks/*/"
+                                                          ]
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST", "PUT", "DELETE"],
+                                                          "path_regexp": {
+                                                            "name": "adminRefusal9ByPattern",
+                                                            "pattern": "(?i)^/ghost/api/(?:(?:v[0-9]+|canary)/)?admin/webhooks/.*/?$"
+                                                          }
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST"],
+                                                          "path": [
+                                                            "/ghost/api/admin/db/media/inline",
+                                                            "/ghost/api/admin/db/media/inline/",
+                                                            "/ghost/api/*/admin/db/media/inline",
+                                                            "/ghost/api/*/admin/db/media/inline/"
+                                                          ]
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST"],
+                                                          "path_regexp": {
+                                                            "name": "adminRefusal10ByPattern",
+                                                            "pattern": "(?i)^/ghost/api/(?:(?:v[0-9]+|canary)/)?admin/db/media/inline/?$"
+                                                          }
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["DELETE"],
+                                                          "path": [
+                                                            "/ghost/api/admin/db",
+                                                            "/ghost/api/admin/db/",
+                                                            "/ghost/api/*/admin/db",
+                                                            "/ghost/api/*/admin/db/"
+                                                          ]
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["DELETE"],
+                                                          "path_regexp": {
+                                                            "name": "adminRefusal11ByPattern",
+                                                            "pattern": "(?i)^/ghost/api/(?:(?:v[0-9]+|canary)/)?admin/db/?$"
+                                                          }
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST"],
+                                                          "path": [
+                                                            "/ghost/api/admin/db/backup",
+                                                            "/ghost/api/admin/db/backup/",
+                                                            "/ghost/api/*/admin/db/backup",
+                                                            "/ghost/api/*/admin/db/backup/"
+                                                          ]
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST"],
+                                                          "path_regexp": {
+                                                            "name": "adminRefusal12ByPattern",
+                                                            "pattern": "(?i)^/ghost/api/(?:(?:v[0-9]+|canary)/)?admin/db/backup/?$"
+                                                          }
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST", "GET", "HEAD"],
+                                                          "path": [
+                                                            "/ghost/api/admin/exports",
+                                                            "/ghost/api/admin/exports/",
+                                                            "/ghost/api/*/admin/exports",
+                                                            "/ghost/api/*/admin/exports/"
+                                                          ]
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST", "GET", "HEAD"],
+                                                          "path_regexp": {
+                                                            "name": "adminRefusal13ByPattern",
+                                                            "pattern": "(?i)^/ghost/api/(?:(?:v[0-9]+|canary)/)?admin/exports/?$"
+                                                          }
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST", "GET", "HEAD"],
+                                                          "path": [
+                                                            "/ghost/api/admin/exports/download",
+                                                            "/ghost/api/admin/exports/download/",
+                                                            "/ghost/api/*/admin/exports/download",
+                                                            "/ghost/api/*/admin/exports/download/"
+                                                          ]
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST", "GET", "HEAD"],
+                                                          "path_regexp": {
+                                                            "name": "adminRefusal14ByPattern",
+                                                            "pattern": "(?i)^/ghost/api/(?:(?:v[0-9]+|canary)/)?admin/exports/download/?$"
+                                                          }
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST"],
+                                                          "path": [
+                                                            "/ghost/api/admin/slack/test",
+                                                            "/ghost/api/admin/slack/test/",
+                                                            "/ghost/api/*/admin/slack/test",
+                                                            "/ghost/api/*/admin/slack/test/"
+                                                          ]
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["POST"],
+                                                          "path_regexp": {
+                                                            "name": "adminRefusal15ByPattern",
+                                                            "pattern": "(?i)^/ghost/api/(?:(?:v[0-9]+|canary)/)?admin/slack/test/?$"
+                                                          }
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["GET", "HEAD"],
+                                                          "path": [
+                                                            "/ghost/api/admin/members/stripe_connect",
+                                                            "/ghost/api/admin/members/stripe_connect/",
+                                                            "/ghost/api/*/admin/members/stripe_connect",
+                                                            "/ghost/api/*/admin/members/stripe_connect/"
+                                                          ]
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "handle": [
+                                                        {
+                                                          "handler": "static_response",
+                                                          "status_code": 403
+                                                        }
+                                                      ],
+                                                      "match": [
+                                                        {
+                                                          "method": ["GET", "HEAD"],
+                                                          "path_regexp": {
+                                                            "name": "adminRefusal16ByPattern",
+                                                            "pattern": "(?i)^/ghost/api/(?:(?:v[0-9]+|canary)/)?admin/members/stripe_connect/?$"
+                                                          }
                                                         }
                                                       ]
                                                     },
@@ -676,12 +1791,8 @@
                                                             }
                                                           },
                                                           "upstreams": [
-                                                            {
-                                                              "dial": "127.0.0.1:9302"
-                                                            },
-                                                            {
-                                                              "dial": "127.0.0.1:9303"
-                                                            }
+                                                            { "dial": "127.0.0.1:9302" },
+                                                            { "dial": "127.0.0.1:9303" }
                                                           ]
                                                         }
                                                       ]
@@ -709,9 +1820,7 @@
                         {
                           "handler": "subroute",
                           "routes": [
-                            {
-                              "handle": [{ "abort": true, "handler": "static_response" }]
-                            }
+                            { "handle": [{ "abort": true, "handler": "static_response" }] }
                           ]
                         }
                       ]
@@ -741,9 +1850,7 @@
                                     "handler": "headers",
                                     "response": {
                                       "deferred": true,
-                                      "set": {
-                                        "X-Content-Type-Options": ["nosniff"]
-                                      }
+                                      "set": { "X-Content-Type-Options": ["nosniff"] }
                                     }
                                   }
                                 ]
