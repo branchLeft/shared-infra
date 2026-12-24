@@ -56,7 +56,10 @@ class PublicTest(unittest.TestCase):
         os.chmod(self.live, 0o644)
 
     def run_reader(self) -> tuple[int, list[str]]:
-        return reader.run(self.descriptors, self.live, self.output, 1000.0, owner_uid=os.getuid())
+        result: tuple[int, list[str]] = reader.run(
+            self.descriptors, self.live, self.output, 1000.0, owner_uid=os.getuid()
+        )
+        return result
 
     def gauge(self, slug: str) -> str | None:
         path = self.output / f"{slug}{reader.OUTPUT_SUFFIX}"
