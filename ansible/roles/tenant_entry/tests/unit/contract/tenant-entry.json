@@ -28,8 +28,6 @@
     "hostSettings__limits__limitStripeConnect__disabled",
     "hostSettings__limits__members__max",
     "hostSettings__limits__staff__max",
-    "hostSettings__settingsOverrides__codeinjection_foot",
-    "hostSettings__settingsOverrides__codeinjection_head",
     "hostSettings__settingsOverrides__firstpromoter",
     "hostSettings__settingsOverrides__transistor",
     "logging__transports",
@@ -163,7 +161,17 @@
       "nofile": 8192
     }
   },
-  "entryVerbs": ["await-import", "claim", "enable", "key", "owner", "secrets", "stack", "status"],
+  "entryVerbs": [
+    "await-import",
+    "claim",
+    "enable",
+    "key",
+    "owner",
+    "restack",
+    "secrets",
+    "stack",
+    "status"
+  ],
   "entryExitCodes": {
     "done": 0,
     "refused": 1,
@@ -181,6 +189,7 @@
     "slot",
     "stack",
     "uid",
+    "unit",
     "volumes"
   ]
 }

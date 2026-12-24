@@ -2014,6 +2014,8 @@ class FrozenSettingTests(EntryTestCase):
                 "hostSettings__limits__staff__max",
                 "hostSettings__settingsOverrides__codeinjection_foot",
                 "hostSettings__settingsOverrides__codeinjection_head",
+                "hostSettings__settingsOverrides__firstpromoter",
+                "hostSettings__settingsOverrides__transistor",
                 "portal__url",
                 "signupForm__url",
                 "sodoSearch__styles",
@@ -4282,3 +4284,57 @@ class ScriptSettingRestackTests(EntryTestCase):
         )
         self.assertNotIn("jsdelivr", err)
         self.assertEqual(self.compose.read_bytes(), before)
+
+
+# Why: the names the controller sends a site at ghost-platform 029504b4, copied from its
+# csp/gate/magic_link_gate.py (WIDGET_ADDRESS_KEYS, WIDGET_SWITCH_KEYS) and render-core's
+# environment.ts (CODE_INJECTION_OVERRIDES). A restack of a running site must accept every one.
+CONTROLLER_WIDGET_ADDRESS_KEYS = (
+    "portal__url",
+    "sodoSearch__url",
+    "sodoSearch__styles",
+    "announcementBar__url",
+    "comments__url",
+    "adminToolbar__url",
+    "signupForm__url",
+)
+CONTROLLER_WIDGET_SWITCH_KEYS = (
+    "client_sentry__disabled",
+    "hostSettings__settingsOverrides__firstpromoter",
+    "hostSettings__settingsOverrides__transistor",
+)
+CONTROLLER_CODE_INJECTION_KEYS = (
+    "hostSettings__settingsOverrides__codeinjection_foot",
+    "hostSettings__settingsOverrides__codeinjection_head",
+)
+CONTROLLER_SENT = (
+    CONTROLLER_WIDGET_ADDRESS_KEYS + CONTROLLER_WIDGET_SWITCH_KEYS + CONTROLLER_CODE_INJECTION_KEYS
+)
+
+
+class ControllerSentNamesTests(unittest.TestCase):
+    """Every name the controller sends a site must be restackable and allowed, spelled as it is."""
+
+    def test_the_controller_sends_twelve_names(self) -> None:
+        self.assertEqual(len(CONTROLLER_SENT), 12)
+        self.assertEqual(len(set(CONTROLLER_SENT)), 12)
+
+    def test_every_controller_name_is_restackable(self) -> None:
+        # Guard: a frozen name the controller sends would refuse a restack of a running site.
+        missing = sorted(set(CONTROLLER_SENT) - entry.RESTACKABLE_SETTINGS)
+        self.assertEqual(missing, [], "controller names not restackable")
+
+    def test_every_controller_name_is_an_allowed_name(self) -> None:
+        self.assertEqual(sorted(set(CONTROLLER_SENT) - entry.ENVIRONMENT_NAMES), [])
+
+    def test_the_program_addresses_are_the_controller_addresses(self) -> None:
+        self.assertEqual(set(entry.WIDGET_ADDRESS_NAMES), set(CONTROLLER_WIDGET_ADDRESS_KEYS))
+        self.assertEqual(set(entry.CODE_INJECTION_NAMES), set(CONTROLLER_CODE_INJECTION_KEYS))
+
+    def test_control_removing_one_name_is_reported(self) -> None:
+        # Control: the comparison fails when one restackable name is absent.
+        without = entry.RESTACKABLE_SETTINGS - {"hostSettings__settingsOverrides__transistor"}
+        self.assertEqual(
+            sorted(set(CONTROLLER_SENT) - without),
+            ["hostSettings__settingsOverrides__transistor"],
+        )

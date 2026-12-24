@@ -254,6 +254,8 @@ RESTACKABLE_SETTINGS: Final = frozenset(
         "hostSettings__limits__staff__max",
         "hostSettings__settingsOverrides__codeinjection_foot",
         "hostSettings__settingsOverrides__codeinjection_head",
+        "hostSettings__settingsOverrides__firstpromoter",
+        "hostSettings__settingsOverrides__transistor",
         "portal__url",
         "signupForm__url",
         "sodoSearch__styles",
