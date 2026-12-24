@@ -72,3 +72,5 @@
     - role: ../roles/tenant_mail_spool # noqa: role-name[path]
     - role: ../roles/spool_path_account # noqa: role-name[path]
     - role: ../roles/node_exporter # noqa: role-name[path]
+      vars:
+        node_exporter_tenant_mail_reader_enabled: true
