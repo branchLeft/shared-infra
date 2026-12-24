@@ -136,7 +136,7 @@ def _run_keygen(args: list[str]) -> bytes:
         KeyRefusedError: when ssh-keygen is missing or does not succeed.
     """
     keygen = _which_keygen()
-    # The argument list is fixed and carries no input from outside, and there is no shell (S603).
+    # The argument list is fixed and carries no input from outside, and there is no shell.
     completed = subprocess.run(  # noqa: S603
         [keygen, *args],
         stdin=subprocess.DEVNULL,
