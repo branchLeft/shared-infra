@@ -722,6 +722,12 @@ read`; it is counted as `journal_health_idle_runs` with the UTC time of the last
   `units` and `unit-status` show whether the timer is active and the service's last result. The
   collector reports what it wrote; this look does not read the database.
 
+**Failed units by name (no new check name).** For each failed unit `units` prints `failed_N_unit`, `failed_N_since`,
+`failed_N_result` and `failed_N_exit_status`. A unit on the closed list is named; one the operating system's packages
+installed is named by its unit file, so an instance shows as `foo@.service` and never says what it stands for. A unit
+file of the estate's own on no list may carry a site's name and shows as `own-unlisted`; one with no such file shows as
+`no-packaged-file`. The command is one fixed `systemctl show` of the failed units: no unit name goes into it.
+
 **Fifth batch: the backup, binlog-pull and warm-up units (no new check name).** `branchleft-binlog-pull`
 (service and timer), `branchleft-control-plane-backup` (service, timer and its `-failed` unit),
 `branchleft-backup-worker` (service and timer, the nightly customer backup) and

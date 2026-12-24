@@ -185,7 +185,7 @@ class RequestTests(unittest.TestCase):
         code, text = look.serve({"SSH_ORIGINAL_COMMAND": "units"}, [], recorder)
         self.assertEqual(code, 0)
         self.assertTrue(text.startswith("host-look check=units\n"))
-        self.assertEqual(len(recorder.calls), 3)
+        self.assertEqual(len(recorder.calls), 4)
         for call in recorder.calls:
             self.assertTrue(call[0].startswith("/"))
 
@@ -2799,6 +2799,100 @@ class FailedUnitNameTests(unittest.TestCase):
         got = dict(allowed_lines("units", _units_text("")))
         self.assertEqual(got["failed_units"], "0")
         self.assertEqual([key for key in got if key.startswith("failed_unit_")], [])
+
+
+def _failed_block(name: str, file: str, **changed: str) -> str:
+    props = {
+        "Id": name,
+        "ActiveState": "failed",
+        "FragmentPath": file,
+        "Result": "exit-code",
+        "ExecMainStatus": "7",
+        "StateChangeTimestamp": "Tue 2026-12-22 03:04:05 UTC",
+        **changed,
+    }
+    return "".join(f"{key}={value}\n" for key, value in props.items())
+
+
+def _failed_got(*blocks: str) -> tuple[dict[str, str], str]:
+    def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+        if tuple(argv) == look.FAILED_UNITS_ARGV:
+            return 0, "\n".join(blocks)
+        return hostile_runner(argv, timeout)
+
+    text = _look("units", runner=runner)
+    return dict(allowed_lines("units", text)), text
+
+
+class FailedUnitDetailTests(unittest.TestCase):
+    """Each failed unit gets a word, a time, a result and an exit code; never a site's name."""
+
+    def test_a_packaged_unit_is_named_with_when_and_its_exit_code(self) -> None:
+        got, _ = _failed_got(
+            _failed_block("apt-daily.service", "/usr/lib/systemd/system/apt-daily.service")
+        )
+        self.assertEqual(got["failed_1_unit"], "apt-daily.service")
+        self.assertEqual(got["failed_1_since"], "2026-12-22T03:04:05Z")
+        self.assertEqual(got["failed_1_result"], "exit-code")
+        self.assertEqual(got["failed_1_exit_status"], "7")
+
+    def test_an_instance_is_named_by_its_template_and_what_it_stands_for_never_shows(self) -> None:
+        for template in (
+            "/etc/systemd/system/branchleft-compose@.service",
+            "/usr/lib/systemd/system/getty@.service",
+        ):
+            with self.subTest(template=template):
+                base = template.rpartition("/")[2]
+                got, text = _failed_got(_failed_block(base.replace("@", "@zz9-news"), template))
+                self.assertEqual(got["failed_1_unit"], base)
+                self.assertNotIn("zz9", text)
+
+    def test_an_unlisted_file_of_our_own_shows_only_a_word(self) -> None:
+        for file, word in (
+            ("/etc/systemd/system/zz9-news.service", "own-unlisted"),
+            ("/run/systemd/transient/zz9-news.service", "no-packaged-file"),
+            ("", "no-packaged-file"),
+            ("/usr/lib/systemd/system/foo@zz9-news.service", "no-packaged-file"),
+            ("/usr/lib/systemd/system/zz9/../x\\x2dnews.service", "no-packaged-file"),
+        ):
+            with self.subTest(file=file):
+                got, text = _failed_got(_failed_block("zz9-news.service", file))
+                self.assertEqual(got["failed_1_unit"], word)
+                self.assertNotIn("zz9", text)
+
+    def test_only_failed_units_count_and_a_missing_property_is_none(self) -> None:
+        # A systemd that ignored the state filter would list every unit.
+        file = "/usr/lib/systemd/system/logrotate.timer"
+        got, _ = _failed_got(
+            _failed_block(
+                "ssh.service", "/usr/lib/systemd/system/ssh.service", ActiveState="active"
+            ),
+            _failed_block("logrotate.timer", file, ExecMainStatus="", StateChangeTimestamp=""),
+        )
+        self.assertEqual(got["failed_1_unit"], "logrotate.timer")
+        self.assertEqual(got["failed_1_since"], "none")
+        self.assertEqual(got["failed_1_exit_status"], "none")
+        self.assertNotIn("failed_2_unit", got)
+
+    def test_the_pattern_is_allowed_in_that_one_command_only(self) -> None:
+        look._assert_command(look.FAILED_UNITS_ARGV)
+        for bad in (
+            (look.SYSTEMCTL, "show", "--no-pager", "*"),
+            (*look.FAILED_UNITS_ARGV, "docker.service"),
+            (*look.FAILED_UNITS_ARGV[:5], "--property=Environment", "*"),
+        ):
+            with self.subTest(bad=bad), self.assertRaises(look.NotReadOnly):
+                look._assert_command(bad)
+
+    def test_every_template_unit_a_role_installs_is_named_by_its_file(self) -> None:
+        roles = ROOT / "ansible" / "roles"
+        found = {
+            path.name.removesuffix(".j2")
+            for path in roles.rglob("*@.service*")
+            if set(path.relative_to(roles).parts) & {"files", "templates"}
+        }
+        self.assertGreaterEqual(len(found), 2, "the scan must find the roles' template units")
+        self.assertEqual(found - set(look.OWN_UNIT_TEMPLATES), set())
 
 
 def _show_runner(finish: str) -> look.Runner:

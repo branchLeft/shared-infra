@@ -1632,6 +1632,14 @@ SANDBOX_PROPERTY_FLAG: Final = (
 TENANT_UNIT_PROPERTY_FLAG: Final = "--property=ActiveState,SubState,Result,NRestarts,ExecMainStatus"
 
 
+# The failed units, whatever they are: one fixed command with no unit name in it. `Id` and the
+# unit's own file are read to choose the word that is printed (`_failed_word`), never printed raw.
+FAILED_UNITS_ARGV: Final = (
+    SYSTEMCTL, "show", "--no-pager", "--timestamp=utc", "--state=failed",
+    "--property=Id,ActiveState,FragmentPath,Result,ExecMainStatus,StateChangeTimestamp", "*",
+)  # fmt: skip
+
+
 def _show(unit: str) -> tuple[str, ...]:
     return (SYSTEMCTL, "show", "--no-pager", "--timestamp=utc", SHOW_PROPERTY_FLAG, unit)
 
@@ -1714,6 +1722,7 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
         Run((SYSTEMCTL, "is-active", *UNITS)),
         Run((SYSTEMCTL, "list-units", "--failed", "--no-legend", "--no-pager", "--plain")),
         Run((SYSTEMCTL, "list-timers", "--all", "--no-legend", "--no-pager")),
+        Run(FAILED_UNITS_ARGV),
     ),
     # `systemctl show` of the named properties of every named unit (the journal checks count lines).
     # The slot units and the health routers, then one loopback answer of each colour's router.
@@ -2010,6 +2019,10 @@ def _assert_command(argv: Sequence[str]) -> None:
         # The one `docker exec`: the fixed database read above, by exact match. Any other exec, any
         # other script, or the same script with one more word, is refused below.
         return
+    if tuple(argv) == FAILED_UNITS_ARGV:
+        # The one `systemctl show` of a pattern, by exact match: the failed units. A pattern in any
+        # other command is still refused below.
+        return
     if tuple(argv) == VOLUME_LS_ARGV:
         # The one `docker volume` command: a listing of names, in exactly this shape. Every other
         # use of the word `volume` is still refused below.
@@ -2180,6 +2193,24 @@ _REVISION: Final = re.compile(r"[0-9a-f]{40}|none")
 
 def _enum(*words: str) -> re.Pattern[str]:
     return re.compile("|".join(re.escape(word) for word in words))
+
+
+# Where the operating system's packages put unit files, and where the estate's roles put theirs.
+PACKAGED_UNIT_DIRS: Final = ("/usr/lib/systemd/system", "/lib/systemd/system")
+OWN_UNIT_DIR: Final = "/etc/systemd/system"
+# The roles' template units, by file name: an instance can be a site's name, its file never is.
+OWN_UNIT_TEMPLATES: Final = (
+    "branchleft-backup-worker-first-dump@.service",
+    "branchleft-compose@.service",
+    "branchleft-health-router@.service",
+    "branchleft-spool-path@.service",
+    "branchleft-tenant-health@.service",
+)
+# A packaged unit file's name: no escape, no slash, and nothing between an `@` and the suffix.
+_PACKAGED_UNIT: Final = re.compile(
+    r"[A-Za-z0-9][A-Za-z0-9_.-]{0,60}@?\.(?:service|socket|timer|path|mount|target|slice|scope)"
+)
+_FAILED_WORD: Final = re.compile(rf"{_PACKAGED_UNIT.pattern}|own-unlisted|no-packaged-file")
 
 
 UNIT_ACTIVE: Final = ("active", "inactive", "failed", "activating", "deactivating", "reloading")
@@ -3194,6 +3225,13 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     "units": _schema(
         {key: _enum(*UNIT_ACTIVE, "unknown") for key in _unit_keys("active")},
         {"failed_unit_#": _enum(*UNITS, OTHER)},
+        {
+            "failed_#_unit": _FAILED_WORD,
+            "failed_#_since": _TS,
+            "failed_#_result": _enum(*UNIT_RESULT, "none", OTHER),
+            "failed_#_exit_status": _INT_OR_NONE,
+            "failed_show_exit": _INT,
+        },
         {f"unit_{_slug(unit)}_next": _TS for unit in UNITS if unit.endswith(".timer")},
         {
             "failed_units": _INT,
@@ -5296,9 +5334,50 @@ def _failed_name(line: str) -> str:
     return words[0] if words and words[0] in UNITS else OTHER
 
 
+def _failed_word(name: str, file: str) -> str:
+    """The word for one failed unit, safe in a public log.
+
+    A unit on the closed list is named. So is one whose file the operating system's packages
+    installed, by its file's name: `foo@.service` for every instance, so what stands behind the `@`
+    is never printed. A unit file of the estate's own that is on no list may carry a site's name, so
+    it is `own-unlisted`; one with no file of either kind is `no-packaged-file`.
+    """
+    if name in UNITS:
+        return name
+    directory, _, base = file.rpartition("/")
+    if base in OWN_UNIT_TEMPLATES:
+        return base
+    if directory in PACKAGED_UNIT_DIRS and _PACKAGED_UNIT.fullmatch(base):
+        return base
+    return "own-unlisted" if directory == OWN_UNIT_DIR else "no-packaged-file"
+
+
+def _failed_details(out: Out, raw: Raw) -> None:
+    """For each failed unit: its word, since when, its result and its last exit code."""
+    _exit(out, "failed_show_exit", raw)
+    if raw.code != 0:
+        return
+    index = 0
+    for block in "\n".join(raw.lines).split("\n\n"):
+        props = _properties(Raw(0, tuple(block.splitlines())))
+        if props.get("ActiveState") != "failed":
+            continue
+        index += 1
+        word = _failed_word(props.get("Id", ""), props.get("FragmentPath", ""))
+        since = _SYSTEMD_STAMP.fullmatch(props.get("StateChangeTimestamp", ""))
+        status = props.get("ExecMainStatus", "")
+        out.put(f"failed_{index}_unit", word)
+        out.put(f"failed_{index}_since", _stamp(since[1], since[2]) if since else "none")
+        out.put(
+            f"failed_{index}_result", _pick(props.get("Result", "") or "none", UNIT_RESULT, OTHER)
+        )
+        out.put(f"failed_{index}_exit_status", status if status.isdigit() else "none")
+
+
 def fmt_units(out: Out, results: Sequence[Raw]) -> None:
     """Each named unit's active state, the failed units (each named if listed), and the timers."""
-    active, failed, timers = results
+    active, failed, timers, details = results
+    _failed_details(out, details)
     states = [line.strip() for line in active.lines if line.strip()]
     for index, unit in enumerate(UNITS):
         state = states[index] if len(states) == len(UNITS) else "unknown"
