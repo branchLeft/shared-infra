@@ -376,8 +376,9 @@ control_plane_lifecycle_request_public_file: /etc/branchleft/broker-request-key.
 control_plane_lifecycle_sealed_owner_email_file: /etc/branchleft/sealed/demo-lifecycle-owner-email
 # The mail login's password: the mail collector's own, opened from its sealed file by the
 # host_age_identity role earlier in the same play. The mail server lets that account send as any
-# name of the demo mail domain and no other, so the reader sees hello@ and never the login. The portal's own mail password file is not used here and stays as it is:
-# a value in it turns the portal's support pages on.
+# name of the domains it carries mail for, so the reader sees hello@ and never the login, and this
+# password must stay as well guarded as the collector's own copy. The portal's own mail password file
+# is not used here and stays as it is: a value in it turns the portal's support pages on.
 control_plane_lifecycle_sealed_smtp_password_file: /etc/branchleft/sealed/collector-smtp-password
 control_plane_lifecycle_state_dir: /var/lib/branchleft/demo-lifecycle
 control_plane_lifecycle_state_dir_mode: '0755'
