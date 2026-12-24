@@ -29,6 +29,7 @@ ROLE = Path(__file__).resolve().parents[2]
 UNIT = ROLE / "files" / "mail-collector.service"
 UNIT_ENV_TEMPLATE = ROLE / "templates" / "unit.env.j2"
 ENV_TEMPLATE = ROLE / "templates" / "collector.env.j2"
+OPS1_VALUES = ROLE.parents[1] / "owner_vars" / "ops1.yml"
 IMAGE = "ghcr.io/branchleft/mail-collector@sha256:" + "a" * 64
 
 # The settings the collector's own reader takes from the environment (services/mail-collector/src
@@ -561,6 +562,12 @@ class InterfaceTests(unittest.TestCase):
         # Right shape, so the role accepts it as an input, and a digest of nothing but zeros.
         self.assertRegex(image, str(role_vars()["mail_collector_image_pattern"]))
         self.assertEqual(image.split(":")[-1], "0" * 64)
+
+    def test_the_image_ops1_names_is_a_pin_the_role_takes(self) -> None:
+        # A value the role refuses would stop the whole apply on ops1 at this role's first task.
+        image = str(cast("dict[str, object]", load(OPS1_VALUES))["mail_collector_image"])
+        self.assertRegex(image, self.pattern("mail_collector_image_pattern"))
+        self.assertNotEqual(image, role_vars()["mail_collector_image_placeholder"])
 
     def test_the_image_must_be_the_collectors_image_pinned_by_digest(self) -> None:
         pattern = self.pattern("mail_collector_image_pattern")
