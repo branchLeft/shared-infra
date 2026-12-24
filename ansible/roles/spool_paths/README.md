@@ -36,7 +36,8 @@ The role:
 What it does not do, each on purpose:
 
 - It never reads, hashes, writes or removes a private key except the one keypair it makes for a host
-  on its fixed list (`spool_paths_keyed_hosts`, `vars/main.yml`), once, and never replaces it. For
+  on its fixed list (`spool_paths_keyed_hosts`, `vars/main.yml`), once, and never replaces it. Its
+  directory must be a real directory or missing; a link or a file there stops the run. For
   every other host the owner places the key and, through a jump host, the jump files (The owner's
   files). A keyed host's jump hop uses its own key and the public account `spool-jump`, so it needs
   no file placed.
@@ -105,7 +106,12 @@ changes nothing but the empty directory and the template unit.
 ## The owner's files
 
 The role makes only the keypair of a keyed host (`<slug>.key` and `<slug>.key.pub`, once, root's,
-`0600`). Every other host's files are in `/etc/branchleft/spool-paths`, placed by the owner, root's,
+`0600` and `0644`). The module `library/path_key.py` makes it with the host's own `ssh-keygen`, with
+an empty passphrase, in a working directory beside the key, and links the private half into place
+only when the pair is whole. A key that is there is never rewritten: its owner and mode are
+corrected, and a public half that is missing or holds another key is written again from the private
+half. A link, a file that is not a key, or an unknown leftover is refused by a fixed code, and a
+check run writes nothing. Every other host's files are in `/etc/branchleft/spool-paths`, placed by the owner, root's,
 `0600`, and the role never touches them:
 
 | File               | Meaning                                                                         |
@@ -214,7 +220,7 @@ PYTHONPATH=files:library python -m unittest discover -b -s tests/unit -p 'test_*
   and that a link that goes silent makes the client exit within the keepalive window. Two things are
   replaced: the alias is the loopback address, because a test machine cannot bind a private one, and the
   shim port is a free one. The test needs `ssh`, `ssh-keygen` and `sshd`, and fails, never skips, when
-  one is missing.
+  one is missing. The scenario installs `openssh-client` for `ssh-keygen` before its stand-in `ssh`.
 
 The Molecule `default` scenario converges twice on a systemd container with stand-ins for `ssh` and
 `networkctl`, with two listed hosts and one descriptor and no key placed. It checks the files, owners and

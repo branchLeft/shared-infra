@@ -6,6 +6,8 @@ the shared jump account from `vars/main.yml`, and the client configuration is re
 equal to the name the ci_jump role makes on edge-t, which this test only reads.
 """
 
+import json
+import os
 import unittest
 from pathlib import Path
 from typing import cast
@@ -44,11 +46,14 @@ def _render(context: dict[str, object]) -> str:
 class KeyTaskTest(unittest.TestCase):
     def setUp(self) -> None:
         self.task = _task(KEY_TASK)
-        self.args = dict(self.task["community.crypto.openssh_keypair"])  # type: ignore[call-overload]
+        self.args = dict(self.task["path_key"])  # type: ignore[call-overload]
 
-    def test_an_existing_key_is_never_regenerated(self) -> None:
-        # Mechanism: regenerate never. Red when it is removed or set to a value that replaces a key.
-        self.assertEqual("never", self.args.get("regenerate"))
+    def test_the_key_task_uses_the_path_key_module_and_never_regenerates(self) -> None:
+        # Mechanism: the module never replaces a key that is there; the task names no regenerate
+        # option, so no value can ask for one.
+        self.assertIn("path_key", self.task)
+        self.assertNotIn("community.crypto.openssh_keypair", self.task)
+        self.assertNotIn("regenerate", self.args)
 
     def test_the_key_task_never_shows_its_values(self) -> None:
         # Mechanism: no_log and diff false, so neither the log nor a diff holds the key.
@@ -60,10 +65,68 @@ class KeyTaskTest(unittest.TestCase):
         self.assertEqual("{{ spool_paths_keyed_hosts }}", self.task.get("loop"))
         self.assertEqual(["appt1"], _load(VARS)["spool_paths_keyed_hosts"])  # type: ignore[index]
 
-    def test_the_key_is_root_only_and_ed25519(self) -> None:
-        self.assertEqual("ed25519", self.args.get("type"))
-        self.assertEqual("0600", self.args.get("mode"))
-        self.assertEqual("root", self.args.get("owner"))
+    def test_the_key_is_owned_by_root(self) -> None:
+        self.assertEqual(0, self.args.get("uid"))
+        self.assertEqual(0, self.args.get("gid"))
+        self.assertEqual("{{ spool_paths_keyed_comment }}", self.args.get("comment"))
+
+
+def _evaluate(expression: str, context: dict[str, object]) -> str:
+    # The filters are the two Ansible filters the expression uses, with the same meaning.
+    env = jinja2.Environment(keep_trailing_newline=True)  # noqa: S701
+    env.filters["basename"] = lambda value: os.path.basename(str(value))
+    env.filters["to_json"] = lambda value: json.dumps(value)
+    return env.from_string(expression).render(**context)
+
+
+class StartRuleTest(unittest.TestCase):
+    def _ready(self, made: bool) -> list[str]:
+        task = _task("Note which paths have everything the owner places")
+        expression = str(
+            cast(dict[str, object], task["ansible.builtin.set_fact"])["spool_paths_ready"]
+        )
+        state = "made" if made else "kept"
+        context: dict[str, object] = {
+            "spool_paths_owner_files": {
+                "files": [{"path": "/etc/branchleft/spool-paths/appt1.key"}]
+            },
+            "spool_paths_plan_result": {"paths": [{"slug": "appt1", "jump": None}]},
+            "spool_paths_keyed_hosts": ["appt1"],
+            "spool_paths_key_suffix": ".key",
+            "spool_paths_jump_key_suffix": ".jump.key",
+            "spool_paths_jump_user_suffix": ".jump.user",
+            "spool_paths_keys_made": {"results": [{"item": "appt1", "state": state}]},
+        }
+        return cast(list[str], json.loads(str(_evaluate(expression, context))))
+
+    def test_a_key_made_in_this_run_does_not_start_its_path(self) -> None:
+        # Mechanism: the made condition reads state made. Red when that condition is removed.
+        self.assertEqual([], self._ready(made=True))
+
+    def test_a_key_kept_in_this_run_starts_its_path(self) -> None:
+        self.assertEqual(["appt1"], self._ready(made=False))
+
+
+class DirectoryRefusalTest(unittest.TestCase):
+    def test_the_directory_refusal_stands_on_a_real_directory_or_nothing(self) -> None:
+        # Mechanism: the refusal's condition is read from the task and evaluated for four kinds of
+        # thing at the role's directory: a link is refused, a file is refused, nothing is allowed,
+        # a directory is allowed.
+        task = _task(
+            "Refuse the role's directory when it is anything but a real directory or missing"
+        )
+        conditions = cast(dict[str, object], task["ansible.builtin.assert"])["that"]
+        expression = str(cast(list[str], conditions)[0])
+        cases = {
+            "link": ({"exists": True, "isdir": False, "islnk": True}, False),
+            "file": ({"exists": True, "isdir": False, "islnk": False}, False),
+            "nothing": ({"exists": False}, True),
+            "directory": ({"exists": True, "isdir": True, "islnk": False}, True),
+        }
+        for kind, (stat, allowed) in cases.items():
+            with self.subTest(kind=kind):
+                context: dict[str, object] = {"spool_paths_dir_stat": {"stat": stat}}
+                self.assertEqual(allowed, _evaluate(expression, context).strip() == "True")
 
 
 class SharedJumpAccountTest(unittest.TestCase):
