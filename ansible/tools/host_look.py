@@ -2221,6 +2221,7 @@ OWN_UNIT_TEMPLATES: Final = (
     "branchleft-health-router@.service",
     "branchleft-spool-path@.service",
     "branchleft-tenant-health@.service",
+    "branchleft-tenants-path@.service",
 )
 # A packaged unit file's name: no escape, no slash, and nothing between an `@` and the suffix.
 _PACKAGED_UNIT: Final = re.compile(
