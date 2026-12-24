@@ -410,7 +410,7 @@
 
 - name: Take the digest of the admin callers' keys file text
   ansible.builtin.set_fact:
-    storage_gateway_admin_callers_digest: '{{ storage_gateway_admin_callers_text | hash(''sha256'') }}'
+    storage_gateway_admin_callers_digest: "{{ storage_gateway_admin_callers_text | hash('sha256') }}"
 
 # With the listener off, neither file is left in effect: the gateway reads neither, and neither is
 # on the host.
@@ -513,6 +513,18 @@
 # systemd has not read.
 - name: Load the units before they are handled
   ansible.builtin.meta: flush_handlers
+
+# Written only after the handlers have run: a restart that failed stops the run before this.
+- name: Record the certificate the gateway was started with
+  ansible.builtin.copy:
+    content: '{{ storage_gateway_tls_certs.results[1].stat.checksum }}'
+    dest: '{{ storage_gateway_tls_served_stamp }}'
+    owner: root
+    group: root
+    mode: '0600'
+  when:
+    - storage_gateway_tls_certs is defined
+    - storage_gateway_tls_certs.results[1].stat.exists
 
 - name: Look at the installed gateway unit
   ansible.builtin.stat:

@@ -938,11 +938,33 @@ class TlsTest(unittest.TestCase):
                     self.assertIs(task.get("no_log"), True)
                     self.assertIs(task.get("diff"), False)
 
-    def test_the_stat_tasks_read_no_checksum(self) -> None:
+    def test_no_stat_task_reads_the_digest_of_a_key(self) -> None:
         for task in tls_tasks():
             if TasksTest.module(task) == "stat":
                 with self.subTest(task["name"]):
-                    self.assertIs(body(task)["get_checksum"], False)
+                    what = json.dumps([body(task)["path"], task.get("loop", [])])
+                    if "_key_file" in what or "_dir" in what:
+                        self.assertIs(body(task)["get_checksum"], False)
+                    elif body(task).get("get_checksum", True):
+                        self.assertNotIn("_key_file", what)
+
+    def test_a_certificate_the_gateway_was_not_started_with_owes_a_restart_until_recorded(
+        self,
+    ) -> None:
+        owed = tls_task(
+            "Owe a restart when the certificate differs from the one the gateway was started with"
+        )
+        self.assertEqual(owed["notify"], "Restart the storage gateway")
+        self.assertIs(owed["changed_when"], True)
+        names = [str(task["name"]) for task in tasks()]
+        record = names.index("Record the certificate the gateway was started with")
+        self.assertGreater(record, names.index("Load the units before they are handled"))
+        written = body(task_named("Record the certificate the gateway was started with"))
+        self.assertEqual(written["dest"], "{{ storage_gateway_tls_served_stamp }}")
+
+    def test_a_plan_reads_no_date_from_a_certificate_that_is_not_there(self) -> None:
+        dates = tls_task("Read the end date of each certificate that is there")
+        self.assertEqual(dates["when"], "item.stat.exists")
 
     def test_the_request_tasks_report_no_change(self) -> None:
         for name in (N_CA_REQ, N_SERVER_REQ):

@@ -22,8 +22,8 @@ The role:
    it exist and are root's and that no one else can change them. It makes none of them
    (`host_baseline` and `node_exporter` do).
 3. Makes the system account `storage-gateway` (no login, no home) and its group.
-4. Makes the configuration directory (root's, `0755`) and the keys directory and the state
-   directory (root's, `0750` with the account's group).
+4. Makes the configuration directory (root's, `0755`), the keys directory (root's, `0750` with the
+   account's group) and the state directory (the account's alone, `0700`).
 5. Makes the spool and the anchor inside the state directory (`0700`, the account's), on the host's
    own disk. The host has no extra volume (the owner's decision), so there is no mount to make.
 6. Makes the TLS pair, from a small certificate authority that it also makes on this host, when
@@ -38,7 +38,7 @@ The role:
    probe program, and the probe's service and timer. When the admin listener is on, it also writes
    the admin callers' keys file and its digest; when off, it removes both (see "The admin listener").
 10. Holds the gateway enabled and started when all five files are there, and disabled and stopped
-   otherwise. It holds the probe's timer enabled and started always.
+    otherwise. It holds the probe's timer enabled and started always.
 
 The role does not make the server or the firewall (Pulumi, `hetzner/tenants.ts`, behind
 its enable flag, and a spend that is the owner's), does not place the master secret or the storage key
@@ -95,8 +95,8 @@ The gateway's admin interface mints and revokes tenant credentials. The role ser
 both the controller's public key and the erasure job's are given, or the controller's alone with
 the caller-absent switch. Off by default, the role renders today's files and rules exactly.
 
-| Input                                        | Default | Meaning                                                              |
-| -------------------------------------------- | ------- | -------------------------------------------------------------------- |
+| Input                                         | Default | Meaning                                                             |
+| --------------------------------------------- | ------- | ------------------------------------------------------------------- |
 | `storage_gateway_admin_controller_public_key` | `''`    | The provisioning controller's Ed25519 public key (base64, 44 chars) |
 | `storage_gateway_admin_erasure_public_key`    | `''`    | The erasure job's public key; different from the controller's       |
 | `storage_gateway_admin_erasure_caller_absent` | `false` | `true` when the erasure job is not a caller (no erasure key)        |
@@ -189,7 +189,7 @@ Renewal happens only on a delivery run.
 
 - Server certificate: a new one is issued from the same key and authority when under 90 days are
   left, or when it no longer matches the key, the private address or the authority. The gateway
-  restarts.
+  restarts. A run that fails before the restart leaves it owed, and the next run makes it.
 - Authority: when under 365 days are left, `ca.crt` is issued again from the same key. Certificates
   already signed still verify. Give the clients the new `ca.crt` before the old one ends.
 - A lost or leaked `ca.key`: remove `ca.key`, `ca.crt`, `tls.key` and `tls.crt` and run the delivery.
