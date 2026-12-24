@@ -224,6 +224,13 @@ The collector writes a marker file beside the Sweego usage file once Sweego is c
 (`sweego-usage.json.initialised`). It records that a file once existed, so that a lost volume is not
 read as a fresh allowance. Clearing one is the owner's act, on the host, and this role never does it.
 
+A stop gives the program 45 seconds (`docker stop --time 45`) and the unit 60. A program with nothing
+in hand ends at once, so the limit is only used while a mail server is slow to answer. It covers a send
+that Sweego, once connected, leaves unanswered (the program gives up after 20 seconds of silence) and
+the acknowledgement to the host. It does not cover the main mail server's own limit: the program waits
+up to 10 minutes for that answer, as SMTP asks of a sender, and an apply must not wait that long. A
+program killed in that wait loses no mail. It can send the one message in hand a second time.
+
 ## The owner's credentials file
 
 `/etc/branchleft/mail-collector/credentials.env`, root's, mode `0600`, one `NAME=value` per line, and

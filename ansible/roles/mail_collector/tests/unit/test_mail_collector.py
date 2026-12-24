@@ -320,6 +320,25 @@ class UnitFileTests(unittest.TestCase):
         self.assertNotEqual(unit_values(self.text, "ConditionDirectoryNotEmpty"), [])
 
 
+class StopLimitTests(unittest.TestCase):
+    """A stop leaves time for the message in hand, and Docker's kill comes before systemd's."""
+
+    # The program gives up on the second provider after this many seconds of silence.
+    PROVIDER_SILENCE_S = 20
+
+    def test_the_program_gets_longer_than_an_unanswered_send_and_the_unit_longer_still(
+        self,
+    ) -> None:
+        text = UNIT.read_text(encoding="utf-8")
+        stop = unit_values(text, "ExecStop")[0].split()
+        self.assertEqual(["/usr/bin/docker", "stop", "--time"], stop[:3])
+        self.assertEqual("mail-collector", stop[4])
+        program = int(stop[3])
+        unit = int(unit_values(text, "TimeoutStopSec")[0])
+        self.assertGreaterEqual(program, 2 * self.PROVIDER_SILENCE_S)
+        self.assertGreaterEqual(unit, program + 10)
+
+
 class RenderedFilesTests(unittest.TestCase):
     """The environment files hold public values and exactly the names the collector reads."""
 
