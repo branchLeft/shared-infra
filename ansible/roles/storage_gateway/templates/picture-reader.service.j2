@@ -1,29 +1,38 @@
 # The picture reader, run as a container by the storage_gateway role (workspace#6095). It opens
 # pictures for the gateway and can reach nothing: no network (--network none), a read-only root, no
-# capability, no new privileges, its own user (not the gateway's), no secret and no environment
-# beyond its socket's path (env -i clears the image's own variables and the socket path is the only
-# one set). Its one mount is the socket's folder, read-write, so it can create its socket there.
-# The unit has no relation to the gateway's unit: the gateway never waits for it and never stops
-# with it. The image is the gateway's own digest, so the reader and the gateway are one build.
-# Written by the role from its variables, because the account's numeric ids and the limits are
-# inputs of the role; every value is public.
+# secret, and an environment of its own settings alone (env -i clears the image's own variables).
+# Two users inside: the parent is root inside its container with three capabilities (SETUID, SETGID,
+# KILL) and owns the socket's folder; each child that reads a picture runs as one of the two numbers
+# in PICTURE_READER_CHILD_UIDS, which exist nowhere else on the host and hold no right to the folder.
+# Its one mount is the socket's folder, a tmpfs of its own (the mount unit beside this one), so a full
+# folder cannot stop the host. The unit has no relation to the gateway's unit: the gateway never waits
+# for it and never stops with it. The image is the gateway's own digest, so the reader and the gateway
+# are one build. Its log is off (--log-driver none): its health is seen through the gateway's counter
+# reader_no_answer, not through a log. Written by the role from its variables, because the numbers and
+# the limits are inputs of the role; every value is public.
 [Unit]
 Description=Picture reader, opens pictures for the storage gateway and can reach nothing
 Requires=docker.service
 After=docker.service
+RequiresMountsFor={{ storage_gateway_reader_socket_dir }}
+# Start limits belong to the unit, not to the service: a reader that keeps failing stops being
+# restarted after five starts in ten minutes.
+StartLimitIntervalSec=600
+StartLimitBurst=5
 
 [Service]
 Type=simple
 Environment=DOCKER_CONFIG=/etc/branchleft/registry/docker
 ExecStartPre=-/usr/bin/docker rm --force picture-reader
-ExecStart=/usr/bin/docker run --rm --name picture-reader --no-healthcheck --network none --read-only --user {{ storage_gateway_reader_uid }}:{{ storage_gateway_reader_gid }} --cap-drop ALL --security-opt no-new-privileges --memory {{ storage_gateway_reader_memory_mib }}m --memory-swap {{ storage_gateway_reader_memory_mib }}m --pids-limit {{ storage_gateway_reader_pids_limit }} --cpus {{ storage_gateway_reader_cpus }} --oom-score-adj={{ storage_gateway_reader_oom_score_adj }} --volume {{ storage_gateway_reader_socket_dir }}:{{ storage_gateway_reader_socket_dir }}:rw {{ storage_gateway_image }} sh -c 'umask 007 && exec /usr/bin/env -i PICTURE_READER_SOCKET={{ storage_gateway_reader_socket }} /usr/local/bin/node dist/reader/main.js'
+# The folder is emptied at each start: a leftover socket, or a directory where the socket goes, is
+# removed before the reader listens, so neither can stop it.
+ExecStartPre=-/usr/bin/find {{ storage_gateway_reader_socket_dir }} -mindepth 1 -delete
+ExecStart=/usr/bin/docker run --rm --name picture-reader --log-driver none --no-healthcheck --network none --read-only --user 0:0 --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add KILL --security-opt no-new-privileges --memory {{ storage_gateway_reader_memory_mib }}m --memory-swap {{ storage_gateway_reader_memory_mib }}m --pids-limit {{ storage_gateway_reader_pids_limit }} --cpus {{ storage_gateway_reader_cpus }} --oom-score-adj={{ storage_gateway_reader_oom_score_adj }} --volume {{ storage_gateway_reader_socket_dir }}:{{ storage_gateway_reader_socket_dir }}:rw {{ storage_gateway_image }} sh -c 'umask 007 && exec /usr/bin/env -i PICTURE_READER_SOCKET={{ storage_gateway_reader_socket }} PICTURE_READER_CHILD_UIDS={{ storage_gateway_reader_child_uids | join(',') }} /usr/local/bin/node dist/reader/main.js'
 ExecStop=/usr/bin/docker stop --time 20 picture-reader
 Restart=on-failure
 RestartSec=10
 TimeoutStartSec=300
 TimeoutStopSec=60
-StartLimitIntervalSec=600
-StartLimitBurst=5
 
 [Install]
 WantedBy=multi-user.target

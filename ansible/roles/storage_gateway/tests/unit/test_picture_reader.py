@@ -36,16 +36,29 @@ from test_storage_gateway import (
 )
 
 READER_TEMPLATE = ROLE / "templates" / "picture-reader.service.j2"
-TMPFILES = ROLE / "files" / "branchleft-picture-reader.conf"
+SOCKET_MOUNT_TEMPLATE = ROLE / "templates" / "picture-reader-socket.mount.j2"
 READER_TASKS = ROLE / "tasks" / "_picture_reader.yml"
+ROLE_README = ROLE / "README.md"
 # The gateway's own account numeric id, as the role derives it (test_storage_gateway.inputs).
 GATEWAY_UID = str(inputs()["storage_gateway_uid"])
-READER_UID = "998"
 READER_GID = "995"
-# One child's measured memory (the Opus review), the two children the pool runs at once, and the
-# parent process's allowance; the host is 4 GB and runs the gateway too.
-CHILD_MIB = 705
-PARENT_ALLOWANCE_MIB = 50
+# The two child users the parent starts, one per place (contract: "Two users inside the reader").
+CHILD_UIDS = "61201,61202"
+# The gateway's picture names, recorded from its own reader: services/storage-gateway/src/config.ts,
+# ENV.pictureCheck, ENV.localAnswerSocket and ENV.pictureReaderSocket. The timeout and the deadline
+# are optional and are not required with the check on.
+GATEWAY_PICTURE_NAMES_REQUIRED_WITH_CHECK = {
+    "STORAGE_GATEWAY_PICTURE_CHECK",
+    "STORAGE_GATEWAY_PICTURE_READER_SOCKET",
+    "STORAGE_GATEWAY_LOCAL_ANSWER_SOCKET",
+}
+# Memory, in MiB, as the reader can reach it on this host (the contract, and the Opus review).
+CHILD_MIB = 705  # one child that reads a picture, measured
+PARENT_ALLOWANCE_MIB = 50  # the reader's own Node process, estimated
+FILE_CAP_MIB = 64  # one file's body, held by the parent while it is read or waits
+READING_FILES = 2  # files read at once, each a body held by the parent
+QUEUED_FILES = 4  # files waiting, each a body held by the parent
+PICTURE_CHILDREN = 2  # children at once
 HOST_MIB = 4096
 CLAUSE = (
     "storage_gateway_picture_reader_enabled | bool or not (storage_gateway_picture_check | bool)"
@@ -55,12 +68,29 @@ CLAUSE = (
 def reader_unit(text: str | None = None) -> str:
     """Return the reader unit, rendered with the test's ids (or the given text, the same way)."""
     source = READER_TEMPLATE.read_text(encoding="utf-8") if text is None else text
-    rendered = render(
-        source,
-        {"storage_gateway_reader_uid": READER_UID, "storage_gateway_reader_gid": READER_GID},
-    )
+    rendered = render(source, {"storage_gateway_reader_gid": READER_GID})
     # Comments are not directives: a sabotage must change a directive, not the header's prose.
     return "\n".join(line for line in rendered.splitlines() if not line.startswith("#")) + "\n"
+
+
+def mount_unit(text: str | None = None) -> str:
+    """Return the socket folder's mount unit, rendered, with its comments removed."""
+    source = SOCKET_MOUNT_TEMPLATE.read_text(encoding="utf-8") if text is None else text
+    rendered = render(source, {"storage_gateway_reader_gid": READER_GID})
+    return "\n".join(line for line in rendered.splitlines() if not line.startswith("#")) + "\n"
+
+
+def unit_section(text: str, name: str) -> list[str]:
+    """Return the lines of one section of a unit file, without the header."""
+    lines: list[str] = []
+    inside = False
+    for line in text.splitlines():
+        if line.startswith("["):
+            inside = line == f"[{name}]"
+            continue
+        if inside:
+            lines.append(line)
+    return lines
 
 
 def _values(words: list[str], flag: str) -> list[str]:
@@ -76,7 +106,7 @@ def reader_findings(text: str) -> list[str]:
     if _values(words, "--network") != ["none"]:
         found.append("the reader is not run on exactly the none network")
     for flag in (
-        "--publish", "-p", "--publish-all", "-P", "--privileged", "--cap-add", "--device",
+        "--publish", "-p", "--publish-all", "-P", "--privileged", "--device",
         "--net", "--pid", "--ipc", "--env", "-e", "--env-file", "--mount", "--volumes-from",
         "--network-alias", "--add-host", "--link",
     ):  # fmt: skip
@@ -87,13 +117,15 @@ def reader_findings(text: str) -> list[str]:
             found.append(f"the reader is run without {flag}")
     if _values(words, "--cap-drop") != ["ALL"]:
         found.append("the reader does not drop every capability")
+    # The parent is root inside its container, with exactly three capabilities back (contract).
+    if _values(words, "--cap-add") != ["SETUID", "SETGID", "KILL"]:
+        found.append("the parent does not hold exactly SETUID, SETGID and KILL")
     if "no-new-privileges" not in command:
         found.append("the reader does not set no-new-privileges")
-    users = _values(words, "--user")
-    if users != [f"{READER_UID}:{READER_GID}"]:
-        found.append("the reader does not run as its own account")
-    if users and users[0].split(":")[0] in {"0", GATEWAY_UID}:
-        found.append("the reader runs as root or as the gateway's account")
+    if _values(words, "--user") != ["0:0"]:
+        found.append("the parent does not run as root inside its container")
+    if _values(words, "--log-driver") != ["none"]:
+        found.append("the reader's log is not off (--log-driver none)")
     limits = _values(words, "--memory")
     swap = _values(words, "--memory-swap")
     if not limits or swap != limits:
@@ -112,9 +144,20 @@ def reader_findings(text: str) -> list[str]:
         if key in {"Requires", "Wants", "After", "Before", "BindsTo", "PartOf", "Requisite"}:
             if "storage-gateway" in line:
                 found.append("the reader's unit names the gateway's unit")
+    unit = unit_section(text, "Unit")
+    if "StartLimitIntervalSec=600" not in unit or "StartLimitBurst=5" not in unit:
+        found.append("the start limits are not in the [Unit] section")
+    if "StartLimitIntervalSec=600" in unit_section(text, "Service"):
+        found.append("the start limits are in the [Service] section")
+    if f"RequiresMountsFor={socket_dir}" not in unit:
+        found.append("the reader does not require the mount of its socket's folder")
+    if f"ExecStartPre=-/usr/bin/find {socket_dir} -mindepth 1 -delete" not in text:
+        found.append("the reader does not empty its folder at each start")
     payload = command.rsplit("sh -c ", 1)
     if len(payload) != 2 or "exec /usr/bin/env -i PICTURE_READER_SOCKET=" not in payload[1]:
-        found.append("the reader does not clear its environment beyond its socket path")
+        found.append("the reader does not clear its environment beyond its settings")
+    if f"PICTURE_READER_CHILD_UIDS={CHILD_UIDS} " not in payload[-1] + " ":
+        found.append("the reader is not given its two child users")
     return found
 
 
@@ -135,7 +178,7 @@ class ReaderUnitTest(unittest.TestCase):
             "a bridge network": text.replace("--network none", "--network bridge", 1),
             "a published port": text.replace("--network none", "-p 8443:8443 --network none", 1),
             "an added capability": text.replace(
-                "--cap-drop ALL", "--cap-drop ALL --cap-add NET_RAW", 1
+                "--cap-add KILL", "--cap-add KILL --cap-add NET_RAW", 1
             ),
             "privilege": text.replace("--read-only", "--privileged --read-only", 1),
             "a writable root": text.replace("--read-only ", "", 1),
@@ -149,27 +192,79 @@ class ReaderUnitTest(unittest.TestCase):
                 "--volume /etc/branchleft/storage-gateway-keys:/keys:ro --read-only",
                 1,
             ),
-            "the root user": text.replace(f"--user {READER_UID}:", "--user 0:", 1),
-            "the gateway's user": text.replace(
-                f"--user {READER_UID}:", f"--user {GATEWAY_UID}:", 1
+            "the parent not root": text.replace(
+                "--user 0:0", f"--user {READER_GID}:{READER_GID}", 1
             ),
-            "swap beyond the limit": text.replace("--memory-swap 1536m", "--memory-swap -1", 1),
+            "the gateway's user": text.replace("--user 0:0", f"--user {GATEWAY_UID}:0", 1),
+            "a logged reader": text.replace("--log-driver none ", "", 1),
+            "swap beyond the limit": text.replace("--memory-swap 1920m", "--memory-swap -1", 1),
             "a bind to the gateway": text.replace(
                 "After=docker.service", "After=docker.service storage-gateway.service", 1
             ),
             "the environment not cleared": text.replace("/usr/bin/env -i ", "/usr/bin/env ", 1),
+            "no child users": text.replace(f"PICTURE_READER_CHILD_UIDS={CHILD_UIDS} ", "", 1),
+            "start limits in the service": text.replace("StartLimitBurst=5\n", "", 1).replace(
+                "[Service]\n", "[Service]\nStartLimitBurst=5\n", 1
+            ),
+            "no folder mount": text.replace("RequiresMountsFor=/run/picture-reader\n", "", 1),
+            "no emptying at start": text.replace(
+                "ExecStartPre=-/usr/bin/find /run/picture-reader -mindepth 1 -delete\n", "", 1
+            ),
         }
         for name, changed in sabotage.items():
             with self.subTest(name):
                 self.assertNotEqual(changed, text, f"{name}: the sabotage changed nothing")
                 self.assertTrue(reader_findings(changed), f"{name} was not found")
 
-    def test_the_memory_limit_holds_two_children_and_the_parent(self) -> None:
+    def test_the_parent_holds_only_three_capabilities_and_is_root_inside(self) -> None:
+        words = exec_start(reader_unit()).split()
+        self.assertEqual(_values(words, "--user"), ["0:0"])
+        self.assertEqual(_values(words, "--cap-add"), ["SETUID", "SETGID", "KILL"])
+
+    def test_the_child_users_are_two_numbers_that_the_reader_is_given(self) -> None:
+        uids = role_vars()["storage_gateway_reader_child_uids"]
+        self.assertIsInstance(uids, list)
+        values = cast("list[int]", uids)
+        self.assertEqual(len(values), PICTURE_CHILDREN)
+        self.assertEqual(len(set(values)), PICTURE_CHILDREN)
+        self.assertTrue(all(60000 <= v <= 65000 for v in values), values)
+        self.assertEqual(",".join(str(v) for v in values), CHILD_UIDS)
+
+    def test_the_child_numbers_are_reserved_by_the_role_before_anything_changes(self) -> None:
+        task_list = tasks("_picture_reader.yml")
+        looked_up = [
+            t
+            for t in task_list
+            if "ansible.builtin.getent" in t
+            and t.get("loop") == "{{ storage_gateway_reader_child_uids }}"
+        ]
+        self.assertTrue(looked_up, "no task looks for the child numbers")
+        asserted = [
+            t
+            for t in task_list
+            if "storage_gateway_reader_child_uids" in json.dumps(t.get("ansible.builtin.assert"))
+        ]
+        self.assertTrue(asserted, "no assertion holds the child numbers")
+        for task in looked_up + asserted:
+            self.assertIn("storage_gateway_picture_reader_enabled", json.dumps(task.get("when")))
+
+    def test_the_memory_limit_holds_every_byte_the_reader_can_reach(self) -> None:
         limit = role_vars()["storage_gateway_reader_memory_mib"]
         self.assertIsInstance(limit, int)
         limit_mib = cast("int", limit)
-        self.assertGreaterEqual(limit_mib, 2 * CHILD_MIB + PARENT_ALLOWANCE_MIB)
+        total = (
+            PICTURE_CHILDREN * CHILD_MIB
+            + PARENT_ALLOWANCE_MIB
+            + (READING_FILES + QUEUED_FILES) * FILE_CAP_MIB
+        )
+        self.assertEqual(total, 1844)
+        self.assertGreaterEqual(limit_mib, total)
         self.assertLessEqual(limit_mib, HOST_MIB // 2)
+
+    def test_the_written_sum_in_vars_is_the_sum_the_test_computes(self) -> None:
+        text = (ROLE / "vars" / "main.yml").read_text(encoding="utf-8")
+        self.assertIn("sum: about 1844 MiB", text)
+        self.assertIn(f"limit is {role_vars()['storage_gateway_reader_memory_mib']} MiB", text)
 
     def test_the_memory_limit_in_the_unit_is_the_one_in_the_vars(self) -> None:
         limit = role_vars()["storage_gateway_reader_memory_mib"]
@@ -180,6 +275,55 @@ class ReaderUnitTest(unittest.TestCase):
             if line.startswith(("Requires=", "Wants=", "After=", "BindsTo=", "PartOf=")):
                 self.assertNotIn("storage-gateway", line)
                 self.assertNotIn("picture-reader", line)
+
+
+class SocketFolderTest(unittest.TestCase):
+    """The socket's folder is a small tmpfs of its own, which the reader empties at each start."""
+
+    def test_the_folder_is_a_tmpfs_of_one_mebibyte_with_few_inodes_and_no_exec(self) -> None:
+        text = mount_unit()
+        mount = unit_section(text, "Mount")
+        self.assertIn("What=tmpfs", mount)
+        self.assertIn(f"Where={role_vars()['storage_gateway_reader_socket_dir']}", mount)
+        self.assertIn("Type=tmpfs", mount)
+        options = next(line for line in mount if line.startswith("Options=")).split("=", 1)[1]
+        required = {
+            "size=1m",
+            "nr_inodes=16",
+            "noexec",
+            "nosuid",
+            "nodev",
+            "mode=0750",
+            "uid=0",
+            f"gid={READER_GID}",
+        }
+        self.assertTrue(required <= set(options.split(",")), options)
+
+    def test_the_mount_is_the_folders_mount_name_in_systemd_escape(self) -> None:
+        name = role_vars()["storage_gateway_reader_mount_unit"]
+        self.assertEqual(name, "run-picture\\x2dreader.mount")
+
+    def test_the_mount_is_held_at_boot_by_local_filesystems(self) -> None:
+        self.assertIn("WantedBy=local-fs.target", unit_section(mount_unit(), "Install"))
+
+    def test_the_gateway_waits_for_the_folder_only_with_the_check_on(self) -> None:
+        self.assertNotIn("RequiresMountsFor", gateway_unit(picture=False))
+        self.assertIn("RequiresMountsFor=/run/picture-reader", gateway_unit(picture=True))
+
+    def test_the_task_file_makes_the_folder_by_the_mount_and_removes_it_when_off(self) -> None:
+        text = READER_TASKS.read_text(encoding="utf-8")
+        self.assertNotIn("Make the picture reader's socket folder", text)
+        self.assertNotIn("tmpfiles", text)
+        self.assertIn("storage_gateway_reader_mount_unit", text)
+        off = [
+            t
+            for t in tasks("_picture_reader.yml")
+            if "not (storage_gateway_picture_reader_enabled | bool)" in json.dumps(t.get("when"))
+        ]
+        self.assertTrue(
+            any("storage_gateway_reader_mount_unit" in json.dumps(t) for t in off),
+            "the off path does not remove the mount unit",
+        )
 
 
 class GatewayUnitTest(unittest.TestCase):
@@ -208,31 +352,39 @@ class GatewayUnitTest(unittest.TestCase):
     def test_the_check_line_is_in_the_environment_file_only_with_the_check_on(self) -> None:
         source = CONTAINER_ENV_TEMPLATE.read_text(encoding="utf-8")
         off = render(source, inputs())
-        on = render(source, {**inputs(), "storage_gateway_picture_check": True})
+        on = render(source, {**inputs(), **CHECK_ON})
         self.assertNotIn("STORAGE_GATEWAY_PICTURE_CHECK", env_names(off))
         self.assertIn("STORAGE_GATEWAY_PICTURE_CHECK", env_names(on))
         self.assertIn("STORAGE_GATEWAY_PICTURE_READER_SOCKET=/run/picture-reader/reader.sock", on)
 
+    def test_the_check_on_names_are_the_ones_the_gateway_requires(self) -> None:
+        text = render(CONTAINER_ENV_TEMPLATE.read_text(encoding="utf-8"), {**inputs(), **CHECK_ON})
+        names = {
+            name
+            for name in env_names(text)
+            if name.startswith(("STORAGE_GATEWAY_PICTURE", "STORAGE_GATEWAY_LOCAL_ANSWER"))
+        }
+        self.assertEqual(names, GATEWAY_PICTURE_NAMES_REQUIRED_WITH_CHECK)
+
+
+# A test-only safety socket path: the estate names no safety socket in this repository.
+CHECK_ON = {
+    "storage_gateway_picture_check": True,
+    "storage_gateway_safety_socket": "/run/safety-answer/answer.sock",
+}
+
 
 class FolderTest(unittest.TestCase):
-    """The boot file makes the socket folder with the reader's owner and group, mode 0750."""
+    """The reader's folder and its one-file limit are held in the reader's unit and vars."""
 
-    def test_the_boot_file_makes_the_folder_for_the_reader_and_the_gateway_only(self) -> None:
-        lines = [
-            line
-            for line in TMPFILES.read_text(encoding="utf-8").splitlines()
-            if line.strip() and not line.startswith("#")
-        ]
-        self.assertEqual(lines, ["d /run/picture-reader 0750 picture-reader picture-reader -"])
-
-    def test_the_folder_the_boot_file_names_holds_the_socket(self) -> None:
+    def test_the_folder_the_reader_uses_holds_the_socket(self) -> None:
         folder = role_vars()["storage_gateway_reader_socket_dir"]
         self.assertEqual(folder, "/run/picture-reader")
         self.assertTrue(str(role_vars()["storage_gateway_reader_socket"]).startswith(f"{folder}/"))
 
 
 def coherence_findings(task_list: list[dict[str, object]]) -> list[str]:
-    """Return one finding when no assertion refuses the check with the reader off."""
+    """Return one finding when the first assertion does not refuse the check with the reader off."""
     for task in task_list:
         body = task.get("ansible.builtin.assert")
         if not isinstance(body, dict):
@@ -244,7 +396,17 @@ def coherence_findings(task_list: list[dict[str, object]]) -> list[str]:
             and "cannot be on" in str(body.get("fail_msg"))
         ):
             return []
-    return ["no assertion refuses the picture check with the picture reader off"]
+        return ["the first assertion of the role does not refuse the check with the reader off"]
+    return ["the role has no assertion"]
+
+
+def safety_findings(task_list: list[dict[str, object]]) -> list[str]:
+    """Return one finding when no assertion refuses the check with no safety socket named."""
+    for task in task_list:
+        body = task.get("ansible.builtin.assert")
+        if isinstance(body, dict) and "storage_gateway_safety_socket" in json.dumps(body):
+            return []
+    return ["no assertion refuses the check without the safety socket's path"]
 
 
 class SwitchTest(unittest.TestCase):
@@ -255,8 +417,11 @@ class SwitchTest(unittest.TestCase):
         self.assertIs(defaults["storage_gateway_picture_reader_enabled"], False)
         self.assertIs(defaults["storage_gateway_picture_check"], False)
 
-    def test_the_plan_refuses_the_check_on_with_the_reader_off(self) -> None:
+    def test_the_plan_refuses_the_check_on_with_the_reader_off_in_its_first_assertion(self) -> None:
         self.assertEqual(coherence_findings(tasks()), [])
+
+    def test_the_plan_refuses_the_check_on_without_its_safety_socket(self) -> None:
+        self.assertEqual(safety_findings(tasks()), [])
 
     def test_a_plan_that_drops_the_refusal_is_found(self) -> None:
         loaded = copy.deepcopy(tasks())
@@ -306,6 +471,15 @@ class ProbeTest(unittest.TestCase):
             self.assertFalse(probe.reader_healthy(str(folder / "reader.sock")))
         finally:
             shutil.rmtree(folder, ignore_errors=True)
+
+
+class ReadmeTest(unittest.TestCase):
+    """The README says how to see the reader is ill, since its log is off."""
+
+    def test_the_readme_names_the_counter_that_shows_a_reader_that_is_ill(self) -> None:
+        text = ROLE_README.read_text(encoding="utf-8")
+        self.assertIn("reader_no_answer", text)
+        self.assertIn("--log-driver none", text)
 
 
 @contextmanager

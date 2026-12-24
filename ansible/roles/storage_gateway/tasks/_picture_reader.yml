@@ -1,8 +1,9 @@
 ---
 # The picture reader (workspace#6095): a second container beside the gateway. When its switch is on
-# it makes the reader's account, its socket folder, its boot file and its unit, and holds the unit
-# running. When the switch is off it removes every one of them, so an off host has no container, no
-# folder, no unit and no account of the reader's. The gateway is never made to wait for the reader.
+# it makes the reader's account and group, reserves the two child numbers, installs the mount of its
+# socket's folder and its unit, and holds the unit running. When the switch is off it removes every
+# one of them, so an off host has no container, no folder, no mount unit, no unit and no account of
+# the reader's. The gateway is never made to wait for the reader.
 #
 # The reader's image is the gateway's digest (storage_gateway_image). Its unit has no relation to
 # the gateway's unit (see the gateway unit's head), and its health reaches the probe through the
@@ -41,27 +42,75 @@
     storage_gateway_reader_gid: "{{ getent_passwd[storage_gateway_reader_account][2] if getent_passwd[storage_gateway_reader_account] is not none else '' }}"
   when: storage_gateway_picture_reader_enabled | bool
 
-# The folder the reader creates its socket in, and the gateway connects through: its owner is the
-# reader's account, its group the same, and no one else has any access.
-- name: Make the picture reader's socket folder, shared by the reader and the gateway only
-  ansible.builtin.file:
-    path: '{{ storage_gateway_reader_socket_dir }}'
-    state: directory
-    owner: '{{ storage_gateway_reader_account }}'
-    group: '{{ storage_gateway_reader_account }}'
-    mode: '0750'
-  when:
-    - storage_gateway_picture_reader_enabled | bool
-    - storage_gateway_reader_present | default(false) | bool
+# The two child numbers the parent gives its children. Read-only lookups by number: a number in use
+# by any account or group on the host is refused, because a child that shares a number with a real
+# account would hold that account's rights.
+- name: Look for accounts that hold the picture reader's child numbers
+  ansible.builtin.getent:
+    database: passwd
+    key: '{{ item }}'
+    fail_key: false
+  loop: '{{ storage_gateway_reader_child_uids }}'
+  register: storage_gateway_child_passwd
+  loop_control:
+    label: '{{ item }}'
+  when: storage_gateway_picture_reader_enabled | bool
 
-- name: Install the boot file that recreates the socket folder after a restart of the host
-  ansible.builtin.copy:
-    src: '{{ storage_gateway_reader_tmpfiles_file }}'
-    dest: '{{ storage_gateway_reader_tmpfiles_dest }}'
+- name: Look for groups that hold the picture reader's child numbers
+  ansible.builtin.getent:
+    database: group
+    key: '{{ item }}'
+    fail_key: false
+  loop: '{{ storage_gateway_reader_child_uids }}'
+  register: storage_gateway_child_group
+  loop_control:
+    label: '{{ item }}'
+  when: storage_gateway_picture_reader_enabled | bool
+
+- name: Refuse child numbers that are not two distinct numbers above zero
+  ansible.builtin.assert:
+    that:
+      - storage_gateway_reader_child_uids | length == 2
+      - storage_gateway_reader_child_uids | unique | length == 2
+      - storage_gateway_reader_child_uids | min > 0
+    quiet: true
+    fail_msg: storage_gateway_reader_child_uids must be two distinct numbers above zero, one per child user.
+  when: storage_gateway_picture_reader_enabled | bool
+
+- name: Refuse a child number that an account already holds
+  ansible.builtin.assert:
+    that:
+      - item.ansible_facts.getent_passwd[item.item | string] is none
+    quiet: true
+    fail_msg: A child number of the picture reader is already an account's on this host. The role does not reuse it.
+  loop: '{{ storage_gateway_child_passwd.results }}'
+  loop_control:
+    label: '{{ item.item }}'
+  when: storage_gateway_picture_reader_enabled | bool
+
+- name: Refuse a child number that a group already holds
+  ansible.builtin.assert:
+    that:
+      - item.ansible_facts.getent_group[item.item | string] is none
+    quiet: true
+    fail_msg: A child number of the picture reader is already a group's on this host. The role does not reuse it.
+  loop: '{{ storage_gateway_child_group.results }}'
+  loop_control:
+    label: '{{ item.item }}'
+  when: storage_gateway_picture_reader_enabled | bool
+
+- name: Install the mount unit of the picture reader's socket folder, a small tmpfs of its own
+  ansible.builtin.template:
+    src: picture-reader-socket.mount.j2
+    dest: '{{ storage_gateway_reader_mount_dest }}'
     owner: root
     group: root
     mode: '0644'
-  when: storage_gateway_picture_reader_enabled | bool
+  when:
+    - storage_gateway_picture_reader_enabled | bool
+    - storage_gateway_reader_present | default(false) | bool
+  notify:
+    - Reload systemd manager
 
 - name: Install the picture reader's unit
   ansible.builtin.template:
@@ -82,6 +131,18 @@
 - name: Load the picture reader's unit before it is held
   ansible.builtin.meta: flush_handlers
 
+# The folder is mounted before the reader is held: the reader requires the mount, and the mount
+# is held at boot by local-fs.target.
+- name: Hold the socket folder's mount enabled and mounted
+  ansible.builtin.systemd_service:
+    name: '{{ storage_gateway_reader_mount_unit }}'
+    enabled: true
+    state: started
+  when:
+    - storage_gateway_picture_reader_enabled | bool
+    - storage_gateway_reader_present | default(false) | bool
+    - not ansible_check_mode
+
 # Held running whenever the switch is on. Nothing here starts or stops the gateway.
 - name: Hold the picture reader enabled and started
   ansible.builtin.systemd_service:
@@ -95,13 +156,18 @@
 
 # ----- Off: remove everything the reader's switch would have made -----
 
-- name: Look for the picture reader's unit
+- name: Look for the picture reader's unit and its folder's mount unit
   ansible.builtin.stat:
-    path: '{{ storage_gateway_reader_unit_dest }}'
+    path: '{{ item }}'
     get_checksum: false
     get_mime: false
     get_attributes: false
-  register: storage_gateway_reader_unit_stat
+  loop:
+    - '{{ storage_gateway_reader_unit_dest }}'
+    - '{{ storage_gateway_reader_mount_dest }}'
+  register: storage_gateway_reader_stats
+  loop_control:
+    label: '{{ item }}'
   when: not (storage_gateway_picture_reader_enabled | bool)
 
 - name: Stop and disable the picture reader when its switch is off
@@ -111,16 +177,27 @@
     state: stopped
   when:
     - not (storage_gateway_picture_reader_enabled | bool)
-    - storage_gateway_reader_unit_stat.stat.exists
+    - storage_gateway_reader_stats.results[0].stat.exists
     - not ansible_check_mode
 
-- name: Remove the picture reader's unit, boot file and socket folder when its switch is off
+# Stopping the mount unit unmounts the folder, so the folder below can be removed.
+- name: Unmount and disable the socket folder's mount when the picture reader's switch is off
+  ansible.builtin.systemd_service:
+    name: '{{ storage_gateway_reader_mount_unit }}'
+    enabled: false
+    state: stopped
+  when:
+    - not (storage_gateway_picture_reader_enabled | bool)
+    - storage_gateway_reader_stats.results[1].stat.exists
+    - not ansible_check_mode
+
+- name: Remove the picture reader's units and socket folder when its switch is off
   ansible.builtin.file:
     path: '{{ item }}'
     state: absent
   loop:
     - '{{ storage_gateway_reader_unit_dest }}'
-    - '{{ storage_gateway_reader_tmpfiles_dest }}'
+    - '{{ storage_gateway_reader_mount_dest }}'
     - '{{ storage_gateway_reader_socket_dir }}'
   when: not (storage_gateway_picture_reader_enabled | bool)
   notify: Reload systemd manager

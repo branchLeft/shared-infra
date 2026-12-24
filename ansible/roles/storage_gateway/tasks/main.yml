@@ -11,6 +11,27 @@
 
 # --- Inputs first, refused before any task changes anything. No message names a value (ANS-16).
 # The argument spec coerces a wrong type rather than rejecting it, so these reject it too.
+# The first assertion of the role: the picture check cannot be on with its reader off.
+- name: Refuse the picture check on while the picture reader is off
+  ansible.builtin.assert:
+    that:
+      - storage_gateway_picture_check is boolean
+      - storage_gateway_picture_reader_enabled is boolean
+      - storage_gateway_picture_reader_enabled | bool or not (storage_gateway_picture_check | bool)
+    quiet: true
+    fail_msg: >-
+      storage_gateway_picture_check cannot be on while storage_gateway_picture_reader_enabled is off:
+      the gateway would refuse every picture, because it would have no picture reader to ask.
+
+- name: Refuse the picture check on without the safety service's socket path
+  ansible.builtin.assert:
+    that:
+      - not (storage_gateway_picture_check | bool) or (storage_gateway_safety_socket is string and storage_gateway_safety_socket is match('^/[A-Za-z0-9._/-]+\Z'))
+    quiet: true
+    fail_msg: >-
+      storage_gateway_picture_check needs storage_gateway_safety_socket: the absolute path of the
+      safety service's socket. The gateway refuses to start without it.
+
 - name: Refuse an image that is not the gateway's image pinned by digest
   ansible.builtin.assert:
     that:
@@ -39,17 +60,6 @@
       - storage_gateway_max_concurrent_uploads <= storage_gateway_uploads_max
     quiet: true
     fail_msg: storage_gateway_max_concurrent_uploads must be a whole number from 1 to 32.
-
-- name: Refuse the picture check on while the picture reader is off
-  ansible.builtin.assert:
-    that:
-      - storage_gateway_picture_check is boolean
-      - storage_gateway_picture_reader_enabled is boolean
-      - storage_gateway_picture_reader_enabled | bool or not (storage_gateway_picture_check | bool)
-    quiet: true
-    fail_msg: >-
-      storage_gateway_picture_check cannot be on while storage_gateway_picture_reader_enabled is off:
-      the gateway would refuse every picture, because it would have no picture reader to ask.
 
 # --- The host's own private address. The play may run with gather_facts off (the pulled playbooks
 # do), so the role asks for the network facts itself, as node_exporter does. The result lists this

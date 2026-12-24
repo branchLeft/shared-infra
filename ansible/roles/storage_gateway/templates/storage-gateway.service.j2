@@ -23,6 +23,10 @@ ConditionPathExists=/etc/branchleft/storage-gateway/service.env
 ConditionPathExists=/etc/branchleft/storage-gateway/gateway.env
 StartLimitIntervalSec=600
 StartLimitBurst=5
+{% if storage_gateway_picture_check | bool %}
+# The socket's folder is a mount of its own: the gateway binds it only once the mount is up.
+RequiresMountsFor={{ storage_gateway_reader_socket_dir }}
+{% endif %}
 
 [Service]
 Type=simple
