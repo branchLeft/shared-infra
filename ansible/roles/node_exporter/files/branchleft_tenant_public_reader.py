@@ -88,7 +88,20 @@ def site_host(descriptor: object) -> str | None:
     return host if host and "/" not in host else None
 
 
-def open_value(descriptor_dir: Path, hosts: set[str]) -> tuple[dict[str, int], bool]:
+def read_descriptor(path: Path, owner_uid: int) -> object:
+    """Parse a descriptor read with no-follow open and a trusted read; raise on any refusal."""
+    fd = open_file_nofollow(path)
+    try:
+        data = read_trusted(fd, owner_uid, MAX_BYTES, "the descriptor")
+    finally:
+        os.close(fd)
+    descriptor: object = json.loads(data.decode("utf-8"))
+    return descriptor
+
+
+def open_value(
+    descriptor_dir: Path, hosts: set[str], owner_uid: int = 0
+) -> tuple[dict[str, int], bool]:
     """Return slug -> 1 or 0 per descriptor, and whether any was unreadable (a failure)."""
     values: dict[str, int] = {}
     failed = False
@@ -97,8 +110,8 @@ def open_value(descriptor_dir: Path, hosts: set[str]) -> tuple[dict[str, int], b
         if SLUG_PATTERN.fullmatch(slug) is None:
             continue
         try:
-            descriptor: object = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            descriptor = read_descriptor(path, owner_uid)
+        except (OSError, ValueError, RefusedError):
             failed = True
             continue
         host = site_host(descriptor)
@@ -122,7 +135,7 @@ def run(
         for name in FILES.finish(output, set(), now, failed=True):
             notes.append(f"{name}: removed (the edge's name list could not be read)")
         return 0, notes, True
-    values, failed = open_value(descriptor_dir, hosts)
+    values, failed = open_value(descriptor_dir, hosts, owner_uid)
     for slug, value in values.items():
         FILES.write_gauge(output, slug, value)
         written.add(slug)
