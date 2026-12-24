@@ -1492,7 +1492,6 @@ class StackTests(EntryTestCase):
             ("field-environment", {"environment": {"url": "a\x00b"}}),
             ("field-environment", {"environment": {"url": "é"}}),
             ("field-environment", {"environment": {"url": "x" * 501}}),
-            ("field-environment", {"environment": {"url": None}}),
             ("field-environment", {"environment": {"url": 1.5}}),
             ("field-environment", {"environment": {"url": -1}}),
             ("field-environment", {"environment": {"url": 2**40}}),
@@ -4470,6 +4469,92 @@ class RestackKeepsInstalledTests(EntryTestCase):
         code, _out, err = self.host.request(
             f"restack {SLUG}", stack_parameters(environment=dict(env))
         )
+        self.assertEqual(
+            (code, err),
+            (
+                entry.EXIT_REFUSED,
+                "refused: field-environment\n"
+                "settings: hostSettings__settingsOverrides__transistor\n",
+            ),
+        )
+        self.assertEqual(self.compose.read_bytes(), before)
+
+
+class RestackJudgesMergedTests(EntryTestCase):
+    """A restack judges the merged values by the same rules as a new request: a value the site
+    already runs that those rules refuse stays refused, and a cap is removed only by an explicit
+    `null`, never by omission."""
+
+    CAP = "hostSettings__limits__members__max"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.host.get_to("enable")
+        self.env = environment_of(stack_parameters())
+        self.env["url"] = SITE_ADDRESS
+        self.env[self.CAP] = 50
+        self.assertEqual(
+            self.host.stack(**stack_parameters(environment=dict(self.env)))[0],
+            entry.EXIT_DONE,
+        )
+        self.host.running.add(f"branchleft-compose@{SLUG}.service")
+        self.compose = self.host.opt / SLUG / "compose.yml"
+
+    def set_installed(self, name: str, value: object) -> None:
+        """Write a value straight into the installed compose, as a site that predates the rules has."""
+        document = json.loads(self.compose.read_text())
+        jmap(document, "services", "ghost-a", "environment")[name] = value
+        self.compose.write_text(json.dumps(document))
+
+    def test_an_installed_switch_the_rules_refuse_is_refused_when_omitted(self) -> None:
+        self.set_installed("hostSettings__settingsOverrides__firstpromoter", "true")
+        before = self.compose.read_bytes()
+        code, _out, err = self.host.request(
+            f"restack {SLUG}", stack_parameters(environment=dict(self.env))
+        )
+        self.assertEqual(
+            (code, err),
+            (
+                entry.EXIT_REFUSED,
+                "refused: field-environment\n"
+                "settings: hostSettings__settingsOverrides__firstpromoter\n",
+            ),
+        )
+        self.assertEqual(self.compose.read_bytes(), before)
+
+    def test_an_installed_foreign_widget_address_is_refused_when_omitted(self) -> None:
+        self.set_installed("portal__url", "https://cdn.example.invalid/portal.min.js")
+        before = self.compose.read_bytes()
+        code, _out, err = self.host.request(
+            f"restack {SLUG}", stack_parameters(environment=dict(self.env))
+        )
+        self.assertEqual(
+            (code, err),
+            (
+                entry.EXIT_REFUSED,
+                "refused: field-environment\nsettings: portal__url\n",
+            ),
+        )
+        self.assertEqual(self.compose.read_bytes(), before)
+
+    def test_an_explicit_null_removes_an_installed_cap(self) -> None:
+        env = {**self.env, self.CAP: None}
+        code, _out, err = self.host.request(f"restack {SLUG}", stack_parameters(environment=env))
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        after = jmap(json.loads(self.compose.read_text()), "services", "ghost-a", "environment")
+        self.assertNotIn(self.CAP, after)
+
+    def test_leaving_a_cap_out_keeps_it(self) -> None:
+        env = {k: v for k, v in self.env.items() if k != self.CAP}
+        code, _out, err = self.host.request(f"restack {SLUG}", stack_parameters(environment=env))
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        after = jmap(json.loads(self.compose.read_text()), "services", "ghost-a", "environment")
+        self.assertEqual(after[self.CAP], "50")
+
+    def test_null_on_a_name_that_is_not_a_cap_is_refused_by_name(self) -> None:
+        env = {**self.env, "hostSettings__settingsOverrides__transistor": None}
+        before = self.compose.read_bytes()
+        code, _out, err = self.host.request(f"restack {SLUG}", stack_parameters(environment=env))
         self.assertEqual(
             (code, err),
             (

@@ -243,6 +243,11 @@ ENVIRONMENT_NAMES: Final = frozenset(
 # a different or added value is refused by name. A name added to ENVIRONMENT_NAMES later is frozen
 # until it is listed here. `mail` and `mail__transport` are frozen too, `mail__transport` with the
 # one release described at MAIL_TRANSPORT.
+# A cap is removed only by the explicit value `null`; leaving it out keeps the installed cap.
+CAP_NAMES: Final = frozenset(
+    {"hostSettings__limits__members__max", "hostSettings__limits__staff__max"}
+)
+
 RESTACKABLE_SETTINGS: Final = frozenset(
     {
         "adminToolbar__url",
@@ -1075,6 +1080,7 @@ class StackParameters:
     size: str
     mail: bool
     environment: dict[str, str]
+    removed: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -1117,25 +1123,39 @@ def read_stack_parameters(host: Host) -> StackParameters:
     if not isinstance(environment, dict) or not 0 < len(environment) <= MAX_ENVIRONMENT:
         refuse("field-environment")
     checked: dict[str, str] = {}
+    removed: set[str] = set()
     for name, value in environment.items():
         if not isinstance(name, str) or ENV_KEY_PATTERN.match(name) is None:
             refuse("field-environment")
         if name not in ENVIRONMENT_NAMES:
             refuse("field-environment")
+        if value is None:
+            if name not in CAP_NAMES:
+                refuse("field-environment", f"settings: {name}")
+            removed.add(name)
+            continue
         checked[name] = environment_value(value)
+    judge_settings(checked)
+    return StackParameters(size, mail, checked, frozenset(removed))
+
+
+def judge_settings(values: Mapping[str, str]) -> None:
+    """Refuse by name any value the switches and the code-injection boxes may not hold. The same
+    rules judge a new request and the merged values a restack builds, so a value a site already
+    runs is judged too."""
     for name in CODE_INJECTION_NAMES:
-        if name in checked and checked[name] != "":
+        if name in values and values[name] != "":
             refuse("field-environment", f"settings: {name}")
     for name, expected in SWITCH_VALUES.items():
-        if name in checked and checked[name] != expected:
+        if name in values and values[name] != expected:
             refuse("field-environment", f"settings: {name}")
-    return StackParameters(size, mail, checked)
 
 
 def check_widget_addresses(requested: Mapping[str, str], site_url: object) -> None:
     """Refuse a widget address the request sends unless it is exactly the site's own
-    `<url>/bl-assets/<pinned file>`. Only the values the request carries are checked, never a value
-    the site already has. A refusal names the setting, never its value.
+    `<url>/bl-assets/<pinned file>`. Every address in `requested` is checked: a restack passes the
+    merged values, so an address the site already runs is judged too. A refusal names the setting,
+    never its value.
     """
     addresses = [name for name in WIDGET_ADDRESS_NAMES if name in requested]
     if not addresses:
@@ -1447,15 +1467,19 @@ def restack_parameters(host: Host, slug: str, requested: StackParameters) -> Sta
         differing.append("mail")
     if differing:
         refuse("frozen-setting", "settings: " + ", ".join(sorted(differing)))
-    check_widget_addresses(requested.environment, installed.get("url"))
-    # A restackable name the request omits keeps its installed value: a restack never removes a pin,
-    # an address or a switch the site already runs. Only the names the request carries change.
+    # A restackable name the request omits keeps its installed value; a cap goes only on an explicit
+    # null. The merged values are judged by the same rules as a new request, so an installed value
+    # those rules refuse is refused, not carried over.
     merged = dict(installed)
+    for name in requested.removed:
+        merged.pop(name, None)
     merged.update(
         (name, value)
         for name, value in requested.environment.items()
         if name in RESTACKABLE_SETTINGS
     )
+    judge_settings(merged)
+    check_widget_addresses(merged, installed.get("url"))
     if released:
         merged[MAIL_TRANSPORT] = MAIL_TRANSPORT_SMTP
     return StackParameters(requested.size, installed_mail, merged)
