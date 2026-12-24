@@ -73,3 +73,6 @@
 
 - name: Install the tenant metrics reader
   ansible.builtin.include_tasks: _tenant_metrics_reader.yml
+
+- name: Install the tenant mail reader
+  ansible.builtin.include_tasks: _tenant_mail_reader.yml
