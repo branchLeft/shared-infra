@@ -306,6 +306,8 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
   // See metricCrosscheck.comments.md, block 14.
   ghost_release_watcher_last_success_timestamp_seconds:
     'the release watcher, services/release-watcher in branchLeft/ghost-platform, scraped by the release_watcher job from the state/release-watcher branch (no source under this root to check against)',
+  ghost_platform_release_held_info:
+    'promote-candidate in branchLeft/ghost-platform, written to the state/release-held branch and scraped by the release_held job (no source under this root to check against)',
   // The slot gauge is a node_exporter textfile on each app host, read by the node job. The newest-image
   // gauge is written by the image push onto the state/tenant-image branch.
   branchleft_slot_image_info:

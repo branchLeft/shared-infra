@@ -190,3 +190,10 @@ scrape_configs:
     static_configs:
       - targets: ['raw.githubusercontent.com:443']
         labels: {host: github}
+  - job_name: release_held
+    scrape_interval: 2m
+    scheme: https
+    metrics_path: /branchLeft/ghost-platform/state/release-held/release-held.prom
+    static_configs:
+      - targets: ['raw.githubusercontent.com:443']
+        labels: {host: github}

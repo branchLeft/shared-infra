@@ -25,6 +25,21 @@ route:
       group_interval: 1m
       repeat_interval: 1m
     - matchers:
+        - alertname = "GhostReleaseHeld"
+      receiver: ntfy-page
+      group_by: ['alertname', 'version']
+      group_wait: 10s
+      group_interval: 1m
+      repeat_interval: 1h
+      continue: true
+    - matchers:
+        - alertname = "GhostReleaseHeld"
+      receiver: email
+      group_by: ['alertname', 'version']
+      group_wait: 30s
+      group_interval: 1h
+      repeat_interval: 24h
+    - matchers:
         - severity = "critical"
       receiver: ntfy-page
       group_wait: 10s
@@ -66,7 +81,7 @@ route:
       receiver: discard
     - matchers:
         - severity = "page"
-        - alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead)$"
+        - alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead|GhostReleaseHeld)$"
       receiver: ntfy-page
       group_by: ['tenant']
       group_wait: 10s

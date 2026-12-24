@@ -1906,7 +1906,7 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            at source {{ $labels.source }}, for: {{ $labels.reason }}. The old version keeps',
     '            serving. The gauge is written by promote-candidate in ghost-platform to its',
     '            state/release-held branch; it clears when a release replaces the held candidate.',
-    '            Alertmanager sends this once per held version (route GhostReleaseHeld).',
+    '            Alertmanager repeats it hourly to the phone and daily by email until the hold clears.',
     '  - name: release-watcher',
     '    rules:',
     '      - alert: ReleaseWatcherStale',
@@ -2040,9 +2040,9 @@ export function renderAlertmanagerTemplate(
     '      group_wait: 0s',
     '      group_interval: 1m',
     '      repeat_interval: 1m',
-    // A held release is sent once per held version, not on the page and
-    // email repeat intervals: the group is the version, and it repeats only
-    // after a year. Both nodes stop the chain, so the generic critical nodes
+    // A held release groups by version, not by tenant, and repeats at a
+    // reminder pace: hourly on the phone (the page repeat bound) and daily by
+    // email. The email node ends the chain, so the generic critical nodes
     // below never see it.
     '    - matchers:',
     '        - alertname = "GhostReleaseHeld"',
@@ -2050,7 +2050,7 @@ export function renderAlertmanagerTemplate(
     "      group_by: ['alertname', 'version']",
     '      group_wait: 10s',
     '      group_interval: 1m',
-    '      repeat_interval: 8760h',
+    '      repeat_interval: 1h',
     '      continue: true',
     '    - matchers:',
     '        - alertname = "GhostReleaseHeld"',
@@ -2058,7 +2058,7 @@ export function renderAlertmanagerTemplate(
     "      group_by: ['alertname', 'version']",
     '      group_wait: 30s',
     '      group_interval: 1h',
-    '      repeat_interval: 8760h',
+    '      repeat_interval: 24h',
     // See render.comments.md, block 47.
     '    - matchers:',
     '        - severity = "critical"',

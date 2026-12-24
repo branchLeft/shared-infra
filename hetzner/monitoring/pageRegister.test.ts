@@ -34,8 +34,8 @@ const EDGE_BAN_PAGING: readonly PageRegisterEntry[] = PAGE_REGISTER.map((entry) 
 );
 
 describe('PAGE_REGISTER', () => {
-  it('has exactly ten entries -- the Alertmanager ones, the drain worker and the abuse report outside them, and the secret-scanning page sent by a workflow', () => {
-    expect(PAGE_REGISTER).toHaveLength(10);
+  it('has exactly eleven entries -- the Alertmanager ones, the drain worker and the abuse report outside them, and the secret-scanning page sent by a workflow', () => {
+    expect(PAGE_REGISTER).toHaveLength(11);
     expect(PAGE_REGISTER.map((entry) => entry.id)).toEqual([
       'tier2-safety-match',
       'tenant-failed-unsafe',
@@ -47,10 +47,11 @@ describe('PAGE_REGISTER', () => {
       'abuse-report',
       'stopped-demo-reaper',
       'secret-scanning-alert',
+      'ghost-release-held',
     ]);
   });
 
-  it('routes seven entries through Alertmanager, the drain worker through Healthchecks.io, the abuse report straight to ntfy and the secret-scanning page through a workflow', () => {
+  it('routes eight entries through Alertmanager, the drain worker through Healthchecks.io, the abuse report straight to ntfy and the secret-scanning page through a workflow', () => {
     const byPath = (path: PageRegisterEntry['deliveryPath']) =>
       PAGE_REGISTER.filter((entry) => entry.deliveryPath === path).map((entry) => entry.id);
     expect(byPath('alertmanager')).toEqual([
@@ -61,6 +62,7 @@ describe('PAGE_REGISTER', () => {
       'edge-ban',
       'edge-ban-owner-stale',
       'stopped-demo-reaper',
+      'ghost-release-held',
     ]);
     expect(byPath('healthchecks')).toEqual(['drain-worker-stopped']);
     expect(byPath('ntfy_direct')).toEqual(['abuse-report']);
@@ -197,6 +199,7 @@ describe('pageAlertNames', () => {
       'TenantFailedUnsafe',
       'ReadersCannotRead',
       'EdgeBanOwnerStale',
+      'GhostReleaseHeld',
     ]);
   });
 
@@ -575,8 +578,9 @@ describe('the page routes deliver fast and re-page inside the hour', () => {
   );
   const fastNodes = pageNodes.filter((node) => !ownedNodes.includes(node));
 
-  it('has exactly three route nodes that send to the phone: the critical one, the owned-ban one, and the page one', () => {
+  it('has exactly four route nodes that send to the phone: the held-release one, the critical one, the owned-ban one, and the page one', () => {
     expect(pageNodes.map((node) => node.matchers[0])).toEqual([
+      'alertname = "GhostReleaseHeld"',
       'severity = "critical"',
       'severity = "page"',
       'severity = "page"',

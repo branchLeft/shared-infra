@@ -1342,6 +1342,20 @@ groups:
             is the only alert in this group that fires BEFORE an outage rather
             than after one; treat it as a chore, not an incident.
 
+  - name: release-held
+    rules:
+      - alert: GhostReleaseHeld
+        expr: ghost_platform_release_held_info == 1
+        labels:
+          severity: critical
+        annotations:
+          summary: "Ghost release {{ $labels.version }} was held back and is not rolling out."
+          description: >-
+            The release check refused {{ $labels.version }} (from {{ $labels.from_version }})
+            at source {{ $labels.source }}, for: {{ $labels.reason }}. The old version keeps
+            serving. The gauge is written by promote-candidate in ghost-platform to its
+            state/release-held branch; it clears when a release replaces the held candidate.
+            Alertmanager repeats it hourly to the phone and daily by email until the hold clears.
   - name: release-watcher
     rules:
       - alert: ReleaseWatcherStale
