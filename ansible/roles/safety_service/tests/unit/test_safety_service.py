@@ -750,6 +750,18 @@ class LocalAnswerOffTests(unittest.TestCase):
         )
         self.assertIs(role_defaults()["safety_service_local_answer_enabled"], False)
 
+    def test_micros1_pins_its_image_in_its_playbook_and_ops1_keeps_the_default(self) -> None:
+        playbooks = ROLES.parent / "playbooks"
+        micros1 = cast(list[dict[str, object]], load(playbooks / "micros1.yml"))[0]
+        ops1 = cast(list[dict[str, object]], load(playbooks / "ops1.yml"))[0]
+        micros1_vars = cast(dict[str, object], micros1["vars"])
+        self.assertEqual(
+            micros1_vars["safety_service_image"],
+            "ghcr.io/branchleft/content-safety@sha256:"
+            "c7a0ec293f67a0bf1cc13a886c9b5720db6f27e431184305afa317fa3dcd0066",
+        )
+        self.assertNotIn("safety_service_image", cast(dict[str, object], ops1.get("vars", {})))
+
     def test_the_local_image_is_the_signed_build_with_the_local_answer(self) -> None:
         self.assertEqual(role_defaults()["safety_service_local_answer_image"], LOCAL_IMAGE)
 
