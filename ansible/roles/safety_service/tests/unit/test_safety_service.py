@@ -43,7 +43,7 @@ HOST = {
 # service refuses a key it does not know, so a rendered key outside these lists would keep it from
 # starting. pin and next_pin are not in that reader yet: the content-safety change that adds them
 # must be released before any host is listed (the list is empty by default).
-SERVICE_CONFIG_KEYS = {"arachnid", "channel", "cache", "audit", "hashSourceGauge", "shutdownGraceMs", "hosts"}
+SERVICE_CONFIG_KEYS = {"arachnid", "channel", "cache", "audit", "shutdownGraceMs", "hosts"}
 SERVICE_HOST_KEYS = {"id", "kind", "safety", "endpoint"}
 SERVICE_HOST_KEYS_WITH_PIN = SERVICE_HOST_KEYS | {"pin"}
 ENV_NAMES = ["SAFETY_SERVICE_IMAGE", "SAFETY_SERVICE_USER"]
@@ -289,6 +289,14 @@ class RenderedFilesTests(unittest.TestCase):
         self.assertEqual(set(config), SERVICE_CONFIG_KEYS - {"shutdownGraceMs"})
         for host in cast("list[dict[str, object]]", config["hosts"]):
             self.assertEqual(set(host), SERVICE_HOST_KEYS_WITH_PIN)
+
+    def test_the_gauge_key_is_written_only_when_the_owner_sets_the_variable(self) -> None:
+        # The pinned image rejects an unknown key, so the default configuration must not carry it.
+        off = self.config()
+        self.assertNotIn("hashSourceGauge", off)
+        on = self.config(safety_service_hash_source_gauge=True)
+        self.assertEqual(on["hashSourceGauge"], {"textfile": str(role_vars()["safety_service_gauge_file"])})
+        self.assertEqual(set(on) - {"hashSourceGauge"}, set(off))
 
     def test_every_host_is_judged_by_the_flags_its_own_entry_declares(self) -> None:
         config = self.config(

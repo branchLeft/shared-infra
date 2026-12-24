@@ -150,6 +150,8 @@ const STORAGE_GATEWAY_SELECTOR = `job="node", expected_up="true", host="${STORAG
 const STORAGE_GATEWAY_SPOOL_MOUNTPOINT = '/';
 /** The content-safety service runs on ops1; its hash-source gauge is a textfile on that host's node target. */
 const SAFETY_HASH_SOURCE_SELECTOR = `job="node", expected_up="true", ${OPS1_SERIES}`;
+/** The service's own unit, on the same node target. Its state is read from the systemd collector. */
+const SAFETY_UNIT_SELECTOR = `${SAFETY_HASH_SOURCE_SELECTOR}, name="content-safety.service", state="active"`;
 
 export const NODE_EXPORTER_PORT = 9100;
 export const MYSQLD_EXPORTER_PORT = 9104;
@@ -1375,16 +1377,18 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '      - alert: SafetyHashSourceDown',
     '        expr: >-',
     `          safety_hash_source_up{${SAFETY_HASH_SOURCE_SELECTOR}} == 0`,
+    `          or (node_systemd_unit_state{${SAFETY_UNIT_SELECTOR}} == 0 and on(instance) safety_hash_source_up{${SAFETY_HASH_SOURCE_SELECTOR}})`,
+    `          or (node_systemd_unit_state{${SAFETY_UNIT_SELECTOR}} == 1 unless on(instance) safety_hash_source_up{${SAFETY_HASH_SOURCE_SELECTOR}})`,
+    '        for: 5m',
     '        labels:',
     '          severity: page',
     '        annotations:',
-    '          summary: "The picture-safety service cannot get answers from its hash source."',
+    '          summary: "The picture-safety service is not judging uploads."',
     '          description: >-',
-    '            Until it answers again every new upload is held, so nothing new is published.',
-    '            The service sets this gauge from its own lookups, not from a probe, so with no',
-    '            uploads it keeps its last value. On ops1, read journalctl -u content-safety for',
-    '            the hash-lookup-failed lines, which carry only the outcome. The page resolves',
-    '            on the first answer.',
+    '            Uploads are held while it is down, so nothing new is published. Three things set this alert:',
+    '            its hash source has not answered; the service is stopped after it was set up; or it runs',
+    '            without writing its gauge. The gauge keeps its last value while no uploads come in. On ops1,',
+    '            read journalctl -u content-safety for the hash-lookup-failed lines, which carry only the outcome.',
     '',
     // The storage gateway host's own probe, written as a node_exporter textfile
     // (ansible/roles/storage_gateway). Every rule is scoped to expected_up="true" on the
