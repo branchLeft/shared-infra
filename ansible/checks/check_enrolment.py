@@ -113,7 +113,7 @@ HOST_AGE_IDENTITY_KEY = "host_age_identity_enabled"
 HOST_AGE_IDENTITY_SEALED_KEY = "host_age_identity_sealed"
 HOST_AGE_IDENTITY_KEYS = frozenset((HOST_AGE_IDENTITY_KEY, HOST_AGE_IDENTITY_SEALED_KEY))
 HOST_AGE_IDENTITY_ROLE = "host_age_identity"
-HOST_AGE_IDENTITY_HOSTS = frozenset(("app1", "db1", "edge1", "ops1"))
+HOST_AGE_IDENTITY_HOSTS = frozenset(("app1", "db1", "edge1", "micros1", "ops1"))
 # The two inputs of the ring_controller_host role. Each is public text that is empty until the
 # owner sets it, and an empty digest keeps the controller's timer off. The role holds the shapes
 # (its vars/main.yml patterns), so only the type is read here, as for APPS_IMAGE_KEY.

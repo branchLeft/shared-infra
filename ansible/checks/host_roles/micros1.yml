@@ -17,4 +17,6 @@
 - deploy_verifier
 - deploy_tooling
 - node_exporter
+- host_age_identity
+- safety_service
 - storage_gateway
