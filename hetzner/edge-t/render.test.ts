@@ -290,8 +290,7 @@ function widgetRouteProblems(caddyfile: string): string[] {
     problems.push('file_server is not rooted at /srv');
   if (facts.uploadAt < 0 || facts.uploadAt > facts.widgetAt)
     problems.push('not after the upload guard');
-  if (facts.proxyAt < 0 || facts.proxyAt < facts.widgetAt)
-    problems.push('not before the proxy');
+  if (facts.proxyAt < 0 || facts.proxyAt < facts.widgetAt) problems.push('not before the proxy');
   // Shadowing: an unconditional respond, redir, handle or proxy before the matcher answers
   // every path, so the widget route could never be reached.
   const unconditional = facts.beforeWidget
@@ -308,10 +307,7 @@ describe('the tenant edge serves /bl-assets/ itself', () => {
   });
 
   it('control: a Caddyfile without the route is reported', () => {
-    const without = renderTenantCaddyfile().replace(
-      /\t\t@widget_assets \{[\s\S]*?\n\t\t\}\n/,
-      ''
-    );
+    const without = renderTenantCaddyfile().replace(/\t\t@widget_assets \{[\s\S]*?\n\t\t\}\n/, '');
     expect(widgetRouteProblems(without)).toContain('no @widget_assets matcher in the :443 block');
   });
 
