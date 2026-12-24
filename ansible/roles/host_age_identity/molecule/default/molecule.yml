@@ -47,9 +47,10 @@ provisioner:
         # verify.yml reads this log to scan it for the secret; it must name the same file as the env below.
         scenario_log_path: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/ansible.log"
         # converge.yml seals this made-up value with the real sealing program and the role decrypts it;
-        # verify.yml checks the installed bytes and that it never reached the log. Several lines, trailing
-        # spaces and no final newline, so a value altered on the way is seen. Not a secret.
-        host_age_identity_e2e_value: "e2e-made-up-value-7c1d\n  second line, trailing spaces  \n\nlast line, no newline"
+        # verify.yml checks the installed bytes and that it never reached the log. One line, as the owner
+        # types it, with quotes, a dollar sign, a backslash and trailing spaces, so a value altered on the
+        # way is seen (the byte test covers values of several lines). Not a secret.
+        host_age_identity_e2e_value: "e2e-made-up-value-7c1d it's \"quoted\" $HOME \\n, trailing spaces  "
         host_age_identity_e2e_marker: e2e-made-up-value-7c1d
         host_age_identity_e2e_dir: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/sealed"
   env:

@@ -36,7 +36,6 @@ PUBLIC_NAMES = [
     "COLLECTOR_DESCRIPTOR_DIR",
     "COLLECTOR_DEDUPE_STATE_PATH",
     "COLLECTOR_PIN_STATE_DIR",
-    "COLLECTOR_SWEEGO_USAGE_STATE_PATH",
     "COLLECTOR_SMTP_HOST",
     "COLLECTOR_SMTP_PORT",
     "COLLECTOR_SMTP_SECURE",
@@ -349,6 +348,17 @@ class RenderedFilesTests(unittest.TestCase):
     def test_the_secure_flag_renders_false_by_default(self) -> None:
         self.assertEqual(self.public()["COLLECTOR_SMTP_SECURE"], "false")
 
+    def test_a_sweego_setting_is_never_written_without_the_sweego_host(self) -> None:
+        # The collector refuses a Sweego setting when COLLECTOR_SWEEGO_SMTP_HOST is not set, and
+        # this role never sets that host. So any rendered COLLECTOR_SWEEGO_ name needs the host too.
+        # Red when a Sweego line is put back into the template without the host.
+        text = render(
+            ENV_TEMPLATE.read_text(encoding="utf-8"), {"mail_collector_smtp_host": "s.example"}
+        )
+        names = [line.split("=", 1)[0] for line in text.splitlines() if line and line[0] != "#"]
+        if any(name.startswith("COLLECTOR_SWEEGO_") for name in names):
+            self.assertIn("COLLECTOR_SWEEGO_SMTP_HOST", names)
+
     def test_the_demo_mail_domain_is_written_only_when_set_and_empty_means_demo_mail_is_held(
         self,
     ) -> None:
@@ -366,7 +376,7 @@ class RenderedFilesTests(unittest.TestCase):
         pairs = [line.split("=", 1) for line in text.splitlines() if line and line[0] != "#"]
         names = [name for name, _ in pairs]
         self.assertEqual(
-            names, [*PUBLIC_NAMES[:5], "COLLECTOR_DEMO_MAIL_DOMAIN", *PUBLIC_NAMES[5:]]
+            names, [*PUBLIC_NAMES[:4], "COLLECTOR_DEMO_MAIL_DOMAIN", *PUBLIC_NAMES[4:]]
         )
         self.assertEqual(dict(pairs)["COLLECTOR_DEMO_MAIL_DOMAIN"], "demo.example")
         self.assertNotIn("\n\n", text.split("COLLECTOR_DESCRIPTOR_DIR", 1)[1])
@@ -380,12 +390,12 @@ class RenderedFilesTests(unittest.TestCase):
         dedupe = values["COLLECTOR_DEDUPE_STATE_PATH"]
         self.assertTrue(dedupe.startswith(str(role_vars()["mail_collector_container_state_dir"])))
 
-    def test_the_three_state_settings_are_set_and_under_the_persistent_volume_the_unit_mounts(
+    def test_the_two_state_settings_are_set_and_under_the_persistent_volume_the_unit_mounts(
         self,
     ) -> None:
-        # Unset, the collector keeps pins, the record of submitted messages and the Sweego usage
-        # counters in memory only. All three are written, each under the one directory the unit
-        # mounts read-write, which is the host's persistent state directory.
+        # Unset, the collector keeps pins and the record of submitted messages in memory only. Both
+        # are written, each under the one directory the unit mounts read-write, which is the host's
+        # persistent state directory.
         values = self.public()
         state = str(role_vars()["mail_collector_container_state_dir"])
         start = unit_values(UNIT.read_text(encoding="utf-8"), "ExecStart")[0]
@@ -393,7 +403,6 @@ class RenderedFilesTests(unittest.TestCase):
         for name in (
             "COLLECTOR_DEDUPE_STATE_PATH",
             "COLLECTOR_PIN_STATE_DIR",
-            "COLLECTOR_SWEEGO_USAGE_STATE_PATH",
         ):
             with self.subTest(name=name):
                 self.assertTrue(values[name].startswith(state + "/"), values[name])
@@ -624,8 +633,14 @@ class TaskTests(unittest.TestCase):
         for address in ("10.0.0.1", "10.255.255.254", "172.16.0.1", "172.31.255.1", "192.168.1.1"):
             with self.subTest(address=address):
                 self.assertTrue(holds(check, {"item": {**good, "app_host_ip": address}}))
-        for kind in ("demo", "tenant"):
-            self.assertTrue(holds(check, {"item": {**good, "kind": kind}}))
+        self.assertTrue(holds(check, {"item": {**good, "kind": "demo"}}))
+        tenant = {**good, "kind": "tenant", "identity": "sites"}
+        self.assertTrue(holds(check, {"item": tenant}))
+        self.assertFalse(holds(check, {"item": {**tenant, "identity": "single"}}))
+        self.assertFalse(holds(check, {"item": {k: v for k, v in tenant.items() if k != "identity"}}))
+        self.assertFalse(holds(check, {"item": {**good, "identity": "sites"}}))
+        self.assertFalse(holds(check, {"item": {**tenant, "parent": "x.example"}}))
+        self.assertFalse(holds(check, {"item": {**tenant, "mail": {}}}))
         self.assertTrue(holds(check, {"item": {**good, "slug": "a"}}))
         self.assertTrue(holds(check, {"item": {**good, "slug": "a" * 63}}))
         bad_entries: list[object] = [
@@ -774,14 +789,13 @@ class TaskTests(unittest.TestCase):
     ) -> None:
         check = named("Refuse a state path")
         self.assertEqual(module_of(check), "assert")
-        # The loop covers each of the three paths the collector keeps state in, and the assert is
+        # The loop covers each of the two paths the collector keeps state in, and the assert is
         # the first change-free gate: it sits before every task that changes the host.
         self.assertEqual(
             check["loop"],
             [
                 "{{ mail_collector_container_dedupe_file }}",
                 "{{ mail_collector_container_pin_dir }}",
-                "{{ mail_collector_container_sweego_usage_file }}",
             ],
         )
         first_change = next(i for i, t in enumerate(tasks()) if module_of(t) in CHANGING_MODULES)
@@ -789,7 +803,6 @@ class TaskTests(unittest.TestCase):
         for good in (
             "/state/dedupe.json",
             "/state/pins",
-            "/state/sweego-usage.json",
             "/state/a/b-c_d.json",
         ):
             with self.subTest(good=good):

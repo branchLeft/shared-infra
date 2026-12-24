@@ -59,13 +59,15 @@ edge_stack_caddy_file: caddy/Caddyfile
 edge_stack_compose_file: compose.yml
 # The certificate check (odask): a partial override of the Compose project, placed beside compose.yml
 # only while the switch is on. Off, the plan is main's: nothing is copied, nothing restarts and no
-# container is added. Code, not an owner input: it is turned on by the pull request that sets it.
+# container is added. Code, not an owner input.
 edge_stack_odask_template: compose.override.yml.j2
 edge_stack_odask_file: compose.override.yml
 # The certificate check's fixed address on its own internal network, and that network's subnet.
 edge_stack_odask_address: 172.30.53.2
 edge_stack_odask_subnet: 172.30.53.0/29
-edge_stack_odask_enabled: true
+# On for the tenant edge alone. The estate's public edge runs this same role, and a plain `true` here
+# would add the container there too and restart that edge for every site on it.
+edge_stack_odask_enabled: "{{ edge_stack_profile == 'tenant' }}"
 edge_stack_crowdsec_files:
   - crowdsec/config.yaml.local
   - crowdsec/appsec-configs/ghost-admin-previews.yaml

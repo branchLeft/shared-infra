@@ -1,0 +1,65 @@
+# source: ghost-platform origin/main adapters/scanning-storage/src/metrics.js, ScannerMetrics.render(), every recorder called once; tenant label fixture-town
+# HELP scanning_storage_unconfigured_instances Adapter instances in this process with no verdict source, which refuse every new upload.
+# TYPE scanning_storage_unconfigured_instances gauge
+scanning_storage_unconfigured_instances{tenant="fixture-town"} 1
+# HELP scanning_storage_uploads_refused_total Uploads refused at the request, by reason.
+# TYPE scanning_storage_uploads_refused_total counter
+scanning_storage_uploads_refused_total{tenant="fixture-town",reason="unconfigured"} 1
+scanning_storage_uploads_refused_total{tenant="fixture-town",reason="verdict"} 0
+scanning_storage_uploads_refused_total{tenant="fixture-town",reason="sealed"} 0
+scanning_storage_uploads_refused_total{tenant="fixture-town",reason="video-audio"} 1
+# HELP scanning_storage_matches_total Matches acted on, by tier (policy.md).
+# TYPE scanning_storage_matches_total counter
+scanning_storage_matches_total{tenant="fixture-town",tier="one"} 1
+scanning_storage_matches_total{tenant="fixture-town",tier="two"} 1
+# HELP scanning_storage_reporting_clock_started_timestamp_seconds Unix time a tier-two reporting clock started; absent when no clock is running.
+# TYPE scanning_storage_reporting_clock_started_timestamp_seconds gauge
+scanning_storage_reporting_clock_started_timestamp_seconds{tenant="fixture-town"} 1700000000
+# HELP scanning_storage_reporting_clock_stopped_timestamp_seconds Unix time the last reporting clock was stopped by a recorded report; absent until one is.
+# TYPE scanning_storage_reporting_clock_stopped_timestamp_seconds gauge
+# HELP scanning_storage_tier_two_sealed_timestamp_seconds Unix time a tier-two item was sealed; one series per sealed item, read from the lasting records.
+# TYPE scanning_storage_tier_two_sealed_timestamp_seconds gauge
+scanning_storage_tier_two_sealed_timestamp_seconds{tenant="fixture-town",item="7"} 1699999940
+# HELP scanning_storage_tier_two_sealed_unreadable_records Refusal records the adapter could not read when it last listed them; above zero means the sealed series may be incomplete.
+# TYPE scanning_storage_tier_two_sealed_unreadable_records gauge
+scanning_storage_tier_two_sealed_unreadable_records{tenant="fixture-town"} 0
+# HELP scanning_storage_freeze_incomplete_total Copies a freeze could not withhold from the served location.
+# TYPE scanning_storage_freeze_incomplete_total counter
+scanning_storage_freeze_incomplete_total{tenant="fixture-town"} 1
+# HELP scanning_storage_verdicts_total Verdict outcomes by classification; timeouts and errors count here as unavailable.
+# TYPE scanning_storage_verdicts_total counter
+scanning_storage_verdicts_total{tenant="fixture-town",classification="csam"} 0
+scanning_storage_verdicts_total{tenant="fixture-town",classification="harmful-abusive-material"} 0
+scanning_storage_verdicts_total{tenant="fixture-town",classification="test"} 1
+scanning_storage_verdicts_total{tenant="fixture-town",classification="no-known-match"} 0
+scanning_storage_verdicts_total{tenant="fixture-town",classification="unavailable"} 0
+scanning_storage_verdicts_total{tenant="fixture-town",classification="other"} 0
+# HELP scanning_storage_verdict_errors_total Verdict requests that timed out or threw.
+# TYPE scanning_storage_verdict_errors_total counter
+scanning_storage_verdict_errors_total{tenant="fixture-town",kind="timeout"} 1
+scanning_storage_verdict_errors_total{tenant="fixture-town",kind="error"} 0
+# HELP scanning_storage_verdict_duration_seconds Time spent waiting for a verdict.
+# TYPE scanning_storage_verdict_duration_seconds histogram
+scanning_storage_verdict_duration_seconds_bucket{tenant="fixture-town",le="0.05"} 0
+scanning_storage_verdict_duration_seconds_bucket{tenant="fixture-town",le="0.1"} 0
+scanning_storage_verdict_duration_seconds_bucket{tenant="fixture-town",le="0.25"} 1
+scanning_storage_verdict_duration_seconds_bucket{tenant="fixture-town",le="0.5"} 1
+scanning_storage_verdict_duration_seconds_bucket{tenant="fixture-town",le="1"} 1
+scanning_storage_verdict_duration_seconds_bucket{tenant="fixture-town",le="2"} 1
+scanning_storage_verdict_duration_seconds_bucket{tenant="fixture-town",le="2.5"} 1
+scanning_storage_verdict_duration_seconds_bucket{tenant="fixture-town",le="5"} 1
+scanning_storage_verdict_duration_seconds_bucket{tenant="fixture-town",le="+Inf"} 1
+scanning_storage_verdict_duration_seconds_sum{tenant="fixture-town"} 0.2
+scanning_storage_verdict_duration_seconds_count{tenant="fixture-town"} 1
+# HELP scanning_storage_held_uploads Uploads accepted and held unserved, waiting for a verdict.
+# TYPE scanning_storage_held_uploads gauge
+scanning_storage_held_uploads{tenant="fixture-town"} 1
+# HELP scanning_storage_held_oldest_age_seconds Age of the oldest held upload; 0 when none is held.
+# TYPE scanning_storage_held_oldest_age_seconds gauge
+scanning_storage_held_oldest_age_seconds{tenant="fixture-town"} 5
+# HELP scanning_storage_held_stuck Holds that stopped retrying and need an operator.
+# TYPE scanning_storage_held_stuck gauge
+scanning_storage_held_stuck{tenant="fixture-town"} 0
+# HELP scanning_storage_metrics_written_timestamp_seconds Unix time this exposition was rendered.
+# TYPE scanning_storage_metrics_written_timestamp_seconds gauge
+scanning_storage_metrics_written_timestamp_seconds{tenant="fixture-town"} 1700000000

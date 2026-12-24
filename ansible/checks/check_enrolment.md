@@ -177,9 +177,23 @@ is not loaded there.
   (text), `mail_collector_hosts` (a list), `mail_collector_smtp_port` and `mail_collector_shim_port`
   (whole numbers) and `mail_collector_smtp_secure` (a bool). What a value may look like is the
   role's rule alone. The sending credential is never a key here: it is the file the owner places.
+  The demo lifecycle worker may also take `demo_lifecycle_image_digest` (text), allowed on ops1 only
+  and optional: the digest of the site image a new trial starts on. The role holds its shape, and
+  holds the worker's timer off while it is absent.
+  The broker tunnel client may also take `broker_tunnel_client_container_bind_address` (text),
+  allowed on ops1 only and optional: the address a container on ops1 reaches the forward on. The
+  role holds it to one private IPv4 address.
+  The provisioning controller may also take `provisioning_controller_host_storage_gateway_url` and
+  `provisioning_controller_host_storage_gateway_ca_certificate` (text, both public), allowed on ops1
+  only and optional: without them the storage gateway stays off. The role holds their shapes and
+  that both are set or neither.
   The `health_collector_host` role adds one, `health_collector_host_hosts` (a list), allowed on ops1 only
   and optional, since an empty list is the role's inert default. Each entry is a host's name and private address
   (the estate's tenant hosts, never a tenant); what they may look like is the role's rule alone.
+  The `host_age_identity` role adds two, both optional and allowed on the hosts that apply the role
+  (`HOST_AGE_IDENTITY_HOSTS`: app1, db1, edge1 and ops1): `host_age_identity_enabled`, a bool, and
+  `host_age_identity_sealed`, a list. A list that is not empty needs the bool to be true, since the role skips the
+  list while the switch is off. What an entry holds is the role's rule alone.
   The `host_tls_identity` role adds one, `host_tls_identity_peer_cert`, text, allowed on the hosts that
   apply the role (`HOST_TLS_HOSTS`: demo1 and edge1) and required there; it is empty until the owner has read the peer's
   public certificate off its host. The role holds every shape rule for it (one certificate, self-signed, the use,
@@ -196,6 +210,9 @@ is not loaded there.
   have no file. The check does not judge a key's text; the `ci_login` and `ci_jump` roles do. CODEOWNERS lists only
   `ansible/owner_vars/mx1.yml` there, so filling in another host's keys merges on the reviewer
   App's approval and this check.
+  mx1 holds exactly three switches, `mail_reconcilers_sites_key_enabled`,
+  `mail_reconcilers_collector_enabled` and `mail_reconcilers_return_path_enabled`, each a bool (the string `'true'` and the number `1` are
+  refused); no other host's file may hold them.
 - **R11** When a host applies `host_inputs`, the loader of the host's private role inputs
   (owner ruling, option A), it is the first role after the two
   pull roles, so no role runs before the inputs are loaded or refused. A host that does not

@@ -5,10 +5,10 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
+# Not the tenant's uid: no account on the host holds it, and systemd refuses such a user (217/USER).
 EnvironmentFile={{ tenant_health_router_env_dir }}/%i.env
 ExecStart={{ tenant_health_router_python }} -I {{ tenant_health_router_program }} --tenant-app-port ${APP_PORT} --tenant-health-port ${HEALTH_PORT} --tenant-bind ${BIND_ADDRESS}
-User=%i
-Group=%i
+User={{ tenant_health_router_user }}
 Restart=on-failure
 NoNewPrivileges=yes
 PrivateTmp=yes

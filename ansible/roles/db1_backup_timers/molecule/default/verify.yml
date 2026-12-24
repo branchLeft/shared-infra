@@ -33,7 +33,7 @@
       ansible.builtin.include_tasks: tasks/verify_file.yml
       loop:
         - dir: '{{ verify_unit_dir }}'
-          src: 'units'
+          src: 'ghost-platform/db/provision'
           names: '{{ db1_backup_timers_units }}'
       loop_control:
         loop_var: verify_group

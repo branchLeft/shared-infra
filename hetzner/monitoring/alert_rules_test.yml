@@ -1293,13 +1293,13 @@ tests:
   # SNDSAccessLinkExpiringSoon: the only alert in this group that fires BEFORE
   # an outage. 26 days since the link was first seen is past the 25-day
   # threshold, leaving four days to rotate before Microsoft starts answering
-  # 404.
-  - interval: 1h
+  # 404. The first-seen time is negative because the test clock starts at 0.
+  - interval: 1m
     input_series:
       - series: 'snds_access_link_first_seen_timestamp_seconds'
-        values: '0x624'
+        values: '-2245800x10'
     alert_rule_test:
-      - eval_time: 624h
+      - eval_time: 10m
         alertname: SNDSAccessLinkExpiringSoon
         exp_alerts:
           - exp_labels:
@@ -1314,12 +1314,12 @@ tests:
   # 24 days is inside the threshold -- a link rotated three weeks ago must not
   # page. Without this case the comparison could be inverted or the threshold
   # set to zero and the firing case above would still pass.
-  - interval: 1h
+  - interval: 1m
     input_series:
       - series: 'snds_access_link_first_seen_timestamp_seconds'
-        values: '0x576'
+        values: '-2073000x10'
     alert_rule_test:
-      - eval_time: 576h
+      - eval_time: 10m
         alertname: SNDSAccessLinkExpiringSoon
         exp_alerts: []
 
@@ -1549,7 +1549,7 @@ tests:
               summary: >-
                 tenant-c's last successful backup is over 36 hours old.
               description: >-
-                backup_worker_last_success_timestamp_seconds only advances on a floor-verified successful dump, so a stopped or consistently-refused worker for one tenant leaves that tenant's gauge frozen while every other tenant's keeps advancing -- each tenant is its own series, so this fires for the stale one alone. The `or label_replace(absent(...))` half catches the whole metric family vanishing -- the exporter down, or the textfile deleted -- which the time() subtraction alone cannot see, since subtracting from an absent series yields no series at all, not a large number. That branch is tagged scope="family" and carries no tenant label, so its summary says no tenant is being reported instead of rendering an empty tenant name. 129600s (36h) is 1.5x the nightly (24h) cadence, following this file's own SNDSCollectorStale threshold convention -- LLD-9 names the cadence, not a number of missed runs. Warning, never page: a stale backup is not an outage on its own timescale. The scrape wiring for the worker's own host -- the node_exporter textfile-collector mount -- is a separate, host-specific change; see RUNBOOK-monitoring.md for the bring-up shape once that host is chosen. Per-tenant coverage is proved in alert_rules_test.yml.
+                backup_worker_last_success_timestamp_seconds only advances on a floor-verified successful dump, so a stopped or consistently-refused worker for one tenant leaves that tenant's gauge frozen while every other tenant's keeps advancing -- each tenant is its own series, so this fires for the stale one alone. The `or label_replace(absent(...))` half catches the whole metric family vanishing -- the exporter down, or the textfile deleted -- which the time() subtraction alone cannot see, since subtracting from an absent series yields no series at all, not a large number. That branch is tagged scope="family" and carries no tenant label, so its summary says no tenant is being reported instead of rendering an empty tenant name. The third branch is a tenant the nightly run is set up to back up (backup_worker_tenant_configured) that has no success series at all, which neither of the other two can see while another tenant reports; it is tagged scope="never". 129600s (36h) is 1.5x the nightly (24h) cadence, following this file's own SNDSCollectorStale threshold convention -- LLD-9 names the cadence, not a number of missed runs. Warning, never page: a stale backup is not an outage on its own timescale. The scrape wiring for the worker's own host -- the node_exporter textfile-collector mount -- is a separate, host-specific change; see RUNBOOK-monitoring.md for the bring-up shape once that host is chosen. Per-tenant coverage is proved in alert_rules_test.yml.
 
   # The other failure shape entirely: the metric family has never existed at
   # all -- exporter down, or the textfile deleted -- so there is no per-tenant
@@ -1571,7 +1571,39 @@ tests:
               summary: >-
                 No tenant's backup age is being reported at all.
               description: >-
-                backup_worker_last_success_timestamp_seconds only advances on a floor-verified successful dump, so a stopped or consistently-refused worker for one tenant leaves that tenant's gauge frozen while every other tenant's keeps advancing -- each tenant is its own series, so this fires for the stale one alone. The `or label_replace(absent(...))` half catches the whole metric family vanishing -- the exporter down, or the textfile deleted -- which the time() subtraction alone cannot see, since subtracting from an absent series yields no series at all, not a large number. That branch is tagged scope="family" and carries no tenant label, so its summary says no tenant is being reported instead of rendering an empty tenant name. 129600s (36h) is 1.5x the nightly (24h) cadence, following this file's own SNDSCollectorStale threshold convention -- LLD-9 names the cadence, not a number of missed runs. Warning, never page: a stale backup is not an outage on its own timescale. The scrape wiring for the worker's own host -- the node_exporter textfile-collector mount -- is a separate, host-specific change; see RUNBOOK-monitoring.md for the bring-up shape once that host is chosen. Per-tenant coverage is proved in alert_rules_test.yml.
+                backup_worker_last_success_timestamp_seconds only advances on a floor-verified successful dump, so a stopped or consistently-refused worker for one tenant leaves that tenant's gauge frozen while every other tenant's keeps advancing -- each tenant is its own series, so this fires for the stale one alone. The `or label_replace(absent(...))` half catches the whole metric family vanishing -- the exporter down, or the textfile deleted -- which the time() subtraction alone cannot see, since subtracting from an absent series yields no series at all, not a large number. That branch is tagged scope="family" and carries no tenant label, so its summary says no tenant is being reported instead of rendering an empty tenant name. The third branch is a tenant the nightly run is set up to back up (backup_worker_tenant_configured) that has no success series at all, which neither of the other two can see while another tenant reports; it is tagged scope="never". 129600s (36h) is 1.5x the nightly (24h) cadence, following this file's own SNDSCollectorStale threshold convention -- LLD-9 names the cadence, not a number of missed runs. Warning, never page: a stale backup is not an outage on its own timescale. The scrape wiring for the worker's own host -- the node_exporter textfile-collector mount -- is a separate, host-specific change; see RUNBOOK-monitoring.md for the bring-up shape once that host is chosen. Per-tenant coverage is proved in alert_rules_test.yml.
+
+  # A tenant set up for backup that has never had one, beside a tenant whose
+  # backups are fine. The success family is present, so neither the stale nor
+  # the family branch can see tenant-e; only the configured series names it.
+  # tenant-d must stay silent, or the join would fire for every tenant.
+  - interval: 1h
+    input_series:
+      - series: 'backup_worker_tenant_configured{tenant="tenant-d"}'
+        values: '1x5'
+      - series: 'backup_worker_tenant_configured{tenant="tenant-e"}'
+        values: '1x5'
+      - series: 'backup_worker_last_success_timestamp_seconds{tenant="tenant-d"}'
+        values: '0+3600x5'
+    promql_expr_test:
+      - expr: ALERTS{alertname="TenantBackupAgeHigh", alertstate="firing"}
+        eval_time: 2h
+        exp_samples:
+          - labels: 'ALERTS{alertname="TenantBackupAgeHigh", alertstate="firing", severity="warning", scope="never", tenant="tenant-e"}'
+            value: 1
+    alert_rule_test:
+      - eval_time: 2h
+        alertname: TenantBackupAgeHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              scope: never
+              tenant: tenant-e
+            exp_annotations:
+              summary: >-
+                No successful backup of tenant-e has ever been recorded.
+              description: >-
+                backup_worker_last_success_timestamp_seconds only advances on a floor-verified successful dump, so a stopped or consistently-refused worker for one tenant leaves that tenant's gauge frozen while every other tenant's keeps advancing -- each tenant is its own series, so this fires for the stale one alone. The `or label_replace(absent(...))` half catches the whole metric family vanishing -- the exporter down, or the textfile deleted -- which the time() subtraction alone cannot see, since subtracting from an absent series yields no series at all, not a large number. That branch is tagged scope="family" and carries no tenant label, so its summary says no tenant is being reported instead of rendering an empty tenant name. The third branch is a tenant the nightly run is set up to back up (backup_worker_tenant_configured) that has no success series at all, which neither of the other two can see while another tenant reports; it is tagged scope="never". 129600s (36h) is 1.5x the nightly (24h) cadence, following this file's own SNDSCollectorStale threshold convention -- LLD-9 names the cadence, not a number of missed runs. Warning, never page: a stale backup is not an outage on its own timescale. The scrape wiring for the worker's own host -- the node_exporter textfile-collector mount -- is a separate, host-specific change; see RUNBOOK-monitoring.md for the bring-up shape once that host is chosen. Per-tenant coverage is proved in alert_rules_test.yml.
 
   # StateCopyStale: the issue's sabotage line, stopping the nightly copy fires
   # it. The estate series keeps advancing; the tenant series is frozen, so only
@@ -2144,6 +2176,44 @@ tests:
       - expr: ALERTS{alertname="ScannerVerdictChannelFailing", alertstate="firing"}
         eval_time: 25m
         exp_samples: []
+
+  # The tenant metrics reader. TenantMetricsReaderStopped: app1's heartbeat advances every
+  # sample, so it is never older than ten minutes; app2's is frozen at 0, so it is stale from
+  # 600s and fires at 15m; app3 is frozen but not expected up, so it stays silent. A host with
+  # no heartbeat series raises nothing. TenantMetricsFileRefused: tenant-a is refused for the
+  # whole run and fires once its 15m `for` is met (silent at 14m); tenant-b is ok and silent;
+  # tenant-c is refused on a host not expected up and silent.
+  - interval: 30s
+    input_series:
+      - series: 'branchleft_tenant_metrics_reader_run_timestamp_seconds{job="node", instance="10.20.1.30:9100", host="app1", expected_up="true"}'
+        values: '0+30x60'
+      - series: 'branchleft_tenant_metrics_reader_run_timestamp_seconds{job="node", instance="10.20.1.31:9100", host="app2", expected_up="true"}'
+        values: '0x60'
+      - series: 'branchleft_tenant_metrics_reader_run_timestamp_seconds{job="node", instance="10.20.1.32:9100", host="app3", expected_up="false"}'
+        values: '0x60'
+      - series: 'branchleft_tenant_metrics_file_state{job="node", instance="10.20.1.30:9100", host="app1", expected_up="true", tenant="tenant-a", state="refused"}'
+        values: '1x60'
+      - series: 'branchleft_tenant_metrics_file_state{job="node", instance="10.20.1.30:9100", host="app1", expected_up="true", tenant="tenant-b", state="ok"}'
+        values: '1x60'
+      - series: 'branchleft_tenant_metrics_file_state{job="node", instance="10.20.1.31:9100", host="app2", expected_up="false", tenant="tenant-c", state="refused"}'
+        values: '1x60'
+    promql_expr_test:
+      - expr: ALERTS{alertname="TenantMetricsReaderStopped", alertstate="firing"}
+        eval_time: 5m
+        exp_samples: []
+      - expr: ALERTS{alertname="TenantMetricsReaderStopped", alertstate="firing"}
+        eval_time: 15m
+        exp_samples:
+          - labels: 'ALERTS{alertname="TenantMetricsReaderStopped", alertstate="firing", severity="warning", job="node", instance="10.20.1.31:9100", host="app2", expected_up="true"}'
+            value: 1
+      - expr: ALERTS{alertname="TenantMetricsFileRefused", alertstate="firing"}
+        eval_time: 14m
+        exp_samples: []
+      - expr: ALERTS{alertname="TenantMetricsFileRefused", alertstate="firing"}
+        eval_time: 16m
+        exp_samples:
+          - labels: 'ALERTS{alertname="TenantMetricsFileRefused", alertstate="firing", severity="warning", job="node", instance="10.20.1.30:9100", host="app1", expected_up="true", tenant="tenant-a", state="refused"}'
+            value: 1
 
   # No scanner series at all, only the host's own `up`: the group raises
   # nothing. A host that never exported, or an adapter with export off, is
@@ -3281,6 +3351,101 @@ tests:
         eval_time: 120m
         exp_samples: []
 
+  # TenantImageBehind and TenantImageMetricAbsent. The slot gauge is written on each app host and the
+  # newest-image gauge is scraped from the state/tenant-image branch; both series are fed at a 2m
+  # spacing, inside the five-minute lookback. Checked through ALERTS, so the prose is not pinned here.
+  #
+  # A slot pinned to an old digest while the newest attested digest is another: pending from the start,
+  # firing from 48h.
+  - interval: 2m
+    input_series:
+      - series: 'branchleft_slot_image_info{job="node", host="app1", stack="site-a", digest="sha256:old"}'
+        values: '1x1800'
+      - series: 'ghost_platform_tenant_image_info{job="tenant_image", host="github", digest="sha256:new"}'
+        values: '1x1800'
+    promql_expr_test:
+      - expr: ALERTS{alertname="TenantImageBehind", alertstate="pending"}
+        eval_time: 47h
+        exp_samples:
+          - labels: 'ALERTS{alertname="TenantImageBehind", alertstate="pending", severity="warning", stack="site-a"}'
+            value: 1
+      - expr: ALERTS{alertname="TenantImageBehind", alertstate="firing"}
+        eval_time: 47h
+        exp_samples: []
+      - expr: ALERTS{alertname="TenantImageBehind", alertstate="firing"}
+        eval_time: 49h
+        exp_samples:
+          - labels: 'ALERTS{alertname="TenantImageBehind", alertstate="firing", severity="warning", stack="site-a"}'
+            value: 1
+      - expr: ALERTS{alertname="TenantImageMetricAbsent", alertstate="firing"}
+        eval_time: 49h
+        exp_samples: []
+
+  # Every slot on the newest digest: silent for the whole window, and both gauges present so the absent
+  # alert is silent too.
+  - interval: 2m
+    input_series:
+      - series: 'branchleft_slot_image_info{job="node", host="app1", stack="site-a", digest="sha256:new"}'
+        values: '1x1800'
+      - series: 'ghost_platform_tenant_image_info{job="tenant_image", host="github", digest="sha256:new"}'
+        values: '1x1800'
+    alert_rule_test:
+      - eval_time: 59h
+        alertname: TenantImageBehind
+        exp_alerts: []
+      - eval_time: 59h
+        alertname: TenantImageMetricAbsent
+        exp_alerts: []
+
+  # The owner blog is exempt: a blog slot on an old digest never fires, while another stack on an old
+  # digest in the same window does. This is the test that the exemption covers exactly one stack.
+  - interval: 2m
+    input_series:
+      - series: 'branchleft_slot_image_info{job="node", host="app1", stack="blog", digest="sha256:old"}'
+        values: '1x1800'
+      - series: 'branchleft_slot_image_info{job="node", host="app1", stack="site-b", digest="sha256:old"}'
+        values: '1x1800'
+      - series: 'ghost_platform_tenant_image_info{job="tenant_image", host="github", digest="sha256:new"}'
+        values: '1x1800'
+    promql_expr_test:
+      - expr: ALERTS{alertname="TenantImageBehind", alertstate="firing"}
+        eval_time: 59h
+        exp_samples:
+          - labels: 'ALERTS{alertname="TenantImageBehind", alertstate="firing", severity="warning", stack="site-b"}'
+            value: 1
+
+  # The slot gauge is absent: TenantImageMetricAbsent fires after its 30m, and TenantImageBehind has no
+  # slot series to report on, so it stays silent.
+  - interval: 2m
+    input_series:
+      - series: 'ghost_platform_tenant_image_info{job="tenant_image", host="github", digest="sha256:new"}'
+        values: '1x1800'
+    promql_expr_test:
+      - expr: ALERTS{alertname="TenantImageMetricAbsent", alertstate="firing"}
+        eval_time: 1h
+        exp_samples:
+          - labels: 'ALERTS{alertname="TenantImageMetricAbsent", alertstate="firing", severity="warning"}'
+            value: 1
+      - expr: ALERTS{alertname="TenantImageBehind"}
+        eval_time: 1h
+        exp_samples: []
+
+  # The newest-image gauge is absent: TenantImageMetricAbsent fires, and TenantImageBehind stays silent
+  # even though a slot is on a digest that is not the newest. The `and on()` half is what keeps it quiet.
+  - interval: 2m
+    input_series:
+      - series: 'branchleft_slot_image_info{job="node", host="app1", stack="site-a", digest="sha256:old"}'
+        values: '1x1800'
+    promql_expr_test:
+      - expr: ALERTS{alertname="TenantImageMetricAbsent", alertstate="firing"}
+        eval_time: 1h
+        exp_samples:
+          - labels: 'ALERTS{alertname="TenantImageMetricAbsent", alertstate="firing", severity="warning"}'
+            value: 1
+      - expr: ALERTS{alertname="TenantImageBehind"}
+        eval_time: 59h
+        exp_samples: []
+
   # ReleaseWatcherStale: the watcher runs every six
   # hours as a scheduled GitHub Actions workflow and the gauge reaches Prometheus
   # through the release_watcher scrape job, so every case below feeds the series
@@ -3454,6 +3619,93 @@ tests:
         exp_samples:
           - labels: 'ALERTS{alertname="ComposeUnitFailed", alertstate="firing", severity="warning", job="node", instance="10.20.1.100:9100", host="app1", expected_up="true", name="branchleft-compose@tenant-a.service", state="failed", type="oneshot"}'
             value: 1
+
+  # ProvisioningRunStopped and ProvisioningRelayStopped. A run that stopped leaves its unit failed;
+  # the timer starts the next run ten minutes later, and while a run goes the unit is activating
+  # (not failed) and then inactive at a clean end. The rules fire when a unit failed within three
+  # hours and has had no clean end in the last 40 minutes, for 15 minutes. Cases: a unit that
+  # keeps failing with activating gaps fires (ten failed then thirty activating, for 60 and 130
+  # minutes); one failure of eleven minutes that ends cleanly stays silent, checked at nine minutes
+  # too, where a five-minute hold would already have fired; a healthy unit that runs every ten
+  # minutes stays silent; the relay failed and left alone fires ProvisioningRelayStopped only.
+  - interval: 1m
+    input_series:
+      - series: 'node_systemd_unit_state{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="provisioning-controller.service", state="failed", type="oneshot"}'
+        values: '1x10 0x30 1x10 0x30 1x10 0x30 1x10 0x30'
+      - series: 'node_systemd_unit_state{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="provisioning-controller.service", state="activating", type="oneshot"}'
+        values: '0x10 1x30 0x10 1x30 0x10 1x30 0x10 1x30'
+      - series: 'node_systemd_unit_state{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="provisioning-controller.service", state="inactive", type="oneshot"}'
+        values: '0x160'
+    promql_expr_test:
+      - expr: ALERTS{alertname="ProvisioningRunStopped", alertstate="firing"}
+        eval_time: 60m
+        exp_samples:
+          - labels: 'ALERTS{alertname="ProvisioningRunStopped", alertstate="firing", severity="warning", job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="provisioning-controller.service", state="failed", type="oneshot"}'
+            value: 1
+  - interval: 1m
+    input_series:
+      - series: 'node_systemd_unit_state{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="branchleft-enrol-tenant-backup.service", state="failed", type="oneshot"}'
+        values: '1x10 0x30 1x10 0x30 1x10 0x30 1x10'
+      - series: 'node_systemd_unit_state{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="branchleft-enrol-tenant-backup.service", state="activating", type="oneshot"}'
+        values: '0x10 1x30 0x10 1x30 0x10 1x30 0x10'
+      - series: 'node_systemd_unit_state{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="branchleft-enrol-tenant-backup.service", state="inactive", type="oneshot"}'
+        values: '0x130'
+    promql_expr_test:
+      - expr: ALERTS{alertname="ProvisioningRunStopped", alertstate="firing"}
+        eval_time: 125m
+        exp_samples:
+          - labels: 'ALERTS{alertname="ProvisioningRunStopped", alertstate="firing", severity="warning", job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="branchleft-enrol-tenant-backup.service", state="failed", type="oneshot"}'
+            value: 1
+  - interval: 1m
+    input_series:
+      - series: 'node_systemd_unit_state{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="provisioning-controller.service", state="failed", type="oneshot"}'
+        values: '1x11 0x89'
+      - series: 'node_systemd_unit_state{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="provisioning-controller.service", state="activating", type="oneshot"}'
+        values: '0x11 0x89'
+      - series: 'node_systemd_unit_state{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="provisioning-controller.service", state="inactive", type="oneshot"}'
+        values: '0x11 1x89'
+    promql_expr_test:
+      - expr: ALERTS{alertname="ProvisioningRunStopped", alertstate="firing"}
+        eval_time: 9m
+        exp_samples: []
+      - expr: ALERTS{alertname="ProvisioningRunStopped", alertstate="firing"}
+        eval_time: 30m
+        exp_samples: []
+      - expr: ALERTS{alertname="ProvisioningRunStopped", alertstate="firing"}
+        eval_time: 60m
+        exp_samples: []
+      - expr: ALERTS{alertname="ProvisioningRunStopped", alertstate="firing"}
+        eval_time: 90m
+        exp_samples: []
+  - interval: 1m
+    input_series:
+      - series: 'node_systemd_unit_state{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="provisioning-controller.service", state="failed", type="oneshot"}'
+        values: '0x100'
+      - series: 'node_systemd_unit_state{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="provisioning-controller.service", state="activating", type="oneshot"}'
+        values: '1x2 0x8 1x2 0x8 1x2 0x8 1x2 0x8 1x2 0x8 1x2 0x8 1x2 0x8 1x2 0x8 1x2 0x8 1x2 0x8'
+      - series: 'node_systemd_unit_state{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="provisioning-controller.service", state="inactive", type="oneshot"}'
+        values: '0x2 1x8 0x2 1x8 0x2 1x8 0x2 1x8 0x2 1x8 0x2 1x8 0x2 1x8 0x2 1x8 0x2 1x8 0x2 1x8'
+    promql_expr_test:
+      - expr: ALERTS{alertname="ProvisioningRunStopped", alertstate="firing"}
+        eval_time: 90m
+        exp_samples: []
+  - interval: 1m
+    input_series:
+      - series: 'node_systemd_unit_state{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="provisioning-controller-relay.service", state="failed", type="oneshot"}'
+        values: '1x90'
+      - series: 'node_systemd_unit_state{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="provisioning-controller-relay.service", state="activating", type="oneshot"}'
+        values: '0x90'
+      - series: 'node_systemd_unit_state{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="provisioning-controller-relay.service", state="inactive", type="oneshot"}'
+        values: '0x90'
+    promql_expr_test:
+      - expr: ALERTS{alertname="ProvisioningRelayStopped", alertstate="firing"}
+        eval_time: 60m
+        exp_samples:
+          - labels: 'ALERTS{alertname="ProvisioningRelayStopped", alertstate="firing", severity="warning", job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="provisioning-controller-relay.service", state="failed", type="oneshot"}'
+            value: 1
+      - expr: ALERTS{alertname="ProvisioningRunStopped", alertstate="firing"}
+        eval_time: 60m
+        exp_samples: []
 
   # RingControllerHoldOpen: any open hold on ops1 fires the warning, with no for: a hold is recorded
   # once and stays until it is resolved. A gauge at zero, the cleared state, never fires.

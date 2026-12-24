@@ -49,8 +49,8 @@ pull_trigger_steps:
   - id: provision
     tag: control_plane_db_provision
     word: PROVISION-OPS1
-control_plane_db_apps_image: 'ghcr.io/branchleft/portal-apps@sha256:35fc4f3267721529675aa7b67a1050f6d8416eb694fb8cb0ca731af4f362864f'
-control_plane_app_image: 'ghcr.io/branchleft/portal-apps@sha256:35fc4f3267721529675aa7b67a1050f6d8416eb694fb8cb0ca731af4f362864f'
+control_plane_db_apps_image: 'ghcr.io/branchleft/portal-apps@sha256:8c6fb26c5f5a3909bfc45bed067d0a26eeade3c271e6ebe6ff69e06f731747ce'
+control_plane_app_image: 'ghcr.io/branchleft/portal-apps@sha256:8c6fb26c5f5a3909bfc45bed067d0a26eeade3c271e6ebe6ff69e06f731747ce'
 #
 # The provisioning API's switch (ws#4526). true runs the API on the pinned image above (PROVISIONING_SCALE=1);
 # the apply makes the two provisioning credentials on the host when their files are absent. Absent or false keeps the API off.
@@ -68,8 +68,41 @@ control_plane_backup_timer_enabled: true
 #
 # This host's age identity (host_age_identity role): made once on ops1, root-only, its public half published
 # for host-look's host-age-key check. A production apply: the owner's merge of this line makes the key pair.
-# Values sealed to it are listed in host_age_identity_sealed when the owner commits them (none yet).
+# Values sealed to it are listed in host_age_identity_sealed: the mail collector's submission password and its
+# alarm address, the address the trial worker copies the owner on, and the login of the picture check
+# service. Each file is age ciphertext.
 host_age_identity_enabled: true
+host_age_identity_sealed:
+  - name: collector-smtp-password
+    src: sealed/ops1/collector-smtp-password.age
+    dest: /etc/branchleft/sealed/collector-smtp-password
+    owner: root
+    group: root
+    mode: '0600'
+  - name: collector-heartbeat-url
+    src: sealed/ops1/collector-heartbeat-url.age
+    dest: /etc/branchleft/sealed/collector-heartbeat-url
+    owner: root
+    group: root
+    mode: '0600'
+  - name: demo-lifecycle-owner-email
+    src: sealed/ops1/demo-lifecycle-owner-email.age
+    dest: /etc/branchleft/sealed/demo-lifecycle-owner-email
+    owner: root
+    group: root
+    mode: '0600'
+  - name: arachnid-username
+    src: sealed/ops1/arachnid-username.age
+    dest: /etc/branchleft/sealed/arachnid-username
+    owner: root
+    group: root
+    mode: '0600'
+  - name: arachnid-password
+    src: sealed/ops1/arachnid-password.age
+    dest: /etc/branchleft/sealed/arachnid-password
+    owner: root
+    group: root
+    mode: '0600'
 #
 # The step account's route (the ci_step_login role). ci_step_login_key is the public half of the
 # step key the owner's deployment environment holds the private half of; the host keeps it as the
@@ -98,10 +131,10 @@ ring_controller_host_bundle_url: ''
 # four host keys are set here; the two jump account names are not in this file. They are host inputs
 # (ops1's private inputs file, seeded by seed_host_inputs.py). The six route inputs, the names
 # included, are set all together or not at all.
-provisioning_controller_host_bundle_sha256: 'dafe0e81cb42a5fa91025a4f30962984f8f2bda04b9c654328d3d22d7beca58b'
+provisioning_controller_host_bundle_sha256: '2808ced0456c8cc3d8bdb07f165d41a93806c4511fe6826c0f0e8fa14b7e9afb'
 provisioning_controller_host_bundle_url:
   "https://github.com/branchLeft/ghost-platform/releases/download/\
-  provisioning-controller-v0.1.4/provisioning-controller-bundle-0.1.4.tgz"
+  provisioning-controller-v0.2.0/provisioning-controller-bundle-0.2.0.tgz"
 provisioning_controller_host_edge1_host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIE1TuOBLF5S73X0aIm0kpnj+YYcc2tuuGckmkOPjnpbY'
 provisioning_controller_host_edget_host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIgjReiZTc5t23ewIP5/bRtv8RzE8tI+V4VbNA2v2Ro5'
 provisioning_controller_host_app_t1_host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGQahQopfKbFgJ7gHiuTIJXTbW/tAdZvTsTxg0BovtiQ'
@@ -121,5 +154,5 @@ health_collector_host_hosts:
 # The broker tunnel (the broker_tunnel_client role): demo1's public IPv4 address and its sshd host
 # key, 'ssh-ed25519 <base64>' with no comment. Both are public. Empty text keeps the tunnel off; set
 # them together. The host key is the delivery look demo1-ssh-host-key.
-broker_tunnel_client_demo1_address: ''
-broker_tunnel_client_demo1_host_key: ''
+broker_tunnel_client_demo1_address: '2.28.114.186'
+broker_tunnel_client_demo1_host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJDCYvp0Y4zUS8B8npr/KbVmhiC0DGziZt3NK0CsKyhx'

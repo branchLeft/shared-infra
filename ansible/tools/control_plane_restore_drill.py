@@ -45,6 +45,11 @@ OFFSITE_PREFIX: Final = "state/ops1-control-plane/generations/"
 MANIFEST_NAME: Final = "manifest.json"
 MANIFEST_VERSION: Final = 1
 DUMP_NAMES: Final = frozenset({MANIFEST_NAME, "portal.sql.gz", "zitadel.sql.gz"})
+COPY_START: Final = b"COPY "
+COPY_OPEN_END: Final = b" FROM stdin;\n"
+COPY_END_LINE: Final = b"\\.\n"
+DUMP_END_MARK: Final = b"-- PostgreSQL database dump complete"
+DUMP_TAIL_BYTES: Final = 4096
 # The image the live stack pins (shared-infra hetzner/control-plane/stack/compose.yml), by digest.
 IMAGE: Final = (
     "docker.io/library/postgres:17-alpine"
@@ -615,6 +620,8 @@ class Drill:
             sql = folder / f"{database}.sql"
             with gzip.open(dump, "rb") as source, sql.open("wb") as sink:
                 shutil.copyfileobj(source, sink)
+            if not _ends_as_pg_dump(sql):
+                raise Stop(f"{database} dump incomplete")
             plain[database] = sql
         return plain
 
@@ -680,7 +687,9 @@ class Drill:
             ("C", "control_empty", None),
         ):
             if dump is not None:
-                self._load(database, dump)
+                # A cut dump may not load cleanly; the comparison below is what must fail.
+                if not self._load(database, dump):
+                    self.say(f"{CONTROL_NAMES[key]}: load FAIL (the comparison decides)")
             else:
                 created = self.server.createdb(database)
                 if created.code != 0:
@@ -713,11 +722,47 @@ def _recorded_counts(entry: Mapping[str, object]) -> dict[str, int]:
     return dict(tables)
 
 
+def _ends_as_pg_dump(path: Path) -> bool:
+    """A plain pg_dump ends with its completion line; the backup program writes it unchanged."""
+    size = path.stat().st_size
+    with path.open("rb") as handle:
+        handle.seek(max(0, size - DUMP_TAIL_BYTES))
+        return DUMP_END_MARK in handle.read()
+
+
 def _truncated(source: Path) -> Path:
+    """A copy of a plain dump cut just before its last data row, so that one row is lost.
+
+    pg_dump writes each table's rows as a COPY block: `COPY ... FROM stdin;`, the rows, then a line
+    `\\.`. The last data row in the file belongs to the last non-empty block, so cutting before it
+    drops that row and everything after it. Stops when no block holds a row: such a dump cannot
+    show that the comparison notices a loss.
+    """
     target = source.with_name(source.stem + "-cut.sql")
-    size = source.stat().st_size
-    with source.open("rb") as handle, target.open("wb") as sink:
-        sink.write(handle.read(size // 2))
+    last_row_at: int | None = None
+    in_copy = False
+    offset = 0
+    with source.open("rb") as handle:
+        for line in handle:
+            if in_copy:
+                if line == COPY_END_LINE:
+                    in_copy = False
+                else:
+                    last_row_at = offset
+            elif line.startswith(COPY_START) and line.endswith(COPY_OPEN_END):
+                in_copy = True
+            offset += len(line)
+        if last_row_at is None:
+            raise Stop("portal dump has no rows to cut")
+        handle.seek(0)
+        remaining = last_row_at
+        with target.open("wb") as sink:
+            while remaining > 0:
+                chunk = handle.read(min(1 << 20, remaining))
+                if not chunk:
+                    break
+                sink.write(chunk)
+                remaining -= len(chunk)
     return target
 
 

@@ -128,6 +128,23 @@
       register: tenant_scrape_tunnel_verify_scraper_files
       no_log: true
 
+    - name: Read the public copy back
+      ansible.builtin.slurp:
+        src: '{{ scenario_key_dir }}/tunnel-public-key'
+      register: tenant_scrape_tunnel_verify_copy
+      no_log: true
+
+    - name: Assert the public copy is the scraper's type and base64 and one newline, nothing else
+      ansible.builtin.assert:
+        that:
+          - >-
+            (tenant_scrape_tunnel_verify_copy.content | b64decode)
+            == ((tenant_scrape_tunnel_verify_public.results[1].content | b64decode | trim).split(' ')[:2] | join(' ')
+            ~ tenant_scrape_tunnel_verify_nl)
+        quiet: true
+        fail_msg: The public copy is not the scraper's two key fields and one newline.
+      no_log: true
+
     - name: Assert the target host's key is pinned under its alias and the target file holds the endpoint only
       ansible.builtin.assert:
         that:

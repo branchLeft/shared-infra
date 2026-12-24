@@ -90,10 +90,10 @@ a DNS change that is the owner's, so the commit will carry an address unless the
 Emptying the defaults again, in a reviewed commit, removes the tunnel. Each half decides for itself, from
 its own values and from what is on its own host, so the two applies may land in either order:
 
-| Half    | Removal runs when                                                                                            | What it removes                                                                                                                       |
-| ------- | ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `edget` | `tenant_scrape_tunnel_scraper_public_key` is empty and the drop-in, the authorized keys or the account exist | The drop-in, the authorized keys file and directory, then (sshd checked, reloaded and read back) its open connections and the account |
-| `edge1` | host key and endpoint are both empty and the unit file exists                                                | The unit (stopped and disabled first), `target.env`, `known_hosts`, the key pair, the key directory if empty, and the account         |
+| Half    | Removal runs when                                                                                            | What it removes                                                                                                                                    |
+| ------- | ------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `edget` | `tenant_scrape_tunnel_scraper_public_key` is empty and the drop-in, the authorized keys or the account exist | The drop-in, the authorized keys file and directory, then (sshd checked, reloaded and read back) its open connections and the account              |
+| `edge1` | host key and endpoint are both empty and the unit file exists                                                | The unit (stopped and disabled first), `target.env`, `known_hosts`, the key pair, `tunnel-public-key`, the key directory if empty, and the account |
 
 - `edget` follows the install's discipline: it removes the two files, runs `sshd -t` on the whole
   configuration, reloads sshd and reads the effective settings back; a failure puts the previous files back
@@ -122,6 +122,7 @@ Both halves run under `--check` (the plan of a host) on a host where none of thi
 | The key directory and the authorized keys directory                    | shown as a change, not made                                               | shown as a change, not made                                     |
 | The key (`community.crypto.openssh_keypair`)                           | **skipped** unless the key directory exists, then only judged, never made | not used                                                        |
 | The public half                                                        | looked up, and read only if the file exists                               | not used                                                        |
+| The public copy, `tunnel-public-key` (its assert and its write)        | both **skipped** while the public half does not exist                     | not used                                                        |
 | The target's host key                                                  | not used                                                                  | looked up, and read only if the file exists                     |
 | `known_hosts`, `target.env`, the unit, the drop-in, the authorized key | shown as a diff, not written                                              | the drop-in and the authorized key shown as a diff, not written |
 | `sshd -t`, reload, read-back, the unit's start                         | not run                                                                   | not run                                                         |
@@ -136,8 +137,9 @@ emptied, the removal shows what it would remove and removes nothing.
 While the tunnel is on:
 
 `edge1`: the account `scrapetunnel`; `/etc/branchleft/tenant-scrape/` (root, 0755) holding the private
-key (the account's, 0600) and its public half, and, once data is in, `known_hosts` (root, group the
-account, 0640), `target.env` (root, 0600, the endpoint only) and the unit
+key (the account's, 0600), its public half, and `tunnel-public-key` (root, 0444: the public half's type
+and base64 and one newline, never the comment; the file the look reads). Once data is in, also
+`known_hosts` (root, group the account, 0640), `target.env` (root, 0600, the endpoint only) and the unit
 `/etc/systemd/system/branchleft-tenant-scrape.service`.
 
 `edget`, once data is in: the account `scrapetunnel`, `/etc/ssh/branchleft-tenant-scrape/authorized_keys`

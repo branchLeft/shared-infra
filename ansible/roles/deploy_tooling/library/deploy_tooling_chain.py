@@ -88,6 +88,13 @@ options:
     type: list
     elements: str
     default: []
+  policy_db_host:
+    description:
+      - The database host the policy's one database accept is written for, as an IPv4 address.
+        Empty takes the policy program's own literal. The playbook gives a host of class app the
+        value its settings file gives the program, so the read-back and the program agree.
+    type: str
+    default: ''
 attributes:
   check_mode:
     support: full
@@ -180,6 +187,7 @@ ARGUMENT_SPEC: dict[str, dict[str, object]] = {
     "reconciler_text": {"type": "str"},
     "variant": {"type": "str", "required": True, "choices": ["standard", "protected_no_db"]},
     "foreign_chain_allowlist": {"type": "list", "elements": "str", "default": []},
+    "policy_db_host": {"type": "str", "default": ""},
 }
 REQUIRED_IF = [
     ("mode", "check", ("reconciler_path",)),
@@ -193,6 +201,7 @@ LITERAL_NAMES = (
     "PROTECTED_ADDRESS",
     "PROTECTED_PORTS",
     "MAIL_SPOOL_BRIDGE",
+    "MAIL_RANGE",
     "METADATA_ADDRESS",
     "DB_HOST",
 )
@@ -336,11 +345,16 @@ class ParameterError(PolicyError):
 
 @dataclasses.dataclass(frozen=True)
 class Params:
-    """The module's parameters."""
+    """The module's parameters.
+
+    ``db_host`` is the database host this host was told to accept, or None when it was told
+    none and the program's own literal is what the chains must carry.
+    """
 
     reconciler_path: Path
     variant: Variant
     foreign_chain_allowlist: frozenset[str]
+    db_host: str | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -350,6 +364,7 @@ class SummaryParams:
     reconciler_text: str
     variant: Variant
     foreign_chain_allowlist: frozenset[str]
+    db_host: str | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -362,6 +377,7 @@ class Literals:
     protected_address: str
     protected_ports: tuple[str, ...]
     mail_spool_bridge: str
+    mail_range: str
     metadata_address: str
     db_host: str
 
@@ -628,6 +644,8 @@ def _checked_literals(values: Mapping[str, str]) -> Literals:
         raise LiteralInvalidError("PROTECTED_PORTS", values["PROTECTED_PORTS"])
     if BRIDGE_NAME.fullmatch(values["MAIL_SPOOL_BRIDGE"]) is None:
         raise LiteralInvalidError("MAIL_SPOOL_BRIDGE", values["MAIL_SPOOL_BRIDGE"])
+    if not _mail_range_usable(values["MAIL_RANGE"], values["SUBNET"]):
+        raise LiteralInvalidError("MAIL_RANGE", values["MAIL_RANGE"])
     return Literals(
         subnet=values["SUBNET"],
         db_port=values["DB_PORT"],
@@ -635,9 +653,23 @@ def _checked_literals(values: Mapping[str, str]) -> Literals:
         protected_address=values["PROTECTED_ADDRESS"],
         protected_ports=ports,
         mail_spool_bridge=values["MAIL_SPOOL_BRIDGE"],
+        mail_range=values["MAIL_RANGE"],
         metadata_address=values["METADATA_ADDRESS"],
         db_host=values["DB_HOST"],
     )
+
+
+def _mail_range_usable(value: str, subnet: str) -> bool:
+    """Return whether the mail range is a network written as itself, not /0, clear of the subnet.
+
+    The same rule the program applies to its own value, so a value it refuses is refused here too.
+    """
+    try:
+        network = ipaddress.IPv4Network(value)
+        estate = ipaddress.IPv4Network(subnet)
+    except ValueError:
+        return False
+    return "/" in value and network.prefixlen > 0 and not network.overlaps(estate)
 
 
 def _plausible(name: str, value: str) -> bool:
@@ -799,6 +831,18 @@ def _spool_input(literals: Literals) -> tuple[Owned, Owned]:
     )
 
 
+def _mail_range_input(literals: Literals) -> tuple[Owned, Owned]:
+    # Above the bridge pair in IPv4 INPUT, in the order the program inserts them.
+    source = literals.mail_range
+    return (
+        Owned(
+            "mail range established accept",
+            Rule(target=ACCEPT, src=source, ctstate=CONNTRACK_STATES),
+        ),
+        Owned("mail range input drop", Rule(target=DROP, src=source)),
+    )
+
+
 def _db_accept(literals: Literals) -> Owned:
     return Owned(
         "database accept",
@@ -847,7 +891,7 @@ def policies(literals: Literals, variant: Variant) -> tuple[ChainPolicy, ...]:
         ChainPolicy(
             "iptables", DOCKER_USER, docker_user, protected if standard else database, False
         ),
-        ChainPolicy("iptables", INPUT, spool_input, (), False),
+        ChainPolicy("iptables", INPUT, (*_mail_range_input(literals), *spool_input), (), False),
         ChainPolicy("ip6tables", INPUT, spool_input, (), False),
         ChainPolicy("ip6tables", DOCKER_USER, (_spool_forward_drop(literals),), (), True),
     )
@@ -1006,7 +1050,7 @@ def check_all(params: Params, runner: Runner) -> Result:
         raise ReconcilerUnreadableError(
             params.reconciler_path, error.strerror or "unreadable"
         ) from error
-    literals = read_literals(text)
+    literals = _with_db_host(read_literals(text), params.db_host)
     tables: dict[Family, Table] = {}
     owned = 0
     foreign = 0
@@ -1034,7 +1078,7 @@ def summarise(params: SummaryParams, runner: Runner) -> Summary:
     Raises:
         PolicyError: when the policy's text is not usable, as the read-back would fail.
     """
-    literals = read_literals(params.reconciler_text)
+    literals = _with_db_host(read_literals(params.reconciler_text), params.db_host)
     tables: dict[Family, Table | int] = {}
     chains: list[ChainSummary] = []
     for policy in policies(literals, params.variant):
@@ -1148,7 +1192,10 @@ def params_from_mapping(values: Mapping[str, object]) -> Params:
     if not isinstance(path, str):
         raise ParameterError("reconciler_path", str(path))
     return Params(
-        Path(path), _variant_from(values), _allowlist_from(values["foreign_chain_allowlist"])
+        Path(path),
+        _variant_from(values),
+        _allowlist_from(values["foreign_chain_allowlist"]),
+        _db_host_from(values),
     )
 
 
@@ -1162,8 +1209,45 @@ def summary_params_from_mapping(values: Mapping[str, object]) -> SummaryParams:
     if not isinstance(text, str):
         raise ParameterError("reconciler_text", type(text).__name__)
     return SummaryParams(
-        text, _variant_from(values), _allowlist_from(values["foreign_chain_allowlist"])
+        text,
+        _variant_from(values),
+        _allowlist_from(values["foreign_chain_allowlist"]),
+        _db_host_from(values),
     )
+
+
+def _db_host_from(values: Mapping[str, object]) -> str | None:
+    """Return the database host the parameters name, or None when they name none.
+
+    An empty value names none, so the program's own literal is what the chains must carry. A
+    value that is not one IPv4 address is refused: it is the destination the one database
+    accept is written for, and a wrong one would make the read-back and the program disagree.
+
+    Raises:
+        ParameterError: when the value is not an IPv4 address.
+    """
+    given = values.get("policy_db_host", "")
+    if given == "":
+        return None
+    if not isinstance(given, str) or not _is_ipv4(given):
+        raise ParameterError("policy_db_host", str(given))
+    return given
+
+
+def _is_ipv4(value: str) -> bool:
+    """Return whether ``value`` is one IPv4 address, as the policy program requires."""
+    try:
+        ipaddress.IPv4Address(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _with_db_host(literals: Literals, db_host: str | None) -> Literals:
+    """Return the literals with the database host the host was told, when it was told one."""
+    if db_host is None:
+        return literals
+    return dataclasses.replace(literals, db_host=db_host)
 
 
 def _variant_from(values: Mapping[str, object]) -> Variant:

@@ -1,0 +1,130 @@
+---
+# Read back what the first converge made, then run the role again and require the same keys.
+- name: Verify
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Look at the tunnel keys' directory
+      ansible.builtin.stat:
+        path: /etc/branchleft/tunnel-keys
+      register: tunnel_keys_test_root
+
+    - name: Look at the tenants-db directory
+      ansible.builtin.stat:
+        path: /etc/branchleft/tunnel-keys/tenants-db
+      register: tunnel_keys_test_dir
+
+    - name: Require the modes and owners that the role sets
+      ansible.builtin.assert:
+        that:
+          - tunnel_keys_test_root.stat.isdir
+          - tunnel_keys_test_root.stat.mode == '0700'
+          - tunnel_keys_test_root.stat.pw_name == 'root'
+          - tunnel_keys_test_root.stat.gr_name == 'root'
+          - tunnel_keys_test_dir.stat.isdir
+          - tunnel_keys_test_dir.stat.mode == '0700'
+          - tunnel_keys_test_dir.stat.pw_name == 'root'
+          - tunnel_keys_test_dir.stat.gr_name == 'root'
+        quiet: true
+        fail_msg: The tunnel keys' directories are not root's 0700.
+
+    - name: Look at the private half, by type, mode and owner only
+      ansible.builtin.stat:
+        path: /etc/branchleft/tunnel-keys/tenants-db/id_ed25519
+        get_checksum: false
+      register: tunnel_keys_test_private
+
+    - name: Look at the public half
+      ansible.builtin.stat:
+        path: /etc/branchleft/tunnel-keys/tenants-db/id_ed25519.pub
+        get_checksum: false
+      register: tunnel_keys_test_public
+
+    - name: Require both halves root's 0600 and the public half present
+      ansible.builtin.assert:
+        that:
+          - tunnel_keys_test_private.stat.isreg
+          - tunnel_keys_test_private.stat.mode == '0600'
+          - tunnel_keys_test_private.stat.pw_name == 'root'
+          - tunnel_keys_test_private.stat.gr_name == 'root'
+          - tunnel_keys_test_public.stat.isreg
+          - tunnel_keys_test_public.stat.mode == '0600'
+          - tunnel_keys_test_public.stat.pw_name == 'root'
+        quiet: true
+        fail_msg: The tenants-db keypair's two halves are not both root's 0600, or its public half is missing.
+
+    # The public half is compared, never printed. The second converge must leave it as it is.
+    - name: Read the public half once, for the comparison only
+      ansible.builtin.slurp:
+        src: /etc/branchleft/tunnel-keys/tenants-db/id_ed25519.pub
+      register: tunnel_keys_test_public_before
+      no_log: true
+
+    - name: Apply the role again
+      ansible.builtin.include_role:
+        name: branchleft.tunnel_keys
+
+    - name: Read the public half again, for the comparison only
+      ansible.builtin.slurp:
+        src: /etc/branchleft/tunnel-keys/tenants-db/id_ed25519.pub
+      register: tunnel_keys_test_public_after
+      no_log: true
+
+    - name: Require the same public half after a second converge
+      ansible.builtin.assert:
+        that:
+          - tunnel_keys_test_public_after.content == tunnel_keys_test_public_before.content
+        quiet: true
+        fail_msg: The second converge replaced the tenants-db key.
+      no_log: true
+
+    # The run's log is read on the controller: no private key header may be in it.
+    - name: Require that no private key reached the run's log
+      ansible.builtin.assert:
+        that:
+          - "'OPENSSH PRIVATE KEY' not in lookup('ansible.builtin.file', lookup('ansible.builtin.env', 'ANSIBLE_LOG_PATH'), errors='ignore')"
+        quiet: true
+        fail_msg: A private key header is in the run's log.
+      delegate_to: localhost
+      become: false
+      no_log: true
+
+    # A linked /etc/branchleft is refused before anything is made. Moved aside and restored.
+    - name: Move /etc/branchleft aside
+      ansible.builtin.command:
+        argv: [mv, /etc/branchleft, /etc/branchleft.aside]
+      changed_when: true
+
+    - name: Put a link at /etc/branchleft
+      ansible.builtin.file:
+        path: /etc/branchleft
+        src: /etc/branchleft.aside
+        state: link
+
+    - name: Run the role against the link and keep the refusal
+      block:
+        - name: Apply the role with /etc/branchleft linked
+          ansible.builtin.include_role:
+            name: branchleft.tunnel_keys
+      rescue:
+        - name: Keep the refusal message
+          ansible.builtin.set_fact:
+            tunnel_keys_test_link_msg: '{{ ansible_failed_result.msg | default("") }}'
+          no_log: true
+      always:
+        - name: Remove the test link
+          ansible.builtin.file:
+            path: /etc/branchleft
+            state: absent
+
+        - name: Move /etc/branchleft back
+          ansible.builtin.command:
+            argv: [mv, /etc/branchleft.aside, /etc/branchleft]
+          changed_when: true
+
+    - name: Require the role's own refusal for a linked /etc/branchleft
+      ansible.builtin.assert:
+        that:
+          - "'must be a directory, not a link' in tunnel_keys_test_link_msg | default('')"
+        quiet: true
+        fail_msg: A linked /etc/branchleft was not refused by the role.

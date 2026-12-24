@@ -391,7 +391,7 @@ def pinned_programs() -> tuple[ModuleType, ModuleType]:
     pins = yaml.safe_load(
         (ROLES / "db1_backup_timers" / "vars" / "main.yml").read_text(encoding="utf-8")
     )
-    commit = pins["db1_backup_timers_ghost_commit"]
+    commit = pins["db1_backup_timers_source_sha"]
     scratch = Path(tempfile.mkdtemp(prefix="tenant-entry-pinned-"))
     for name in ("naming.py", "provision_tenant_db.py"):
         digest = pins["db1_backup_timers_program_sha256"][name]

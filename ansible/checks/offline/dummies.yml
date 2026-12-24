@@ -11,6 +11,12 @@ overrides:
   deploy_tooling_push_image_rows:
     type: list
     value: []
+  # The database host the policy's drop-in and watch are given: set by a task of the deploy_tooling
+  # role (standard variant, class app) from the playbook's input, so the render has no value for it.
+  # The address is a documentation address (TEST-NET-1), a stand-in of the right shape only.
+  deploy_tooling_policy_db_host_effective:
+    type: str
+    value: 192.0.2.20
   host_baseline_docker_arch:
     type: str
     value: amd64
@@ -60,6 +66,13 @@ overrides:
   tunnel_account_db1_source_address:
     type: str
     value: 10.0.0.5
+  # What the host_age_identity role found for each sealed value while it runs: names and closed words.
+  host_age_identity_status:
+    type: list
+    value:
+      - name: offline-render-dummy
+        state: ok
+        disposition: new
   # The numeric ids of the service account, read from the host's account database while the role
   # runs. Throwaway ids; getent gives them as text.
   safety_service_uid:

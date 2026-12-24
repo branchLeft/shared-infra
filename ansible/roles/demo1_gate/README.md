@@ -32,8 +32,8 @@ order (`tasks/_install.yml`):
 
 It does not pull, load or push an image (the push is a separate step: ghost-platform's
 `controlPlaneGatePushCli.ts`, with the owner's key), does not touch the demo edge's live
-Caddyfile, does not run `demo_go_live.py`, opens no port and does not read the DNS token. It is
-not in any playbook or in `checks/host_roles/demo1.yml` yet: wiring it is an owner-merged change.
+Caddyfile, does not run `demo_go_live.py`, opens no port and does not read the DNS token.
+`ansible/playbooks/demo1.yml` applies the role, and `checks/host_roles/demo1.yml` lists it.
 
 ## Interface
 
@@ -59,7 +59,7 @@ not in any playbook or in `checks/host_roles/demo1.yml` yet: wiring it is an own
 ## Limits
 
 - Check mode skips the key's `openssl` and `copy`; a plan says "would be made" instead.
-- The pins are not yet in `checks/check_vendored_ghost_platform.py`'s role list (owner-merged);
-  until they are, nothing compares the copies with ghost-platform's bytes.
+- `checks/check_vendored_ghost_platform.py` finds every role with a `files/ghost-platform` folder,
+  so this role's copies are compared with ghost-platform's bytes at its pin.
 - ghost-platform's `demo_gate.md`, "The signing key: the owner's decision", is stale: the key is
   made here, on the host. That file is in `branchLeft/ghost-platform`, so it is corrected there.

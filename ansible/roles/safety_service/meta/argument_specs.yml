@@ -46,3 +46,22 @@ argument_specs:
             type: str
             required: true
             description: The https origin the service dials for that host, with no path, credential, query or fragment.
+          pin:
+            type: str
+            required: true
+            description: The 64 lower-case hex digits the service checks the host's certificate against. A public value, not a secret.
+          next_pin:
+            type: str
+            required: false
+            description: The same shape as pin, set only while the host moves to a new pin. Omit it otherwise.
+          safety:
+            type: dict
+            required: true
+            description: The two flags the service judges the host's batches under. Exactly near and exact, both booleans.
+            options:
+              near:
+                type: bool
+                required: true
+              exact:
+                type: bool
+                required: true

@@ -1,0 +1,128 @@
+---
+# micros1 as it is before its first plan, and nothing more: what its first boot and the owner's
+# bootstrap put on it. No Docker and no file of a role the bootstrap does not hold. A thing put here to
+# make a role pass would hide the very refusal the scenario looks for, so whatever the plan needs
+# and a new host lacks belongs in the role, not in this file.
+- name: Prepare the host as its first boot leaves it
+  hosts: all
+  gather_facts: false
+  tasks:
+    # micros1 was made by hand, so its first boot is the server's image and the bootstrap block of
+    # hetzner/tenants/RUNBOOK-adopt-console-servers.md. That block installs ca-certificates, curl
+    # and gnupg and refreshes the index. The others are taken to come with the image: acl is not
+    # installed by any role or runbook, and a host without it is refused by deploy_tooling. iproute2
+    # is also what gives the loopback its address below.
+    - name: Install the packages the server's image and its first boot bring
+      ansible.builtin.apt:
+        name:
+          - acl
+          - ca-certificates
+          - curl
+          - gnupg
+          - iproute2
+          - openssh-server
+          - sudo
+        state: present
+        update_cache: true
+
+    - name: Make the deploy account, as the first boot does
+      ansible.builtin.user:
+        name: deploy
+        shell: /bin/bash
+        create_home: true
+        password_lock: true
+
+    - name: Put the deploy sudoers drop-in in place, as the first boot does
+      ansible.builtin.copy:
+        content: "deploy ALL=(root) NOPASSWD: /usr/local/sbin/branchleft-deploy\n"
+        dest: /etc/sudoers.d/50-branchleft-deploy
+        owner: root
+        group: root
+        mode: '0440'
+        validate: /usr/sbin/visudo -cf %s
+
+    - name: Make the two directories the first boot makes
+      ansible.builtin.file:
+        path: '{{ item }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      loop:
+        - /etc/branchleft
+        - /opt/branchleft
+
+    - name: Harden sshd, as the first boot does
+      ansible.builtin.copy:
+        content: |
+          PasswordAuthentication no
+          KbdInteractiveAuthentication no
+          PermitRootLogin prohibit-password
+          PubkeyAuthentication yes
+        dest: /etc/ssh/sshd_config.d/01-branchleft-hardening.conf
+        owner: root
+        group: root
+        mode: '0644'
+
+    # The container's network is a Docker bridge, so the loopback carries the host's private address.
+    - name: Look at the addresses on the loopback
+      ansible.builtin.command:
+        argv: [ip, -4, -o, addr, show, dev, lo]
+      register: storage_gateway_test_addresses
+      changed_when: false
+
+    - name: Give the loopback the host's private address
+      ansible.builtin.command:
+        argv: [ip, addr, add, '{{ scenario_private_address }}/32', dev, lo]
+      changed_when: true
+      when: (scenario_private_address ~ '/32') not in storage_gateway_test_addresses.stdout
+
+# The two roles of playbooks/bootstrap/micros1.yml, with the variables it gives them. The playbook
+# itself refuses any host that is not called micros1, and a test container is not.
+- name: Bootstrap the host as the owner does
+  hosts: all
+  gather_facts: false
+  vars:
+    enrolled_host: micros1
+  vars_files:
+    - '{{ playbook_dir }}/../../../../playbooks/includes/pull_trigger_common.yml'
+    - '{{ playbook_dir }}/../../../../trust/micros1.yml'
+  tasks:
+    - name: Install the Ansible the host runs its own playbook with
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../../../ansible_runtime' # noqa: role-name[path]
+      vars:
+        ansible_runtime_requirements_src: '{{ playbook_dir }}/../../../../requirements.txt'
+
+    - name: Install the trigger
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../../../pull_trigger' # noqa: role-name[path]
+
+    # The trigger fetches a signed commit; the test hands the host the commit under test.
+    - name: Pack the commit under test
+      ansible.builtin.command:
+        argv:
+          - git
+          - -C
+          - '{{ playbook_dir }}/../../../../..'
+          - archive
+          - --format=tar
+          - '--output={{ scenario_ephemeral_dir }}/checkout.tar'
+          - HEAD
+      delegate_to: localhost
+      changed_when: true
+
+    - name: Make the directory of the checkout
+      ansible.builtin.file:
+        path: /root/checkout
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+
+    - name: Put the commit under test on the host
+      ansible.builtin.unarchive:
+        src: '{{ scenario_ephemeral_dir }}/checkout.tar'
+        dest: /root/checkout
+        owner: root
+        group: root

@@ -33,7 +33,7 @@
       ntfy_pager_watcher_token: fixture-watcher-token-0002
       ntfy_pager_owner_password_hash: fixture-owner-hash-0003
       ntfy_pager_machine_password_hash: fixture-machine-hash-0004
-      ntfy_pager_mx1_token: fixture-mx1-token-0005
+      ntfy_pager_mx1_token: tk_fixturemx1token0005abcdefghij
       ci_jump_user: fixturejump
   tasks:
     - name: Refresh the apt index, which the image ships empty

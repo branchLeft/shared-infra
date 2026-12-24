@@ -265,9 +265,9 @@ STRICT: tuple[tuple[str, str], ...] = (
     ("storage_gateway", "tasks/main.yml"),
     ("storage_gateway", "files/storage-gateway.service"),
     ("storage_gateway", "tasks/_listener_rule.yml"),
-    ("db1_backup_timers", "files/units/branchleft-db-prune.service"),
-    ("db1_backup_timers", "files/units/branchleft-db-prune.timer"),
-    ("db1_backup_timers", "files/units/branchleft-db-dump.timer"),
+    ("db1_backup_timers", "files/ghost-platform/db/provision/branchleft-db-prune.service"),
+    ("db1_backup_timers", "files/ghost-platform/db/provision/branchleft-db-prune.timer"),
+    ("db1_backup_timers", "files/ghost-platform/db/provision/branchleft-db-dump.timer"),
     ("db1_stack", "templates/compose.yml.j2"),
     ("db_t1", "templates/compose.yml.j2"),
     ("nextcloud_stack", "files/stack"),
@@ -294,6 +294,7 @@ WHOLE_NEVER = (
     "egress_nat",
     "safety_channel_key",
     "host_tls_identity",
+    "tenant_mail_spool",
     "tenant_onboarding",
 )
 PAYLOAD = ("tasks", "handlers", "templates", "files", "defaults", "vars", "meta", "library")

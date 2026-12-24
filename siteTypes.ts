@@ -45,6 +45,10 @@ export interface EdgeSite {
   media?: SiteMedia;
   /** A signed-in session the edge verifies with the site itself before the CrowdSec bouncer and AppSec. See siteTypes.comments.md, block 8. */
   trustedSession?: 'ghost-staff';
+  /** A `ghost` site whose Content API answers only the sign-up box's three reads: hetzner/edge/render.md, "Content API". */
+  contentApi?: 'sign-up-box-only';
+  /** A `ghost` site that takes no webmentions from other sites: hetzner/edge/render.md, "Webmentions". */
+  webmentions?: 'refused';
   /** Maximum request body the edge accepts, as a Caddy size string in binary units (`MiB`, never `MB`). See siteTypes.comments.md, block 9. */
   requestBodyMaxSize?: string;
   /** See siteTypes.comments.md, block 10. */
@@ -53,6 +57,8 @@ export interface EdgeSite {
   publicPaths?: string[];
   /** See siteTypes.comments.md, block 12. */
   publicReadOnlyPaths?: string[];
+  /** See siteTypes.comments.md, block 19. */
+  refusedPaths?: string[];
   /** See siteTypes.comments.md, block 13. */
   probePath?: string;
   /** One literal path of a site that exists only to receive signed callbacks from an outside sender. See siteTypes.comments.md, block 14. */

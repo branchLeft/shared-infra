@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import jinja2
+from jinja2.nativetypes import NativeEnvironment
 from ruamel.yaml import YAML
 
 ROLE = Path(__file__).resolve().parents[2]
@@ -53,8 +54,17 @@ class OdaskOverrideTests(unittest.TestCase):
         self.compose = rendered()
         self.service = self.compose["services"]["odask"]
 
-    def test_the_switch_is_on_in_code(self) -> None:
-        self.assertIs(True, role_vars()["edge_stack_odask_enabled"])
+    def switch_for(self, profile: str) -> object:
+        """The switch as Ansible reads it on a host with this profile, in native types."""
+        switch = role_vars()["edge_stack_odask_enabled"]
+        env = NativeEnvironment(undefined=jinja2.StrictUndefined)
+        return env.from_string(str(switch)).render(edge_stack_profile=profile)
+
+    def test_the_switch_is_on_for_the_tenant_edge(self) -> None:
+        self.assertIs(True, self.switch_for("tenant"))
+
+    def test_the_switch_is_off_for_the_estate_edge(self) -> None:
+        self.assertIs(False, self.switch_for("estate"))
 
     def test_the_image_is_pinned_by_digest(self) -> None:
         self.assertEqual(self.service["image"], IMAGE)

@@ -57,15 +57,22 @@ the repository because they name every principal the policy admits.
     pulumi preview
     pulumi up
 
-Read the preview first. Three buckets, three versioning, three lifecycle, three policy
-and three ACL resources, and no delete. `forceDestroy` is false on every bucket, so a
-bucket that holds objects is never removed by an apply.
+Read the preview first. The first apply creates 13 storage resources and deletes none:
+for each of the three buckets the bucket itself (its lifecycle rule is part of it), its
+versioning, its policy and its ACL, and one empty throwaway bucket,
+`branchleft-scratch-probe-throwaway`. The preview also counts the stack and its provider.
+No bucket has an object lock. `forceDestroy` is false on every bucket, so a bucket that
+holds objects is never removed by an apply.
 
 ## Read-back proof
 
 The `hetzner-media-apply` job reads the buckets back from Hetzner after the apply, with
 `pulumi preview --stack production --refresh --expect-no-changes`. A red there means the
 read-back differs from the program: do not re-apply over it.
+
+To repeat the comparison without an apply, run `pulumi-drift-check.yml` by hand from `main`: its
+`Drift (hetzner media, pulumi preview --refresh)` job reads the buckets back and judges them, and
+it changes no state and no bucket.
 
 The anonymous-list refusal and the gateway and reader key probes are the done-when of
 the media buckets' issue. They are run by the owner and recorded there, not from this file.

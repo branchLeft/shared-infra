@@ -67,6 +67,7 @@
         - { path: /var/lib/branchleft, owner: root, mode: '0755' }
         - { path: /var/lib/branchleft/broker-slots, owner: broker, mode: '0755' }
         - { path: /var/lib/branchleft/broker-slots/admin-keys, owner: broker, mode: '0700' }
+        - { path: /var/lib/branchleft/demo-occupancy, owner: root, mode: '0700' }
       register: broker_deploy_verify_dirs
       loop_control:
         label: '{{ item.path }}'
@@ -566,6 +567,164 @@
           its own message and to leave the file as it found it. Refused:
           {{ broker_deploy_verify_file_refused | default('not recorded') }}, message
           {{ broker_deploy_verify_file_msg | default('none') }}.
+
+    # The same two refusals for the slot occupancy records directory, which the unit lists under
+    # ReadWritePaths. The directory step is run alone: first against the real directory, which it must
+    # accept, then against a link to a root directory of mode 0711, then against a regular file. Each
+    # must be refused with the role's own message, and the target or the file must be left as found.
+    - name: Run the occupancy directory step against the real directory, which it must accept
+      ansible.builtin.include_role:
+        name: branchleft.broker_deploy
+        tasks_from: _occupancy_dir.yml
+
+    - name: Prove a link in place of the occupancy records directory is refused and its target left alone
+      block:
+        - name: Make the directory the link will point at, with a mode the role never gives a directory
+          ansible.builtin.file:
+            path: /var/tmp/broker-occupancy-link-target
+            state: directory
+            owner: root
+            group: root
+            mode: '0711'
+          changed_when: false
+
+        - name: Take the real occupancy directory away and plant the link in its place
+          ansible.builtin.file:
+            path: /var/lib/branchleft/demo-occupancy
+            state: absent
+          changed_when: false
+
+        - name: Plant the link
+          ansible.builtin.file:
+            src: /var/tmp/broker-occupancy-link-target
+            dest: /var/lib/branchleft/demo-occupancy
+            state: link
+          changed_when: false
+
+        - name: Run the occupancy directory step against the link
+          ansible.builtin.include_role:
+            name: branchleft.broker_deploy
+            tasks_from: _occupancy_dir.yml
+
+        - name: Note that the link was accepted
+          ansible.builtin.set_fact:
+            broker_deploy_verify_occupancy_link_refused: false
+      rescue:
+        - name: Note that the link was refused, and by what
+          ansible.builtin.set_fact:
+            broker_deploy_verify_occupancy_link_refused: true
+            broker_deploy_verify_occupancy_link_msg: '{{ ansible_failed_result.msg | default("") }}'
+      always:
+        - name: Look at the link's target after the step
+          ansible.builtin.stat:
+            path: /var/tmp/broker-occupancy-link-target
+            follow: false
+          register: broker_deploy_verify_occupancy_link_target
+
+        - name: Take the link away
+          ansible.builtin.file:
+            path: /var/lib/branchleft/demo-occupancy
+            state: absent
+          changed_when: false
+
+        - name: Put the real occupancy directory back, as the role leaves it
+          ansible.builtin.file:
+            path: /var/lib/branchleft/demo-occupancy
+            state: directory
+            owner: root
+            group: root
+            mode: '0700'
+          changed_when: false
+
+        - name: Remove the target of the link
+          ansible.builtin.file:
+            path: /var/tmp/broker-occupancy-link-target
+            state: absent
+          changed_when: false
+
+    - name: Assert the link was refused by the role's own check, and its target is still root's mode 0711
+      ansible.builtin.assert:
+        that:
+          - broker_deploy_verify_occupancy_link_refused
+          - "'is a link or is not a directory' in broker_deploy_verify_occupancy_link_msg"
+          - "'/var/lib/branchleft/demo-occupancy' in broker_deploy_verify_occupancy_link_msg"
+          - broker_deploy_verify_occupancy_link_target.stat.pw_name == 'root'
+          - broker_deploy_verify_occupancy_link_target.stat.gr_name == 'root'
+          - broker_deploy_verify_occupancy_link_target.stat.mode == '0711'
+        quiet: true
+        fail_msg: >-
+          Expected the occupancy directory step to refuse a link in place of the occupancy records directory
+          with its own message and to leave the link's target as it found it. Refused:
+          {{ broker_deploy_verify_occupancy_link_refused | default('not recorded') }}, message
+          {{ broker_deploy_verify_occupancy_link_msg | default('none') }}.
+
+    - name: Prove a regular file in place of the occupancy records directory is refused by the role's own check
+      block:
+        - name: Take the real occupancy directory away
+          ansible.builtin.file:
+            path: /var/lib/branchleft/demo-occupancy
+            state: absent
+          changed_when: false
+
+        - name: Put a regular file in its place
+          ansible.builtin.copy:
+            content: ''
+            dest: /var/lib/branchleft/demo-occupancy
+            owner: root
+            group: root
+            mode: '0644'
+          changed_when: false
+
+        - name: Run the occupancy directory step against the file
+          ansible.builtin.include_role:
+            name: branchleft.broker_deploy
+            tasks_from: _occupancy_dir.yml
+
+        - name: Note that the file was accepted
+          ansible.builtin.set_fact:
+            broker_deploy_verify_occupancy_file_refused: false
+      rescue:
+        - name: Note that the file was refused, and by what
+          ansible.builtin.set_fact:
+            broker_deploy_verify_occupancy_file_refused: true
+            broker_deploy_verify_occupancy_file_msg: '{{ ansible_failed_result.msg | default("") }}'
+      always:
+        - name: Look at the file after the step
+          ansible.builtin.stat:
+            path: /var/lib/branchleft/demo-occupancy
+            follow: false
+          register: broker_deploy_verify_occupancy_file_after
+
+        - name: Take the file away
+          ansible.builtin.file:
+            path: /var/lib/branchleft/demo-occupancy
+            state: absent
+          changed_when: false
+
+        - name: Put the real occupancy directory back, as the role leaves it
+          ansible.builtin.file:
+            path: /var/lib/branchleft/demo-occupancy
+            state: directory
+            owner: root
+            group: root
+            mode: '0700'
+          changed_when: false
+
+    - name: Assert the file was refused by the role's own check, and is still the file it was
+      ansible.builtin.assert:
+        that:
+          - broker_deploy_verify_occupancy_file_refused
+          - "'is a link or is not a directory' in broker_deploy_verify_occupancy_file_msg"
+          - "'/var/lib/branchleft/demo-occupancy' in broker_deploy_verify_occupancy_file_msg"
+          - broker_deploy_verify_occupancy_file_after.stat.isreg
+          - broker_deploy_verify_occupancy_file_after.stat.pw_name == 'root'
+          - broker_deploy_verify_occupancy_file_after.stat.mode == '0644'
+        quiet: true
+        fail_msg: >-
+          Expected the occupancy directory step to refuse a regular file in place of the occupancy records
+          directory with its own message and to leave the file as it found it. Refused:
+          {{ broker_deploy_verify_occupancy_file_refused | default('not recorded') }}, message
+          {{ broker_deploy_verify_occupancy_file_msg | default('none') }}.
 
     # Last, because it runs the role again as separate ansible-playbook runs from the machine
     # that runs the test, and compares the instance before and after them.

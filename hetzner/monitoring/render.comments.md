@@ -343,8 +343,8 @@ clock starts, so a person is paged before the 24 hours run out. The series
 exists only while the clock runs: a recorded report removes it, and a
 tier-one freeze never starts one, so neither can fire this rule. Routed
 as the page register's tier-two entry, never to the operational digest.
-Its metric name is a proposed contract, listed under EXTERNAL_METRICS in
-metricCrosscheck.ts, because no producer exports it yet.
+Its metric is written by the upload adapter in branchLeft/ghost-platform, so it is
+listed under EXTERNAL_METRICS in metricCrosscheck.ts, not found in this repo.
 ```
 
 ## Block 32 (above `'    rules:',`)
@@ -356,7 +356,8 @@ tenant="db1-all-databases" and its own run-status pair, never
 backup_worker_last_success_timestamp_seconds.
 TenantBackupAgeHigh is the producer-side signal, not a liveness
 check; the or absent(...) branch covers the metric family vanishing
-entirely. Warning, never page, off-host receiver. See
+entirely, and the configured-unless-success branch a tenant that has never
+had a backup. Warning, never page, off-host receiver. See
 render.md#the-backup-rule-group.
 ```
 
@@ -597,4 +598,19 @@ notification here would just hit /fail again; recovery on this check
 only ever comes from a plain ping to its base URL, which nothing in
 this stack sends, by design -- an operator clears it once the
 underlying cause is fixed.
+```
+
+## Block 54 (above `'      - alert: ProvisioningRunStopped',`)
+
+```text
+The provisioning controller's pass and the first-backup enrolment's run, and the relay, read
+from the node exporter's systemd collector, which node-exporter.service limits to those units
+as well as the compose instances. A run that stopped leaves its unit failed. The pass and the
+enrolment run are timer-started every ten minutes, and while a run is going the unit is
+activating, not failed, so the failed state has gaps. A run that ends cleanly leaves the unit
+inactive. ProvisioningRunStopped therefore fires when a unit failed within three hours and has
+had no clean end in the last 40 minutes, for 15 minutes: the gaps do not reset it, and one
+failure that is followed by a clean end stays silent. The relay has its own rule, because no
+timer starts it: it runs again only when the approvals or owners file changes, or after a
+reboot, so ProvisioningRelayStopped says so. Warning, never page.
 ```

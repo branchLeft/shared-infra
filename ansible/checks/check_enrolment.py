@@ -87,6 +87,14 @@ EDGE_STACK_ACME_EMAIL_KEY = "edge_stack_acme_email"
 # text whose shape the role holds (edge_entry_key_pattern), so only the type is read here. Both are
 # required on edget, where the file ships the switch false.
 EDGE_ENTRY_SWITCH_KEY = "edge_entry_enabled"
+# mx1's three switches: the sites key on, the collector off until its own preconditions hold, and
+# the delivery report mailboxes on.
+MX1_SITES_SWITCH_KEY = "mail_reconcilers_sites_key_enabled"
+MX1_COLLECTOR_SWITCH_KEY = "mail_reconcilers_collector_enabled"
+MX1_RETURN_PATH_SWITCH_KEY = "mail_reconcilers_return_path_enabled"
+MX1_SWITCH_KEYS = frozenset(
+    (MX1_SITES_SWITCH_KEY, MX1_COLLECTOR_SWITCH_KEY, MX1_RETURN_PATH_SWITCH_KEY)
+)
 EDGE_ENTRY_KEY_KEY = "edge_entry_key"
 APPS_IMAGE_KEY = "control_plane_db_apps_image"
 # See check_enrolment.comments.md, block 4.
@@ -98,8 +106,14 @@ CONTROL_PLANE_PROVISIONING_KEY = "control_plane_provisioning_enabled"
 # The owner's switch for the control-plane backup's nightly timer on ops1. A bool the
 # control_plane_backup role reads; absent keeps the timer off (the role's default). Optional.
 CONTROL_PLANE_BACKUP_TIMER_KEY = "control_plane_backup_timer_enabled"
-# The owner's switch for the host's age identity (host_age_identity role): ops1 only.
+# The host_age_identity role's two owner values: the switch that makes the host's own key pair, and
+# the list of values sealed to that key. Both are optional, since the role's defaults are off and
+# empty. HOST_AGE_IDENTITY_HOSTS is held equal to the hosts that list the role.
 HOST_AGE_IDENTITY_KEY = "host_age_identity_enabled"
+HOST_AGE_IDENTITY_SEALED_KEY = "host_age_identity_sealed"
+HOST_AGE_IDENTITY_KEYS = frozenset((HOST_AGE_IDENTITY_KEY, HOST_AGE_IDENTITY_SEALED_KEY))
+HOST_AGE_IDENTITY_ROLE = "host_age_identity"
+HOST_AGE_IDENTITY_HOSTS = frozenset(("app1", "db1", "edge1", "ops1"))
 # The two inputs of the ring_controller_host role. Each is public text that is empty until the
 # owner sets it, and an empty digest keeps the controller's timer off. The role holds the shapes
 # (its vars/main.yml patterns), so only the type is read here, as for APPS_IMAGE_KEY.
@@ -145,6 +159,23 @@ MAIL_COLLECTOR_KEYS = (
     | MAIL_COLLECTOR_PORT_KEYS
     | frozenset((MAIL_COLLECTOR_HOSTS_KEY, MAIL_COLLECTOR_SECURE_KEY))
 )
+# The address the client also listens on so a container on ops1 can reach the forward. Public text,
+# and optional: without it the forward stays on loopback. The role holds it to one private IPv4
+# address.
+BROKER_TUNNEL_CONTAINER_BIND_KEY = "broker_tunnel_client_container_bind_address"
+# The digest of the site image a new trial starts on, public. Text only: the demo lifecycle role
+# holds the shape (sha256 and 64 hex), and its timer stays off while the value is absent or empty.
+DEMO_LIFECYCLE_IMAGE_DIGEST_KEY = "demo_lifecycle_image_digest"
+# The storage gateway's admin origin and the public CA certificate its certificate chains to, for
+# the provisioning_controller_host role. Both are public text, and optional: a file without them
+# leaves the role's empty defaults, which keep the gateway off. The role holds their shapes and
+# that both are set or neither.
+PROVISIONING_CONTROLLER_OPTIONAL_TEXT_KEYS = frozenset(
+    (
+        "provisioning_controller_host_storage_gateway_url",
+        "provisioning_controller_host_storage_gateway_ca_certificate",
+    )
+)
 # The health_collector_host role's one input: the estate's tenant hosts and their private
 # addresses, a list. It is optional, since an empty list is the role's inert default. The role holds
 # what a name and an address may be (its argument_specs and vars), so only that it is a list is read
@@ -154,23 +185,41 @@ HEALTH_COLLECTOR_HOSTS_KEY = "health_collector_host_hosts"
 # exactly console, portal, frontdoor and identity, each text (the role holds the hostname pattern).
 IDENTITY_HOSTNAMES_KEY = "control_plane_db_identity_hostnames"
 IDENTITY_HOSTNAME_NAMES = frozenset(("console", "portal", "frontdoor", "identity"))
+# See check_enrolment.comments.md, block 11. The mail spool on app-t1 (appt1): the switch is a bool,
+# the digest and the path account's two values are text, and all four are optional, since the role
+# does nothing until its inputs are set. ops1 holds two more for its own path table.
+SPOOL_SWITCH_KEY = "tenant_mail_spool_enabled"
+SPOOL_TEXT_KEYS = frozenset(
+    (
+        "tenant_mail_spool_drain_token_sha256",
+        "spool_path_account_public_key",
+        "spool_path_account_from_address",
+    )
+)
+SPOOL_APPT1_KEYS = frozenset((SPOOL_SWITCH_KEY,)) | SPOOL_TEXT_KEYS
+SPOOL_PATHS_HOSTS_KEY = "spool_paths_hosts"
+SPOOL_PATHS_ALIAS_KEY = "spool_paths_alias_block"
+SPOOL_OPS1_KEYS = frozenset((SPOOL_PATHS_HOSTS_KEY, SPOOL_PATHS_ALIAS_KEY))
 # The address the demo lifecycle worker reaches the demo broker on, through the broker_tunnel_client
 # forward. Text only: the demo lifecycle role holds the shape (a private IPv4 http URL), so only the
 # type is read here.
 DEMO_LIFECYCLE_BROKER_URL_KEY = "demo_lifecycle_broker_url"
-# Keys a host's file may omit, by host. Every other allowed key is required.
-OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
+_BASE_OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
     "ops1": frozenset(
         (
+            DEMO_LIFECYCLE_IMAGE_DIGEST_KEY,
+            BROKER_TUNNEL_CONTAINER_BIND_KEY,
             CONTROL_PLANE_BACKUP_TIMER_KEY,
-            HOST_AGE_IDENTITY_KEY,
             CONTROL_PLANE_IMAGE_KEY,
             CONTROL_PLANE_PROVISIONING_KEY,
             HEALTH_COLLECTOR_HOSTS_KEY,
         )
     )
+    | PROVISIONING_CONTROLLER_OPTIONAL_TEXT_KEYS
     | RING_CONTROLLER_OPTIONAL_TEXT_KEYS
-    | MAIL_COLLECTOR_KEYS,
+    | MAIL_COLLECTOR_KEYS
+    | SPOOL_OPS1_KEYS,
+    "appt1": SPOOL_APPT1_KEYS,
     **{
         host: SPOOL_JUMP_VARS
         | (
@@ -180,6 +229,12 @@ OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
         )
         for host in SPOOL_JUMP_HOSTS
     },
+}
+# Keys a host's file may omit, by host. Every other allowed key is required.
+OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
+    host: _BASE_OPTIONAL_OWNER_KEYS.get(host, frozenset())
+    | (HOST_AGE_IDENTITY_KEYS if host in HOST_AGE_IDENTITY_HOSTS else frozenset())
+    for host in (*_BASE_OPTIONAL_OWNER_KEYS, *HOST_AGE_IDENTITY_HOSTS)
 }
 # The eight inputs of the provisioning_controller_host role. Each is public text that is empty
 # until the owner sets it; the role holds the shapes (its vars/main.yml patterns), so only the type
@@ -199,12 +254,18 @@ PROVISIONING_CONTROLLER_TEXT_KEYS = frozenset(
 # The broker tunnel's public values: demo1's address and host key for ops1's client, and the
 # public half of ops1's key for demo1. Each is text, empty until it has been read off the host.
 BROKER_TUNNEL_CLIENT_KEYS = frozenset(
-    ("broker_tunnel_client_demo1_address", "broker_tunnel_client_demo1_host_key")
+    (
+        "broker_tunnel_client_demo1_address",
+        "broker_tunnel_client_demo1_host_key",
+        BROKER_TUNNEL_CONTAINER_BIND_KEY,
+    )
 )
 BROKER_TUNNEL_ACCOUNT_KEYS = frozenset(("demo1_build_tunnel_ops1_public_key",))
 _BASE_OWNER_KEYS = {
+    "appt1": SPOOL_APPT1_KEYS,
     "demo1": BROKER_TUNNEL_ACCOUNT_KEYS,
     "edge1": CI_LOGIN_VARS | SWEEGO_RECEIVER_PORT_KEYS | frozenset((EDGE_STACK_ACME_EMAIL_KEY,)),
+    "mx1": MX1_SWITCH_KEYS,
     "edget": frozenset(
         (
             EDGE_STACK_FIRST_IMAGE_KEY,
@@ -221,25 +282,32 @@ _BASE_OWNER_KEYS = {
             CONTROL_PLANE_IMAGE_KEY,
             CONTROL_PLANE_PROVISIONING_KEY,
             CONTROL_PLANE_BACKUP_TIMER_KEY,
-            HOST_AGE_IDENTITY_KEY,
         )
     )
     | STEP_LOGIN_VARS
     | RING_CONTROLLER_TEXT_KEYS
     | RING_CONTROLLER_OPTIONAL_TEXT_KEYS
     | PROVISIONING_CONTROLLER_TEXT_KEYS
+    | PROVISIONING_CONTROLLER_OPTIONAL_TEXT_KEYS
     | BROKER_TUNNEL_CLIENT_KEYS
     | MAIL_COLLECTOR_KEYS
     | frozenset(
-        (HEALTH_COLLECTOR_HOSTS_KEY, DEMO_LIFECYCLE_BROKER_URL_KEY, IDENTITY_HOSTNAMES_KEY)
+        (
+            HEALTH_COLLECTOR_HOSTS_KEY,
+            DEMO_LIFECYCLE_BROKER_URL_KEY,
+            DEMO_LIFECYCLE_IMAGE_DIGEST_KEY,
+            IDENTITY_HOSTNAMES_KEY,
+        )
     ),
 }
 OWNER_VARS_KEYS = {
     host: _BASE_OWNER_KEYS.get(host, frozenset())
     | (JUMP_VARS if host in JUMP_HOSTS else frozenset())
     | (SPOOL_JUMP_VARS if host in SPOOL_JUMP_HOSTS else frozenset())
+    | (SPOOL_OPS1_KEYS if host == "ops1" else frozenset())
     | (frozenset((HOST_TLS_KEY,)) if host in HOST_TLS_HOSTS else frozenset())
-    for host in (*_BASE_OWNER_KEYS, *JUMP_HOSTS, *HOST_TLS_HOSTS)
+    | (HOST_AGE_IDENTITY_KEYS if host in HOST_AGE_IDENTITY_HOSTS else frozenset())
+    for host in (*_BASE_OWNER_KEYS, *JUMP_HOSTS, *HOST_TLS_HOSTS, *HOST_AGE_IDENTITY_HOSTS)
 }
 STEPS_KEY = "pull_trigger_steps"
 # Only the shape of an allow-list entry. Which ids, tags and words are valid is the program's
@@ -336,7 +404,11 @@ HOST_PLAY_VARS: dict[str, dict[str, object]] = {
         "edge_stack_generate_env": True,
         "host_baseline_journal_retention_days": 30,
     },
-    "app1": {"deploy_tooling_host_class": "app", "deploy_tooling_policy_variant": "standard"},
+    "app1": {
+        "deploy_tooling_host_class": "app",
+        "deploy_tooling_policy_variant": "standard",
+        "deploy_tooling_policy_db_host": "10.20.1.20",
+    },
     "ops1": {"deploy_tooling_host_class": "internal"},
     "db1": {"deploy_tooling_host_class": "internal"},
     # The three tenant hosts keep their journal for 30 days, inside the 90 days the privacy
@@ -344,7 +416,9 @@ HOST_PLAY_VARS: dict[str, dict[str, object]] = {
     # the ceiling.
     "dbt1": {"deploy_tooling_host_class": "internal", "host_baseline_journal_retention_days": 30},
     "appt1": {
-        "deploy_tooling_host_class": "internal",
+        "deploy_tooling_host_class": "app",
+        "deploy_tooling_policy_variant": "standard",
+        "deploy_tooling_policy_db_host": "10.20.1.200",
         "host_baseline_journal_retention_days": 30,
         "tenant_health_router_enabled": True,
     },
@@ -1079,6 +1153,24 @@ def _spool_key_problems(doc: dict[str, object]) -> list[str]:
     return problems
 
 
+def _spool_owner_problems(doc: dict[str, object]) -> list[str]:
+    """The types of the mail spool's values. The role holds their shapes (a digest, a key, an
+    address), so only the types are read here."""
+    problems: list[str] = []
+    if SPOOL_SWITCH_KEY in doc and not isinstance(doc[SPOOL_SWITCH_KEY], bool):
+        problems.append(f"{SPOOL_SWITCH_KEY} must be a bool")
+    problems.extend(
+        f"{key} must be text"
+        for key in sorted(SPOOL_TEXT_KEYS)
+        if key in doc and not isinstance(doc[key], str)
+    )
+    if SPOOL_PATHS_HOSTS_KEY in doc and not isinstance(doc[SPOOL_PATHS_HOSTS_KEY], list):
+        problems.append(f"{SPOOL_PATHS_HOSTS_KEY} must be a list")
+    if SPOOL_PATHS_ALIAS_KEY in doc and not isinstance(doc[SPOOL_PATHS_ALIAS_KEY], str):
+        problems.append(f"{SPOOL_PATHS_ALIAS_KEY} must be text")
+    return problems
+
+
 def _step_login_problems(doc: dict[str, object]) -> list[str]:
     """The types of the ci_step_login values. What a key or an address may look like is the
     role's rule alone (vars/main.yml), so only the types are read here."""
@@ -1113,6 +1205,21 @@ def _mail_collector_problems(doc: dict[str, object]) -> list[str]:
     return problems
 
 
+def _age_identity_problems(doc: dict[str, object]) -> list[str]:
+    """The age identity's two keys: a bool, and a list that needs the bool to be true. The role
+    skips the list while the switch is off, so the values would be missing with nothing said."""
+    problems: list[str] = []
+    switch = doc.get(HOST_AGE_IDENTITY_KEY, False)
+    if not isinstance(switch, bool):
+        problems.append(f"{HOST_AGE_IDENTITY_KEY} must be a bool")
+    sealed = doc.get(HOST_AGE_IDENTITY_SEALED_KEY, [])
+    if not isinstance(sealed, list):
+        problems.append(f"{HOST_AGE_IDENTITY_SEALED_KEY} must be a list")
+    elif sealed and switch is not True:
+        problems.append(f"{HOST_AGE_IDENTITY_SEALED_KEY} needs {HOST_AGE_IDENTITY_KEY}: true")
+    return problems
+
+
 def _owner_key_problems(doc: dict[str, object]) -> list[str]:
     """What is wrong with the values of an owner_vars file, by key. A missing key is reported
     by the caller, which compares the key set."""
@@ -1134,6 +1241,9 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
         problems.append(f"{EDGE_STACK_SWITCH_KEY} must be a bool")
     if EDGE_ENTRY_SWITCH_KEY in doc and not isinstance(doc[EDGE_ENTRY_SWITCH_KEY], bool):
         problems.append(f"{EDGE_ENTRY_SWITCH_KEY} must be a bool")
+    for key in sorted(MX1_SWITCH_KEYS & set(doc)):
+        if not isinstance(doc[key], bool):
+            problems.append(f"{key} must be a bool")
     if EDGE_ENTRY_KEY_KEY in doc and not isinstance(doc[EDGE_ENTRY_KEY_KEY], str):
         problems.append(f"{EDGE_ENTRY_KEY_KEY} must be text")
     if CONTROL_PLANE_PROVISIONING_KEY in doc and not isinstance(
@@ -1146,6 +1256,7 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
             RING_CONTROLLER_TEXT_KEYS
             | RING_CONTROLLER_OPTIONAL_TEXT_KEYS
             | PROVISIONING_CONTROLLER_TEXT_KEYS
+            | PROVISIONING_CONTROLLER_OPTIONAL_TEXT_KEYS
             | BROKER_TUNNEL_CLIENT_KEYS
             | BROKER_TUNNEL_ACCOUNT_KEYS
         )
@@ -1163,7 +1274,12 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
         doc[DEMO_LIFECYCLE_BROKER_URL_KEY], str
     ):
         problems.append(f"{DEMO_LIFECYCLE_BROKER_URL_KEY} must be text")
+    if DEMO_LIFECYCLE_IMAGE_DIGEST_KEY in doc and not isinstance(
+        doc[DEMO_LIFECYCLE_IMAGE_DIGEST_KEY], str
+    ):
+        problems.append(f"{DEMO_LIFECYCLE_IMAGE_DIGEST_KEY} must be text")
     problems.extend(_mail_collector_problems(doc))
+    problems.extend(_age_identity_problems(doc))
     if HEALTH_COLLECTOR_HOSTS_KEY in doc and not isinstance(doc[HEALTH_COLLECTOR_HOSTS_KEY], list):
         problems.append(f"{HEALTH_COLLECTOR_HOSTS_KEY} must be a list")
     if IDENTITY_HOSTNAMES_KEY in doc:
@@ -1174,6 +1290,7 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
             )
         elif not all(isinstance(hostnames[name], str) for name in IDENTITY_HOSTNAME_NAMES):
             problems.append(f"{IDENTITY_HOSTNAMES_KEY} values must be text")
+    problems.extend(_spool_owner_problems(doc))
     problems.extend(_step_login_problems(doc))
     problems.extend(_jump_key_problems(doc))
     problems.extend(_spool_key_problems(doc))
@@ -1253,6 +1370,22 @@ def _check_host_tls_hosts(host_roles: dict[str, list[str]], findings: list[str])
     )
 
 
+def _check_age_identity_hosts(host_roles: dict[str, list[str]], findings: list[str]) -> None:
+    """R10: the hosts that list the host_age_identity role are exactly HOST_AGE_IDENTITY_HOSTS, the
+    hosts whose owner_vars file may switch it on and list values sealed to it."""
+    applying = {host for host, roles in host_roles.items() if HOST_AGE_IDENTITY_ROLE in roles}
+    findings.extend(
+        f"R10 {HOST_ROLES_DIR}/{host}.yml: {host} lists {HOST_AGE_IDENTITY_ROLE} "
+        "but is not in HOST_AGE_IDENTITY_HOSTS"
+        for host in sorted(applying - HOST_AGE_IDENTITY_HOSTS)
+    )
+    findings.extend(
+        f"R10 {HOST_ROLES_DIR}/{host}.yml: {host} is in HOST_AGE_IDENTITY_HOSTS "
+        f"but does not list {HOST_AGE_IDENTITY_ROLE}"
+        for host in sorted(HOST_AGE_IDENTITY_HOSTS - applying)
+    )
+
+
 def check(root: Path) -> list[str]:
     """Return one finding per broken rule, or an empty list when the tree passes."""
     findings: list[str] = []
@@ -1295,6 +1428,7 @@ def check(root: Path) -> list[str]:
     _check_owner_vars(owner_vars, set(enrolled), findings)
     _check_jump_hosts(host_roles, findings)
     _check_host_tls_hosts(host_roles, findings)
+    _check_age_identity_hosts(host_roles, findings)
 
     trust_files = _yml_files(trust)
     trust_stems = {path.stem for path in trust_files}

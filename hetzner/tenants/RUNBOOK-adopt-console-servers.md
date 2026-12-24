@@ -892,9 +892,9 @@ approving the apply`, holds the plan as JSON. Read the `op` and `urn` of each en
    that page's Part 5: a gated plan whose row for `app-t1` reads `clean`.
 
    The tenant containers' confinement of `RUNBOOK-provision-host.md` section 6 is not part of this
-   step. The `appt1` playbook applies `deploy_tooling` as class `internal`, which installs no policy
-   program, and no other role delivers one to `app-t1`. Whether `app-t1` needs it is not decided
-   here.
+   step. The `appt1` playbook applies `deploy_tooling` as class `app` with the standard variant and
+   the tenant ring's database host, which installs the container isolation policy (the DOCKER-USER
+   rules, the program and its watch timer) on `app-t1`. The policy is not installed by this step.
 
 7. **Remove the leftover public IPv6 address**, only after the private path has been proven on its
    own, below. The public IPv6 address is the way back in if the private path fails, so this step

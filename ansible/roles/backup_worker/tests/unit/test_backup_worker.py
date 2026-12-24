@@ -32,7 +32,9 @@ class TaskOrderTests(unittest.TestCase):
         self.names = [name for name, _ in task_lines(TASKS)]
 
     def _position(self, name: str) -> int:
-        self.assertEqual(self.names.count(name), 1, f"{name!r} must appear exactly once in tasks/main.yml")
+        self.assertEqual(
+            self.names.count(name), 1, f"{name!r} must appear exactly once in tasks/main.yml"
+        )
         return self.names.index(name)
 
     def test_the_three_environment_file_tasks_are_all_present(self) -> None:
@@ -69,12 +71,24 @@ class OneHomeTests(unittest.TestCase):
                 )
 
 
-CREATE_TENANTS = "Create the tenants file empty, closed to everyone but root and the service account"
-CREATE_RECIPIENTS = "Create the recipients file empty, closed to everyone but root and the service account"
-PRIVATE_ATTRIBUTES = "Set the owner, group and mode of the tenants and recipients files on every run"
+CREATE_TENANTS = (
+    "Create the tenants file empty, closed to everyone but root and the service account"
+)
+CREATE_RECIPIENTS = (
+    "Create the recipients file empty, closed to everyone but root and the service account"
+)
+PRIVATE_ATTRIBUTES = (
+    "Set the owner, group and mode of the tenants and recipients files on every run"
+)
 FILL_TENANTS = "Write the tenants file"
 FILL_RECIPIENTS = "Write the recipients file"
-PRIVATE_TASKS = (CREATE_TENANTS, CREATE_RECIPIENTS, PRIVATE_ATTRIBUTES, FILL_TENANTS, FILL_RECIPIENTS)
+PRIVATE_TASKS = (
+    CREATE_TENANTS,
+    CREATE_RECIPIENTS,
+    PRIVATE_ATTRIBUTES,
+    FILL_TENANTS,
+    FILL_RECIPIENTS,
+)
 
 # The tenants and recipients tasks name the lookup that finds their entry in
 # backup_worker_private_files, the one home of their owner, group and mode.
@@ -92,7 +106,9 @@ class PrivateFileOrderTests(unittest.TestCase):
         self.names = [name for name, _ in task_lines(TASKS)]
 
     def _position(self, name: str) -> int:
-        self.assertEqual(self.names.count(name), 1, f"{name!r} must appear exactly once in tasks/main.yml")
+        self.assertEqual(
+            self.names.count(name), 1, f"{name!r} must appear exactly once in tasks/main.yml"
+        )
         return self.names.index(name)
 
     def test_the_five_tenants_and_recipients_tasks_are_all_present(self) -> None:

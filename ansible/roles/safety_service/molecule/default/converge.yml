@@ -18,6 +18,10 @@
           - id: '{{ scenario_host_id }}'
             kind: demo
             endpoint: '{{ scenario_host_endpoint }}'
+            pin: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+            safety:
+              near: true
+              exact: true
 
     - name: Look at the same files after the role has run
       ansible.builtin.stat:

@@ -108,6 +108,9 @@ RULE_DOCUMENTS_READER = re.compile(
 )
 RULE_MIGRATOR = re.compile(r"^host\s+portal\s+portal_migrator_login\s.*\n", re.MULTILINE)
 RULE_PROSPECT = re.compile(r"^host\s+portal\s+portal_prospect_login\s.*\n", re.MULTILINE)
+RULE_ACCOUNT_MAKER = re.compile(
+    r"^host\s+portal\s+portal_account_maker_login\s.*\n", re.MULTILINE
+)
 RULE_MIGRATOR_DATABASES = re.compile(r"^(host\s+)portal(\s+portal_migrator_login\b)", re.MULTILINE)
 RULE_OWNER_DATABASES = re.compile(r"^(host\s+)portal(\s+portal_owner_login\b)", re.MULTILINE)
 FIRST_REJECT = re.compile(r"^local\s+all\s+all\s+reject", re.MULTILINE)
@@ -256,6 +259,11 @@ def dropping_the_prospect_rule(text: str) -> str:
     return RULE_PROSPECT.sub("", text)
 
 
+def dropping_the_account_maker_rule(text: str) -> str:
+    """The file with the account maker login's rule deleted."""
+    return RULE_ACCOUNT_MAKER.sub("", text)
+
+
 def letting_the_migrator_into_the_administrators_database(text: str) -> str:
     """The file with the migrator login's rule widened to the postgres database."""
     return RULE_MIGRATOR_DATABASES.sub(r"\1portal,postgres\2", text, count=1)
@@ -282,6 +290,10 @@ SABOTAGES = {
     ),
     "no_migrator_rule": (dropping_the_migrator_rule, {("portal_migrator_login", "portal"): False}),
     "no_prospect_rule": (dropping_the_prospect_rule, {("portal_prospect_login", "portal"): False}),
+    "no_account_maker_rule": (
+        dropping_the_account_maker_rule,
+        {("portal_account_maker_login", "portal"): False},
+    ),
     "migrator_in_postgres_database": (
         letting_the_migrator_into_the_administrators_database,
         {("portal_migrator_login", "postgres"): True},
@@ -718,6 +730,12 @@ class ControlPlaneHbaServerTests(unittest.TestCase):
 
     def test_dropping_the_documents_reader_rule_is_seen(self) -> None:
         self._assert_sabotage_flips("no_documents_reader_rule")
+
+    def test_the_account_maker_login_reaches_authentication_on_the_portal_database(self) -> None:
+        self.assertTrue(self.matrices["real"][("portal_account_maker_login", "portal")])
+
+    def test_dropping_the_account_maker_rule_is_seen(self) -> None:
+        self._assert_sabotage_flips("no_account_maker_rule")
 
     def test_dropping_the_provisioner_rule_is_seen(self) -> None:
         self._assert_sabotage_flips("no_provisioner_rule")
