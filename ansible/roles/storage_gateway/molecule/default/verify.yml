@@ -322,3 +322,19 @@
         case_bind: '{{ scenario_private_address }}'
         case_expect: '0'
         case_unit: sg-listener-private-again
+
+    # The authority the role made with the real module, read back from the instance. What the entries
+    # refuse is asked of openssl and Node in tests/unit/test_storage_gateway_authority.py.
+    - name: Read what the authority the role made may vouch for
+      community.crypto.x509_certificate_info:
+        path: /etc/branchleft/storage-gateway-ca/ca.crt
+      register: storage_gateway_authority
+
+    - name: Require the authority to carry its critical name constraint
+      ansible.builtin.assert:
+        that:
+          - storage_gateway_authority.name_constraints_critical
+          - storage_gateway_authority.name_constraints_permitted | length == 3
+          - "'DNS:storage-gateway-ca.invalid' in storage_gateway_authority.name_constraints_permitted"
+        quiet: true
+        fail_msg: The authority can vouch for more than the gateway.
