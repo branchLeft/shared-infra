@@ -27,4 +27,5 @@
 - provisioning_controller_host
 - health_collector_host
 - tunnel_keys
+- database_login_values
 - broker_tunnel_client

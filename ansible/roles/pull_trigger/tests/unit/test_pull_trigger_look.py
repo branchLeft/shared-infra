@@ -579,6 +579,7 @@ class ParseTests(unittest.TestCase):
     def test_no_word_the_look_can_print_is_one_the_plan_scan_reads(self) -> None:
         words = [why.value for why in trigger.LookWhy] + [kind.value for kind in trigger.LookKind]
         words += sorted(trigger.LOOK_UNIT_STATES) + ["absent", "unknown", "skipped-time"]
+        words += ["not-verifier", "not-certificate", "not-regular", "unreadable", "too-large"]
         for word in words:
             with self.subTest(word=word):
                 for field in ("reason", "result", "file", "kind"):

@@ -1,0 +1,46 @@
+---
+# Refuse the names before anything is made: each is one short lower-case word, and none repeats.
+- name: Refuse a login name that is not one short lower-case word, or that is repeated
+  ansible.builtin.assert:
+    that:
+      - database_login_values_names | select('match', database_login_values_name_pattern) | list | length == database_login_values_names | length
+      - database_login_values_names | unique | list | length == database_login_values_names | length
+    quiet: true
+    fail_msg: >-
+      Each database_login_values_names entry must match ^[a-z][a-z0-9-]{0,30}\Z, and no name may repeat.
+
+- name: Look at /etc/branchleft
+  ansible.builtin.stat:
+    path: /etc/branchleft
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: database_login_values_parent
+  check_mode: false
+
+# host_inputs makes it, first in the play; this role never does.
+- name: Refuse an /etc/branchleft that is missing or that someone else can change
+  ansible.builtin.assert:
+    that:
+      - database_login_values_parent.stat.isdir | default(false)
+      - not (database_login_values_parent.stat.islnk | default(true))
+      - database_login_values_parent.stat.uid == 0
+      - not database_login_values_parent.stat.wgrp
+      - not database_login_values_parent.stat.woth
+    quiet: true
+    fail_msg: /etc/branchleft must be a directory, not a link, root's, and writable by no one else.
+
+# Made on this host, once. The module makes the root and each name's directory, the password and
+# the check value; it returns action names only, and no_log keeps even those out of the log. An
+# existing well-formed password is never replaced, and a check value is replaced only when it is
+# not the one the password makes.
+- name: Make each database login's password and check value on this host, once
+  database_login_values:
+    name: '{{ item }}'
+    root: '{{ database_login_values_root }}'
+  loop: '{{ database_login_values_names }}'
+  loop_control:
+    label: '{{ item }}'
+  no_log: true
+  diff: false

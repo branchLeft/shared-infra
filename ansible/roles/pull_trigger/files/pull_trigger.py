@@ -10,6 +10,7 @@ the ``bundle`` source (a git bundle on stdin, from a host that may not initiate 
 admitted via a quarantine repo). Config, never the caller, picks it; the rest is the same code.
 """
 
+import base64
 import contextlib
 import dataclasses
 import enum
@@ -331,6 +332,28 @@ LOOK_SSH_PUBLIC_KEY_PATHS: Final = frozenset(
         "/etc/branchleft/spool-paths/appt1.key.pub",
     }
 )
+# The one file a mysql_verifier fact may read: the check value of a database login made on ops1
+# (ansible/roles/database_login_values). Exactly this path. The password beside it is never
+# readable: its shape is not the check value's, so the look prints a word instead.
+LOOK_MYSQL_VERIFIER_PATHS: Final = frozenset(
+    {"/etc/branchleft/database-logins/tenants-db-dump/verifier"}
+)
+LOOK_MYSQL_VERIFIER_SHAPE: Final = re.compile(r"\$A\$005\$[./0-9A-Za-z]{20}[./0-9A-Za-z]{43}")
+LOOK_MAX_VERIFIER_BYTES: Final = 256
+# The one certificate file an x509_certificate fact may read: the public CA certificate of db-t1's
+# database, in the data volume its container keeps. Exactly this path.
+LOOK_X509_CERTIFICATE_PATHS: Final = frozenset(
+    {"/var/lib/docker/volumes/dbt1_mysql-data/_data/ca.pem"}
+)
+LOOK_MAX_CERTIFICATE_BYTES: Final = 8192
+# A file of exactly one CERTIFICATE block: lines of 64 base64 characters, a shorter last line, and
+# nothing before the block or after it but one line end.
+LOOK_CERTIFICATE_FILE: Final = re.compile(
+    r"-----BEGIN CERTIFICATE-----\n"
+    r"(?P<body>(?:[A-Za-z0-9+/]{64}\n)*[A-Za-z0-9+/=]{1,64})\n"
+    r"-----END CERTIFICATE-----\n?"
+)
+LOOK_CERTIFICATE_BODY: Final = r"[A-Za-z0-9+/]{16,8192}={0,2}"
 LOOK_SSH_KEY_TYPES: Final = (
     "ssh-ed25519",
     "ssh-rsa",
@@ -374,10 +397,12 @@ LOOK_UTC_TIME_RE: Final = re.compile(LOOK_UTC_TIME)
 # The only shape a fact line may have. A line that does not match is never printed.
 LOOK_LINE: Final = re.compile(
     r"look issue=[0-9]{1,8} name=[a-z][a-z0-9-]{0,47} "
-    r"kind=(?:file_sha256|unit_active|http_status|ssh_public_key|uptime_90d|uptime_coverage) "
+    r"kind=(?:file_sha256|unit_active|http_status|ssh_public_key|uptime_90d|uptime_coverage"
+    r"|mysql_verifier|x509_certificate) "
     rf"result=(?:[0-9a-f]{{64}}|[0-9]{{3}}|[a-z]+(?:-[a-z]+)*|(?:{LOOK_SSH_KEY_TYPE_PATTERN}) "
     rf"{LOOK_SSH_KEY_BLOB}|(?:{LOOK_UPTIME_PAIR} )*{LOOK_UTC_TIME}"
-    rf"|(?:{LOOK_COVERAGE_PAIR} )*{LOOK_UTC_TIME})"
+    rf"|(?:{LOOK_COVERAGE_PAIR} )*{LOOK_UTC_TIME}"
+    rf"|{LOOK_MYSQL_VERIFIER_SHAPE.pattern}|{LOOK_CERTIFICATE_BODY})"
 )
 
 # The health report: after an apply that ended with success, and only when the configuration says
@@ -640,6 +665,8 @@ class LookKind(enum.Enum):
     SSH_PUBLIC_KEY = "ssh_public_key"
     UPTIME_90D = "uptime_90d"
     UPTIME_COVERAGE = "uptime_coverage"
+    MYSQL_VERIFIER = "mysql_verifier"
+    X509_CERTIFICATE = "x509_certificate"
 
 
 class LookWhy(enum.Enum):
@@ -683,10 +710,14 @@ LOOK_KIND_FIELDS: Final[Mapping[LookKind, frozenset[str]]] = {
     LookKind.SSH_PUBLIC_KEY: frozenset({"path"}),
     LookKind.UPTIME_90D: frozenset({"path"}),
     LookKind.UPTIME_COVERAGE: frozenset({"path"}),
+    LookKind.MYSQL_VERIFIER: frozenset({"path"}),
+    LookKind.X509_CERTIFICATE: frozenset({"path"}),
 }
 LOOK_OPTIONAL_FIELDS: Final[Mapping[LookKind, frozenset[str]]] = {
     LookKind.UPTIME_90D: frozenset(),
     LookKind.UPTIME_COVERAGE: frozenset(),
+    LookKind.MYSQL_VERIFIER: frozenset(),
+    LookKind.X509_CERTIFICATE: frozenset(),
     LookKind.FILE_SHA256: frozenset(),
     LookKind.UNIT_ACTIVE: frozenset(),
     LookKind.HTTP_STATUS: frozenset({"host"}),
@@ -772,6 +803,11 @@ def _text_matching(value: object, pattern: re.Pattern[str], longest: int) -> boo
     return isinstance(value, str) and len(value) <= longest and pattern.fullmatch(value) is not None
 
 
+def _exact_path(value: object, allowed: frozenset[str]) -> bool:
+    """Say whether the value is text and one of the exact paths allowed."""
+    return isinstance(value, str) and value in allowed
+
+
 def look_path_allowed(path: object, roots: Sequence[str]) -> bool:
     """Say whether a file fact may name this path.
 
@@ -825,6 +861,14 @@ def _kind_problem(  # noqa: PLR0911 - one answer per field of a kind
     if kind is LookKind.FILE_SHA256 and not look_path_allowed(entry["path"], roots):
         return LookWhy.PATH_NOT_ALLOWED
     if kind is LookKind.SSH_PUBLIC_KEY and entry["path"] not in LOOK_SSH_PUBLIC_KEY_PATHS:
+        return LookWhy.PATH_NOT_ALLOWED
+    if kind is LookKind.MYSQL_VERIFIER and not _exact_path(
+        entry["path"], LOOK_MYSQL_VERIFIER_PATHS
+    ):
+        return LookWhy.PATH_NOT_ALLOWED
+    if kind is LookKind.X509_CERTIFICATE and not _exact_path(
+        entry["path"], LOOK_X509_CERTIFICATE_PATHS
+    ):
         return LookWhy.PATH_NOT_ALLOWED
     if kind in (LookKind.UPTIME_90D, LookKind.UPTIME_COVERAGE):
         if entry["path"] != LOOK_UPTIME_REPORT_PATH:
@@ -3125,6 +3169,41 @@ def require_playbook_in_checkout(checkout: Path, playbook: str) -> None:
         raise PlaybookNotAllowedError(Why.PLAYBOOK_ESCAPES)
 
 
+def mysql_verifier_text(raw: bytes) -> str | None:
+    """Return the check value when the whole file is one check value and one line end, or None."""
+    try:
+        text = raw.decode("ascii")
+    except UnicodeDecodeError:
+        return None
+    body = text[:-1] if text.endswith("\n") else text
+    if LOOK_MYSQL_VERIFIER_SHAPE.fullmatch(body) is None:
+        return None
+    return body
+
+
+def certificate_body(raw: bytes) -> str | None:
+    """Return the base64 body of a file that is exactly one certificate block, or None.
+
+    The whole file must match the block's shape, so a second block, a private key, or any text
+    beside the block refuses it. The body must decode as base64 and as a DER sequence.
+    """
+    try:
+        text = raw.decode("ascii")
+    except UnicodeDecodeError:
+        return None
+    found = LOOK_CERTIFICATE_FILE.fullmatch(text)
+    if found is None:
+        return None
+    body = found.group("body").replace("\n", "")
+    try:
+        der = base64.b64decode(body, validate=True)
+    except ValueError:
+        return None
+    if not der or der[0] != 0x30:
+        return None
+    return body
+
+
 class Looker:
     """Looks at this host for the facts a declaration names, and only reads.
 
@@ -3189,7 +3268,50 @@ class Looker:
             return self._uptime_90d(fact.path)
         if fact.kind is LookKind.UPTIME_COVERAGE:
             return self._uptime_coverage(fact.path)
+        if fact.kind is LookKind.MYSQL_VERIFIER:
+            return self._mysql_verifier(fact.path)
+        if fact.kind is LookKind.X509_CERTIFICATE:
+            return self._x509_certificate(fact.path)
         return self._http_status(fact)
+
+    @staticmethod
+    def _read_exact_file(path: str, allowed: frozenset[str], limit: int) -> bytes | str:
+        """Read one exact file, opened without following a link, or return the word why not."""
+        if path not in allowed:
+            return LookWhy.PATH_NOT_ALLOWED.value
+        try:
+            descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        except FileNotFoundError:
+            return "absent"
+        except OSError:
+            return "unreadable"
+        try:
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                return "not-regular"
+            raw = _read_at_most(descriptor, limit)
+        except OSError:
+            return "unreadable"
+        finally:
+            os.close(descriptor)
+        if len(raw) > limit:
+            return "too-large"
+        return raw
+
+    @staticmethod
+    def _mysql_verifier(path: str) -> str:
+        """Return the database login's check value, or a word why the file is not one."""
+        raw = Looker._read_exact_file(path, LOOK_MYSQL_VERIFIER_PATHS, LOOK_MAX_VERIFIER_BYTES)
+        if isinstance(raw, str):
+            return raw
+        return mysql_verifier_text(raw) or "not-verifier"
+
+    @staticmethod
+    def _x509_certificate(path: str) -> str:
+        """Return the base64 body of the one certificate in the file, or a word why not."""
+        raw = Looker._read_exact_file(path, LOOK_X509_CERTIFICATE_PATHS, LOOK_MAX_CERTIFICATE_BYTES)
+        if isinstance(raw, str):
+            return raw
+        return certificate_body(raw) or "not-certificate"
 
     @staticmethod
     def _read_uptime_report(path: str) -> tuple[str, list[_CountedEndpoint]] | str:
