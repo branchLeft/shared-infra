@@ -18,6 +18,7 @@
 - backup_restore
 - control_plane_backup
 - control_plane_db
+- erasure_late_textfile
 - node_exporter
 - mail_collector_inputs
 - mail_collector

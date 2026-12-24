@@ -648,6 +648,40 @@ groups:
             cannot see. Warning, never page. On ops1, read journalctl -u
             branchleft-control-plane-backup.service and systemctl list-timers.
 
+      - alert: ErasureRequestLate
+        expr: >-
+          (time() - branchleft_erasure_oldest_requested_timestamp_seconds{host="ops1"} > 1814400)
+          and on() (branchleft_erasure_late_switch{host="ops1"} == 1)
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "An erasure request has waited more than 21 days."
+          description: >-
+            The oldest erasure request has waited {{ $value | humanizeDuration }}.
+            The number still to be carried out is
+            {{ range query "branchleft_erasure_waiting{host='ops1'}" }}{{ .Value | printf "%.0f" }}{{ end }}.
+            Warning, never page. On ops1, read journalctl -u
+            branchleft-erasure-late-textfile.service for the reason.
+
+      - alert: ErasureWaitingStale
+        expr: >-
+          ((time() - branchleft_erasure_waiting_last_success_timestamp_seconds{host="ops1"} > 1800)
+          or absent(branchleft_erasure_waiting_last_success_timestamp_seconds{host="ops1"}))
+          and on() (branchleft_erasure_late_switch{host="ops1"} == 1)
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The erasure count is missing or stale."
+          description: >-
+            branchleft_erasure_waiting_last_success_timestamp_seconds is written on ops1 by
+            the erasure-late reader after each good read, every five minutes. This rule holds
+            while that time is older than 30 minutes or is absent, for ten minutes. The
+            count of erasures still to carry out is then unknown, not zero. Warning, never
+            page. On ops1, read journalctl -u branchleft-erasure-late-textfile.service and
+            systemctl list-timers branchleft-erasure-late-textfile.timer.
+
       - alert: BinlogPullGap
         expr: >-
           binlog_pull_gap_logs{host="ops1"} > 0 or binlog_pull_unshipped_logs{host="ops1"} > 0
