@@ -1,0 +1,97 @@
+---
+# Issue the server's certificate from the authority: when it is absent, when under 90 days are left,
+# or when it no longer matches. The module itself issues again when the certificate is not for this
+# key, does not name this address, or is not signed by this authority. The key is never replaced.
+- name: Look at the server's key as it is now
+  ansible.builtin.stat:
+    path: '{{ storage_gateway_tls_key_file }}'
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: storage_gateway_tls_key_now
+  no_log: true
+  diff: false
+
+- name: Look at the server's certificate as it is now
+  ansible.builtin.stat:
+    path: '{{ storage_gateway_tls_cert_file }}'
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: storage_gateway_tls_cert_now
+
+- name: Look at the authority's key as it is now
+  ansible.builtin.stat:
+    path: '{{ storage_gateway_tls_ca_key_file }}'
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: storage_gateway_tls_ca_key_now
+  no_log: true
+  diff: false
+
+- name: Look at the authority's certificate as it is now
+  ansible.builtin.stat:
+    path: '{{ storage_gateway_tls_ca_cert_file }}'
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: storage_gateway_tls_ca_cert_now
+
+- name: Read how long the server's certificate has left
+  community.crypto.x509_certificate_info:
+    path: '{{ storage_gateway_tls_cert_file }}'
+    valid_at:
+      horizon: '+{{ storage_gateway_tls_server_renew_days }}d'
+  register: storage_gateway_tls_server_info
+  when: storage_gateway_tls_cert_now.stat.exists
+
+# Check mode on a fresh host has made none of the three, and then there is nothing to sign with.
+- name: Note whether there is something to sign with
+  ansible.builtin.set_fact:
+    storage_gateway_tls_can_sign: >-
+      {{ storage_gateway_tls_key_now.stat.exists and storage_gateway_tls_ca_key_now.stat.exists
+      and storage_gateway_tls_ca_cert_now.stat.exists }}
+
+- name: Make the server's certificate request in memory
+  community.crypto.openssl_csr_pipe:
+    privatekey_path: '{{ storage_gateway_tls_key_file }}'
+    subject:
+      commonName: '{{ storage_gateway_tls_server_common_name }}'
+    subject_alt_name:
+      - 'IP:{{ storage_gateway_private_address }}'
+    key_usage:
+      - digitalSignature
+    key_usage_critical: true
+    extended_key_usage:
+      - serverAuth
+    basic_constraints:
+      - 'CA:FALSE'
+    basic_constraints_critical: true
+    use_common_name_for_san: false
+  register: storage_gateway_tls_server_csr
+  changed_when: false
+  no_log: true
+  diff: false
+  when: storage_gateway_tls_can_sign | bool
+
+# A new certificate on a running gateway: the handler restarts it, and the clients need no change.
+- name: Issue the server's certificate from the authority
+  community.crypto.x509_certificate:
+    path: '{{ storage_gateway_tls_cert_file }}'
+    provider: ownca
+    csr_content: '{{ storage_gateway_tls_server_csr.csr }}'
+    ownca_path: '{{ storage_gateway_tls_ca_cert_file }}'
+    ownca_privatekey_path: '{{ storage_gateway_tls_ca_key_file }}'
+    ownca_not_before: '-1d'
+    ownca_not_after: '+{{ storage_gateway_tls_server_validity_days }}d'
+    force: >-
+      {{ storage_gateway_tls_cert_now.stat.exists
+      and not (storage_gateway_tls_server_info.valid_at.horizon | default(true)) }}
+    owner: '{{ storage_gateway_account }}'
+    group: '{{ storage_gateway_account }}'
+    mode: '0444'
+  no_log: true
+  diff: false
+  notify: Restart the storage gateway
+  when: storage_gateway_tls_can_sign | bool

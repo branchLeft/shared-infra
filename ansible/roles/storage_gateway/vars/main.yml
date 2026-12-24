@@ -129,7 +129,9 @@ storage_gateway_tls_ca_key_file: /etc/branchleft/storage-gateway-ca/ca.key
 storage_gateway_tls_ca_cert_file: /etc/branchleft/storage-gateway-ca/ca.crt
 storage_gateway_tls_ca_common_name: storage-gateway-ca
 storage_gateway_tls_ca_validity_days: 3650
-# The authority is renewed by a person, and the run stops until then: clients pin it.
+# The library the certificate modules run on, under the host's own interpreter.
+storage_gateway_tls_library_package: python3-cryptography
+# The authority's certificate is issued again from the same key this long before it ends.
 storage_gateway_tls_ca_renew_days: 365
 storage_gateway_tls_server_common_name: storage-gateway
 storage_gateway_tls_server_validity_days: 825

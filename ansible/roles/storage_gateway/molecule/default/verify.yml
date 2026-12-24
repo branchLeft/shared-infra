@@ -41,8 +41,8 @@
           - storage_gateway_v_by_path[scenario_container_env_file].mode == '0644'
           - storage_gateway_v_by_path[scenario_container_env_file].pw_name == 'root'
           - storage_gateway_v_by_path[scenario_keys_dir].isdir
-          - storage_gateway_v_by_path[scenario_keys_dir].mode == '0700'
-          - storage_gateway_v_by_path[scenario_keys_dir].pw_name == scenario_account
+          - storage_gateway_v_by_path[scenario_keys_dir].mode == '0750'
+          - storage_gateway_v_by_path[scenario_keys_dir].pw_name == 'root'
           - storage_gateway_v_by_path[scenario_state_dir].mode == '0700'
           - storage_gateway_v_by_path[scenario_state_dir].pw_name == scenario_account
           - storage_gateway_v_by_path[scenario_spool_dir].mode == '0700'

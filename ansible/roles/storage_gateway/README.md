@@ -23,7 +23,7 @@ The role:
    (`host_baseline` and `node_exporter` do).
 3. Makes the system account `storage-gateway` (no login, no home) and its group.
 4. Makes the configuration directory (root's, `0755`) and the keys directory and the state
-   directory (the account's alone, `0700`).
+   directory (root's, `0750` with the account's group).
 5. Makes the spool and the anchor inside the state directory (`0700`, the account's), on the host's
    own disk. The host has no extra volume (the owner's decision), so there is no mount to make.
 6. Makes the TLS pair, from a small certificate authority that it also makes on this host, when
@@ -169,24 +169,32 @@ disk and in the owner's password manager and nowhere else.
 
 ## The TLS pair and its authority
 
-The role makes the gateway's TLS pair on this host. It first makes a small certificate authority.
+The role makes the gateway's TLS pair on this host, with `python3-cryptography`. It first makes a
+small certificate authority.
 
 - The authority is in `/etc/branchleft/storage-gateway-ca`, root's and closed to everyone else
-  (`0700`). Its key `ca.key` is root's and `0400`, so the gateway's account cannot read it. Its
-  certificate `ca.crt` is public, `0444`, valid 3650 days, and only signs certificates.
+  (`0700`). Its key `ca.key` is root's and `0400`. Its certificate `ca.crt` is public, `0444`, valid
+  3650 days, and only signs certificates.
 - The server key is `/etc/branchleft/storage-gateway-keys/tls.key`, owned by the account, `0400`.
   The server certificate `tls.crt` is signed by the authority, names the host's private address in
-  its subject alternative name, is not a CA, and is valid 825 days.
-- Clients pin `/etc/branchleft/storage-gateway-ca/ca.crt`. They trust that file, not the server
-  certificate, so a new server certificate needs no client change.
-- Each file is made only when absent, and the key is never regenerated. If `tls.key` or `tls.crt`
-  is there and `ca.key` is not, someone placed the pair by hand. The role then makes no authority
-  and changes nothing in the pair.
-- Renewal: when the server certificate has under 90 days left, the role issues a new one from the
-  same key and authority, and restarts the gateway.
-- Near the authority's expiry: when `ca.crt` has under 365 days left, the run stops with
-  `storage_gateway[ca-renew]` and changes nothing in the TLS files. Renewing the authority is not
-  automated. Clients must then take the new `ca.crt`.
+  its subject alternative name, is not a CA, and is valid 825 days. The directory is root's,
+  `0750` with the account's group, so the account reads its files and can replace none of them.
+- Clients pin `/etc/branchleft/storage-gateway-ca/ca.crt`, not the server certificate, so a new server certificate needs no client
+  change. Each delivery prints `ca.crt` (public, base64) and both end dates.
+- A pair is the role's when its certificate says the role's authority issued it, or when there is no
+  certificate yet. Any other pair was placed by hand: the role makes no authority and touches
+  nothing in it.
+
+Renewal happens only on a delivery run.
+
+- Server certificate: a new one is issued from the same key and authority when under 90 days are
+  left, or when it no longer matches the key, the private address or the authority. The gateway
+  restarts.
+- Authority: when under 365 days are left, `ca.crt` is issued again from the same key. Certificates
+  already signed still verify. Give the clients the new `ca.crt` before the old one ends.
+- A lost or leaked `ca.key`: remove `ca.key`, `ca.crt`, `tls.key` and `tls.crt` and run the delivery.
+  Everything is new, and the clients need the new `ca.crt`. With `ca.crt` there and `ca.key` gone,
+  the run stops with `storage_gateway[ca-key-lost]`.
 
 ## The outside-reachability and health probe
 
