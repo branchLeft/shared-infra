@@ -1800,8 +1800,28 @@ class Sabotage(unittest.TestCase):
         network's own test refuses the gateway's address in this file."""
         key = "broker_tunnel_client_container_bind_address: "
         held = (self.ansible / "owner_vars/ops1.yml").read_text(encoding="utf-8").splitlines()
-        [line] = [each for each in held if each.startswith(key)]
-        self._edit("owner_vars/ops1.yml", line, key + value)
+        lines = [each for each in held if each.startswith(key)]
+        if lines:
+            [line] = lines
+            self._edit("owner_vars/ops1.yml", line, key + value)
+            return
+        url = "demo_lifecycle_broker_url: 'http"
+        self._edit("owner_vars/ops1.yml", url, f"{key}{value}\n{url}")
+
+    def test_r10_ops1_tunnel_bind_address_is_judged_after_its_line_was_deleted(self) -> None:
+        """The way back from the trial network deletes the line; the two tests below still hold."""
+        path = self.ansible / "owner_vars/ops1.yml"
+        key = "broker_tunnel_client_container_bind_address: "
+        kept = [
+            each
+            for each in path.read_text(encoding="utf-8").splitlines(keepends=True)
+            if not each.startswith(key)
+        ]
+        path.write_text("".join(kept), encoding="utf-8")
+        self._set_bind_address("7")
+        self._assert_one(
+            "R10 owner_vars/ops1.yml: broker_tunnel_client_container_bind_address must be text"
+        )
 
     def test_r10_ops1_may_hold_the_tunnel_container_bind_address(self) -> None:
         self.assertEqual(check(self.root), [])
