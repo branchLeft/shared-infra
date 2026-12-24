@@ -4143,7 +4143,7 @@ tests:
               job: node
             exp_annotations:
               summary: 'The picture-safety service is not judging uploads.'
-              description: 'Uploads are held while it is down, so nothing new is published. Three things set this alert: its hash source has not answered; the service is stopped after it was set up; or it runs without writing its gauge. The gauge keeps its last value while no uploads come in. On ops1, read journalctl -u content-safety for the hash-lookup-failed lines, which carry only the outcome.'
+              description: 'Uploads are refused only while the service does not answer its hash source; then nothing new is published. This alert pages once, and again at most once a day while it stands. It clears with the next upload that is looked up, because the gauge changes only on a lookup, so it can stay up while no uploads come in. Three things set it: the hash source has not answered; the service is stopped after it was set up; or it runs without writing its gauge. On ops1, read journalctl -u content-safety for the hash-lookup-failed lines, which carry only the outcome.'
       - eval_time: 12m
         alertname: SafetyHashSourceDown
         exp_alerts: []
@@ -4174,7 +4174,7 @@ tests:
               state: active
             exp_annotations:
               summary: 'The picture-safety service is not judging uploads.'
-              description: 'Uploads are held while it is down, so nothing new is published. Three things set this alert: its hash source has not answered; the service is stopped after it was set up; or it runs without writing its gauge. The gauge keeps its last value while no uploads come in. On ops1, read journalctl -u content-safety for the hash-lookup-failed lines, which carry only the outcome.'
+              description: 'Uploads are refused only while the service does not answer its hash source; then nothing new is published. This alert pages once, and again at most once a day while it stands. It clears with the next upload that is looked up, because the gauge changes only on a lookup, so it can stay up while no uploads come in. Three things set it: the hash source has not answered; the service is stopped after it was set up; or it runs without writing its gauge. On ops1, read journalctl -u content-safety for the hash-lookup-failed lines, which carry only the outcome.'
 
   # A host where the service was never configured: the unit is inactive and there is no gauge file.
   # It must stay silent, however long it has been inactive.
@@ -4197,6 +4197,8 @@ tests:
         values: '0x20'
       - series: 'node_systemd_unit_state{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100", name="content-safety.service", state="failed"}'
         values: '1x20'
+      - series: 'safety_hash_source_expected{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100"}'
+        values: '1x20'
     alert_rule_test:
       - eval_time: 4m
         alertname: SafetyHashSourceDown
@@ -4214,7 +4216,24 @@ tests:
               state: failed
             exp_annotations:
               summary: 'The picture-safety service is not judging uploads.'
-              description: 'Uploads are held while it is down, so nothing new is published. Three things set this alert: its hash source has not answered; the service is stopped after it was set up; or it runs without writing its gauge. The gauge keeps its last value while no uploads come in. On ops1, read journalctl -u content-safety for the hash-lookup-failed lines, which carry only the outcome.'
+              description: 'Uploads are refused only while the service does not answer its hash source; then nothing new is published. This alert pages once, and again at most once a day while it stands. It clears with the next upload that is looked up, because the gauge changes only on a lookup, so it can stay up while no uploads come in. Three things set it: the hash source has not answered; the service is stopped after it was set up; or it runs without writing its gauge. On ops1, read journalctl -u content-safety for the hash-lookup-failed lines, which carry only the outcome.'
+
+  # A service that failed and was then switched off on purpose: the role removes the gauge and the
+  # marker, the failed state stays on the unit, and nothing asks for it to run. It must stay silent,
+  # however long the failed state is seen.
+  - interval: 1m
+    input_series:
+      - series: 'node_systemd_unit_state{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100", name="content-safety.service", state="active"}'
+        values: '0x20'
+      - series: 'node_systemd_unit_state{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100", name="content-safety.service", state="failed"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: SafetyHashSourceDown
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: SafetyHashSourceDown
+        exp_alerts: []
 
   # A configured unit stopped on purpose (inactive, never failed) with no gauge file: silent.
   # So is a host whose only units are other services: the content-safety unit is never seen there.
@@ -4259,7 +4278,7 @@ tests:
               state: active
             exp_annotations:
               summary: 'The picture-safety service is not judging uploads.'
-              description: 'Uploads are held while it is down, so nothing new is published. Three things set this alert: its hash source has not answered; the service is stopped after it was set up; or it runs without writing its gauge. The gauge keeps its last value while no uploads come in. On ops1, read journalctl -u content-safety for the hash-lookup-failed lines, which carry only the outcome.'
+              description: 'Uploads are refused only while the service does not answer its hash source; then nothing new is published. This alert pages once, and again at most once a day while it stands. It clears with the next upload that is looked up, because the gauge changes only on a lookup, so it can stay up while no uploads come in. Three things set it: the hash source has not answered; the service is stopped after it was set up; or it runs without writing its gauge. On ops1, read journalctl -u content-safety for the hash-lookup-failed lines, which carry only the outcome.'
 
   # The switch is off and the service runs with no gauge and no marker: a host that was never set
   # up for the gauge must stay silent, however long the unit has been active.

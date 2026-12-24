@@ -257,6 +257,28 @@ export function renderOwnedEdgeBanRoute(register: readonly PageRegisterEntry[]):
   ].join('\n');
 }
 
+/** The content-safety alert that is re-sent at most once a day. The gauge changes only when an upload is
+ * looked up, so with no uploads its page would repeat every half hour and say nothing new. See
+ * pageRegister.comments.md. */
+export const SAFETY_HASH_SOURCE_ALERT_NAME = 'SafetyHashSourceDown';
+export const SAFETY_HASH_SOURCE_REPEAT_INTERVAL = '24h';
+
+/** The child route for SafetyHashSourceDown alone, before the generic page route. It has no `continue`,
+ * so the alert takes this route and the generic route's 30-minute repeat never applies to it. */
+export function renderSafetyHashSourceRoute(register: readonly PageRegisterEntry[]): string {
+  if (!pageAlertNames(register).includes(SAFETY_HASH_SOURCE_ALERT_NAME)) return '';
+  return [
+    '    - matchers:',
+    '        - severity = "page"',
+    `        - alertname = "${SAFETY_HASH_SOURCE_ALERT_NAME}"`,
+    `      receiver: ${PAGE_RECEIVER_NAME}`,
+    "      group_by: ['tenant']",
+    `      group_wait: ${PAGE_GROUP_WAIT}`,
+    `      group_interval: ${PAGE_GROUP_INTERVAL}`,
+    `      repeat_interval: ${SAFETY_HASH_SOURCE_REPEAT_INTERVAL}`,
+  ].join('\n');
+}
+
 /** The receiver an alert is sent to when it must reach no one: declared with
  * no integrations, so a route to it notifies nothing. */
 export const DISCARD_RECEIVER_NAME = 'discard';

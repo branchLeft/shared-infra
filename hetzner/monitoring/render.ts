@@ -8,6 +8,7 @@ import {
   renderDiscardReceiverBlock,
   renderEdgeBanOwnerStaleDiscardRoute,
   renderOwnedEdgeBanRoute,
+  renderSafetyHashSourceRoute,
   renderPageReceiverBlock,
   renderPageRoute,
   renderPageTimingLines,
@@ -1380,17 +1381,19 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     `          (safety_hash_source_up{${SAFETY_HASH_SOURCE_SELECTOR}} == 0 and on(instance) safety_hash_source_expected{${SAFETY_HASH_SOURCE_SELECTOR}} == 1)`,
     `          or (node_systemd_unit_state{${SAFETY_UNIT_SELECTOR}} == 0 and on(instance) safety_hash_source_up{${SAFETY_HASH_SOURCE_SELECTOR}} and on(instance) safety_hash_source_expected{${SAFETY_HASH_SOURCE_SELECTOR}} == 1)`,
     `          or ((node_systemd_unit_state{${SAFETY_UNIT_SELECTOR}} == 1 and on(instance) safety_hash_source_expected{${SAFETY_HASH_SOURCE_SELECTOR}} == 1) unless on(instance) safety_hash_source_up{${SAFETY_HASH_SOURCE_SELECTOR}})`,
-    `          or (max_over_time(node_systemd_unit_state{${SAFETY_UNIT_FAILED_SELECTOR}}[10m]) == 1 unless on(instance) safety_hash_source_up{${SAFETY_HASH_SOURCE_SELECTOR}})`,
+    `          or (max_over_time(node_systemd_unit_state{${SAFETY_UNIT_FAILED_SELECTOR}}[10m]) == 1 and on(instance) safety_hash_source_expected{${SAFETY_HASH_SOURCE_SELECTOR}} == 1 unless on(instance) safety_hash_source_up{${SAFETY_HASH_SOURCE_SELECTOR}})`,
     '        for: 5m',
     '        labels:',
     '          severity: page',
     '        annotations:',
     '          summary: "The picture-safety service is not judging uploads."',
     '          description: >-',
-    '            Uploads are held while it is down, so nothing new is published. Three things set this alert:',
-    '            its hash source has not answered; the service is stopped after it was set up; or it runs',
-    '            without writing its gauge. The gauge keeps its last value while no uploads come in. On ops1,',
-    '            read journalctl -u content-safety for the hash-lookup-failed lines, which carry only the outcome.',
+    '            Uploads are refused only while the service does not answer its hash source; then nothing new',
+    '            is published. This alert pages once, and again at most once a day while it stands. It clears',
+    '            with the next upload that is looked up, because the gauge changes only on a lookup, so it can',
+    '            stay up while no uploads come in. Three things set it: the hash source has not answered; the',
+    '            service is stopped after it was set up; or it runs without writing its gauge. On ops1, read',
+    '            journalctl -u content-safety for the hash-lookup-failed lines, which carry only the outcome.',
     '',
     // The storage gateway host's own probe, written as a node_exporter textfile
     // (ansible/roles/storage_gateway). Every rule is scoped to expected_up="true" on the
@@ -2009,6 +2012,7 @@ export function renderAlertmanagerTemplate(
   const routedRegister = edgeBanOwnerEnabled ? register : holdEdgeBanOwnerStale(register);
   const pageRoute = renderPageRoute(routedRegister);
   const ownedEdgeBanRoute = renderOwnedEdgeBanRoute(routedRegister);
+  const safetyHashSourceRoute = renderSafetyHashSourceRoute(routedRegister);
   const discardRoute = edgeBanOwnerEnabled ? '' : renderEdgeBanOwnerStaleDiscardRoute(register);
   return `${[
     ...GENERATED_BANNER,
@@ -2086,6 +2090,7 @@ export function renderAlertmanagerTemplate(
     // See render.comments.md, block 52.
     ...(discardRoute ? [discardRoute] : []),
     ...(ownedEdgeBanRoute ? [ownedEdgeBanRoute] : []),
+    ...(safetyHashSourceRoute ? [safetyHashSourceRoute] : []),
     ...(pageRoute ? [pageRoute] : []),
     '',
     // An alert whose cause is already firing adds nothing but another

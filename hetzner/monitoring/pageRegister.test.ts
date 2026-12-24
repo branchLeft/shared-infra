@@ -1188,3 +1188,24 @@ describe('the classifier gate in the page register helpers', () => {
     expect(renderDiscardReceiverBlock()).toBe(`  - name: ${DISCARD_RECEIVER_NAME}`);
   });
 });
+
+describe('the once-a-day route for SafetyHashSourceDown', () => {
+  // The content-safety gauge changes only when an upload is looked up, so a page that repeats every
+  // half hour while no uploads come in says nothing new. This alert has its own route, a day apart.
+  const rendered = renderAlertmanagerTemplate();
+  const ownStart = rendered.indexOf('alertname = "SafetyHashSourceDown"');
+
+  it('sends the alert to the page receiver with its own repeat of 24 hours', () => {
+    expect(ownStart).toBeGreaterThan(-1);
+    const next = rendered.indexOf('\n    - matchers:', ownStart);
+    const node = rendered.slice(ownStart, next === -1 ? undefined : next);
+    expect(node).toContain(`receiver: ${PAGE_RECEIVER_NAME}`);
+    expect(node).toContain('repeat_interval: 24h');
+  });
+
+  it('is matched before the generic page route, so the 30-minute repeat never applies to it', () => {
+    const generic = rendered.search(/- severity = "page"\n {8}- alertname =~ "\^\(/);
+    expect(generic).toBeGreaterThan(-1);
+    expect(ownStart).toBeLessThan(generic);
+  });
+});
