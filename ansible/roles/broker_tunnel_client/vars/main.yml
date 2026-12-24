@@ -47,8 +47,7 @@ broker_tunnel_client_trial_gateway: 172.31.250.1
 broker_tunnel_client_trial_table: branchleft_trial_broker
 broker_tunnel_client_trial_port: 18090
 broker_tunnel_client_nft_binary: /usr/sbin/nft
-broker_tunnel_client_trial_rules_dir: '{{ broker_tunnel_client_dir }}/trial-broker'
-broker_tunnel_client_trial_rules_file: '{{ broker_tunnel_client_trial_rules_dir }}/trial-broker.nft'
+broker_tunnel_client_trial_rules_file: '{{ broker_tunnel_client_dir }}/trial-broker.nft'
 broker_tunnel_client_trial_rule_unit_name: branchleft-trial-broker-rule.service
 broker_tunnel_client_trial_rule_unit_path: '/etc/systemd/system/{{ broker_tunnel_client_trial_rule_unit_name }}'
 # A drop-in of the tunnel's own unit: it requires and is ordered after the rule unit, so no rule means

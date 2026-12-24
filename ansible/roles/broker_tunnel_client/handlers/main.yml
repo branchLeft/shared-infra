@@ -3,15 +3,6 @@
   ansible.builtin.systemd_service:
     daemon_reload: true
 
-# A restart of the rule unit runs its ExecStart again: nft -f on the file, which replaces the
-# role's own table in one transaction. The unit has no ExecStop, so nothing else is flushed. Skipped in
-# check mode with a stated reason (ANS-10): the file is not loaded by a check run.
-- name: Load the trial broker rule
-  ansible.builtin.systemd_service:
-    name: '{{ broker_tunnel_client_trial_rule_unit_name }}'
-    state: restarted
-  when: not ansible_check_mode
-
 # A restart of a unit whose conditions do not hold leaves it inactive and succeeds.
 # Skipped in check mode with a stated reason (ANS-10): check mode writes no file, so
 # there is nothing new for ssh to read, and on a fresh host the unit is not loaded.

@@ -19,8 +19,8 @@ RemainAfterExit=yes
 StandardInput=null
 ProtectSystem=full
 ProtectHome=true
-ExecStart=/usr/sbin/nft -f /etc/branchleft/broker-tunnel/trial-broker/trial-broker.nft
-ExecReload=/usr/sbin/nft -f /etc/branchleft/broker-tunnel/trial-broker/trial-broker.nft
+ExecStart=/usr/sbin/nft -f /etc/branchleft/broker-tunnel/trial-broker.nft
+ExecReload=/usr/sbin/nft -f /etc/branchleft/broker-tunnel/trial-broker.nft
 
 [Install]
 WantedBy=sysinit.target

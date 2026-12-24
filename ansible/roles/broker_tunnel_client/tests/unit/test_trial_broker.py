@@ -191,5 +191,81 @@ class TunnelRequiresRuleTests(unittest.TestCase):
         )
 
 
+def main_sequence() -> list[dict[str, Any]]:
+    """The play's tasks in run order, with the trial import expanded where it stands."""
+    sequence: list[dict[str, Any]] = []
+    for task in tasks_of(MAIN_TASKS):
+        if task.get("ansible.builtin.import_tasks") == "_trial_broker.yml":
+            sequence.extend(tasks_of(TRIAL_TASKS))
+        else:
+            sequence.append(task)
+    return sequence
+
+
+def flushes(task: dict[str, Any]) -> bool:
+    return task.get("ansible.builtin.meta") == "flush_handlers"
+
+
+def position(sequence: list[dict[str, Any]], name: str) -> int:
+    return next(index for index, task in enumerate(sequence) if task.get("name") == name)
+
+
+class HandlerOrderTests(unittest.TestCase):
+    """The trial tasks flush no handler, so no tunnel restart runs before its unit exists."""
+
+    def test_the_trial_tasks_never_flush_handlers(self) -> None:
+        flushing = [task.get("name") for task in tasks_of(TRIAL_TASKS) if flushes(task)]
+        self.assertEqual(
+            flushing,
+            [],
+            "the trial tasks flush every pending handler, so the tunnel's restart (notified "
+            "before them) would run before a fresh host's unit is installed",
+        )
+
+    def test_no_handler_flush_runs_before_the_tunnel_unit_is_installed(self) -> None:
+        sequence = main_sequence()
+        install = position(sequence, "Install the broker tunnel unit")
+        first_flush = next(index for index, task in enumerate(sequence) if flushes(task))
+        self.assertLess(
+            install,
+            first_flush,
+            f"the first handler flush (task {first_flush}) runs before the tunnel unit is "
+            f"installed (task {install}): a pending tunnel restart would find no unit",
+        )
+
+    def test_the_rule_is_started_before_the_first_flush_that_restarts_the_tunnel(self) -> None:
+        sequence = main_sequence()
+        started = position(sequence, "Enable the trial broker rule, and load it now (restarted when it changed)")
+        first_flush = next(index for index, task in enumerate(sequence) if flushes(task))
+        self.assertLess(
+            started,
+            first_flush,
+            "the rule is not loaded before the handler flush that can restart the tunnel onto "
+            "the trial address",
+        )
+
+
+class DockerCliTests(unittest.TestCase):
+    """The network is read and made with the Docker CLI as argv, not with a Python library."""
+
+    def test_no_docker_library_module_or_package_is_used(self) -> None:
+        for path in (ROLE / "tasks").glob("*.yml"):
+            text = path.read_text(encoding="utf-8")
+            for banned in ("community.docker", "python3-docker"):
+                self.assertNotIn(banned, text, f"{path.name} uses {banned}: no host library is installed")
+
+    def test_the_network_is_made_internal_on_its_bridge_with_its_gateway(self) -> None:
+        create = next(
+            task for task in tasks_of(TRIAL_TASKS)
+            if task.get("name") == "Make the trial broker network, internal, with its fixed bridge, subnet and gateway"
+        )
+        argv = create["ansible.builtin.command"]["argv"]
+        self.assertEqual(argv[:3], ["/usr/bin/docker", "network", "create"])
+        self.assertIn("--internal", argv)
+        self.assertIn("--gateway", argv)
+        self.assertIn("--subnet", argv)
+        self.assertIn("com.docker.network.bridge.name={{ broker_tunnel_client_trial_bridge }}", argv)
+
+
 if __name__ == "__main__":
     unittest.main()
