@@ -164,3 +164,5 @@
     - role: ../roles/edge_entry # noqa: role-name[path]
     - role: ../roles/tenant_scrape_tunnel # noqa: role-name[path]
     - role: ../roles/node_exporter # noqa: role-name[path]
+      vars:
+        node_exporter_tenant_public_reader_enabled: true
