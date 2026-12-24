@@ -842,8 +842,8 @@ class LocalAnswerOnTests(unittest.TestCase):
         for path in (
             "/etc/branchleft/safety-service/config.json",
             "/etc/branchleft/content-safety/channel-signing.key",
-            "/etc/branchleft/sealed/arachnid-username",
-            "/etc/branchleft/sealed/arachnid-password",
+            "/etc/branchleft/arachnid/username",
+            "/etc/branchleft/arachnid/password",
         ):
             self.assertIn(f"ConditionPathExists={path}", text)
 
@@ -857,22 +857,52 @@ class LocalAnswerOnTests(unittest.TestCase):
         self.assertEqual(lookups["maxBytes"], 10 * 1024 * 1024)
         self.assertEqual(lookups["maxFiles"], 3)
 
-    def test_the_service_reads_the_hash_source_values_where_the_sealed_entries_put_them(self) -> None:
-        # host_age_identity writes a listed value only at /etc/branchleft/sealed/<name>, and nowhere
-        # else. The configuration and the unit must name exactly those paths, or the service never
-        # finds the values it is given.
-        listed = {
-            "arachnid-username": "/etc/branchleft/sealed/arachnid-username",
-            "arachnid-password": "/etc/branchleft/sealed/arachnid-password",
-        }
+    def test_the_service_reads_the_hash_source_values_from_the_credential_directory(self) -> None:
+        # host_age_identity writes a listed value only at /etc/branchleft/sealed/<name>, which the
+        # service cannot read (root-only, and it refuses group-readable files). The role copies each
+        # listed value into the credential directory, as the service's own account, and the
+        # configuration and the unit name those copies.
         arachnid = cast("dict[str, object]", self.config()["arachnid"])
-        self.assertEqual(arachnid["usernameFile"], listed["arachnid-username"])
-        self.assertEqual(arachnid["passwordFile"], listed["arachnid-password"])
+        self.assertEqual(arachnid["usernameFile"], "/etc/branchleft/arachnid/username")
+        self.assertEqual(arachnid["passwordFile"], "/etc/branchleft/arachnid/password")
         text = LOCAL_UNIT.read_text(encoding="utf-8")
-        for dest in listed.values():
+        for dest in ("/etc/branchleft/arachnid/username", "/etc/branchleft/arachnid/password"):
             self.assertIn(f"ConditionPathExists={dest}", text)
-            self.assertIn(f"source={dest},target={dest},readonly", text)
-        self.assertNotIn("/etc/branchleft/arachnid", text)
+        self.assertIn("--volume /etc/branchleft/arachnid:/etc/branchleft/arachnid:ro", text)
+        self.assertNotIn("/etc/branchleft/sealed", text)
+
+    def test_the_role_copies_each_listed_sealed_value_for_the_service_account_only(self) -> None:
+        sealed = "/etc/branchleft/sealed/arachnid-"
+        creds = "/etc/branchleft/arachnid/"
+        for name_start, src, dest in (
+            ("Copy the listed sealed hash-source username", sealed + "username", creds + "username"),
+            ("Copy the listed sealed hash-source password", sealed + "password", creds + "password"),
+        ):
+            copy = named(name_start)
+            self.assertEqual(copy["no_log"], True)
+            args = args_of(copy)
+            self.assertEqual(args["src"], src)
+            self.assertEqual(args["dest"], dest)
+            self.assertEqual(args["remote_src"], True)
+            self.assertEqual(args["owner"], "{{ safety_service_account }}")
+            self.assertEqual(args["group"], "{{ safety_service_account }}")
+            self.assertEqual(args["mode"], "0400")
+            self.assertIn("safety_service_account_present", str(copy["when"]))
+
+    def test_the_channel_key_role_runs_on_micros1_after_the_service_for_its_account(self) -> None:
+        # The unit requires the signing key; micros1's playbook must make it, owned by the account.
+        playbook = YAML(typ="safe").load(
+            (ROLES.parent / "playbooks" / "micros1.yml").read_text(encoding="utf-8")
+        )
+        roles = [
+            entry for play in playbook for entry in play.get("roles", [])
+            if "safety_" in str(entry.get("role", ""))
+        ]
+        names = [str(entry["role"]) for entry in roles]
+        self.assertEqual(names, ["../roles/safety_service", "../roles/safety_channel_key"])
+        key_entry = roles[1]
+        self.assertEqual(key_entry.get("vars", {}).get("safety_channel_key_owner"), "content-safety")
+        self.assertEqual(key_entry.get("vars", {}).get("safety_channel_key_group"), "content-safety")
 
     def test_the_answer_folder_is_a_small_tmpfs_the_group_enters_and_nothing_else_can(self) -> None:
         text = render_as_ansible(MOUNT_TEMPLATE.read_text(encoding="utf-8"), local_vars())

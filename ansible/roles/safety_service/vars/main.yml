@@ -39,10 +39,10 @@ safety_service_signing_key_file: /etc/branchleft/content-safety/channel-signing.
 safety_service_credential_dir: /etc/branchleft/arachnid
 safety_service_username_file: /etc/branchleft/arachnid/username
 safety_service_password_file: /etc/branchleft/arachnid/password
-# The local answer reads the two values from where host_age_identity writes a listed value, the only
-# place its closed list allows: /etc/branchleft/sealed/<name>. The unit mounts each file there.
-safety_service_local_username_file: /etc/branchleft/sealed/arachnid-username
-safety_service_local_password_file: /etc/branchleft/sealed/arachnid-password
+# host_age_identity writes a listed sealed value only at /etc/branchleft/sealed/<name>, root-only, and
+# the service refuses a group-readable file. So the role copies each listed value into the credential
+# directory (tasks/main.yml), owned by the service's account, mode 0400; the local answer reads the
+# copies at the same paths the owner's hand-placed files use.
 
 safety_service_unit_dir: /etc/systemd/system
 # The local answer's paths and limits. The folder is a tmpfs of its own, written by the service and

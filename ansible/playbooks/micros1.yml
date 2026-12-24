@@ -44,4 +44,9 @@
     - role: ../roles/node_exporter # noqa: role-name[path]
     - role: ../roles/host_age_identity # noqa: role-name[path]
     - role: ../roles/safety_service # noqa: role-name[path]
+    # The unit requires the signing key, so micros1 makes it, owned by the service's account.
+    - role: ../roles/safety_channel_key # noqa: role-name[path]
+      vars:
+        safety_channel_key_owner: content-safety
+        safety_channel_key_group: content-safety
     - role: ../roles/storage_gateway # noqa: role-name[path]
