@@ -2658,6 +2658,21 @@ _CONTROLLER_ERRORS: Final[Mapping[str, str]] = {
 # never by id: how the file read, the counts of its lines, and for each of the last `MAX_RUNS`
 # approvals its final event, its tenant (the public test slug or one word), its step counts, its
 # last failure as a word and the time of its last line. No id, key, digest or reason is printed.
+# A controller step's state in a run's history, as one word: the last event its key has there.
+# `absent` is a step the run never reached; `unreadable` is a history that was not read.
+STEP_STATES: Final = (
+    "complete", "not-applicable", "failed", "digest-mismatch", "started", "absent", "unreadable",
+)  # fmt: skip
+_STEP_STATE_OF: Final[Mapping[str, str]] = {
+    "complete": "complete",
+    "not-applicable": "not-applicable",
+    "step-failed": "failed",
+    "digest-mismatch": "digest-mismatch",
+    "started": "started",
+    "attempt-failed": "started",
+}
+# A count, or the word `unreadable` for a read that failed (never a zero for it).
+_COUNT_OR_UNREADABLE: Final = re.compile(r"\d{1,9}|unreadable")
 _RUN_STATE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "run_state_status": _enum(*READ_STATUS),
     "run_state_lines": _INT,
@@ -2677,6 +2692,10 @@ _RUN_STATE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "run_state_#_run_complete_records": _INT,
     "run_state_#_last_failure": _enum(*_CONTROLLER_FAILURE_WORDS, "none"),
     "run_state_#_last_record": _TS,
+    # The state of each controller step in the demo tenant's latest run (the last event its key has
+    # in that run's history), by the closed list of step names.
+    **{f"run_state_step_{_slug(step)}": _enum(*STEP_STATES) for step in CONTROLLER_STEPS},
+    "controller_secret_shaped_state": _COUNT_OR_UNREADABLE,
 }
 
 _PORTAL_DATABASE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
@@ -3311,6 +3330,10 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "controller_runs": _INT,
             "controller_runs_complete": _INT,
             "controller_runs_stopped": _INT,
+            # Counts of secret-shaped text in the controller's own journal lines, and of the entry
+            # journal's lines that say an image was verified and attested. Counts only.
+            "controller_secret_shaped_log": _COUNT_OR_UNREADABLE,
+            "entry_attested_verified_lines": _COUNT_OR_UNREADABLE,
             "controller_errors": _INT,
             "controller_errors_other": _INT,
             # The controller's count of the approvals its database role can read, from the line it
@@ -5943,6 +5966,7 @@ def _recorded_run_events(raw: Raw) -> list[str] | None:
 
 
 def _controller(out: Out, raw: Raw, run_state: Raw) -> None:
+    _controller_log_secrets(out, raw)
     records = _controller_records(raw)
     _readable_approvals(out, records)
     runs = [record for record in records if record.get("status") in RUN_STATUS]
@@ -6157,6 +6181,72 @@ def _run_state_tenant(tenants: set[str], demo: set[str], known: set[str] | None)
     return DEMO_TENANT_SLOT if tenant in demo else OTHER
 
 
+# Secret-shaped text: counted, never printed or located. A `name=value` or `"name": "value"` pair
+# whose name says secret counts once. A bare run of 32 or more key characters counts once, unless
+# it is a digest or a UUID, which the controller writes on every line of its history. A bare
+# secret of exactly digest shape is not counted: the look says so; it is a count, not a proof.
+_SECRET_PAIR: Final = re.compile(
+    r'(?i)(?:password|passwd|secret|token|api[_-]?key|private[_-]?key|credential)[\w-]*"?'
+    r'\s*[=:]\s*"?[^\s",;}]{4,}'
+)
+_KEY_RUN: Final = re.compile(r"[A-Za-z0-9+/_-]{32,}={0,2}")
+_NOT_SECRET_RUN: Final = re.compile(
+    r"(?:sha256:)?[0-9a-f]{64}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+)
+_ATTESTED_LINE: Final = re.compile(r"\bverified: \S+ was attested by \S+")
+
+
+def _secret_shaped(text: str) -> int:
+    """How many secret-shaped values the text holds. The count is all that leaves this function."""
+    pairs = len(_SECRET_PAIR.findall(text))
+    rest = _SECRET_PAIR.sub(" ", text)
+    bare = [run for run in _KEY_RUN.findall(rest) if not _NOT_SECRET_RUN.fullmatch(run)]
+    return pairs + len(bare)
+
+
+def _state_secret_count(lines: Sequence[str]) -> int:
+    """The secret-shaped count of the history: a record's reason, or a refused line whole."""
+    total = 0
+    for line in lines:
+        record = _state_line(line)
+        reason = record.reason if record is not None else None
+        text = line if record is None else (reason if isinstance(reason, str) else "")
+        total += _secret_shaped(text)
+    return total
+
+
+def _controller_log_secrets(out: Out, raw: Raw) -> None:
+    """The controller's journal lines: the count of secret-shaped text, or `unreadable`."""
+    if raw.code != 0:
+        out.put("controller_secret_shaped_log", "unreadable")
+        return
+    total = sum(_secret_shaped(text) for _, text in _journal_entries(raw))
+    out.put("controller_secret_shaped_log", total)
+
+
+def _attested_lines(out: Out, raw: Raw) -> None:
+    """The entry journal's lines that say an image was verified and attested: a count, or
+    `unreadable` when the journal was not read."""
+    if raw.code != 0:
+        out.put("entry_attested_verified_lines", "unreadable")
+        return
+    matched = sum(1 for _, text in _journal_entries(raw) if _ATTESTED_LINE.search(text))
+    out.put("entry_attested_verified_lines", matched)
+
+
+def _step_state_fields(out: Out, history: Sequence[_StateLine] | None) -> None:
+    """Each controller step's state in one run's history: the last event its key has there, by
+    the controller's own step names. `unreadable` for every step when no history was read."""
+    last: dict[str, str] = {}
+    for record in history or ():
+        state = _STEP_STATE_OF.get(record.event)
+        if state is not None and record.key is not None:
+            last[record.key.rpartition("/")[2]] = state
+    for step in CONTROLLER_STEPS:
+        word = "unreadable" if history is None else last.get(step, "absent")
+        out.put(f"run_state_step_{_slug(step)}", word)
+
+
 def _run_state(out: Out, raw: Raw, register: Raw) -> None:
     """Each approval's final event, tenant word and step counts from the controller's run history.
 
@@ -6168,6 +6258,8 @@ def _run_state(out: Out, raw: Raw, register: Raw) -> None:
     status, text = raw.lines
     out.put("run_state_status", _pick(status, READ_STATUS, "unreadable"))
     if status != "ok":
+        _step_state_fields(out, None)
+        out.put("controller_secret_shaped_state", "unreadable")
         return
     entries = _items(_json_object(register.lines[0], register.lines[1]), "entries")
     known = None if entries is None else _id_set(entries, "tenantId")
@@ -6179,6 +6271,7 @@ def _run_state(out: Out, raw: Raw, register: Raw) -> None:
     records = [record for record in parsed if record is not None]
     out.put("run_state_lines", len(records))
     out.put("run_state_lines_refused", len(parsed) - len(records))
+    out.put("controller_secret_shaped_state", _state_secret_count(lines))
     by_approval: dict[str, list[_StateLine]] = {}
     for record in records:
         by_approval.setdefault(record.approval, []).append(record)
@@ -6189,6 +6282,8 @@ def _run_state(out: Out, raw: Raw, register: Raw) -> None:
     if records:
         out.put("run_state_first_record", min(record.at for record in records))
         out.put("run_state_last_record", max(record.at for record in records))
+    demo_runs = [h for h in by_approval.values() if any(r.tenant in demo for r in h if r.tenant)]
+    _step_state_fields(out, None if entries is None else (demo_runs[-1] if demo_runs else []))
     for index, history in enumerate(list(by_approval.values())[-MAX_RUNS:], start=1):
         done: dict[str, str] = {}
         for record in history:
@@ -6961,6 +7056,7 @@ def fmt_controller_pass(out: Out, results: Sequence[Raw]) -> None:
     _controller(out, unit, run_state)
     _relay_results(out, relay)
     _entry_results(out, entry)
+    _attested_lines(out, entry)
     _owner_lines(out, entry)
     _db_entry_results(out, db_entry)
     _journal(out, "journal_controller", unit)

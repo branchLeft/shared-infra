@@ -9598,3 +9598,93 @@ class EdgeServiceListTests(unittest.TestCase):
             services |= set(document["services"])
         self.assertEqual(set(look.EDGE_SERVICES), services)
         self.assertIn("odask", look.EDGE_SERVICES)
+
+
+PLANT_VALUE = "hunter2-plant-value"
+
+
+class SiteTestReadingsTests(unittest.TestCase):
+    """The demo tenant's readings: each controller step's state in its latest run, counts of
+    secret-shaped text in the controller's log and state, and the entry journal's attested lines.
+    Counts and closed words only; `unreadable` where a read failed, never a zero."""
+
+    def test_each_step_takes_the_last_event_of_the_demo_tenants_latest_run(self) -> None:
+        got = _state_fields(RUN_STATE + "\n", _registered(TENANT, look.DEMO_TENANT_SLOT))
+        self.assertEqual(got["run_state_step_create_database"], "complete")
+        self.assertEqual(got["run_state_step_first_deploy"], "complete")
+        self.assertEqual(got["run_state_step_publish_mail_dns"], "not-applicable")
+        self.assertEqual(got["run_state_step_enrol_backups"], "not-applicable")
+        self.assertEqual(got["run_state_step_mint_media_credential"], "absent")
+
+    def test_a_started_step_and_a_failed_step_are_named_as_such(self) -> None:
+        text = "\n".join(
+            (
+                _state(APPROVAL_A, "started", "create-owner-account"),
+                _state(APPROVAL_A, "step-failed", "publish-hostnames", reason="x"),
+                "",
+            )
+        )
+        got = _state_fields(text, _registered(TENANT, look.DEMO_TENANT_SLOT))
+        self.assertEqual(got["run_state_step_create_owner_account"], "started")
+        self.assertEqual(got["run_state_step_publish_hostnames"], "failed")
+
+    def test_a_register_that_was_not_read_makes_every_step_unreadable(self) -> None:
+        got = _state_fields(RUN_STATE + "\n", ("unreadable", ""))
+        self.assertEqual(got["run_state_status"], "ok")
+        self.assertEqual(got["run_state_step_create_database"], "unreadable")
+
+    def test_a_state_file_not_read_makes_every_step_and_count_unreadable(self) -> None:
+        text = _look("controller-pass", StateFiles(("unreadable", RUN_STATE + "\n")))
+        got = dict(allowed_lines("controller-pass", text))
+        for step in look.CONTROLLER_STEPS:
+            self.assertEqual(got[f"run_state_step_{look._slug(step)}"], "unreadable")
+        self.assertEqual(got["controller_secret_shaped_state"], "unreadable")
+        self.assertNotIn(TENANT, text)
+
+    def test_a_secret_in_the_state_is_counted_and_never_printed(self) -> None:
+        line = _state(
+            APPROVAL_A, "step-failed", "create-database", reason=f"password={PLANT_VALUE}"
+        )
+        got = _state_fields(line + "\n", _registered(TENANT, look.DEMO_TENANT_SLOT))
+        self.assertEqual(got["controller_secret_shaped_state"], "1")
+        self.assertNotIn(PLANT_VALUE, repr(got))
+
+    def test_the_secret_shape_rule_counts_values_and_skips_digests_and_ids(self) -> None:
+        cases = {
+            "": 0,
+            "started create-database": 0,
+            f"sha256:{'a' * 64}": 0,
+            "2f6c1e3a-9b7d-4c2e-8a1f-0d5e6b7c8d9e": 0,
+            "password=" + PLANT_VALUE: 1,
+            '"secret": "abcdefgh"': 1,
+            "x" * 40: 1,
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text[:20]):
+                self.assertEqual(look._secret_shaped(text), expected)
+
+    def test_the_controller_log_count_is_a_count_and_unreadable_when_not_read(self) -> None:
+        out = look.Out(look.SCHEMAS["controller-pass"])
+        look._controller_log_secrets(
+            out, look.Raw(0, (f"2026-12-04T13:44:09+0000 ops1 unit[1]: password={PLANT_VALUE}",))
+        )
+        self.assertIn("controller_secret_shaped_log: 1\n", out.text())
+        self.assertNotIn(PLANT_VALUE, out.text())
+        out = look.Out(look.SCHEMAS["controller-pass"])
+        look._controller_log_secrets(out, look.Raw(1, ()))
+        self.assertIn("controller_secret_shaped_log: unreadable\n", out.text())
+
+    def test_the_attested_verified_lines_are_counted_in_the_entry_journal(self) -> None:
+        digest = "a" * 64
+        verified = (
+            f"2026-12-04T13:50:00+0000 app-t1 branchleft-tenant-entry[9]: verified: "
+            f"ghcr.io/x/y@sha256:{digest} "
+            "was attested by signer/registry-push.yml on refs/heads/main"
+        )
+        other = "2026-12-04T13:51:00+0000 app-t1 x: other"
+        out = look.Out(look.SCHEMAS["controller-pass"])
+        look._attested_lines(out, look.Raw(0, (verified, other)))
+        self.assertIn("entry_attested_verified_lines: 1\n", out.text())
+        out = look.Out(look.SCHEMAS["controller-pass"])
+        look._attested_lines(out, look.Raw(1, ()))
+        self.assertIn("entry_attested_verified_lines: unreadable\n", out.text())
