@@ -137,6 +137,14 @@ export const DB_BINLOG_ABSENT_FOR = '1h';
 /** See render.comments.md, block 12. */
 const OPS1_SERIES = 'host="ops1"';
 export const CONTROL_PLANE_BACKUP_STALE_SECONDS = 129600;
+// The erasure count (the erasure_late_textfile role on ops1 writes it every five minutes). A request
+// older than ERASURE_LATE_SECONDS (21 days) is the warning; a read older than the stale bound, or none
+// at all, is the other. Both hold only while the role's switch file reads 1, so a switch off can fire
+// neither. Both are warnings, never pages.
+export const ERASURE_LATE_SECONDS = 1814400;
+export const ERASURE_WAITING_STALE_SECONDS = 1800;
+// A restart of ops1 or of the monitoring makes the series absent at once, although the last read is fresh.
+export const ERASURE_WAITING_STALE_FOR = '10m';
 /** See render.comments.md, block 13. */
 export const BINLOG_PULL_STALE_SECONDS = 3600;
 export const BINLOG_PULL_GAP_FOR = '30m';
@@ -1155,6 +1163,42 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            the rule for a timer that has never run, which ControlPlaneBackupStale',
     '            cannot see. Warning, never page. On ops1, read journalctl -u',
     '            branchleft-control-plane-backup.service and systemctl list-timers.',
+    '',
+    // The erasure warnings. Both are gated on the switch metric, which the role writes only while it is
+    // on, so with the switch off nothing here can fire. Warning, never page.
+    '      - alert: ErasureRequestLate',
+    '        expr: >-',
+    `          (time() - branchleft_erasure_oldest_requested_timestamp_seconds{${OPS1_SERIES}} > ${ERASURE_LATE_SECONDS})`,
+    `          and on() (branchleft_erasure_late_switch{${OPS1_SERIES}} == 1)`,
+    '        for: 5m',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "An erasure request has waited more than 21 days."',
+    '          description: >-',
+    '            The oldest erasure request has waited {{ $value | humanizeDuration }}.',
+    '            The number still to be carried out is',
+    '            {{ range query "branchleft_erasure_waiting{host=\'ops1\'}" }}{{ .Value | printf "%.0f" }}{{ end }}.',
+    '            Warning, never page. On ops1, read journalctl -u',
+    '            branchleft-erasure-late-textfile.service for the reason.',
+    '',
+    '      - alert: ErasureWaitingStale',
+    '        expr: >-',
+    `          ((time() - branchleft_erasure_waiting_last_success_timestamp_seconds{${OPS1_SERIES}} > ${ERASURE_WAITING_STALE_SECONDS})`,
+    `          or absent(branchleft_erasure_waiting_last_success_timestamp_seconds{${OPS1_SERIES}}))`,
+    `          and on() (branchleft_erasure_late_switch{${OPS1_SERIES}} == 1)`,
+    `        for: ${ERASURE_WAITING_STALE_FOR}`,
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "The erasure count is missing or stale."',
+    '          description: >-',
+    '            branchleft_erasure_waiting_last_success_timestamp_seconds is written on ops1 by',
+    '            the erasure-late reader after each good read, every five minutes. This rule holds',
+    '            while that time is older than 30 minutes or is absent, for ten minutes. The',
+    '            count of erasures still to carry out is then unknown, not zero. Warning, never',
+    '            page. On ops1, read journalctl -u branchleft-erasure-late-textfile.service and',
+    '            systemctl list-timers branchleft-erasure-late-textfile.timer.',
     '',
     // See render.comments.md, block 39.
     '      - alert: BinlogPullGap',

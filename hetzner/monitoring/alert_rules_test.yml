@@ -4046,3 +4046,92 @@ tests:
             exp_annotations:
               summary: "The storage gateway's port is open beyond the private network, or its host has a public address."
               description: "The gateway must answer on the private network only. The probe reads the host's sockets and addresses: a gateway port listening on any address but the private one, an answer on a global address of the host, or any global address on the host at all. Close the port or remove the address first, then look for how it opened."
+  # The erasure warnings (render.ts, ErasureRequestLate and ErasureWaitingStale). Both hold only while the
+  # switch metric reads 1, so a switch off fires neither. The count and the oldest moment come from the
+  # erasure_late_textfile reader on ops1, which writes nothing on a failed read.
+  #
+  # Oldest request made at 1000s. Twenty-one days is 1814400s, so the rule holds from 1815400s on, for five
+  # minutes: silent at 1815000s, fires at 1816000s.
+  - interval: 1m
+    input_series:
+      - series: 'branchleft_erasure_oldest_requested_timestamp_seconds{host="ops1"}'
+        values: '1000x30300'
+      - series: 'branchleft_erasure_late_switch{host="ops1"}'
+        values: '1x30300'
+    alert_rule_test:
+      - eval_time: 1815000s
+        alertname: ErasureRequestLate
+        exp_alerts: []
+      - eval_time: 1816000s
+        alertname: ErasureRequestLate
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              host: ops1
+
+  # Switch off (no switch series): the same old request fires nothing.
+  - interval: 1m
+    input_series:
+      - series: 'branchleft_erasure_oldest_requested_timestamp_seconds{host="ops1"}'
+        values: '1000x30300'
+    alert_rule_test:
+      - eval_time: 1816000s
+        alertname: ErasureRequestLate
+        exp_alerts: []
+
+  # Nothing waits (no oldest series, the count is zero): silent with the switch on.
+  - interval: 1m
+    input_series:
+      - series: 'branchleft_erasure_late_switch{host="ops1"}'
+        values: '1x30300'
+      - series: 'branchleft_erasure_waiting{host="ops1"}'
+        values: '0x30300'
+    alert_rule_test:
+      - eval_time: 1816000s
+        alertname: ErasureRequestLate
+        exp_alerts: []
+
+  # A read from 1000s, fresh at 2000s (age 1000s, under 1800s): silent. Stale at 3000s (age 2000s): fires
+  # only after ten minutes of it, so at 3000s it is still pending, and at 3600s it fires.
+  - interval: 1m
+    input_series:
+      - series: 'branchleft_erasure_waiting_last_success_timestamp_seconds{host="ops1"}'
+        values: '1000x60'
+      - series: 'branchleft_erasure_late_switch{host="ops1"}'
+        values: '1x70'
+    alert_rule_test:
+      - eval_time: 2000s
+        alertname: ErasureWaitingStale
+        exp_alerts: []
+      - eval_time: 3000s
+        alertname: ErasureWaitingStale
+        exp_alerts: []
+      - eval_time: 3600s
+        alertname: ErasureWaitingStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              host: ops1
+
+  # No read has ever been written, the switch is on: absent counts as stale, after ten minutes.
+  - interval: 1m
+    input_series:
+      - series: 'branchleft_erasure_late_switch{host="ops1"}'
+        values: '1x40'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ErasureWaitingStale
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: ErasureWaitingStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+
+  # Switch off and no read at all: the missing-number warning stays silent.
+  - interval: 1m
+    input_series: []
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: ErasureWaitingStale
+        exp_alerts: []

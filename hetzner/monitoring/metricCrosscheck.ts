@@ -288,6 +288,15 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
     "the control_plane_backup Ansible role's program (branchleft_control_plane_backup.py mark-failed), a textfile gauge on ops1",
   control_plane_backup_enabled:
     "the control_plane_backup Ansible role's timer task (tasks/main.yml), a textfile gauge on ops1 written at every apply",
+  // The erasure count, written on ops1 by the erasure_late_textfile Ansible role's program, and its switch file.
+  branchleft_erasure_waiting:
+    "the erasure_late_textfile Ansible role's program (branchleft_erasure_late_textfile.py), a textfile gauge on ops1",
+  branchleft_erasure_oldest_requested_timestamp_seconds:
+    "the erasure_late_textfile Ansible role's program (branchleft_erasure_late_textfile.py), a textfile gauge on ops1, present only while a request waits",
+  branchleft_erasure_waiting_last_success_timestamp_seconds:
+    "the erasure_late_textfile Ansible role's program (branchleft_erasure_late_textfile.py), a textfile gauge on ops1",
+  branchleft_erasure_late_switch:
+    "the erasure_late_textfile Ansible role's switch file (tasks/main.yml), a textfile gauge on ops1 present only while the switch is on",
   // The binary-log pull's textfile gauges, written on ops1 by the program the binlog_pull Ansible
   // role installs (ansible/roles/binlog_pull/files): the success time and the counts the gap rule
   // reads. The program lives outside this directory, so a unit test in the role pins these names to
