@@ -26,7 +26,10 @@
 - name: Refuse the picture check on without the safety service's socket path
   ansible.builtin.assert:
     that:
-      - not (storage_gateway_picture_check | bool) or (storage_gateway_safety_socket is string and storage_gateway_safety_socket is match('^/[A-Za-z0-9._/-]+\Z'))
+      - >-
+        not (storage_gateway_picture_check | bool)
+        or (storage_gateway_safety_socket is string
+            and storage_gateway_safety_socket is match('^/[A-Za-z0-9._/-]+\Z'))
     quiet: true
     fail_msg: >-
       storage_gateway_picture_check needs storage_gateway_safety_socket: the absolute path of the
