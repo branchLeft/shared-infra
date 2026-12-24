@@ -417,6 +417,48 @@
     follow: false
   when: mail_collector_account_present
 
+# --- The drain tokens. Made before anything below may start the collector, whether or not it is
+# switched on or held, so a started collector always finds its token. The folder is looked at
+# without following a link, as the descriptor directory is; each file is made by the drain_token
+# module, which never replaces a file it finds and never shows a value.
+- name: Look at the drain token directory
+  ansible.builtin.stat:
+    path: '{{ mail_collector_drain_token_dir }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: mail_collector_drain_token_dir_stat
+
+- name: Require the drain token directory to be a directory, never a link
+  ansible.builtin.assert:
+    that:
+      - not mail_collector_drain_token_dir_stat.stat.exists or mail_collector_drain_token_dir_stat.stat.isdir
+    quiet: true
+    fail_msg: The drain token directory is a link or is not a directory. The role does not follow it or change it.
+
+- name: Make the drain token directory, root's and readable
+  ansible.builtin.file:
+    path: '{{ mail_collector_drain_token_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+    follow: false
+
+- name: Make the drain token of each listed host, once, and never replace one
+  drain_token:
+    path: '{{ mail_collector_drain_token_dir }}/{{ item }}'
+    owner_uid: '{{ mail_collector_uid | int }}'
+    owner_gid: '{{ mail_collector_gid | int }}'
+    mode: '{{ mail_collector_drain_token_mode | int(base=8) }}'
+  loop: '{{ mail_collector_drain_token_hosts }}'
+  loop_control:
+    label: '{{ item }}'
+  no_log: true
+  diff: false
+  when: mail_collector_account_present
+
 # --- The environment files. Public values only, written whole.
 - name: Write the collector's settings when the collector is meant to run
   ansible.builtin.template:

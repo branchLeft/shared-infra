@@ -3,8 +3,8 @@
 # own settings from collector.env (public values) and credentials.env (the owner's file).
 #
 # It only dials: out to each host's drain surface and out to the sending target. Nothing here
-# publishes a port. Only the descriptor directory is mounted, read-only, and the state directory,
-# read-write; the container's own filesystem is read-only. The unit does not start (a condition,
+# publishes a port. The descriptor directory and the drain token directory are mounted read-only,
+# and the state directory read-write; the container's own filesystem is read-only. The unit does not start (a condition,
 # not a failure) until the public settings exist, the descriptor directory holds a file and the
 # credentials file has been placed.
 #
@@ -28,7 +28,7 @@ Type=simple
 EnvironmentFile=/etc/branchleft/mail-collector/unit.env
 Environment=DOCKER_CONFIG=/etc/branchleft/registry/docker
 ExecStartPre=-/usr/bin/docker rm --force mail-collector
-ExecStart=/usr/bin/docker run --rm --name mail-collector --user ${MAIL_COLLECTOR_USER} --read-only --tmpfs /tmp:rw,noexec,nosuid,size=16m --cap-drop ALL --security-opt no-new-privileges --volume /etc/branchleft/mail-collector/descriptors:/descriptors:ro --volume /var/lib/branchleft/mail-collector:/state:rw --env-file /etc/branchleft/mail-collector/collector.env --env-file /etc/branchleft/mail-collector/credentials.env ${MAIL_COLLECTOR_IMAGE}
+ExecStart=/usr/bin/docker run --rm --name mail-collector --user ${MAIL_COLLECTOR_USER} --read-only --tmpfs /tmp:rw,noexec,nosuid,size=16m --cap-drop ALL --security-opt no-new-privileges --volume /etc/branchleft/mail-collector/descriptors:/descriptors:ro --volume /etc/branchleft/mail-collector/drain-tokens:/drain-tokens:ro --volume /var/lib/branchleft/mail-collector:/state:rw --env-file /etc/branchleft/mail-collector/collector.env --env-file /etc/branchleft/mail-collector/credentials.env ${MAIL_COLLECTOR_IMAGE}
 ExecStop=/usr/bin/docker stop --time 45 mail-collector
 Restart=always
 RestartSec=10

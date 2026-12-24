@@ -247,8 +247,20 @@ no drain token:
 | `COLLECTOR_HEARTBEAT_URL` | The dead-man's switch URL (from the sealed file)      |
 
 No host is listed before the collector can run on this file. That needs a descriptor directory with
-one token per host, and a collector image pinned to read that directory. Until both exist, no
-collector can run on this file. A demo host, which is asked with the shared token, is not served by it.
+one token per host, and a collector image pinned to read that directory. A demo host, which is asked
+with the shared token, is not served by it.
+
+## The drain tokens
+
+The role makes them; nobody places one by hand. For each host in `mail_collector_drain_token_hosts`
+(`vars/main.yml`, today `appt1`) it makes `/etc/branchleft/mail-collector/drain-tokens/<slug>` once:
+32 random bytes written as 64 lower-case hex characters with no line end, owned by the collector's
+account, mode `0400`. The folder is root's, `0755`, and is mounted read-only at `/drain-tokens` in the
+container, with `COLLECTOR_DRAIN_TOKEN_DIR` naming it. The module `library/drain_token.py` never replaces
+a file it finds: a good file is kept, and a bad one is refused by its path and reason, with no value
+shown. The token is made before the collector may start, whether or not it is on or held. Making one
+starts and restarts nothing; the unit file's change, which this delivery carries, restarts a collector
+that may run, once.
 
 The unit passes the file to the container with `--env-file`, read by the Docker client as root; it is
 never mounted, and its path is the only thing in the unit that names it.
