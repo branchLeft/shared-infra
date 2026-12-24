@@ -22,8 +22,9 @@
       - '{{ scenario_keys_dir }}'
       - '{{ scenario_state_dir }}'
       - '{{ scenario_unit }}'
-    # The arguments and the environment of the trigger (pull_trigger.py, PlaybookRunner). The one
-    # addition: the disk of a CI runner is often above the limit node_exporter holds a host to.
+    # The arguments and the environment of the trigger (pull_trigger.py, PlaybookRunner). Two
+    # additions: the disk of a CI runner is often above the limit node_exporter holds a host to, and
+    # COLUMNS keeps a long message on one line for the tasks that read it.
     storage_gateway_test_command:
       - /usr/local/bin/ansible-playbook
       - -i
@@ -43,12 +44,17 @@
       ANSIBLE_NOCOLOR: '1'
       ANSIBLE_FORCE_COLOR: '0'
       ANSIBLE_RETRY_FILES_ENABLED: '0'
+      PYTHONUNBUFFERED: '1'
       COLUMNS: '10000'
     # The two rules by which the plan job withholds a host's plan from the approver, copied from
     # ansible/checks/test_plan_output_size.py and ansible/checks/test_plan_diff_scan.py.
     storage_gateway_test_plan_limit: 350000
     storage_gateway_test_secret_like: >-
       (?i)(passw(or)?d|passphrase|secret|token|api[_-]?key|private[_-]?key|credential)[A-Za-z0-9_.-]*"?\s*[:=]\s*"?[^\s"]{4,}
+    # The trigger writes both streams of the plan into one log, so both are read.
+    storage_gateway_test_shown: '{{ storage_gateway_test_run.stdout_lines + storage_gateway_test_run.stderr_lines }}'
+    storage_gateway_test_shown_size: '{{ (storage_gateway_test_run.stdout | length) + (storage_gateway_test_run.stderr | length) }}'
+    storage_gateway_test_shown_secrets: "{{ storage_gateway_test_shown | select('search', storage_gateway_test_secret_like) | list | length }}"
   tasks:
     - name: Look at what the host holds before anything runs
       ansible.builtin.stat:
@@ -152,8 +158,8 @@
     - name: Say how the plan ended
       ansible.builtin.debug:
         msg: >-
-          {{ ['exit ' ~ storage_gateway_test_run.rc, 'bytes ' ~ (storage_gateway_test_run.stdout | length),
-          'lines that read like a secret: ' ~ (storage_gateway_test_run.stdout_lines | select('search', storage_gateway_test_secret_like) | list | length)]
+          {{ ['exit ' ~ storage_gateway_test_run.rc, 'bytes ' ~ storage_gateway_test_shown_size,
+          'lines that read like a secret: ' ~ storage_gateway_test_shown_secrets]
           + (storage_gateway_test_run.stdout_lines | select('search', 'storage_gateway: not on this host yet|^localhost +:|^fatal:|^failed:|ERROR') | list)
           + (storage_gateway_test_run.stderr_lines | select('search', 'ERROR') | list) }}
 
@@ -174,8 +180,8 @@
     - name: Require a plan the approver is shown
       ansible.builtin.assert:
         that:
-          - storage_gateway_test_run.stdout | length < storage_gateway_test_plan_limit
-          - storage_gateway_test_run.stdout_lines | select('search', storage_gateway_test_secret_like) | list | length == 0
+          - storage_gateway_test_shown_size | int < storage_gateway_test_plan_limit
+          - storage_gateway_test_shown_secrets | int == 0
         quiet: true
         fail_msg: The plan is too long or holds a line that reads like a secret, so the plan job would withhold it.
 

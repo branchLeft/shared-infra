@@ -7,8 +7,11 @@
   hosts: all
   gather_facts: false
   tasks:
-    # The packages of the server's image and of its first boot (hetzner-host/cloudInit.ts). iproute2
-    # is also what gives the loopback its address below. The index is refreshed as the first boot does.
+    # micros1 was made by hand, so its first boot is the server's image and the bootstrap block of
+    # hetzner/tenants/RUNBOOK-adopt-console-servers.md. That block installs ca-certificates, curl
+    # and gnupg and refreshes the index. The others are taken to come with the image: acl is not
+    # installed by any role or runbook, and a host without it is refused by deploy_tooling. iproute2
+    # is also what gives the loopback its address below.
     - name: Install the packages the server's image and its first boot bring
       ansible.builtin.apt:
         name:
