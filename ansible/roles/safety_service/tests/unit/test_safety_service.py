@@ -53,7 +53,7 @@ ALLOWED_PREFIXES = (
     "/etc/branchleft/arachnid",
     "/var/lib/branchleft/safety-service",
     "/etc/systemd/system/content-safety.service",
-    # The local answer's own paths (workspace#6094): the gauge folder the service writes, and the
+    # The local answer's own paths: the gauge folder the service writes, and the
     # mount unit of the answer folder, which the role writes only while its switch is on.
     "/var/lib/branchleft/safety-exporter",
     "/etc/systemd/system/run-safety\\x2danswer.mount",

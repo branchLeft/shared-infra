@@ -1,5 +1,5 @@
 # The content-safety service with the local answer on, run as a container by the safety_service role
-# (workspace#6094). Installed in place of content-safety.service only while the role's local-answer
+#. Installed in place of content-safety.service only while the role's local-answer
 # switch is on; the two files install under the same unit name, so only one unit is ever in place.
 #
 # The service dials the hash source and listens on one Unix socket in the answer folder, which only the

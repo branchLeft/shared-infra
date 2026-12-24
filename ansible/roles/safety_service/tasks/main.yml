@@ -39,7 +39,7 @@
 
 # The pin is the service's check of the host's certificate, so an entry without one is refused by
 # name before anything is written. The message names the entry by its number, never the value.
-# The local answer (workspace#6094): on, the service answers the storage gateway and dials the hash
+# The local answer: on, the service answers the storage gateway and dials the hash
 # source only, so it needs the origin, its own image, and no host listed (a listed host would be dialled).
 - name: Refuse the local answer's switch, image and estate unless they have the right shape
   ansible.builtin.assert:

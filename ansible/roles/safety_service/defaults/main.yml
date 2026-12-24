@@ -8,7 +8,7 @@
 safety_service_image: ghcr.io/branchleft/content-safety@sha256:306cb9b35751a65de78d14ac2fd6076431270a5371d6c544e94549e4991f4b98
 safety_service_arachnid_base_url: ''
 safety_service_hosts: []
-# The local answer (workspace#6094): the storage gateway on this host asks this service over a local
+# The local answer: the storage gateway on this host asks this service over a local
 # socket, and the service dials the hash source only. Off by default: with it off the service runs as
 # it did, and the rendered configuration, environment and unit are the ones it had before.
 safety_service_local_answer_enabled: false
