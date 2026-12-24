@@ -275,8 +275,8 @@ CODE_INJECTION_NAMES: Final = (
     "hostSettings__settingsOverrides__codeinjection_foot",
     "hostSettings__settingsOverrides__codeinjection_head",
 )
-# The only values the controller sends the switches: the client-side error reporting off, and the two
-# third-party integrations off. Any other value, or a secret reference, is refused by name.
+# The only values the controller sends the switches: error reporting off, and the two third-party
+# integrations off. Any other value, or a secret reference, is refused by name.
 SWITCH_VALUES: Final = {
     "client_sentry__disabled": "true",
     "hostSettings__settingsOverrides__firstpromoter": "false",

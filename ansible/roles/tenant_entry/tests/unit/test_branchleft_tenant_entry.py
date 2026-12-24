@@ -2679,7 +2679,7 @@ class PlatformContractTests(EntryTestCase):
         # A maximal request: every name the platform produces at once, which the cap must admit.
         names = contract_names()
         self.assertEqual(len(names), entry.MAX_ENVIRONMENT)
-        values = {name: "v" for name in names}
+        values: dict[str, object] = {name: "v" for name in names}
         # The script settings take their only allowed values: empty code injection and the site's
         # own widget addresses. Every other name takes the placeholder.
         values["url"] = SITE_ADDRESS
@@ -4474,7 +4474,8 @@ class RestackKeepsInstalledTests(EntryTestCase):
             (code, err),
             (
                 entry.EXIT_REFUSED,
-                "refused: field-environment\nsettings: hostSettings__settingsOverrides__transistor\n",
+                "refused: field-environment\n"
+                "settings: hostSettings__settingsOverrides__transistor\n",
             ),
         )
         self.assertEqual(self.compose.read_bytes(), before)
