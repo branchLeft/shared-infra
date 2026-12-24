@@ -1696,6 +1696,21 @@ def _journal_ident(ident: str, lines: int) -> Run:
 DEPLOY_IDENT: Final = "branchleft-deploy"
 DEPLOY_ENTRIES: Final = 20
 JOURNAL_DEPLOY_SINCE: Final = "--since=-14d"
+# The owner step's own success line in the entry journal, over 30 days. At most OWNER_ENTRY_LINES
+# lines are read: a read that fills the bound does not reach the window's start, so it answers
+# `beyond-reach`, never a zero.
+JOURNAL_OWNER_SINCE: Final = "--since=-30d"
+OWNER_ENTRY_LINES: Final = 500
+_OWNER_DONE: Final = re.compile(r"\bverb=owner\b.*\bresult=done\b")
+
+
+def _journal_owner() -> Run:
+    return Run(
+        (
+            JOURNALCTL, "-t", "branchleft-tenant-entry", "-n", str(OWNER_ENTRY_LINES), "--no-pager",
+            "-o", "short-iso", JOURNAL_OWNER_SINCE,
+        )
+    )  # fmt: skip
 
 
 def _journal_deploy() -> Run:
@@ -1829,6 +1844,7 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
         Fact("tenant-ids"),
         Fact("run-state"),
         Run(PORTAL_DB_ARGV),
+        _journal_owner(),
     ),
     # The newest stored portal copy's age and the backup's last results, from the metric files the
     # backup program writes on ops1 (`FACT_FILES["backup-status"]`). One named read, no command.
@@ -1922,7 +1938,7 @@ _SYSTEMCTL_FLAGS: Final[frozenset[str]] = frozenset(
     }
 )
 _JOURNAL_FLAGS: Final[frozenset[str]] = frozenset(
-    {"--no-pager", "-o", "short-iso", JOURNAL_DEPLOY_SINCE}
+    {"--no-pager", "-o", "short-iso", JOURNAL_DEPLOY_SINCE, JOURNAL_OWNER_SINCE}
 )
 
 
@@ -2778,6 +2794,8 @@ _STEP_STATE_OF: Final[Mapping[str, str]] = {
 }
 # A count, or the word `unreadable` for a read that failed (never a zero for it).
 _COUNT_OR_UNREADABLE: Final = re.compile(r"\d{1,9}|unreadable")
+_COUNT_OR_BEYOND_OR_UNREADABLE: Final = re.compile(r"\d{1,9}|beyond-reach|unreadable")
+_TS_OR_UNREADABLE: Final = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z|none|unreadable")
 _RUN_STATE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "run_state_status": _enum(*READ_STATUS),
     "run_state_lines": _INT,
@@ -2824,7 +2842,6 @@ _PORTAL_BILLING_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "portal_billing_status": _enum("read", "unreadable"),
     "portal_billing_migration_recorded": _BOOL,
     "portal_billing_rows": _INT,
-    "portal_erasure_requests_unapproved": _INT,
     "portal_cleanup_would_act": _enum("none", "some", "unreadable"),
 }
 
@@ -3494,6 +3511,8 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             # The owner verb's result lines, one per line by position (the last 20), dated, each
             # with the fixed word that says why it failed or was refused (`none` when it was done).
             "entry_owner_lines": _INT,
+            "owner_created_lines": _COUNT_OR_BEYOND_OR_UNREADABLE,
+            "owner_created_newest": _TS_OR_UNREADABLE,
             "entry_owner_#_at": _TS,
             "entry_owner_#_result": _enum(*ENTRY_RESULTS),
             "entry_owner_#_reason": _enum(*ENTRY_REASON_WORDS, "none", OTHER),
@@ -6530,6 +6549,23 @@ def _owner_lines(out: Out, raw: Raw) -> None:
         out.put(f"entry_owner_{index}_reason", reason)
 
 
+def _owner_created(out: Out, raw: Raw) -> None:
+    """The owner step's success lines (`verb=owner ... result=done`) in the 30-day window: their
+    count, the newest one's UTC time. `beyond-reach` when the read filled its bound, `unreadable`
+    when the read failed; never a line, slug or name."""
+    if raw.code != 0:
+        out.put("owner_created_lines", "unreadable")
+        out.put("owner_created_newest", "unreadable")
+        return
+    entries = _journal_entries(raw)
+    done = [moment for moment, text in entries if _OWNER_DONE.search(text)]
+    out.put(
+        "owner_created_lines",
+        "beyond-reach" if len(entries) >= OWNER_ENTRY_LINES else len(done),
+    )
+    out.put("owner_created_newest", max(done).strftime("%Y-%m-%dT%H:%M:%SZ") if done else "none")
+
+
 def _db_entry_results(out: Out, raw: Raw) -> None:
     """Count the database host entry point's outcomes: never a database name or a reason."""
     words = [m[1] for _, text in _journal_entries(raw) if (m := _DB_ENTRY_RESULT.search(text))]
@@ -7065,7 +7101,6 @@ def fmt_portal_billing(out: Out, results: Sequence[Raw]) -> None:
     # it is. Which rule the clean-up would apply is read in the admin portal, by the owner.
     counts = (int(overdue), int(requests), int(lapsed))
     out.put("portal_cleanup_would_act", "none" if not any(counts) else "some")
-    out.put("portal_erasure_requests_unapproved", unapproved)
 
 
 def fmt_portal_documents(out: Out, results: Sequence[Raw]) -> None:
@@ -7543,7 +7578,7 @@ def fmt_demo_egress_chain(out: Out, results: Sequence[Raw]) -> None:
 
 def fmt_controller_pass(out: Out, results: Sequence[Raw]) -> None:
     """The controller's runs by position and the counts of each journal that shows its pass."""
-    unit, relay, entry, db_entry, ssh, tenant_ids, run_state, portal_db = results
+    unit, relay, entry, db_entry, ssh, tenant_ids, run_state, portal_db, owner_window = results
     _tenant_ids(out, tenant_ids)
     _run_state(out, run_state, Raw(0, tenant_ids.lines[:2]))
     _controller(out, unit, run_state)
@@ -7551,6 +7586,7 @@ def fmt_controller_pass(out: Out, results: Sequence[Raw]) -> None:
     _entry_results(out, entry)
     _attested_lines(out, entry)
     _owner_lines(out, entry)
+    _owner_created(out, owner_window)
     _db_entry_results(out, db_entry)
     _journal(out, "journal_controller", unit)
     _journal(out, "journal_relay", relay)

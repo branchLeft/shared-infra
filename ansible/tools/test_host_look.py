@@ -8093,8 +8093,7 @@ class PortalNewReadsTests(unittest.TestCase):
             "portal_billing_status: read\n"
             "portal_billing_migration_recorded: true\n"
             "portal_billing_rows: 3\n"
-            "portal_cleanup_would_act: some\n"
-            "portal_erasure_requests_unapproved: 4\n",
+            "portal_cleanup_would_act: some\n",
         )
 
     def test_billing_says_none_only_when_all_three_counts_are_zero(self) -> None:
@@ -10171,6 +10170,42 @@ class SiteTestReadingsTests(unittest.TestCase):
         out = look.Out(look.SCHEMAS["controller-pass"])
         look._attested_lines(out, look.Raw(1, ()))
         self.assertIn("entry_attested_verified_lines: unreadable\n", out.text())
+
+    def test_the_owner_lines_are_counted_with_the_newest_time_and_no_line_is_printed(self) -> None:
+        done = (
+            "2026-12-04T13:50:00+0000 app-t1 branchleft-tenant-entry[9]: "
+            "verb=owner slug=zz9 result=done"
+        )
+        failed = (
+            "2026-12-04T13:52:00+0000 app-t1 branchleft-tenant-entry[9]: "
+            "verb=owner slug=zz9 result=failed step=owner"
+        )
+        out = look.Out(look.SCHEMAS["controller-pass"])
+        look._owner_created(out, look.Raw(0, (done, failed)))
+        text = out.text()
+        self.assertIn("owner_created_lines: 1\n", text)
+        self.assertIn("owner_created_newest: 2026-12-04T13:50:00Z\n", text)
+        self.assertNotIn("zz9", text)
+
+    def test_zero_owner_lines_and_an_unreadable_journal_are_different_answers(self) -> None:
+        out = look.Out(look.SCHEMAS["controller-pass"])
+        look._owner_created(out, look.Raw(0, ("-- No entries --",)))
+        self.assertIn("owner_created_lines: 0\n", out.text())
+        self.assertIn("owner_created_newest: none\n", out.text())
+        out = look.Out(look.SCHEMAS["controller-pass"])
+        look._owner_created(out, look.Raw(1, ()))
+        self.assertIn("owner_created_lines: unreadable\n", out.text())
+        self.assertIn("owner_created_newest: unreadable\n", out.text())
+
+    def test_a_full_read_says_the_journal_is_beyond_reach_not_zero(self) -> None:
+        line = (
+            "2026-12-04T13:50:00+0000 app-t1 branchleft-tenant-entry[9]: "
+            "verb=start slug=zz9 result=done"
+        )
+        out = look.Out(look.SCHEMAS["controller-pass"])
+        look._owner_created(out, look.Raw(0, (line,) * look.OWNER_ENTRY_LINES))
+        self.assertIn("owner_created_lines: beyond-reach\n", out.text())
+        self.assertNotIn("owner_created_lines: 0\n", out.text())
 
 
 # Made-up keys only: the same shape as an ed25519 public key, never a real one.
