@@ -75,6 +75,22 @@
       The pinned image {{ demo1_edge_image }} is not loaded on this host under its digest. The role
       never pulls: the release carries the pinned image to the host. Nothing was written to this host.
 
+- name: Read the front door's pin file, which the unit starts its image from
+  ansible.builtin.slurp:
+    src: '{{ demo1_edge_pin_file }}'
+  register: demo1_edge_pin_raw
+  no_log: true
+  check_mode: false
+
+- name: Refuse a pin file that does not name the image this role judged
+  ansible.builtin.assert:
+    that:
+      - (demo1_edge_pin_raw.content | b64decode | trim) == 'DEMO_EDGE_IMAGE=' ~ demo1_edge_image
+    quiet: true
+    fail_msg: >-
+      {{ demo1_edge_pin_file }} does not hold DEMO_EDGE_IMAGE={{ demo1_edge_image }}, the image judged here,
+      so the unit would start a different one. Nothing was written to this host.
+
 - name: Refuse the switch without the release's provision directory
   ansible.builtin.assert:
     that:

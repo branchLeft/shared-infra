@@ -4,7 +4,9 @@
 # The role's own switch. False writes nothing to demo1; true runs the checks and writes the unit.
 demo1_edge_enabled: false
 
-# The demo edge image, as name@sha256:<64 lower-case hex digits>. It takes the first signed digest
+# The demo edge image, as name@sha256:<64 lower-case hex digits>, named as the front door's pin file names it
+# (branchleft/demo-edge@sha256:...). The unit starts ${DEMO_EDGE_IMAGE} from that pin file, and this role judges the
+# same image, so the pin file must hold exactly DEMO_EDGE_IMAGE=<this value>. It takes the signed digest
 # that demo-edge-image.yml on main publishes (its attested push, pinned in one change). Empty means
 # off: the role refuses the switch while this is empty, and writes nothing.
 demo1_edge_image: ''

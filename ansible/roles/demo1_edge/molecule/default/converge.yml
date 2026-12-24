@@ -6,7 +6,7 @@
   hosts: all
   gather_facts: false
   vars:
-    pin: 'demo-edge@sha256:3333333333333333333333333333333333333333333333333333333333333333'
+    pin: 'branchleft/demo-edge@sha256:3333333333333333333333333333333333333333333333333333333333333333'
     demo1_build_release_provision_dir: /var/lib/fake-provision
     demo1_build_edge_slots: []
   tasks:
@@ -56,6 +56,14 @@
             group: '65532'
             mode: '0640'
           check_mode: false
+        - name: Place the front door's pin file, which names the judged image
+          ansible.builtin.copy:
+            content: 'DEMO_EDGE_IMAGE=branchleft/demo-edge@sha256:3333333333333333333333333333333333333333333333333333333333333333'
+            dest: /etc/branchleft/demo-edge.image.env
+            owner: root
+            group: root
+            mode: '0644'
+          check_mode: false
         - name: Load the image on the stand-in (a fixed content, so a second run changes nothing)
           ansible.builtin.copy:
             content: 'loaded'
@@ -96,7 +104,7 @@
                 tls internal
                 respond "test" 200
               }
-            dest: /var/lib/branchleft/demo-candidates/Caddyfile
+            dest: /var/lib/branchleft/demo-candidates/front-door.Caddyfile
             owner: root
             group: root
             mode: '0600'

@@ -53,6 +53,17 @@ class SwitchDefaultsTests(unittest.TestCase):
         self.assertEqual(options["demo1_edge_private"]["type"], "bool")
         self.assertIs(options["demo1_edge_private"]["default"], False)
 
+    def test_the_image_pattern_takes_the_pin_file_name(self) -> None:
+        constants = load(ROLE / "vars" / "main.yml")
+        import re
+        pattern = constants["demo1_edge_pin_pattern"]
+        self.assertIsNotNone(re.match(pattern, "branchleft/demo-edge@sha256:" + "0" * 64))
+        self.assertIsNone(re.match(pattern, "Demo-Edge@sha256:" + "0" * 64))
+
+    def test_the_candidate_is_the_front_doors(self) -> None:
+        constants = load(ROLE / "vars" / "main.yml")
+        self.assertEqual(constants["demo1_edge_candidate"], "/var/lib/branchleft/demo-candidates/front-door.Caddyfile")
+
     def test_the_slot_limit_is_two(self) -> None:
         constants = load(ROLE / "vars" / "main.yml")
         self.assertEqual(constants["demo1_edge_private_max_slots"], 2)
@@ -123,6 +134,11 @@ class OpeningTests(unittest.TestCase):
         own = next(t for t in self.open_tasks if "ansible.builtin.set_fact" in t and "demo1_edge_own_trial_args" in t["ansible.builtin.set_fact"])
         self.assertIn("--own-trial-only", own["ansible.builtin.set_fact"]["demo1_edge_own_trial_args"])
         self.assertIn("['none']", own["ansible.builtin.set_fact"]["demo1_edge_own_trial_args"])
+
+    def test_the_judged_image_must_be_the_one_the_pin_file_names(self) -> None:
+        text = text_of("_open.yml")
+        self.assertIn("demo1_edge_pin_file", text)
+        self.assertIn("'DEMO_EDGE_IMAGE=' ~ demo1_edge_image", text)
 
     def test_go_live_refusal_stops_the_apply_with_its_own_message(self) -> None:
         refusal = [t for t in self.open_tasks if "ansible.builtin.fail" in t]
