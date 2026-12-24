@@ -678,6 +678,209 @@ class TasksTest(unittest.TestCase):
         self.assertNotIn("volume", json.dumps(role_vars()).lower())
 
 
+def tls_tasks() -> list[dict[str, object]]:
+    """Return the tasks of the file that makes the role's certificate authority and server pair."""
+    return tasks("_tls.yml")
+
+
+def tls_task(name: str) -> dict[str, object]:
+    """Return the one task of the TLS file with this name."""
+    found = [task for task in tls_tasks() if task["name"] == name]
+    assert len(found) == 1, name  # noqa: S101 - a test helper
+    return found[0]
+
+
+def body(task: Mapping[str, object]) -> dict[str, object]:
+    """Return the arguments of a task's module: the one key with a dotted module name."""
+    key = next(k for k in task if "." in str(k))
+    return cast("dict[str, object]", task[key])
+
+
+CHANGING_TLS_MODULES = {"file", "openssl_privatekey", "openssl_csr_pipe", "x509_certificate"}
+KEY_TLS_MODULES = {"openssl_privatekey", "openssl_csr_pipe", "x509_certificate"}
+N_CA_RENEW = "Refuse a certificate authority with under 365 days left"
+N_OWN = "Note whether this role makes the authority and the server pair"
+N_SERVER_RENEW = "Note whether the server's certificate needs issuing"
+N_CA_DIR = "Make the certificate authority's directory, closed to everyone but root"
+N_CA_KEY = "Make the certificate authority's private key, once"
+N_CA_REQ = "Make the certificate authority's request in memory"
+N_CA_CERT = "Issue the certificate authority's self-signed certificate"
+N_SERVER_KEY = "Make the server's private key, once"
+N_SERVER_REQ = "Make the server's certificate request in memory"
+N_SERVER_CERT = "Issue the server's certificate from the authority"
+
+
+class TlsTest(unittest.TestCase):
+    """The role's own certificate authority and server pair, and the guards around them."""
+
+    def test_the_file_is_included_just_before_the_five_files_are_looked_at(self) -> None:
+        main = tasks()
+        index = next(
+            i for i, t in enumerate(main) if t.get("ansible.builtin.include_tasks") == "_tls.yml"
+        )
+        looked = next(
+            i
+            for i, t in enumerate(main)
+            if t.get("name") == "Look at the five files the owner places"
+        )
+        self.assertEqual(index + 1, looked)
+        self.assertEqual(main[index].get("when"), "storage_gateway_account_present")
+
+    def test_the_authority_directory_is_root_only_and_closed_to_everyone_else(self) -> None:
+        made = body(tls_task(N_CA_DIR))
+        self.assertEqual(made["state"], "directory")
+        self.assertEqual(made["path"], "{{ storage_gateway_tls_ca_dir }}")
+        self.assertEqual((made["owner"], made["group"], made["mode"]), ("root", "root", "0700"))
+
+    def test_the_authority_key_is_root_only_0400_and_never_regenerated(self) -> None:
+        made = body(tls_task(N_CA_KEY))
+        self.assertEqual(made["path"], "{{ storage_gateway_tls_ca_key_file }}")
+        self.assertEqual(made["type"], "ECC")
+        self.assertEqual(made["curve"], "secp256r1")
+        self.assertEqual((made["owner"], made["group"], made["mode"]), ("root", "root", "0400"))
+        self.assertEqual(made["regenerate"], "never")
+
+    def test_the_authority_certificate_is_a_ca_with_no_path_below_it_and_key_signing_only(
+        self,
+    ) -> None:
+        request = body(tls_task(N_CA_REQ))
+        self.assertEqual(request["basic_constraints"], ["CA:TRUE", "pathlen:0"])
+        self.assertEqual(request["key_usage"], ["keyCertSign"])
+        issued = body(tls_task(N_CA_CERT))
+        self.assertEqual(issued["provider"], "selfsigned")
+        self.assertEqual(
+            issued["selfsigned_not_after"], "+{{ storage_gateway_tls_ca_validity_days }}d"
+        )
+        self.assertEqual(role_vars()["storage_gateway_tls_ca_validity_days"], 3650)
+
+    def test_the_server_key_is_the_accounts_0400_and_never_regenerated(self) -> None:
+        made = body(tls_task(N_SERVER_KEY))
+        self.assertEqual(made["path"], "{{ storage_gateway_tls_key_file }}")
+        self.assertEqual(made["curve"], "secp256r1")
+        self.assertEqual(
+            (made["owner"], made["group"], made["mode"]),
+            ("{{ storage_gateway_account }}", "{{ storage_gateway_account }}", "0400"),
+        )
+        self.assertEqual(made["regenerate"], "never")
+
+    def test_the_server_certificate_names_the_private_address_and_is_not_a_ca(self) -> None:
+        request = body(tls_task(N_SERVER_REQ))
+        self.assertEqual(request["subject_alt_name"], ["IP:{{ storage_gateway_private_address }}"])
+        self.assertEqual(request["basic_constraints"], ["CA:FALSE"])
+        self.assertEqual(request["key_usage"], ["digitalSignature"])
+        self.assertEqual(request["extended_key_usage"], ["serverAuth"])
+        issued = body(tls_task(N_SERVER_CERT))
+        self.assertEqual(issued["provider"], "ownca")
+        self.assertEqual(issued["ownca_path"], "{{ storage_gateway_tls_ca_cert_file }}")
+        self.assertEqual(issued["ownca_privatekey_path"], "{{ storage_gateway_tls_ca_key_file }}")
+        self.assertEqual(
+            issued["ownca_not_after"], "+{{ storage_gateway_tls_server_validity_days }}d"
+        )
+        self.assertEqual(role_vars()["storage_gateway_tls_server_validity_days"], 825)
+
+    def test_the_renewal_windows_are_90_days_for_the_server_and_365_for_the_authority(self) -> None:
+        self.assertEqual(role_vars()["storage_gateway_tls_server_renew_days"], 90)
+        self.assertEqual(role_vars()["storage_gateway_tls_ca_renew_days"], 365)
+        info = next(
+            t
+            for t in tls_tasks()
+            if "community.crypto.x509_certificate_info" in t
+            and body(t)["path"] == "{{ storage_gateway_tls_cert_file }}"
+        )
+        self.assertIn("{{ storage_gateway_tls_server_renew_days }}", json.dumps(info))
+
+    def test_the_server_certificate_is_renewed_from_the_same_key_and_restarts_the_gateway(
+        self,
+    ) -> None:
+        issued = tls_task(N_SERVER_CERT)
+        self.assertEqual(issued["notify"], "Restart the storage gateway")
+        self.assertEqual(body(issued)["csr_content"], "{{ storage_gateway_tls_server_csr.csr }}")
+        self.assertEqual(body(tls_task(N_SERVER_REQ))["privatekey_path"],
+                         "{{ storage_gateway_tls_key_file }}")  # fmt: skip
+
+    def test_the_authority_renewal_check_fails_before_any_key_is_touched(self) -> None:
+        names = [str(t["name"]) for t in tls_tasks()]
+        check = tls_task(N_CA_RENEW)
+        self.assertIn("storage_gateway[ca-renew]", str(body(check)["fail_msg"]))
+        first_key = names.index(N_CA_KEY)
+        self.assertLess(names.index(N_CA_RENEW), first_key)
+        for task in tls_tasks()[: names.index(N_CA_RENEW)]:
+            self.assertNotIn(TasksTest.module(task), CHANGING_TLS_MODULES)
+
+    def test_the_renewal_check_for_the_authority_is_a_window_of_365_days(self) -> None:
+        info = [
+            t
+            for t in tls_tasks()
+            if "community.crypto.x509_certificate_info" in t and "ca" in str(t["name"]).lower()
+        ]
+        self.assertTrue(info)
+        self.assertIn("{{ storage_gateway_tls_ca_renew_days }}", json.dumps(info[0]))
+
+    def test_a_pair_placed_by_hand_is_left_alone(self) -> None:
+        expression = str(body(tls_task(N_OWN))["storage_gateway_tls_own"])
+
+        def own(ca_key: bool, server_key: bool, server_cert: bool) -> bool:
+            overrides = {
+                "storage_gateway_tls_ca_key_stat": {"stat": {"exists": ca_key}},
+                "storage_gateway_tls_server_key_stat": {"stat": {"exists": server_key}},
+                "storage_gateway_tls_server_cert_stat": {"stat": {"exists": server_cert}},
+            }
+            return evaluate(expression, overrides).strip() == "True"
+
+        self.assertTrue(own(False, False, False))  # a fresh host: the role makes all of it
+        self.assertTrue(own(True, True, True))  # the role's own pair, with its authority
+        self.assertFalse(own(False, True, False))  # a key with no authority: placed by hand
+        self.assertFalse(own(False, False, True))  # a certificate with no authority: by hand
+
+    def test_every_change_in_the_tls_file_is_behind_the_hand_placed_guard(self) -> None:
+        for task in tls_tasks():
+            if TasksTest.module(task) in CHANGING_TLS_MODULES:
+                with self.subTest(task["name"]):
+                    self.assertIn("storage_gateway_tls_own", json.dumps(task.get("when", "")))
+
+    def test_every_task_that_handles_a_key_or_a_certificate_hides_it(self) -> None:
+        for task in tls_tasks():
+            module = TasksTest.module(task)
+            key_stat = module == "stat" and "_key_file" in json.dumps(body(task).get("path", ""))
+            if module in KEY_TLS_MODULES or key_stat:
+                with self.subTest(task["name"]):
+                    self.assertIs(task.get("no_log"), True)
+                    self.assertIs(task.get("diff"), False)
+
+    def test_the_stat_tasks_read_no_checksum(self) -> None:
+        for task in tls_tasks():
+            if TasksTest.module(task) == "stat":
+                with self.subTest(task["name"]):
+                    self.assertIs(body(task)["get_checksum"], False)
+
+    def test_the_request_task_reports_no_change_and_is_made_only_to_issue(self) -> None:
+        for name in (N_CA_REQ, N_SERVER_REQ):
+            with self.subTest(name):
+                task = tls_task(name)
+                self.assertIs(task["changed_when"], False)
+                self.assertIn("when", task)
+        when = json.dumps(tls_task(N_SERVER_REQ)["when"])
+        self.assertIn("storage_gateway_tls_issue_server", when)
+
+    def test_every_key_and_certificate_is_made_only_when_absent_or_due(self) -> None:
+        for name in (N_CA_KEY, N_CA_CERT, N_SERVER_KEY):
+            with self.subTest(name):
+                self.assertIn("exists", json.dumps(tls_task(name)["when"]))
+        when = json.dumps(tls_task(N_SERVER_CERT)["when"])
+        self.assertIn("storage_gateway_tls_issue_server", when)
+
+    def test_the_readme_no_longer_says_the_owner_places_the_tls_key_or_makes_no_certificate(
+        self,
+    ) -> None:
+        text = (ROLE / "README.md").read_text(encoding="utf-8")
+        self.assertNotIn("does not make the TLS certificate", text)
+        self.assertNotIn("the TLS key (the owner does", text)
+        self.assertNotIn("and the TLS key are made and placed by the owner", text)
+        self.assertIn("/etc/branchleft/storage-gateway-ca/ca.crt", text)
+        self.assertIn("90 days", text)
+        self.assertIn("365 days", text)
+
+
 CONTROLLER_KEY = base64.b64encode(bytes(range(32))).decode("ascii")
 ERASURE_KEY = base64.b64encode(bytes(range(1, 33))).decode("ascii")
 N_SHAPE = (
