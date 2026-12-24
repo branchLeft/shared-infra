@@ -2210,7 +2210,9 @@ OWN_UNIT_TEMPLATES: Final = (
 _PACKAGED_UNIT: Final = re.compile(
     r"[A-Za-z0-9][A-Za-z0-9_.-]{0,60}@?\.(?:service|socket|timer|path|mount|target|slice|scope)"
 )
-_FAILED_WORD: Final = re.compile(rf"{_PACKAGED_UNIT.pattern}|own-unlisted|no-packaged-file")
+_FAILED_WORD: Final = re.compile(
+    rf"{_PACKAGED_UNIT.pattern}|{_enum(*UNITS, 'own-unlisted', 'no-packaged-file').pattern}"
+)
 
 
 UNIT_ACTIVE: Final = ("active", "inactive", "failed", "activating", "deactivating", "reloading")

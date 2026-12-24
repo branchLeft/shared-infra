@@ -2847,6 +2847,15 @@ class FailedUnitDetailTests(unittest.TestCase):
                 self.assertEqual(got["failed_1_unit"], base)
                 self.assertNotIn("zz9", text)
 
+    def test_every_unit_on_the_closed_list_is_named_in_full(self) -> None:
+        # Two of them are instances: their names are on the list, so they are safe to print.
+        self.assertIn("branchleft-compose@demo-tenant.service", look.UNITS)
+        got, _ = _failed_got(*(_failed_block(unit, "") for unit in look.UNITS))
+        self.assertEqual(
+            [got.get(f"failed_{n}_unit") for n in range(1, len(look.UNITS) + 1)], list(look.UNITS)
+        )
+        self.assertNotIn("fields_rejected", got)
+
     def test_an_unlisted_file_of_our_own_shows_only_a_word(self) -> None:
         for file, word in (
             ("/etc/systemd/system/zz9-news.service", "own-unlisted"),
