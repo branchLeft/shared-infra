@@ -60,6 +60,8 @@
       commonName: '{{ storage_gateway_tls_server_common_name }}'
     subject_alt_name:
       - 'IP:{{ storage_gateway_private_address }}'
+      # The controller reaches the gateway through a tunnel that ends on its own loopback.
+      - 'IP:127.0.3.202'
     key_usage:
       - digitalSignature
     key_usage_critical: true
