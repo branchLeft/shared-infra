@@ -27,6 +27,8 @@ node_exporter_tenant_metrics_reader_bin: /usr/local/sbin/branchleft-tenant-metri
 node_exporter_tenant_metrics_reader_unit_dir: /etc/systemd/system
 # The mail reader program. Its units go in the same unit directory; it writes into the tenant textfile directory.
 node_exporter_tenant_mail_reader_bin: /usr/local/sbin/branchleft-tenant-mail-reader
+# The edge's public reader: the same units pattern, on the edge that publishes tenant names.
+node_exporter_tenant_public_reader_bin: /usr/local/sbin/branchleft-tenant-public-reader
 
 # Mount types the disk check ignores: none of them is a disk the volume check is
 # about.

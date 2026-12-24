@@ -813,6 +813,33 @@ groups:
             held-mail gauge on this host is current. A host with no reader
             writes no heartbeat and this rule reads nothing. A warning, never a page.
 
+      - alert: TenantMailHeldAndOpen
+        expr: >-
+          branchleft_tenant_mail_held{job="node", expected_up="true"} == 1
+          and on(tenant) branchleft_tenant_public_open{job="node"} == 1
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.tenant }}'s site is open to the public, but its mail is still held."
+          description: >-
+            The site's name is on the edge's live list, yet its installed mail
+            setting is still the stub, so its newsletter cannot go out. Held and
+            open for an hour. The fix is the owner's mail release for this site.
+            A warning, never a page.
+
+      - alert: TenantPublicReaderStopped
+        expr: >-
+          time() - branchleft_tenant_public_reader_run_timestamp_seconds{job="node", expected_up="true"} > 600
+        labels:
+          severity: warning
+        annotations:
+          summary: "The tenant public reader on {{ $labels.host }} has not run for ten minutes."
+          description: >-
+            The reader writes whether each tenant's name is on the edge's live
+            list, every minute. Its heartbeat is older than ten minutes, so the
+            open gauges on this edge are not current. A warning, never a page.
+
       - alert: TenantMetricsFileRefused
         expr: >-
           branchleft_tenant_metrics_file_state{state="refused", job="node", expected_up="true"} == 1
