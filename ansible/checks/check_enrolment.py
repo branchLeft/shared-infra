@@ -411,6 +411,7 @@ HOST_PLAY_VARS: dict[str, dict[str, object]] = {
         "edge_stack_profile": "tenant",
         "edge_stack_generate_env": True,
         "host_baseline_journal_retention_days": 30,
+        "node_exporter_tenant_public_reader_enabled": True,
     },
     "app1": {
         "deploy_tooling_host_class": "app",
@@ -429,6 +430,7 @@ HOST_PLAY_VARS: dict[str, dict[str, object]] = {
         "deploy_tooling_policy_db_host": "10.20.1.200",
         "host_baseline_journal_retention_days": 30,
         "tenant_health_router_enabled": True,
+        "node_exporter_tenant_mail_reader_enabled": True,
     },
     # mx1's jail has no ignoreip line (the opt-out of host_baseline). The pin is here, and the
     # playbook must carry the same value (R2 holds it exactly).
