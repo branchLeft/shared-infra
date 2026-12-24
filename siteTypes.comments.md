@@ -197,3 +197,13 @@ Not a general router: it cannot be combined with `publicPaths`,
 and it cannot share a path with `discardRoute`. Why, and what it lets through:
 `hetzner/edge/render.md`, "`siteBlock`: path route".
 ```
+
+## Block 19 (`EdgeSite.refusedPaths`)
+
+```text
+Paths inside `publicPaths` that the edge still answers 404, for a page the
+upstream serves under a public prefix and the estate does not use. Same form as
+a `publicPaths` entry. Needs `publicPaths`; an entry outside it, or one that
+would cover a whole `publicPaths` entry, refuses to render. Why:
+`hetzner/edge/render.md`, "`siteBlock`: public path allow-list".
+```

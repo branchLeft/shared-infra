@@ -5,60 +5,126 @@
   hosts: all
   gather_facts: false
   vars:
+    scenario_listed: [{ slug: example-host }]
     scenario_cases:
-      - name: group-readable file is refused
+      # A sealed file is judged only while a host is listed: with none, nothing is made from it.
+      - name: one sealed file missing is refused by name
         commands:
-          - [chmod, '0640', '{{ scenario_credentials }}']
-        expect: file-mode
-      - name: world-writable directory is refused
+          - [mv, '{{ scenario_sealed_url }}', '{{ scenario_sealed_url }}.aside']
+        hosts: '{{ scenario_listed }}'
+        expect: 'sealed-missing:collector-heartbeat-url'
+      - name: both sealed files missing and no file is refused by both names
         commands:
-          - [chmod, '0777', '{{ scenario_directory }}']
-        expect: directory-mode
-      - name: no descriptor with a real heartbeat is refused
+          - [mv, '{{ scenario_sealed_url }}', '{{ scenario_sealed_url }}.aside']
+          - [mv, '{{ scenario_sealed_password }}', '{{ scenario_sealed_password }}.aside']
+          - [rm, -f, '{{ scenario_credentials }}']
+        hosts: '{{ scenario_listed }}'
+        expect: 'sealed-missing:collector-smtp-password,collector-heartbeat-url'
+      - name: a sealed link is refused
         commands:
-          - [rm, -f, '{{ scenario_descriptor }}']
-        expect: no-host-named
-      # The collector's role writes descriptors after this check, so on first setup the owner's list
-      # is the only thing that names a host. One listed host is enough; the others stay refused.
-      - name: a listed host counts before its descriptor is written (control)
+          - [mv, '{{ scenario_sealed_password }}', '{{ scenario_sealed_password }}.aside']
+          - [ln, -s, '{{ scenario_sealed_password }}.aside', '{{ scenario_sealed_password }}']
+        hosts: '{{ scenario_listed }}'
+        expect: 'sealed-file:collector-smtp-password'
+      - name: a group-readable sealed file is refused
         commands:
-          - [rm, -f, '{{ scenario_descriptor }}']
-        hosts:
-          - slug: example-host
-        expect: accepted
-      - name: a link in place of the file is refused
+          - [chmod, '0640', '{{ scenario_sealed_password }}']
+        hosts: '{{ scenario_listed }}'
+        expect: 'sealed-file:collector-smtp-password'
+      - name: a sealed file with two lines is refused
+        commands:
+          - [sh, -c, 'echo second >> {{ scenario_sealed_password }}']
+        hosts: '{{ scenario_listed }}'
+        expect: 'sealed-value:collector-smtp-password'
+      - name: a sealed URL that is not the plain ping is refused
+        commands:
+          - - sed
+            - -i
+            - 's#.*#https://example.com/x#'
+            - '{{ scenario_sealed_url }}'
+        hosts: '{{ scenario_listed }}'
+        expect: 'sealed-value:collector-heartbeat-url'
+      - name: a link in place of the credentials file is refused and not replaced
         commands:
           - [mv, '{{ scenario_credentials }}', '{{ scenario_credentials }}.real']
           - [ln, -s, '{{ scenario_credentials }}.real', '{{ scenario_credentials }}']
-        expect: file-mode
-      - name: a short drain token is refused
+        hosts: '{{ scenario_listed }}'
+        expect: credentials-not-placed
+      # A held sealed file writes nothing: the play passes and the existing input file stays.
+      - name: 'a sealed file with two lines holds the run, and the existing file stays (play passes)'
         commands:
-          - - sed
-            - -i
-            - 's/^COLLECTOR_DRAIN_TOKEN=.*/COLLECTOR_DRAIN_TOKEN=short/'
-            - '{{ scenario_credentials }}'
-        expect: drain-token-short
-      - name: a heartbeat URL on another host is refused
+          - [sh, -c, 'echo second >> {{ scenario_sealed_password }}']
+        expect: accepted
+        file: present
+      # With no host listed and one sealed file gone, nothing is removed, so the check sees the file
+      # with no host named and holds it.
+      - name: 'no host listed, one sealed file missing and a file left: no host is named'
         commands:
-          - - sed
-            - -i
-            - 's#^COLLECTOR_HEARTBEAT_URL=.*#COLLECTOR_HEARTBEAT_URL=https://example.com/x#'
-            - '{{ scenario_credentials }}'
-        expect: heartbeat-url-shape
-      - name: a missing submission user is refused
+          - [mv, '{{ scenario_sealed_url }}', '{{ scenario_sealed_url }}.aside']
+        expect: no-host-named
+        file: present
+      # Unlisting the last host with both sealed files there removes the file, and the play passes.
+      - name: unlisting the last host removes the input file
+        commands: []
+        expect: accepted
+        file: absent
+      - name: listing a host again makes the input file again
+        commands: []
+        hosts: '{{ scenario_listed }}'
+        expect: accepted
+        file: present
+      # A refused sealed value (judged, not in the accepted list) holds the run: the existing input
+      # file stays, and nothing is written from the refused value.
+      - name: a sealed value refused by the host-age check holds the run, and the existing file stays
+        commands: []
+        hosts: '{{ scenario_listed }}'
+        sealed_ok: [collector-smtp-password]
+        judged: true
+        expect: 'sealed-refused:collector-heartbeat-url'
+        file: present
+      # Both values accepted and judged, with a host listed: the run is accepted.
+      - name: both sealed values accepted and judged, with a host listed, is accepted
+        commands: []
+        hosts: '{{ scenario_listed }}'
+        sealed_ok: [collector-smtp-password, collector-heartbeat-url]
+        judged: true
+        expect: accepted
+        file: present
+      # A refused value with the other value good, a host listed and no input file: the refused value
+      # makes no input file. The sealed file is still there and good; only the host-age check refuses it.
+      - name: a refused sealed value with a host listed makes no input file, though the sealed file is good
         commands:
-          - [sed, -i, '/^COLLECTOR_SMTP_USER=/d', '{{ scenario_credentials }}']
-        expect: 'missing-key:COLLECTOR_SMTP_USER'
-      - name: a key outside the collector's names is refused
-        commands:
-          - [sh, -c, 'echo NODE_OPTIONS=x >> {{ scenario_credentials }}']
-        expect: unknown-key
-      - name: an absent file is not a fault (control)
+          - [rm, -f, '{{ scenario_credentials }}']
+        hosts: '{{ scenario_listed }}'
+        sealed_ok: [collector-smtp-password]
+        judged: true
+        expect: 'sealed-refused:collector-heartbeat-url'
+        file: absent
+      # The collector's role writes descriptors after this check, so on first setup the owner's list
+      # is the only thing that names a host. One listed host is enough.
+      - name: a listed host counts before its descriptor is written (control)
+        commands: []
+        hosts: '{{ scenario_listed }}'
+        expect: accepted
+      - name: an absent input file with no host listed is not a fault (control)
         commands:
           - [rm, -f, '{{ scenario_credentials }}']
         expect: accepted
   tasks:
-    - name: Look at the input file
+    # The first apply with both sealed files and a listed host makes the file, and the finished file
+    # is the owner's, mode 0600, with exactly the three key names and no value shown.
+    - name: Apply the role with both sealed files and one listed host
+      ansible.builtin.include_role:
+        name: branchleft.mail_collector_inputs
+      vars:
+        mail_collector_hosts: '{{ scenario_listed }}'
+        host_age_identity_sealed_ok:
+          - collector-smtp-password
+          - collector-heartbeat-url
+        host_age_identity_sealed_judged: true
+      no_log: true
+
+    - name: Look at the finished input file
       ansible.builtin.stat:
         path: '{{ scenario_credentials }}'
         get_checksum: false
@@ -66,7 +132,7 @@
         get_attributes: false
       register: mail_collector_inputs_verify_file
 
-    - name: Require the role to have left the file as the owner placed it
+    - name: Require the role to have made the file as the owner's, mode 0600
       ansible.builtin.assert:
         that:
           - mail_collector_inputs_verify_file.stat.isreg
@@ -74,12 +140,82 @@
           - mail_collector_inputs_verify_file.stat.pw_name == 'root'
         quiet: true
 
-    - name: Run each refusal case, and the control
+    - name: Read the finished file's key names, with no value shown
+      ansible.builtin.slurp:
+        src: '{{ scenario_credentials }}'
+      register: mail_collector_inputs_verify_slurp
+      no_log: true
+      diff: false
+
+    - name: Require exactly the three key names the collector reads
+      ansible.builtin.assert:
+        that:
+          - >-
+            (mail_collector_inputs_verify_slurp.content | b64decode).splitlines() | map('regex_replace', '=.*', '') | list
+            == ['COLLECTOR_HEARTBEAT_URL', 'COLLECTOR_SMTP_PASS', 'COLLECTOR_SMTP_USER']
+        quiet: true
+      no_log: true
+
+    - name: Run each refusal case, and the controls
       ansible.builtin.include_tasks: tasks/case.yml
       loop: '{{ scenario_cases }}'
       loop_control:
         loop_var: scenario_case
         label: '{{ scenario_case.name }}'
+
+    # The real sequence, through the role: a listed host writes the file; the host is then unlisted, its
+    # descriptor is gone, and one value is refused. The role must not stop the play: the assert after it
+    # runs only if the play goes on. The result must be held with its code, and the file must be as it was.
+    - name: Make the host-age facts say the password is refused and the URL is accepted # noqa: var-naming[no-role-prefix]
+      ansible.builtin.set_fact:
+        host_age_identity_sealed_ok: [collector-heartbeat-url]
+        host_age_identity_sealed_judged: true
+
+    - name: Look at the input file before the unlisted run
+      ansible.builtin.stat:
+        path: '{{ scenario_credentials }}'
+        get_checksum: false
+        get_mime: false
+        get_attributes: false
+      register: mail_collector_inputs_unlisted_before
+
+    - name: Make sure no descriptor is left, as an unlisted host leaves none
+      ansible.builtin.file:
+        path: '{{ scenario_descriptors }}/host-one.json'
+        state: absent
+
+    - name: Apply the role with no host listed, and one value refused
+      ansible.builtin.include_role:
+        name: branchleft.mail_collector_inputs
+      vars:
+        mail_collector_hosts: []
+      no_log: true
+
+    # This task runs only if the role did not stop the play.
+    - name: Require the play to go on, the refused value held with its code, and no problem
+      ansible.builtin.assert:
+        that:
+          - mail_collector_inputs_result.problems | length == 0
+          - "'sealed-refused:collector-smtp-password' in mail_collector_inputs_result.held"
+          - "'no-host-named' in mail_collector_inputs_result.held"
+          - mail_collector_inputs_result.action == 'none'
+        quiet: true
+      no_log: true
+
+    - name: Look at the input file after the unlisted run
+      ansible.builtin.stat:
+        path: '{{ scenario_credentials }}'
+        get_checksum: false
+        get_mime: false
+        get_attributes: false
+      register: mail_collector_inputs_unlisted_after
+
+    - name: Require the input file to be the same file, with the same inode and mtime
+      ansible.builtin.assert:
+        that:
+          - mail_collector_inputs_unlisted_after.stat.inode == mail_collector_inputs_unlisted_before.stat.inode
+          - mail_collector_inputs_unlisted_after.stat.mtime == mail_collector_inputs_unlisted_before.stat.mtime
+        quiet: true
 
     # --- The log holds no value, and the scan can find something.
     - name: Print the scan's control, a value-shaped text that is meant to be in the log
@@ -96,15 +232,14 @@
       ansible.builtin.assert:
         that:
           - "'SCENARIO_LOG_CANARY' in mail_collector_inputs_verify_log"
-          - "'Check the collector' in mail_collector_inputs_verify_log"
+          - "'Make the collector' in mail_collector_inputs_verify_log"
           - "('SCENARIO_SCAN_CONTROL ' ~ scenario_scan_control) in mail_collector_inputs_verify_log"
         fail_msg: The log lacks the canary, a role task name or the scan control, so an empty scan would prove nothing.
         quiet: true
 
-    - name: Require the log to hold none of the three values
+    - name: Require the log to hold neither value
       ansible.builtin.assert:
         that:
-          - scenario_value_token not in mail_collector_inputs_verify_log
           - scenario_value_pass not in mail_collector_inputs_verify_log
           - scenario_value_url_id not in mail_collector_inputs_verify_log
         fail_msg: A value is in the Ansible log.

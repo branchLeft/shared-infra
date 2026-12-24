@@ -40,6 +40,13 @@ SECRET_VARIABLE = "ci_jump_user"  # noqa: S105
 # The second account's name, likewise: a host input, in no file of the repository.
 SPOOL_SECRET_VARIABLE = "ci_jump_spool_user"  # noqa: S105
 SPOOL_PREFIX = "ci_jump_spool_"
+# The second account's name is the role's constant, public by design (vars/main.yml): one port on
+# one private host, used by no pipeline. The pins hold the constant to this literal, apart from
+# every name the owned accounts hold, so it can be neither the pipeline's nor the first account's.
+SPOOL_ACCOUNT_LITERAL = "spool-jump"
+# The one host the second account's list may hold on edget, when the owner turns the account on:
+# app-t1, the spool host (its private address in the tenants address plan).
+SPOOL_EDGET_HOST = "10.20.1.201"
 # The second account's variables whose default is empty or off, and the one with a default of 22.
 SPOOL_INERT_EMPTY = ("ci_jump_spool_destinations", "ci_jump_spool_keys")
 # The hosts whose owner_vars file may carry the second account's variables, and whose private
@@ -254,6 +261,14 @@ def problems(root: Path) -> list[str]:
         found.append("ci_jump_spool_key_file is not in ci_jump_key_dir")
     if mine.get("ci_jump_spool_reload_marker") == mine.get("ci_jump_reload_marker"):
         found.append("the second account shares the first account's reload marker")
+    # The second account's name is a constant of the role and is public: held to its literal, and
+    # apart from every name another role owns and from the first account's (a secret, so no pin
+    # can compare it; the owned-accounts copy below is the one that can be checked here).
+    if mine.get("ci_jump_spool_account") != SPOOL_ACCOUNT_LITERAL:
+        found.append("ci_jump_spool_account is not the second account's constant name")
+    owned_names = mine.get("ci_jump_owned_accounts")
+    if isinstance(owned_names, dict) and SPOOL_ACCOUNT_LITERAL in owned_names.values():
+        found.append("the second account's name is one of the names another role owns")
     found.extend(_path_findings(mine, module))
 
     # Remote forwarding: the module must require sshd to say local for the account, and the
@@ -411,6 +426,11 @@ def _template_findings(root: Path, module: types.ModuleType) -> list[str]:
     return found
 
 
+def _spool_account(root: Path) -> str:
+    """The second account's name as the role holds it (its constant in vars/main.yml)."""
+    return str(_variables(root / ROLE / "vars" / "main.yml").get("ci_jump_spool_account", ""))
+
+
 def _spool_template_findings(root: Path, module: types.ModuleType) -> list[str]:
     """The second account's templates and the module's spool profile agree, are made from the
     second account's own variables alone, and carry its port in both files."""
@@ -434,7 +454,7 @@ def _spool_template_findings(root: Path, module: types.ModuleType) -> list[str]:
             found.append(
                 "templates/authorized_keys_spool.j2 writes other lines than the module expects"
             )
-        if dropin != module.wanted_dropin(SAMPLE_NAME, destinations, profile):
+        if dropin != module.wanted_dropin(_spool_account(root), destinations, profile):
             found.append(
                 "templates/sshd-drop-in-spool.conf.j2 writes other text than the module expects"
             )
@@ -457,7 +477,7 @@ def _spool_template_findings(root: Path, module: types.ModuleType) -> list[str]:
         if "ci_jump_spool_port" not in names:
             found.append(f"templates/{label} must read its port from ci_jump_spool_port")
     if dropin_vars - {
-        "ci_jump_spool_user",
+        "ci_jump_spool_account",
         "ci_jump_spool_keys",
         "ci_jump_spool_destinations",
         "ci_jump_spool_port",
@@ -679,6 +699,13 @@ def _spool_enabled_findings(host: str, values: dict[str, object]) -> list[str]:
         found.append(
             f"owner_vars/{host}.yml enables the second account without a list of ci_jump_spool_keys"
         )
+    # On edget the second account opens the spool host and nothing else: exactly app-t1. The list
+    # is judged here, when the owner turns the account on, and not while it is off.
+    if host == "edget" and destinations != [SPOOL_EDGET_HOST]:
+        found.append(
+            f"owner_vars/{host}.yml: ci_jump_spool_destinations must be exactly app-t1"
+            f" ({SPOOL_EDGET_HOST}) and no other host"
+        )
     return found
 
 
@@ -801,13 +828,14 @@ def _task_findings(role: Path) -> list[str]:
         "_guards.yml",
         "_guards_spool.yml",
         "_retire.yml",
+        "_account_spool.yml",
         "_write.yml",
         "_write_spool.yml",
         "_record.yml",
     ]:
         found.append(
-            "tasks/main.yml must import _report, _guards, _guards_spool, _retire, _write,"
-            " _write_spool and _record, in that order"
+            "tasks/main.yml must import _report, _guards, _guards_spool, _retire, _account_spool,"
+            " _write, _write_spool and _record, in that order"
         )
     else:
         for name, condition in imports:
@@ -835,17 +863,23 @@ def _task_findings(role: Path) -> list[str]:
         and "ci_jump[user-missing]" in str(_args(first, "ansible.builtin.assert").get("fail_msg"))
     ):
         found.append("tasks/_guards.yml: must open by refusing a flag that is on with no name set")
+    # The second account has no name to seed: its guard opens with the module's plan, which passes
+    # an absent account (account_made_by_role) and judges every input, and it never asks for a name.
     spool_guard_tasks = _tasks(role, "_guards_spool.yml")
     spool_first = spool_guard_tasks[0] if spool_guard_tasks else {}
+    spool_plan = _args(spool_first, "ci_jump_authorized_keys")
     if not (
-        _args(spool_first, "ansible.builtin.assert").get("that")
-        == ["ci_jump_spool_user is defined"]
-        and "ci_jump[spool-user-missing]"
-        in str(_args(spool_first, "ansible.builtin.assert").get("fail_msg"))
+        spool_plan.get("action") == "plan"
+        and spool_plan.get("user") == "{{ ci_jump_spool_account }}"
+        and spool_plan.get("account_made_by_role") is True
+        and "ci_jump_spool_user" not in (role / "tasks" / "_guards_spool.yml").read_text()
+        and "spool-user-missing" not in (role / "tasks" / "_guards_spool.yml").read_text()
     ):
         found.append(
-            "tasks/_guards_spool.yml: must open by refusing a flag that is on with no name set"
+            "tasks/_guards_spool.yml: must open with the module's plan for the constant account,"
+            " passing account_made_by_role, and never ask for a name"
         )
+    found.extend(_account_findings(role))
     notices = [
         task
         for task in main_tasks
@@ -907,9 +941,54 @@ def _task_findings(role: Path) -> list[str]:
         calls = [t for t in _tasks(role, filename) if "ci_jump_authorized_keys" in t]
         if len(calls) != 1 or not hidden(calls[0]):
             found.append(f"tasks/{filename}: the module call must set no_log: true and diff: false")
+    # Only the second account's plan may say the role makes its account: a first-account call that
+    # said so would let the first account's absence pass as the second's.
+    for filename in ("_guards.yml", "_readback.yml", "_report.yml"):
+        for task in _tasks(role, filename):
+            if "ci_jump_authorized_keys" in task and "account_made_by_role" in _args(
+                task, "ci_jump_authorized_keys"
+            ):
+                found.append(
+                    f"tasks/{filename}: the first account's module calls must not pass"
+                    " account_made_by_role"
+                )
     reports = [t for t in _tasks(role, "_report.yml") if "ci_jump_authorized_keys" in t]
     if len(reports) != 1 or reports[0].get("changed_when") is not False:
         found.append("tasks/_report.yml: the report must set changed_when: false")
+    return found
+
+
+def _account_findings(role: Path) -> list[str]:
+    """The step that makes the second account: one user task, behind the second account's own flag
+    and placed by main.yml after the guards; the account is a system account with no home, nologin,
+    and '*' as its password field (not a locked '!' field)."""
+    found: list[str] = []
+    users = [
+        t
+        for t in _walk(_tasks_all(role / "tasks" / "_account_spool.yml"))
+        if "ansible.builtin.user" in t
+    ]
+    if len(users) != 1:
+        return ["tasks/_account_spool.yml: must make the second account with one user task"]
+    arguments = _args(users[0], "ansible.builtin.user")
+    expected = {
+        "name": "{{ ci_jump_spool_account }}",
+        "system": True,
+        "shell": "/usr/sbin/nologin",
+        "create_home": False,
+        "home": "/nonexistent",
+        "password": "*",
+    }
+    for key, value in expected.items():
+        if arguments.get(key) != value:
+            found.append(f"tasks/_account_spool.yml: the account's {key} must be {value!r}")
+    if "password_lock" in arguments or "ansible.builtin.user" not in users[0]:
+        found.append("tasks/_account_spool.yml: the password field must be '*', not locked")
+    if users[0].get("no_log") is not True:
+        found.append("tasks/_account_spool.yml: the account task must set no_log: true")
+    main = (role / "tasks" / "main.yml").read_text(encoding="utf-8")
+    if "import_tasks: _account_spool.yml\n  when: ci_jump_spool_manage_keys | bool" not in main:
+        found.append("tasks/main.yml: the account step must be behind ci_jump_spool_manage_keys")
     return found
 
 
@@ -1860,12 +1939,65 @@ class SpoolSabotage(_SabotageBase):
             "tasks/_readback_spool.yml: the module call must set no_log",
         )
 
-    def test_a_second_account_guard_that_no_longer_refuses_a_missing_name_is_red(self) -> None:
+    def test_a_second_account_guard_that_does_not_pass_an_absent_account_is_red(self) -> None:
         self._red_then_green(
             f"{ROLE}/tasks/_guards_spool.yml",
-            "      - ci_jump_spool_user is defined\n",
-            "      - true\n",
-            "tasks/_guards_spool.yml: must open by refusing",
+            "    account_made_by_role: true\n",
+            "",
+            "tasks/_guards_spool.yml: must open with the module's plan for the constant account",
+        )
+
+    def test_a_second_account_guard_that_asks_for_a_name_again_is_red(self) -> None:
+        self._red_then_green(
+            f"{ROLE}/tasks/_guards_spool.yml",
+            "    user: '{{ ci_jump_spool_account }}'\n",
+            "    user: '{{ ci_jump_spool_user }}'\n",
+            "tasks/_guards_spool.yml: must open with the module's plan for the constant account",
+        )
+
+    def test_the_first_account_plan_passing_account_made_is_red(self) -> None:
+        self._red_then_green(
+            f"{ROLE}/tasks/_guards.yml",
+            "    user: '{{ ci_jump_user }}'\n",
+            "    user: '{{ ci_jump_user }}'\n    account_made_by_role: true\n",
+            "tasks/_guards.yml: the first account's module calls must not pass"
+            " account_made_by_role",
+        )
+
+    def test_the_account_step_with_a_locked_password_is_red(self) -> None:
+        self._red_then_green(
+            f"{ROLE}/tasks/_account_spool.yml",
+            "    password: '*'\n",
+            "    password: '!'\n",
+            "tasks/_account_spool.yml: the account's password must be '*'",
+        )
+
+    def test_the_account_step_moved_before_its_guard_is_red(self) -> None:
+        path = self.root / ROLE / "tasks" / "main.yml"
+        original = path.read_text(encoding="utf-8")
+        guards = "ansible.builtin.import_tasks: _guards_spool.yml"
+        account = "ansible.builtin.import_tasks: _account_spool.yml"
+        swapped = original.replace(guards, "@@").replace(account, guards).replace("@@", account)
+        path.write_text(swapped, encoding="utf-8")
+        red = problems(self.root)
+        self.assertTrue(any("in that order" in finding for finding in red), red)
+        path.write_text(original, encoding="utf-8")
+        self.assertEqual(problems(self.root), [])
+
+    def test_the_second_account_constant_set_to_the_pipelines_name_is_red(self) -> None:
+        self._red_then_green(
+            f"{ROLE}/vars/main.yml",
+            "ci_jump_spool_account: spool-jump\n",
+            "ci_jump_spool_account: ansible-ci\n",
+            "ci_jump_spool_account is not the second account's constant name",
+        )
+
+    def test_the_second_account_constant_that_another_role_owns_is_red(self) -> None:
+        self._red_then_green(
+            f"{ROLE}/vars/main.yml",
+            "ci_jump_spool_account: spool-jump\n",
+            "ci_jump_spool_account: dbtunnel\n",
+            "ci_jump_spool_account is not the second account's constant name",
         )
 
     def test_a_second_account_guard_that_is_not_behind_its_flag_is_red(self) -> None:
@@ -1957,6 +2089,36 @@ class SpoolSabotage(_SabotageBase):
         self.assertTrue(any("in that order" in finding for finding in red), red)
         path.write_text(original, encoding="utf-8")
         self.assertEqual(problems(self.root), [])
+
+
+class SpoolEdgetList(_SabotageBase):
+    """edget's second-account list, judged when the owner turns the account on: app-t1 and nothing
+    else. Off, the list is not judged here; the inert shape is held by the defaults and the file."""
+
+    def _enabled(self, destinations: list[str]) -> dict[str, object]:
+        return {
+            "ci_jump_manage_keys": True,
+            "ci_jump_own_address": "10.20.1.210",
+            "ci_jump_destinations": ["10.20.1.210", "10.20.1.200"],
+            "ci_jump_keys": [{"key": f"{KEY_TYPE} {SAMPLE_BODY} a comment"}],
+            "ci_jump_spool_manage_keys": True,
+            "ci_jump_spool_destinations": destinations,
+            "ci_jump_spool_port": 22,
+            "ci_jump_spool_keys": [{"key": f"{KEY_TYPE} {SAMPLE_BODY} a comment"}],
+        }
+
+    def test_app_t1_alone_is_accepted(self) -> None:
+        self.assertEqual(
+            self._findings_with_owner_file("edget", self._enabled(["10.20.1.201"])), []
+        )
+
+    def test_db_t1_added_to_the_spool_list_is_red(self) -> None:
+        red = self._findings_with_owner_file("edget", self._enabled(["10.20.1.201", "10.20.1.200"]))
+        self.assertTrue(any("must be exactly app-t1" in finding for finding in red), red)
+
+    def test_an_empty_spool_list_is_red(self) -> None:
+        red = self._findings_with_owner_file("edget", self._enabled([]))
+        self.assertTrue(any("must be exactly app-t1" in finding for finding in red), red)
 
 
 if __name__ == "__main__":

@@ -16,7 +16,9 @@
 #      environment names, so a file that names others would make the next two reads read
 #      a directory the broker does not use.
 #   2. The broker's slot state directory and lease directory are plain directories with
-#      nothing in them. The broker writes a slot's state file before it can start a colour and
+#      nothing in them, but for one: a directory named records in the state directory, which
+#      a broker makes as it starts to publish what its slot state files say. It holds nothing
+#      those files do not. A file or a link of that name is still a sign. The broker writes a slot's state file before it can start a colour and
 #      does not remove it, so a slot that was ever used leaves one: that file is the sign that
 #      holds. A lease file is written when a colour goes live and the broker removes it when
 #      the colour is released, so an empty lease directory proves nothing by itself, though a
@@ -119,6 +121,10 @@
   ansible.builtin.set_fact:
     demo1_build_flags_fresh: '{{ demo1_build_fresh_env_ok and demo1_build_fresh_dirs_empty and demo1_build_fresh_no_trace }}'
   vars:
+    demo1_build_fresh_records: >-
+      {{ demo1_build_fresh_dirs_found.results | map(attribute='files', default=[]) | flatten
+      | selectattr('path', 'equalto', demo1_build_broker_slot_state_dir ~ '/records')
+      | selectattr('isdir') | list }}
     demo1_build_fresh_env_lines: >-
       {{ (demo1_build_fresh_env_raw.content | b64decode).splitlines() if demo1_build_fresh_env_stat.stat.exists else [] }}
     demo1_build_fresh_env_ok: >-
@@ -128,7 +134,7 @@
       == ['BROKER_LEASE_DIR=' ~ demo1_build_broker_lease_dir] }}
     demo1_build_fresh_dirs_empty: >-
       {{ demo1_build_fresh_dirs_stat.results | selectattr('stat.exists') | selectattr('stat.isdir') | rejectattr('stat.islnk') | list | length == 2
-      and (demo1_build_fresh_dirs_found.results | map(attribute='matched', default=0) | sum) == 0 }}
+      and (demo1_build_fresh_dirs_found.results | map(attribute='matched', default=0) | sum) == demo1_build_fresh_records | length }}
     demo1_build_fresh_no_trace: >-
       {{ (demo1_build_fresh_paths_stat.results | selectattr('stat.exists') | list | length) == 0
       and demo1_build_fresh_units_found.matched == 0

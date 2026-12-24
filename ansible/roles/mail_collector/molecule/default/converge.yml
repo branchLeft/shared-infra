@@ -21,6 +21,7 @@
       ansible.builtin.include_role:
         name: branchleft.mail_collector
       vars:
+        mail_collector_inputs_state: ready
         mail_collector_image: '{{ scenario_image }}'
         mail_collector_smtp_host: '{{ scenario_smtp_host }}'
         mail_collector_smtp_port: 465
@@ -30,6 +31,7 @@
           - slug: host-one
             kind: tenant
             app_host_ip: 10.20.1.101
+            identity: sites
           - slug: host-two
             kind: demo
             app_host_ip: 10.20.1.100

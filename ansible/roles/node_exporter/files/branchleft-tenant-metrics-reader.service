@@ -1,0 +1,14 @@
+[Unit]
+Description=Copy each tenant's scanner metrics file into the node_exporter textfile directory
+After=local-fs.target
+
+[Service]
+Type=oneshot
+TimeoutStartSec=30s
+User=root
+ExecStart=/usr/local/sbin/branchleft-tenant-metrics-reader --volumes-root /var/lib/docker/volumes --output /var/lib/branchleft/tenant-metrics-exporter
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/branchleft/tenant-metrics-exporter
+PrivateTmp=true

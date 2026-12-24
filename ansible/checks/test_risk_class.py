@@ -166,6 +166,7 @@ DATA_HOLDING_ROLES = (
     "ring_controller_host",
     "safety_channel_key",
     "storage_gateway",
+    "tenant_mail_spool",
     "tenant_onboarding",
 )
 LOCK_OUT_HOLDING_ROLES = (

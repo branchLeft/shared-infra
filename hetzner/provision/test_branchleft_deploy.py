@@ -199,24 +199,43 @@ class PinnedImageIsUpTests(unittest.TestCase):
     See test_branchleft_deploy.md, "PinnedImageIsUpTests".
     """
 
-    def test_a_healthy_container_reads_as_up(self):
-        run = FakeRun([(0, "Up 5 seconds (healthy)")])
+    CONTAINER_ID = "c0ffee"
+
+    def replies(self, state_line, container_ids=CONTAINER_ID):
+        """The two canned replies for one listing and one inspect: ids, then the state line."""
+        return [(0, container_ids + "\n"), (0, state_line + "\n")]
+
+    def test_a_running_healthy_container_reads_as_up(self):
+        run = FakeRun(self.replies("running healthy"))
         self.assertTrue(bd.pinned_image_is_up("edge", VALID_IMAGE, run=run))
 
-    def test_a_container_with_no_healthcheck_reads_as_up(self):
-        run = FakeRun([(0, "Up 12 seconds")])
+    def test_a_running_container_with_no_healthcheck_reads_as_up(self):
+        run = FakeRun(self.replies("running none"))
+        self.assertTrue(bd.pinned_image_is_up("edge", VALID_IMAGE, run=run))
+
+    def test_a_running_container_still_in_its_start_period_reads_as_up(self):
+        run = FakeRun(self.replies("running starting"))
         self.assertTrue(bd.pinned_image_is_up("edge", VALID_IMAGE, run=run))
 
     def test_an_unhealthy_container_reads_as_not_up(self):
-        run = FakeRun([(0, "Up 5 seconds (unhealthy)")])
+        run = FakeRun(self.replies("running unhealthy"))
         self.assertFalse(bd.pinned_image_is_up("edge", VALID_IMAGE, run=run))
 
-    def test_an_exited_container_reads_as_not_up(self):
-        run = FakeRun([(0, "Exited (1) 3 seconds ago")])
+    def test_a_state_the_check_does_not_name_as_up_reads_as_not_up(self):
+        # Each of these is a container state that is not running. Every one
+        # must read as not up: only a running state with a listed health word
+        # is up.
+        for state in ("paused", "dead", "removing", "created", "restarting", "exited"):
+            with self.subTest(state=state):
+                run = FakeRun(self.replies(f"{state} none"))
+                self.assertFalse(bd.pinned_image_is_up("edge", VALID_IMAGE, run=run))
+
+    def test_an_invented_state_reads_as_not_up(self):
+        run = FakeRun(self.replies("frozen none"))
         self.assertFalse(bd.pinned_image_is_up("edge", VALID_IMAGE, run=run))
 
-    def test_a_restart_looping_container_reads_as_not_up(self):
-        run = FakeRun([(0, "Restarting (1) 2 seconds ago")])
+    def test_an_unknown_health_word_reads_as_not_up(self):
+        run = FakeRun(self.replies("running probing"))
         self.assertFalse(bd.pinned_image_is_up("edge", VALID_IMAGE, run=run))
 
     def test_no_matching_container_reads_as_not_up(self):
@@ -230,29 +249,70 @@ class PinnedImageIsUpTests(unittest.TestCase):
         run = FakeRun([(1, "")])
         self.assertIsNone(bd.pinned_image_is_up("edge", VALID_IMAGE, run=run))
 
+    def test_a_failing_docker_inspect_is_unknown_not_not_up(self):
+        run = FakeRun([(0, self.CONTAINER_ID + "\n"), (1, "")])
+        self.assertIsNone(bd.pinned_image_is_up("edge", VALID_IMAGE, run=run))
+
+    def test_a_missing_inspect_line_is_unknown_not_not_up(self):
+        run = FakeRun([(0, self.CONTAINER_ID + "\n"), (0, "")])
+        self.assertIsNone(bd.pinned_image_is_up("edge", VALID_IMAGE, run=run))
+
+    def test_an_inspect_line_without_exactly_two_words_is_unknown(self):
+        for line in ("running", "running healthy extra", "running  "):
+            with self.subTest(line=line):
+                run = FakeRun(self.replies(line))
+                self.assertIsNone(bd.pinned_image_is_up("edge", VALID_IMAGE, run=run))
+
+    def test_a_count_mismatch_between_ids_and_inspect_lines_is_unknown(self):
+        run = FakeRun(self.replies("running healthy", container_ids="c0ffee\nbeef"))
+        self.assertIsNone(bd.pinned_image_is_up("edge", VALID_IMAGE, run=run))
+
+    def test_two_good_containers_read_as_up(self):
+        run = FakeRun(
+            [(0, "c0ffee\nbeef\n"), (0, "running healthy\nrunning none\n")]
+        )
+        self.assertTrue(bd.pinned_image_is_up("edge", VALID_IMAGE, run=run))
+
     def test_one_bad_container_among_several_reads_as_not_up(self):
-        run = FakeRun([(0, "Up 5 seconds (healthy)\nExited (1) 1 second ago")])
+        run = FakeRun(
+            [(0, "c0ffee\nbeef\n"), (0, "running healthy\nexited none\n")]
+        )
         self.assertFalse(bd.pinned_image_is_up("edge", VALID_IMAGE, run=run))
 
     def test_filters_by_project_label_and_the_exact_image_reference(self):
-        run = FakeRun([(0, "Up 1 second")])
+        run = FakeRun(self.replies("running none"))
         bd.pinned_image_is_up("edge", VALID_IMAGE, run=run)
         self.assertEqual(
-            run.calls,
+            run.calls[0],
             [
-                [
-                    "docker",
-                    "ps",
-                    "--all",
-                    "--filter",
-                    "label=com.docker.compose.project=edge",
-                    "--filter",
-                    f"ancestor={VALID_IMAGE}",
-                    "--format",
-                    "{{.Status}}",
-                ]
+                "docker",
+                "ps",
+                "--all",
+                "--quiet",
+                "--no-trunc",
+                "--filter",
+                "label=com.docker.compose.project=edge",
+                "--filter",
+                f"ancestor={VALID_IMAGE}",
             ],
         )
+
+    def test_inspects_the_listed_ids_for_their_state_and_health(self):
+        run = FakeRun(self.replies("running none"))
+        bd.pinned_image_is_up("edge", VALID_IMAGE, run=run)
+        self.assertEqual(
+            run.calls[1],
+            [
+                "docker",
+                "inspect",
+                "--type",
+                "container",
+                "--format",
+                "{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}",
+                self.CONTAINER_ID,
+            ],
+        )
+        self.assertEqual(len(run.calls), 2)
 
 
 class DeployLockTests(unittest.TestCase):
@@ -576,10 +636,11 @@ class DeployTests(unittest.TestCase):
         previous = f"ghcr.io/branchleft/example@sha256:{'c' * 64}"
         self.deploy(previous, FakeRun([0]))
 
-        # [restart, discriminator docker ps, logger, rollback restart]. The
-        # discriminator reports the pinned image itself down, so the
-        # rollback proceeds -- and then that rollback restart also fails.
-        run = FakeRun([1, (0, "Exited (1) 2 seconds ago"), 0, 1])
+        # [restart, discriminator docker ps, discriminator docker inspect,
+        # logger, rollback restart]. The discriminator reports the pinned
+        # image itself down, so the rollback proceeds -- and then that
+        # rollback restart also fails.
+        run = FakeRun([1, (0, "c0ffee\n"), (0, "exited none\n"), 0, 1])
         with self.assertRaises(bd.DeployError) as caught:
             self.deploy(VALID_IMAGE, run)
 
@@ -594,14 +655,14 @@ class DeployTests(unittest.TestCase):
         )
         self.assertNotIn("the stack is down", message)
         self.assertNotIn("needs an operator", message)
-        self.assertEqual(len(run.calls), 4)
-        self.assertEqual(run.calls[3], ["systemctl", "restart", "branchleft-compose@edge"])
+        self.assertEqual(len(run.calls), 5)
+        self.assertEqual(run.calls[4], ["systemctl", "restart", "branchleft-compose@edge"])
 
     def test_failed_restart_prints_a_redacted_diagnosis_before_the_rollback(self):
         previous = f"ghcr.io/branchleft/example@sha256:{'c' * 64}"
         self.deploy(previous, FakeRun([0]))
         run = FakeRun(
-            [1, (0, "Exited (1) 2 seconds ago"), 0, 0],
+            [1, (0, "c0ffee\n"), (0, "exited none\n"), 0, 0],
             diagnosis={
                 "systemctl": "Active: failed (Result: exit-code)\n"
                 "Process: 9 ExecStart=/usr/bin/docker compose up (code=exited, status=1/FAILURE)",
@@ -638,7 +699,7 @@ class DeployTests(unittest.TestCase):
         self.assertEqual(run.diagnosis_calls[1][0][:3], ["journalctl", "-u", "branchleft-compose@edge"])
         self.assertEqual(run.diagnosis_calls[1][1]["stdin"], subprocess.DEVNULL)
         self.assertEqual(run.diagnosis_calls[2][0][-1], "--quiet")
-        self.assertEqual(len(run.calls), 4)
+        self.assertEqual(len(run.calls), 5)
 
     def test_unreadable_diagnosis_changes_neither_the_outcome_nor_the_rollback(self):
         previous = f"ghcr.io/branchleft/example@sha256:{'c' * 64}"
@@ -654,7 +715,7 @@ class DeployTests(unittest.TestCase):
                     raise FileNotFoundError("docker")
                 return super().__call__(argv, **kwargs)
 
-        run = Unreadable([1, (0, "Exited (1) 2 seconds ago"), 0, 0])
+        run = Unreadable([1, (0, "c0ffee\n"), (0, "exited none\n"), 0, 0])
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr), self.assertRaises(bd.DeployError) as caught:
             self.deploy(VALID_IMAGE, run)
@@ -674,7 +735,7 @@ class DeployTests(unittest.TestCase):
                 raise BrokenPipeError(32, "Broken pipe")
 
         run = FakeRun(
-            [1, (0, "Exited (1) 2 seconds ago"), 0, 0],
+            [1, (0, "c0ffee\n"), (0, "exited none\n"), 0, 0],
             diagnosis={"journalctl": "Nov 23 08:45:11 host docker[9]: boom"},
         )
         with mock.patch.object(sys, "stderr", ClosedPipe()), self.assertRaises(
@@ -683,8 +744,8 @@ class DeployTests(unittest.TestCase):
             self.deploy(VALID_IMAGE, run)
         self.assertIn("rolled back to", str(caught.exception))
         self.assertEqual(bd.read_current_image(self.env_path()), previous)
-        self.assertEqual(len(run.calls), 4)
-        self.assertEqual(run.calls[3], ["systemctl", "restart", "branchleft-compose@edge"])
+        self.assertEqual(len(run.calls), 5)
+        self.assertEqual(run.calls[4], ["systemctl", "restart", "branchleft-compose@edge"])
 
     def test_successful_restart_prints_no_diagnosis(self):
         run = FakeRun([0])
@@ -700,12 +761,12 @@ class DeployTests(unittest.TestCase):
         previous = f"ghcr.io/branchleft/example@sha256:{'c' * 64}"
         self.deploy(previous, FakeRun([0]))
 
-        run = FakeRun([1, (0, "Exited (1) 2 seconds ago"), 0, 0])
+        run = FakeRun([1, (0, "c0ffee\n"), (0, "exited none\n"), 0, 0])
         with self.assertRaises(bd.DeployError):
             self.deploy(VALID_IMAGE, run)
 
         self.assertEqual(bd.read_current_image(self.env_path()), previous)
-        self.assertEqual(len(run.calls), 4)
+        self.assertEqual(len(run.calls), 5)
         # Recorded to the host's own journal, independent of whoever is
         # watching this process's stdout/stderr.
         logger_calls = [call for call in run.calls if call[:2] == ["logger", "-t"]]
@@ -721,7 +782,7 @@ class DeployTests(unittest.TestCase):
         # image this call just pinned is up and not unhealthy -- the classic
         # "MySQL came up fine, the exporter's healthcheck did not" case. The
         # image is not what failed, so nothing here may rewrite the pin.
-        run = FakeRun([1, (0, "Up 5 seconds (healthy)")])
+        run = FakeRun([1, (0, "c0ffee\n"), (0, "running healthy\n")])
         with self.assertRaises(bd.DeployError) as caught:
             self.deploy(VALID_IMAGE, run)
 
@@ -729,23 +790,24 @@ class DeployTests(unittest.TestCase):
         self.assertIn("left in place", message)
         self.assertIn(VALID_IMAGE, message)
         # No rollback: the pin this call wrote is still what is on disk, and
-        # there is no third (rollback restart) or `logger` call.
+        # there is no fourth (rollback restart) or `logger` call.
         self.assertEqual(bd.read_current_image(self.env_path()), VALID_IMAGE)
-        self.assertEqual(len(run.calls), 2)
+        self.assertEqual(len(run.calls), 3)
         self.assertEqual(
             run.calls[1],
             [
                 "docker",
                 "ps",
                 "--all",
+                "--quiet",
+                "--no-trunc",
                 "--filter",
                 "label=com.docker.compose.project=edge",
                 "--filter",
                 f"ancestor={VALID_IMAGE}",
-                "--format",
-                "{{.Status}}",
             ],
         )
+        self.assertEqual(run.calls[2][:2], ["docker", "inspect"])
 
     def test_failed_restart_leaves_the_pin_in_place_when_the_discriminator_is_inconclusive(
         self,
@@ -869,6 +931,10 @@ PERCONA_SIGNER = "branchLeft/ghost-platform/.github/workflows/percona-image.yml"
 WEBSITE = f"ghcr.io/branchleft/website@sha256:{'c' * 64}"
 WEBSITE_SIGNER = "branchLeft/website/.github/workflows/ci.yml"
 MYSQLD_EXPORTER_SIGNER = "branchLeft/ghost-platform/.github/workflows/mysqld-exporter-image.yml"
+ODASK_SIGNER = "branchLeft/ghost-platform/.github/workflows/odask-image.yml"
+ACTIVITYPUB_SIGNER = "branchLeft/ghost-platform/.github/workflows/activitypub-image.yml"
+ACTIVITYPUB = f"ghcr.io/branchleft/activitypub@sha256:{'a' * 64}"
+ACTIVITYPUB_MIGRATE = f"ghcr.io/branchleft/activitypub-migrate@sha256:{'f' * 64}"
 # The digest the Percona image workflow pushed, scanned (blocking=0) and attested on
 # ghost-platform main, run 43331723453 at commit 1289eb507b95. The db_t1 role pins the same one.
 PERCONA_DIGEST = "20e400e5558480067f8d72610b27064efa97d260d51f9e86af60afb69fd93696"
@@ -956,8 +1022,54 @@ class AttestationTests(unittest.TestCase):
                 "ghcr.io/branchleft/percona-server": PERCONA_SIGNER,
                 "ghcr.io/branchleft/website": WEBSITE_SIGNER,
                 "ghcr.io/branchleft/mysqld-exporter": MYSQLD_EXPORTER_SIGNER,
+                "ghcr.io/branchleft/odask": ODASK_SIGNER,
+                "ghcr.io/branchleft/activitypub": ACTIVITYPUB_SIGNER,
+                "ghcr.io/branchleft/activitypub-migrate": ACTIVITYPUB_SIGNER,
             },
         )
+
+    def test_the_activitypub_image_is_verified_against_its_registered_workflow(self):
+        run = FakeRun([0, 0])
+        self.deploy(ACTIVITYPUB, run)
+        self.assertEqual(
+            run.calls[0],
+            [bd.VERIFIER, ACTIVITYPUB, bd.ATTESTED_REPO, ACTIVITYPUB_SIGNER, "--bundle-from-oci"],
+        )
+        self.assertEqual(bd.read_current_image(self.env_path()), ACTIVITYPUB)
+
+    def test_the_activitypub_migrate_image_is_verified_against_its_registered_workflow(self):
+        run = FakeRun([0, 0])
+        self.deploy(ACTIVITYPUB_MIGRATE, run)
+        self.assertEqual(
+            run.calls[0],
+            [
+                bd.VERIFIER,
+                ACTIVITYPUB_MIGRATE,
+                bd.ATTESTED_REPO,
+                ACTIVITYPUB_SIGNER,
+                "--bundle-from-oci",
+            ],
+        )
+
+    def test_an_activitypub_image_with_a_different_signer_is_refused_before_any_host_change(self):
+        # The verifier is always asked for the registered signer, so an image signed by
+        # any other workflow fails that check and nothing on the host changes.
+        run = FakeRun([1])
+        with self.assertRaises(bd.DeployError):
+            self.deploy(ACTIVITYPUB, run)
+        self.assertEqual(
+            run.calls[0],
+            [bd.VERIFIER, ACTIVITYPUB, bd.ATTESTED_REPO, ACTIVITYPUB_SIGNER, "--bundle-from-oci"],
+        )
+        self.assert_refused_before_any_host_change(run)
+
+    def test_an_unlisted_activitypub_name_is_refused_before_any_host_change(self):
+        for image in (
+            f"ghcr.io/branchleft/activitypub-scheduler@sha256:{'d' * 64}",
+            f"ghcr.io/branchleft/activitypub-proxy:v1@sha256:{'d' * 64}",
+        ):
+            with self.subTest(image=image):
+                self.assert_refused_with_nothing_run("edge", image)
 
     def test_the_website_image_is_verified_against_its_own_repository_and_workflow(self):
         # The register's signer names the repository, so the verifier is asked about

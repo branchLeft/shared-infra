@@ -5,9 +5,11 @@
 # The sealed bytes are one line, `branchleft-sealed-v1 access=<word>`, then the value. The word is the
 # entry's group (root, or provisioning-controller), so a file sealed for one access is refused when an
 # entry lists it with another. This host decrypts with the identity it made, into a root-only folder
-# under /run (memory), checks the word, drops the line, refuses an empty value, and installs the value
-# with the entry's attributes. The `always` section removes the folder whether the block passed or
-# failed, so no plaintext is left behind. Nothing here runs in check mode, so check mode writes none.
+# under /run (memory). Each value is then judged alone (_judge_one.yml) as ok, not-opened, wrong-access,
+# empty or blank. Only ok values are installed, with the entry's attributes; a value that is not ok leaves
+# its destination as it was. Each listed value gets one line in the status file, and a play goes on past
+# a refused value. The `always` section removes the folder whether the block passed or failed, so no
+# plaintext is left behind. Nothing here runs in check mode, so check mode writes no value, status or folder.
 # The value never goes through a variable or a log (no_log, diff: false), so newlines survive.
 - name: Refuse a sealed entry whose access, destination or name is outside the closed list
   ansible.builtin.assert:
@@ -78,9 +80,36 @@
     group: root
     mode: '0711'
 
-- name: Decrypt, check and install the sealed values, then remove every working file
+- name: Decrypt, judge and install the sealed values, then remove every working file
   when: not ansible_check_mode
   block:
+    # Hard stops, before any value is touched: the age program runs, and this host's identity is a
+    # root-only regular file. Without them a broken tool or key would look like "every value is bad".
+    - name: Check the age program runs, before anything is decrypted
+      ansible.builtin.command:
+        argv: [age, --version]
+      changed_when: false
+
+    - name: Look at this host's identity, by its metadata only
+      ansible.builtin.stat:
+        path: '{{ host_age_identity_file }}'
+        follow: false
+        get_checksum: false
+      register: host_age_identity_key
+      no_log: true
+      diff: false
+
+    - name: Refuse a host identity that is not a regular file, owned and kept as the role keeps it
+      ansible.builtin.assert:
+        that:
+          - host_age_identity_key.stat.exists
+          - host_age_identity_key.stat.isreg
+          - host_age_identity_key.stat.pw_name == host_age_identity_owner
+          - host_age_identity_key.stat.gr_name == host_age_identity_group
+          - host_age_identity_key.stat.mode == '0600'
+        quiet: true
+        fail_msg: 'The host identity is not a root-only regular file mode 0600, so no sealed value was opened.'
+
     - name: Make the working folder, root-only, in memory
       ansible.builtin.file:
         path: '{{ host_age_identity_work_dir }}'
@@ -92,9 +121,7 @@
       changed_when: false
 
     # A value is never made at its destination. It is made in a root-only folder of its own, with its
-    # final owner, group and mode, and renamed into place (same filesystem, so one atomic step). The
-    # folder holds nothing a stranger can open, so no account sees a value before it has its final
-    # attributes, and a stop between the write and the rename leaves nothing at the destination. A
+    # final owner, group and mode, and renamed into place (same filesystem, so one atomic step). A
     # leftover folder from a stop is removed first.
     - name: Remove a staging folder a stopped run left behind
       ansible.builtin.file:
@@ -122,133 +149,84 @@
       loop_control:
         label: '{{ item.name }}'
 
-    - name: Decrypt each sealed value to a root-only working file with this host's identity
-      ansible.builtin.command:
-        argv:
-          - age
-          - -d
-          - -i
-          - '{{ host_age_identity_file }}'
-          - -o
-          - '{{ host_age_identity_work_dir }}/{{ item.name }}.env'
-          - '{{ host_age_identity_dir }}/{{ item.name }}.age'
+    # Each value is judged alone (_judge_one.yml). It starts as an empty list and is filled in list order.
+    - name: Start the list of judged values
+      ansible.builtin.set_fact:
+        host_age_identity_judged: []
+
+    - name: Judge each sealed value on its own
+      ansible.builtin.include_tasks: _judge_one.yml
+      loop: '{{ host_age_identity_sealed }}'
+      loop_control:
+        loop_var: host_age_identity_one
+        label: '{{ host_age_identity_one.name }}'
+
+    - name: Name the values that are ok, for this play's later roles
+      ansible.builtin.set_fact:
+        host_age_identity_sealed_ok: "{{ host_age_identity_judged | selectattr('state', 'equalto', 'ok') | map(attribute='name') | list }}"
+
+    # Only the values still good are installed: a refused value's destination is not touched.
+    - name: Keep the listed values that are ok, in list order
+      ansible.builtin.set_fact:
+        host_age_identity_good: "{{ host_age_identity_sealed | selectattr('name', 'in', host_age_identity_sealed_ok) | list }}"
+
+    - name: Install each good value through the staging folder, with its own owner, group and mode
+      ansible.builtin.include_tasks: _install_one.yml
+      loop: '{{ host_age_identity_good }}'
+      loop_control:
+        loop_var: host_age_identity_one
+        label: '{{ host_age_identity_one.name }}'
+
+    # The status of each listed value, by name and state only. A good value is new (it is what is at its
+    # destination now). Any other value keeps an older file when one is there, or none.
+    - name: Look at each listed destination, by its existence only
+      ansible.builtin.stat:
+        path: '{{ item.dest }}'
+        get_checksum: false
       loop: '{{ host_age_identity_sealed }}'
       loop_control:
         label: '{{ item.name }}'
-      register: host_age_identity_plain
-      changed_when: false
-      failed_when: false
+      register: host_age_identity_dests
       no_log: true
       diff: false
 
-    # Named, not valued: the refusal lists the names of the sealed files this identity did not open.
-    - name: Refuse a sealed value this host's identity does not open
-      ansible.builtin.assert:
-        that:
-          - host_age_identity_plain.results | selectattr('rc', 'ne', 0) | list | length == 0
-        quiet: true
-        fail_msg: >-
-          These sealed values are not encrypted to this host's key, or are damaged, so nothing was installed
-          for them: {{ host_age_identity_plain.results | selectattr('rc', 'ne', 0) | map(attribute='item.name') | list }}.
-          Seal them again with the role's seal_host_value.py tool (see its README) and commit the new files.
+    - name: Start the status of the listed values
+      ansible.builtin.set_fact:
+        host_age_identity_status: []
 
-    # sed prints nothing and answers by status alone: 0 when the first line is exactly the word, so no
-    # byte of the value reaches a variable, even for a file that has no such line.
-    - name: Check the access word each decrypted file states
-      ansible.builtin.command:
-        argv:
-          - sed
-          - -n
-          - '1{/^branchleft-sealed-v1 access={{ item.item.group }}$/!q1};q'
-          - '{{ host_age_identity_work_dir }}/{{ item.item.name }}.env'
-      loop: '{{ host_age_identity_plain.results }}'
+    - name: Work out the status of each listed value, in list order
+      ansible.builtin.set_fact:
+        host_age_identity_status: >-
+          {{ host_age_identity_status + [{
+            'name': item.name,
+            'state': (host_age_identity_judged | selectattr('name', 'equalto', item.name) | map(attribute='state') | first),
+            'disposition': ('new' if (host_age_identity_judged | selectattr('name', 'equalto', item.name) | map(attribute='state') | first) == 'ok'
+              else ('kept' if host_age_identity_dests.results[host_age_identity_idx].stat.exists else 'none'))
+          }] }}
+      loop: '{{ host_age_identity_sealed }}'
       loop_control:
-        label: '{{ item.item.name }}'
-      register: host_age_identity_word
-      changed_when: false
-      failed_when: false
-      no_log: true
-      diff: false
+        label: '{{ item.name }}'
+        index_var: host_age_identity_idx
 
-    - name: Refuse a sealed file whose access word differs from its entry
-      ansible.builtin.assert:
-        that:
-          - host_age_identity_word.results | selectattr('rc', 'ne', 0) | list | length == 0
-        quiet: true
-        fail_msg: >-
-          These sealed files state an access word that differs from their entry's group, so nothing was
-          installed: {{ host_age_identity_word.results | selectattr('rc', 'ne', 0) | map(attribute='item.item.name') | list }}.
-          Seal them again with the access the entry lists.
+    - name: Write the status file, atomically, changed only when its content changes
+      ansible.builtin.template:
+        src: sealed-status.j2
+        dest: '{{ host_age_identity_status_file }}'
+        owner: root
+        group: root
+        mode: '0644'
 
-    # The line is `branchleft-sealed-v1 access=<group>` and one newline (the + 1); the value is everything
-    # after it.
-    - name: Drop the first line, keeping the value byte for byte
-      ansible.builtin.command:
-        argv:
-          - dd
-          - 'if={{ host_age_identity_work_dir }}/{{ item.item.name }}.env'
-          - 'of={{ host_age_identity_work_dir }}/{{ item.item.name }}.plain'
-          - iflag=skip_bytes
-          - 'skip={{ ("branchleft-sealed-v1 access=" ~ item.item.group) | length + 1 }}'
-          - status=none
-      loop: '{{ host_age_identity_plain.results }}'
+    # One line per refused value, with its name, state and whether an older file was kept. Never a value.
+    - name: Say each refused value was not installed, with its state and what is at its path
+      ansible.builtin.debug:
+        msg: '{{ item.name }} was not installed: {{ item.state }}. {{ "An older file was kept." if item.disposition == "kept" else "No file is there." }}'
+      loop: '{{ host_age_identity_status | rejectattr("state", "equalto", "ok") | list }}'
       loop_control:
-        label: '{{ item.item.name }}'
-      changed_when: false
-      no_log: true
-      diff: false
+        label: '{{ item.name }}'
 
-    - name: Look at the size of each value, never its bytes
-      ansible.builtin.stat:
-        path: '{{ host_age_identity_work_dir }}/{{ item.item.name }}.plain'
-      loop: '{{ host_age_identity_plain.results }}'
-      loop_control:
-        label: '{{ item.item.name }}'
-      register: host_age_identity_size
-      no_log: true
-
-    - name: Refuse an empty sealed value, so an old value is never overwritten with nothing
-      ansible.builtin.assert:
-        that:
-          - host_age_identity_size.results | rejectattr('stat.size', 'gt', 0) | list | length == 0
-        quiet: true
-        fail_msg: >-
-          These sealed values are empty, so nothing was installed:
-          {{ host_age_identity_size.results | rejectattr('stat.size', 'gt', 0) | map(attribute='item.item.name') | list }}.
-
-    # A value of only whitespace (the owner pressed Enter, then Ctrl-D) is a mistake, and must never take
-    # the place of a good one. grep answers by status alone: 0 when some line holds a non-blank character.
-    - name: Look for a blank value, by status alone
-      ansible.builtin.command:
-        argv:
-          - grep
-          - -q
-          - '[^[:space:]]'
-          - '{{ host_age_identity_work_dir }}/{{ item.item.name }}.plain'
-      loop: '{{ host_age_identity_plain.results }}'
-      loop_control:
-        label: '{{ item.item.name }}'
-      register: host_age_identity_blank
-      changed_when: false
-      failed_when: false
-      no_log: true
-      diff: false
-
-    - name: Refuse a blank value, so a good value is never replaced by nothing
-      ansible.builtin.assert:
-        that:
-          - host_age_identity_blank.results | selectattr('rc', 'ne', 0) | list | length == 0
-        quiet: true
-        fail_msg: >-
-          These sealed values are blank, so nothing was installed:
-          {{ host_age_identity_blank.results | selectattr('rc', 'ne', 0) | map(attribute='item.item.name') | list }}.
-
-    - name: Install each decrypted value through the staging folder, with its own owner, group and mode
-      ansible.builtin.include_tasks: _install_one.yml
-      loop: '{{ host_age_identity_plain.results }}'
-      loop_control:
-        loop_var: host_age_identity_one
-        label: '{{ host_age_identity_one.item.name }}'
+    - name: Record that the values were judged in a real run
+      ansible.builtin.set_fact:
+        host_age_identity_sealed_judged: true
   always:
     - name: Remove the working folder and every file in it, whether or not anything was installed
       ansible.builtin.file:

@@ -47,7 +47,7 @@ const MEDIA_RATE_LIMIT_ZONE = 'media_per_ip';
 
 /** What readers' browsers keep, and what the edge keeps; a missing object is remembered briefly. */
 export const MEDIA_BROWSER_MAX_AGE = 86400;
-export const MEDIA_EDGE_TTL_SECONDS = 604800;
+export const MEDIA_EDGE_TTL_SECONDS = 3600;
 export const MEDIA_MISSING_TTL_SECONDS = 30;
 /** What a reader is told to wait when the bucket says it is busy. */
 export const MEDIA_RETRY_AFTER_SECONDS = 2;

@@ -20,7 +20,7 @@
 #         delivered by an apply that failed before its reload is on disk and in the
 #         container, and is refused here by name. pg_hba_file_rules alone cannot show this,
 #         because it reads the file on disk each time, not the postmaster's loaded copy.
-# The importer may set control_plane_db_hba_check_logins to the logins it needs admitted; without it all six
+# The importer may set control_plane_db_hba_check_logins to the logins it needs admitted; without it all seven
 # are required. The importing file runs this before it reads any secret file. A command is skipped in
 # check mode, so neither read of the running container is made in one.
 

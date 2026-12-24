@@ -69,7 +69,10 @@ RemoveIPC=yes
 # because it inherits this namespace. Only these two exact paths: `/run` and
 # `/var/lib/docker` stay read-only. File permissions still bind the broker itself,
 # which cannot write either directory.
-ReadWritePaths=/opt/branchleft /etc/branchleft /var/lib/branchleft/broker-slots /run/branchleft /var/lib/docker/volumes
+# /var/lib/branchleft/demo-occupancy is the slot wrapper's record directory, root 0700, made by
+# broker_deploy before this unit is written (a listed path that is missing stops the unit from
+# starting). Only this exact path, never its parent.
+ReadWritePaths=/opt/branchleft /etc/branchleft /var/lib/branchleft/broker-slots /run/branchleft /var/lib/docker/volumes /var/lib/branchleft/demo-occupancy
 # The deeper path wins inside a ReadWritePaths entry: this narrows the
 # verify key, broker.env and the installed release tree back to read-only
 # even though the whole directories above are writable. See

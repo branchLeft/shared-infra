@@ -37,17 +37,45 @@
     quiet: true
     fail_msg: safety_service_hosts must be a list of hosts.
 
-- name: Refuse a host with a key other than id, kind and endpoint, or one of them missing
+# The pin is the service's check of the host's certificate, so an entry without one is refused by
+# name before anything is written. The message names the entry by its number, never the value.
+- name: Refuse a host with no pin, or a pin that is not 64 lower-case hex digits
   ansible.builtin.assert:
-    that: item.keys() | sort | list == safety_service_host_keys
+    that:
+      - item.pin is defined
+      - item.pin is string
+      - item.pin is match(safety_service_pin_pattern)
     quiet: true
-    fail_msg: Each safety_service_hosts entry must hold exactly endpoint, id and kind.
+    fail_msg: safety_service_hosts entry {{ ansible_loop.index }} needs a pin of 64 lower-case hex digits, and has none or a bad one.
   loop: '{{ safety_service_hosts }}'
   loop_control:
     label: host {{ ansible_loop.index }}
     extended: true
 
-- name: Refuse a host whose id, kind or endpoint has the wrong shape
+- name: Refuse a host whose next pin is set and is not 64 lower-case hex digits
+  ansible.builtin.assert:
+    that:
+      - item.next_pin is not defined or (item.next_pin is string and item.next_pin is match(safety_service_pin_pattern))
+    quiet: true
+    fail_msg: safety_service_hosts entry {{ ansible_loop.index }} has a next_pin that is not 64 lower-case hex digits.
+  loop: '{{ safety_service_hosts }}'
+  loop_control:
+    label: host {{ ansible_loop.index }}
+    extended: true
+
+- name: Refuse a host with a key the service does not read, or one it needs missing
+  ansible.builtin.assert:
+    that:
+      - item.keys() | list | difference(safety_service_host_keys + safety_service_host_optional_keys) == []
+      - safety_service_host_keys | difference(item.keys() | list) == []
+    quiet: true
+    fail_msg: Each safety_service_hosts entry must hold endpoint, id, kind, pin and safety, and next_pin only when set.
+  loop: '{{ safety_service_hosts }}'
+  loop_control:
+    label: host {{ ansible_loop.index }}
+    extended: true
+
+- name: Refuse a host whose id, kind, endpoint or safety has the wrong shape
   ansible.builtin.assert:
     that:
       - item.id is string
@@ -55,8 +83,14 @@
       - item.kind in safety_service_host_kinds
       - item.endpoint is string
       - item.endpoint is match(safety_service_origin_pattern)
+      - item.safety is mapping
+      - (item.safety.keys() | list | sort) == safety_service_host_safety_keys
+      - item.safety.near is boolean
+      - item.safety.exact is boolean
     quiet: true
-    fail_msg: A safety_service_hosts entry has an id, kind or endpoint of the wrong shape (an https origin with no path is required).
+    fail_msg: >-
+      A safety_service_hosts entry has an id, kind, endpoint or safety of the wrong shape. The
+      endpoint is an https origin with no path; safety is exactly near and exact, both booleans.
   loop: '{{ safety_service_hosts }}'
   loop_control:
     label: host {{ ansible_loop.index }}

@@ -253,13 +253,42 @@ first-time provisioning — is called out explicitly below.
    trigger applies that playbook from the signed commit on `main`, after a plan
    job and the owner's approval. The playbook's roles, in order: `ansible_runtime`,
    `pull_trigger`, `host_inputs`, `host_baseline` (`00`, `10`, `20`),
-   `owner_login_keys`, `mx1_stack` (`30`, `63`, `65`, `70`), `mail_reconcilers`,
-   `mx1_abuse_page`. mx1 has no `owner_vars` file, so **no program step can be
-   requested through the pull**: `mail_reconcilers` on this route is a plain
-   apply that only places its programs in `/root/mail-provision` and runs none
-   of them. The program steps are therefore run by hand, in 2c below, after that
-   apply. mx1 is on the never-list, so the first converged apply is the owner's,
+   `owner_login_keys`, `mx1_stack` (`30`, `63`, `65`, `70`), `mx1_abuse_page`,
+   `mail_reconcilers` (last: its zone check refuses by design). Its three switches
+   are set in `ansible/owner_vars/mx1.yml`: the sites sending domain's DKIM key (on),
+   the collector (off) and the delivery report mailboxes (on). The switches run on a
+   plain apply, after the programs are placed. **No program step can be requested
+   through the pull**: the gated pull's step allow-list holds only the control
+   plane's three steps. The program steps are therefore still run by hand, in 2c
+   below. mx1 is on the never-list, so the first converged apply is the owner's,
    after they read its plan.
+
+   What the switches do on each route, read from the code. No run has shown these
+   [inferred]:
+   - **A restored backup** (Path A / C) holds the administrator credential and the
+     sites DKIM key. The sites planner makes nothing for an active key under the
+     selector (`plan_sending_domain` in `mail/provision/provision_sending_domain.py`),
+     so an apply changes nothing about the key.
+   - **A new server** (Path B / D): the programs are placed, then the sites key switch
+     refuses before it makes anything, with the program's words: `REFUSED:
+/root/.stalwart-admin-credentials is absent. The owner places it by the one-time
+Stalwart bootstrap (README, Named limits), and no step runs without it. No program
+ran.` That refusal fails the role's run, so the delivery report switch and the zone
+     check of that run do not run either. Step 40 by hand writes the credential file.
+     The next approved plain apply then makes the sites domain and its key, and the two
+     `outcomes@` mailboxes. Mail signed with the new key fails DKIM until the record
+     below is published.
+   - **The zone check** compares the zone's `bl._domainkey.sites` record with the key
+     this server shows. Today `hetzner/dns/publicpress.co.uk.json` has no such
+     record, so the check passes and says `not published yet`. It refuses only once a
+     record exists that differs: `REFUSED: the DNS record for the sites signing key in
+the zone's code is not the key on this mail server. Correct the record from the
+public key this mail server shows.` A new key therefore needs that record added
+     from the program's `DNS LINE TO PUBLISH` output before sending resumes.
+   - **Step 50 by hand** (`python3 provision_mailboxes.py`, no flags) makes
+     `outcomes@trypublicpress.co.uk` when that domain exists. It does not touch
+     `outcomes@sites.publicpress.co.uk`; only the delivery report run makes that one,
+     and only once the sites domain exists.
 
    **2a. Bootstrap the pull on the new server — named gap.** `mx1.yml` installs
    the pull trigger, so a new server has no trigger until something installs it.

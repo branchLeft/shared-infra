@@ -206,7 +206,13 @@ group-by needed. The rule's own `or label_replace(absent(...))` branch covers th
 failure shape: the whole metric family gone (exporter down, textfile
 deleted), which no per-tenant series can ever be stale enough to represent
 on its own. That branch is tagged `scope="family"` and renders a summary
-without a tenant name. Warning, never page: a stale backup is a chore on its own
+without a tenant name. A third branch, tagged `scope="never"`, covers the tenant
+that has never had a successful backup while others have: it has no series to be
+stale, and the family is not absent. The nightly run writes
+`backup_worker_tenant_configured` for every tenant it is set up to back up, before
+anything that can stop the run, so the branch is that gauge `unless on(tenant)` the
+success gauge. Until the worker on `ops1` writes that gauge the branch matches
+nothing. Warning, never page: a stale backup is a chore on its own
 timescale, not an outage, and this estate has no page register entry for
 it by design -- routing carries no `notify: on-host` label either, since
 the producer host is not mx1, so this reaches the same off-host email
@@ -366,6 +372,29 @@ a live stack and is not made here. `alert_rules_test.yml` holds a promtool case 
 each rule, including the single retry, a host not yet expected up and a unit that is
 not a compose instance.
 
+`ProvisioningRunStopped` and `ProvisioningRelayStopped` (the last two rules of this group)
+are warnings. `ProvisioningRunStopped` covers `provisioning-controller.service` and
+`branchleft-enrol-tenant-backup.service` on ops1; `ProvisioningRelayStopped` covers
+`provisioning-controller-relay.service`. Each fires when a unit has been `failed` at some
+point in the last three hours and has had no clean end (`inactive`) in the last 40 minutes,
+for 15 minutes. The window rides over the gaps while a run is going: the timer starts the
+next pass ten minutes after the last one ended, and the unit is `activating`, not `failed`,
+then. A run that is only waiting (a first backup) exits 0, so only a stopped run fails the
+unit. The relay has its own rule because no timer starts it: it runs again only when the
+approvals or owners file changes, or after a reboot.
+
+## The mail collector's value rules
+
+`MailCollectorOnOlderValue` and `MailCollectorHeldOff` are warnings in the `mail-delivery`
+group. They read two unlabelled gauges, `mail_collector_left_running_on_older_value` and
+`mail_collector_held_off`, which the `mail_collector` Ansible role writes as a textfile on ops1
+on every apply. Each fires when its gauge is `1` for 10 minutes. The first means the collector
+still runs on an older password or alarm address because the new one was refused; the second
+means it is held off because one was missing or refused. The old value stays in use until the
+new one is sealed again and delivered, so the first alert says so in its description. Both
+clear after a delivery that accepts both values. `alert_rules_test.yml` holds a promtool case
+for each rule and one showing that neither raises the other.
+
 ## The `scanner` rule group
 
 Watches the upload scanner inside each tenant's Ghost process. The series are
@@ -520,6 +549,31 @@ It exists because the watcher failed every run from 11 November 2026 and
 nothing alerted. The alert rule is an owner merge; the gauge appears in
 Prometheus once the
 rendered `prometheus.yml` and `alerts.yml` are applied to edge1.
+
+## The `tenant-image` rule group
+
+The newest attested tenant image is a file in `branchLeft/ghost-platform`, on
+the `state/tenant-image` branch as `tenant-image.prom`, carrying
+`ghost_platform_tenant_image_info{digest}`. The `tenant_image` scrape job reads
+it from the same raw-content host as the release watcher, with the same
+two-minute interval and no `expected_up` label, so it adds no outgoing address.
+The slot side is `branchleft_slot_image_info{stack, digest}`, a node_exporter
+textfile on each app host that the `node` job already reads.
+
+`TenantImageBehind` fires, as a warning to the on-host mailbox, when a stack's
+digest is not the newest one, after `for: 48h`. Prometheus keeps each pending
+alert's start in its `ALERTS_FOR_STATE` series and restores it after a restart,
+while the outage is within `--rules.alert.for-outage-tolerance`, whose default
+is one hour; the stack sets no flag, so that default holds. A longer outage, or
+a sample missing for one evaluation, starts the clock again, so the alert can
+come up to 48 hours late. The neighbouring rules with long `for:` values accept the
+same. `TenantImageMetricAbsent` covers either gauge being absent, after
+`for: 30m` as `ReleaseWatcherStale` does. The `and on()` half of
+`TenantImageBehind` keeps it silent in that case, so only one alert speaks.
+
+The owner's blog runs an old image on purpose, so its stack name is left out of
+`TenantImageBehind`, in one place: `TENANT_IMAGE_EXEMPT_STACKS` in `render.ts`.
+Remove that entry when the blog has moved to the new platform.
 
 ## The storage-gateway rule group
 

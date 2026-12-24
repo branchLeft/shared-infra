@@ -38,7 +38,7 @@
       loop_control:
         label: claim
 
-    - name: Each claim's unit is enabled and running as its uid
+    - name: Each claim's unit is enabled and running
       ansible.builtin.systemd_service:
         name: 'branchleft-tenant-health@{{ item }}.service'
       register: tenant_health_router_verify_active
@@ -49,6 +49,23 @@
       loop:
         - 30001
         - 30002
+
+    - name: Look up the account the routers run as
+      ansible.builtin.getent:
+        database: passwd
+        key: branchleft-tenant-health
+
+    # The account is a system one, so it is never a tenant's uid (30000 to 30999), and it cannot log in.
+    - name: Each router runs as the role's own locked system account, never as a tenant's uid
+      ansible.builtin.assert:
+        that:
+          - item.status.User == 'branchleft-tenant-health'
+          - ansible_facts.getent_passwd['branchleft-tenant-health'][1] | int < 1000
+          - ansible_facts.getent_passwd['branchleft-tenant-health'][5] == '/usr/sbin/nologin'
+        quiet: true
+      loop: '{{ tenant_health_router_verify_active.results }}'
+      loop_control:
+        label: claim
 
     - name: Read the private bind address the routers listen on
       ansible.builtin.slurp:
@@ -99,5 +116,65 @@
       loop:
         - { port: 40000 }
         - { port: 40004 }
+      loop_control:
+        label: claim
+
+# This play is last in verify, after converge and the health checks, so it runs once and never in check
+# mode or in the idempotence pass. A name in the register that the role does not recognise stops the role
+# before it changes anything, and the routers already running stay up. The file is a fixture, not a
+# tenant, and is removed after.
+- name: Refuse a register that holds a name the role does not recognise
+  hosts: all
+  gather_facts: false
+  vars:
+    tenant_health_router_enabled: true
+  tasks:
+    - name: Plant a file the role does not recognise
+      ansible.builtin.copy:
+        dest: /etc/branchleft/tenant-entry/fixture-unknown.txt
+        owner: root
+        group: root
+        mode: '0600'
+        content: 'fixture\n'
+
+    - name: Apply the role over the register, expecting it to refuse
+      block:
+        - name: Apply the role with the unrecognised name in the register
+          ansible.builtin.include_role:
+            name: branchleft.tenant_health_router
+      rescue:
+        - name: Record that the role refused
+          ansible.builtin.set_fact:
+            tenant_health_router_register_refused: true
+
+    - name: Refuse a register name that was not refused
+      ansible.builtin.assert:
+        that:
+          - tenant_health_router_register_refused | default(false) | bool
+        quiet: true
+        fail_msg: The role applied over a register that holds a name it does not recognise.
+
+    - name: Remove the fixture file
+      ansible.builtin.file:
+        path: /etc/branchleft/tenant-entry/fixture-unknown.txt
+        state: absent
+
+    - name: Read each fixture claim's router unit state
+      ansible.builtin.systemd_service:
+        name: 'branchleft-tenant-health@{{ item }}.service'
+      register: tenant_health_router_refusal_units
+      loop:
+        - 30001
+        - 30002
+      loop_control:
+        label: claim
+
+    - name: The running routers stay up after the refusal
+      ansible.builtin.assert:
+        that:
+          - item.status.ActiveState == 'active'
+        quiet: true
+        fail_msg: A router stopped when the role refused a register name it does not recognise.
+      loop: '{{ tenant_health_router_refusal_units.results }}'
       loop_control:
         label: claim

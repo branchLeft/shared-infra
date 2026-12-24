@@ -209,6 +209,10 @@ class Carrying(Lab):
         self.assertEqual(self.before, self.defaults.read_text(encoding="utf-8"))
 
 
+# A version no release will use, so these tests hold whichever release the live tree pins.
+LATER = "99.0.0"
+
+
 class CarriedBeside(Lab):
     """A later release is carried beside the releases the live defaults already pin."""
 
@@ -226,26 +230,26 @@ class CarriedBeside(Lab):
 
     def test_a_second_release_is_carried_beside_the_live_ones(self) -> None:
         """The new release is added as the current one, and the earlier releases are untouched."""
-        later = [(name, kind, content + b"// 0.2.3\n") for name, kind, content in GOOD]
-        status, out = self.run_tool(self.tarball(later), version="0.2.3", write=True)
+        later = [(name, kind, content + b"// later\n") for name, kind, content in GOOD]
+        status, out = self.run_tool(self.tarball(later), version=LATER, write=True)
         self.assertEqual(0, status)
         self.assertTrue(out.endswith("carry=WRITTEN files=3\n"), out)
         loaded = yaml.safe_load(self.defaults.read_text(encoding="utf-8"))
-        self.assertEqual("0.2.3", loaded["broker_deploy_release_version"])
-        pinned = set(loaded["broker_deploy_release_pins"])
-        self.assertEqual({"0.2.0", "0.2.1", "0.2.2", "0.2.3"}, pinned)
+        self.assertEqual(LATER, loaded["broker_deploy_release_version"])
         live = yaml.safe_load(self.before)["broker_deploy_release_pins"]
-        self.assertEqual(live["0.2.2"], loaded["broker_deploy_release_pins"]["0.2.2"])
-        self.assertEqual(live["0.2.0"], loaded["broker_deploy_release_pins"]["0.2.0"])
+        self.assertEqual({*live, LATER}, set(loaded["broker_deploy_release_pins"]))
+        for version, pins in live.items():
+            self.assertEqual(pins, loaded["broker_deploy_release_pins"][version], version)
         for relative, content in self.earlier.items():
             self.assertEqual(content, (self.role / relative).read_bytes(), relative)
 
     def test_only_the_version_line_and_the_new_block_change_in_the_defaults(self) -> None:
         """The live file keeps every other line, so the comments above the pins stay put."""
-        self.run_tool(self.tarball(), version="0.2.3", write=True)
+        self.run_tool(self.tarball(), version=LATER, write=True)
         after = self.defaults.read_text(encoding="utf-8").split("\n")
         removed = [line for line in self.before.split("\n") if line not in after]
-        self.assertEqual(["broker_deploy_release_version: '0.2.2'"], removed)
+        current = yaml.safe_load(self.before)["broker_deploy_release_version"]
+        self.assertEqual([f"broker_deploy_release_version: '{current}'"], removed)
 
     def test_a_version_the_live_tree_already_pins_is_refused(self) -> None:
         """A release that is already pinned is never replaced, and nothing is written."""

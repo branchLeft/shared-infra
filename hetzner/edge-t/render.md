@@ -72,7 +72,7 @@ A request is admitted, and routed, in this order:
    Until the first of those lands no tenant name is to be published.
    Request body caps: the site-wide 64MiB cap is followed, in the same route, by `/members/*` at
    1MiB and `/ghost/api/*` at 8MiB, which excludes the Admin upload routes and `/ghost/api/admin/db*`
-   (`tenantBodyCapMatchers`, `tenantBodyCapDirectives` in `tenants.ts`).
+   (`ghostBodyCapMatchers`, `ghostBodyCapDirectives` in `hetzner/edge/ghostRequests.ts`).
 
 ### What the program refuses
 
@@ -176,15 +176,23 @@ no file here holds it. `media.ts` renders everything else. A request takes this 
    answer carries `nosniff` and `Content-Security-Policy: default-src 'none'; sandbox`.
 2. **`media-cache` (nginx).** One cache for all shards, keyed by host and raw request path
    (so two spellings of one path cannot share an entry, and one shard's object is never
-   served for another's). It collapses concurrent misses (`proxy_cache_lock`), serves a
-   stale copy when the shard errors, and fetches whole objects (the client's `Range` is
-   dropped upstream and answered from the cache). It sets no lifetime of its own: what is
-   stored, and for how long, is what the shard listener says in `X-Accel-Expires` and
-   `Cache-Control`. A response with no lifetime is not stored.
+   served for another's). It collapses concurrent misses (`proxy_cache_lock`), and fetches
+   whole objects (the client's `Range` is dropped upstream and answered from the cache).
+   It sets no lifetime of its own: what is stored, and for how long, is what the shard
+   listener says in `X-Accel-Expires` and `Cache-Control`. A response with no lifetime is
+   not stored. Once a copy is older than its lifetime, the next reader's request is sent
+   to the shard as a revalidation (`proxy_cache_revalidate`): the shard answers 304 when
+   the object is unchanged, so an unchanged picture costs one small request, and a
+   changed one is fetched whole. Revalidation depends on the shard's answer carrying an
+   `ETag` or `Last-Modified`; the shard listener passes both through, and a response with
+   neither is revalidated by a full fetch. While the shard answers with errors (500 to
+   504), an expired copy is still served, so a reader can see an old picture until the
+   store recovers. Nothing refreshes an expired copy in the background.
 3. **The shard listener (Caddy, port 18080, server `media_shard`).** One block per shard,
    and the only thing that talks to that shard's bucket: path-style, the bucket named in
    the block, the query replaced by an empty one. 2xx and 304 are stored (browsers one day,
-   the edge seven); 403 and 404 (the store says 403 for a missing object) become a 404
+   the edge an hour, so a picture changed or removed in the store stops coming from the
+   edge within an hour); 403 and 404 (the store says 403 for a missing object) become a 404
    stored for thirty seconds; **429 and 503 (SlowDown) become a 503 with `Retry-After` and
    `Cache-Control: no-store`, never stored**; anything else is a 502, not stored. A
    catch-all block answers 404 to a host no shard owns, because Caddy answers an unmatched

@@ -3,8 +3,8 @@
 # beside compose.yml only while its switch edge_stack_odask_enabled is true (ansible/roles/edge_stack/
 # vars/main.yml); off, the file is not placed and Compose never reads it. Compose merges a file of this
 # name by itself, so the image is pinned by digest here as in compose.yml: the odask image ghost-platform's
-# odask-image workflow published and attested on main (run 47441970002, 4 Dec 2026), whose source has not
-# changed since.
+# odask-image workflow published and attested on main (run 47441970002, 4 Dec 2026). A later build is a new
+# pin here, with its source recorded in the role's test_odask_override.py.
 #
 # The service sits on its own internal network, at a fixed address, and publishes no port. Caddy joins
 # that network too, so Caddy reaches odask:9000 (the Caddyfile's on_demand_tls ask line) and nothing else

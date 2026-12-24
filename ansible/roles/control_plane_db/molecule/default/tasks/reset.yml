@@ -27,9 +27,11 @@
     - /etc/branchleft/control-plane/provisioner-database-url
     - /etc/branchleft/control-plane/prospect-database-url
     - /etc/branchleft/control-plane/documents-reader-database-url
+    - /etc/branchleft/control-plane/account-maker-database-url
     - /etc/branchleft/control-plane/provision/provisioner-new-password
     - /etc/branchleft/control-plane/provision/prospect-new-password
     - /etc/branchleft/control-plane/provision/documents-reader-new-password
+    - /etc/branchleft/control-plane/provision/account-maker-new-password
 
 - name: Put the directories and the token back as prepare.yml made them
   ansible.builtin.file:

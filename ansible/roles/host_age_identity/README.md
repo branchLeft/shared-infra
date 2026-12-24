@@ -53,7 +53,7 @@ file is world-readable.
 ## Sealed values
 
 A value a host must receive is sealed on the owner's machine to the host's public key, committed as
-`files/sealed/ops1/<name>.age`, and listed in `host_age_identity_sealed`. Each entry states `name`, `src`
+`files/sealed/<host>/<name>.age`, and listed in `host_age_identity_sealed`. Each entry states `name`, `src`
 (the file under `files/`), `dest` (always `/etc/branchleft/sealed/<name>`), `owner`, `group` and `mode`,
 and only one of these pairs is allowed, read by one group at most:
 
@@ -62,40 +62,81 @@ and only one of these pairs is allowed, read by one group at most:
 | root, root, 0600                    | root only                       |
 | root, provisioning-controller, 0640 | root and the controller's group |
 
+`provisioning-controller` is for ops1 only: that group exists only there, and the tool refuses it for any other host.
+
 The first task refuses any entry outside this list before anything is copied.
 
-**Sealing (the owner's one command).** `ansible/tools/seal_host_value.py` is given the name and the
-access and nothing else; it never takes a typed or pasted key. It takes the recipient from the newest
-successful `host-look.yml` dispatch on `main` whose log has the line for host `ops1` and check
-`host-age-key`. If that one run holds no single well-formed key it refuses, and never tries an older run.
-It shows the host, the run's link and time, and the key with its sha256, and reads the value only after
-the owner types `yes`. The value is read with echo off up to Ctrl-D, every byte kept, and goes to `age` on
-a pipe: no file on the owner's machine holds it, and it is in no argument, log or message. It refuses an
-empty value and an existing `.age` file. To replace a value on purpose the owner adds `--replace`, which
-says which file and which previous ciphertext it replaced (rotate the credential at its source first;
-the old file stays in git history). The card is one line:
+**Sealing (the owner's one command).** The owner runs `ansible/tools/seal_host_value.py` on their own Mac.
+No login is needed, and `gh` is not used:
 
-    python3 ansible/tools/seal_host_value.py NAME ACCESS
+    python3 -I ansible/tools/seal_host_value.py HOST NAME:ACCESS [NAME:ACCESS ...] [--replace]
 
-where ACCESS is `root` or `provisioning-controller`. Then the owner commits the new `.age` file under
-`files/sealed/ops1/` and adds its entry to `host_age_identity_sealed`.
+It is run from a clean checkout of `main`. `-I` keeps python from loading any other file of the folder as one of
+its own modules. A change to the program needs the owner's approval (`.github/CODEOWNERS`).
+
+HOST is one of `ops1`, `db1`, `edge1` and `app1`, the four hosts whose playbook runs this role. ACCESS is
+`root` or `provisioning-controller` (ops1 only).
+
+The recipient is the committed file `files/sealed/HOST/recipient.pub`. It holds the host's public key, and an
+agent records it from the newest `host-look.yml` run. The program refuses if that file is missing or malformed.
+
+The program checks everything before it asks anything: the host, each name and access, a name given twice,
+an existing file, and whether `age` runs in this account. One bad item stops the whole run. It then shows the
+host, the key, its sha256 and the names, and asks for `yes` once.
+
+Each value is typed on its own line and ends when you press Enter. Nothing is echoed. After each value the
+program says how many characters it read, never the value. A paste of more than one line stops the run, and so
+does a control key such as Backspace among the characters. Nothing is sealed in either case, and the rest of the
+paste is thrown away, so it never reaches the screen or the shell.
+
+The program writes no file. When every value is sealed, it prints one block per value on standard output.
+Copy the whole text, from the first `SEALED` line to the last `END` line, into the card. An agent then runs
+`ansible/tools/sealed_files.py place HOST` on that text. It writes `files/sealed/HOST/NAME.age` for each block,
+and prints the entries for `host_age_identity_sealed`. An agent then opens the pull request, and the owner merges it.
+
+An existing sealed file is refused. To replace one on purpose, the owner adds `--replace`. Rotate the
+credential at its source first: the old file stays in git history.
+
+Entries go only in that host's `ansible/owner_vars/<host>.yml`, never in a play's or a role's vars,
+a group file or a trust file. A host's playbook must load that file through `vars_files` before it can
+hold an entry: `db1` and `app1` do not load theirs yet, so neither can hold one until they do.
 
 **The access word.** What is sealed is one line, `branchleft-sealed-v1 access=<word>`, then the value. The
 word is the entry's group, so a file sealed as `root` and listed with the controller's group (or the other
 way round) is refused by name before anything is installed.
 
-**Decrypting (on the host).** When an entry names the controller's group the role makes that system group first (`provisioning_controller_host` makes the same group later, with the same arguments), and any owner or group an entry names that the host does not have is refused by name before anything is opened. The role makes `/etc/branchleft/sealed/` (root, mode 0711: traverse only; each
-value carries its own owner, group and mode). It copies each file, decrypts it with the identity into a
-root-only folder under `/run` (memory), checks the access word, drops that line, refuses an empty value,
-makes the value in a root-only staging folder (`/etc/branchleft/sealed/.staging`, 0700) with its entry's final owner, group and mode, and renames it to `dest` (one step on one filesystem), so no account can read a value at any moment and a stop between the write and the rename leaves nothing at `dest`; and removes the folder in an `always` section, so a refusal or a failure for
-one entry leaves no plaintext. A file this identity does not open is refused by name, and nothing is
-installed for it. Nothing here runs in check mode. No task prints or logs a value (`no_log`, `diff:
-false`). Values are bytes: a trailing newline or a non-text byte is kept.
+**Decrypting (on the host).** When an entry names the controller's group the role makes that system group first (`provisioning_controller_host` makes the same group later, with the same arguments), and any owner or group an entry names that the host does not have is refused by name before anything is opened. Before the first decrypt the role checks that the `age` program runs and that the host's identity is a root-only regular file (mode 0600); if either check fails the play stops, because a broken tool or key is not a problem with one value. The role makes `/etc/branchleft/sealed/` (root, mode 0711: traverse only; each value carries its own owner, group and mode). It copies each file and decrypts it into a root-only folder under `/run` (memory). Then each value is judged on its own, in list order, as one of five states:
 
-**Tested end to end.** The Molecule scenario seals a made-up value with the real sealing program (against
-a fixture cut from a real look log, key made up) to the key the role just made, has the role decrypt it,
-and checks the bytes, the owners and modes, the folder mode, a mismatched access word, that no working file
-is left and that the value is not in the log.
+| state          | meaning                                                                                                        |
+| -------------- | -------------------------------------------------------------------------------------------------------------- |
+| `ok`           | this identity opened it, its first line is its entry's access word, and it has a value that is not blank       |
+| `not-opened`   | this identity does not open it, or it is damaged (judged by exit status; its partial output is removed unread) |
+| `wrong-access` | its first line is not `branchleft-sealed-v1 access=<the entry's group>`                                        |
+| `empty`        | nothing follows its first line                                                                                 |
+| `blank`        | only whitespace follows its first line                                                                         |
+
+Only the `ok` values are installed. Each one is made in a root-only staging folder (`/etc/branchleft/sealed/.staging`, 0700) with its entry's owner, group and mode, and renamed to its `dest`, so no account can read a value before its final attributes and a stop leaves nothing at `dest`. A value that is not `ok` is not installed and its `dest` is not touched: an older good file there stays byte for byte, with its owner and mode, and with no older file none is made. No partial file is ever written. The other values are still installed, and the play goes on.
+
+The play prints one debug line per refused value, with its name, its state, and whether an older file was kept or none is there. It writes `/etc/branchleft/sealed-status` (root:root 0644, written atomically, changed only when its content changes): one line per listed value, in list order, `<name> <state> <new|kept|none>`. `new` means the destination holds this value now; `kept` means an older file stayed; `none` means nothing is there. When the list is empty the status file is removed. It sets two facts for later roles of the same play: `host_age_identity_sealed_ok` (the names whose state is `ok`) and `host_age_identity_sealed_judged` (true after a real run; false in check mode or when the switch is off, so a later role can tell "refused" from "not looked at"). Both are set on every path. Check mode decrypts nothing: it writes no value, no status file and no staging folder.
+
+No task prints or logs a value (`no_log`, `diff: false`), and the debug line and the status file hold only names and states. Values are bytes: a trailing newline or a non-text byte is kept. The `always` section removes the working and staging folders whether the play passed or failed, and leaves the `.age` copies in the identity's folder as they were.
+
+**What a role that uses a sealed value must do.** A role that needs a sealed value may take it in one of two ways, and either is correct:
+
+- read the facts: take the value only when its name is in `host_age_identity_sealed_ok`; or
+- read the installed file at `/etc/branchleft/sealed/<name>`, and treat a missing file as "off".
+
+In both cases, when the value is not usable, keep its service off, say so in one line, and do not fail the play. In check mode, judge nothing. A file read at its path may be an older value that was kept, not the value this run would install: the status file (`/etc/branchleft/sealed-status`) tells which, and a service already running on an older kept value is left as it is.
+
+**Tested end to end.** The Molecule scenario runs the owner's own command on a pseudo-terminal, with two made-up
+values in one run and no `gh` in the container. The agent's placing tool writes the files, and the role opens
+them. It then makes values with a second key, with a cut armored file, an empty value and a blank value. One role
+run lists five bad values and one good one: the play passes, only the good value is installed, and the status file
+holds the six right lines. Another case replaces a good value's file with one that does not open: the old file stays
+byte for byte and the status says `not-opened kept`. A last case moves the `age` program aside and checks that the
+play stops before any value is opened. The scenario also checks the owners and modes, that no plaintext is left
+behind, and that no value reaches the log or the owner's screen. It has the container's `age` seal made-up text to
+each committed recipient, so a recipient that `age` refuses fails the run.
 
 **What is public for good.** A sealed file is public once committed: it is ciphertext for this host's
 key, and anyone with the repository can read it. If ops1's private identity ever leaked, every value ever

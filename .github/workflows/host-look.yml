@@ -46,18 +46,24 @@ on:
           - approval-signing-key
           - backup-status
           - caddy-config
+          - container-egress
           - container-health
           - containers
           - controller-pass
+          - database-login
           - delivery
           - demo-egress-chain
           - demo-export-manifest
           - docker-user-chain
           - edge-live-colour
+          - edge-rootfs-readonly
+          - edget-caddy-upstreams
+          - edget-cert-check
           - etc-branchleft
           - file-stat
           - files-sha256
           - host-age-key
+          - identity-counts
           - image-digests
           - journal-broker
           - journal-deploy
@@ -68,8 +74,14 @@ on:
           - journal-ssh
           - journal-ssh-keys
           - listeners
+          - mail-spool-queue
+          - portal-billing
+          - portal-controller-grants
           - portal-db-look
+          - portal-documents
+          - portal-placement
           - portal-settings
+          - portal-trial-states
           - resources
           - secret-file-mode
           - ssh-effective
@@ -77,6 +89,7 @@ on:
           - tenant-routers
           - unit-status
           - units
+          - uptime-independent-count
 
 permissions:
   contents: read

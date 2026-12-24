@@ -5,7 +5,8 @@
 # brings Docker and the registry key the image is pulled with, host_look the read-only look, and
 # egress_nat is applied bare with its gateway switch unset: this host is no gateway, and its
 # way out is edge-t's NAT. ci_login, deploy_verifier and deploy_tooling are the delivery path on a
-# host with no public address. node_exporter binds the private address and makes the textfile
+# host with no public address. tenants_paths is the far half of the tenants path for ops1's tenants-gateway
+# row: one restricted key line and one sshd drop-in, no login. node_exporter binds the private address and makes the textfile
 # directory the gateway's probe writes to, so it comes before storage_gateway, which asserts both.
 # The host has no playbook and no inventory entry yet: creating the server is the owner's, and
 # this list is what the playbook will be held to when it is enrolled.
@@ -14,6 +15,7 @@
 - owner_login_keys
 - egress_nat
 - ci_login
+- tenants_paths
 - deploy_verifier
 - deploy_tooling
 - node_exporter

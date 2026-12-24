@@ -28,6 +28,30 @@
     file_type: file
   register: tenant_health_router_markers
 
+# find leaves hidden names out, which are the entry program's own lock and temporary files; so this
+# lists only the names the program writes plainly. No name is printed: tenant names are private.
+- name: List every name in the register that is not the bind address
+  ansible.builtin.find:
+    paths: '{{ tenant_health_router_register_dir }}'
+    file_type: any
+    excludes:
+      - '{{ tenant_health_router_bind_address_name }}'
+  register: tenant_health_router_register_names
+  no_log: true
+
+# A name this role does not know means the entry program changed how it names its markers, and the
+# marker search above would miss tenants. Stopping here keeps every running router up.
+- name: Refuse a register that holds a name this role does not recognise
+  ansible.builtin.assert:
+    that:
+      - >-
+        tenant_health_router_register_names.files | map(attribute='path') | map('basename')
+        | reject('match', tenant_health_router_marker_name_pattern) | list | length == 0
+      - tenant_health_router_register_names.files | rejectattr('isreg') | list | length == 0
+    fail_msg: 'tenant_health_router refused: the register holds a file this role does not recognise (rule: register-names).'
+    quiet: true
+  no_log: true
+
 - name: Read each claim's uid and app port
   ansible.builtin.slurp:
     src: '{{ item.path }}'
@@ -58,6 +82,16 @@
   loop_control:
     label: claim
   no_log: true
+
+# The routers' own account: no home, no login, no password. A tenant's uid has no account on the host
+# (it only owns the tenant's volumes), so a unit cannot run as it. One account serves every router:
+# a router holds no secret and no tenant data, and it is kept apart from every tenant's own process.
+- name: Create the account the routers run as
+  ansible.builtin.user:
+    name: '{{ tenant_health_router_user }}'
+    system: true
+    create_home: false
+    shell: /usr/sbin/nologin
 
 - name: Create the directory of the router program
   ansible.builtin.file:
@@ -96,7 +130,7 @@
     mode: '0755'
 
 # Each router reads only its own ports and bind address. The instance name is the tenant's uid,
-# so each router runs as that uid, which the register allocated and no other tenant holds.
+# so no two routers share a name; the uid is only a name here, and no router runs as it.
 - name: Write each tenant's router env file
   ansible.builtin.copy:
     dest: '{{ tenant_health_router_env_dir }}/{{ item.uid }}.env'
@@ -121,7 +155,9 @@
     owner: root
     group: root
     mode: '0644'
-  notify: Reload systemd manager
+  notify:
+    - Reload systemd for the tenant health routers
+    - Restart the tenant health routers
 
 - name: Load queued changes before the routers are enabled
   ansible.builtin.meta: flush_handlers
@@ -316,15 +352,18 @@
   when: tenant_health_router_dead | default([]) | length > 0
   no_log: true
 
-# One fixed reason word, chosen in this order by plain 'in' tests. It is the default when no journal was
-# read (no invocation id, or a failed read) and when no test matches. This is the word the refusal tasks name.
+# One fixed reason word, chosen in this order by plain 'in' tests. Status 217 comes first and needs no
+# journal line: systemd ends such a start before the router runs, so the router's own journal is empty.
+# The default is for a journal that was not read (no invocation id, or a failed read) or that matches no
+# test. This is the word the refusal tasks name.
 - name: Hold the one reason word the refusal names
   ansible.builtin.set_fact:
     tenant_health_router_refusal_reason: >-
-      {{ 'address in use' if 'Address already in use' in tenant_health_router_journal_text
+      {{ 'no account for its user' if 'ExecMainStatus=217' in tenant_health_router_dead_states.splitlines()
+         else ('address in use' if 'Address already in use' in tenant_health_router_journal_text
          else ('address not available' if 'Cannot assign requested address' in tenant_health_router_journal_text
          else ('bad setting' if (tenant_health_router_journal_text | length > 0 and 'ExecMainStatus=2' in tenant_health_router_dead_states.splitlines())
-         else 'reason not named by the journal')) }}
+         else 'reason not named by the journal'))) }}
   when: tenant_health_router_dead | default([]) | length > 0
   no_log: true
 

@@ -17,7 +17,7 @@ import yaml
 ROLE = Path(__file__).resolve().parents[2]
 FILES = ROLE / "files"
 VARS = ROLE / "vars" / "main.yml"
-UNITS = FILES / "units"
+UNITS = FILES / "ghost-platform" / "db" / "provision"
 
 
 def _list_under(key: str) -> list[str]:
@@ -144,7 +144,7 @@ class VerifyHoldsPastFirstElapseTests(unittest.TestCase):
 
 
 class DeliveryTests(unittest.TestCase):
-    def test_every_listed_unit_is_a_file_in_files_units(self) -> None:
+    def test_every_listed_unit_is_a_file_in_the_vendored_provision_folder(self) -> None:
         for unit in _list_under("db1_backup_timers_units"):
             self.assertTrue((UNITS / unit).is_file(), unit)
 
@@ -263,10 +263,10 @@ class CheckModePlanTests(unittest.TestCase):
 
 class PinTests(unittest.TestCase):
     def test_the_commit_is_a_full_forty_character_sha(self) -> None:
-        self.assertRegex(_scalar("db1_backup_timers_ghost_commit"), r"^[0-9a-f]{40}$")
+        self.assertRegex(_scalar("db1_backup_timers_source_sha"), r"^[0-9a-f]{40}$")
 
     def test_the_fetch_base_names_the_pinned_commit(self) -> None:
-        self.assertIn("{{ db1_backup_timers_ghost_commit }}", _scalar("db1_backup_timers_ghost_raw_base"))
+        self.assertIn("{{ db1_backup_timers_source_sha }}", _scalar("db1_backup_timers_ghost_raw_base"))
         self.assertIn("raw.githubusercontent.com/branchLeft/ghost-platform/", _scalar("db1_backup_timers_ghost_raw_base"))
 
 
@@ -322,7 +322,7 @@ class CrossRoleTests(unittest.TestCase):
             for line in self.GRANTS_VARS.read_text(encoding="utf-8").splitlines()
             if line.startswith("db1_grants_source_commit:")
         )
-        self.assertEqual(grants_commit, _scalar("db1_backup_timers_ghost_commit"))
+        self.assertEqual(grants_commit, _scalar("db1_backup_timers_source_sha"))
 
 
 if __name__ == "__main__":

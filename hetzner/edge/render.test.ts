@@ -24,6 +24,14 @@ import {
 } from './sharedTenantFiles';
 import { blockedPageErrorBlock } from './blockedPage';
 import {
+  contentApiMatchers,
+  ghostBodyCapDirectives,
+  ghostBodyCapMatchers,
+  signUpBoxReadsOnly,
+  webmentionsMatcher,
+  webmentionsRefusal,
+} from './ghostRequests';
+import {
   renderAdminProbingScenario,
   renderAppsecAcquisition,
   renderCaddyfile,
@@ -827,7 +835,7 @@ describe('the rendered Caddyfile', () => {
       site({ injectionWafPreviewOnly: true, backend: 'ghost', trustedSession: 'ghost-staff' }),
     ]);
     expect(rendered).not.toContain('@inspected');
-    expect(rendered).not.toMatch(/not path/);
+    expect(withoutBodyCaps(rendered)).not.toMatch(/not path/);
     expect(rendered).toContain('appsec @edge_untrusted');
   });
 
@@ -1256,9 +1264,10 @@ describe('the shared tenant domain files', () => {
     expect(block()).toContain('Strict-Transport-Security "max-age=31536000; includeSubDomains"');
   });
 
-  it('wording is ALL_CAPS placeholder text until the owner supplies the prose', () => {
+  it('carries the owner-approved hosting notice, and no placeholder, in both files', () => {
     for (const file of registered) {
-      expect(file.body).toContain('HOSTING_NOTICE_PLACEHOLDER');
+      expect(file.body).toContain('PublicPress provides the hosting only');
+      expect(file.body).not.toContain('HOSTING_NOTICE_PLACEHOLDER');
     }
   });
 
@@ -1594,6 +1603,13 @@ const GHOST_ERROR_BLOCK = blockedPageErrorBlock({ nosniff: true })
   .map((line) => `\t${line}`)
   .join('\n');
 
+/** Lines of `ghostRequests.ts` as a block holds them, each on a line of its own. */
+const blockLines = (lines: string[], tabs: number): string =>
+  lines.map((line) => `\n${'\t'.repeat(tabs)}${line}`).join('');
+/** A block without its body-cap matchers, whose `not path` chooses a size and exempts nothing. */
+const withoutBodyCaps = (rendered: string): string =>
+  rendered.replace(blockLines(ghostBodyCapMatchers(), 1), '');
+
 /**
  * The blog's site block exactly as it was served before the portal hostnames
  * existed, plus the verified staff session (render.md, "Verified sessions").
@@ -1633,14 +1649,14 @@ const BLOG_BLOCK = `
 		method POST
 		path /ghost/api/admin/themes/upload /ghost/api/admin/themes/upload/ /ghost/api/admin/themes/install /ghost/api/admin/themes/install/ /ghost/api/*/admin/themes/upload /ghost/api/*/admin/themes/upload/ /ghost/api/*/admin/themes/install /ghost/api/*/admin/themes/install/
 	}
-	@break_glass_strip expression \`${TOKEN_STRIP_MATCHER}\`
+	@break_glass_strip expression \`${TOKEN_STRIP_MATCHER}\`${blockLines(ghostBodyCapMatchers(), 1)}${blockLines([...contentApiMatchers(), webmentionsMatcher()], 1)}
 	route {
 		header Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		header >X-Content-Type-Options "nosniff"
 		uri @break_glass_strip query -bl_break_glass
 		request_body {
 			max_size 64MiB
-		}
+		}${blockLines(ghostBodyCapDirectives(), 2)}
 		rate_limit {
 			zone blog_per_ip {
 				key {http.request.remote.host}
@@ -1686,7 +1702,7 @@ const BLOG_BLOCK = `
 		crowdsec @edge_untrusted
 		appsec @edge_untrusted
 		respond @ghost_setup 403
-		respond @ghost_theme_install 403${UPLOAD_GUARD_ROUTE_LINES}${WIDGET_ASSET_ROUTE_LINES}${TENANT_MEDIA_ROUTE_LINES}
+		respond @ghost_theme_install 403${blockLines([...signUpBoxReadsOnly(), webmentionsRefusal()], 2)}${UPLOAD_GUARD_ROUTE_LINES}${WIDGET_ASSET_ROUTE_LINES}${TENANT_MEDIA_ROUTE_LINES}
 		reverse_proxy 10.20.1.100:8101
 	}
 ${GHOST_ERROR_BLOCK}`;
@@ -1921,7 +1937,7 @@ describe('the owner console and tenant portal routes', () => {
   });
 
   describe('the blog is untouched (its admin, sign-in, members sign-up and magic link)', () => {
-    it('renders the blog block byte for byte as it was before these routes existed, plus the uploaded-file refusal and nosniff', () => {
+    it('renders the blog block byte for byte as it was before these routes existed, plus the uploaded-file refusal, nosniff, the body caps and the Content API and webmention rules', () => {
       expect(blockOf(rendered, 'blog.branchleft.co.uk')).toBe(BLOG_BLOCK);
     });
 
@@ -1940,7 +1956,7 @@ describe('the owner console and tenant portal routes', () => {
     it('skips AppSec on the blog only for a verified staff session, never by path', () => {
       const blog = blockOf(rendered, 'blog.branchleft.co.uk');
       expect(blog).not.toContain('@inspected');
-      expect(blog).not.toMatch(/not path/);
+      expect(withoutBodyCaps(blog)).not.toMatch(/not path/);
       expect(blog).toContain('appsec @edge_untrusted');
     });
 
@@ -1981,7 +1997,12 @@ describe('the sign-in service public path allow-list', () => {
     blockOf(renderCaddyfile(list, hostRedirects, ENFORCING, staticSites), IDENTITY_HOSTNAME);
   const withoutRule = sites.map((entry) =>
     entry.name === 'identity'
-      ? { ...entry, publicPaths: undefined, publicReadOnlyPaths: undefined }
+      ? {
+          ...entry,
+          publicPaths: undefined,
+          publicReadOnlyPaths: undefined,
+          refusedPaths: undefined,
+        }
       : entry
   );
 
@@ -2009,6 +2030,10 @@ describe('the sign-in service public path allow-list', () => {
             ? path.startsWith(pattern.slice(0, -1).toLowerCase())
             : path === pattern.toLowerCase()
         );
+    const refused = block.match(/@refused_paths path (.*)\n/)?.[1];
+    if (refused !== undefined && listed(refused) && block.includes('respond @refused_paths 404')) {
+      return '404';
+    }
     const lines = matcher.split('\n').map((line) => line.trim());
     const publicList = lines
       .find((line) => line.startsWith('not path '))!
@@ -2053,11 +2078,58 @@ describe('the sign-in service public path allow-list', () => {
     ['GET', '/oidc/v1/end_session?id_token_hint=x'],
     ['GET', '/ui/login/login'],
     ['POST', '/ui/login/loginname'],
+    ['POST', '/ui/login/password'],
+    ['GET', '/ui/login/password/init?userID=1&code=x'],
+    ['GET', '/ui/login/password/reset?authRequestID=x'],
+    ['GET', '/ui/login/user/init?userID=1&code=x'],
+    ['GET', '/ui/login/user/invite?userID=1&code=x'],
+    ['GET', '/ui/login/mail/verification?userID=1&code=x'],
+    ['POST', '/ui/login/mfa/verify'],
+    ['GET', '/ui/login/login/externalidp/callback?state=x'],
+    ['GET', '/ui/login/logout/done'],
+    ['GET', '/oauth/v2/authorize/callback?id=x'],
     ['GET', '/ui/login/resources/themes/zitadel/css/main.css'],
     ['GET', '/assets/v1/1234/policy/label/logo/dark'],
     ['GET', '/debug/healthz'],
     ['GET', '/debug/ready'],
   ];
+
+  // Every sign-up route of the service's two sets of login pages, by any method.
+  const SIGN_UP_PATHS = [
+    '/ui/login/register',
+    '/ui/login/register/',
+    '/ui/login/register?authRequestID=x',
+    '/ui/login/Register',
+    '/ui/login/register/option',
+    '/ui/login/register/org',
+    '/ui/login/register/externalidp',
+    '/ui/login/register/externalidp/callback',
+    '/ui/login/externaluser/option',
+    '/ui/v2/login/register',
+    '/ui/v2/login/register/password',
+    '/ui/v2/login/idp/google/complete-registration',
+  ];
+
+  it('answers 404 at the edge to every sign-up page of the service, by any method', () => {
+    const block = identityBlock(sites);
+    for (const uri of SIGN_UP_PATHS) {
+      for (const method of ['GET', 'HEAD', 'POST']) {
+        expect(verdict(block, method, uri), `${method} ${uri}`).toBe('404');
+      }
+    }
+  });
+
+  it('is red with the refusal removed: the sign-up pages under the login prefix are then forwarded', () => {
+    const block = identityBlock(
+      sites.map((entry) =>
+        entry.name === 'identity' ? { ...entry, refusedPaths: undefined } : entry
+      )
+    );
+    expect(block).not.toContain('@refused_paths');
+    for (const uri of SIGN_UP_PATHS.filter((path) => path.startsWith('/ui/login/'))) {
+      expect(verdict(block, 'POST', uri), uri).toBe('proxied');
+    }
+  });
 
   it('answers 404 at the edge to the administration console and the management, administration, system and v2 APIs', () => {
     const block = identityBlock(sites);
@@ -2088,6 +2160,7 @@ describe('the sign-in service public path allow-list', () => {
       block.indexOf('rate_limit {'),
       block.indexOf('\t\tcrowdsec\n'),
       block.indexOf('respond @public_dot_segments 400'),
+      block.indexOf('respond @refused_paths 404'),
       block.indexOf('respond @not_public 404'),
       block.indexOf('\t\tappsec\n'),
       block.indexOf('reverse_proxy 10.20.1.50:8300'),
@@ -2144,6 +2217,14 @@ describe('the sign-in service public path allow-list', () => {
         'a read-only entry that is not a path',
         { publicPaths: ['/a'], publicReadOnlyPaths: ['assets'] },
       ],
+      ['a refused list without a list', { refusedPaths: ['/a/b'] }],
+      ['a refused path outside the list', { publicPaths: ['/a/*'], refusedPaths: ['/b'] }],
+      ['a refused path equal to an entry', { publicPaths: ['/a/*'], refusedPaths: ['/a/*'] }],
+      [
+        'a refused prefix that covers an entry',
+        { publicPaths: ['/a/*', '/a/b/c'], refusedPaths: ['/a/b/*'] },
+      ],
+      ['a refused wildcard', { publicPaths: ['/a/*'], refusedPaths: ['/a/b*'] }],
       ['a webhook site', { publicPaths: ['/a'], inboundWebhookPath: '/webhook' }],
       ['a gateway site', { publicPaths: ['/a'], signedObjectGateway: true }],
     ] as Array<[string, Partial<EdgeSite>]>)('%s', (_label, overrides) => {
@@ -2153,6 +2234,13 @@ describe('the sign-in service public path allow-list', () => {
     it('accepts a literal path and a literal prefix', () => {
       const block = renderWith({ publicPaths: ['/a', '/b/c/*'] });
       expect(block).toContain('not path /a /b/c/*');
+      expect(block).not.toContain('@refused_paths');
+    });
+
+    it('accepts a refused path inside a listed prefix', () => {
+      const block = renderWith({ publicPaths: ['/a/*'], refusedPaths: ['/a/b', '/a/b/*'] });
+      expect(block).toContain('@refused_paths path /a/b /a/b/*');
+      expect(block).toContain('respond @refused_paths 404');
     });
   });
 });
@@ -2738,7 +2826,7 @@ describe('verified sessions', () => {
   it('drops the authoring path exemption: only a verified session skips AppSec', () => {
     const block = blockOf(rendered, 'tenant-one.test');
     expect(block).not.toContain('@inspected');
-    expect(block).not.toMatch(/not path/);
+    expect(withoutBodyCaps(block)).not.toMatch(/not path/);
     expect(block).toContain('appsec @edge_untrusted');
   });
 
