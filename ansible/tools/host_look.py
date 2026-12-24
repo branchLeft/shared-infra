@@ -596,6 +596,13 @@ APPROVAL_SIGNING_PUBLIC_FILE: Final = "/etc/branchleft/approval-signing.pub"
 # 64 lower-case hex digits and a line feed. Public by design; the role's defaults and the check's
 # test pin the same path.
 BROKER_REQUEST_PUBLIC_FILE: Final = "/etc/branchleft/broker-request-key.pub"
+# A database login's check value, written once by the database_login_values role
+# (ansible/roles/database_login_values). The role's password file beside it is never named here.
+DATABASE_VERIFIER_FILE: Final = "/etc/branchleft/database-logins/tenants-db-dump/verifier"
+# The public CA certificate of db-t1's database, in the data volume its container keeps. That
+# container can write the file, so its text is treated as hostile: one exact path, a regular file
+# only, read up to `FACT_READ_LIMITS` bytes, and never through a link.
+DATABASE_CA_FILE: Final = "/var/lib/docker/volumes/dbt1_mysql-data/_data/ca.pem"
 # The monitoring tunnel's public half, copied by the `tenant_scrape_tunnel` role on edge1 under a
 # plain name: its type and base64, one line, no comment. The role's
 # `tenant_scrape_tunnel_public_copy_file` is this path; a test pins the two together.
@@ -718,6 +725,10 @@ FACT_FILES: Final[Mapping[str, tuple[str, ...]]] = {
     # printed, and only when the file holds exactly one well-formed ed25519 public key line.
     "approval-signing-public": (APPROVAL_SIGNING_PUBLIC_FILE,),
     "broker-request-public": (BROKER_REQUEST_PUBLIC_FILE,),
+    # The database login's check value (`_database_verifier`) and the database's certificate body
+    # (`_database_certificate`). Read with `FACT_READ_LIMITS`, never through a link.
+    "database-login-verifier": (DATABASE_VERIFIER_FILE,),
+    "database-ca-certificate": (DATABASE_CA_FILE,),
     # edge1: the monitoring tunnel's public half (`TENANT_SCRAPE_PUBLIC_FILE`). Only its type and
     # base64 are printed (`_tenant_scrape_public`), never a comment or any other text.
     "tenant-scrape-public": (TENANT_SCRAPE_PUBLIC_FILE,),
@@ -725,11 +736,22 @@ FACT_FILES: Final[Mapping[str, tuple[str, ...]]] = {
     # each. Read for the agreement of the two ports; only hashes, colours and ports are printed.
     "edge-live-colours": (EDGE_LIVE_COLOURS_FILE,),
 }
-# The one named read that may hold a path the secret rule would refuse, and that exact path. The
-# directory of the file is named `authorized_keys.d`, which `SECRET_FILE_NAME` matches. The rule
-# is not widened: a read is exempt only under this name and only for this whole path, and a test
-# pins both.
-FACT_PATH_EXEMPTIONS: Final[Mapping[str, str]] = {"jump-keys": JUMP_KEY_FILE}
+# The named reads that may hold a path the secret rule would refuse, each with that exact path. The
+# jump keys' directory is named `authorized_keys.d`, and the certificate's name ends in `.pem`; both
+# match `SECRET_FILE_NAME`. The rule is not widened: a read is exempt only under its own name and
+# only for its whole path, and a test pins each.
+FACT_PATH_EXEMPTIONS: Final[Mapping[str, str]] = {
+    "jump-keys": JUMP_KEY_FILE,
+    # The certificate's name ends in `.pem`, which `SECRET_FILE_NAME` matches. Its public text is
+    # printed only as the certificate body (`_database_certificate`); only this name and path.
+    "database-ca-certificate": DATABASE_CA_FILE,
+}
+# The most bytes a named read of these facts reads: a verifier is 70, a certificate body fits in
+# 8192. A file over the limit is `too-large`, and nothing past the limit is read.
+FACT_READ_LIMITS: Final[Mapping[str, int]] = {
+    "database-login-verifier": 1024,
+    "database-ca-certificate": 8192,
+}
 FOLLOWED_FACTS: Final[frozenset[str]] = frozenset({"resolver"})
 
 # The only `docker inspect --format` texts. None reads `.Config.Env`, a label, a container name or
@@ -1896,6 +1918,9 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     "identity-counts": (Run(IDENTITY_COUNTS_ARGV), Run(IDENTITY_DAYS_ARGV)),
     "host-age-key": (Fact("host-age-public"), Fact("host-age-sealed")),
     "approval-signing-key": (Fact("approval-signing-public"), Fact("broker-request-public")),
+    # A database login's check value and the database's CA certificate body. Each prints one
+    # state word, then the value only in its own shape (`fmt_database_login`).
+    "database-login": (Fact("database-login-verifier"), Fact("database-ca-certificate")),
     # The app host's DOCKER-USER chain read back against the isolation policy: one verdict word, the
     # variant that matched, and the counts of the policy's rules and of the other rules. No rule and
     # no error text is printed.
@@ -3046,6 +3071,20 @@ _APPROVAL_SIGNING_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     ),
     "broker_request_public_key": _BROKER_REQUEST_PUBLIC_KEY,
 }
+# A database login's check value: `$A$005$`, a 20-character salt and a 43-character digest, all in
+# the crypt alphabet. Printed only as that whole line.
+_DATABASE_VERIFIER: Final = re.compile(r"\$A\$005\$[./0-9A-Za-z]{20}[./0-9A-Za-z]{43}")
+# A certificate's base64 body on one line: a DER sequence (`MII`), 400 to 8192 characters.
+_DATABASE_CA_BODY: Final = re.compile(r"MII[A-Za-z0-9+/=]{397,8189}")
+_DATABASE_STATUS: Final = _enum(
+    "ok", "absent", "unreadable", "not-regular", "too-large", "malformed"
+)
+_DATABASE_LOGIN_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "database_login_verifier_status": _DATABASE_STATUS,
+    "database_login_verifier": _DATABASE_VERIFIER,
+    "database_ca_certificate_status": _DATABASE_STATUS,
+    "database_ca_certificate": _DATABASE_CA_BODY,
+}
 # A sealed value's name, its state and what is at its destination: the closed words the role writes.
 _SEALED_NAME: Final = r"[a-z][a-z0-9-]{0,62}"
 SEALED_STATES: Final = ("ok", "not-opened", "wrong-access", "empty", "blank")
@@ -3571,6 +3610,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     "identity-counts": _schema(_IDENTITY_COUNTS_SCHEMA),
     "host-age-key": _schema(_HOST_AGE_SCHEMA),
     "approval-signing-key": _schema(_APPROVAL_SIGNING_SCHEMA),
+    "database-login": _schema(_DATABASE_LOGIN_SCHEMA),
     "secret-file-mode": _schema(_SECRET_STAT_SCHEMA),
     "edge-live-colour": _schema(_EDGE_LIVE_SCHEMA),
     "edge-rootfs-readonly": _schema(_ROOTFS_SCHEMA),
@@ -3689,6 +3729,41 @@ def _read_text(path: str, *, follow: bool = False) -> tuple[str, str]:
         return "ok", target.read_bytes().decode("utf-8", errors="replace")
     except OSError:
         return "unreadable", ""
+
+
+def _read_bounded(path: str, limit: int) -> tuple[str, str]:
+    """The text of one regular file, read at most `limit` bytes, with one word of state. A link is
+    not followed (the descriptor must be the file `lstat` named), and nothing past the limit is
+    read. Never raises."""
+    try:
+        info = Path(path).lstat()
+    except FileNotFoundError:
+        return "absent", ""
+    except OSError:
+        return "unreadable", ""
+    if not stat.S_ISREG(info.st_mode):
+        return "not-regular", ""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return "unreadable", ""
+    try:
+        opened = os.fstat(fd)
+        if not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != (
+            info.st_dev,
+            info.st_ino,
+        ):
+            return "not-regular", ""
+        if opened.st_size > limit:
+            return "too-large", ""
+        data = os.read(fd, limit + 1)
+    except OSError:
+        return "unreadable", ""
+    finally:
+        os.close(fd)
+    if len(data) > limit:
+        return "too-large", ""
+    return "ok", data.decode("utf-8", errors="replace")
 
 
 def _stat_name(name: str) -> str:
@@ -4193,6 +4268,9 @@ class Files:
         if name == "resources":
             state, text = _read_text(paths[0])
             return Raw(0, (state, text, *(_statvfs_line(path) for path in paths[1:])))
+        if name in FACT_READ_LIMITS:
+            state, text = _read_bounded(paths[0], FACT_READ_LIMITS[name])
+            return Raw(0, (state, text))
         lines: list[str] = []
         for path in paths:
             state, text = _read_text(path, follow=name in FOLLOWED_FACTS)
@@ -7067,6 +7145,184 @@ def fmt_approval_signing_key(out: Out, results: Sequence[Raw]) -> None:
         out.put("broker_request_public_status", "malformed" if state == "ok" else state)
 
 
+def _database_verifier(out: Out, raw: Raw) -> None:
+    """The check value when the whole file is one value, with at most one line end; else a word."""
+    state = raw.lines[0] if raw.lines else "absent"
+    text = raw.lines[1] if len(raw.lines) > 1 else ""
+    body = text[:-1] if text.endswith("\n") else text
+    if state == "ok" and _DATABASE_VERIFIER.fullmatch(body):
+        out.put("database_login_verifier_status", "ok")
+        out.put("database_login_verifier", body)
+    else:
+        out.put("database_login_verifier_status", "malformed" if state == "ok" else state)
+
+
+# One certificate block and nothing else: the header, the base64 body in lines of 64 (the last
+# line shorter), the footer, and exactly one line end after it.
+_CERTIFICATE_FILE: Final = re.compile(
+    r"-----BEGIN CERTIFICATE-----\n"
+    r"(?P<body>(?:[A-Za-z0-9+/]{64}\n)*[A-Za-z0-9+/=]{1,64})\n"
+    r"-----END CERTIFICATE-----\n"
+)
+
+
+class _DerError(ValueError):
+    """A DER shape that the database certificate check does not accept."""
+
+
+@dataclass(frozen=True)
+class _Der:
+    """One DER element: its tag, its contents and its whole encoding."""
+
+    tag: int
+    body: bytes
+    raw: bytes
+
+
+def _der_element(data: bytes, pos: int) -> tuple[_Der, int]:
+    """The element that starts at `pos`, and the position after it. Only one-byte tags and definite,
+    minimal lengths are read, and the element must end inside `data`.
+
+    Raises:
+        _DerError: for a tag, a length or an end that is not one of those.
+    """
+    if pos + 2 > len(data) or data[pos] & 0x1F == 0x1F:
+        raise _DerError("tag")
+    first = data[pos + 1]
+    start = pos + 2
+    if first & 0x80:
+        count = first & 0x7F
+        if not 1 <= count <= 4 or start + count > len(data) or data[start] == 0:
+            raise _DerError("length")
+        length = int.from_bytes(data[start : start + count], "big")
+        if length < 0x80:
+            raise _DerError("length")
+        start += count
+    else:
+        length = first
+    end = start + length
+    if end > len(data):
+        raise _DerError("length")
+    return _Der(data[pos], data[start:end], data[pos:end]), end
+
+
+def _der_children(data: bytes) -> list[_Der]:
+    """Every element of `data`, in order, with no bytes left over."""
+    children: list[_Der] = []
+    pos = 0
+    while pos < len(data):
+        element, pos = _der_element(data, pos)
+        children.append(element)
+    return children
+
+
+def _der_shape(data: bytes, tags: tuple[int, ...]) -> list[_Der]:
+    """The children of `data`, which must have exactly these tags in this order.
+
+    Raises:
+        _DerError: when the tags are not these, in this order.
+    """
+    children = _der_children(data)
+    if [child.tag for child in children] != list(tags):
+        raise _DerError("shape")
+    return children
+
+
+_SEQUENCE: Final = 0x30
+_SET: Final = 0x31
+_TIME_TAGS: Final = (0x17, 0x18)
+_STRING_TAGS: Final = (0x0C, 0x13)
+_COMMON_NAME_OID: Final = bytes.fromhex("0603550403")
+_BASIC_CONSTRAINTS_OID: Final = bytes.fromhex("0603551d13")
+_CA_COMMON_NAME: Final = re.compile(
+    r"MySQL_Server_[0-9A-Za-z.\-]{1,32}_Auto_Generated_CA_Certificate"
+)
+
+
+def _check_ca_certificate(der: bytes) -> bool:
+    """Whether `der` is one certificate of the one shape accepted: v3, self-signed, a commonName
+    of the database's CA name, exactly one extension (basicConstraints, CA true), and nothing else.
+    The signature is not verified; hidden bytes inside a field are not detected."""
+    (certificate,) = _der_shape(der, (_SEQUENCE,))
+    signed = _der_shape(certificate.body, (_SEQUENCE, _SEQUENCE, 0x03))
+    if signed[2].body[:1] != b"\x00" or len(signed[2].body) < 2:
+        return False
+    tbs = _der_shape(
+        signed[0].body, (0xA0, 0x02, _SEQUENCE, _SEQUENCE, _SEQUENCE, _SEQUENCE, _SEQUENCE, 0xA3)
+    )
+    version, serial, _, issuer, validity, subject, key_info, extensions = tbs
+    if _der_shape(version.body, (0x02,))[0].body != b"\x02" or not serial.body:
+        return False
+    if issuer.raw != subject.raw:
+        return False
+    times = _der_children(validity.body)
+    if len(times) != 2 or any(time.tag not in _TIME_TAGS for time in times):
+        return False
+    (rdn,) = _der_shape(subject.body, (_SET,))
+    (name,) = _der_shape(rdn.body, (_SEQUENCE,))
+    parts = _der_children(name.body)
+    if len(parts) != 2 or parts[0].raw != _COMMON_NAME_OID or parts[1].tag not in _STRING_TAGS:
+        return False
+    if _CA_COMMON_NAME.fullmatch(parts[1].body.decode("ascii")) is None:
+        return False
+    _der_shape(key_info.body, (_SEQUENCE, 0x03))
+    (extension_list,) = _der_shape(extensions.body, (_SEQUENCE,))
+    extension_items = _der_children(extension_list.body)
+    if len(extension_items) != 1 or extension_items[0].tag != _SEQUENCE:
+        return False
+    fields = _der_children(extension_items[0].body)
+    if not fields or fields[0].raw != _BASIC_CONSTRAINTS_OID:
+        return False
+    value, optional = fields[-1], fields[1:-1]
+    if value.tag != 0x04:
+        return False
+    if optional and not (
+        len(optional) == 1 and optional[0].tag == 0x01 and optional[0].body == b"\xff"
+    ):
+        return False
+    (constraints,) = _der_shape(value.body, (_SEQUENCE,))
+    (ca_flag,) = _der_shape(constraints.body, (0x01,))
+    return ca_flag.body == b"\xff"
+
+
+def _certificate_body(text: str) -> str | None:
+    """The base64 body of a file that is exactly one certificate block, on one line, when it decodes
+    strictly and passes `_check_ca_certificate`; otherwise None."""
+    found = _CERTIFICATE_FILE.fullmatch(text)
+    if found is None:
+        return None
+    body = found.group("body").replace("\n", "")
+    if _DATABASE_CA_BODY.fullmatch(body) is None:
+        return None
+    try:
+        der = base64.b64decode(body, validate=True)
+        valid = _check_ca_certificate(der)
+    except ValueError:
+        return None
+    return body if valid else None
+
+
+def _database_certificate(out: Out, raw: Raw) -> None:
+    """The certificate's body when the file is one certificate block (`_certificate_body`); the
+    text of anything else is never printed, only the word `malformed`."""
+    state = raw.lines[0] if raw.lines else "absent"
+    text = raw.lines[1] if len(raw.lines) > 1 else ""
+    body = _certificate_body(text) if state == "ok" else None
+    if body is not None:
+        out.put("database_ca_certificate_status", "ok")
+        out.put("database_ca_certificate", body)
+    else:
+        out.put("database_ca_certificate_status", "malformed" if state == "ok" else state)
+
+
+def fmt_database_login(out: Out, results: Sequence[Raw]) -> None:
+    """The database login's check value, then the database's CA certificate body: each a state word,
+    and the value only when it has its own shape. No file's text is printed otherwise."""
+    verifier_raw, certificate_raw = results
+    _database_verifier(out, verifier_raw)
+    _database_certificate(out, certificate_raw)
+
+
 def fmt_secret_file_mode(out: Out, results: Sequence[Raw]) -> None:
     """Each listed secret file's state, mode, owner and group ids, and age in whole days, from its
     metadata. No file is opened and no name or text is printed."""
@@ -8132,6 +8388,7 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "identity-counts": fmt_identity_counts,
     "host-age-key": fmt_host_age_key,
     "approval-signing-key": fmt_approval_signing_key,
+    "database-login": fmt_database_login,
     "secret-file-mode": fmt_secret_file_mode,
     "edge-live-colour": fmt_edge_live_colour,
     "edge-rootfs-readonly": fmt_edge_rootfs,
