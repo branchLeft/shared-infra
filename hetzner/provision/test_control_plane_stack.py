@@ -409,6 +409,7 @@ class ControlPlaneStackTests(unittest.TestCase):
         for name, variable in (
             ("portal", "PORTAL_TRUSTED_PROXIES"),
             ("console", "CONSOLE_TRUSTED_PROXIES"),
+            ("frontdoor", "FRONTDOOR_TRUSTED_PROXIES"),
         ):
             with self.subTest(service=name):
                 self.assertEqual(str(services[name]["environment"].get(variable)), edge.group(1))

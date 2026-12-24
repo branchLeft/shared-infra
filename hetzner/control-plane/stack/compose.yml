@@ -36,8 +36,8 @@
 name: control-plane
 
 # The edge's private address as ops1 sees it (hetzner-host/addressPlan.ts's HOST_IPS.edge1), the
-# one host that proxies to the two applications. They read it as their trusted proxy list
-# (PORTAL_TRUSTED_PROXIES, CONSOLE_TRUSTED_PROXIES), so the client address they log and
+# one host that proxies to the three applications. They read it as their trusted proxy list
+# (PORTAL_, CONSOLE_ and FRONTDOOR_TRUSTED_PROXIES), so the client address they log and
 # rate-limit on is the one the edge saw. Written once, taken by alias, and named in each
 # service's `environment:` because the env file only fills ${VAR} references. A test pins it.
 x-edge-private-address: &edge_private_address 10.20.1.10
@@ -348,6 +348,7 @@ services:
       FRONTDOOR_PUBLIC_ORIGIN: https://start.publicpress.co.uk
       FRONTDOOR_OUTPUTS_FILE: /run/secrets/identity-outputs
       FRONTDOOR_DATABASE_URL_FILE: /run/secrets/prospect-database-url
+      FRONTDOOR_TRUSTED_PROXIES: *edge_private_address
       NODE_OPTIONS: --max-old-space-size=128
     secrets:
       - identity-outputs

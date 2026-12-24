@@ -50,10 +50,10 @@ as after its transaction commits, so it needs a rule as much as the others.
 `test_control_plane_hba_server.py` starts a real server on the file and connects
 against the same table.
 
-The two applications read their trusted proxy list (`PORTAL_TRUSTED_PROXIES`,
-`CONSOLE_TRUSTED_PROXIES`) from their container environment. The env file only fills `${VAR}`
+The three applications read their trusted proxy list (`PORTAL_TRUSTED_PROXIES`,
+`CONSOLE_TRUSTED_PROXIES`, `FRONTDOOR_TRUSTED_PROXIES`) from their container environment. The env file only fills `${VAR}`
 references in the compose file, so a variable the compose file does not name never reaches them.
-The tests require both variables in the applications' `environment:`, equal to the edge's
+The tests require all three variables in the applications' `environment:`, equal to the edge's
 private address read from `hetzner-host/addressPlan.ts` (`HOST_IPS.edge1`) and not copied here,
 and require the address to be written once in the compose file, shared by an anchor.
 
