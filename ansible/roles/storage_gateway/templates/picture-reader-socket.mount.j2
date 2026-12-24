@@ -1,0 +1,17 @@
+# The socket's folder, a tmpfs of its own (workspace#6095). Its size is capped at 1 MiB with 16 inodes,
+# so the reader's socket and whatever else lands there cannot fill the host's memory or its inode
+# table. noexec, nosuid and nodev: nothing in it can run, be a setuid file or be a device. Owner root
+# and group the reader's group, mode 0750: the parent (root inside the reader) writes it, the gateway
+# (in the group) enters it, and the children (in neither) cannot. The reader empties it at each start
+# (the reader's unit). Held at boot by local-fs.target.
+[Unit]
+Description=The picture reader's socket folder, a small tmpfs of its own
+
+[Mount]
+What=tmpfs
+Where={{ storage_gateway_reader_socket_dir }}
+Type=tmpfs
+Options=size=1m,nr_inodes=16,noexec,nosuid,nodev,mode=0750,uid=0,gid={{ storage_gateway_reader_gid }}
+
+[Install]
+WantedBy=local-fs.target
