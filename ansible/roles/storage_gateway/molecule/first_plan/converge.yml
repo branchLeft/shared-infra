@@ -4,8 +4,8 @@
 # 1. The premise: no Docker client, no directory an earlier role makes, no unit of the gateway.
 # 2. The whole of playbooks/micros1.yml in check mode with every failure passed over, so the log
 #    names each task of each role that refuses. The host's own run stops at the first.
-# 3. The same playbook as the host's trigger runs it. It must pass, name what is missing, and leave the
-#    host as it was.
+# 3. The same playbook as the host's trigger runs it. It must pass, name what is missing, be a plan the
+#    approver is shown, and leave the host as it was.
 # 4. The role applied for real on the same host. It must refuse, first for the missing Docker
 #    client and then, with a client there, for the missing directories, and must have made nothing.
 - name: Plan the whole of micros1's playbook on a new host
@@ -44,6 +44,11 @@
       ANSIBLE_FORCE_COLOR: '0'
       ANSIBLE_RETRY_FILES_ENABLED: '0'
       COLUMNS: '10000'
+    # The two rules by which the plan job withholds a host's plan from the approver, copied from
+    # ansible/checks/test_plan_output_size.py and ansible/checks/test_plan_diff_scan.py.
+    storage_gateway_test_plan_limit: 350000
+    storage_gateway_test_secret_like: >-
+      (?i)(passw(or)?d|passphrase|secret|token|api[_-]?key|private[_-]?key|credential)[A-Za-z0-9_.-]*"?\s*[:=]\s*"?[^\s"]{4,}
   tasks:
     - name: Look at what the host holds before anything runs
       ansible.builtin.stat:
@@ -147,7 +152,8 @@
     - name: Say how the plan ended
       ansible.builtin.debug:
         msg: >-
-          {{ ['exit ' ~ storage_gateway_test_run.rc]
+          {{ ['exit ' ~ storage_gateway_test_run.rc, 'bytes ' ~ (storage_gateway_test_run.stdout | length),
+          'lines that read like a secret: ' ~ (storage_gateway_test_run.stdout_lines | select('search', storage_gateway_test_secret_like) | list | length)]
           + (storage_gateway_test_run.stdout_lines | select('search', 'storage_gateway: not on this host yet|^localhost +:|^fatal:|^failed:|ERROR') | list)
           + (storage_gateway_test_run.stderr_lines | select('search', 'ERROR') | list) }}
 
@@ -164,6 +170,14 @@
         quiet: true
       vars:
         storage_gateway_test_said: "{{ storage_gateway_test_run.stdout_lines | select('search', 'storage_gateway: not on this host yet') | list }}"
+
+    - name: Require a plan the approver is shown
+      ansible.builtin.assert:
+        that:
+          - storage_gateway_test_run.stdout | length < storage_gateway_test_plan_limit
+          - storage_gateway_test_run.stdout_lines | select('search', storage_gateway_test_secret_like) | list | length == 0
+        quiet: true
+        fail_msg: The plan is too long or holds a line that reads like a secret, so the plan job would withhold it.
 
     - name: Look at the host again after the plans
       ansible.builtin.stat:
