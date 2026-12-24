@@ -39,6 +39,8 @@
     host_baseline_journal_retention_days: 30
     # The tenant-mode health router (roles/tenant_health_router), on: one unit per claimed tenant.
     tenant_health_router_enabled: true
+    # The tenant mail reader's timer on this host (roles/node_exporter, off by default).
+    node_exporter_tenant_mail_reader_enabled: true
   vars_files:
     - '{{ playbook_dir }}/includes/pull_trigger_common.yml'
     - '{{ playbook_dir }}/../trust/appt1.yml'
@@ -72,5 +74,3 @@
     - role: ../roles/tenant_mail_spool # noqa: role-name[path]
     - role: ../roles/spool_path_account # noqa: role-name[path]
     - role: ../roles/node_exporter # noqa: role-name[path]
-      vars:
-        node_exporter_tenant_mail_reader_enabled: true
