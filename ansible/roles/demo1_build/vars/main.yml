@@ -713,6 +713,12 @@ demo1_build_front_door_token_missing_text: "{{ 'Front door candidate NOT staged:
 demo1_build_front_door_caddy_unset_text: 'Front door candidate NOT staged: no Caddy image (demo1_build_caddy_image) is set to judge the candidate with'
 demo1_build_front_door_caddy_missing_text: 'Front door candidate NOT staged: the Caddy image (demo1_build_caddy_image) is not loaded on this host'
 demo1_build_front_door_unstaged_text: 'Front door candidate NOT staged: the pinned site renderer is not staged on this host (check mode, first plan)'
-demo1_build_front_door_no_occupied_text: 'Front door candidate NOT staged: no slot has an owner-placed edge JSON to take the policy from'
+# The front door's fixed policy: one JSON file the role ships (files/front_door_policy.json), copied into
+# the release and held to this sha256 before anything is written. Its values are the ones the broker's
+# render gives every demo slot today (README, "The front door's policy"). The renderer reads it, the role
+# does not. Nothing here varies per slot, and no owner input is read.
+demo1_build_front_door_policy_src: '{{ role_path }}/files/front_door_policy.json'
+demo1_build_front_door_policy_sha256: c8b117d2ddca31cd40c475cf8bdd51653ae70d3f39b57b02d2e862fdda24feac
+demo1_build_front_door_policy: '{{ demo1_build_provision_dir }}/front_door_policy.json'
 # A slot number of the slot table, 0 to 6 (render_slot_sudoers.SLOT_NAMES), held by the role too.
 demo1_build_front_door_slot_pattern: '^[0-6]\Z'
