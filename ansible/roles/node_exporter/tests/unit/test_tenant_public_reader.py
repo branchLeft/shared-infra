@@ -177,6 +177,19 @@ class SabotageGuard(PublicTest):
         self.assertEqual(self.gauge("bravo"), "0")
 
 
+class SymlinkedDescriptor(PublicTest):
+    def test_symlinked_descriptor_is_refused(self) -> None:
+        outside = self.root / "outside.json"
+        outside.write_text(json.dumps({"siteUrl": "https://news.alpha.example"}), encoding="utf-8")
+        os.symlink(outside, self.descriptors / "alpha.json")
+        self.live_file(["news.alpha.example a 40001 40003"])
+        _, _, failed = reader.run(
+            self.descriptors, self.live, self.output, 1000.0, owner_uid=os.getuid()
+        )
+        self.assertIsNone(self.gauge("alpha"))
+        self.assertTrue(failed)
+
+
 class ReadFailed(PublicTest):
     """The read-failed gauge: 1 when the edge's list or a descriptor could not be judged."""
 
