@@ -14,7 +14,7 @@ before any socket is written, and a failed first start removes an override this 
 import hashlib
 import unittest
 from pathlib import Path
-from typing import Any, cast
+from typing import cast
 
 from ansible_values import ansible_value
 from ruamel.yaml import YAML
@@ -91,7 +91,7 @@ TABLE: list[tuple[str, bool, bool, bool, bool, list[tuple[str, str]], list[tuple
     ),
 ]
 
-Task = dict[str, Any]
+Task = dict[str, object]
 MAIN_NAMES = (
     "Choose the compose override that matches the switches that are on",
     "Deliver the compose override that mounts the socket directories into the database",
@@ -109,7 +109,7 @@ def _tasks(path: Path) -> list[Task]:
     return cast("list[Task]", loaded)
 
 
-def _module(task: Task) -> tuple[str, Any]:
+def _module(task: Task) -> tuple[str, object]:
     for key, value in task.items():
         if key.startswith("ansible.builtin.") or key.startswith("include"):
             return key, value
@@ -117,7 +117,7 @@ def _module(task: Task) -> tuple[str, Any]:
     raise AssertionError(msg)
 
 
-def _holds(values: dict[str, Any], condition: object) -> bool:
+def _holds(values: dict[str, object], condition: object) -> bool:
     if condition is None:
         return True
     conditions = condition if isinstance(condition, list) else [condition]
@@ -129,9 +129,9 @@ def _holds(values: dict[str, Any], condition: object) -> bool:
     return True
 
 
-def _resolved(controller: bool, api: bool, signing: bool) -> dict[str, Any]:
+def _resolved(controller: bool, api: bool, signing: bool) -> dict[str, object]:
     """The role's variables with the switches set, every template resolved by Ansible itself."""
-    values: dict[str, Any] = {"role_path": str(ROLE)}
+    values: dict[str, object] = {"role_path": str(ROLE)}
     for path in (
         ROLE / "defaults" / "main.yml",
         ROLE / "vars" / "main.yml",
@@ -139,7 +139,7 @@ def _resolved(controller: bool, api: bool, signing: bool) -> dict[str, Any]:
     ):
         loaded: object = YAML(typ="safe").load(path.read_text(encoding="utf-8"))
         if isinstance(loaded, dict):
-            values.update(cast("dict[str, Any]", loaded))
+            values.update(cast("dict[str, object]", loaded))
     values["control_plane_db_controller_enabled"] = controller
     values["control_plane_db_api_enabled"] = api
     values["control_plane_approval_signing_enabled"] = signing
@@ -159,7 +159,7 @@ def _resolved(controller: bool, api: bool, signing: bool) -> dict[str, Any]:
     return values
 
 
-def _run(controller: bool, api: bool, signing: bool) -> dict[str, Any]:
+def _run(controller: bool, api: bool, signing: bool) -> dict[str, object]:
     """Follow the override file through the real task files. Returns the file system at the end."""
     values = _resolved(controller, api, signing)
     override = str(values["control_plane_controller_override_file"])
@@ -177,7 +177,7 @@ def _run(controller: bool, api: bool, signing: bool) -> dict[str, Any]:
         if name == MAIN_NAMES[1]:
             module, args = _module(task)
             if _holds(values, task.get("when")):
-                source = ansible_value(args["src"], values)
+                source = ansible_value(cast("dict[str, str]", args)["src"], values)
                 files[override] = (ROLE / "files" / str(source)).read_text(encoding="utf-8")
             continue
         if name == MAIN_NAMES[2]:
@@ -204,18 +204,20 @@ def _run(controller: bool, api: bool, signing: bool) -> dict[str, Any]:
             elif sub_name.startswith("Write the compose override that mounts the key"):
                 if _holds(values, sub.get("when")):
                     _, args = _module(sub)
-                    files[override] = str(ansible_value(args["content"], values))
+                    files[override] = str(
+                        ansible_value(cast("dict[str, str]", args)["content"], values)
+                    )
     return {"override": override, "files": files}
 
 
-def _set_fact_value(values: dict[str, Any], task: Task) -> object:
+def _set_fact_value(values: dict[str, object], task: Task) -> object:
     """The value of a set_fact task, templated by Ansible (native when one expression)."""
     _, args = _module(task)
-    (raw,) = [str(v) for v in cast("dict[str, Any]", args).values()]
+    (raw,) = [str(v) for v in cast("dict[str, object]", args).values()]
     return ansible_value(raw, values)
 
 
-def _run_value(values: dict[str, Any], task: Task) -> str:
+def _run_value(values: dict[str, object], task: Task) -> str:
     return str(_set_fact_value(values, task))
 
 
@@ -236,10 +238,15 @@ class OverrideTableTests(unittest.TestCase):
                 )
                 if not present:
                     continue
-                document = cast("dict[str, Any]", YAML(typ="safe").load(files[result["override"]]))
-                services = cast("dict[str, dict[str, Any]]", document.get("services", {}))
+                document = cast(
+                    "dict[str, object]", YAML(typ="safe").load(files[str(result["override"])])
+                )
+                services = cast("dict[str, dict[str, object]]", document.get("services", {}))
                 for service, entry in mounts:
-                    volumes = [str(v) for v in services.get(service, {}).get("volumes", [])]
+                    volumes = [
+                        str(v)
+                        for v in cast("list[object]", services.get(service, {}).get("volumes", []))
+                    ]
                     self.assertIn(
                         entry,
                         volumes,
@@ -248,14 +255,19 @@ class OverrideTableTests(unittest.TestCase):
                     )
                 for service, secret in secrets:
                     if service == "":
-                        declared = cast("dict[str, Any]", document.get("secrets", {}))
+                        declared = cast("dict[str, object]", document.get("secrets", {}))
                         self.assertIn(
                             secret,
                             declared,
                             f"{name}: the top-level secret {secret} must be declared",
                         )
                     else:
-                        listed = [str(s) for s in services.get(service, {}).get("secrets", [])]
+                        listed = [
+                            str(s)
+                            for s in cast(
+                                "list[object]", services.get(service, {}).get("secrets", [])
+                            )
+                        ]
                         self.assertIn(
                             secret, listed, f"{name}: {service} must keep the secret {secret}"
                         )

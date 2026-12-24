@@ -14,7 +14,7 @@ that."""
 
 import unittest
 from pathlib import Path
-from typing import Any, cast
+from typing import cast
 
 from ansible.errors import AnsibleError
 from ansible.parsing.dataloader import DataLoader
@@ -26,7 +26,7 @@ ROLE = Path(__file__).resolve().parents[2]
 DELIVER = ROLE / "tasks" / "_deliver.yml"
 LOGIN = "portal_provisioning_api_login"
 
-Task = dict[str, Any]
+Task = dict[str, object]
 
 
 def _deliver() -> list[Task]:
@@ -56,7 +56,7 @@ def _named(prefix: str) -> Task:
     raise AssertionError(msg)
 
 
-def _module(task: Task) -> tuple[str, Any]:
+def _module(task: Task) -> tuple[str, object]:
     for key, value in task.items():
         if key.startswith("ansible.builtin.") or key.startswith("control_plane_db_"):
             return key, value
@@ -64,13 +64,13 @@ def _module(task: Task) -> tuple[str, Any]:
     raise AssertionError(msg)
 
 
-def _templar(values: dict[str, Any]) -> Templar:
+def _templar(values: dict[str, object]) -> Templar:
     loader = DataLoader()
     loader.set_basedir(str(ROLE))
     return Templar(loader=loader, variables=values)
 
 
-def _holds(values: dict[str, Any], condition: object) -> bool:
+def _holds(values: dict[str, object], condition: object) -> bool:
     if condition is None:
         return True
     conditions = condition if isinstance(condition, list) else [condition]
@@ -81,13 +81,13 @@ def _holds(values: dict[str, Any], condition: object) -> bool:
     return True
 
 
-def _values(api: bool) -> dict[str, Any]:
+def _values(api: bool) -> dict[str, object]:
     """The role's variables with the API switch set, every template resolved by Ansible."""
     init_plugin_loader()
-    values: dict[str, Any] = {"role_path": str(ROLE)}
+    values: dict[str, object] = {"role_path": str(ROLE)}
     loaded: object = YAML(typ="safe").load((ROLE / "vars" / "main.yml").read_text(encoding="utf-8"))
     if isinstance(loaded, dict):
-        values.update(cast("dict[str, Any]", loaded))
+        values.update(cast("dict[str, object]", loaded))
     values["control_plane_db_api_enabled"] = api
     for _ in range(12):
         changed = False
@@ -126,7 +126,9 @@ class DeliveryGateTests(unittest.TestCase):
                 {"stat": {"exists": cred}} if cred is not None else {}
             )
             values["control_plane_db_api_login_due"] = _templar(values).template(
-                trust_as_template(_module(due)[1]["control_plane_db_api_login_due"]),
+                trust_as_template(
+                    cast("dict[str, str]", _module(due)[1])["control_plane_db_api_login_due"]
+                ),
             )
             with self.subTest(case=why):
                 self.assertEqual(expect, _holds(values, block.get("when")), why)
@@ -160,7 +162,8 @@ class ImageAndServerTests(unittest.TestCase):
         )
         task = _named("Refuse a portal image that does not name the provisioning API's login")
         self.assertEqual(
-            "{{ control_plane_db_api_login }}", task["vars"]["control_plane_db_image_needle"]
+            "{{ control_plane_db_api_login }}",
+            cast("dict[str, str]", task["vars"])["control_plane_db_image_needle"],
         )
         self.assertEqual(LOGIN, _values(True)["control_plane_db_api_login"])
         for api, expect in ((True, True), (False, False)):
@@ -179,7 +182,7 @@ class ImageAndServerTests(unittest.TestCase):
         assertion = next(
             t for t in inner if str(t.get("name", "")).startswith("Refuse a database that lacks")
         )
-        conditions = cast("dict[str, Any]", assertion["ansible.builtin.assert"])["that"]
+        conditions = cast("dict[str, object]", assertion["ansible.builtin.assert"])["that"]
         for stdout, expect in (("1\n", True), ("0\n", False)):
             values = _values(True)
             values["control_plane_db_api_login_check"] = {"rc": 0, "stdout": stdout}
