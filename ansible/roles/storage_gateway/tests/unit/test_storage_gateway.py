@@ -690,7 +690,8 @@ N_IMAGE = "Refuse the caller-absent switch while the pinned image cannot read it
 
 class PinnedImageTest(unittest.TestCase):
     def holds(self, absent: bool, image_reads_it: bool) -> bool:
-        that = named(N_IMAGE)["ansible.builtin.assert"]["that"]
+        arguments = cast("dict[str, object]", task_named(N_IMAGE)["ansible.builtin.assert"])
+        that = cast("list[str]", arguments["that"])
         overrides = {
             "storage_gateway_admin_erasure_caller_absent": absent,
             "storage_gateway_image_reads_erasure_absent": image_reads_it,
@@ -710,6 +711,8 @@ def admin_overrides(controller: str, erasure: str, absent: object) -> dict[str, 
         "storage_gateway_admin_controller_public_key": controller,
         "storage_gateway_admin_erasure_public_key": erasure,
         "storage_gateway_admin_erasure_caller_absent": absent,
+        # The image guard has its own test; here the pinned image is taken to read the switch.
+        "storage_gateway_image_reads_erasure_absent": True,
     }
 
 
@@ -734,12 +737,12 @@ def failing_admin_refusals(controller: str, erasure: str, absent: object) -> lis
 class AdminTest(unittest.TestCase):
     """The admin listener is off unless the controller's key comes with exactly one more input."""
 
-    def test_the_five_admin_refusals_are_in_the_task_file(self) -> None:
+    def test_the_six_admin_refusals_are_in_the_task_file(self) -> None:
         refusals = [t for t in tasks() if str(t["name"]).startswith("Refuse") and "admin" in json.dumps(t)]
-        self.assertEqual(len(refusals), 5)
+        self.assertEqual(len(refusals), 6)
         self.assertEqual(
             {str(t["name"]) for t in refusals},
-            {N_SHAPE, N_NO_CONTROLLER, N_NEITHER, N_BOTH, N_EQUAL},
+            {N_SHAPE, N_NO_CONTROLLER, N_NEITHER, N_BOTH, N_EQUAL, N_IMAGE},
         )
 
     def test_the_admin_is_off_with_no_inputs_given(self) -> None:
