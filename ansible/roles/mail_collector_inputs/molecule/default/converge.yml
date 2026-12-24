@@ -8,6 +8,11 @@
       ansible.builtin.debug:
         msg: SCENARIO_LOG_CANARY
 
-    - name: Apply the role
+    - name: Apply the role, with both sealed values accepted and judged
       ansible.builtin.include_role:
         name: branchleft.mail_collector_inputs
+      vars:
+        host_age_identity_sealed_ok:
+          - collector-smtp-password
+          - collector-heartbeat-url
+        host_age_identity_sealed_judged: true

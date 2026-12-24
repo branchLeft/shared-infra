@@ -1,7 +1,8 @@
 """Tests that hold the credentials-file check to refusing anything but a regular, closed file.
 
-The owner places the credentials file, and the role only looks at it: it must be a regular file,
-root's, mode 0600. The check stands on two controls that a reading of the task cannot prove, so
+mail_collector_inputs makes the credentials file, and this role only looks at it:
+it must be a regular file, root's, mode 0600. The check stands on two controls that a
+reading of the task cannot prove, so
 these tests run the role's own two tasks (the look and the assert, taken from `tasks/main.yml` as
 shipped) with Ansible on this machine, against a scratch file, and judge what they do:
 
