@@ -4114,3 +4114,39 @@ tests:
       - expr: ALERTS{alertname="MailCollectorHeldOff", alertstate="firing"}
         eval_time: 15m
         exp_samples: []
+  # The content-safety hash-source gauge (SafetyHashSourceDown). It pages at the first 0, with no
+  # for clause: the service has already counted a run of failures before it writes 0. It resolves
+  # when a success writes 1 again. A host other than ops1, or one that is not expected up, is silent.
+  - interval: 1m
+    input_series:
+      - series: 'safety_hash_source_up{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100"}'
+        values: '1x3 0x3 1x3'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: SafetyHashSourceDown
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: SafetyHashSourceDown
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              expected_up: 'true'
+              host: ops1
+              instance: 10.20.1.50:9100
+              job: node
+            exp_annotations:
+              summary: 'The picture-safety service cannot get answers from its hash source.'
+              description: 'Until it answers again every new upload is held, so nothing new is published. The service sets this gauge from its own lookups, not from a probe, so with no uploads it keeps its last value. On ops1, read journalctl -u content-safety for the hash-lookup-failed lines, which carry only the outcome. The page resolves on the first answer.'
+      - eval_time: 8m
+        alertname: SafetyHashSourceDown
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'safety_hash_source_up{job="node", expected_up="true", host="db1", instance="10.20.1.60:9100"}'
+        values: '0x10'
+      - series: 'safety_hash_source_up{job="node", expected_up="false", host="ops1", instance="10.20.1.50:9100"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: SafetyHashSourceDown
+        exp_alerts: []

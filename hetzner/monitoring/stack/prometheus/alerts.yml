@@ -853,6 +853,22 @@ groups:
             owner sets the targets that would add a rate or an age
             bound. One alert per kind (timeout, error) per tenant.
 
+  - name: safety
+    rules:
+      - alert: SafetyHashSourceDown
+        expr: >-
+          safety_hash_source_up{job="node", expected_up="true", host="ops1"} == 0
+        labels:
+          severity: page
+        annotations:
+          summary: "The picture-safety service cannot get answers from its hash source."
+          description: >-
+            Until it answers again every new upload is held, so nothing new is published.
+            The service sets this gauge from its own lookups, not from a probe, so with no
+            uploads it keeps its last value. On ops1, read journalctl -u content-safety for
+            the hash-lookup-failed lines, which carry only the outcome. The page resolves
+            on the first answer.
+
   - name: storage-gateway
     rules:
       - alert: StorageGatewayDown
