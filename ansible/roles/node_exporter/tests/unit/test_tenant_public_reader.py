@@ -56,10 +56,18 @@ class PublicTest(unittest.TestCase):
         os.chmod(self.live, 0o644)
 
     def run_reader(self) -> tuple[int, list[str]]:
-        result: tuple[int, list[str]] = reader.run(
+        result: tuple[int, list[str], bool] = reader.run(
             self.descriptors, self.live, self.output, 1000.0, owner_uid=os.getuid()
         )
-        return result
+        return result[0], result[1]
+
+    def heartbeat_value(self, metric: str) -> str:
+        text = (self.output / reader.HEARTBEAT_FILE).read_text(encoding="utf-8")
+        for line in text.splitlines():
+            if line.startswith(metric + " "):
+                value: str = line.rsplit(" ", 1)[1]
+                return value
+        raise AssertionError("heartbeat line missing")  # noqa: EM101,TRY003
 
     def gauge(self, slug: str) -> str | None:
         path = self.output / f"{slug}{reader.OUTPUT_SUFFIX}"
@@ -160,6 +168,32 @@ class SabotageGuard(PublicTest):
         self.run_reader()
         self.assertEqual(self.gauge("alpha"), "1")
         self.assertEqual(self.gauge("bravo"), "0")
+
+
+class ReadFailed(PublicTest):
+    """The read-failed gauge: 1 when the edge's list or a descriptor could not be judged."""
+
+    def test_clean_run_is_zero(self) -> None:
+        self.descriptor("alpha", "news.alpha.example")
+        self.live_file(["news.alpha.example a 40001 40003"])
+        self.run_reader()
+        self.assertEqual(self.heartbeat_value(reader.FAILED_METRIC), "0")
+
+    def test_missing_list_is_one(self) -> None:
+        self.descriptor("alpha", "news.alpha.example")
+        self.run_reader()
+        self.assertEqual(self.heartbeat_value(reader.FAILED_METRIC), "1")
+
+    def test_malformed_list_is_one(self) -> None:
+        self.live_file(["bad line"])
+        self.run_reader()
+        self.assertEqual(self.heartbeat_value(reader.FAILED_METRIC), "1")
+
+    def test_descriptor_without_site_url_is_one(self) -> None:
+        self.descriptor("alpha", None)
+        self.live_file([])
+        self.run_reader()
+        self.assertEqual(self.heartbeat_value(reader.FAILED_METRIC), "1")
 
 
 if __name__ == "__main__":

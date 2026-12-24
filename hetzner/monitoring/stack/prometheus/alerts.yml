@@ -816,7 +816,7 @@ groups:
       - alert: TenantMailHeldAndOpen
         expr: >-
           branchleft_tenant_mail_held{job="node", expected_up="true"} == 1
-          and on(tenant) branchleft_tenant_public_open{job="node"} == 1
+          and on(tenant) branchleft_tenant_public_open{job="node", expected_up="true"} == 1
         for: 1h
         labels:
           severity: warning
@@ -826,6 +826,33 @@ groups:
             The site's name is on the edge's live list, yet its installed mail
             setting is still the stub, so its newsletter cannot go out. Held and
             open for an hour. The fix is the owner's mail release for this site.
+            A warning, never a page.
+
+      - alert: TenantMailReadFailed
+        expr: >-
+          branchleft_tenant_mail_reader_read_failed{job="node", expected_up="true"} == 1
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The tenant mail reader on {{ $labels.host }} could not judge a site's mail setting for fifteen minutes."
+          description: >-
+            A site's installed settings could not be read, or held a value the
+            reader does not know. Its held-mail gauge is removed, so no held-mail
+            alert can see that site. The reader's own file names the rule. A
+            warning, never a page.
+
+      - alert: TenantPublicReadFailed
+        expr: >-
+          branchleft_tenant_public_reader_read_failed{job="node", expected_up="true"} == 1
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The tenant public reader on {{ $labels.host }} could not read the edge's name list for fifteen minutes."
+          description: >-
+            The edge's live list, or a tenant descriptor, could not be read. The
+            open gauges are removed, so no held-and-open alert can see any site.
             A warning, never a page.
 
       - alert: TenantPublicReaderStopped
