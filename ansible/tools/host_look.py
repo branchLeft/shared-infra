@@ -591,6 +591,18 @@ APPROVAL_SIGNING_PUBLIC_FILE: Final = "/etc/branchleft/approval-signing.pub"
 # 64 lower-case hex digits and a line feed. Public by design; the role's defaults and the check's
 # test pin the same path.
 BROKER_REQUEST_PUBLIC_FILE: Final = "/etc/branchleft/broker-request-key.pub"
+# ops1's image-only public half, written by the `ops1_image_push` role beside its private half,
+# which the role never prints or copies. The role's directory is root's and 0700 and
+# its `make_push_key.py` opens this file with mode 0644 and no chown, so the file is root's and 0644
+# under the usual umask 022. The content is 64 lower-case hex digits and a line feed. A test pins
+# the path and these two values to the role once it is on main.
+IMAGE_PUSH_PUBLIC_FILE: Final = "/etc/branchleft/image-push/push.pub.hex"
+IMAGE_PUSH_PUBLIC_OWNER: Final = "0"
+IMAGE_PUSH_PUBLIC_MODE: Final = "0644"
+PUBLIC_KEY_FILE_LIMIT: Final = 4096
+# The one public-key file a `PublicKeyFile` step may read: its owner, mode and text, never printed
+# unless it is exactly the expected key (`fmt_approval_signing_key`).
+PUBLIC_KEY_FILES: Final[frozenset[str]] = frozenset({IMAGE_PUSH_PUBLIC_FILE})
 # The monitoring tunnel's public half, copied by the `tenant_scrape_tunnel` role on edge1 under a
 # plain name: its type and base64, one line, no comment. The role's
 # `tenant_scrape_tunnel_public_copy_file` is this path; a test pins the two together.
@@ -873,6 +885,14 @@ class SecretStat:
 
 
 @dataclass(frozen=True)
+class PublicKeyFile:
+    """One file of `PUBLIC_KEY_FILES`: its owner and mode, and its text, read but never printed
+    unless it is exactly the expected public key. A link is never followed."""
+
+    path: str
+
+
+@dataclass(frozen=True)
 class NamedContainers:
     """`docker inspect --format F NAME` for each running container of `PORTAL_STACK_CONTAINERS`."""
 
@@ -997,6 +1017,7 @@ Step = (
     | Fact
     | Document
     | SecretStat
+    | PublicKeyFile
     | Pin
     | RegistryConfig
     | Answer
@@ -1884,7 +1905,11 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # and the zitadel database; counts and dates only, no row value.
     "identity-counts": (Run(IDENTITY_COUNTS_ARGV), Run(IDENTITY_DAYS_ARGV)),
     "host-age-key": (Fact("host-age-public"), Fact("host-age-sealed")),
-    "approval-signing-key": (Fact("approval-signing-public"), Fact("broker-request-public")),
+    "approval-signing-key": (
+        Fact("approval-signing-public"),
+        Fact("broker-request-public"),
+        PublicKeyFile(IMAGE_PUSH_PUBLIC_FILE),
+    ),
     # The app host's DOCKER-USER chain read back against the isolation policy: one verdict word, the
     # variant that matched, and the counts of the policy's rules and of the other rules. No rule and
     # no error text is printed.
@@ -1998,6 +2023,10 @@ def assert_read_only(step: Step) -> None:
     elif isinstance(step, SecretStat):
         if step.path not in SECRET_STAT_PATHS:
             raise NotReadOnly("secret-stat-path-not-allowed")
+    elif isinstance(step, PublicKeyFile):
+        if step.path not in PUBLIC_KEY_FILES:
+            raise NotReadOnly("public-key-path-not-allowed")
+        assert_fact_path(step.path, "public-key-file")
     elif isinstance(step, NamedContainers):
         if step.format not in CONFIG_IMAGE_FORMATS:
             raise NotReadOnly("inspect-format-not-allowed")
@@ -3016,6 +3045,8 @@ _AGE_PUBLIC_KEY: Final = re.compile(r"age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}
 _SSH_ED25519_PUBLIC_KEY: Final = re.compile(r"ssh-ed25519 [A-Za-z0-9+/]{68}")
 # The demo lifecycle worker's request-signing public half: 64 lower-case hex digits.
 _BROKER_REQUEST_PUBLIC_KEY: Final = re.compile(r"[0-9a-f]{64}")
+# The image-only public half: the same 64 lower-case hex digits, printed only as that exact key.
+_IMAGE_PUSH_PUBLIC_KEY: Final = re.compile(r"[0-9a-f]{64}")
 _APPROVAL_SIGNING_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "approval_signing_public_status": _enum(
         "ok", "absent", "unreadable", "not-regular", "too-large", "malformed"
@@ -3025,6 +3056,16 @@ _APPROVAL_SIGNING_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
         "ok", "absent", "unreadable", "not-regular", "too-large", "malformed"
     ),
     "broker_request_public_key": _BROKER_REQUEST_PUBLIC_KEY,
+    "image_push_public_status": _enum(
+        "ok",
+        "absent",
+        "unreadable",
+        "not-regular",
+        "too-large",
+        "wrong-access",
+        "malformed",
+    ),
+    "image_push_public_key": _IMAGE_PUSH_PUBLIC_KEY,
 }
 # A sealed value's name, its state and what is at its destination: the closed words the role writes.
 _SEALED_NAME: Final = r"[a-z][a-z0-9-]{0,62}"
@@ -4455,6 +4496,34 @@ class Files:
         mode = f"{info.st_mode & 0o7777:04o} {info.st_uid} {info.st_gid} {int(info.st_mtime)}"
         return Raw(0, (mode,))
 
+    def public_key_file(self, path: str) -> Raw:
+        """The owner and mode of one allowed public-key file, then its text. Codes: 1 absent, 2
+        unreadable, 3 not a regular file (a link counts as one, and is never followed), 4 too large.
+        The text is returned to the formatter only, which prints it only as the exact key."""
+        try:
+            info = Path(path).lstat()
+        except FileNotFoundError:
+            return Raw(1)
+        except OSError:
+            return Raw(2)
+        if not stat.S_ISREG(info.st_mode):
+            return Raw(3)
+        if info.st_size > PUBLIC_KEY_FILE_LIMIT:
+            return Raw(4)
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        except OSError:
+            return Raw(2)
+        with os.fdopen(fd, "rb") as source:
+            opened = os.fstat(fd)
+            if not stat.S_ISREG(opened.st_mode):
+                return Raw(3)
+            data = source.read(PUBLIC_KEY_FILE_LIMIT + 1)
+        if len(data) > PUBLIC_KEY_FILE_LIMIT:
+            return Raw(4)
+        owner_mode = f"{opened.st_mode & 0o7777:04o} {opened.st_uid}"
+        return Raw(0, (owner_mode, data.decode("utf-8", errors="replace")))
+
     def file_stat(self, path: str) -> Raw:
         """The one line `_stat_line` makes for one allowed path: state, kind, mode, owner, group and
         the content's digest. Nothing is opened except a regular file, which is hashed."""
@@ -5115,6 +5184,8 @@ def run_step(step: Step, runner: Runner, files: Files) -> Raw:
         return files.document(step.path)
     if isinstance(step, SecretStat):
         return files.secret_stat(step.path)
+    if isinstance(step, PublicKeyFile):
+        return files.public_key_file(step.path)
     if isinstance(step, Pin):
         return files.pin(step.path)
     if isinstance(step, RegistryConfig):
@@ -7009,11 +7080,39 @@ def fmt_host_age_key(out: Out, results: Sequence[Raw]) -> None:
     out.put("sealed_refused", ",".join(refused) if refused else "none")
 
 
+_PUBLIC_KEY_STATE: Final[Mapping[int, str]] = {
+    1: "absent",
+    2: "unreadable",
+    3: "not-regular",
+    4: "too-large",
+}
+
+
+def _image_push_public(out: Out, raw: Raw) -> None:
+    """The image-only public half when its file is the owner's root 0644 and holds exactly 64
+    lower-case hex digits and an optional line feed; otherwise one word for why not. The file's text
+    is never printed unless it is that key: a wrong owner or mode is `wrong-access` before the text
+    is looked at, and wrong content is `malformed`."""
+    if raw.code != 0:
+        out.put("image_push_public_status", _PUBLIC_KEY_STATE.get(raw.code, "unreadable"))
+        return
+    owner_mode, text = raw.lines[0].split(), raw.lines[1]
+    if owner_mode != [IMAGE_PUSH_PUBLIC_MODE, IMAGE_PUSH_PUBLIC_OWNER]:
+        out.put("image_push_public_status", "wrong-access")
+        return
+    if re.fullmatch(r"[0-9a-f]{64}\n?", text):
+        out.put("image_push_public_status", "ok")
+        out.put("image_push_public_key", text.rstrip("\n"))
+    else:
+        out.put("image_push_public_status", "malformed")
+
+
 def fmt_approval_signing_key(out: Out, results: Sequence[Raw]) -> None:
     """The approval-signing public key when the file holds exactly one ed25519 key line, and the
     request-signing public half when its file holds exactly 64 lower-case hex digits and an optional
     line feed; otherwise a word for why not. No file's text is printed otherwise."""
-    ssh_raw, broker_raw = results
+    ssh_raw, broker_raw, image_raw = results
+    _image_push_public(out, image_raw)
     state = ssh_raw.lines[0] if ssh_raw.lines else "absent"
     text = ssh_raw.lines[1].strip() if len(ssh_raw.lines) > 1 else ""
     if state == "ok" and _SSH_ED25519_PUBLIC_KEY.fullmatch(text):
