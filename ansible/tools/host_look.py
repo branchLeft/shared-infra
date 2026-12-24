@@ -204,6 +204,7 @@ UNITS: Final[tuple[str, ...]] = (
     "branchleft-tenant-scrape.service",
     "content-safety.service",
     "mail-collector.service",
+    "picture-reader.service",
     "restore-drill-failed.service",
     "snds-collector.service",
     "snds-collector.timer",
