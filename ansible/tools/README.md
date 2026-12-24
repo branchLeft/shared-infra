@@ -723,7 +723,8 @@ read`; it is counted as `journal_health_idle_runs` with the UTC time of the last
   collector reports what it wrote; this look does not read the database.
 
 **Fifth batch: the backup, binlog-pull and warm-up units (no new check name).** `branchleft-binlog-pull`
-(service and timer), `branchleft-control-plane-backup` (service, timer and its `-failed` unit) and
+(service and timer), `branchleft-control-plane-backup` (service, timer and its `-failed` unit),
+`branchleft-backup-worker` (service and timer, the nightly customer backup) and
 `warmup-controller` (service and timer, the stage controller's timer too) join `UNITS`. `units` and
 `unit-status` then show whether each timer is active and each service's last result, through the
 existing `systemctl is-active`, `status` and `list-timers` reads. Nothing is started, stopped or read

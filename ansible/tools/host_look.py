@@ -124,6 +124,9 @@ UNITS: Final[tuple[str, ...]] = (
     "branchleft-control-plane-backup.service",
     "branchleft-control-plane-backup.timer",
     "branchleft-control-plane-backup-failed.service",
+    # ops1: the nightly customer backup (`backup_worker`), another run than the control plane's.
+    "branchleft-backup-worker.service",
+    "branchleft-backup-worker.timer",
     # ops1: the enrolment of a tenant backup (tenant_backup_enrol, off by default). Its watcher, its
     # root oneshot and the timer that takes up what waits; the template names are the role's files.
     "branchleft-enrol-tenant-backup.path",

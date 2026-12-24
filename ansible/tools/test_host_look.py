@@ -2973,6 +2973,8 @@ class NewFieldTests(unittest.TestCase):
             "branchleft-control-plane-backup.service",
             "branchleft-control-plane-backup.timer",
             "branchleft-control-plane-backup-failed.service",
+            "branchleft-backup-worker.service",
+            "branchleft-backup-worker.timer",
             "warmup-controller.service",
             "warmup-controller.timer",
         ):
