@@ -224,8 +224,10 @@ The collector writes a marker file beside the Sweego usage file once Sweego is c
 (`sweego-usage.json.initialised`). It records that a file once existed, so that a lost volume is not
 read as a fresh allowance. Clearing one is the owner's act, on the host, and this role never does it.
 
-A stop gives the program 45 seconds (`docker stop --time 45`) and the unit 60. A program with nothing
-in hand ends at once, so the limit is only used while a mail server is slow to answer. It covers a send
+A stop gives the program 45 seconds (`docker stop --time 45`) and the unit 60. An image with the
+program's clean stop ends at once when it has nothing in hand. An older image first waits out its long
+poll, up to 30 seconds, and then sends all that poll returned, so it can run into the limit with no mail
+server being slow: pin an image with the clean stop before a host is listed. The limit covers a send
 that Sweego, once connected, leaves unanswered (the program gives up after 20 seconds of silence) and
 the acknowledgement to the host. It does not cover the main mail server's own limit: the program waits
 up to 10 minutes for that answer, as SMTP asks of a sender, and an apply must not wait that long. A
