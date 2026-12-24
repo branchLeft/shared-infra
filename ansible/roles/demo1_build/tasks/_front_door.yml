@@ -2,12 +2,10 @@
 # Internal to the role, included from _candidate.yml after the per-slot candidates. The pinned site
 # renderer turns the slot list in demo1_build_edge_slots into one static front door, a single
 # wildcard site with no name in it, staged as a root-only candidate beside the Caddyfile. The
-# slot list is the only input that picks the slots: no file from the broker is read, and the
-# per-slot candidate above is unchanged.
-#
-# The policy fields (gate kind, body size, content policy) are read by the renderer from the
-# owner's edge input of the lowest occupied slot, the one the per-slot candidate already reads; the
-# role never reads its values. With no such input the front door is a stated skip, not a pass.
+# slot list is the only input that picks the slots. The policy is the fixed file the release carries
+# (demo1_build_front_door_policy), the same for every slot: no owner edge input is read, so the front
+# door is staged with no /etc/branchleft/demo-*.edge.json at all. An empty list is a front door that
+# refuses every trial. The per-slot candidate above is unchanged.
 #
 # Hidden where the text is (no_log, diff: false), as the per-slot candidate is, and no message
 # carries the rendered text, which holds the slots' hostnames.
@@ -37,7 +35,7 @@
       else (demo1_build_front_door_caddy_unset_text if demo1_build_caddy_image == ''
       else (demo1_build_front_door_caddy_missing_text if not (demo1_build_caddy_image_loaded | bool)
       else (demo1_build_front_door_unstaged_text if not (demo1_build_release_ready | default(false) | bool)
-      else (demo1_build_front_door_no_occupied_text if demo1_build_site_occupied | length == 0 else ''))))) }}
+      else '')))) }}
 
 - name: Say why the front door candidate is not staged, if it is not
   ansible.builtin.debug:
@@ -57,14 +55,14 @@
           The host holds something under {{ demo1_build_caddy_image }} that is not the pinned image.
           The front door candidate was not judged (README, "How the Caddy image gets onto the host").
 
-    # The policy is the lowest occupied slot's edge input. The renderer reads it; the role does not.
+    # The policy is the fixed file the release carries. The renderer reads it; the role does not.
     - name: Render the front door with the pinned renderer, printing it and writing nothing
       ansible.builtin.command:
         argv: >-
           {{ [demo1_build_python] + demo1_build_python_flags
           + [demo1_build_provision_dir ~ '/render_demo_site.py', '--front-door', '--base', demo1_build_wildcard_base,
           '--slots', demo1_build_front_door_slots | join(','),
-          '--policy', demo1_build_site_edge_input | replace('{slot}', demo1_build_site_occupied | first),
+          '--policy', demo1_build_front_door_policy,
           '--dns-directive', demo1_build_dns_directive] }}
       register: demo1_build_front_door_render
       changed_when: false
