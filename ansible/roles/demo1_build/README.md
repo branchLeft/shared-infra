@@ -1594,15 +1594,18 @@ Two additions, neither of which starts or opens anything.
   the image not loaded; the renderer not staged (check mode, first plan). With no Caddy image set, the pin
   is not written and a line says so.
 
-**Carried programs (pins in one place).** `render_demo_site.py`, `branchleft_slot.py` and `demo_go_live.py` are read
-from ghost-platform main at `b272280f` (`git show b272280f:demo-host/provision/<name>`), each held to its sha256 in
-`defaults/main.yml` (`demo1_build_release_files`). `demo1_build_source_sha` names `b272280f`. The other programs are
-still the efa10ce copies; at `b272280f`, `demo_sidecar.py` and `render_colour_units.py` differ from them, and moving
-those two is the last step of the carry.
+**Carried programs (pins in one place).** All thirteen release programs are read from ghost-platform main at one
+commit, `3ab46238` (`git show 3ab46238:demo-host/provision/<name>`), each held to its sha256 in `defaults/main.yml`
+(`demo1_build_release_files`). `demo1_build_source_sha` names `3ab46238`. Against the previous pin (`b272280f`) the
+provision folder changed in one file only: `render_demo_site.py`, where the posts CSV refusal's comment name no longer
+holds the word import (the judge refused the candidate on it). `demo_sidecar.py` and `render_colour_units.py` differ
+from the previous copies because main moved on (they are main's copies at `3ab46238`). `demo_go_live.py` is unchanged.
 
-**Bytes in the plan.** The release directory is new for the new source sha, so the plan shows the copies
-of the programs in it. The two carried programs are about 33 KB (`render_demo_site.py`) and 89 KB
-(`branchleft_slot.py`), the others as before. The pin line is 109 bytes (with its newline). The candidates are hidden.
+**Bytes in the plan (demo1, as it is today).** The release directory is new for the new source sha, so the plan shows
+every non-hidden program in it as added lines: 190,005 bytes. The installed sidecar changes from its previous copy:
+a unified diff of 7,431 bytes. The slot wrapper changes: 3,384 bytes. The policy file is 279 bytes and the pin line
+109 bytes. Total added to the plan: about 201,208 bytes (about 201 KB). The candidates are hidden. The diffs against
+the previous copies assume that the host runs the efa10ce copies today.
 
 **Tests.** `tests/unit/test_front_door_carry.py` (fourteen tests: the pins, the policy file equal to the broker's
 values and held to its sha256, no owner edge input read by the front door, the slot list default, that `--slots`
