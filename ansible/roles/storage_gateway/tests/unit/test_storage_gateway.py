@@ -156,7 +156,11 @@ def gateway_unit(picture: bool = False) -> str:
     """Return the gateway unit as the role renders it, with the picture check off or on."""
     return render(
         UNIT.read_text(encoding="utf-8"),
-        {"storage_gateway_picture_check": picture, "storage_gateway_reader_gid": "995"},
+        {
+            "storage_gateway_picture_check": picture,
+            "storage_gateway_reader_gid": "995",
+            "storage_gateway_safety_gid": "994",
+        },
     )
 
 

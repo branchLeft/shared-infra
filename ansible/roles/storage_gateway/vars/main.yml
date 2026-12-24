@@ -121,10 +121,13 @@ storage_gateway_reader_socket: /run/picture-reader/reader.sock
 storage_gateway_reader_mount_unit: 'run-picture\x2dreader.mount'
 storage_gateway_reader_mount_dest: '/etc/systemd/system/run-picture\x2dreader.mount'
 # The safety service's socket, which the gateway asks with the check on (its
-# STORAGE_GATEWAY_LOCAL_ANSWER_SOCKET). A fixed value the role holds, not an input: it is empty until
-# a reviewed change names the path, and the plan refuses the check while it is empty, because the
-# gateway would refuse to start without it. Its folder is not mounted by this role; that is a later change.
-storage_gateway_safety_socket: ''
+# STORAGE_GATEWAY_LOCAL_ANSWER_SOCKET). A fixed path the safety_service role makes and names the same way.
+# The folder is a tmpfs that the safety_service role mounts while its local answer is on; this role
+# mounts it into the gateway's container only while the picture check is on, and the gateway joins the
+# folder's group to connect (storage_gateway_safety_group). Nothing else mounts it.
+storage_gateway_safety_dir: /run/safety-answer
+storage_gateway_safety_socket: /run/safety-answer/answer.sock
+storage_gateway_safety_group: safety-answer
 # The two numbers the reader's parent gives its children as their user and group (gid = uid). They
 # exist nowhere else on the host: the role refuses to run when either is taken, and the reader refuses
 # to start when either is 0 or equal. Each child is one place's user, so one child cannot touch the other.

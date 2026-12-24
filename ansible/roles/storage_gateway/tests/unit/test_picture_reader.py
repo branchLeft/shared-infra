@@ -343,6 +343,15 @@ class GatewayUnitTest(unittest.TestCase):
         self.assertIn(f"--group-add {READER_GID}", text)
         self.assertIn("--oom-score-adj=-500", text)
 
+    def test_the_gateway_unit_mounts_the_safety_folder_only_with_the_check_on(self) -> None:
+        off = gateway_unit(picture=False)
+        on = gateway_unit(picture=True)
+        self.assertNotIn("/run/safety-answer", off)
+        self.assertNotIn("--group-add 994", off)
+        self.assertIn("--volume /run/safety-answer:/run/safety-answer:ro", on)
+        self.assertIn("--group-add 994", on)
+        self.assertIn("RequiresMountsFor=/run/picture-reader /run/safety-answer", on)
+
     def test_the_gateway_unit_never_waits_for_the_reader(self) -> None:
         for picture in (False, True):
             for line in gateway_unit(picture=picture).splitlines():
