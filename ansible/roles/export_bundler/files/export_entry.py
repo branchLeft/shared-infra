@@ -24,7 +24,9 @@ import fcntl
 import hashlib
 import json
 import os
+import pwd
 import re
+import stat
 import select
 import signal
 import subprocess
@@ -129,6 +131,13 @@ DOCUMENT_WAIT_SECONDS: Final = 30.0
 ATTEMPTS_DIR: Final = "attempts"
 # The host's own slot records, root-only: each slot's demo id and loopback port.
 SLOT_RECORDS_NAME: Final = "slot-records.json"
+SLOT_RECORDS_VERSION: Final = 1
+LIVE_COLOURS: Final = ("a", "b")
+MAX_SLOT_RECORD_BYTES: Final = 64 * 1024
+# The broker runs as this account, and writes its records directory (services/broker slotRecords.ts,
+# mode 0644, swapped in by rename). The export reads the file as root and accepts only this account.
+BROKER_ACCOUNT: Final = "broker"
+BROKER_RECORDS_DIR: Final = "/var/lib/branchleft-broker/state/records"
 
 # The two signatures. Off until both signers are live.
 # The portal signs the approval; the tenant host signs its import-key answer. Each has its own
@@ -202,6 +211,9 @@ class Paths:
     node: str = NODE
     bundler_dir: str = BUNDLER_DIR
     state_dir: str = STATE_DIR
+    # The broker's records directory, and the broker's account uid (None: looked up by name).
+    records_dir: str = BROKER_RECORDS_DIR
+    broker_uid: int | None = None
     lock: str = LOCK_PATH
     # Only root may own what the program runs or reads. A test owns its scratch tree itself.
     owner_uid: int = 0
@@ -226,6 +238,8 @@ class Request:
     erasure_date: str
     port: int
     reference: str
+    colour: str = ""
+    hostname: str = ""
 
 
 # Runs one fixed argument list with a fixed environment, with the program's own standard streams,
@@ -501,10 +515,12 @@ class ApprovedRequest:
 
 @dataclass(frozen=True)
 class SlotRecord:
-    """The host's own record of a slot: the demo it holds and the loopback port it uses."""
+    """The host's own record of a slot: the demo it holds, the live colour's port and the live colour."""
 
     demo_id: str
     port: int
+    colour: str
+    hostname: str
 
 
 def parse_approved_request(original: str | None) -> ApprovedRequest:
@@ -533,30 +549,122 @@ def erasure_date_for(now: datetime.datetime) -> str:
     return (now + datetime.timedelta(days=ERASURE_DAYS)).strftime("%Y-%m-%d")
 
 
-def read_slot_record(paths: Paths, slot: str) -> SlotRecord:
-    """The slot's record from the host's own file, root-only. The port comes from here, never from
-    the request, so a request cannot point at another demo's port.
+def _broker_uid(paths: Paths) -> int:
+    """The broker's account uid: the test's own, or the account named BROKER_ACCOUNT on the host.
 
     Raises:
-        RefusalError: the record is missing, is not the owner's root-only file, or does not name
-            this slot with a demo id and a port in range.
+        RefusalError: the account does not exist.
     """
-    path = f"{paths.state_dir}/{SLOT_RECORDS_NAME}"
-    if not _plain_file(path, paths.owner_uid, private=True):
-        raise RefusalError("no-slot-record", EXIT_NOT_READY)
+    if paths.broker_uid is not None:
+        return paths.broker_uid
     try:
-        with open(path, encoding="utf-8") as handle:
-            records = json.load(handle, object_pairs_hook=_reject_duplicate_keys)
-        entry = records[slot]
-        demo_id = entry["demo_id"]
-        port = entry["port"]
-    except (OSError, ValueError, KeyError, TypeError, RefusalError):
+        return pwd.getpwnam(BROKER_ACCOUNT).pw_uid
+    except KeyError:
         raise RefusalError("no-slot-record", EXIT_NOT_READY) from None
-    if not isinstance(demo_id, str) or re.fullmatch(ID_PATTERN, demo_id) is None:
-        raise RefusalError("no-slot-record", EXIT_NOT_READY)
+
+
+def _read_broker_record(paths: Paths) -> bytes:
+    """The record's bytes, read through open file descriptors so no link is followed and the
+    checks hold on the very file read.
+
+    The records directory must be owned by the broker or root and not writable by group or others.
+    The file must be a regular file with one link, owned by the broker, not writable by group or
+    others, and no larger than MAX_SLOT_RECORD_BYTES.
+
+    Raises:
+        RefusalError: any of those fails (`no-slot-record`), or the file is too big
+            (`slot-record-too-big`).
+    """
+    broker_uid = _broker_uid(paths)
+    try:
+        dir_fd = os.open(paths.records_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        raise RefusalError("no-slot-record", EXIT_NOT_READY) from None
+    try:
+        dir_info = os.fstat(dir_fd)
+        if dir_info.st_uid not in (broker_uid, 0) or dir_info.st_mode & 0o022:
+            raise RefusalError("no-slot-record", EXIT_NOT_READY)
+        try:
+            file_fd = os.open(SLOT_RECORDS_NAME, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
+        except OSError:
+            raise RefusalError("no-slot-record", EXIT_NOT_READY) from None
+    finally:
+        os.close(dir_fd)
+    try:
+        info = os.fstat(file_fd)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_nlink != 1
+            or info.st_uid != broker_uid
+            or info.st_mode & 0o022
+        ):
+            raise RefusalError("no-slot-record", EXIT_NOT_READY)
+        if info.st_size > MAX_SLOT_RECORD_BYTES:
+            raise RefusalError("slot-record-too-big", EXIT_NOT_READY)
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(file_fd, 64 * 1024)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_SLOT_RECORD_BYTES:
+                raise RefusalError("slot-record-too-big", EXIT_NOT_READY)
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(file_fd)
+
+
+def read_slot_record(paths: Paths, slot: str) -> SlotRecord:
+    """The slot's record from the broker's file, for the export slot name `demo-N` (the broker's
+    slot N). The port comes from here, never from the request, so a request cannot point at another
+    demo's port. The record is a hint that can only refuse: the approval names the demo's UUID and
+    must equal the record's `demo_id`, which the caller checks.
+
+    Raises:
+        RefusalError: the record is missing or not the broker's own plain file, is too big, is not
+            the format (version 1, `demo-N` entries), or names no port in range (`no-slot-record`);
+            an entry with no `demo_id` refuses by name (`no-demo-id`).
+    """
+    data = _read_broker_record(paths)
+    try:
+        records = json.loads(data.decode("utf-8"), object_pairs_hook=_reject_duplicate_keys)
+        if not isinstance(records, dict) or records.get("version") != SLOT_RECORDS_VERSION:
+            raise RefusalError("no-slot-record", EXIT_NOT_READY)
+        entry = records[slot]
+        port = entry["port"]
+        demo_id = entry.get("demo_id")
+    except (UnicodeDecodeError, ValueError, KeyError, TypeError, AttributeError, RefusalError):
+        raise RefusalError("no-slot-record", EXIT_NOT_READY) from None
     if not isinstance(port, int) or isinstance(port, bool) or not MIN_PORT <= port <= MAX_PORT:
         raise RefusalError("no-slot-record", EXIT_NOT_READY)
-    return SlotRecord(demo_id=demo_id, port=port)
+    if demo_id is None:
+        raise RefusalError("no-demo-id", EXIT_NOT_READY)
+    if not isinstance(demo_id, str) or re.fullmatch(ID_PATTERN, demo_id) is None:
+        raise RefusalError("no-slot-record", EXIT_NOT_READY)
+    colour = entry.get("colour")
+    if colour not in LIVE_COLOURS:
+        raise RefusalError("no-slot-record", EXIT_NOT_READY)
+    hostname = entry.get("hostname")
+    if not isinstance(hostname, str) or hostname == "":
+        raise RefusalError("no-slot-record", EXIT_NOT_READY)
+    return SlotRecord(demo_id=demo_id, port=port, colour=colour, hostname=hostname)
+
+
+def _same_slot(paths: Paths, slot: str, record: SlotRecord) -> bool:
+    """Whether the slot's record still says what it said: same demo id, port, live colour and
+    hostname. A record that cannot be read now is not the same."""
+    try:
+        now = read_slot_record(paths, slot)
+    except RefusalError:
+        return False
+    return (now.demo_id, now.port, now.colour, now.hostname) == (
+        record.demo_id,
+        record.port,
+        record.colour,
+        record.hostname,
+    )
 
 
 def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -719,6 +827,10 @@ def build_approved_argv(paths: Paths, request: Request, document: ApprovalDocume
         document.promotion_id,
         "--approval-recipient",
         document.recipient,
+        "--live-colour",
+        request.colour,
+        "--live-hostname",
+        request.hostname,
     ]
 
 
@@ -758,6 +870,8 @@ def serve_approved(
         erasure_date=erasure_date_for(current),
         port=record.port,
         reference=document.consent_record_id,
+        colour=record.colour,
+        hostname=record.hostname,
     )
     check_ready(paths, request)
     if not _drained(paths, approved.slot):
@@ -767,10 +881,15 @@ def serve_approved(
         record_approval(paths, document)
     descriptor = take_lock(paths.lock)
     try:
+        # The record is read again right before the bundler reads the container, and after it.
+        if not _same_slot(paths, request.slot, record):
+            raise RefusalError("record-changed", EXIT_REFUSED)
         argv = build_approved_argv(paths, request, document)
         before = _archives(paths)
         log(f"started approved slot={request.slot} attempt={approved.attempt}")
         status = exit_status_of(runner(argv, CHILD_ENVIRONMENT))
+        if status == EXIT_EXPORTED and not _same_slot(paths, request.slot, record):
+            raise RefusalError("record-changed", EXIT_REFUSED)
         if status == EXIT_EXPORTED:
             figures = record_finished(
                 paths, request.slot, approved.attempt, document, current, before, log
