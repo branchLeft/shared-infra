@@ -614,3 +614,15 @@ failure that is followed by a clean end stays silent. The relay has its own rule
 timer starts it: it runs again only when the approvals or owners file changes, or after a
 reboot, so ProvisioningRelayStopped says so. Warning, never page.
 ```
+
+## Block 55 (above `'      - alert: MailCollectorOnOlderValue',`)
+
+```text
+The two mail collector gauges, textfiles the mail_collector Ansible role writes on ops1 on every
+apply (node_exporter reads its directory). Both mean a customer's mail path is on a value that
+was refused or is missing, and each has its own rule because they need different first moves:
+a collector left running on an older value still sends, so the alert says the old value is in use
+and must not be taken as switched off; a held-off collector sends nothing, and its mail waits on
+the customer's own server. The host looks host-age-key and unit-status name the value and its
+state. A warning, never a page, and it clears only after a delivery accepts both values.
+```

@@ -536,6 +536,11 @@ TAIL_PATHS: Final[Mapping[str, int]] = {
 BACKUP_METRICS_DIR: Final = "/var/lib/branchleft/backup-worker-exporter"
 BACKUP_METRICS_FILE: Final = f"{BACKUP_METRICS_DIR}/control_plane_backup.prom"
 BACKUP_FAILED_FILE: Final = f"{BACKUP_METRICS_DIR}/control_plane_backup_failed.prom"
+# The mail collector's decision on its last run: one line, `<decision> <reason>`, written by the
+# mail_collector role (ansible/roles/mail_collector, vars). A test pins the path to the role's own.
+MAIL_COLLECTOR_STATE_FILE: Final = "/etc/branchleft/mail-collector/state"
+MAIL_COLLECTOR_DECISIONS: Final = ("on", "off", "left-running")
+MAIL_COLLECTOR_REASONS: Final = ("ready", "not-configured", "no-host-listed", "value-not-usable")
 # The 90-day uptime report the status page's collector writes on ops1 (`ansible/roles/status_page`,
 # `report --out`). One exact path; a test pins it to the collector's `_publish` target.
 STATUS_UPTIME_REPORT_FILE: Final = "/var/lib/branchleft/status-uptime/report.json"
@@ -654,6 +659,9 @@ FACT_FILES: Final[Mapping[str, tuple[str, ...]]] = {
     # holds the time its nightly unit last failed. Read for the age of the newest stored copy and
     # the last results; the text is never printed.
     "backup-status": (BACKUP_METRICS_FILE, BACKUP_FAILED_FILE),
+    # Every host that runs the mail collector: its decision and reason, one line. Only the two
+    # closed words are printed, and only when the line is exactly those two.
+    "mail-collector-state": (MAIL_COLLECTOR_STATE_FILE,),
     # ops1: the 90-day uptime report, read whole and printed only as the fixed numbers below.
     "status-uptime": (STATUS_UPTIME_REPORT_FILE,),
     # ops1: the sign-in settings the control_plane_db identity step writes. Read whole for whether
@@ -1657,6 +1665,9 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
         Run(LIST_UNITS_ARGV),
         TenantRouters(),
         TenantColours(),
+        # The mail collector's decision file, read as a fact (no command): the state of the unit
+        # as the mail_collector role left it, never the file's text.
+        Fact("mail-collector-state"),
     ),
     # The tenant health routers, one unit per claimed tenant (by position, never by uid): its
     # systemd state and restarts, and the closed reason its journal gives. Read only.
@@ -2550,6 +2561,13 @@ _TENANT_ROUTER_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "tenant_routers_colour_b_answering": _INT,
     "tenant_routers_no_colour_refused": _BOOL,
 }
+_MAIL_COLLECTOR_STATE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "mail_collector_state_status": _enum(
+        "ok", "absent", "unreadable", "not-regular", "too-large", "malformed"
+    ),
+    "mail_collector_decision": _enum(*MAIL_COLLECTOR_DECISIONS),
+    "mail_collector_reason": _enum(*MAIL_COLLECTOR_REASONS),
+}
 _SLOT_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     **{f"slot_#_colour_{colour}_load": _enum(*UNIT_LOAD, "unknown") for colour in COLOURS},
     **{f"slot_#_colour_{colour}_active": _enum(*UNIT_ACTIVE, "unknown") for colour in COLOURS},
@@ -3148,6 +3166,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
         _SANDBOX_SCHEMA,
         _SLOT_SCHEMA,
         _TENANT_ROUTER_SCHEMA,
+        _MAIL_COLLECTOR_STATE_SCHEMA,
     ),
     "containers": _schema(
         {
@@ -5034,6 +5053,7 @@ def fmt_unit_status(out: Out, results: Sequence[Raw]) -> None:
     _slot_answers(out, results[slot_end:answers_end])
     _tenant_routers(out, results[answers_end], results[answers_end + 1])
     _tenant_colours(out, results[answers_end + 2])
+    _mail_collector_state(out, results[answers_end + 3])
     for unit, raw in zip(UNITS, unit_results, strict=True):
         slug = _slug(unit)
         _exit(out, f"unit_{slug}_exit", raw)
@@ -6391,6 +6411,21 @@ def fmt_host_age_key(out: Out, results: Sequence[Raw]) -> None:
     out.put("sealed_ok_count", ok_count)
     out.put("sealed_refused_count", len(refused))
     out.put("sealed_refused", ",".join(refused) if refused else "none")
+
+
+def _mail_collector_state(out: Out, raw: Raw) -> None:
+    """The collector's decision and reason, when the file holds exactly those two closed words."""
+    state = raw.lines[0] if raw.lines else "absent"
+    text = raw.lines[1].strip() if len(raw.lines) > 1 else ""
+    words = text.split(" ")
+    if state == "ok" and len(words) == 2:
+        decision, reason = words
+        if decision in MAIL_COLLECTOR_DECISIONS and reason in MAIL_COLLECTOR_REASONS:
+            out.put("mail_collector_state_status", "ok")
+            out.put("mail_collector_decision", decision)
+            out.put("mail_collector_reason", reason)
+            return
+    out.put("mail_collector_state_status", "malformed" if state == "ok" else state)
 
 
 def fmt_approval_signing_key(out: Out, results: Sequence[Raw]) -> None:

@@ -16,7 +16,7 @@ The role:
 
 1. Checks that `docker`, `/etc/branchleft` and `/var/lib/branchleft` exist and are root's and that
    no one else can change them. It makes none of them (`host_inputs` and the roles before it do).
-2. If the owner's credentials file is already on the host, checks that it is a regular file, root's
+2. If the credentials file is already on the host, checks that it is a regular file, root's
    and mode `0600`, and stops the run if it is not. It reads its owner and mode only, never its
    content and never a checksum of it.
    A link, a directory or a pipe at that path is refused, because the look does not follow links
@@ -52,8 +52,8 @@ A collector that cannot start is not a pass. The unit starts only when all three
 a start condition, so an unmet one leaves the unit inactive and not failed:
 
 - `collector.env` exists and is not empty: the image is real and a sending target is set;
-- `credentials.env` exists and is not empty: the owner has placed the sending user and password,
-  the drain token and the heartbeat URL;
+- `credentials.env` exists and is not empty: the sending user and password and the heartbeat URL
+  are in it, made by `mail_collector_inputs` from the sealed files;
 - the descriptor directory holds a file: at least one host is named.
 
 The last one matters. The collector pings its heartbeat only when every named host has completed a
@@ -160,6 +160,48 @@ The role knows which it wrote from its record: one empty file for each descripto
   (lowercase letters, digits and hyphens, then `.json`) is never removed on the record's word, and a
   link is unlinked and its target kept.
 
+## Whether the collector may run, and what the look is told
+
+The unit runs only when all three hold: `mail_collector_run` (the settings files and a real image are
+set), at least one host is listed, and either `mail_collector_inputs_state` is `ready` or the unit was
+already active, activating or reloading before this run. A unit in its restart loop (activating,
+auto-restart) does not count: it does not work. The role reads the unit's state before it
+changes anything, so that last case is known.
+
+- may run: the unit is enabled and started.
+- run, but not allowed: the unit is stopped and disabled, and a debug line says why. With no host
+  listed this is the `no-host-listed` reason, and the collector is never left running.
+- run, held, and already running: the unit is left running, not stopped, and a debug line says so. It
+  runs on the value it already has. This is the case the decision names `left-running`.
+- check mode: the unit is not changed, and the state, metrics and stamp files are not written; a debug
+  line says so.
+
+A changed setting restarts the unit through the handler `Restart the mail collector`, on the value it
+already had. The handler's rule is the same may-run flag, so a collector that is held and was already
+running is restarted by a changed setting, and a collector that may not run is never restarted here.
+Its settings files change only when the collector is meant to run.
+
+A changed credentials file restarts a running unit, by a stamp and not by the `changed` flag, so that
+a run which dies between the write and the restart is restarted by the next run. The stamp is
+`/etc/branchleft/mail-collector/credentials.started` (root, 0644). It holds the inode and mtime of the
+credentials file the unit was last started or restarted with, and no value. The role restarts the unit
+when the inputs are ready, the unit was running before this run, and the stamp is missing or differs.
+It writes the stamp only after the start or restart, and only when the inputs are ready. A held
+collector is left as it is and its stamp is not touched. A run that restarts the unit for a settings
+change and for a new credentials file in the same run restarts it twice; that is accepted.
+
+Every apply, after the unit is handled, writes two files:
+
+- `/etc/branchleft/mail-collector/state` (root, 0644): one line, `<decision> <reason>`. The decision is
+  `on`, `off` or `left-running`. The reason is `ready`, `not-configured`, `no-host-listed` or
+  `value-not-usable`. The look reads it as the `mail-collector-state` fact and prints only those words.
+- `/var/lib/branchleft/backup-worker-exporter/mail_collector_state.prom` (root, 0644), in the directory
+  the exporter reads, made the way the control-plane backup role makes it. Two unlabelled gauges:
+  `mail_collector_left_running_on_older_value` is 1 when the decision is `left-running`, and
+  `mail_collector_held_off` is 1 when the decision is `off` for `value-not-usable`. Both are 0 in every
+  other case, including no host listed. The alert rule that reads them is in `hetzner/monitoring`, not
+  this role.
+
 ## State that survives a restart
 
 The collector keeps two things on disk, and with either unset it keeps that thing in memory only
@@ -185,18 +227,22 @@ read as a fresh allowance. Clearing one is the owner's act, on the host, and thi
 ## The owner's credentials file
 
 `/etc/branchleft/mail-collector/credentials.env`, root's, mode `0600`, one `NAME=value` per line, and
-no other name:
+no other name. The role `mail_collector_inputs` makes it from two sealed files, the sending password
+and the heartbeat URL, which `host_age_identity` opens on the host. Nobody places it by hand. It holds
+no drain token:
 
-| Name                      | What it is                                  |
-| ------------------------- | ------------------------------------------- |
-| `COLLECTOR_SMTP_USER`     | The sending account's user                  |
-| `COLLECTOR_SMTP_PASS`     | The sending account's password              |
-| `COLLECTOR_DRAIN_TOKEN`   | The bearer token every spool's drain checks |
-| `COLLECTOR_HEARTBEAT_URL` | The dead-man's switch URL                   |
+| Name                      | What it is                                            |
+| ------------------------- | ----------------------------------------------------- |
+| `COLLECTOR_SMTP_USER`     | The sending account's user (a constant of that role)  |
+| `COLLECTOR_SMTP_PASS`     | The sending account's password (from the sealed file) |
+| `COLLECTOR_HEARTBEAT_URL` | The dead-man's switch URL (from the sealed file)      |
 
-No role handles a value of these. The unit passes the file to the container with `--env-file`, read
-by the Docker client as root; it is never mounted, and its path is the only thing in the unit that
-names it.
+No host is listed before the collector can run on this file. That needs a descriptor directory with
+one token per host, and a collector image pinned to read that directory. Until both exist, no
+collector can run on this file. A demo host, which is asked with the shared token, is not served by it.
+
+The unit passes the file to the container with `--env-file`, read by the Docker client as root; it is
+never mounted, and its path is the only thing in the unit that names it.
 
 ## Requirements
 
@@ -222,8 +268,7 @@ names it.
 | `/var/lib/branchleft/mail-collector/pins`          | collector | `0700` | The per-message target pins                                              |
 | `/etc/systemd/system/mail-collector.service`       | root      | `0644` | The unit                                                                 |
 
-It also makes the `mail-collector` account and group. It names, and never writes, the credentials
-file.
+It also makes the `mail-collector` account and group. It names the credentials file; mail_collector_inputs makes it, and this role never writes it.
 
 ## What the unit runs
 
@@ -275,7 +320,7 @@ with nothing written through it. The Molecule `default` scenario
 converges twice with the inputs set, against stand-ins for `docker` and a made-up credentials file,
 with two hosts listed and a hand-placed descriptor and a note already in the directory, and checks
 the files, owners and modes, the two descriptors and the record, that both hand-placed files are
-still there, that the unit runs with the two env files, and that the owner's file is left alone. The
+still there, that the unit runs with the two env files, and that the credentials file is left alone. The
 `inert` scenario converges at the defaults and checks that nothing runs even with the credentials
 file in place, and that the hand-placed descriptors are left alone.
 

@@ -6,3 +6,6 @@
     - name: Apply the role with its inputs at their defaults
       ansible.builtin.include_role:
         name: branchleft.mail_collector
+      vars:
+        # The inputs role's state when a sealed value is refused: the unit is held, never started.
+        mail_collector_inputs_state: held

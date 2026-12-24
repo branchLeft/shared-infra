@@ -4046,3 +4046,71 @@ tests:
             exp_annotations:
               summary: "The storage gateway's port is open beyond the private network, or its host has a public address."
               description: "The gateway must answer on the private network only. The probe reads the host's sockets and addresses: a gateway port listening on any address but the private one, an answer on a global address of the host, or any global address on the host at all. Close the port or remove the address first, then look for how it opened."
+
+  # MailCollectorOnOlderValue and MailCollectorHeldOff. The mail_collector role writes two
+  # gauges on ops1 after each apply: one for a collector that still runs on an older value, one
+  # for a collector held off. Each rule fires when its gauge is 1 for ten minutes. Cases: a gauge
+  # at 1 for 20 minutes fires at 15 minutes; a gauge that stays 0 never fires; a gauge that clears
+  # after 5 minutes stays silent at 15 minutes; and one gauge does not raise the other rule.
+  - interval: 1m
+    input_series:
+      - series: 'mail_collector_left_running_on_older_value{job="node", instance="10.20.1.50:9100", host="ops1"}'
+        values: '1x20'
+      - series: 'mail_collector_held_off{job="node", instance="10.20.1.50:9100", host="ops1"}'
+        values: '0x20'
+    promql_expr_test:
+      - expr: ALERTS{alertname="MailCollectorOnOlderValue", alertstate="firing"}
+        eval_time: 15m
+        exp_samples:
+          - labels: 'ALERTS{alertname="MailCollectorOnOlderValue", alertstate="firing", severity="warning", job="node", instance="10.20.1.50:9100", host="ops1"}'
+            value: 1
+      - expr: ALERTS{alertname="MailCollectorHeldOff", alertstate="firing"}
+        eval_time: 15m
+        exp_samples: []
+  - interval: 1m
+    input_series:
+      - series: 'mail_collector_left_running_on_older_value{job="node", instance="10.20.1.50:9100", host="ops1"}'
+        values: '0x60'
+    promql_expr_test:
+      - expr: ALERTS{alertname="MailCollectorOnOlderValue", alertstate="firing"}
+        eval_time: 45m
+        exp_samples: []
+  - interval: 1m
+    input_series:
+      - series: 'mail_collector_left_running_on_older_value{job="node", instance="10.20.1.50:9100", host="ops1"}'
+        values: '1x5 0x55'
+    promql_expr_test:
+      - expr: ALERTS{alertname="MailCollectorOnOlderValue", alertstate="firing"}
+        eval_time: 15m
+        exp_samples: []
+  - interval: 1m
+    input_series:
+      - series: 'mail_collector_held_off{job="node", instance="10.20.1.50:9100", host="ops1"}'
+        values: '1x20'
+      - series: 'mail_collector_left_running_on_older_value{job="node", instance="10.20.1.50:9100", host="ops1"}'
+        values: '0x20'
+    promql_expr_test:
+      - expr: ALERTS{alertname="MailCollectorHeldOff", alertstate="firing"}
+        eval_time: 15m
+        exp_samples:
+          - labels: 'ALERTS{alertname="MailCollectorHeldOff", alertstate="firing", severity="warning", job="node", instance="10.20.1.50:9100", host="ops1"}'
+            value: 1
+      - expr: ALERTS{alertname="MailCollectorOnOlderValue", alertstate="firing"}
+        eval_time: 15m
+        exp_samples: []
+  - interval: 1m
+    input_series:
+      - series: 'mail_collector_held_off{job="node", instance="10.20.1.50:9100", host="ops1"}'
+        values: '0x60'
+    promql_expr_test:
+      - expr: ALERTS{alertname="MailCollectorHeldOff", alertstate="firing"}
+        eval_time: 45m
+        exp_samples: []
+  - interval: 1m
+    input_series:
+      - series: 'mail_collector_held_off{job="node", instance="10.20.1.50:9100", host="ops1"}'
+        values: '1x5 0x55'
+    promql_expr_test:
+      - expr: ALERTS{alertname="MailCollectorHeldOff", alertstate="firing"}
+        eval_time: 15m
+        exp_samples: []
