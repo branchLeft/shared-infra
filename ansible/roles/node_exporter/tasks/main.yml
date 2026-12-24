@@ -76,3 +76,8 @@
 
 - name: Install the tenant mail reader
   ansible.builtin.include_tasks: _tenant_mail_reader.yml
+  when: node_exporter_tenant_mail_reader_enabled | bool
+
+- name: Install the tenant public reader
+  ansible.builtin.include_tasks: _tenant_public_reader.yml
+  when: node_exporter_tenant_public_reader_enabled | bool

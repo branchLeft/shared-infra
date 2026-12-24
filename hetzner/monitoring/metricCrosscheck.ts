@@ -319,6 +319,12 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
   // ansible/roles/node_exporter/files/branchleft_tenant_metrics_reader.py on each app host.
   branchleft_tenant_metrics_reader_run_timestamp_seconds:
     'the tenant metrics reader, ansible/roles/node_exporter/files/branchleft_tenant_metrics_reader.py, on each host the node_exporter role runs on',
+  branchleft_tenant_mail_held:
+    'the tenant mail reader, ansible/roles/node_exporter/files/branchleft_tenant_mail_reader.py, on each app host that holds tenant sites',
+  branchleft_tenant_public_open:
+    'the tenant public reader, ansible/roles/node_exporter/files/branchleft_tenant_public_reader.py, on the edge that publishes tenant names',
+  branchleft_tenant_public_reader_run_timestamp_seconds:
+    'the tenant public reader, ansible/roles/node_exporter/files/branchleft_tenant_public_reader.py, on the edge that publishes tenant names',
   branchleft_tenant_mail_reader_run_timestamp_seconds:
     'the tenant mail reader, ansible/roles/node_exporter/files/branchleft_tenant_mail_reader.py, on each host the node_exporter role runs on',
   branchleft_tenant_metrics_file_state:
