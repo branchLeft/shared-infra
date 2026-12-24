@@ -114,16 +114,30 @@ half. A link, a file that is not a key, or an unknown leftover is refused by a f
 check run writes nothing. Every other host's files are in `/etc/branchleft/spool-paths`, placed by the owner, root's,
 `0600`, and the role never touches them:
 
-| File               | Meaning                                                                         |
-| ------------------ | ------------------------------------------------------------------------------- |
+| File               | Meaning                                                                                                       |
+| ------------------ | ------------------------------------------------------------------------------------------------------------- |
 | `<slug>.key`       | The private key for the far host. One for each host, used for nothing else. Made by the role for a keyed host |
-| `<slug>.jump.key`  | A path through a jump host only, for a host not keyed: the key for the jump host |
-| `<slug>.jump.user` | A path through a jump host only, for a host not keyed: one line, `User NAME`, naming the jump account |
+| `<slug>.jump.key`  | A path through a jump host only, for a host not keyed: the key for the jump host                              |
+| `<slug>.jump.user` | A path through a jump host only, for a host not keyed: one line, `User NAME`, naming the jump account         |
 
 The jump account's name is held out of this repository, so it comes from the owner's file and the
 configuration `Include`s it. The unit starts only when the files its path needs are present: a
 missing file leaves the unit inactive and not failed, and the next gated apply starts it once the file
 is there. Nothing on `ops1` is started, dialled or changed by landing the role.
+
+### When the making of a key is stopped
+
+The working directory is `<slug>.key.making`, beside the key. The next run finds one of these:
+
+| Stopped                                                                  | What is there                                           | What the next run does                                                           |
+| ------------------------------------------------------------------------ | ------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| After the working directory is made, before `ssh-keygen` ends            | Partial files in the working directory, no key          | Removes its two known names and the directory, and makes the pair again          |
+| After `ssh-keygen` ends, before the private half is linked               | A whole pair in the working directory, no key           | Removes it and makes a new pair                                                  |
+| After the private half is linked, before the public half is              | A whole key with a second name in the working directory | Keeps the key, writes the public half from it, and removes the working directory |
+| After the public half is linked, before the working directory is removed | The whole pair and the leftovers                        | Keeps the key and removes the leftovers                                          |
+
+A run that finds a file it does not know, in the working directory or as a second name of the key,
+refuses it by a fixed code and changes nothing more.
 
 ## What the path is
 
