@@ -60,6 +60,16 @@ demo1_build_release_paths_hidden:
   - demo-host/provision/render_slot_sudoers.py
   - demo-host/provision/scan_edge_access_log.py
 
+# The program whose diff is not shown and which the plan shows by its size and sha256 instead
+# (tasks/_release.yml). Every path here, and every path in the hidden list above, is left out of
+# the copy that shows its diff, so the list must hold the hidden list's paths and this one.
+demo1_build_render_demo_site_src: '{{ demo1_build_vendored_root }}/demo-host/provision/render_demo_site.py'
+demo1_build_release_paths_unshown:
+  - demo-host/provision/demo_uid_claims.py
+  - demo-host/provision/render_slot_sudoers.py
+  - demo-host/provision/scan_edge_access_log.py
+  - demo-host/provision/render_demo_site.py
+
 # The staged programs. One release directory per pinned commit, root-owned and
 # writable by nobody else; the programs import one another from it.
 demo1_build_base_dir: /opt/branchleft/demo-host

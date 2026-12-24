@@ -156,6 +156,7 @@ APPLIED_ON_MAIN = {
         "ring_controller_host",
         "provisioning_controller_host",
         "tenant_backup_enrol",
+        "ops1_image_push",
         "tenants_paths",
         "health_collector_host",
         "tunnel_keys",
@@ -206,6 +207,7 @@ APPLIED_ON_MAIN = {
         "owner_login_keys",
         "host_tls_identity",
         "node_exporter_public",
+        "demo1_image_settle",
         "export_bundler",
     ],
 }
@@ -657,6 +659,7 @@ class HostRoleLists(unittest.TestCase):
                 "ring_controller_host",
                 "provisioning_controller_host",
                 "tenant_backup_enrol",
+                "ops1_image_push",
                 "tenants_paths",
                 "health_collector_host",
                 "tunnel_keys",
@@ -829,6 +832,7 @@ class HostRoleLists(unittest.TestCase):
                 "owner_login_keys",
                 "host_tls_identity",
                 "node_exporter_public",
+                "demo1_image_settle",
                 "export_bundler",
             ],
         )

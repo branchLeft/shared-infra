@@ -30,9 +30,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Protocol
 
-# The list sits beside the tool's directory on the host (settle/ and images/ under one directory),
-# and under
-# ansible/images in the repository (this file is in ansible/roles/demo1_image_settle/files/).
+# The list sits beside the tool's directory on the host (settle/ and images/ under one
+# directory), and under ansible/images in the repository (this file is in
+# ansible/roles/demo1_image_settle/files/).
 _LIST_CANDIDATES: Final = (
     Path(__file__).resolve().parents[1] / "images" / "carried_images.json",
     Path(__file__).resolve().parents[3] / "images" / "carried_images.json",

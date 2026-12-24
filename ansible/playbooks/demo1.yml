@@ -50,6 +50,8 @@
 # The roles have no secret and no required input. The variables files are the shared pull values,
 # the host's trust file, which holds the signer list and nothing else, and the owner's public
 # certificate value. The inventory has no entry for the host: a playbook and its trust file enrol it.
+# The image settle role (demo1_image_settle) sits before export_bundler, which stays last. Its tasks are one
+# block gated on demo1_image_settle_enabled, so it changes nothing until the owner sets that switch.
 - name: Build demo1
   hosts: all
   gather_facts: false
@@ -82,4 +84,5 @@
     - role: ../roles/owner_login_keys # noqa: role-name[path]
     - role: ../roles/host_tls_identity # noqa: role-name[path]
     - role: ../roles/node_exporter_public # noqa: role-name[path]
+    - role: ../roles/demo1_image_settle # noqa: role-name[path]
     - role: ../roles/export_bundler # noqa: role-name[path]
