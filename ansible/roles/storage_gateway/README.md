@@ -206,6 +206,62 @@ owner's placement of the five files.
 - A new input that holds a value, not a path, is a secret: give it `no_log`, and keep it out of the
   environment files.
 
+## The picture reader
+
+A second container beside the gateway opens pictures for it and can reach nothing. It is off by
+default, and the switch is `storage_gateway_picture_reader_enabled`. The gateway's own picture
+check, `storage_gateway_picture_check` (the gateway's `STORAGE_GATEWAY_PICTURE_CHECK`), may be on
+only while the reader is on: the plan refuses the pair with a plain sentence, because a check with
+no reader to ask would refuse every picture.
+
+On, the role makes:
+
+- the account `picture-reader` (no login, no home), with its own uid and group;
+- the folder `/run/picture-reader`, owned by that account and its group, mode 0750, which holds the
+  reader's socket and nothing else. A boot file, `branchleft-picture-reader.conf`, recreates it
+  after a restart of the host, since `/run` is cleared;
+- `picture-reader.service`, a unit that runs the gateway's own image digest with `env -i` and
+  `node dist/reader/main.js`, under a `sh` wrapper that sets `umask 007`, so the socket is
+  group-writable and no one else can use it.
+
+The container has `--network none`, a read-only root, `--cap-drop ALL`, `no-new-privileges`, no
+`--env` or `--env-file`, a single read-write mount (its folder), `--no-healthcheck`, and the
+account's own uid. It has no secret, and its environment is the socket's path alone.
+
+Off, the role stops and disables the unit and removes the unit, the boot file, the folder, the
+account and the group. An off host has none of them.
+
+**The gateway never waits for the reader.** Its unit names no reader unit in `Requires`, `After`,
+`Wants` or `BindsTo`. With the check on, the gateway gets the folder read-only (`:ro`, enough to
+connect), the reader's group (`--group-add`), and an out-of-memory score of -500. The gateway starts
+and runs without the reader; while the reader is away it refuses pictures, which is its own rule.
+
+**Memory, written down.** One child that reads a picture reached 705 MiB when measured. The reader
+runs two at once, so two children are 1410 MiB; its own Node process is about 50 MiB (estimated).
+The sum is about 1460 MiB, and the container's limit is 1536 MiB (`--memory`, with swap held to the
+same figure). On the 4 GB host that leaves the gateway and everything else about 2.5 GB. When the
+reader reaches its limit, the kernel kills a child inside the reader's own limit, and that child's
+file is refused as unreadable. The reader's processes carry an out-of-memory score of 1000 and the
+gateway's -500, so under host-wide pressure the reader gives way first. The gateway has no memory
+limit of its own, which is the one figure this sum does not bound; measure it before the check
+goes on.
+
+**Health.** The probe asks the reader's `GET /healthz` over its socket each minute, and writes
+`branchleft_storage_gateway_picture_reader_up` (1 or 0). The line is written only while the
+reader's socket is named in the probe's environment file, so an off host writes none and raises no
+alert. `StoragePictureReaderDown` fires as a warning after 5 minutes at 0. The alert is generated
+from `hetzner/monitoring/render.ts`; its text in `stack/prometheus/alerts.yml` was synchronised by
+hand, since the generator's dependencies are not installed here, so `npm run render` must confirm
+it.
+
+**Tests.** `tests/unit/test_picture_reader.py` reads the real template and task files. It checks the
+reader's flags and mounts, the memory sum, the gateway unit on and off, the switch's refusal, the
+probe's reader line, and the reader's health over a real unix socket. Sabotage was run on the
+template (`--network host`, red; restored, green) and on the refusal in `tasks/main.yml` (red;
+restored, green). The Molecule converge checks that an off host has no unit, boot file, folder or
+account. The on path is not run in Molecule: it needs a host with a reader image, which only the
+live read-back can give.
+
 ## Named limits
 
 - **The admin interface is not served.** The gateway's admin listener, which mints and revokes

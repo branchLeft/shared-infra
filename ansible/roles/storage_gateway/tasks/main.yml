@@ -40,6 +40,17 @@
     quiet: true
     fail_msg: storage_gateway_max_concurrent_uploads must be a whole number from 1 to 32.
 
+- name: Refuse the picture check on while the picture reader is off
+  ansible.builtin.assert:
+    that:
+      - storage_gateway_picture_check is boolean
+      - storage_gateway_picture_reader_enabled is boolean
+      - storage_gateway_picture_reader_enabled | bool or not (storage_gateway_picture_check | bool)
+    quiet: true
+    fail_msg: >-
+      storage_gateway_picture_check cannot be on while storage_gateway_picture_reader_enabled is off:
+      the gateway would refuse every picture, because it would have no picture reader to ask.
+
 # --- The host's own private address. The play may run with gather_facts off (the pulled playbooks
 # do), so the role asks for the network facts itself, as node_exporter does. The result lists this
 # host's addresses, so no_log (ANS-16).
@@ -217,6 +228,10 @@
   ansible.builtin.set_fact:
     storage_gateway_run: '{{ storage_gateway_files_present | bool }}'
 
+# --- The picture reader: its account, folder, boot file and unit, or their removal when it is off.
+- name: Hold the picture reader to its switch
+  ansible.builtin.include_tasks: _picture_reader.yml
+
 # --- The tenant port's input rule, loaded before the unit that needs it is installed or started.
 - name: Install and load the tenant port's input rule
   ansible.builtin.include_tasks: _listener_rule.yml
@@ -246,8 +261,8 @@
 
 # --- The units and the probe, static files.
 - name: Install the gateway unit
-  ansible.builtin.copy:
-    src: '{{ storage_gateway_unit }}'
+  ansible.builtin.template:
+    src: '{{ storage_gateway_unit }}.j2'
     dest: '{{ storage_gateway_unit_dir }}/{{ storage_gateway_unit }}'
     owner: root
     group: root
