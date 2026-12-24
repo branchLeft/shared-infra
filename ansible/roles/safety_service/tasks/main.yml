@@ -131,7 +131,9 @@
 # off, so a half-set pair is inert and not a service that cannot start.
 - name: Note whether the service is meant to run
   ansible.builtin.set_fact:
-    safety_service_run: '{{ safety_service_arachnid_base_url | length > 0 and (safety_service_hosts | length > 0 or safety_service_local_answer_enabled | bool) }}'
+    safety_service_run: >-
+      {{ safety_service_arachnid_base_url | length > 0
+         and (safety_service_hosts | length > 0 or safety_service_local_answer_enabled | bool) }}
 
 # --- What the role stands on. It asserts these and never makes or changes them.
 - name: Look at docker and the parent directories
@@ -298,13 +300,27 @@
   notify: Restart the content-safety service
 
 # --- The unit, a static file.
-- name: Install the service unit, the local answer's while its switch is on
+# Two tasks, one per switch position: each source is a literal name the scan can resolve.
+- name: Install the service unit
   ansible.builtin.copy:
-    src: '{{ safety_service_local_unit if (safety_service_local_answer_enabled | bool) else safety_service_unit }}'
+    src: '{{ safety_service_unit }}'
     dest: '{{ safety_service_unit_dir }}/{{ safety_service_unit }}'
     owner: root
     group: root
     mode: '0644'
+  when: not (safety_service_local_answer_enabled | bool)
+  notify:
+    - Reload systemd manager
+    - Restart the content-safety service
+
+- name: Install the local answer's service unit
+  ansible.builtin.copy:
+    src: content-safety-local.service
+    dest: '{{ safety_service_unit_dir }}/{{ safety_service_unit }}'
+    owner: root
+    group: root
+    mode: '0644'
+  when: safety_service_local_answer_enabled | bool
   notify:
     - Reload systemd manager
     - Restart the content-safety service

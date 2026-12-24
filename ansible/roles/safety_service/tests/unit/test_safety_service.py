@@ -870,10 +870,12 @@ class LocalAnswerOnTests(unittest.TestCase):
         )
 
     def test_the_unit_installed_is_the_local_one_only_while_the_switch_is_on(self) -> None:
-        install = named("Install the service unit, the local answer's while its switch is on")
-        src = str(args_of(install)["src"])
-        self.assertIn("safety_service_local_answer_enabled", src)
-        self.assertIn("safety_service_local_unit", src)
+        plain = named("Install the service unit")
+        local = named("Install the local answer's service unit")
+        self.assertEqual(args_of(plain)["src"], "{{ safety_service_unit }}")
+        self.assertEqual(args_of(local)["src"], "content-safety-local.service")
+        self.assertEqual(plain["when"], "not (safety_service_local_answer_enabled | bool)")
+        self.assertEqual(local["when"], "safety_service_local_answer_enabled | bool")
 
     def test_the_answer_group_is_made_only_while_the_switch_is_on(self) -> None:
         self.assertEqual(
