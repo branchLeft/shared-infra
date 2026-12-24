@@ -101,18 +101,6 @@ export const PAGE_REGISTER: readonly PageRegisterEntry[] = [
     tenantScoped: false,
   },
   {
-    id: 'safety-hash-source-down',
-    name: 'The picture-safety hash source is down',
-    reason:
-      'With no answer from its hash source the picture-safety service cannot judge a new ' +
-      'upload, so every upload is held until it answers again. The owner has to know before ' +
-      'the held queue grows, and the page resolves when the service answers.',
-    alertName: 'SafetyHashSourceDown',
-    deliveryPath: 'alertmanager',
-    dormant: false,
-    tenantScoped: false,
-  },
-  {
     id: 'drain-worker-stopped',
     name: 'A stopped drain worker',
     reason:
@@ -149,6 +137,18 @@ export const PAGE_REGISTER: readonly PageRegisterEntry[] = [
     alertName: 'StoppedDemoReaper',
     deliveryPath: 'alertmanager',
     dormant: true,
+    tenantScoped: false,
+  },
+  {
+    id: 'safety-hash-source-down',
+    name: 'The picture-safety service is not judging uploads',
+    reason:
+      'With no answer from its hash source, or with the service stopped or running without ' +
+      'its gauge, the picture-safety service cannot judge a new upload, so every upload is ' +
+      'held. The owner has to know before the held queue grows; the page resolves when it is back.',
+    alertName: 'SafetyHashSourceDown',
+    deliveryPath: 'alertmanager',
+    dormant: false,
     tenantScoped: false,
   },
   {

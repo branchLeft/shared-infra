@@ -102,6 +102,13 @@
     quiet: true
     fail_msg: Two safety_service_hosts entries have the same id.
 
+- name: Refuse a hash-source gauge switch that is not a boolean
+  ansible.builtin.assert:
+    that:
+      - safety_service_hash_source_gauge is boolean
+    quiet: true
+    fail_msg: safety_service_hash_source_gauge must be true or false.
+
 # The service runs only when it has somewhere to ask and someone to answer. Either empty keeps it
 # off, so a half-set pair is inert and not a service that cannot start.
 - name: Note whether the service is meant to run

@@ -17,6 +17,12 @@ argument_specs:
         description: >-
           The image the unit runs, as ghcr.io/branchleft/content-safety@sha256: and 64 lowercase
           hex digits. A tag is not a pin and is refused.
+      safety_service_hash_source_gauge:
+        type: bool
+        default: false
+        description: >-
+          Whether the configuration names the hash-source gauge file. Leave false until the pinned
+          image reads the hashSourceGauge key: an image that does not know the key refuses to start.
       safety_service_arachnid_base_url:
         type: str
         default: ''
