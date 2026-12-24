@@ -358,10 +358,10 @@ control_plane_lifecycle_principals:
     name: demo-lifecycle
     id: 10102
 
-# The worker's directories and files. The signing key is put in the configuration directory by the
-# work that opens the tunnel to the broker, which makes it owned by the worker's uid; this role only
-# reads whether it is there and never makes or changes it. The estate file and the environment file
-# are this role's, and the two secret copies below are this role's too.
+# The worker's directories and files. The signing key is made in the configuration directory by this
+# role, once, while control_plane_lifecycle_own_key_enabled is on; its bytes are never changed. The
+# estate file and the environment file are this role's, and the two secret copies below are this
+# role's too.
 control_plane_lifecycle_config_dir: /etc/branchleft/demo-lifecycle
 control_plane_lifecycle_env_file: '{{ control_plane_lifecycle_config_dir }}/lifecycle.env'
 control_plane_lifecycle_estate_file: '{{ control_plane_lifecycle_config_dir }}/estate.json'
@@ -371,7 +371,8 @@ control_plane_lifecycle_smtp_password_file: '{{ control_plane_lifecycle_config_d
 # The public half of the worker's request-signing key, published for the demo host. Public by design.
 control_plane_lifecycle_request_public_file: /etc/branchleft/broker-request-key.pub
 # The owner's address may arrive sealed: a root-only, one-line file made by the host_age_identity role
-# earlier in the same play. Read only when the host's inputs give no address (tasks/main.yml).
+# earlier in the same play. It is always read, for the trial mail list; as the worker's copy address it
+# is used only when the host's inputs give none (tasks/main.yml).
 control_plane_lifecycle_sealed_owner_email_file: /etc/branchleft/sealed/demo-lifecycle-owner-email
 control_plane_lifecycle_state_dir: /var/lib/branchleft/demo-lifecycle
 control_plane_lifecycle_state_dir_mode: '0755'
@@ -401,6 +402,7 @@ control_plane_lifecycle_required_paths:
   - '{{ control_plane_lifecycle_database_url_file }}'
   - '{{ control_plane_lifecycle_smtp_password_file }}'
   - '{{ control_plane_lifecycle_estate_file }}'
+  - '{{ control_plane_lifecycle_arrival_list_file }}'
   - '{{ control_plane_sink_dir }}'
 
 # The three inputs are set together, and the demo host is named in the drain list, or the worker

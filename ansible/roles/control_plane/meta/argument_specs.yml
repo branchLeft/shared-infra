@@ -134,7 +134,7 @@ argument_specs:
           only the sealed address (control_plane_lifecycle_sealed_owner_email), never this input.
       control_plane_lifecycle_own_key_enabled:
         type: bool
-        default: false
+        default: true
         description: >-
           Whether the role makes the demo lifecycle worker's request-signing key on the host, once, and
           publishes its public half. Off, the role touches nothing of the key. On, the private half is
