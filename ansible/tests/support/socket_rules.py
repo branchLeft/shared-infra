@@ -29,6 +29,9 @@ def _lookup(name: str, path: str, **options: object) -> str:
     if name != "ansible.builtin.file":
         message = f"the lookup {name} is not rendered here"
         raise ValueError(message)
+    if "{{" in path:
+        message = f"the path {path} is not filled in yet"
+        raise jinja2.UndefinedError(message)
     text = (CONTROL_PLANE / "files" / path).read_text(encoding="utf-8")
     return text.rstrip("\n") if options.get("rstrip", True) else text
 

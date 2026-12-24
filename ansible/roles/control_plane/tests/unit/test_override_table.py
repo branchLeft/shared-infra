@@ -16,10 +16,7 @@ import unittest
 from pathlib import Path
 from typing import Any, cast
 
-from ansible.errors import AnsibleError
-from ansible.parsing.dataloader import DataLoader
-from ansible.plugins.loader import init_plugin_loader
-from ansible.template import Templar, trust_as_template
+from ansible_values import ansible_value
 from ruamel.yaml import YAML
 
 ROLE = Path(__file__).resolve().parents[2]
@@ -120,19 +117,13 @@ def _module(task: Task) -> tuple[str, Any]:
     raise AssertionError(msg)
 
 
-def _templar(values: dict[str, Any]) -> Templar:
-    loader = DataLoader()
-    loader.set_basedir(str(ROLE))
-    return Templar(loader=loader, variables=values)
-
-
 def _holds(values: dict[str, Any], condition: object) -> bool:
     if condition is None:
         return True
     conditions = condition if isinstance(condition, list) else [condition]
     for item in conditions:
         expression = str(item)
-        value = _templar(values).template(trust_as_template("{{ " + expression + " }}"))
+        value = ansible_value("{{ " + expression + " }}", values)
         if not value:
             return False
     return True
@@ -140,7 +131,6 @@ def _holds(values: dict[str, Any], condition: object) -> bool:
 
 def _resolved(controller: bool, api: bool, signing: bool) -> dict[str, Any]:
     """The role's variables with the switches set, every template resolved by Ansible itself."""
-    init_plugin_loader()
     values: dict[str, Any] = {"role_path": str(ROLE)}
     for path in (
         ROLE / "defaults" / "main.yml",
@@ -158,8 +148,8 @@ def _resolved(controller: bool, api: bool, signing: bool) -> dict[str, Any]:
         for name, value in list(values.items()):
             if isinstance(value, str) and "{{" in value:
                 try:
-                    resolved = _templar(values).template(trust_as_template(value))
-                except AnsibleError:
+                    resolved = ansible_value(value, values)
+                except AssertionError:
                     continue
                 if resolved != value:
                     values[name] = resolved
@@ -187,7 +177,7 @@ def _run(controller: bool, api: bool, signing: bool) -> dict[str, Any]:
         if name == MAIN_NAMES[1]:
             module, args = _module(task)
             if _holds(values, task.get("when")):
-                source = _templar(values).template(trust_as_template(args["src"]))
+                source = ansible_value(args["src"], values)
                 files[override] = (ROLE / "files" / str(source)).read_text(encoding="utf-8")
             continue
         if name == MAIN_NAMES[2]:
@@ -214,9 +204,7 @@ def _run(controller: bool, api: bool, signing: bool) -> dict[str, Any]:
             elif sub_name.startswith("Write the compose override that mounts the key"):
                 if _holds(values, sub.get("when")):
                     _, args = _module(sub)
-                    files[override] = str(
-                        _templar(values).template(trust_as_template(args["content"]))
-                    )
+                    files[override] = str(ansible_value(args["content"], values))
     return {"override": override, "files": files}
 
 
@@ -224,7 +212,7 @@ def _set_fact_value(values: dict[str, Any], task: Task) -> object:
     """The value of a set_fact task, templated by Ansible (native when one expression)."""
     _, args = _module(task)
     (raw,) = [str(v) for v in cast("dict[str, Any]", args).values()]
-    return _templar(values).template(trust_as_template(raw))
+    return ansible_value(raw, values)
 
 
 def _run_value(values: dict[str, Any], task: Task) -> str:
@@ -331,9 +319,7 @@ class RescueRemovesNewOverrideTests(unittest.TestCase):
         for wrapper, existed, expect, why in cases:
             values["control_plane_wrapper_start"] = wrapper
             values["control_plane_override_before"] = {"stat": {"exists": existed}}
-            values["control_plane_stack_start_failed"] = _templar(values).template(
-                trust_as_template(raw_failed)
-            )
+            values["control_plane_stack_start_failed"] = ansible_value(raw_failed, values)
             with self.subTest(case=why):
                 self.assertEqual(expect, _holds(values, task.get("when")), why)
 
