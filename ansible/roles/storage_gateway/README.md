@@ -173,10 +173,12 @@ small certificate authority.
 - The authority carries a critical name constraint: it vouches for the host's private address and
   `127.0.3.202` only. Clients add it to the public authorities, so without the constraint its key
   could stand in for any host they call. It also permits one DNS name that nothing has,
-  `storage-gateway-ca.invalid`: a constraint on addresses alone leaves every DNS name open.
+  `storage-gateway-ca.invalid`: a constraint on addresses alone leaves every DNS name open. And it
+  excludes every certificate subject, because a client matches a common name, wildcards included, on a
+  certificate that names no host, and a DNS constraint does not reach all of those.
 - The server key is `/etc/branchleft/storage-gateway-keys/tls.key`, owned by the account, `0400`.
   The server certificate `tls.crt` is signed by the authority, names the host's private address and `127.0.3.202` (for a caller that arrives
-  through a tunnel) in its subject alternative name, is not a CA, and is valid 825 days. The directory is root's,
+  through a tunnel) in its subject alternative name, has no subject, is not a CA, and is valid 825 days. The directory is root's,
   `0750` with the account's group, so the account reads its files and can replace none of them.
 - Clients pin `/etc/branchleft/storage-gateway-ca/ca.crt`, not the server certificate, so a new server certificate needs no client
   change. Each delivery prints `ca.crt` (public, base64) and both end dates.
@@ -196,8 +198,9 @@ Renewal happens only on a delivery run.
   the run stops with `storage_gateway[ca-key-lost]`.
 - Replacing the authority restarts no client: a site keeps the `ca.crt` it started with, so its
   uploads fail until that site is restarted.
-- A new private address is not in the constraint. Remove `ca.crt` and `tls.crt`, run the delivery,
-  give the clients the new `ca.crt` and restart each one.
+- A new private address is not in the constraint, and neither is a changed constraint in an authority
+  already made. The run stops with `storage_gateway[ca-constraint]` and changes no certificate. Remove
+  `ca.crt` and `tls.crt`, run the delivery, give the clients the new `ca.crt` and restart each one.
 
 ## The outside-reachability and health probe
 
@@ -294,8 +297,8 @@ owner's placement of the master secret and the upstream key.
   the Molecule connections; the probe is the second line.
 - **The probe's up check does not verify the certificate.** It asks the host's own private address
   and sends no credential. A certificate that has expired or does not match is the tenants' concern.
-- **A new private address does not reissue the server certificate.** The address is in the
-  certificate, and the renewal looks only at the days left.
+- **A new private address stops the delivery** when the pair is the role's own, until the authority
+  is replaced (above). A pair placed by hand is not looked at.
 - **The scrape route is not built.** The monitoring host cannot yet reach this host's exporter: the
   rules exist and are silent until it can. See the monitoring document.
 - **The spool shares the host's disk with the system and the anchor.** There is no separate volume,

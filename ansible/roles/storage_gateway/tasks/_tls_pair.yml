@@ -145,7 +145,8 @@
       or not storage_gateway_tls_ca_info.valid_at.horizon }}
   when: storage_gateway_tls_own | bool
 
-# The request is in memory and is used at once, so it is marked unchanged.
+# The request is in memory and is used at once, so it is marked unchanged. It is made on every run,
+# due or not, so that an authority already there can be held to it.
 - name: Make the certificate authority's request in memory
   community.crypto.openssl_csr_pipe:
     privatekey_path: '{{ storage_gateway_tls_ca_key_file }}'
@@ -165,6 +166,11 @@
       - 'IP:{{ storage_gateway_private_address }}/32'
       - 'IP:127.0.3.202/32'
       - 'DNS:storage-gateway-ca.invalid'
+    # A client matches the common name of a certificate that names no host, wildcard and closing dot
+    # included, and no DNS entry reaches those. The empty directory name takes in every subject, so
+    # nothing under this authority may have one; the server certificate names itself by address.
+    name_constraints_excluded:
+      - 'dirName:'
     name_constraints_critical: true
     use_common_name_for_san: false
   register: storage_gateway_tls_ca_csr
@@ -174,7 +180,35 @@
   when:
     - storage_gateway_tls_own | bool
     - storage_gateway_tls_ca_key_after.stat.exists | default(false)
-    - storage_gateway_tls_ca_due | bool
+
+# An authority made before a change of address, or of this role's constraint, would sign a
+# certificate the clients refuse, or go on vouching for more than it should. The run stops instead
+# of replacing it, because a client keeps the ca.crt it was given until someone gives it a new one.
+- name: Read what the authority's request asks for
+  community.crypto.openssl_csr_info:
+    content: '{{ storage_gateway_tls_ca_csr.csr }}'
+  register: storage_gateway_tls_ca_asked
+  when:
+    - storage_gateway_tls_own | bool
+    - storage_gateway_tls_ca_key_after.stat.exists | default(false)
+    - storage_gateway_tls_ca_cert_stat.stat.exists
+
+- name: Refuse an authority that does not carry the name constraint asked for now
+  ansible.builtin.assert:
+    that:
+      - >-
+        storage_gateway_tls_ca_info.extensions_by_oid.get('2.5.29.30', {})
+        == storage_gateway_tls_ca_asked.extensions_by_oid['2.5.29.30']
+    fail_msg: >-
+      storage_gateway[ca-constraint]: {{ storage_gateway_tls_ca_cert_file }} does not carry the name
+      constraint this run asks for. The host's private address has changed, or the authority is older
+      than the constraint. Remove ca.crt and tls.crt, run the delivery again, give the clients the new
+      ca.crt and restart each one. The authority, the server pair and the gateway are unchanged.
+    quiet: true
+  when:
+    - storage_gateway_tls_own | bool
+    - storage_gateway_tls_ca_key_after.stat.exists | default(false)
+    - storage_gateway_tls_ca_cert_stat.stat.exists
 
 - name: Issue the certificate authority's self-signed certificate
   community.crypto.x509_certificate:
