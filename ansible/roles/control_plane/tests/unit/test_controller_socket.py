@@ -179,7 +179,7 @@ class HbaTests(unittest.TestCase):
     def test_the_rendering_with_only_the_controller_is_the_file_it_replaced(
         self,
     ) -> None:
-        # The sha256 of the controller's own rules file, as it was before the rules were put together here.
+        # The sha256 of the controller's own rules file, which these rules replaced.
         digest = hashlib.sha256(self.on.encode("utf-8")).hexdigest()
         self.assertEqual("940051872f857792d900d856342f022ea8f1a1b8bb1b33cd37e2d479da6e6fd8", digest)
 
