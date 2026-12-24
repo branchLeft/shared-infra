@@ -1008,6 +1008,11 @@ class HostileFiles(look.Files):
             "approval-signing-public": ("ok", SSH_PUBLIC_KEY + "\n"),
             "broker-request-public": ("ok", BROKER_REQUEST_PUBLIC + "\n"),
             "tenant-scrape-public": ("ok", SSH_PUBLIC_KEY + "\n"),
+            "database-login-verifier": ("ok", f"{PLANTED_PASSWORD}\n{TENANT} {SECRET_PATH}\n"),
+            "database-ca-certificate": (
+                "ok",
+                f"{IP} {TENANT}\n{CERTIFICATE_FILE}extra {SECRET_PATH}",
+            ),
             "edge-live-colours": ("ok", f"{TENANT}.sites.example.test b 40000 40001\n"),
             "resources": (
                 "ok",
@@ -3364,6 +3369,8 @@ class NamedReadGuardTests(unittest.TestCase):
         "host-age-sealed": ("/etc/branchleft/sealed-status",),
         "approval-signing-public": ("/etc/branchleft/approval-signing.pub",),
         "broker-request-public": ("/etc/branchleft/broker-request-key.pub",),
+        "database-login-verifier": ("/etc/branchleft/database-logins/tenants-db-dump/verifier",),
+        "database-ca-certificate": ("/var/lib/docker/volumes/dbt1_mysql-data/_data/ca.pem",),
         "tenant-scrape-public": ("/etc/branchleft/tenant-scrape/tunnel-public-key",),
         "edge-live-colours": ("/etc/branchleft/edge-tenants/live-colours.txt",),
     }
@@ -3444,7 +3451,10 @@ class NamedReadGuardTests(unittest.TestCase):
         self,
     ) -> None:
         path = look.JUMP_KEY_FILE
-        self.assertEqual(look.FACT_PATH_EXEMPTIONS, {"jump-keys": path})
+        self.assertEqual(
+            look.FACT_PATH_EXEMPTIONS,
+            {"jump-keys": path, "database-ca-certificate": look.DATABASE_CA_FILE},
+        )
         self.assertTrue(look.SECRET_FILE_NAME.search(path), "the rule still matches the path")
         look.assert_fact_path(path, "jump-keys")
         # The same path under any other name, or none, is refused.
@@ -8467,6 +8477,156 @@ class ApprovalSigningKeyTests(unittest.TestCase):
         self.assertEqual("/etc/branchleft/broker-request-key.pub", look.BROKER_REQUEST_PUBLIC_FILE)
 
 
+PLANTED_PASSWORD: Final = "Plant" + "x" * 38  # 43 characters, a password's shape; never a real one
+DATABASE_VERIFIER: Final = "$A$005$" + "a" * 20 + "B" * 43
+CERTIFICATE_DER: Final = b"\x30\x82\x01\x90" + bytes(396)  # 400 bytes: a DER sequence, not a key
+CERTIFICATE_BODY: Final = base64.b64encode(CERTIFICATE_DER).decode("ascii")
+
+
+def _pem(body: str, label: str = "CERTIFICATE") -> str:
+    lines = [body[start : start + 64] for start in range(0, len(body), 64)]
+    return f"-----BEGIN {label}-----\n" + "\n".join(lines) + f"\n-----END {label}-----\n"
+
+
+CERTIFICATE_FILE: Final = _pem(CERTIFICATE_BODY)
+
+
+class DatabaseLoginTests(unittest.TestCase):
+    """The database-login check prints a login's check value and the database's CA certificate body,
+    each only in its own shape. A password-shaped text, a second block, a private key or any other
+    text is `malformed` and is never printed. Both reads are bounded and never follow a link."""
+
+    class Given(look.Files):
+        """A Files whose two named reads are the given states and texts, and nothing else."""
+
+        def __init__(self, verifier: tuple[str, str], certificate: tuple[str, str]) -> None:
+            self.verifier = verifier
+            self.certificate = certificate
+
+        def fact(self, name: str) -> look.Raw:
+            if name == "database-login-verifier":
+                return look.Raw(0, self.verifier)
+            if name == "database-ca-certificate":
+                return look.Raw(0, self.certificate)
+            return look.Raw(0, ("absent", ""))
+
+    absent: Final = ("absent", "")
+
+    def run_text(self, verifier: tuple[str, str], certificate: tuple[str, str]) -> str:
+        return look.run_check("database-login", hostile_runner, self.Given(verifier, certificate))
+
+    def run_with(self, verifier: tuple[str, str], certificate: tuple[str, str]) -> dict[str, str]:
+        return dict(allowed_lines("database-login", self.run_text(verifier, certificate)))
+
+    def test_a_check_value_of_the_right_shape_is_printed(self) -> None:
+        got = self.run_with(("ok", DATABASE_VERIFIER + "\n"), self.absent)
+        self.assertEqual("ok", got["database_login_verifier_status"])
+        self.assertEqual(DATABASE_VERIFIER, got["database_login_verifier"])
+        self.assertEqual("absent", got["database_ca_certificate_status"])
+        self.assertNotIn("database_ca_certificate", got)
+
+    def test_hosts_without_the_files_print_the_absent_word_and_no_value(self) -> None:
+        got = self.run_with(self.absent, self.absent)
+        self.assertEqual(
+            {
+                "database_login_verifier_status": "absent",
+                "database_ca_certificate_status": "absent",
+            },
+            got,
+        )
+
+    def test_a_password_shaped_text_or_a_second_line_is_malformed_and_never_printed(self) -> None:
+        for bad in (
+            PLANTED_PASSWORD + "\n",
+            PLANTED_PASSWORD,
+            DATABASE_VERIFIER + "\n" + DATABASE_VERIFIER + "\n",
+            DATABASE_VERIFIER + " \n",
+            DATABASE_VERIFIER + "\n\n",
+            "x" + DATABASE_VERIFIER + "\n",
+        ):
+            with self.subTest(bad=bad[:8]):
+                text_out = self.run_text(("ok", bad), self.absent)
+                self.assertNotIn(PLANTED_PASSWORD, text_out)
+                got = dict(allowed_lines("database-login", text_out))
+                self.assertEqual("malformed", got["database_login_verifier_status"])
+                self.assertNotIn("database_login_verifier", got)
+
+    def test_a_certificate_block_prints_its_body_on_one_line(self) -> None:
+        got = self.run_with(self.absent, ("ok", CERTIFICATE_FILE))
+        self.assertEqual("ok", got["database_ca_certificate_status"])
+        self.assertEqual(CERTIFICATE_BODY, got["database_ca_certificate"])
+
+    def test_text_beside_the_block_a_second_block_or_a_private_key_is_malformed(self) -> None:
+        key_body = base64.b64encode(b"\x30\x82" + PLANTED_PASSWORD.encode()).decode("ascii")
+        planted_key = _pem(key_body, "PRIVATE KEY")
+        for bad in (
+            CERTIFICATE_FILE + "extra\n",
+            "extra\n" + CERTIFICATE_FILE,
+            CERTIFICATE_FILE + CERTIFICATE_FILE,
+            CERTIFICATE_FILE + "\n",
+            CERTIFICATE_FILE.rstrip("\n"),
+            planted_key,
+        ):
+            with self.subTest(bad=bad[:14]):
+                text_out = self.run_text(self.absent, ("ok", bad))
+                self.assertNotIn(CERTIFICATE_BODY, text_out)
+                self.assertNotIn("extra", text_out)
+                self.assertNotIn(PLANTED_PASSWORD, text_out)
+                got = dict(allowed_lines("database-login", text_out))
+                self.assertEqual("malformed", got["database_ca_certificate_status"])
+                self.assertNotIn("database_ca_certificate", got)
+
+    def test_a_body_outside_the_shape_or_not_base64_is_malformed(self) -> None:
+        for body in ("MII" + "A" * 396, "MII" + "A" * 8190, "MII" + "*" * 397, "MIG" + "A" * 397):
+            with self.subTest(body=body[:6]):
+                got = self.run_with(self.absent, ("ok", _pem(body)))
+                self.assertEqual("malformed", got["database_ca_certificate_status"])
+                self.assertNotIn("database_ca_certificate", got)
+
+    def test_a_password_named_file_is_never_read_into_the_check_value(self) -> None:
+        self.assertEqual((look.DATABASE_VERIFIER_FILE,), look.FACT_FILES["database-login-verifier"])
+        self.assertTrue(look.DATABASE_VERIFIER_FILE.endswith("/verifier"))
+        with tempfile.TemporaryDirectory() as tmp:
+            planted = Path(tmp) / "verifier"
+            planted.write_text(PLANTED_PASSWORD + "\n", encoding="ascii")
+            with mock.patch.dict(look.FACT_FILES, {"database-login-verifier": (str(planted),)}):
+                raw = look.Files().fact("database-login-verifier")
+            out = look.Out(look.SCHEMAS["database-login"])
+            look.fmt_database_login(out, [raw, look.Raw(0, self.absent)])
+            self.assertNotIn(PLANTED_PASSWORD, out.text())
+            self.assertIn("database_login_verifier_status: malformed", out.text())
+
+    def test_a_link_or_an_oversized_certificate_file_is_not_read(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "target.pem"
+            target.write_text(CERTIFICATE_FILE, encoding="ascii")
+            link = Path(tmp) / "ca.pem"
+            link.symlink_to(target)
+            big = Path(tmp) / "big.pem"
+            big.write_text(CERTIFICATE_FILE + "A" * 9000, encoding="ascii")
+            for path, state in ((link, "not-regular"), (big, "too-large")):
+                with self.subTest(path=path.name):
+                    fake = {"database-ca-certificate": (str(path),)}
+                    with mock.patch.dict(look.FACT_FILES, fake):
+                        raw = look.Files().fact("database-ca-certificate")
+                    self.assertEqual(state, raw.lines[0])
+                    self.assertEqual("", raw.lines[1])
+
+    def test_the_verifier_path_is_the_role_root_and_its_name(self) -> None:
+        vars_path = ROOT / "ansible" / "roles" / "database_login_values" / "vars" / "main.yml"
+        vars_text = vars_path.read_text(encoding="utf-8")
+        verifier = Path(look.DATABASE_VERIFIER_FILE)
+        self.assertIn(f"database_login_values_root: {verifier.parent.parent}", vars_text)
+        self.assertIn(f"database_login_values_names: [{verifier.parent.name}]", vars_text)
+
+    def test_the_certificate_exemption_is_its_own_name_and_path_only(self) -> None:
+        look.assert_fact_path(look.DATABASE_CA_FILE, "database-ca-certificate")
+        with self.assertRaises(look.NotReadOnly):
+            look.assert_fact_path(look.DATABASE_CA_FILE, "database-login-verifier")
+        with self.assertRaises(look.NotReadOnly):
+            look.assert_fact_path(look.DATABASE_CA_FILE + "x.pem", "database-ca-certificate")
+
+
 class EdgeLiveColourTests(unittest.TestCase):
     """The edge-live-colour check prints, per tenant name, a short hash of the name, the live
     colour, the port routes.map sends it to, the live colour's port and whether they agree; then the
@@ -10299,7 +10459,10 @@ class TenantScrapePublicKeyTests(unittest.TestCase):
         for part in look.TENANT_SCRAPE_PUBLIC_FILE.split("/")[1:]:
             self.assertIsNone(look.SECRET_FILE_NAME.search(part), part)
         look.assert_fact_path(look.TENANT_SCRAPE_PUBLIC_FILE, "tenant-scrape-public")
-        self.assertEqual(look.FACT_PATH_EXEMPTIONS, {"jump-keys": look.JUMP_KEY_FILE})
+        self.assertEqual(
+            look.FACT_PATH_EXEMPTIONS,
+            {"jump-keys": look.JUMP_KEY_FILE, "database-ca-certificate": look.DATABASE_CA_FILE},
+        )
 
 
 class TenantScrapeUpTests(unittest.TestCase):

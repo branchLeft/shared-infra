@@ -1,9 +1,8 @@
 """Unit tests for the database login values module: the SHA-crypt digest, and the files it makes.
 
 The known answers are the test vectors of Ulrich Drepper's "Unix crypt using SHA-256 and SHA-512"
-specification (sha256-crypt.txt). Those vectors use salts of 16 bytes or fewer. No vector for a
-20-character salt is available from a source this repository can name, so the 20-character case is
-checked by properties only: the whole salt takes part in the digest.
+specification (sha256-crypt.txt), which use salts of 16 bytes or fewer, and hashcat's published
+example for its mode 7401 (MySQL caching_sha2_password), which uses a 20-byte salt.
 """
 
 import os
@@ -53,6 +52,22 @@ class DigestKnownAnswerTests(unittest.TestCase):
         digest = module.sha256_crypt_digest(key.encode(), b"saltstring")
         self.assertEqual(32, len(digest))
         self.assertEqual(43, len(module.encode_digest(digest)))
+
+
+HASHCAT_SALT = bytes.fromhex("F9CC98CE08892924F50A213B6BC571A2C11778C5")
+HASHCAT_DIGEST = "bTy95Y99eAME1dwEkHOA1ndHGBWz.1bxSSRkuTXFGV/"
+
+
+class HashcatKnownAnswerTests(unittest.TestCase):
+    """hashcat's example for mode 7401: a 20-byte salt, which the whole digest must use."""
+
+    def test_the_hashcat_example_with_its_twenty_byte_salt(self) -> None:
+        digest = module.sha256_crypt_digest(b"hashcat", HASHCAT_SALT)
+        self.assertEqual(HASHCAT_DIGEST, module.encode_digest(digest))
+
+    def test_the_salt_cut_to_sixteen_bytes_gives_another_digest(self) -> None:
+        digest = module.sha256_crypt_digest(b"hashcat", HASHCAT_SALT[:16])
+        self.assertNotEqual(HASHCAT_DIGEST, module.encode_digest(digest))
 
 
 class SaltTests(unittest.TestCase):

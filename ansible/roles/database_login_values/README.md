@@ -3,7 +3,7 @@
 This role makes, on ops1, the password of one database login and that login's check value (the
 stored form a MySQL server keeps for `caching_sha2_password`). Each name in `vars/main.yml` gets one
 root-only directory holding both. They are made once on the host, and the check value is read by
-the delivery's look (`ansible/tools/look/facts.json`), so it can be seen in a plan or drift run.
+the host look's `database-login` check, so it can be seen without logging in to the host.
 
 The check value lets a server verify a login's password without holding the password itself. It
 gives access to nothing by itself: no server is told about it, and no account is created here. The
@@ -49,9 +49,9 @@ For each name, under `/etc/branchleft/database-logins/NAME/`:
 - `verifier`: one line, `$A$005$` followed by a 20-character salt and a 43-character digest, `0600`
   root. The digest is SHA-crypt's SHA-256 with 5000 rounds and the whole 20-character salt.
 
-The look prints only `verifier`, and only when the whole file is that one value (see
-[`ansible/roles/pull_trigger`](../pull_trigger/README.md), kind `mysql_verifier`). It never reads
-`password`.
+The host look's check `database-login` prints only `verifier`, and only when the whole file is that
+one value ([`ansible/tools/host_look.py`](../../tools/host_look.py), fact `database-login-verifier`).
+It never reads `password`.
 
 ## How to test it
 
@@ -63,8 +63,8 @@ PYTHONPATH=tests/unit python3 -m unittest tests/unit/test_database_login_values_
 ```
 
 The digest is checked against two test vectors of the SHA-crypt specification (Drepper, "Unix crypt
-using SHA-256 and SHA-512"). Those vectors use salts of 16 bytes; no vector for the 20-character
-salt is available from a named source, so that case is checked by properties.
+using SHA-256 and SHA-512") and against hashcat's published example for mode 7401, which uses a
+20-byte salt. The 20-byte case is also checked to differ from the same salt cut to 16 bytes.
 
 `molecule/default` runs the role on a documentation host. `prepare.yml` runs a check run on a fresh
 host and requires that it makes nothing. `converge.yml` makes the files. `verify.yml` reads back the
