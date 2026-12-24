@@ -119,7 +119,7 @@
         - '{{ scenario_admin_digest_file }}'
       register: storage_gateway_v_admin_read
 
-    - name: Require the keys file and its digest to be root's and read-only, the digest to be the SHA-256 of the keys file's exact bytes, and the keys to be the two given
+    - name: Require the keys file and digest to be root's and read-only, the digest the file's SHA-256, and the two keys given
       vars:
         keys_stat: '{{ storage_gateway_v_admin_stats.results[0].stat }}'
         digest_stat: '{{ storage_gateway_v_admin_stats.results[1].stat }}'
@@ -135,7 +135,9 @@
           - digest_stat.mode == '0444'
           - keys_stat.checksum == digest_text
           - digest_text == (keys_bytes | hash('sha256'))
-          - "(keys_bytes | from_json) == {'provisioning-controller': 'QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=', 'erasure-job': 'QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI='}"
+          - >-
+            (keys_bytes | from_json) == {'provisioning-controller': 'QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=',
+            'erasure-job': 'QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI='}
         quiet: true
 
     - name: Look at the gateway unit, the rule unit and the probe timer
@@ -193,7 +195,7 @@
 
     # Nothing else of the firewall was written: the table holds this chain, the jump and nothing
     # more, and the policies are the ones the container started with.
-    - name: Require the table to hold the chain, its six rules in order (the tenant port's three, then the admin port's three) and the one jump, and nothing else
+    - name: Require the chain's six rules in order (the tenant port's three, then the admin port's), its one jump and nothing else
       vars:
         expected_rules:
           - '-A INPUT -j {{ scenario_rule_chain }}'
@@ -276,7 +278,7 @@
     # The host itself is accepted: the probe asks the gateway's readiness from this host, and the
     # packet arrives over the loopback from the host's own address. The admin port admits the
     # operations host alone, as the host itself; a port that is neither is never limited.
-    - name: Require the admin port to admit only the operations host and the host itself, the tenant port the app host and the host itself, and no other port to be limited
+    - name: Require the admin port to admit only ops1 and the host, the tenant port only app1 and the host, and limit no other port
       vars:
         expected:
           app_gateway_port: connected
