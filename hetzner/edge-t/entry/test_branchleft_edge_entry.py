@@ -1208,6 +1208,51 @@ class MediaTests(Base):
         self.assertEqual(code, 3)
         self.assertEqual((self.listing(), self.folder_text()), ([], None))
 
+    def test_another_sites_publish_is_not_blocked_by_a_stored_folder_when_no_lookup_exists(self) -> None:
+        # Today's state: a folder is stored, but Caddy has no folder lookup (no media site is loaded).
+        self.assertEqual(self.publish("blog", {**descriptor(), "media": self.media()})[0], 0)
+        self.caddy.media_site = False
+        code, err = self.publish("shop", descriptor("shop", port=40010))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(self.routes()), 2)
+
+    def test_a_withdraw_and_a_colour_switch_are_not_blocked_by_a_stored_folder_without_a_lookup(self) -> None:
+        self.assertEqual(self.publish("blog", {**descriptor(), "media": self.media()})[0], 0)
+        self.caddy.media_site = False
+        self.assertEqual(self.run_entry(["withdraw", "nobody"])[0], 0)
+        code, err = self.publish("blog", {**descriptor(), "live": "b"})
+        self.assertEqual(code, 0, err)
+
+    def test_a_media_publish_with_no_lookup_is_refused_with_its_own_reason_and_changes_nothing(self) -> None:
+        self.assertEqual(self.publish("blog", descriptor())[0], 0)
+        self.caddy.media_site = False
+        before_routes = self.routes()
+        before_running = dict(self.caddy.running)
+        code, err = self.publish("shop", {**descriptor("shop", port=40010), "media": self.media()})
+        self.assertEqual(code, 3)
+        self.assertIn("no media lookup", err)
+        self.assertEqual(self.routes(), before_routes)
+        self.assertEqual(self.caddy.running, before_running, "Caddy was not asked to serve the new route")
+        self.assertEqual(self.listing(), ["blog.json"])
+
+    def test_a_failed_folder_write_puts_every_file_back(self) -> None:
+        self.assertEqual(self.publish("blog", descriptor())[0], 0)
+        before_routes = self.routes()
+        before_colours = self.live_colours()
+        real = bee.write_atomic
+
+        def failing(directory: str, name: str, body: bytes) -> str:
+            if name == bee.FOLDER_MAP_NAME:
+                raise OSError(28, "No space left on device")
+            return real(directory, name, body)
+
+        with mock.patch.object(bee, "write_atomic", side_effect=failing):
+            code, _ = self.publish("shop", {**descriptor("shop", port=40010), "media": self.media()})
+        self.assertEqual(code, 3)
+        self.assertEqual(self.routes(), before_routes)
+        self.assertEqual(self.live_colours(), before_colours)
+        self.assertEqual(self.listing(), ["blog.json"])
+
     def test_a_refused_shards_file_is_read_only_when_media_is_named(self) -> None:
         os.remove(self.shards_file)
         self.assertEqual(self.publish("blog", descriptor())[0], 0, "a descriptor with no media never reads the shards file")

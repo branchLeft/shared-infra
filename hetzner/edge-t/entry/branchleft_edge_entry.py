@@ -518,7 +518,7 @@ def reload_caddy(expected: Dict[str, str], expected_folders: Optional[Dict[str, 
         with contextlib.suppress(ValueError, AttributeError):
             detail = str(json.loads(data.decode("utf-8")).get("error", ""))[:300]
         raise ServeError(f"Caddy refused the configuration (HTTP {status}) {detail}".rstrip())
-    if not is_served(expected) or not is_served_folders(expected_folders or {}):
+    if not is_served(expected) or (expected_folders is not None and not is_served_folders(expected_folders)):
         raise ServeError("Caddy took the configuration but is not serving the routes file")
 
 
@@ -530,13 +530,17 @@ def read_if_there(path: str) -> Optional[bytes]:
         return None
 
 
-def write_routes(directory: str, routes_dir: str, zones: Zones) -> None:
+def write_routes(directory: str, routes_dir: str, zones: Zones, names_media: bool = False) -> None:
     """Write the routes file from the descriptors, then make Caddy serve it, or put the file back.
 
     Caddy reads the file only when it loads its configuration, so this does not return until it has
     been read back from Caddy. Caddy is asked first, so a run that cannot reach it writes nothing, and
     asked again before any load, so a run that finds the file already served reloads nothing and a run
     that finds it written and not served (the one before it died between the two) serves it.
+
+    The folder lookup is read back only when the call names media or changes the folder file. A call
+    that does neither is not blocked by a lookup Caddy does not have: it serves no media, as before.
+    Any failure, a write included, puts all three files back as they were.
     """
     claims = stored_claims(directory, zones)
     refused = contested(claims)
@@ -550,25 +554,27 @@ def write_routes(directory: str, routes_dir: str, zones: Zones) -> None:
     folders = folder_lines(claims, contested(claims, ("folder",)))
     folders_dir = os.path.join(MEDIA_DIR, FOLDERS_DIR_NAME)
     folder_text = "\n".join([ROUTES_HEADER, *sorted(f"{f} {s}" for f, s in folders.items())]) + "\n"
-    already = is_served(served) and is_served_folders(folders)
     target = os.path.join(routes_dir, ROUTES_NAME)
     live_target = os.path.join(routes_dir, LIVE_COLOURS_NAME)
     folder_target = os.path.join(folders_dir, FOLDER_MAP_NAME)
     before = read_if_there(target)
     before_live = read_if_there(live_target)
     before_folders = read_if_there(folder_target)
-    if before != text.encode("ascii"):
-        write_atomic(routes_dir, ROUTES_NAME, text.encode("ascii"))
-    if before_live != colours.encode("ascii"):
-        write_atomic(routes_dir, LIVE_COLOURS_NAME, colours.encode("ascii"))
     # A host with no media and no folder file is written exactly as before: no file is made for it.
-    if (folders or before_folders is not None) and before_folders != folder_text.encode("ascii"):
-        write_atomic(folders_dir, FOLDER_MAP_NAME, folder_text.encode("ascii"))
-    if already:
-        return
+    folder_write = (bool(folders) or before_folders is not None) and before_folders != folder_text.encode("ascii")
+    check_folders = names_media or folder_write
+    already = is_served(served) and (not check_folders or is_served_folders(folders))
     try:
-        reload_caddy(served, folders)
-    except ServeError:
+        if before != text.encode("ascii"):
+            write_atomic(routes_dir, ROUTES_NAME, text.encode("ascii"))
+        if before_live != colours.encode("ascii"):
+            write_atomic(routes_dir, LIVE_COLOURS_NAME, colours.encode("ascii"))
+        if folder_write:
+            write_atomic(folders_dir, FOLDER_MAP_NAME, folder_text.encode("ascii"))
+        if already:
+            return
+        reload_caddy(served, folders if check_folders else None)
+    except (OSError, ServeError):
         put_back(routes_dir, ROUTES_NAME, before)
         put_back(routes_dir, LIVE_COLOURS_NAME, before_live)
         put_back(folders_dir, FOLDER_MAP_NAME, before_folders)
@@ -712,6 +718,10 @@ def publish(slug: str, descriptor: Dict[str, Any], directory: str, zones: Zones)
         for other in stored_claims(directory, zones, skip=slug):
             if other.media is not None and other.media[0] == line[0]:
                 raise EntryError("media folder is held by another tenant")
+        # Checked before anything is written: a media publish needs Caddy's folder lookup, and without
+        # one its refusal names that reason and leaves this site's route, and Caddy, as they were.
+        if not served_tables(MEDIA_PLACEHOLDER):
+            raise HostError("Caddy serves no media lookup yet; nothing written")
     else:
         # A descriptor that names no media keeps the media already stored for the slug: absent means
         # unchanged, and only withdraw removes a folder line.
@@ -782,7 +792,7 @@ def run(
             descriptor = read_descriptor(stdin)
             with locked(directory):
                 publish(slug, descriptor, directory, zones)
-                write_routes(directory, routes_dir, zones)
+                write_routes(directory, routes_dir, zones, names_media="media" in descriptor)
         elif verb == "withdraw":
             slug = validate_slug(argv[2])
             with locked(directory):
