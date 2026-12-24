@@ -1689,7 +1689,8 @@ def _tenant_journal(unit: str) -> tuple[str, ...]:
 IMAGE_LS_ARGV: Final = (DOCKER, "image", "ls", "--digests", "--no-trunc", "--format", IMAGE_FORMAT)
 DOCKER_VERSION_ARGV: Final = (DOCKER, "version", "--format", VERSION_FORMAT)
 
-# The demo edge image the role pins: `demo1_edge_image` in ansible/roles/demo1_edge/defaults/main.yml.
+# The demo edge image the role pins: `demo1_edge_image` in
+# ansible/roles/demo1_edge/defaults/main.yml.
 # This program runs on the host and cannot read that repository file, so the pin is held here as a
 # constant, and a test holds it equal to the role's pin. Empty while the role's pin is empty: then
 # nothing is asked of Docker and the word is `unknown`. Only `present`, `absent` or `unknown` is
@@ -4785,8 +4786,9 @@ def _each_container_rootfs(runner: Runner) -> Raw:
 def _demo_edge_image(runner: Runner) -> Raw:
     """One word for the demo edge image: `present` or `absent` by the role's own check (the exact
     reference is among the image's repository digests), asked of Docker with the role's exact
-    command. `unknown` when no reference is pinned, when Docker fails or times out, or when the answer
-    is not in a shape the check reads. A failure is never `absent`. Nothing is printed but the word."""
+    command. `unknown` when no reference is pinned, when Docker fails or times out, or when the
+    answer is not in a shape the check reads. A failure is never `absent`. Only the word is
+    printed."""
     reference = DEMO_EDGE_IMAGE
     if not reference:
         return Raw(0, ("unknown",))

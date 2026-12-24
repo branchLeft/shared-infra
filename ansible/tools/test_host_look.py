@@ -10621,7 +10621,7 @@ EDGE_OTHER = f"branchleft-demo-edge@sha256:{'f' * 64}"
 def _edge_word(
     code: int, text: str, reference: str = EDGE_REF, recorder: Recorder | None = None
 ) -> tuple[str, str]:
-    """The printed `demo_edge_image` word and the whole output, with the reference pinned for a test."""
+    """The printed `demo_edge_image` word and the whole output, for one pinned reference."""
 
     def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
         if recorder is not None:
@@ -10689,6 +10689,8 @@ class DemoEdgeImageWordTests(unittest.TestCase):
         self.assertNotIn("demo_gate_image", text_out)
 
     def test_the_constant_is_the_roles_pin(self) -> None:
-        role = Path(__file__).resolve().parents[1] / "roles" / "demo1_edge" / "defaults" / "main.yml"
+        role = (
+            Path(__file__).resolve().parents[1] / "roles" / "demo1_edge" / "defaults" / "main.yml"
+        )
         pin = yaml.safe_load(role.read_text())["demo1_edge_image"]
         self.assertEqual(look.DEMO_EDGE_IMAGE, pin)
