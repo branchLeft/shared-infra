@@ -14,7 +14,7 @@ broker_deploy_node_base_url: https://nodejs.org/dist
 # verified (the README says how). With the version and the pins both empty the role waits: it
 # says so and changes nothing. A version with no pins, or pins with no version, is still
 # refused. A release is never replaced; a new version is a new pin.
-broker_deploy_release_version: '0.2.3'
+broker_deploy_release_version: '0.2.2'
 broker_deploy_release_pins:
   '0.2.3':
     'broker.mjs': 'fe4312dfa96a25cc4d1bfbcdf98ff4f7ad02943e3be447500d1da306edc9371b'
