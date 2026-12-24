@@ -31,3 +31,18 @@
     enabled: true
     state: started
   when: not ansible_check_mode
+
+# Run the tenant mail reader once now and require its heartbeat file. A reader that has never run has no file, so
+# the apply fails here, not at the first timer tick. A failed read still writes the heartbeat, with its
+# read-failed gauge at 1, so this check holds for a reader whose input is bad too.
+- name: Run the tenant mail reader once
+  ansible.builtin.command: '{{ node_exporter_tenant_mail_reader_bin }}'
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Require the tenant mail reader's heartbeat file
+  ansible.builtin.stat:
+    path: '{{ node_exporter_tenant_metrics_textfile_dir }}/mail-reader.prom'
+  register: node_exporter_tenant_mail_reader_heartbeat
+  failed_when: not node_exporter_tenant_mail_reader_heartbeat.stat.exists
+  when: not ansible_check_mode

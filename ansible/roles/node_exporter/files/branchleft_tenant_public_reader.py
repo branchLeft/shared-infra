@@ -42,6 +42,7 @@ MARKER = "# written by branchleft_tenant_public_reader"
 TENANT_LABEL = "tenant"
 OPEN_METRIC = "branchleft_tenant_public_open"
 HEARTBEAT_METRIC = "branchleft_tenant_public_reader_run_timestamp_seconds"
+FAILED_METRIC = "branchleft_tenant_public_reader_read_failed"
 
 
 class Reason(enum.Enum):
@@ -113,9 +114,14 @@ def site_host(descriptor: object) -> str | None:
     return host if host and "/" not in host else None
 
 
-def open_value(descriptor_dir: Path, hosts: set[str]) -> dict[str, int]:
-    """Return slug -> 1 or 0 for each descriptor whose siteUrl host can be read."""
+def open_value(descriptor_dir: Path, hosts: set[str]) -> tuple[dict[str, int], bool]:
+    """Return slug -> 1 or 0 for each readable descriptor, and whether any could not be read.
+
+    A descriptor that cannot be read, or has no usable siteUrl, gets no gauge and counts as a
+    failure: the entry program writes these files, so a missing one is not a normal state.
+    """
     values: dict[str, int] = {}
+    failed = False
     for path in sorted(descriptor_dir.glob("*.json")):
         slug = path.name[: -len(".json")]
         if SLUG_PATTERN.fullmatch(slug) is None:
@@ -123,13 +129,14 @@ def open_value(descriptor_dir: Path, hosts: set[str]) -> dict[str, int]:
         try:
             descriptor: object = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            # A descriptor that cannot be read gets no gauge; the entry program owns the file.
+            failed = True
             continue
         host = site_host(descriptor)
         if host is None:
+            failed = True
             continue
         values[slug] = 1 if host in hosts else 0
-    return values
+    return values, failed
 
 
 def render_site(slug: str, value: int) -> str:
@@ -144,13 +151,19 @@ def render_site(slug: str, value: int) -> str:
     return "\n".join(lines) + "\n"
 
 
-def render_heartbeat(now: float) -> str:
-    """Return public-reader.prom: the time this reader last ran, with no tenant label."""
+def render_heartbeat(now: float, failed: bool) -> str:
+    """Return public-reader.prom: the run time, and whether the edge's files could not be judged.
+
+    The failure gauge has no tenant label: a failure names no site, only that one happened.
+    """
     lines = [
         MARKER,
         f"# HELP {HEARTBEAT_METRIC} Unix time this reader last ran.",
         f"# TYPE {HEARTBEAT_METRIC} gauge",
         f"{HEARTBEAT_METRIC} {now:.3f}",
+        f"# HELP {FAILED_METRIC} 1 when the edge's list or a descriptor could not be read, else 0.",
+        f"# TYPE {FAILED_METRIC} gauge",
+        f"{FAILED_METRIC} {1 if failed else 0}",
     ]
     return "\n".join(lines) + "\n"
 
@@ -208,25 +221,31 @@ def run(
     output: Path,
     now: float,
     owner_uid: int = 0,
-) -> tuple[int, list[str]]:
-    """Export every descriptor's open state. Return the count written and the notes."""
+) -> tuple[int, list[str], bool]:
+    """Export every descriptor's open state.
+
+    Return the count written, the notes, and whether it failed.
+    """
     notes: list[str] = []
     written: set[str] = set()
+    failed = False
     try:
         hosts = read_served_hosts(live_colours, owner_uid)
     except RefusedError as refusal:
         notes.append(f"live-colours: refused ({refusal.reason.value}); no gauge written this run")
         for name in remove_ours(output, keep=set()):
             notes.append(f"{name}: removed (the edge's name list could not be read)")
-        write_atomically(output, HEARTBEAT_FILE, render_heartbeat(now))
-        return 0, notes
-    for slug, value in open_value(descriptor_dir, hosts).items():
+        write_atomically(output, HEARTBEAT_FILE, render_heartbeat(now, failed=True))
+        return 0, notes, True
+    values, descriptors_failed = open_value(descriptor_dir, hosts)
+    failed = descriptors_failed
+    for slug, value in values.items():
         write_atomically(output, f"{slug}{OUTPUT_SUFFIX}", render_site(slug, value))
         written.add(slug)
     for name in remove_ours(output, keep=written):
         notes.append(f"{name}: removed (its descriptor is gone or unreadable this run)")
-    write_atomically(output, HEARTBEAT_FILE, render_heartbeat(now))
-    return len(written), notes
+    write_atomically(output, HEARTBEAT_FILE, render_heartbeat(now, failed=failed))
+    return len(written), notes, failed
 
 
 def main(argv: list[str]) -> int:
@@ -237,7 +256,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--live-colours", type=Path, default=Path(DEFAULT_LIVE_COLOURS))
     parser.add_argument("--output", type=Path, default=Path(DEFAULT_OUTPUT))
     args = parser.parse_args(argv)
-    written, notes = run(args.descriptor_dir, args.live_colours, args.output, time.time())
+    written, notes, _failed = run(args.descriptor_dir, args.live_colours, args.output, time.time())
     for note in notes:
         print(note, file=sys.stderr)
     print(f"written={written}", file=sys.stderr)
