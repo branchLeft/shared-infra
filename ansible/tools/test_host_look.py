@@ -27,6 +27,7 @@ import tempfile
 import threading
 import types
 import unittest
+import urllib.parse
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -41,6 +42,8 @@ import yaml  # type: ignore[import-untyped]
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "host-look.yml"
+PROMETHEUS_CONFIG = ROOT / "hetzner" / "monitoring" / "stack" / "prometheus" / "prometheus.yml"
+COMPOSE = ROOT / "hetzner" / "monitoring" / "stack" / "compose.yml"
 ROLE_DEFAULTS = ROOT / "ansible" / "roles" / "host_age_identity" / "defaults" / "main.yml"
 # A well-formed age public key shape (58 bech32 characters after age1), public by design.
 AGE_PUBLIC_KEY = "age1" + "q" * 58
@@ -1004,6 +1007,7 @@ class HostileFiles(look.Files):
             "host-age-sealed": ("absent",),
             "approval-signing-public": ("ok", SSH_PUBLIC_KEY + "\n"),
             "broker-request-public": ("ok", BROKER_REQUEST_PUBLIC + "\n"),
+            "tenant-scrape-public": ("ok", SSH_PUBLIC_KEY + "\n"),
             "edge-live-colours": ("ok", f"{TENANT}.sites.example.test b 40000 40001\n"),
             "resources": (
                 "ok",
@@ -1014,6 +1018,10 @@ class HostileFiles(look.Files):
             ),
         }
         return look.Raw(0, texts[name])
+
+    def tenant_scrape_up(self) -> look.Raw:
+        # The network is never reached by a test: the three words are fixed here.
+        return look.Raw(0, ("db-t1 up", "app-t1 absent", "edge-t down"))
 
     def document(self, path: str) -> look.Raw:
         if path == look.DEMO_REGISTER_PATH:
@@ -2635,6 +2643,11 @@ NEW_FIELDS: dict[str, tuple[str, ...]] = {
     "containers": ("docker_server_major",),
     "image-digests": ("image_1_revision", "image_2_revision"),
     "etc-branchleft": (
+        "tenant_scrape_up_db_t1",
+        "tenant_scrape_up_app_t1",
+        "tenant_scrape_up_edge_t",
+        "tenant_scrape_public_status",
+        "tenant_scrape_public_key",
         "run_branchleft_state",
         "run_branchleft_files",
         "run_branchleft_root_only",
@@ -3246,6 +3259,7 @@ class NamedReadGuardTests(unittest.TestCase):
         "host-age-sealed": ("/etc/branchleft/sealed-status",),
         "approval-signing-public": ("/etc/branchleft/approval-signing.pub",),
         "broker-request-public": ("/etc/branchleft/broker-request-key.pub",),
+        "tenant-scrape-public": ("/etc/branchleft/tenant-scrape/tunnel-public-key",),
         "edge-live-colours": ("/etc/branchleft/edge-tenants/live-colours.txt",),
     }
 
@@ -3489,6 +3503,7 @@ class NewFieldSabotageTests(unittest.TestCase):
                     "signin-settings": 2,
                     "identity-outcome": 2,
                     "identity-check": 2,
+                    "tenant-scrape-public": 2,
                 }
                 return look.Raw(
                     0, ("ok", junk) * (counts[name] // 2) + (("ok",) * (counts[name] % 2))
@@ -9793,3 +9808,292 @@ class SiteTestReadingsTests(unittest.TestCase):
         out = look.Out(look.SCHEMAS["controller-pass"])
         look._attested_lines(out, look.Raw(1, ()))
         self.assertIn("entry_attested_verified_lines: unreadable\n", out.text())
+
+
+# Made-up keys only: the same shape as an ed25519 public key, never a real one.
+TUNNEL_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAT" + "B" * 43
+
+
+class TenantScrapePublicKeyTests(unittest.TestCase):
+    """`etc-branchleft` prints the monitoring tunnel's public half: its type and base64 only."""
+
+    class OneFile(HostileFiles):
+        """A HostileFiles whose tunnel read is the given state and text."""
+
+        def __init__(self, state: str, text: str) -> None:
+            self.state = state
+            self.text = text
+
+        def fact(self, name: str) -> look.Raw:
+            if name == "tenant-scrape-public":
+                return look.Raw(0, (self.state, self.text))
+            return super().fact(name)
+
+    def run_with(self, state: str, text: str) -> tuple[dict[str, str], str]:
+        out = look.run_check("etc-branchleft", hostile_runner, self.OneFile(state, text))
+        fields = {
+            name: value
+            for name, value in allowed_lines("etc-branchleft", out)
+            if name.startswith("tenant_scrape_public")
+        }
+        return fields, out
+
+    def test_a_key_line_with_a_comment_prints_its_type_and_base64_only(self) -> None:
+        got, out = self.run_with("ok", f"{TUNNEL_KEY} operator-note\n")
+        self.assertEqual(
+            {"tenant_scrape_public_status": "ok", "tenant_scrape_public_key": TUNNEL_KEY}, got
+        )
+        self.assertNotIn("operator-note", out)
+
+    def test_a_key_line_without_a_comment_is_printed(self) -> None:
+        got, _ = self.run_with("ok", TUNNEL_KEY + "\n")
+        self.assertEqual(
+            {"tenant_scrape_public_status": "ok", "tenant_scrape_public_key": TUNNEL_KEY}, got
+        )
+
+    def test_a_missing_file_prints_a_word_and_no_key(self) -> None:
+        got, _ = self.run_with("absent", "")
+        self.assertEqual({"tenant_scrape_public_status": "absent"}, got)
+
+    def test_two_lines_are_unreadable_and_no_part_of_the_text_is_printed(self) -> None:
+        first = f"{TUNNEL_KEY} first-note"
+        second = f"{TUNNEL_KEY} second-note"
+        got, out = self.run_with("ok", f"{first}\n{second}\n")
+        self.assertEqual({"tenant_scrape_public_status": "unreadable"}, got)
+        for part in (first, second, TUNNEL_KEY, "first-note", "second-note"):
+            self.assertNotIn(part, out)
+
+    def test_another_key_type_is_unreadable(self) -> None:
+        rsa = "ssh-rsa " + "C" * 68 + " operator-note\n"
+        got, out = self.run_with("ok", rsa)
+        self.assertEqual({"tenant_scrape_public_status": "unreadable"}, got)
+        self.assertNotIn("ssh-rsa", out)
+        self.assertNotIn("operator-note", out)
+
+    def test_a_private_key_is_unreadable_and_no_part_of_its_text_is_printed(self) -> None:
+        # The header is built from parts: no whole header line is written in this file.
+        header = "-----BEGIN " + "OPENSSH PRIVATE KEY-----"
+        body = "b3BlbnNzaC1rZXktdjEAAAAAPLANTED"
+        footer = "-----END " + "OPENSSH PRIVATE KEY-----"
+        got, out = self.run_with("ok", f"{header}\n{body}\n{footer}\n")
+        self.assertEqual({"tenant_scrape_public_status": "unreadable"}, got)
+        for part in (header, body, footer, "PRIVATE", "PLANTED", "BEGIN", "END"):
+            self.assertNotIn(part, out)
+
+    def test_the_client_side_drops_a_line_that_does_not_fit_the_schema(self) -> None:
+        text = (
+            "tenant_scrape_public_status: ok\ntenant_scrape_public_key: ssh-rsa " + "C" * 68 + "\n"
+        )
+        kept, dropped = look.filter_output("etc-branchleft", text)
+        self.assertEqual(dropped, 1)
+        self.assertEqual(kept, "tenant_scrape_public_status: ok\n")
+
+    def test_the_path_is_the_role_copy_and_no_secret_rule_names_any_part_of_it(self) -> None:
+        roles = yaml.safe_load(
+            (ROOT / "ansible/roles/tenant_scrape_tunnel/vars/main.yml").read_text()
+        )
+        key_dir = roles["tenant_scrape_tunnel_key_dir"]
+        self.assertEqual(look.TENANT_SCRAPE_PUBLIC_FILE, f"{key_dir}/tunnel-public-key")
+        self.assertEqual(
+            roles["tenant_scrape_tunnel_public_copy_file"],
+            "{{ tenant_scrape_tunnel_key_dir }}/tunnel-public-key",
+        )
+        for part in look.TENANT_SCRAPE_PUBLIC_FILE.split("/")[1:]:
+            self.assertIsNone(look.SECRET_FILE_NAME.search(part), part)
+        look.assert_fact_path(look.TENANT_SCRAPE_PUBLIC_FILE, "tenant-scrape-public")
+        self.assertEqual(look.FACT_PATH_EXEMPTIONS, {"jump-keys": look.JUMP_KEY_FILE})
+
+
+class TenantScrapeUpTests(unittest.TestCase):
+    """`etc-branchleft` says whether edge1's Prometheus reads the three tenant hosts: one word each,
+    from one GET of one fixed query on the loopback port. Never an address, a number or any text."""
+
+    class FakeResponse:
+        def __init__(self, status: int, body: bytes) -> None:
+            self.status = status
+            self.body = body
+
+        def read(self, amount: int = -1) -> bytes:
+            return self.body if amount < 0 else self.body[:amount]
+
+    def factory(
+        self,
+        status: int = 200,
+        body: bytes = b"",
+        raises: type[BaseException] | None = None,
+    ) -> type[http.client.HTTPConnection]:
+        """A stand-in for `http.client.HTTPConnection` that records each call in `self.calls`."""
+        self.calls: list[tuple[object, ...]] = []
+        calls = self.calls
+        response = self.FakeResponse(status, body)
+
+        class Fake:
+            def __init__(self, host: str, port: int, timeout: float) -> None:
+                calls.append(("init", host, port, timeout))
+
+            def request(self, method: str, url: str, *args: object, **kwargs: object) -> None:
+                calls.append(("request", method, url, args, tuple(sorted(kwargs))))
+                if raises is not None:
+                    raise raises()
+
+            def getresponse(self) -> object:
+                return response
+
+            def close(self) -> None:
+                calls.append(("close",))
+
+        return Fake  # type: ignore[return-value]
+
+    @staticmethod
+    def vector(*entries: object) -> bytes:
+        payload = {
+            "status": "success",
+            "data": {"resultType": "vector", "result": list(entries)},
+        }
+        return json.dumps(payload).encode("utf-8")
+
+    @staticmethod
+    def entry(host: str, value: object) -> dict[str, object]:
+        return {"metric": {"job": "node", "host": host}, "value": [1700000000, value]}
+
+    def words(
+        self,
+        body: bytes = b"",
+        status: int = 200,
+        raises: type[BaseException] | None = None,
+    ) -> dict[str, str]:
+        return look._tenant_scrape_up(self.factory(status=status, body=body, raises=raises))
+
+    def test_all_three_up_prints_up_for_each(self) -> None:
+        body = self.vector(
+            self.entry("db-t1", "1"), self.entry("app-t1", "1"), self.entry("edge-t", "1")
+        )
+        self.assertEqual(self.words(body), {"db-t1": "up", "app-t1": "up", "edge-t": "up"})
+
+    def test_one_down_is_down_and_the_others_stand(self) -> None:
+        body = self.vector(
+            self.entry("db-t1", "1"), self.entry("app-t1", "0"), self.entry("edge-t", "1")
+        )
+        self.assertEqual(self.words(body), {"db-t1": "up", "app-t1": "down", "edge-t": "up"})
+
+    def test_a_host_with_no_series_is_absent(self) -> None:
+        self.assertEqual(
+            self.words(self.vector(self.entry("db-t1", "1"))),
+            {"db-t1": "up", "app-t1": "absent", "edge-t": "absent"},
+        )
+
+    def test_a_refused_connection_is_refused_for_every_host(self) -> None:
+        self.assertEqual(
+            self.words(raises=ConnectionRefusedError),
+            {"db-t1": "refused", "app-t1": "refused", "edge-t": "refused"},
+        )
+
+    def test_a_timeout_is_timeout_for_every_host(self) -> None:
+        self.assertEqual(
+            self.words(raises=TimeoutError),
+            {"db-t1": "timeout", "app-t1": "timeout", "edge-t": "timeout"},
+        )
+
+    def test_a_status_other_than_200_is_error_for_every_host(self) -> None:
+        body = self.vector(
+            self.entry("db-t1", "1"), self.entry("app-t1", "1"), self.entry("edge-t", "1")
+        )
+        self.assertEqual(
+            self.words(body, status=503),
+            {"db-t1": "error", "app-t1": "error", "edge-t": "error"},
+        )
+
+    def test_a_body_that_is_not_json_is_error_for_every_host(self) -> None:
+        self.assertEqual(
+            self.words(b"<html>not json</html>"),
+            {"db-t1": "error", "app-t1": "error", "edge-t": "error"},
+        )
+
+    def test_a_body_nested_too_deeply_to_parse_is_error_for_every_host(self) -> None:
+        deep = b"[" * 30_000 + b"]" * 30_000  # under the body limit, past the parser's depth
+        self.assertEqual(
+            self.words(deep),
+            {"db-t1": "error", "app-t1": "error", "edge-t": "error"},
+        )
+
+    def test_a_body_over_the_limit_is_error_for_every_host(self) -> None:
+        over = self.vector(self.entry("db-t1", "1")) + b" " * look.TENANT_SCRAPE_BODY_LIMIT
+        self.assertEqual(
+            self.words(over),
+            {"db-t1": "error", "app-t1": "error", "edge-t": "error"},
+        )
+
+    def test_a_host_seen_twice_is_error_and_the_others_stand(self) -> None:
+        body = self.vector(
+            self.entry("app-t1", "1"),
+            self.entry("app-t1", "1"),
+            self.entry("db-t1", "1"),
+        )
+        self.assertEqual(self.words(body), {"db-t1": "up", "app-t1": "error", "edge-t": "absent"})
+
+    def test_a_value_other_than_0_or_1_is_error_for_that_host_only(self) -> None:
+        body = self.vector(self.entry("app-t1", "2"), self.entry("db-t1", "1"))
+        self.assertEqual(self.words(body), {"db-t1": "up", "app-t1": "error", "edge-t": "absent"})
+        self.assertEqual(
+            self.words(self.vector(self.entry("edge-t", 1))),
+            {"db-t1": "absent", "app-t1": "absent", "edge-t": "error"},
+        )
+
+    def test_an_unknown_host_name_never_reaches_the_output(self) -> None:
+        body = self.vector(self.entry("planted-tenant-name", "1"), self.entry("db-t1", "1"))
+        self.assertEqual(self.words(body), {"db-t1": "up", "app-t1": "absent", "edge-t": "absent"})
+
+        words_seen = look._tenant_scrape_up(self.factory(body=body))
+
+        class Answer(HostileFiles):
+            def tenant_scrape_up(self) -> look.Raw:
+                return look.Raw(0, tuple(f"{host} {word}" for host, word in words_seen.items()))
+
+        out = look.run_check("etc-branchleft", hostile_runner, Answer())
+        self.assertNotIn("planted-tenant-name", out)
+
+    def test_the_request_is_one_get_of_the_fixed_path_on_the_loopback_port(self) -> None:
+        self.words(body=self.vector(self.entry("db-t1", "1")))
+        self.assertEqual(self.calls[0], ("init", "127.0.0.1", 9090, look.PROBE_SECONDS))
+        self.assertEqual(self.calls[1], ("request", "GET", look.TENANT_SCRAPE_QUERY_PATH, (), ()))
+        self.assertEqual(self.calls[-1], ("close",))
+
+    def test_the_fixed_path_is_the_query_percent_encoded(self) -> None:
+        self.assertEqual(
+            look.TENANT_SCRAPE_QUERY_PATH,
+            "/api/v1/query?query=" + urllib.parse.quote(look.TENANT_SCRAPE_QUERY, safe=""),
+        )
+        self.assertEqual(
+            look.TENANT_SCRAPE_QUERY,
+            'up{job="node",host=~"db-t1|app-t1|edge-t"}',
+        )
+
+    def test_the_job_hosts_address_and_port_are_held_to_the_prometheus_files(self) -> None:
+        config = yaml.safe_load(PROMETHEUS_CONFIG.read_text(encoding="utf-8"))
+        (node,) = [job for job in config["scrape_configs"] if job["job_name"] == "node"]
+        self.assertEqual(look.TENANT_SCRAPE_JOB, "node")
+        labelled = {
+            target["labels"]["host"]
+            for target in node["static_configs"]
+            if target["labels"].get("expected_up") == "false"
+        }
+        self.assertEqual(labelled, {host for host, _field in look.TENANT_SCRAPE_HOSTS})
+        self.assertEqual(
+            look.TENANT_SCRAPE_QUERY,
+            f'up{{job="{look.TENANT_SCRAPE_JOB}",host=~"'
+            + "|".join(host for host, _field in look.TENANT_SCRAPE_HOSTS)
+            + '"}',
+        )
+        self.assertIn(
+            f"'{look.TENANT_SCRAPE_ADDRESS}:{look.TENANT_SCRAPE_PORT}:9090'",
+            COMPOSE.read_text(encoding="utf-8"),
+        )
+        self.assertEqual(look.TENANT_SCRAPE_PORT, 9090)
+        self.assertEqual(look.TENANT_SCRAPE_ADDRESS, "127.0.0.1")
+
+    def test_each_field_is_one_word_of_the_allowed_set(self) -> None:
+        for _host, field in look.TENANT_SCRAPE_HOSTS:
+            pattern = look._TENANT_SCRAPE_UP_SCHEMA[f"tenant_scrape_up_{field}"]
+            for word in look.TENANT_SCRAPE_WORDS:
+                self.assertIsNotNone(pattern.fullmatch(word))
+            self.assertIsNone(pattern.fullmatch("200"))

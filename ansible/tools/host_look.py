@@ -587,6 +587,30 @@ APPROVAL_SIGNING_PUBLIC_FILE: Final = "/etc/branchleft/approval-signing.pub"
 # 64 lower-case hex digits and a line feed. Public by design; the role's defaults and the check's
 # test pin the same path.
 BROKER_REQUEST_PUBLIC_FILE: Final = "/etc/branchleft/broker-request-key.pub"
+# The monitoring tunnel's public half, copied by the `tenant_scrape_tunnel` role on edge1 under a
+# plain name: its type and base64, one line, no comment. The role's
+# `tenant_scrape_tunnel_public_copy_file` is this path; a test pins the two together.
+TENANT_SCRAPE_PUBLIC_FILE: Final = "/etc/branchleft/tenant-scrape/tunnel-public-key"
+# edge1's Prometheus, on its loopback port only (`hetzner/monitoring/stack/compose.yml` publishes
+# it as 127.0.0.1:9090). The tenant hosts' `up` series are the `node` job's, labelled `host` as
+# below (`hetzner/monitoring/stack/prometheus/prometheus.yml`); tests hold these to those files.
+TENANT_SCRAPE_ADDRESS: Final = "127.0.0.1"
+TENANT_SCRAPE_PORT: Final = 9090
+TENANT_SCRAPE_JOB: Final = "node"
+# Each tenant host's `host` label, with the name of its field in the look's output.
+TENANT_SCRAPE_HOSTS: Final[tuple[tuple[str, str], ...]] = (
+    ("db-t1", "db_t1"),
+    ("app-t1", "app_t1"),
+    ("edge-t", "edge_t"),
+)
+# The one fixed query, as PromQL and as the percent-encoded path of its GET (a test pins the two).
+TENANT_SCRAPE_QUERY: Final = 'up{job="node",host=~"db-t1|app-t1|edge-t"}'
+TENANT_SCRAPE_QUERY_PATH: Final = (
+    "/api/v1/query?query=up%7Bjob%3D%22node%22%2Chost%3D~%22db-t1%7Capp-t1%7Cedge-t%22%7D"
+)
+# The most of the answer that is read; a longer body is an `error` for every host.
+TENANT_SCRAPE_BODY_LIMIT: Final = 64 * 1024
+TENANT_SCRAPE_WORDS: Final = ("up", "down", "absent", "refused", "timeout", "error")
 # The live colour of each tenant name on edge-t, written beside routes.map by branchleft-edge-entry
 # (hetzner/edge-t/entry). One exact path; a test pins it to the entry program's directory and name.
 EDGE_ROUTES_DIR: Final = "/etc/branchleft/edge-tenants"
@@ -682,6 +706,9 @@ FACT_FILES: Final[Mapping[str, tuple[str, ...]]] = {
     # printed, and only when the file holds exactly one well-formed ed25519 public key line.
     "approval-signing-public": (APPROVAL_SIGNING_PUBLIC_FILE,),
     "broker-request-public": (BROKER_REQUEST_PUBLIC_FILE,),
+    # edge1: the monitoring tunnel's public half (`TENANT_SCRAPE_PUBLIC_FILE`). Only its type and
+    # base64 are printed (`_tenant_scrape_public`), never a comment or any other text.
+    "tenant-scrape-public": (TENANT_SCRAPE_PUBLIC_FILE,),
     # edge-t: the live colour, routed port and live colour's port of each tenant name, one line
     # each. Read for the agreement of the two ports; only hashes, colours and ports are printed.
     "edge-live-colours": (EDGE_LIVE_COLOURS_FILE,),
@@ -939,12 +966,19 @@ class EdgeCertAsk:
     each. No input; the served name is read from the descriptors here and never printed."""
 
 
+@dataclass(frozen=True)
+class TenantScrapeUp:
+    """edge1's Prometheus answer for the three tenant hosts' `up` series: one word per host. No
+    input; the one fixed query is `TENANT_SCRAPE_QUERY`, read by `_tenant_scrape_up`."""
+
+
 Step = (
     CaddyConfig
     | EdgeUpstreams
     | UptimeSamples
     | SpoolQueue
     | EdgeCertAsk
+    | TenantScrapeUp
     | Run
     | EachContainer
     | EachContainerRootfs
@@ -1705,6 +1739,8 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     ),
     "etc-branchleft": (
         *(Names(directory) for directory in LIST_DIRECTORIES),
+        Fact("tenant-scrape-public"),
+        TenantScrapeUp(),
         Fact("owners"),
         Fact("signin-settings"),
         Fact("identity-outcome"),
@@ -1939,7 +1975,7 @@ def assert_read_only(step: Step) -> None:
         for argv in (CADDY_INSPECT_ARGV, CADDY_PID_ARGV):
             _assert_command(argv)
         return
-    elif isinstance(step, EdgeUpstreams | UptimeSamples | EdgeCertAsk):
+    elif isinstance(step, EdgeUpstreams | UptimeSamples | EdgeCertAsk | TenantScrapeUp):
         return
     else:
         _assert_command(step.argv)
@@ -2927,6 +2963,13 @@ SEALED_DISPOSITIONS: Final = ("new", "kept", "none")
 _SEALED_REFUSED_ITEM: Final = (
     rf"{_SEALED_NAME}=(?:not-opened|wrong-access|empty|blank)/(?:kept|none)"
 )
+_TENANT_SCRAPE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "tenant_scrape_public_status": _enum("ok", "absent", "unreadable", "not-regular", "too-large"),
+    "tenant_scrape_public_key": _SSH_ED25519_PUBLIC_KEY,
+}
+_TENANT_SCRAPE_UP_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    f"tenant_scrape_up_{field}": _enum(*TENANT_SCRAPE_WORDS) for _host, field in TENANT_SCRAPE_HOSTS
+}
 _HOST_AGE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "host_age_public_status": _enum(
         "ok", "absent", "unreadable", "not-regular", "too-large", "malformed"
@@ -3266,6 +3309,8 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
         _SIGNIN_SETTINGS_SCHEMA,
         _IDENTITY_OUTCOME_SCHEMA,
         _IDENTITY_CHECK_SCHEMA,
+        _TENANT_SCRAPE_SCHEMA,
+        _TENANT_SCRAPE_UP_SCHEMA,
     ),
     "listeners": _schema(
         {
@@ -3722,6 +3767,78 @@ def _tenant_answer(bind: str, port: int, colour: str | None) -> str:
     return str(status) if str(status) in ANSWER_WORDS else "other-status"
 
 
+def _tenant_scrape_up_parse(body: bytes) -> dict[str, str]:
+    """Each tenant host's word from the answer to the one query. A body that is not the expected
+    vector is `error` for every host. An entry for a host seen twice, or whose value is neither
+    `1` nor `0`, is `error` for that host; another entry's word stands. Only the host names of
+    `TENANT_SCRAPE_HOSTS` are looked at, so no other label or value reaches the output."""
+    known = {host for host, _field in TENANT_SCRAPE_HOSTS}
+    failed = dict.fromkeys(known, "error")
+    try:
+        payload = json.loads(body)
+    except (ValueError, RecursionError):
+        return failed
+    if not isinstance(payload, dict) or payload.get("status") != "success":
+        return failed
+    data = payload.get("data")
+    if not isinstance(data, dict) or data.get("resultType") != "vector":
+        return failed
+    result = data.get("result")
+    if not isinstance(result, list):
+        return failed
+    words = dict.fromkeys(known, "absent")
+    seen: set[str] = set()
+    for entry in result:
+        metric = entry.get("metric") if isinstance(entry, dict) else None
+        host = metric.get("host") if isinstance(metric, dict) else None
+        if not isinstance(host, str) or host not in known:
+            continue
+        value = entry.get("value")
+        text = value[1] if isinstance(value, list) and len(value) == 2 else None
+        if host in seen or not isinstance(text, str):
+            words[host] = "error"
+        else:
+            words[host] = {"1": "up", "0": "down"}.get(text, "error")
+        seen.add(host)
+    return words
+
+
+def _tenant_scrape_up(
+    factory: type[http.client.HTTPConnection] = http.client.HTTPConnection,
+) -> dict[str, str]:
+    """One GET of edge1's Prometheus query for the three tenant hosts: the path is the constant
+    `TENANT_SCRAPE_QUERY_PATH`, and no header is sent beyond the defaults. No redirect is followed.
+    One word per host (see `_tenant_scrape_up_parse`); a refused connection or a timeout is that
+    word for every host, and any other failure, or a status other than 200, is `error`."""
+    failed = {host: "error" for host, _field in TENANT_SCRAPE_HOSTS}
+    connection = factory(TENANT_SCRAPE_ADDRESS, TENANT_SCRAPE_PORT, timeout=PROBE_SECONDS)
+    try:
+        connection.request("GET", TENANT_SCRAPE_QUERY_PATH)
+        response = connection.getresponse()
+        if response.status != 200:
+            return failed
+        body = response.read(TENANT_SCRAPE_BODY_LIMIT + 1)
+    except ConnectionRefusedError:
+        return {host: "refused" for host, _field in TENANT_SCRAPE_HOSTS}
+    except TimeoutError:
+        return {host: "timeout" for host, _field in TENANT_SCRAPE_HOSTS}
+    except (OSError, http.client.HTTPException):
+        return failed
+    finally:
+        connection.close()
+    if len(body) > TENANT_SCRAPE_BODY_LIMIT:
+        return failed
+    return _tenant_scrape_up_parse(body)
+
+
+def _tenant_scrape_up_fields(out: Out, raw: Raw) -> None:
+    """One `tenant_scrape_up_<host>` field per tenant host, from the `HOST WORD` lines of
+    `Files.tenant_scrape_up`. A host with no line is `error`."""
+    words = dict(line.split(" ", 1) for line in raw.lines if " " in line)
+    for host, field in TENANT_SCRAPE_HOSTS:
+        out.put(f"tenant_scrape_up_{field}", words.get(host, "error"))
+
+
 def _caddy_sites(text: str) -> list[tuple[str, list[str]]]:
     """Each top-level site block of a rendered Caddyfile: its label, and the upstream tokens of each
     `reverse_proxy` line inside it (a `@matcher` and the options after `{` are not upstreams).
@@ -3871,6 +3988,12 @@ class Files:
         name, why = _served_name()
         served = _ask_word(name) if name is not None else why
         return Raw(0, (f"served {served}", f"unserved {_ask_word(EDGE_UNSERVED_NAME)}"))
+
+    def tenant_scrape_up(self) -> Raw:
+        """Three lines, `HOST WORD`, one per tenant host in `TENANT_SCRAPE_HOSTS` order. The word
+        is `up`, `down`, `absent`, `refused`, `timeout` or `error`; nothing else is kept."""
+        words = _tenant_scrape_up()
+        return Raw(0, tuple(f"{host} {words[host]}" for host, _field in TENANT_SCRAPE_HOSTS))
 
     def edge_upstreams(self) -> Raw:
         """The Caddyfile's state word (code 1 absent, 2 unreadable, 3 not a regular file, 4 too
@@ -4734,6 +4857,8 @@ def run_step(step: Step, runner: Runner, files: Files) -> Raw:
         return files.export_manifest()
     if isinstance(step, EdgeCertAsk):
         return files.edge_cert_ask()
+    if isinstance(step, TenantScrapeUp):
+        return files.tenant_scrape_up()
     if isinstance(step, EdgeUpstreams):
         return files.edge_upstreams()
     if isinstance(step, UptimeSamples):
@@ -5581,11 +5706,29 @@ def _identity_check(out: Out, raw: Raw) -> None:
     out.put("signin_check_other", _found(bool(create - known), bool(differs - known)))
 
 
+def _tenant_scrape_public(out: Out, raw: Raw) -> None:
+    """The monitoring tunnel's public half when the file holds exactly one `ssh-ed25519` line of two
+    or three fields (type, base64, and an optional comment); only the type and the base64 are
+    printed. Any other text, or more than one line, is `unreadable`, and none of it is printed."""
+    state = raw.lines[0] if raw.lines else "absent"
+    text = raw.lines[1] if len(raw.lines) > 1 else ""
+    lines = text.splitlines()
+    fields = lines[0].split() if len(lines) == 1 else []
+    if state == "ok" and len(fields) in (2, 3):
+        key = f"{fields[0]} {fields[1]}"
+        if _SSH_ED25519_PUBLIC_KEY.fullmatch(key):
+            out.put("tenant_scrape_public_status", "ok")
+            out.put("tenant_scrape_public_key", key)
+            return
+    out.put("tenant_scrape_public_status", "unreadable" if state == "ok" else state)
+
+
 def fmt_etc_branchleft(out: Out, results: Sequence[Raw]) -> None:
-    """The count of entries in seven directories, whether they are root-only, three owners, the
-    sign-in settings' ids and tenant count, the identity step's outcome record, and what the
-    identity check found."""
-    *directories, owners, signin, identity, identity_check = results
+    """The count of entries in seven directories, whether they are root-only, the monitoring
+    tunnel's public half (`_tenant_scrape_public`) and edge1's Prometheus view of the tenant hosts
+    (`_tenant_scrape_up_fields`), then three owners, the sign-in settings' ids and tenant count, the
+    identity step's outcome record, and what the identity check found."""
+    *directories, scrape, up, owners, signin, identity, identity_check = results
     for prefix, raw in zip(
         (
             "etc_branchleft",
@@ -5604,6 +5747,8 @@ def fmt_etc_branchleft(out: Out, results: Sequence[Raw]) -> None:
     _signin_settings(out, signin)
     _identity_outcome(out, identity)
     _identity_check(out, identity_check)
+    _tenant_scrape_public(out, scrape)
+    _tenant_scrape_up_fields(out, up)
 
 
 def _address_class(local: str) -> str:
