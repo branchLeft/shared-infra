@@ -72,7 +72,7 @@
           - "'COLLECTOR_DESCRIPTOR_DIR=/descriptors' in public_lines"
           - "'COLLECTOR_DEDUPE_STATE_PATH=/state/dedupe.json' in public_lines"
           - "'COLLECTOR_PIN_STATE_DIR=/state/pins' in public_lines"
-          - "'COLLECTOR_DRAIN_TOKEN_DIR=/drain-tokens' in public_lines"
+          - "'COLLECTOR_DRAIN_TOKEN_DIR=/dt' in public_lines"
           - public_lines | select('match', '^COLLECTOR_SWEEGO_') | list | length == 0
           - "'COLLECTOR_SMTP_HOST=' ~ scenario_smtp_host in public_lines"
           - "'COLLECTOR_SMTP_PORT=465' in public_lines"

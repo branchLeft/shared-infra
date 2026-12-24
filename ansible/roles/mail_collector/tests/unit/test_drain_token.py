@@ -253,7 +253,11 @@ class TaskAndUnitTest(unittest.TestCase):
 
     def test_the_container_reads_the_folder_read_only(self) -> None:
         text = UNIT.read_text(encoding="utf-8")
-        self.assertIn("--volume /etc/branchleft/mail-collector/drain-tokens:/drain-tokens:ro", text)
+        self.assertIn(
+            "--mount type=bind,source=/etc/branchleft/mail-collector/drain-tokens,"
+            "target=/dt,readonly ",
+            text,
+        )
 
     def test_the_token_is_made_before_the_collector_can_start(self) -> None:
         names = [
