@@ -88,7 +88,13 @@ DATA_ROLES = (
     "tenant_onboarding",
 )
 # Roles whose tasks run a firewall, kernel or mount tool that a container cannot exercise.
-CONTAINER_ROLES = ("edge_firewall", "status_page", "sweego_receiver", "tenant_compose")
+CONTAINER_ROLES = (
+    "broker_tunnel_client",
+    "edge_firewall",
+    "status_page",
+    "sweego_receiver",
+    "tenant_compose",
+)
 # Installed tools that a role or a playbook reads on a host.
 INSTALLED_TOOLS = (
     "ansible/tools/host_look.py",
