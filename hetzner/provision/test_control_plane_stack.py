@@ -577,6 +577,11 @@ class ControlPlaneStackTests(unittest.TestCase):
         entries = json.loads(register.read_text(encoding="utf-8"))["entries"]
         self.assertEqual(len(entries), 1)
         self.assertIn(settings["imageDigest"], {entries[0]["imageDigest"], NEW_SITES_FIRST_RUN_IMAGE})
+        self.assertNotEqual(
+            entries[0]["imageDigest"],
+            NEW_SITES_FIRST_RUN_IMAGE,
+            "our own test site runs this image now: remove NEW_SITES_FIRST_RUN_IMAGE",
+        )
         self.assertRegex(settings["imageDigest"], r"\Asha256:[0-9a-f]{64}\Z")
 
     def test_a_changed_placement_file_recreates_the_console(self):
