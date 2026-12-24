@@ -122,6 +122,8 @@ ENVIRONMENT_NAMES: Final = frozenset(
         "hostSettings__limits__limitStripeConnect__disabled",
         "hostSettings__limits__members__max",
         "hostSettings__limits__staff__max",
+        "hostSettings__settingsOverrides__codeinjection_foot",
+        "hostSettings__settingsOverrides__codeinjection_head",
         "hostSettings__settingsOverrides__firstpromoter",
         "hostSettings__settingsOverrides__transistor",
         "logging__transports",
@@ -243,9 +245,19 @@ ENVIRONMENT_NAMES: Final = frozenset(
 # one release described at MAIL_TRANSPORT.
 RESTACKABLE_SETTINGS: Final = frozenset(
     {
+        "adminToolbar__url",
+        "announcementBar__url",
+        "client_sentry__disabled",
+        "comments__url",
         "hostSettings__limits__limitSocialWeb__disabled",
         "hostSettings__limits__members__max",
         "hostSettings__limits__staff__max",
+        "hostSettings__settingsOverrides__codeinjection_foot",
+        "hostSettings__settingsOverrides__codeinjection_head",
+        "portal__url",
+        "signupForm__url",
+        "sodoSearch__styles",
+        "sodoSearch__url",
         "theme__uploadLimits__compressedBytes",
         "theme__uploadLimits__entryUncompressedBytes",
         "theme__uploadLimits__totalUncompressedBytes",
@@ -256,6 +268,33 @@ RESTACKABLE_SETTINGS: Final = frozenset(
 MAIL_TRANSPORT: Final = "mail__transport"
 MAIL_TRANSPORT_STUB: Final = "stub"
 MAIL_TRANSPORT_SMTP: Final = "SMTP"
+# No tenant script on the shared domain: the two code-injection settings may only ever be empty.
+CODE_INJECTION_NAMES: Final = (
+    "hostSettings__settingsOverrides__codeinjection_foot",
+    "hostSettings__settingsOverrides__codeinjection_head",
+)
+# A widget address is `<the site's own url>/bl-assets/<one of these>`: the seven files the edge
+# image holds. Any other address is refused by name, and its value is never printed.
+WIDGET_ADDRESS_NAMES: Final = (
+    "adminToolbar__url",
+    "announcementBar__url",
+    "comments__url",
+    "portal__url",
+    "signupForm__url",
+    "sodoSearch__styles",
+    "sodoSearch__url",
+)
+WIDGET_FILE_NAMES: Final = frozenset(
+    {
+        "admin-toolbar.min.js",
+        "announcement-bar.min.js",
+        "comments-ui.min.js",
+        "portal.min.js",
+        "signup-form.min.js",
+        "sodo-search.min.css",
+        "sodo-search.min.js",
+    }
+)
 # The most names one request may carry: every name the set holds, so a maximal render is
 # never refused for its size. The allow-list above bounds the names; this is its count.
 MAX_ENVIRONMENT: Final = len(ENVIRONMENT_NAMES)
@@ -1075,7 +1114,26 @@ def read_stack_parameters(host: Host) -> StackParameters:
         if name not in ENVIRONMENT_NAMES:
             refuse("field-environment")
         checked[name] = environment_value(value)
+    for name in CODE_INJECTION_NAMES:
+        if name in checked and checked[name] != "":
+            refuse("field-environment", f"settings: {name}")
     return StackParameters(size, mail, checked)
+
+
+def check_widget_addresses(requested: Mapping[str, str], site_url: object) -> None:
+    """Refuse a widget address the request sends unless it is exactly the site's own
+    `<url>/bl-assets/<pinned file>`. Only the values the request carries are checked, never a value
+    the site already has. A refusal names the setting, never its value.
+    """
+    addresses = [name for name in WIDGET_ADDRESS_NAMES if name in requested]
+    if not addresses:
+        return
+    if not isinstance(site_url, str):
+        refuse("field-environment", "settings: url")
+    allowed = {f"{site_url}/bl-assets/{file}" for file in WIDGET_FILE_NAMES}
+    for name in addresses:
+        if requested[name] not in allowed:
+            refuse("field-environment", f"settings: {name}")
 
 
 def environment_value(value: object) -> str:
@@ -1257,6 +1315,7 @@ def step_stack(host: Host, slug: str) -> list[str]:
     """
     marker = require_secrets(host, slug)
     parameters = read_stack_parameters(host)
+    check_widget_addresses(parameters.environment, parameters.environment.get("url"))
     compose = check_slot_targets(host, slug)
     secrets_text = read_secrets_text(host, slug)
     text = build_stack(slug, marker, read_bind_address(host), parameters)
@@ -1376,6 +1435,7 @@ def restack_parameters(host: Host, slug: str, requested: StackParameters) -> Sta
         differing.append("mail")
     if differing:
         refuse("frozen-setting", "settings: " + ", ".join(sorted(differing)))
+    check_widget_addresses(requested.environment, installed.get("url"))
     merged = {name: value for name, value in installed.items() if name not in RESTACKABLE_SETTINGS}
     merged.update(
         (name, value)
