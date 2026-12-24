@@ -427,5 +427,130 @@ class Forms(unittest.TestCase):
         )
 
 
+ADMIN_SOURCE = "10.20.1.50"
+ADMIN_PORT = "8444"
+ADMIN_ARGS = ("--admin-source", ADMIN_SOURCE, "--admin-port", ADMIN_PORT)
+ADMIN = (ADMIN_SOURCE, ADMIN_PORT)
+ADMIN_LOOPBACK = f"-A {CHAIN} -s {HOST}/32 -i lo -p tcp -m tcp --dport {ADMIN_PORT} -j ACCEPT"
+ADMIN_ACCEPT = f"-A {CHAIN} -s {ADMIN_SOURCE}/32 -p tcp -m tcp --dport {ADMIN_PORT} -j ACCEPT"
+ADMIN_DROP = f"-A {CHAIN} -p tcp -m tcp --dport {ADMIN_PORT} -j DROP"
+OTHER = "10.20.1.99"
+TENANT_RULES = [LOOPBACK, ACCEPT, DROP]
+ADMIN_RULES = [ADMIN_LOOPBACK, ADMIN_ACCEPT, ADMIN_DROP]
+
+
+class AdminPort(unittest.TestCase):
+    """With the admin pair, the chain holds the tenant's three rules and the admin's three."""
+
+    def test_a_fresh_table_gets_six_rules_in_order_and_the_jump_first(self) -> None:
+        run = Run(self)
+        run.put(input_rules=[F2B], chain=None)
+        done = run.run(*ADMIN_ARGS)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(run.table()["chain"], TENANT_RULES + ADMIN_RULES)
+        self.assertEqual(run.table()["input"], [JUMP, F2B])
+
+    def test_the_admin_rules_name_only_the_admin_port_and_the_tenant_rules_only_theirs(
+        self,
+    ) -> None:
+        run = Run(self)
+        self.assertEqual(run.run(*ADMIN_ARGS).returncode, 0)
+        tenant, admin = run.table()["chain"][:3], run.table()["chain"][3:]
+        for rule in tenant:
+            self.assertNotIn(f"--dport {ADMIN_PORT}", rule)
+        for rule in admin:
+            self.assertIn(f"--dport {ADMIN_PORT} ", rule + " ")
+            self.assertNotIn(f"--dport {PORT} ", rule + " ")
+
+    def test_only_the_admin_source_and_the_host_itself_are_accepted_on_the_admin_port(
+        self,
+    ) -> None:
+        run = Run(self)
+        self.assertEqual(run.run(*ADMIN_ARGS).returncode, 0)
+        accepted = [
+            rule
+            for rule in run.table()["chain"]
+            if rule.endswith("-j ACCEPT") and f"--dport {ADMIN_PORT} " in rule + " "
+        ]
+        sources = sorted(rule.split("-s ")[1].split("/")[0] for rule in accepted)
+        self.assertEqual(sources, sorted([HOST, ADMIN_SOURCE]))
+        self.assertNotIn(OTHER, " ".join(accepted))
+        self.assertEqual(run.table()["chain"][-1], ADMIN_DROP)
+
+    def test_the_restore_with_the_admin_pair_names_the_two_ports_and_no_other_chain(self) -> None:
+        text = program.restore_text(SOURCE, HOST, PORT, ADMIN)
+        self.assertEqual(text.splitlines()[3:-1], program.chain_lines(SOURCE, HOST, PORT, ADMIN))
+        self.assertEqual(len(text.splitlines()[3:-1]), 6)
+        self.assertNotIn("INPUT", text)
+
+    def test_a_stray_accept_on_the_admin_port_from_another_source_is_corrected(self) -> None:
+        run = Run(self)
+        stray = f"-A {CHAIN} -s {OTHER}/32 -p tcp -m tcp --dport {ADMIN_PORT} -j ACCEPT"
+        run.put(input_rules=[JUMP], chain=TENANT_RULES + [stray, ADMIN_DROP])
+        self.assertEqual(run.run(*ADMIN_ARGS).returncode, 0)
+        self.assertEqual(run.table()["chain"], TENANT_RULES + ADMIN_RULES)
+
+    def test_a_chain_with_the_admin_rules_is_left_alone_on_a_second_run(self) -> None:
+        run = Run(self)
+        run.put(input_rules=[JUMP], chain=TENANT_RULES + ADMIN_RULES)
+        self.assertEqual(run.run(*ADMIN_ARGS).returncode, 0)
+        self.assertEqual(run.writes(), [])
+
+    def test_turning_the_admin_pair_off_removes_its_rules_and_leaves_the_tenant_rules(
+        self,
+    ) -> None:
+        run = Run(self)
+        run.put(input_rules=[JUMP], chain=TENANT_RULES + ADMIN_RULES)
+        self.assertEqual(run.run().returncode, 0)
+        self.assertEqual(run.table()["chain"], TENANT_RULES)
+
+    def test_check_with_the_admin_pair_names_its_rules_as_missing_when_absent(self) -> None:
+        run = Run(self)
+        run.put(input_rules=[JUMP], chain=TENANT_RULES)
+        done = run.run("--check", *ADMIN_ARGS)
+        self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+        for rule in ADMIN_RULES:
+            self.assertIn(f"+ {' '.join(program.normal(rule))}", done.stdout)
+        self.assertEqual(run.writes(), [])
+
+    def test_check_without_the_admin_pair_names_its_rules_as_extra_when_present(self) -> None:
+        run = Run(self)
+        run.put(input_rules=[JUMP], chain=TENANT_RULES + ADMIN_RULES)
+        done = run.run("--check")
+        self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+        self.assertIn(f"- {' '.join(program.normal(ADMIN_ACCEPT))}", done.stdout)
+        self.assertEqual(run.writes(), [])
+
+    def test_check_is_clean_when_the_admin_rules_are_right(self) -> None:
+        run = Run(self)
+        run.put(input_rules=[JUMP], chain=TENANT_RULES + ADMIN_RULES)
+        self.assertEqual(run.run("--check", *ADMIN_ARGS).returncode, 0)
+
+    def test_an_admin_rule_out_of_order_is_a_difference(self) -> None:
+        run = Run(self)
+        run.put(input_rules=[JUMP], chain=TENANT_RULES + [ADMIN_DROP, ADMIN_ACCEPT, ADMIN_LOOPBACK])
+        done = run.run("--check", *ADMIN_ARGS)
+        self.assertEqual(done.returncode, 3)
+        self.assertIn("not in order", done.stdout)
+
+    def test_a_refused_admin_argument_stops_before_any_tool_is_called(self) -> None:
+        cases = {
+            "source without port": ("--admin-source", ADMIN_SOURCE),
+            "port without source": ("--admin-port", ADMIN_PORT),
+            "source that is not one address": ("--admin-source", "10.20.1.0/24", "--admin-port", ADMIN_PORT),
+            "source that is unspecified": ("--admin-source", "0.0.0.0", "--admin-port", ADMIN_PORT),  # noqa: S104
+            "port below 1024": ("--admin-source", ADMIN_SOURCE, "--admin-port", "22"),
+            "port above 65535": ("--admin-source", ADMIN_SOURCE, "--admin-port", "65536"),
+            "port that is the tenant port": ("--admin-source", ADMIN_SOURCE, "--admin-port", PORT),
+            "source that is the tenant client": ("--admin-source", SOURCE, "--admin-port", ADMIN_PORT),
+        }  # fmt: skip
+        for name, extra in cases.items():
+            with self.subTest(name):
+                run = Run(self)
+                done = run.run(*extra)
+                self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+                self.assertEqual(run.calls(), [])
+
+
 if __name__ == "__main__":
     unittest.main()

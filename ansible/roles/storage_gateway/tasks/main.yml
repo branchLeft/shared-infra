@@ -40,6 +40,57 @@
     quiet: true
     fail_msg: storage_gateway_max_concurrent_uploads must be a whole number from 1 to 32.
 
+# --- The admin listener's inputs. Off unless the controller's key is given with exactly one of the
+# erasure job's key or the caller-absent switch. Every check is on the inputs alone and runs before
+# any change; no message names a key (ANS-16).
+- name: Refuse an admin key that is not a base64 Ed25519 public key, or a switch that is not a boolean
+  ansible.builtin.assert:
+    that:
+      - storage_gateway_admin_controller_public_key is string
+      - storage_gateway_admin_erasure_public_key is string
+      - storage_gateway_admin_erasure_caller_absent is boolean
+      - storage_gateway_admin_controller_public_key | length == 0 or storage_gateway_admin_controller_public_key is match(storage_gateway_admin_key_pattern)
+      - storage_gateway_admin_erasure_public_key | length == 0 or storage_gateway_admin_erasure_public_key is match(storage_gateway_admin_key_pattern)
+    quiet: true
+    fail_msg: >-
+      storage_gateway_admin_controller_public_key and storage_gateway_admin_erasure_public_key must each be
+      empty or 44 base64 characters for 32 bytes, and storage_gateway_admin_erasure_caller_absent a boolean.
+
+- name: Refuse the erasure key or the caller-absent switch without the controller key
+  ansible.builtin.assert:
+    that:
+      - storage_gateway_admin_controller_public_key | length > 0 or (storage_gateway_admin_erasure_public_key | length == 0 and not storage_gateway_admin_erasure_caller_absent | bool)
+    quiet: true
+    fail_msg: The admin listener needs the controller's public key; the erasure key or the caller-absent switch is given without it.
+
+- name: Refuse a controller key given with neither the erasure key nor the caller-absent switch
+  ansible.builtin.assert:
+    that:
+      - storage_gateway_admin_controller_public_key | length == 0 or storage_gateway_admin_erasure_public_key | length > 0 or storage_gateway_admin_erasure_caller_absent | bool
+    quiet: true
+    fail_msg: The controller's public key is given without the erasure job's key or the caller-absent switch; the admin listener needs exactly one of them.
+
+- name: Refuse the erasure key given together with the caller-absent switch
+  ansible.builtin.assert:
+    that:
+      - not (storage_gateway_admin_erasure_public_key | length > 0 and storage_gateway_admin_erasure_caller_absent | bool)
+    quiet: true
+    fail_msg: The erasure job's key and the caller-absent switch are both given; give exactly one.
+
+- name: Refuse the two admin callers' keys being equal
+  ansible.builtin.assert:
+    that:
+      - storage_gateway_admin_controller_public_key | length == 0 or storage_gateway_admin_erasure_public_key | length == 0 or storage_gateway_admin_controller_public_key != storage_gateway_admin_erasure_public_key
+    quiet: true
+    fail_msg: The controller's and the erasure job's public keys are equal; each caller holds its own key.
+
+# The admin listener is served only when the inputs above say so. Computed once, after the refusals.
+- name: Note whether the admin listener is served
+  ansible.builtin.set_fact:
+    storage_gateway_admin_on: >-
+      {{ storage_gateway_admin_controller_public_key | length > 0
+      and (storage_gateway_admin_erasure_public_key | length > 0 or storage_gateway_admin_erasure_caller_absent | bool) }}
+
 # --- The host's own private address. The play may run with gather_facts off (the pulled playbooks
 # do), so the role asks for the network facts itself, as node_exporter does. The result lists this
 # host's addresses, so no_log (ANS-16).
@@ -274,6 +325,53 @@
     group: root
     mode: '0644'
   when: storage_gateway_account_present
+  notify: Restart the storage gateway
+
+# --- The admin callers' keys file and its digest. The text is built once, as JSON, and the digest is
+# taken of that same text, so `copy` writes exactly the bytes the digest names (no trailing line
+# break is added to either). Both are public keys, and the file is root's and read-only to all.
+- name: Build the admin callers' keys file text from the public keys given
+  ansible.builtin.set_fact:
+    storage_gateway_admin_callers_text: "{{ ({'provisioning-controller': storage_gateway_admin_controller_public_key} | combine({'erasure-job': storage_gateway_admin_erasure_public_key}) if not (storage_gateway_admin_erasure_caller_absent | bool) else {'provisioning-controller': storage_gateway_admin_controller_public_key}) | to_json(sort_keys=true) }}"
+
+- name: Take the digest of the admin callers' keys file text
+  ansible.builtin.set_fact:
+    storage_gateway_admin_callers_digest: '{{ storage_gateway_admin_callers_text | hash(''sha256'') }}'
+
+- name: Write the admin callers' keys file
+  ansible.builtin.copy:
+    content: '{{ storage_gateway_admin_callers_text }}'
+    dest: '{{ storage_gateway_admin_keys_file }}'
+    owner: root
+    group: root
+    mode: '0444'
+  when:
+    - storage_gateway_admin_on | bool
+    - storage_gateway_account_present
+  notify: Restart the storage gateway
+
+- name: Write its SHA-256 digest beside the admin callers' keys file
+  ansible.builtin.copy:
+    content: '{{ storage_gateway_admin_callers_digest }}'
+    dest: '{{ storage_gateway_admin_digest_file }}'
+    owner: root
+    group: root
+    mode: '0444'
+  when:
+    - storage_gateway_admin_on | bool
+    - storage_gateway_account_present
+  notify: Restart the storage gateway
+
+# With the listener off, neither file is left in effect: the gateway reads neither, and neither is
+# on the host.
+- name: Remove the admin callers' keys file and its digest when the admin listener is off
+  ansible.builtin.file:
+    path: '{{ item }}'
+    state: absent
+  loop:
+    - '{{ storage_gateway_admin_keys_file }}'
+    - '{{ storage_gateway_admin_digest_file }}'
+  when: not (storage_gateway_admin_on | bool)
   notify: Restart the storage gateway
 
 # --- The units and the probe, static files.
