@@ -1,18 +1,20 @@
 """The trial broker network: only the trial worker reaches it, and one rule keeps it there.
 
 Four holds, each a test class below:
-  (a) no unit, drop-in, compose file or template under ansible/ names the trial network, except the
-      trial worker's unit and this role, which make it;
+  (a) no file a host runs, under ansible/ or hetzner/ (links followed, each file once), spells the
+      trial network, its bridge, subnet or gateway, or joins the worker's namespace, except the allowed
+      mentions listed in allowed_mention();
   (c) the rule drops exactly the gateway's port from every interface but the bridge;
   (d) the tunnel's unit requires and follows the rule unit, through a drop-in written only when set.
 The network name itself is pinned equal to control_plane's worker by that role's own tests.
 
-Sabotage: a second file naming the network turns (a) red; a rule that accepts from every interface
-turns (c) red. Both were run red and then green, as recorded in the change's description.
+Sabotage: the network added to hetzner/control-plane/stack/compose.yml turns (a) red, naming that file.
 """
 
 from __future__ import annotations
 
+import os
+import re
 import unittest
 from pathlib import Path
 from typing import Any
@@ -29,9 +31,35 @@ DROPIN = ROLE / "files" / "trial-broker.conf"
 RULE_TEMPLATE = ROLE / "templates" / "trial-broker.nft.j2"
 MAIN_TASKS = ROLE / "tasks" / "main.yml"
 TRIAL_TASKS = ROLE / "tasks" / "_trial_broker.yml"
-SKIPPED_DIRS = frozenset({".git", "__pycache__", ".venv", "node_modules"})
-SCANNED_SUFFIXES = frozenset({".service", ".timer", ".conf", ".j2", ".nft", ".yml", ".yaml"})
+SKIPPED_DIRS = frozenset({".git", "__pycache__", ".venv", "node_modules", "tests"})
+# Stated rule: test code (any directory named tests) and Markdown prose are not run by a host, so they
+# are not scanned. Every other file under the two roots is, whatever its kind: a Compose file, unit,
+# drop-in, template, program or variables file, through links and not counted twice.
+SKIPPED_SUFFIXES = frozenset({".md"})
+REPO = ROLE.parents[2]
+SCAN_ROOTS = (REPO / "ansible", REPO / "hetzner")
+REQUIRED_SCANNED = (
+    REPO / "hetzner" / "control-plane" / "stack" / "compose.yml",
+    REPO / "ansible" / "roles" / "control_plane" / "files" / "branchleft-demo-lifecycle.service",
+)
+OPS1_VARS = REPO / "ansible" / "owner_vars" / "ops1.yml"
+# The only lines outside the role that may spell the gateway: ops1's two values.
+OPS1_ALLOWED_LINES = frozenset(
+    {
+        "broker_tunnel_client_container_bind_address: '172.31.250.1'",
+        "demo_lifecycle_broker_url: 'http://172.31.250.1:18090'",
+    }
+)
 NETWORK_VAR = "broker_tunnel_client_trial_network"
+NETWORK = "branchleft-trial-broker"
+WORKER = "branchleft-demo-lifecycle"
+TOKENS = (
+    NETWORK,
+    "br-trialbk",
+    "172.31.250.",
+    "broker_tunnel_client_trial_",
+)
+JOIN_WORKER = re.compile(r"container:\s*['\"]?" + WORKER + r"\b")
 
 
 def role_vars() -> dict[str, Any]:
@@ -61,16 +89,59 @@ def render_rule() -> str:
 
 
 def scanned_files() -> list[Path]:
-    """Every file under ansible/ that is a unit, drop-in, compose file or template."""
+    """Every file under ansible/ and hetzner/ that a host can run, each once, through links.
+
+    Walks with links followed; a directory reached a second time (by its real path) is not walked again,
+    and a file is counted once by its real path, so a symlink into another root cannot grow the list.
+    """
+    seen_dirs: set[Path] = set()
+    seen_files: set[Path] = set()
     found: list[Path] = []
-    for path in ANSIBLE.rglob("*"):
-        if any(part in SKIPPED_DIRS for part in path.parts):
-            continue
-        if not path.is_file():
-            continue
-        if path.suffix in SCANNED_SUFFIXES or path.name.startswith("compose"):
-            found.append(path)
-    return found
+    for root in SCAN_ROOTS:
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=True):
+            real_dir = Path(dirpath).resolve()
+            if real_dir in seen_dirs:
+                dirnames[:] = []
+                continue
+            seen_dirs.add(real_dir)
+            dirnames[:] = [name for name in dirnames if name not in SKIPPED_DIRS]
+            for name in filenames:
+                if Path(name).suffix in SKIPPED_SUFFIXES:
+                    continue
+                real_file = (Path(dirpath) / name).resolve()
+                if real_file in seen_files or not real_file.is_file():
+                    continue
+                seen_files.add(real_file)
+                found.append(real_file)
+    return sorted(found)
+
+
+def allowed_mention(path: Path, line: str, token: str) -> bool:
+    """Whether a line may spell this token. The only allowed mentions, listed:
+    - the broker_tunnel_client role's own files (it makes the network, its bridge, subnet and gateway);
+    - the trial worker's unit, for the network's name only (it joins the network);
+    - ops1's two values, which are the gateway's address and nothing else.
+    """
+    if ROLE.resolve() in path.parents:
+        return True
+    if path == (REPO / "ansible" / "roles" / "control_plane" / "files" / "branchleft-demo-lifecycle.service"):
+        return token == NETWORK
+    if path == OPS1_VARS.resolve():
+        return token == "172.31.250." and line.strip() in OPS1_ALLOWED_LINES
+    return False
+
+
+def mentions(path: Path, text: str) -> list[str]:
+    """Every line of one file that names the network or joins the worker, outside the allowed mentions."""
+    hits: list[str] = []
+    for number, line in enumerate(text.splitlines(), start=1):
+        where = f"{path.relative_to(REPO)}:{number}"
+        if JOIN_WORKER.search(line):
+            hits.append(f"{where} joins the trial worker's network namespace")
+        for token in TOKENS:
+            if token in line and not allowed_mention(path, line, token):
+                hits.append(f"{where} spells {token!r}")
+    return hits
 
 
 def tasks_of(path: Path) -> list[dict[str, Any]]:
@@ -79,28 +150,59 @@ def tasks_of(path: Path) -> list[dict[str, Any]]:
 
 
 class NothingElseNamesTheNetworkTests(unittest.TestCase):
-    """(a) only the trial worker's unit and this role name the trial network."""
+    """(a) only the trial worker's unit and this role name the network, its bridge, subnet and gateway."""
 
-    def test_no_other_unit_drop_in_compose_file_or_template_names_it(self) -> None:
-        network = str(role_vars()[NETWORK_VAR])
-        allowed = {TRIAL_WORKER_UNIT.resolve()}
-        offenders: list[str] = []
+    def test_no_file_a_host_runs_spells_the_network_outside_the_allowed_mentions(self) -> None:
+        found: list[str] = []
         for path in scanned_files():
-            resolved = path.resolve()
-            if resolved in allowed or ROLE.resolve() in resolved.parents:
-                continue
-            if network in path.read_text(encoding="utf-8", errors="replace"):
-                offenders.append(str(path.relative_to(ANSIBLE)))
+            found.extend(mentions(path, path.read_text(encoding="utf-8", errors="replace")))
         self.assertEqual(
-            offenders,
+            found,
             [],
-            "a unit, drop-in, compose file or template outside the trial worker and "
-            f"broker_tunnel_client names the trial network {network}: it would join that network",
+            "a file a host runs names or joins the trial network outside the allowed mentions "
+            "(broker_tunnel_client, the worker's unit for its name, ops1's two gateway lines): "
+            + "; ".join(found),
         )
+
+    def test_the_scan_reaches_the_control_plane_and_nextcloud_stacks_and_programs(self) -> None:
+        scanned = set(scanned_files())
+        for required in REQUIRED_SCANNED:
+            self.assertIn(
+                required.resolve(),
+                scanned,
+                f"the scan does not include {required.relative_to(REPO)}: it would not see the file",
+            )
+        self.assertIn((REPO / "hetzner" / "nextcloud1" / "stack" / "compose.yml").resolve(), scanned)
+        self.assertTrue(
+            any(path.suffix == ".py" and REPO / "hetzner" in path.parents for path in scanned),
+            "the scan reaches no Python program under hetzner/",
+        )
+
+    def test_the_scan_counts_each_file_once(self) -> None:
+        scanned = scanned_files()
+        self.assertEqual(len(scanned), len(set(scanned)))
+
+    def test_a_spelling_that_is_not_the_literal_name_is_caught(self) -> None:
+        other = REPO / "hetzner" / "control-plane" / "stack" / "compose.yml"
+        cases = {
+            "the role variable": "    networks: [\"{{ broker_tunnel_client_trial_network }}\"]\n",
+            "the bridge name": "    driver_opts: {bridge: br-trialbk}\n",
+            "the gateway": "    ipv4: 172.31.250.1\n",
+            "the subnet": "  - subnet: 172.31.250.0/29\n",
+            "the worker's namespace": "    network_mode: container:branchleft-demo-lifecycle\n",
+            "the worker's namespace by flag": "    --network container:branchleft-demo-lifecycle \\\n",
+        }
+        for name, text in cases.items():
+            with self.subTest(spelling=name):
+                self.assertTrue(mentions(other, text), f"{name} is not caught")
+
+    def test_ops1_may_hold_the_gateway_on_its_two_lines_only(self) -> None:
+        self.assertEqual(mentions(OPS1_VARS.resolve(), "demo_lifecycle_broker_url: 'http://172.31.250.1:18090'\n"), [])
+        self.assertTrue(mentions(OPS1_VARS.resolve(), "other_key: '172.31.250.1'\n"))
 
     def test_the_worker_is_the_one_unit_that_joins_it(self) -> None:
         network = str(role_vars()[NETWORK_VAR])
-        text = TRIAL_WORKER_UNIT.read_text(encoding="utf-8")
+        text = (REPO / "ansible" / "roles" / "control_plane" / "files" / "branchleft-demo-lifecycle.service").read_text(encoding="utf-8")
         self.assertIn(f"--network {network}", text)
 
 
@@ -156,6 +258,11 @@ class TunnelRequiresRuleTests(unittest.TestCase):
         text = DROPIN.read_text(encoding="utf-8")
         self.assertIn(f"Requires={self.rule_unit}", text.splitlines())
         self.assertIn(f"After={self.rule_unit}", text.splitlines())
+
+    def test_the_drop_in_orders_the_tunnel_after_docker_so_the_network_address_exists(self) -> None:
+        lines = DROPIN.read_text(encoding="utf-8").splitlines()
+        self.assertIn("After=docker.service", lines)
+        self.assertIn("Wants=docker.service", lines)
 
     def test_the_drop_in_is_the_tunnel_units_own(self) -> None:
         self.assertEqual(
