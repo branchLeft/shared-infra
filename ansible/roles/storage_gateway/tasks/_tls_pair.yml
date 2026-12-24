@@ -158,6 +158,14 @@
       - 'CA:TRUE'
       - 'pathlen:0'
     basic_constraints_critical: true
+    # Clients add this authority to the public ones, so it vouches for the gateway's addresses and
+    # for nothing else: its key cannot stand in for any other host a client calls. An entry limits
+    # only names of its own kind, so one DNS name that nothing has is permitted to shut out all others.
+    name_constraints_permitted:
+      - 'IP:{{ storage_gateway_private_address }}/32'
+      - 'IP:127.0.3.202/32'
+      - 'DNS:storage-gateway-ca.invalid'
+    name_constraints_critical: true
     use_common_name_for_san: false
   register: storage_gateway_tls_ca_csr
   changed_when: false

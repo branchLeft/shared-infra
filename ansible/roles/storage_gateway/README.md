@@ -170,6 +170,10 @@ small certificate authority.
 - The authority is in `/etc/branchleft/storage-gateway-ca`, root's and closed to everyone else
   (`0700`). Its key `ca.key` is root's and `0400`. Its certificate `ca.crt` is public, `0444`, valid
   3650 days, and only signs certificates.
+- The authority carries a critical name constraint: it vouches for the host's private address and
+  `127.0.3.202` only. Clients add it to the public authorities, so without the constraint its key
+  could stand in for any host they call. It also permits one DNS name that nothing has,
+  `storage-gateway-ca.invalid`: a constraint on addresses alone leaves every DNS name open.
 - The server key is `/etc/branchleft/storage-gateway-keys/tls.key`, owned by the account, `0400`.
   The server certificate `tls.crt` is signed by the authority, names the host's private address and `127.0.3.202` (for a caller that arrives
   through a tunnel) in its subject alternative name, is not a CA, and is valid 825 days. The directory is root's,
@@ -190,6 +194,10 @@ Renewal happens only on a delivery run.
 - A lost or leaked `ca.key`: remove `ca.key`, `ca.crt`, `tls.key` and `tls.crt` and run the delivery.
   Everything is new, and the clients need the new `ca.crt`. With `ca.crt` there and `ca.key` gone,
   the run stops with `storage_gateway[ca-key-lost]`.
+- Replacing the authority restarts no client: a site keeps the `ca.crt` it started with, so its
+  uploads fail until that site is restarted.
+- A new private address is not in the constraint. Remove `ca.crt` and `tls.crt`, run the delivery,
+  give the clients the new `ca.crt` and restart each one.
 
 ## The outside-reachability and health probe
 
