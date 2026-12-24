@@ -79,7 +79,12 @@ address, and this role makes the network a container needs to reach it:
 - The bind address must equal the gateway; the role refuses any other value before it writes.
 - The tunnel's drop-in makes the tunnel fail to start without the rule (fail closed: no rule, no
   second listener).
-- `nftables.service` is masked, as `edge_firewall` masks it: its stop is `nft flush ruleset`.
+- `nftables.service` never runs here. Its start would load `/etc/nftables.conf` (which begins with
+  `flush ruleset`) and its stop flushes every table, Docker's included. This role's drop-in,
+  `/etc/systemd/system/nftables.service.d/branchleft-never-runs.conf`, replaces its start with one that does
+  nothing, leaves it no stop or reload, and requires `/etc/branchleft/nftables-never-runs`, which nothing creates.
+  It is written and read by systemd before `nftables` is installed. A symlink mask is not used: the
+  plan's path check allows one role per path, and `edge_firewall` owns that path on its own host.
 - The role installs `nftables`. The network is read and made with `docker network inspect` and
   `docker network create` as argv, as the other roles run docker; no Docker library is needed on the
   host. Docker itself is `host_baseline`'s, unpinned, from Docker's stable channel.
@@ -165,9 +170,9 @@ With the container bind address set, it also writes these, and only then:
 | `/etc/branchleft/broker-tunnel/trial-broker.nft`                           | root  | `0600`              | The rule file                      |
 | `/etc/systemd/system/branchleft-trial-broker-rule.service`                 | root  | `0644`              | The rule unit, enabled and started |
 | `/etc/systemd/system/branchleft-broker-tunnel.service.d/trial-broker.conf` | root  | `0644`              | The drop-in                        |
-| `/etc/systemd/system/nftables.service`                                     | root  | link to `/dev/null` | The mask                           |
+| `/etc/systemd/system/nftables.service.d/branchleft-never-runs.conf`        | root  | `0644`              | Keeps nftables.service from running |
 
-It also creates the Docker network `branchleft-trial-broker` (unless it exists and matches), and installs `nftables`.
+It also creates the Docker network `branchleft-trial-broker` (unless it exists and matches), and installs `nftables` behind that drop-in.
 
 ## How to test it
 

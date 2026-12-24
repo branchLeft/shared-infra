@@ -391,5 +391,91 @@ class DockerCliTests(unittest.TestCase):
         self.assertIn("com.docker.network.bridge.name={{ broker_tunnel_client_trial_bridge }}", argv)
 
 
+NEVER_DROPIN = ROLE / "files" / "branchleft-never-runs.conf"
+NEVER_DIR_TASK = "Make the nftables unit's drop-in directory"
+NEVER_COPY_TASK = "Install the drop-in that keeps nftables.service from ever loading its ruleset"
+NEVER_RELOAD_TASK = "Make systemd read the nftables drop-in before the package is installed"
+INSTALL_TASK = "Install nftables"
+
+
+def unit_settings(text: str) -> dict[str, list[str]]:
+    """Each directive of a unit file, in order, by its name."""
+    settings: dict[str, list[str]] = {}
+    for line in text.splitlines():
+        if line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        settings.setdefault(key, []).append(value)
+    return settings
+
+
+class NeverRunsDropInTests(unittest.TestCase):
+    """nftables.service is held by this role's drop-in: its condition is unmet and no command of its own is left."""
+
+    def setUp(self) -> None:
+        self.settings = unit_settings(NEVER_DROPIN.read_text(encoding="utf-8"))
+        self.never = str(role_vars()["broker_tunnel_client_nftables_never_path"])
+
+    def test_the_units_own_commands_are_replaced(self) -> None:
+        # Start keeps one command that does nothing: a oneshot unit with no start and no stop is not loaded.
+        wanted = {"ExecStart": ["", "/bin/true"], "ExecStop": [""], "ExecReload": [""]}
+        for directive, expected in wanted.items():
+            with self.subTest(directive=directive):
+                values = self.settings.get(directive, [])
+                self.assertEqual(
+                    values,
+                    expected,
+                    f"{directive} is set to {values!r} in the drop-in: nftables.service would run it, "
+                    "and its stop flushes every table",
+                )
+
+    def test_the_condition_names_the_path_the_role_declares(self) -> None:
+        self.assertEqual(self.settings.get("ConditionPathExists"), [self.never])
+
+    def test_nothing_else_creates_or_names_that_path(self) -> None:
+        for path in scanned_files():
+            if ROLE.resolve() in path.parents:
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            self.assertNotIn(self.never, text, f"{path.relative_to(REPO)} names {self.never}: something could create it")
+
+    def test_the_drop_in_is_the_nftables_units_own_path(self) -> None:
+        self.assertEqual(
+            role_vars()["broker_tunnel_client_nftables_dropin_file"],
+            "/etc/systemd/system/nftables.service.d/branchleft-never-runs.conf",
+        )
+
+    def test_no_symlink_mask_is_written(self) -> None:
+        for task in tasks_of(TRIAL_TASKS):
+            file_args = task.get("ansible.builtin.file", {})
+            self.assertNotEqual(file_args.get("src"), "/dev/null", f"{task.get('name')} writes a mask")
+
+
+class NftablesOrderTests(unittest.TestCase):
+    """The drop-in is written and read by systemd before the package is installed."""
+
+    def test_the_drop_in_is_written_and_reloaded_before_the_install(self) -> None:
+        sequence = main_sequence()
+        copy = position(sequence, NEVER_COPY_TASK)
+        reload = position(sequence, NEVER_RELOAD_TASK)
+        install = position(sequence, INSTALL_TASK)
+        self.assertLess(
+            copy,
+            reload,
+            "the nftables drop-in is read by systemd only after it is written: the reload runs too early",
+        )
+        self.assertLess(
+            reload,
+            install,
+            "nftables is installed before systemd reads its drop-in: the package's start would run "
+            "nftables.service with its ruleset",
+        )
+
+    def test_the_reload_is_a_direct_task_not_a_handler(self) -> None:
+        task = next(t for t in tasks_of(TRIAL_TASKS) if t.get("name") == NEVER_RELOAD_TASK)
+        self.assertNotIn("notify", task)
+        self.assertEqual(task["ansible.builtin.systemd_service"], {"daemon_reload": True})
+
+
 if __name__ == "__main__":
     unittest.main()

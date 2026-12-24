@@ -121,7 +121,7 @@
             is match('^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43} ops1-broker-tunnel\\Z')
 
     # The scenario sets no container bind address, so nothing of the trial broker network is written:
-    # no rule file, no rule unit, no drop-in and no nftables mask. Its presence (the network and the
+    # no rule file, no rule unit, no tunnel drop-in and no nftables drop-in. Its presence (the network and the
     # table) needs a Docker daemon and a netfilter kernel this container does not have; CI holds that.
     - name: Look for the trial broker files, which an unset bind address must not write
       ansible.builtin.stat:
@@ -131,7 +131,7 @@
         - /etc/branchleft/broker-tunnel/trial-broker.nft
         - /etc/systemd/system/branchleft-trial-broker-rule.service
         - /etc/systemd/system/branchleft-broker-tunnel.service.d/trial-broker.conf
-        - /etc/systemd/system/nftables.service
+        - /etc/systemd/system/nftables.service.d/branchleft-never-runs.conf
       register: broker_tunnel_client_trial_files
 
     - name: Assert the trial broker files are absent while the bind address is unset
