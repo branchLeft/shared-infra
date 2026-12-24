@@ -358,10 +358,10 @@ control_plane_lifecycle_principals:
     name: demo-lifecycle
     id: 10102
 
-# The worker's directories and files. The signing key is put in the configuration directory by the
-# work that opens the tunnel to the broker, which makes it owned by the worker's uid; this role only
-# reads whether it is there and never makes or changes it. The estate file and the environment file
-# are this role's, and the two secret copies below are this role's too.
+# The worker's directories and files. The signing key is made in the configuration directory by this
+# role, once, while control_plane_lifecycle_own_key_enabled is on; its bytes are never changed. The
+# estate file and the environment file are this role's, and the two secret copies below are this
+# role's too.
 control_plane_lifecycle_config_dir: /etc/branchleft/demo-lifecycle
 control_plane_lifecycle_env_file: '{{ control_plane_lifecycle_config_dir }}/lifecycle.env'
 control_plane_lifecycle_estate_file: '{{ control_plane_lifecycle_config_dir }}/estate.json'
