@@ -439,6 +439,7 @@ wrong source. To add a secret option, add its row here.
 | `monitoring_stack`             | `monitoring_stack_grafana_admin_password`              | host_inputs: edge1        |
 | `monitoring_stack`             | `monitoring_stack_healthchecks_ping_url`               | host_inputs: edge1        |
 | `monitoring_stack`             | `monitoring_stack_mailhost_ping_url`                   | host_inputs: edge1        |
+| `monitoring_stack`             | `monitoring_stack_mail_heartbeat_address`              | host_inputs: edge1        |
 | `monitoring_stack`             | `monitoring_stack_smtp_password`                       | host_inputs: edge1        |
 | `monitoring_stack`             | `monitoring_stack_smtp_username`                       | host_inputs: edge1        |
 | `monitoring_stack`             | `monitoring_stack_snds_data_url`                       | host_inputs: edge1        |
