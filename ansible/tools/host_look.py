@@ -1020,6 +1020,16 @@ EDGE_CADDY_CONTAINER: Final = "edge-caddy-1"
 EDGE_CADDY_DIR: Final = "/opt/branchleft/edge/caddy"
 EDGE_CADDY_MOUNT: Final = "/etc/caddy"
 EDGE_CADDY_FILE_IN_CONTAINER: Final = "/etc/caddy/Caddyfile"
+# The media site files the Caddyfile imports (`import /etc/caddy-media/*.caddy`). The container
+# mounts the host directory `EDGE_MEDIA_DIR` read-only there. An edge with no media has neither,
+# and that is the word `absent`, not an error.
+EDGE_MEDIA_IN_CONTAINER: Final = "/etc/caddy-media"
+EDGE_MEDIA_DIR: Final = "/etc/branchleft/edge-media"
+# Caddy's autosave of the last successful load, in the container's config volume. Caddy writes it
+# on each successful load unless `persist_config` is off, which neither Caddyfile sets. A reload
+# that yields an identical config writes nothing, so "no load after a change" cannot be told from
+# "a load that changed nothing": `caddy_loaded` is `yes` or `unknown`, never `no`.
+CADDY_AUTOSAVE_IN_CONTAINER: Final = "/config/caddy/autosave.json"
 PROC_ROOT: Final = "/proc"
 # The two fixed inspects of the caddy container: its state, image and mounts (the mount's source is
 # compared with `EDGE_CADDY_DIR` inside the template, so no path is printed), and its init pid.
@@ -1031,6 +1041,7 @@ CADDY_INSPECT_FORMAT: Final = (
     + EDGE_CADDY_DIR
     + '"}}expected{{else}}other{{end}}:{{if .RW}}rw{{else}}ro{{end}}{{end}}'
     '{{if eq .Destination "' + EDGE_CADDY_FILE_IN_CONTAINER + '"}} file-mount{{end}}{{end}}'
+    " started={{.State.StartedAt}}"
 )
 CADDY_PID_FORMAT: Final = "{{.State.Pid}}"
 CADDY_INSPECT_ARGV: Final = (
@@ -3295,6 +3306,12 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "caddy_running_sha256": _CADDY_DIGEST,
             "caddy_host_sha256": _CADDY_DIGEST,
             "caddy_running_matches_host": _enum("yes", "no", "unknown"),
+            "caddy_media_count": _INT,
+            "caddy_media_sha256": _CADDY_DIGEST,
+            "caddy_media_host_count": _INT,
+            "caddy_media_host_sha256": _CADDY_DIGEST,
+            "caddy_media_matches_host": _enum("yes", "no", "unknown"),
+            "caddy_loaded": _enum("yes", "no", "unknown"),
         }
     ),
     "file-stat": _schema(
@@ -4666,15 +4683,102 @@ def _caddyfile_digest(path: str) -> str:
         return "unreadable"
 
 
+_STARTED: Final = re.compile(r" started=(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?Z")
+
+
+def _media_listing(directory: str) -> tuple[int, str, float | None]:
+    """The count of `*.caddy` files directly in `directory`, one digest over them, and the newest
+    change time among them. The digest is over each file in name order: its name, a NUL, its
+    length in decimal, a NUL, then its bytes. Never printed. A missing directory is `absent`; a
+    matched entry that is not a regular file is `none`; the others are `unreadable`/`too-large`."""
+    path = Path(directory)
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return 0, "absent", None
+    except OSError:
+        return 0, "unreadable", None
+    if not stat.S_ISDIR(info.st_mode):
+        return 0, "none", None
+    try:
+        entries = sorted(path.glob("*.caddy"), key=lambda entry: entry.name)
+    except OSError:
+        return 0, "unreadable", None
+    count = len(entries)
+    digest = hashlib.sha256()
+    newest: float | None = None
+    for entry in entries:
+        try:
+            info = entry.lstat()
+        except OSError:
+            return count, "unreadable", None
+        if not stat.S_ISREG(info.st_mode):
+            return count, "none", None
+        if info.st_size > FILE_LIMIT:
+            return count, "too-large", None
+        try:
+            data = entry.read_bytes()
+        except OSError:
+            return count, "unreadable", None
+        digest.update(entry.name.encode() + b"\0" + str(len(data)).encode() + b"\0" + data)
+        newest = info.st_ctime if newest is None else max(newest, info.st_ctime)
+    return count, digest.hexdigest(), newest
+
+
+def _ctime(path: str) -> float | None:
+    """The change time of one regular file, or None if it is not one."""
+    try:
+        info = Path(path).lstat()
+    except OSError:
+        return None
+    return info.st_ctime if stat.S_ISREG(info.st_mode) else None
+
+
+def _caddy_loaded(
+    pid: str,
+    state: str,
+    caddyfile_changed: float | None,
+    media: tuple[int, str, float | None],
+) -> str:
+    """`yes` when the later of the container's start and the autosave's write is after the last
+    change to the Caddyfile and to the media files; otherwise `unknown`. `no` is never printed: a
+    reload that yields an identical config writes nothing, so a load that did not happen cannot be
+    told from one that changed nothing. Any missing or unreadable input is `unknown`."""
+    _, media_digest, media_changed = media
+    if CADDY_PID.fullmatch(pid) is None or caddyfile_changed is None:
+        return "unknown"
+    if media_digest != "absent" and _SHA_HEX.fullmatch(media_digest) is None:
+        return "unknown"
+    loads: list[float] = []
+    start = _STARTED.search(state)
+    if start is not None:
+        base = datetime.strptime(start.group(1), "%Y-%m-%dT%H:%M:%S").replace(tzinfo=UTC)
+        loads.append(base.timestamp() + (float(f"0{start.group(2)}") if start.group(2) else 0.0))
+    try:
+        autosave = Path(f"{PROC_ROOT}/{pid}/root{CADDY_AUTOSAVE_IN_CONTAINER}").lstat()
+    except FileNotFoundError:
+        autosave = None
+    except OSError:
+        return "unknown"
+    if autosave is not None and stat.S_ISREG(autosave.st_mode):
+        loads.append(autosave.st_mtime)
+    if not loads:
+        return "unknown"
+    changed = caddyfile_changed if media_changed is None else max(caddyfile_changed, media_changed)
+    return "yes" if max(loads) > changed else "unknown"
+
+
 def _caddy_config(runner: Runner) -> Raw:
-    """`STATE`-line of the caddy container (or `absent`), then the digest of the Caddyfile its
-    running process sees through the container root, then the digest of the host's Caddyfile."""
+    """Six lines: the STATE-line of the caddy container (or `absent`); the digest of the Caddyfile
+    its running process sees through the container root; the digest of the host's Caddyfile; the
+    media files the container sees and the host's, each as `COUNT DIGEST`; then `caddy_loaded`."""
     host = _caddyfile_digest(f"{EDGE_CADDY_DIR}/Caddyfile")
+    host_media = _media_listing(EDGE_MEDIA_DIR)
     code, listing = runner(CADDY_PS_ARGV, STEP_SECONDS)
     if code != 0:
         return Raw(code)
     if EDGE_CADDY_CONTAINER not in {line.strip() for line in listing.splitlines()}:
-        return Raw(0, ("absent", "none", host))
+        return Raw(0, ("absent", "none", host, "0 none", _media_line(host_media), "unknown"))
     _, state = runner(CADDY_INSPECT_ARGV, STEP_SECONDS)
     _, pid = runner(CADDY_PID_ARGV, STEP_SECONDS)
     pid = pid.strip()
@@ -4683,7 +4787,28 @@ def _caddy_config(runner: Runner) -> Raw:
         if CADDY_PID.fullmatch(pid)
         else "none"
     )
-    return Raw(0, (state.strip(), running, host))
+    running_media = (
+        _media_listing(f"{PROC_ROOT}/{pid}/root{EDGE_MEDIA_IN_CONTAINER}")
+        if CADDY_PID.fullmatch(pid)
+        else (0, "none", None)
+    )
+    loaded = _caddy_loaded(pid, state, _ctime(f"{EDGE_CADDY_DIR}/Caddyfile"), running_media)
+    return Raw(
+        0,
+        (
+            state.strip(),
+            running,
+            host,
+            _media_line(running_media),
+            _media_line(host_media),
+            loaded,
+        ),
+    )
+
+
+def _media_line(listing: tuple[int, str, float | None]) -> str:
+    count, digest, _ = listing
+    return f"{count} {digest}"
 
 
 def _private_ipv4(text: str) -> bool:
@@ -7473,6 +7598,7 @@ def _tenant_ids(out: Out, raw: Raw) -> None:
 
 _CADDY_LINE: Final = re.compile(
     r"state=(\S+) image=(\S+)(?: mount=(expected|other):(rw|ro))?( file-mount)?"
+    r"(?: started=\S+)?"
 )
 
 
@@ -7503,6 +7629,27 @@ def fmt_caddy_config(out: Out, results: Sequence[Raw]) -> None:
     both = _SHA_HEX.fullmatch(running) is not None and _SHA_HEX.fullmatch(host) is not None
     same = "yes" if running == host else "no"
     out.put("caddy_running_matches_host", same if both else "unknown")
+    run_count, run_media = _split_media(raw.lines[3])
+    host_count, host_media = _split_media(raw.lines[4])
+    out.put("caddy_media_count", run_count)
+    out.put("caddy_media_sha256", run_media)
+    out.put("caddy_media_host_count", host_count)
+    out.put("caddy_media_host_sha256", host_media)
+    known = (run_media == "absent" or _SHA_HEX.fullmatch(run_media) is not None) and (
+        host_media == "absent" or _SHA_HEX.fullmatch(host_media) is not None
+    )
+    out.put(
+        "caddy_media_matches_host",
+        ("yes" if run_media == host_media else "no") if known else "unknown",
+    )
+    out.put("caddy_loaded", _pick(raw.lines[5], ("yes", "unknown"), "unknown"))
+
+
+def _split_media(line: str) -> tuple[str, str]:
+    """`COUNT DIGEST` as the check made it: a count of at most nine digits, and a digest word."""
+    count, _, word = line.partition(" ")
+    count = count if _INT.fullmatch(count) else "0"
+    return count, word if _CADDY_DIGEST.fullmatch(word) else "none"
 
 
 def _stat_word(name: str) -> str:

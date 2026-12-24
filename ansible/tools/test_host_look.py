@@ -8588,6 +8588,7 @@ class CaddyConfigTests(unittest.TestCase):
         self.patches = [
             mock.patch.object(look, "PROC_ROOT", str(root / "proc")),
             mock.patch.object(look, "EDGE_CADDY_DIR", str(host_dir)),
+            mock.patch.object(look, "EDGE_MEDIA_DIR", str(root / "host-media")),
         ]
         for patch in self.patches:
             patch.start()
@@ -8673,6 +8674,108 @@ class CaddyConfigTests(unittest.TestCase):
             look._assert_command(
                 (look.DOCKER, "inspect", "--format", "{{.Config.Env}}", look.EDGE_CADDY_CONTAINER)
             )
+
+    MEDIA_ONE = b"media one\n"
+    MEDIA_TWO = b"media two\n"
+
+    @staticmethod
+    def media_digest(files: dict[str, bytes]) -> str:
+        """The digest the check must print: each file in name order, as its name, a NUL, its
+        length in decimal, a NUL and its bytes."""
+        digest = hashlib.sha256()
+        for name in sorted(files):
+            data = files[name]
+            digest.update(name.encode() + b"\0" + str(len(data)).encode() + b"\0" + data)
+        return digest.hexdigest()
+
+    def put_media(self, container: dict[str, bytes], host: dict[str, bytes]) -> None:
+        """The media files the running container sees, and the host directory they come from."""
+        container_dir = Path(look.PROC_ROOT) / self.PID / "root" / "etc" / "caddy-media"
+        for directory, files in ((container_dir, container), (Path(look.EDGE_MEDIA_DIR), host)):
+            directory.mkdir(parents=True, exist_ok=True)
+            for name, data in files.items():
+                (directory / name).write_bytes(data)
+
+    def inspect_started(self, started: float) -> str:
+        stamp = datetime.fromtimestamp(started, UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        return f"{self.INSPECT} started={stamp}"
+
+    def write_autosave(self, when: float) -> None:
+        path = Path(look.PROC_ROOT) / self.PID / "root" / "config" / "caddy" / "autosave.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{}", encoding="utf-8")
+        os.utime(path, (when, when))
+
+    @staticmethod
+    def now() -> float:
+        return datetime.now(UTC).timestamp()
+
+    def test_the_media_count_and_one_digest_match_the_host(self) -> None:
+        files = {"a.caddy": self.MEDIA_ONE, "b.caddy": self.MEDIA_TWO}
+        self.put_media(files, files)
+        got, _, _ = self.look_at()
+        self.assertEqual("2", got["caddy_media_count"])
+        self.assertEqual(self.media_digest(files), got["caddy_media_sha256"])
+        self.assertEqual("2", got["caddy_media_host_count"])
+        self.assertEqual(self.media_digest(files), got["caddy_media_host_sha256"])
+        self.assertEqual("yes", got["caddy_media_matches_host"])
+
+    def test_a_renamed_file_changes_the_digest(self) -> None:
+        self.put_media({"b.caddy": self.MEDIA_ONE}, {"a.caddy": self.MEDIA_ONE})
+        got, _, _ = self.look_at()
+        self.assertNotEqual(got["caddy_media_sha256"], got["caddy_media_host_sha256"])
+        self.assertEqual("no", got["caddy_media_matches_host"])
+
+    def test_a_split_file_changes_the_digest(self) -> None:
+        self.put_media(
+            {"a.caddy": self.MEDIA_ONE, "b.caddy": self.MEDIA_TWO},
+            {"a.caddy": self.MEDIA_ONE + self.MEDIA_TWO},
+        )
+        got, _, _ = self.look_at()
+        self.assertNotEqual(got["caddy_media_sha256"], got["caddy_media_host_sha256"])
+        self.assertEqual("no", got["caddy_media_matches_host"])
+
+    def test_no_media_directory_is_the_word_absent(self) -> None:
+        got, _, _ = self.look_at()
+        self.assertEqual("absent", got["caddy_media_sha256"])
+        self.assertEqual("0", got["caddy_media_count"])
+        self.assertEqual("absent", got["caddy_media_host_sha256"])
+        self.assertEqual("yes", got["caddy_media_matches_host"])
+
+    def test_the_media_content_and_its_dates_are_never_printed(self) -> None:
+        planted = "PLANTED-MEDIA-CONTENT"
+        self.put_media({"a.caddy": planted.encode()}, {"a.caddy": planted.encode()})
+        self.write_autosave(self.now() + 3600)
+        _, text, _ = self.look_at(inspect=self.inspect_started(self.now() - 7200))
+        self.assertNotIn(planted, text)
+        self.assertIsNone(re.search(r"\d{4}-\d\d-\d\d", text))
+
+    def test_loaded_is_yes_when_the_container_started_after_every_change(self) -> None:
+        got, _, _ = self.look_at(inspect=self.inspect_started(self.now() + 3600))
+        self.assertEqual("yes", got["caddy_loaded"])
+
+    def test_loaded_is_yes_when_the_autosave_is_the_later_load(self) -> None:
+        self.write_autosave(self.now() + 3600)
+        got, _, _ = self.look_at(inspect=self.inspect_started(self.now() - 7200))
+        self.assertEqual("yes", got["caddy_loaded"])
+
+    def test_a_change_after_the_last_load_is_unknown_never_no(self) -> None:
+        self.write_autosave(self.now() - 3600)
+        got, _, _ = self.look_at(inspect=self.inspect_started(self.now() - 7200))
+        self.assertEqual("unknown", got["caddy_loaded"])
+
+    def test_a_media_file_newer_than_the_load_is_unknown(self) -> None:
+        self.put_media({"a.caddy": self.MEDIA_ONE}, {})
+        got, _, _ = self.look_at(inspect=self.inspect_started(self.now() - 7200))
+        self.assertEqual("unknown", got["caddy_loaded"])
+
+    def test_no_load_record_is_unknown(self) -> None:
+        got, _, _ = self.look_at(inspect=self.INSPECT)
+        self.assertEqual("unknown", got["caddy_loaded"])
+
+    def test_a_stopped_container_has_no_load_record(self) -> None:
+        got, _, _ = self.look_at(ps="", inspect="")
+        self.assertEqual("unknown", got["caddy_loaded"])
 
 
 class FileStatTests(unittest.TestCase):
