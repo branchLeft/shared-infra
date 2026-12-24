@@ -34,6 +34,7 @@ storage_gateway_unit_env_file: /etc/branchleft/storage-gateway/service.env
 storage_gateway_container_env_file: /etc/branchleft/storage-gateway/gateway.env
 storage_gateway_keys_dir: /etc/branchleft/storage-gateway-keys
 storage_gateway_state_dir: /var/lib/storage-gateway
+storage_gateway_registry_docker_config: /etc/branchleft/registry/docker
 storage_gateway_store_file: /var/lib/storage-gateway/credentials.db
 storage_gateway_switches_file: /var/lib/storage-gateway/write-switches.json
 storage_gateway_spool_dir: /var/lib/storage-gateway/spool

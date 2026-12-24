@@ -1,5 +1,5 @@
 ---
-# The picture reader (workspace#6095): a second container beside the gateway. When its switch is on
+# The picture reader: a second container beside the gateway. When its switch is on
 # it makes the reader's account and group, reserves the two child numbers, installs the mount of its
 # socket's folder and its unit, and holds the unit running. When the switch is off it removes every
 # one of them, so an off host has no container, no folder, no mount unit, no unit and no account of

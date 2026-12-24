@@ -1,4 +1,4 @@
-# The picture reader, run as a container by the storage_gateway role (workspace#6095). It opens
+# The picture reader, run as a container by the storage_gateway role. It opens
 # pictures for the gateway and can reach nothing: no network (--network none), a read-only root, no
 # secret, and an environment of its own settings alone (env -i clears the image's own variables).
 # Two users inside: the parent is root inside its container with three capabilities (SETUID, SETGID,
@@ -21,12 +21,12 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-Environment=DOCKER_CONFIG=/etc/branchleft/registry/docker
+Environment=DOCKER_CONFIG={{ storage_gateway_registry_docker_config }}
 ExecStartPre=-/usr/bin/docker rm --force picture-reader
 # The folder is emptied at each start: a leftover socket, or a directory where the socket goes, is
 # removed before the reader listens, so neither can stop it.
 ExecStartPre=-/usr/bin/find {{ storage_gateway_reader_socket_dir }} -mindepth 1 -delete
-ExecStart=/usr/bin/docker run --rm --name picture-reader --log-driver none --no-healthcheck --network none --read-only --user 0:{{ storage_gateway_reader_gid }} --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add KILL --security-opt no-new-privileges --memory {{ storage_gateway_reader_memory_mib }}m --memory-swap {{ storage_gateway_reader_memory_mib }}m --pids-limit {{ storage_gateway_reader_pids_limit }} --cpus {{ storage_gateway_reader_cpus }} --oom-score-adj={{ storage_gateway_reader_oom_score_adj }} --volume {{ storage_gateway_reader_socket_dir }}:{{ storage_gateway_reader_socket_dir }}:rw {{ storage_gateway_image }} sh -c 'umask 007 && exec /usr/bin/env -i PICTURE_READER_SOCKET={{ storage_gateway_reader_socket }} PICTURE_READER_CHILD_UIDS={{ storage_gateway_reader_child_uids | join(',') }} /usr/local/bin/node dist/reader/main.js'
+ExecStart=/usr/bin/docker run --rm --pull never --name picture-reader --log-driver none --no-healthcheck --network none --read-only --user 0:{{ storage_gateway_reader_gid }} --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add KILL --security-opt no-new-privileges --memory {{ storage_gateway_reader_memory_mib }}m --memory-swap {{ storage_gateway_reader_memory_mib }}m --pids-limit {{ storage_gateway_reader_pids_limit }} --cpus {{ storage_gateway_reader_cpus }} --oom-score-adj={{ storage_gateway_reader_oom_score_adj }} --volume {{ storage_gateway_reader_socket_dir }}:{{ storage_gateway_reader_socket_dir }}:rw {{ storage_gateway_image }} sh -c 'umask 007 && exec /usr/bin/env -i PICTURE_READER_SOCKET={{ storage_gateway_reader_socket }} PICTURE_READER_CHILD_UIDS={{ storage_gateway_reader_child_uids | join(',') }} /usr/local/bin/node dist/reader/main.js'
 ExecStop=/usr/bin/docker stop --time 20 picture-reader
 Restart=always
 RestartSec=15

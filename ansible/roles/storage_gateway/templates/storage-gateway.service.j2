@@ -31,7 +31,7 @@ RequiresMountsFor={{ storage_gateway_reader_socket_dir }}
 [Service]
 Type=simple
 EnvironmentFile=/etc/branchleft/storage-gateway/service.env
-Environment=DOCKER_CONFIG=/etc/branchleft/registry/docker
+Environment=DOCKER_CONFIG={{ storage_gateway_registry_docker_config }}
 ExecStartPre=-/usr/bin/docker rm --force storage-gateway
 ExecStart=/usr/bin/docker run --rm --name storage-gateway --network host --user ${STORAGE_GATEWAY_USER}{% if storage_gateway_picture_check | bool %} --group-add {{ storage_gateway_reader_gid }} --oom-score-adj={{ storage_gateway_gateway_oom_score_adj }}{% endif %} --read-only --memory {{ storage_gateway_memory_mib }}m --memory-swap {{ storage_gateway_memory_mib }}m --tmpfs /tmp:rw,noexec,nosuid,size=64m --cap-drop ALL --security-opt no-new-privileges --env-file /etc/branchleft/storage-gateway/gateway.env --volume /etc/branchleft/storage-gateway-keys:/etc/branchleft/storage-gateway-keys:ro --volume /var/lib/storage-gateway:/var/lib/storage-gateway:rw{% if storage_gateway_picture_check | bool %} --volume {{ storage_gateway_reader_socket_dir }}:{{ storage_gateway_reader_socket_dir }}:ro{% endif %} ${STORAGE_GATEWAY_IMAGE}
 ExecStop=/usr/bin/docker stop --time 45 storage-gateway
