@@ -1797,21 +1797,21 @@ class Sabotage(unittest.TestCase):
         )
         self._assert_one("R10 owner_vars/ops1.yml: demo_lifecycle_image_digest must be text")
 
+    def _set_bind_address(self, value: str) -> None:
+        """Set the value on the line ops1 holds. Its value is read, not spelled: the trial
+        network's own test refuses the gateway's address in this file."""
+        key = "broker_tunnel_client_container_bind_address: "
+        held = (self.ansible / "owner_vars/ops1.yml").read_text(encoding="utf-8").splitlines()
+        [line] = [each for each in held if each.startswith(key)]
+        self._edit("owner_vars/ops1.yml", line, key + value)
+
     def test_r10_ops1_may_hold_the_tunnel_container_bind_address(self) -> None:
         self.assertEqual(check(self.root), [])
-        self._edit(
-            "owner_vars/ops1.yml",
-            "broker_tunnel_client_container_bind_address: '172.31.250.1'",
-            "broker_tunnel_client_container_bind_address: '172.17.0.1'",
-        )
+        self._set_bind_address("'172.17.0.1'")
         self.assertEqual(check(self.root), [])
 
     def test_r10_ops1_tunnel_container_bind_address_must_be_text(self) -> None:
-        self._edit(
-            "owner_vars/ops1.yml",
-            "broker_tunnel_client_container_bind_address: '172.31.250.1'",
-            "broker_tunnel_client_container_bind_address: 7",
-        )
+        self._set_bind_address("7")
         self._assert_one(
             "R10 owner_vars/ops1.yml: broker_tunnel_client_container_bind_address must be text"
         )

@@ -169,7 +169,8 @@ class NothingElseNamesTheNetworkTests(unittest.TestCase):
             found,
             [],
             "a file a host runs names or joins the trial network outside the allowed mentions "
-            "(broker_tunnel_client, the worker's unit for its name, ops1's two gateway lines): "
+            "(broker_tunnel_client, the worker's unit for its name, ops1's two gateway lines, "
+            "the rule unit in the two unit lists): "
             + "; ".join(found),
         )
 
@@ -178,7 +179,7 @@ class NothingElseNamesTheNetworkTests(unittest.TestCase):
             path = listing.resolve()
             self.assertEqual(mentions(path, f"    {RULE_UNIT_LINE}\n"), [])
             self.assertNotEqual(mentions(path, f"    \"{NETWORK}\",\n"), [])
-            self.assertNotEqual(mentions(path, f"    {RULE_UNIT_LINE} br-trialbk\n"), [])
+            self.assertNotEqual(mentions(path, f"    {RULE_UNIT_LINE}  # x\n"), [])
 
     def test_the_scan_reaches_the_control_plane_and_nextcloud_stacks_and_programs(self) -> None:
         scanned = set(scanned_files())
