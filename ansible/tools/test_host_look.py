@@ -1599,6 +1599,9 @@ class FieldSabotageTests(unittest.TestCase):
                 # Reads the tenant descriptors and the ask endpoint's status, not planted text. Its
                 # no-name property is in TrialAndCertTests (the served name is never printed).
                 "edget-cert-check",
+                # Reads the controller's `current` link target, not planted text; its digest-only
+                # output is held to exact values by ControllerReleaseTests.
+                "controller-release",
             ):
                 self.assertTrue(any(plant in raw_text for plant in PLANTS), check)
 
@@ -2647,7 +2650,7 @@ NEW_FIELDS: dict[str, tuple[str, ...]] = {
         *SLOT_FIELDS,
     ),
     "containers": ("docker_server_major",),
-    "image-digests": ("image_1_revision", "image_2_revision"),
+    "image-digests": ("image_1_revision", "image_2_revision", "demo_edge_image"),
     "etc-branchleft": (
         "tenant_scrape_up_db_t1",
         "tenant_scrape_up_app_t1",
@@ -8468,23 +8471,42 @@ class ApprovalSigningKeyTests(unittest.TestCase):
     class OneFile(look.Files):
         """A Files whose two named reads are the given states and texts, and nothing else."""
 
-        def __init__(self, state: str, text: str, broker: tuple[str, str] = ("absent", "")) -> None:
+        def __init__(
+            self,
+            state: str,
+            text: str,
+            broker: tuple[str, str] = ("absent", ""),
+            image: look.Raw | None = None,
+        ) -> None:
             self.state = state
             self.text = text
             self.broker = broker
+            self.image = image or look.Raw(1)
 
         def fact(self, name: str) -> look.Raw:
             if name == "broker-request-public":
                 return look.Raw(0, self.broker)
             return look.Raw(0, (self.state, self.text))
 
+        def public_key_file(self, path: str) -> look.Raw:
+            return self.image
+
     def run_with(
-        self, state: str, text: str, broker: tuple[str, str] = ("absent", "")
+        self,
+        state: str,
+        text: str,
+        broker: tuple[str, str] = ("absent", ""),
+        image: look.Raw | None = None,
     ) -> dict[str, str]:
         text_out = look.run_check(
-            "approval-signing-key", hostile_runner, self.OneFile(state, text, broker)
+            "approval-signing-key", hostile_runner, self.OneFile(state, text, broker, image)
         )
         return dict(allowed_lines("approval-signing-key", text_out))
+
+    def image_out(self, image: look.Raw) -> str:
+        return look.run_check(
+            "approval-signing-key", hostile_runner, self.OneFile("absent", "", image=image)
+        )
 
     def test_a_well_formed_public_key_line_is_printed(self) -> None:
         got = self.run_with("ok", SSH_PUBLIC_KEY + "\n")
@@ -8492,14 +8514,112 @@ class ApprovalSigningKeyTests(unittest.TestCase):
             "approval_signing_public_status": "ok",
             "approval_signing_public_key": SSH_PUBLIC_KEY,
             "broker_request_public_status": "absent",
+            "image_push_public_status": "absent",
         }
         self.assertEqual(expected, got)
 
     def test_a_missing_file_prints_a_word_and_no_key(self) -> None:
         self.assertEqual(
-            {"approval_signing_public_status": "absent", "broker_request_public_status": "absent"},
+            {
+                "approval_signing_public_status": "absent",
+                "broker_request_public_status": "absent",
+                "image_push_public_status": "absent",
+            },
             self.run_with("absent", ""),
         )
+
+    def test_the_image_push_key_is_printed_when_root_0644_and_64_hex_and_a_line_feed(self) -> None:
+        got = self.run_with(
+            "absent", "", image=look.Raw(0, ("0644 0", BROKER_REQUEST_PUBLIC + "\n"))
+        )
+        self.assertEqual("ok", got["image_push_public_status"])
+        self.assertEqual(BROKER_REQUEST_PUBLIC, got["image_push_public_key"])
+
+    def test_the_image_push_key_without_a_line_feed_is_printed(self) -> None:
+        got = self.run_with("absent", "", image=look.Raw(0, ("0644 0", BROKER_REQUEST_PUBLIC)))
+        self.assertEqual(BROKER_REQUEST_PUBLIC, got["image_push_public_key"])
+
+    def test_a_missing_image_push_file_prints_absent(self) -> None:
+        got = self.run_with("absent", "", image=look.Raw(1))
+        self.assertEqual("absent", got["image_push_public_status"])
+        self.assertNotIn("image_push_public_key", got)
+
+    def test_a_link_or_other_non_regular_file_prints_not_regular(self) -> None:
+        got = self.run_with("absent", "", image=look.Raw(3))
+        self.assertEqual("not-regular", got["image_push_public_status"])
+
+    def test_an_unreadable_image_push_file_prints_unreadable(self) -> None:
+        got = self.run_with("absent", "", image=look.Raw(2))
+        self.assertEqual("unreadable", got["image_push_public_status"])
+
+    def test_an_oversize_image_push_file_prints_too_large(self) -> None:
+        got = self.run_with("absent", "", image=look.Raw(4))
+        self.assertEqual("too-large", got["image_push_public_status"])
+
+    def test_a_wrong_mode_or_owner_prints_wrong_access_and_never_the_key(self) -> None:
+        for owner_mode in ("0600 0", "0666 0", "0644 1000", "0640 0", "0755 1000"):
+            with self.subTest(owner_mode=owner_mode):
+                text_out = self.image_out(look.Raw(0, (owner_mode, BROKER_REQUEST_PUBLIC + "\n")))
+                got = dict(allowed_lines("approval-signing-key", text_out))
+                self.assertEqual("wrong-access", got["image_push_public_status"])
+                self.assertNotIn("image_push_public_key", got)
+                self.assertNotIn(BROKER_REQUEST_PUBLIC, text_out)
+
+    def test_wrong_content_prints_malformed_and_never_its_text(self) -> None:
+        # Planted stand-ins, shaped like the wrong things a file might hold; never a real key.
+        planted = (
+            "-----BEGIN " + "PRIVATE KEY-----\nPLANTEDSEED\n",
+            BROKER_REQUEST_PUBLIC.upper() + "\n",
+            BROKER_REQUEST_PUBLIC + "0\n",
+            " " + BROKER_REQUEST_PUBLIC + "\n",
+            BROKER_REQUEST_PUBLIC + "\n" + BROKER_REQUEST_PUBLIC + "\n",
+            SSH_PUBLIC_KEY + "\n",
+        )
+        for bad in planted:
+            with self.subTest(bad=bad[:12]):
+                text_out = self.image_out(look.Raw(0, ("0644 0", bad)))
+                self.assertNotIn("PLANTED", text_out)
+                self.assertNotIn("PRIVATE", text_out)
+                got = dict(allowed_lines("approval-signing-key", text_out))
+                self.assertEqual("malformed", got["image_push_public_status"])
+                self.assertNotIn("image_push_public_key", got)
+
+    def test_nothing_of_a_wrong_file_is_printed_by_any_refusal(self) -> None:
+        # A planted private-looking text under each refusal; its words must never reach the output.
+        planted = "PLANTEDSECRET " + BROKER_REQUEST_PUBLIC
+        refusals = (
+            look.Raw(0, ("0600 0", planted)),
+            look.Raw(0, ("0644 1000", planted)),
+            look.Raw(0, ("0644 0", planted)),
+            look.Raw(3),
+            look.Raw(4),
+            look.Raw(2),
+        )
+        for image in refusals:
+            with self.subTest(image=image.code):
+                text_out = self.image_out(image)
+                self.assertNotIn("PLANTEDSECRET", text_out)
+                self.assertNotIn("PLANTED", text_out)
+
+    def test_a_symlink_to_a_planted_file_is_never_followed(self) -> None:
+        # The real method, on a temporary directory: a link to a file of planted text is refused as
+        # not regular, and the file it names is never read.
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "target.txt"
+            target.write_text("PLANTEDSECRET\n", encoding="utf-8")
+            link = Path(tmp) / "push.pub.hex"
+            link.symlink_to(target)
+            raw = look.Files().public_key_file(str(link))
+            self.assertEqual(3, raw.code)
+            self.assertEqual((), raw.lines)
+            missing = look.Files().public_key_file(str(Path(tmp) / "absent.hex"))
+            self.assertEqual(1, missing.code)
+
+    def test_the_image_push_file_is_the_role_path_with_root_0644(self) -> None:
+        self.assertEqual("/etc/branchleft/image-push/push.pub.hex", look.IMAGE_PUSH_PUBLIC_FILE)
+        self.assertEqual("0", look.IMAGE_PUSH_PUBLIC_OWNER)
+        self.assertEqual("0644", look.IMAGE_PUSH_PUBLIC_MODE)
+        self.assertEqual((look.IMAGE_PUSH_PUBLIC_FILE,), tuple(sorted(look.PUBLIC_KEY_FILES)))
 
     def test_a_private_key_or_any_other_text_prints_malformed_and_never_its_text(self) -> None:
         # A planted stand-in shaped like a private key, never a real one.
@@ -10850,3 +10970,139 @@ class TenantScrapeUpTests(unittest.TestCase):
             for word in look.TENANT_SCRAPE_WORDS:
                 self.assertIsNotNone(pattern.fullmatch(word))
             self.assertIsNone(pattern.fullmatch("200"))
+
+
+EDGE_REF = f"branchleft-demo-edge@sha256:{'e' * 64}"
+EDGE_OTHER = f"branchleft-demo-edge@sha256:{'f' * 64}"
+
+
+def _edge_word(
+    code: int, text: str, reference: str = EDGE_REF, recorder: Recorder | None = None
+) -> tuple[str, str]:
+    """The printed `demo_edge_image` word and the whole output, for one pinned reference."""
+
+    def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+        if recorder is not None:
+            recorder(argv, timeout)
+        if tuple(argv[1:3]) == ("image", "inspect") and argv[-1] == EDGE_REF:
+            return code, text
+        return hostile_runner(argv, timeout)
+
+    with mock.patch.object(look, "DEMO_EDGE_IMAGE", reference):
+        text_out = _look("image-digests", runner=runner)
+    return dict(allowed_lines("image-digests", text_out))["demo_edge_image"], text_out
+
+
+class DemoEdgeImageWordTests(unittest.TestCase):
+    """`demo_edge_image`: one word, from the role's own check asked of Docker; never `absent` on a
+    failure, and never the reference itself."""
+
+    def test_present_when_docker_lists_the_pinned_reference(self) -> None:
+        word, _ = _edge_word(0, json.dumps([EDGE_REF]) + "\n")
+        self.assertEqual(word, "present")
+
+    def test_absent_when_docker_lists_only_another_digest(self) -> None:
+        word, _ = _edge_word(0, json.dumps([EDGE_OTHER]) + "\n")
+        self.assertEqual(word, "absent")
+
+    def test_absent_when_docker_says_no_such_image(self) -> None:
+        word, _ = _edge_word(1, f"Error: No such image: {EDGE_REF}\n")
+        self.assertEqual(word, "absent")
+
+    def test_a_docker_failure_is_unknown_never_absent(self) -> None:
+        for text in ("", "Cannot connect to the Docker daemon. Is the docker daemon running?\n"):
+            word, _ = _edge_word(1, text)
+            self.assertEqual(word, "unknown")
+
+    def test_a_time_out_or_a_missing_program_is_unknown(self) -> None:
+        for code in (124, 127):
+            word, _ = _edge_word(code, "")
+            self.assertEqual(word, "unknown")
+
+    def test_an_answer_the_check_cannot_read_is_unknown(self) -> None:
+        for text in ("not json\n", "null\n", '{"a": 1}\n', "[1, 2]\n"):
+            word, _ = _edge_word(0, text)
+            self.assertEqual(word, "unknown")
+
+    def test_no_pin_is_unknown_and_asks_docker_nothing(self) -> None:
+        recorder = Recorder()
+        word, _ = _edge_word(0, "", reference="", recorder=recorder)
+        self.assertEqual(word, "unknown")
+        asked = [call for call in recorder.calls if "{{json .RepoDigests}}" in call]
+        self.assertEqual(asked, [])
+
+    def test_docker_is_asked_with_the_roles_exact_command_and_reference(self) -> None:
+        recorder = Recorder()
+        _edge_word(0, json.dumps([EDGE_REF]) + "\n", recorder=recorder)
+        self.assertIn(
+            (look.DOCKER, "image", "inspect", "--format", "{{json .RepoDigests}}", EDGE_REF),
+            recorder.calls,
+        )
+
+    def test_the_reference_is_never_printed(self) -> None:
+        _, text_out = _edge_word(0, json.dumps([EDGE_REF]) + "\n")
+        self.assertNotIn(EDGE_REF, text_out)
+        self.assertNotIn("branchleft-demo-edge", text_out)
+        self.assertEqual(text_out.count("demo_edge_image: "), 1)
+        self.assertNotIn("demo_gate_image", text_out)
+
+    def test_the_constant_is_the_roles_pin(self) -> None:
+        role = (
+            Path(__file__).resolve().parents[1] / "roles" / "demo1_edge" / "defaults" / "main.yml"
+        )
+        pin = yaml.safe_load(role.read_text())["demo1_edge_image"]
+        self.assertEqual(look.DEMO_EDGE_IMAGE, pin)
+
+
+class ControllerReleaseTests(unittest.TestCase):
+    """The controller check prints the digest of the release its current link points at, as
+    `sha256:` and 12 hex digits, or one word for why not. No path is printed."""
+
+    SHA = "a" * 63 + "b"
+
+    def run_with(self, build: Callable[[Path], None]) -> dict[str, str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            releases = base / "releases"
+            releases.mkdir()
+            build(base)
+            with (
+                mock.patch.object(look, "CONTROLLER_CURRENT_LINK", str(base / "current")),
+                mock.patch.object(look, "CONTROLLER_RELEASES_DIR", str(releases)),
+            ):
+                text = look.run_check("controller-release", hostile_runner, look.Files())
+        return dict(allowed_lines("controller-release", text))
+
+    def test_a_current_link_to_a_release_prints_its_digest_in_twelve_hex_digits(self) -> None:
+        def build(base: Path) -> None:
+            (base / "releases" / self.SHA).mkdir()
+            (base / "current").symlink_to(base / "releases" / self.SHA)
+
+        got = self.run_with(build)
+        self.assertEqual(got, {"controller_release": f"sha256:{self.SHA[:12]}"})
+
+    def test_an_absent_link_says_absent(self) -> None:
+        self.assertEqual(self.run_with(lambda base: None), {"controller_release": "absent"})
+
+    def test_a_current_that_is_a_directory_not_a_link_says_not_a_link(self) -> None:
+        def build(base: Path) -> None:
+            (base / "current").mkdir()
+
+        self.assertEqual(self.run_with(build), {"controller_release": "not-a-link"})
+
+    def test_a_link_outside_the_releases_directory_or_not_a_digest_is_malformed(self) -> None:
+        def outside(base: Path) -> None:
+            (base / "elsewhere").mkdir()
+            (base / "current").symlink_to(base / "elsewhere")
+
+        def not_digest(base: Path) -> None:
+            (base / "releases" / "latest").mkdir()
+            (base / "current").symlink_to(base / "releases" / "latest")
+
+        self.assertEqual(self.run_with(outside), {"controller_release": "malformed"})
+        self.assertEqual(self.run_with(not_digest), {"controller_release": "malformed"})
+
+    def test_the_check_is_in_the_workflow_menu(self) -> None:
+        self.assertIn("controller-release", look.CHECKS)
+        workflow = (ROOT / ".github/workflows/host-look.yml").read_text(encoding="utf-8")
+        self.assertIn("          - controller-release\n", workflow)
