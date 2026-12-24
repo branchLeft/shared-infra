@@ -50,6 +50,16 @@
     get_attributes: false
   register: storage_gateway_tls_server_cert_stat
 
+# The keys directory is the service account's, and root writes into it: a link put there would
+# send root's write somewhere else, so it stops the run before anything is written.
+- name: Refuse a link where the server pair goes
+  ansible.builtin.assert:
+    that:
+      - not (storage_gateway_tls_server_key_stat.stat.islnk | default(false))
+      - not (storage_gateway_tls_server_cert_stat.stat.islnk | default(false))
+    fail_msg: The server key or certificate is a link. The gateway refuses it, and nothing is written.
+    quiet: true
+
 # A key or certificate with no authority beside it was placed by hand. This run then touches nothing
 # in the pair, and the owner's files stand as they are.
 - name: Note whether this role makes the authority and the server pair
@@ -98,7 +108,7 @@
 # skipped there with this stated reason (ANS-10). A real run always has the directory.
 - name: Note whether the authority's directory can be written in this run
   ansible.builtin.set_fact:
-    storage_gateway_tls_dir_ready: '{{ storage_gateway_tls_ca_dir_stat.stat.isdir or not ansible_check_mode }}'
+    storage_gateway_tls_dir_ready: '{{ storage_gateway_tls_ca_dir_stat.stat.isdir | default(false) or not ansible_check_mode }}'
 
 - name: Make the certificate authority's private key, once
   community.crypto.openssl_privatekey:
@@ -261,7 +271,7 @@
     ownca_privatekey_path: '{{ storage_gateway_tls_ca_key_file }}'
     ownca_not_before: '-1d'
     ownca_not_after: '+{{ storage_gateway_tls_server_validity_days }}d'
-    regenerate: always
+    force: true
     owner: '{{ storage_gateway_account }}'
     group: '{{ storage_gateway_account }}'
     mode: '0444'
