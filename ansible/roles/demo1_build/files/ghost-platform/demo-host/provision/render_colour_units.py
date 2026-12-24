@@ -69,10 +69,10 @@ ExecStartPost=
 ExecStartPost=/usr/bin/python3 {SIDECAR_SCRIPT} start {slot} {colour}
 ExecStop=
 ExecStop=/usr/bin/python3 {SIDECAR_SCRIPT} stop {slot} {colour}
-ExecStop=/usr/bin/docker compose stop {service}
+ExecStop=/usr/bin/python3 {SIDECAR_SCRIPT} stop-ghost {slot} {colour}
 ExecStopPost=
 ExecStopPost=/usr/bin/python3 {SIDECAR_SCRIPT} stop {slot} {colour}
-ExecStopPost=/usr/bin/docker compose stop {service}
+ExecStopPost=/usr/bin/python3 {SIDECAR_SCRIPT} stop-ghost {slot} {colour}
 """
 
 
