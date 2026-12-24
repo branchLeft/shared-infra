@@ -210,6 +210,7 @@
     monitoring_stack_healthchecks_ping_url: "{{ host_inputs_doc['monitoring_stack_healthchecks_ping_url'] | default(omit) }}"
     monitoring_stack_alert_recipient_email: "{{ host_inputs_doc['monitoring_stack_alert_recipient_email'] | default(omit) }}"
     monitoring_stack_mailhost_ping_url: "{{ host_inputs_doc['monitoring_stack_mailhost_ping_url'] | default(omit) }}"
+    monitoring_stack_mail_heartbeat_address: "{{ host_inputs_doc['monitoring_stack_mail_heartbeat_address'] | default(omit) }}"
     monitoring_stack_grafana_admin_password: "{{ host_inputs_doc['monitoring_stack_grafana_admin_password'] | default(omit) }}"
     monitoring_stack_snds_data_url: "{{ host_inputs_doc['monitoring_stack_snds_data_url'] | default(omit) }}"
     ntfy_pager_pager_token: "{{ host_inputs_doc['ntfy_pager_pager_token'] | default(omit) }}"

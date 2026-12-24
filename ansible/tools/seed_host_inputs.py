@@ -85,6 +85,7 @@ HOSTS: Final[dict[str, tuple[str, ...]]] = {
         "monitoring_stack_healthchecks_ping_url",
         "monitoring_stack_alert_recipient_email",
         "monitoring_stack_mailhost_ping_url",
+        "monitoring_stack_mail_heartbeat_address",
         "monitoring_stack_grafana_admin_password",
         "monitoring_stack_snds_data_url",
         "ntfy_pager_pager_token",
@@ -167,6 +168,7 @@ SOURCES: Final[dict[str, tuple[Source, ...]]] = {
     "monitoring_stack_healthchecks_ping_url": (_env("monitoring.env", "HEALTHCHECKS_PING_URL"),),
     "monitoring_stack_alert_recipient_email": (_env("monitoring.env", "ALERT_RECIPIENT_EMAIL"),),
     "monitoring_stack_mailhost_ping_url": (_env("monitoring.env", "MAILHOST_PING_URL"),),
+    "monitoring_stack_mail_heartbeat_address": (_env("monitoring.env", "MAIL_HEARTBEAT_ADDRESS"),),
     "monitoring_stack_grafana_admin_password": (_env("monitoring.env", "GRAFANA_ADMIN_PASSWORD"),),
     "monitoring_stack_snds_data_url": (_env("monitoring.env", "SNDS_DATA_URL"),),
     "ntfy_pager_pager_token": (

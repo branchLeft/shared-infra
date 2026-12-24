@@ -39,6 +39,7 @@ host_inputs_required_by_host:
     - monitoring_stack_healthchecks_ping_url
     - monitoring_stack_alert_recipient_email
     - monitoring_stack_mailhost_ping_url
+    - monitoring_stack_mail_heartbeat_address
     - monitoring_stack_grafana_admin_password
     - monitoring_stack_snds_data_url
     - ntfy_pager_pager_token
@@ -110,6 +111,7 @@ host_inputs_escrow_by_host:
     monitoring_stack_healthchecks_ping_url: all
     monitoring_stack_alert_recipient_email: all
     monitoring_stack_mailhost_ping_url: all
+    monitoring_stack_mail_heartbeat_address: all
     monitoring_stack_grafana_admin_password: all
     monitoring_stack_snds_data_url: all
     ntfy_pager_pager_token: all
@@ -183,6 +185,7 @@ host_inputs_class_by_host:
     monitoring_stack_healthchecks_ping_url: supplied
     monitoring_stack_alert_recipient_email: supplied
     monitoring_stack_mailhost_ping_url: supplied
+    monitoring_stack_mail_heartbeat_address: supplied
     monitoring_stack_grafana_admin_password: supplied
     monitoring_stack_snds_data_url: supplied
     ntfy_pager_pager_token: supplied
@@ -263,6 +266,7 @@ host_inputs_optional_by_host:
     - broker_deploy_owner_due_diligence_email
     - export_bundler_controller_key
   edge1:
+    - monitoring_stack_mail_heartbeat_address
     - ntfy_pager_mx1_token
     - ci_jump_user
   edget:

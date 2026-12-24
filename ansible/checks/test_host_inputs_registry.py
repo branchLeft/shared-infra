@@ -328,6 +328,7 @@ class RealTree(unittest.TestCase):
                     "monitoring_stack_healthchecks_ping_url",
                     "monitoring_stack_alert_recipient_email",
                     "monitoring_stack_mailhost_ping_url",
+                    "monitoring_stack_mail_heartbeat_address",
                     "monitoring_stack_grafana_admin_password",
                     "monitoring_stack_snds_data_url",
                     "ntfy_pager_pager_token",
@@ -398,7 +399,11 @@ class RealTree(unittest.TestCase):
         self.assertEqual(
             optional_of(ROOT / "ansible"),
             {
-                "edge1": ["ntfy_pager_mx1_token", "ci_jump_user"],
+                "edge1": [
+                    "monitoring_stack_mail_heartbeat_address",
+                    "ntfy_pager_mx1_token",
+                    "ci_jump_user",
+                ],
                 "ops1": [
                     "control_plane_portal_support_smtp_password",
                     "provisioning_controller_host_edge1_jump_user",
@@ -565,8 +570,10 @@ class Mutations(unittest.TestCase):
     def test_an_optional_name_that_is_not_in_the_hosts_row_is_found(self) -> None:
         self._edit(
             "roles/host_inputs/vars/main.yml",
-            "  edge1:\n    - ntfy_pager_mx1_token\n    - ci_jump_user\n  edget:",
-            "  edge1:\n    - ntfy_pager_mx1_token\n    - ci_jump_user\n"
+            "  edge1:\n    - monitoring_stack_mail_heartbeat_address\n    - ntfy_pager_mx1_token\n"
+            "    - ci_jump_user\n  edget:",
+            "  edge1:\n    - monitoring_stack_mail_heartbeat_address\n    - ntfy_pager_mx1_token\n"
+            "    - ci_jump_user\n"
             "    - monitoring_stack_smtp_password_x\n  edget:",
         )
         self._expect("monitoring_stack_smtp_password_x is not in the host's row")

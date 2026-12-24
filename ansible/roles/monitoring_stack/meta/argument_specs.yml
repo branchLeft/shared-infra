@@ -48,6 +48,13 @@ argument_specs:
         required: true
         no_log: true
         description: The dedicated Healthchecks.io /fail URL, the value of MAILHOST_PING_URL. Supplied by the caller; no default.
+      monitoring_stack_mail_heartbeat_address:
+        type: str
+        required: false
+        no_log: true
+        description: >-
+          The Healthchecks.io check's own mail address, the value of MAIL_HEARTBEAT_ADDRESS.
+          Optional: unset, the mail heartbeat is not added. Never logged.
       monitoring_stack_grafana_admin_password:
         type: str
         required: true

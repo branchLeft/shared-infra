@@ -41,6 +41,7 @@ EDGE1_LIVE: dict[str, tuple[str, str]] = {
     "monitoring_stack_healthchecks_ping_url": ("monitoring.env", "HEALTHCHECKS_PING_URL"),
     "monitoring_stack_alert_recipient_email": ("monitoring.env", "ALERT_RECIPIENT_EMAIL"),
     "monitoring_stack_mailhost_ping_url": ("monitoring.env", "MAILHOST_PING_URL"),
+    "monitoring_stack_mail_heartbeat_address": ("monitoring.env", "MAIL_HEARTBEAT_ADDRESS"),
     "monitoring_stack_grafana_admin_password": ("monitoring.env", "GRAFANA_ADMIN_PASSWORD"),
     "monitoring_stack_snds_data_url": ("monitoring.env", "SNDS_DATA_URL"),
     "ntfy_pager_pager_token": ("ntfy-pager.env", "NTFY_PAGER_TOKEN"),
@@ -285,7 +286,12 @@ class TableTests(unittest.TestCase):
         pager = self.pager_pairs()
         # The hand runbook put the four NTFY_ lines in monitoring.env before the role wrote
         # them to the pager's own file, so that file is the second place to look for them.
-        self.assertEqual(role | pager, tool_pairs("monitoring.env"))
+        # The one optional pair is written by its own conditional task in the role, not by the
+        # literal env list (an absent value would fail that loop), so it is expected apart.
+        optional = {("monitoring_stack_mail_heartbeat_address", "MAIL_HEARTBEAT_ADDRESS")}
+        self.assertEqual(role | pager, tool_pairs("monitoring.env") - optional)
+        tasks = (ROLES / "monitoring_stack" / "tasks" / "main.yml").read_text(encoding="utf-8")
+        self.assertIn("regexp: '^MAIL_HEARTBEAT_ADDRESS='", tasks)
         self.assertEqual(
             f"{tool.CONFIG_DIR}/monitoring.env", str(monitoring["monitoring_stack_env_file"])
         )

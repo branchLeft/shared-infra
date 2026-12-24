@@ -931,5 +931,105 @@ class OwnedEdgeBanRouteTests(unittest.TestCase):
         self.assertEqual(_receivers(self.template, labels), {"email"})
 
 
+HEARTBEAT_ADDRESS = "6f1c2a3e-9b7d-4e2a-8c1f-0a1b2c3d4e5f@hc-ping.com"
+MAIL_RECEIVER = "mail-heartbeat"
+
+
+class MailHeartbeatTests(unittest.TestCase):
+    """The mail-path heartbeat: added only when its address is set, and to nothing else."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        import yaml
+
+        cls.yaml = yaml
+        cls.template = TEMPLATE_PATH.read_text(encoding="utf-8")
+        cls.env = dict(FULL_ENV)
+        cls.set_env = dict(FULL_ENV, MAIL_HEARTBEAT_ADDRESS=HEARTBEAT_ADDRESS)
+
+    def test_unset_renders_exactly_as_today(self) -> None:
+        rendered = render_alertmanager_config.render_alertmanager(self.template, self.env)
+        self.assertEqual(rendered, render(self.template, self.env))
+        self.assertNotIn(MAIL_RECEIVER, rendered)
+
+    def test_a_blank_or_malformed_address_is_off_and_never_echoed(self) -> None:
+        for value in ("ops@branchleft.co.uk", "not-an-address@hc-ping.com", HEARTBEAT_ADDRESS + "x"):
+            env = dict(FULL_ENV, MAIL_HEARTBEAT_ADDRESS=value)
+            self.assertIsNone(render_alertmanager_config.mail_heartbeat_address(env))
+            problem = render_alertmanager_config.mail_heartbeat_problem(env)
+            self.assertIsNotNone(problem)
+            self.assertNotIn(value, problem or "")
+            self.assertEqual(
+                render_alertmanager_config.render_alertmanager(self.template, env),
+                render(self.template, self.env),
+            )
+        blank = dict(FULL_ENV, MAIL_HEARTBEAT_ADDRESS="")
+        self.assertIsNone(render_alertmanager_config.mail_heartbeat_problem(blank))
+
+    def test_set_adds_one_route_and_one_receiver_only(self) -> None:
+        rendered = render_alertmanager_config.render_alertmanager(self.template, self.set_env)
+        self.assertEqual(rendered.count("  - name: mail-heartbeat\n"), 1)
+        self.assertEqual(rendered.count("receiver: mail-heartbeat\n"), 1)
+        self.assertEqual(rendered.count('alertname = "MailPathHeartbeat"'), 1)
+        base = render(self.template, self.env)
+        # The route is six lines and the receiver four.
+        self.assertEqual(rendered.count("\n"), base.count("\n") + 6 + 4)
+
+    def test_the_heartbeat_route_is_first_has_no_continue_and_goes_only_to_the_check(self) -> None:
+        config = self.yaml.safe_load(
+            render_alertmanager_config.render_alertmanager(self.template, self.set_env)
+        )
+        children = config["route"]["routes"]
+        self.assertEqual(children[0]["receiver"], "mail-heartbeat")
+        self.assertEqual(children[0]["matchers"], ['alertname = "MailPathHeartbeat"'])
+        self.assertNotIn("continue", children[0])
+        self.assertEqual(
+            [c for c in children if c.get("receiver") == "mail-heartbeat"], [children[0]]
+        )
+        receivers = {r["name"]: r for r in config["receivers"]}
+        self.assertEqual(
+            [m["to"] for m in receivers["mail-heartbeat"]["email_configs"]], [HEARTBEAT_ADDRESS]
+        )
+
+    def test_no_inhibit_rule_names_the_heartbeat(self) -> None:
+        config = self.yaml.safe_load(
+            render_alertmanager_config.render_alertmanager(self.template, self.set_env)
+        )
+        for rule in config["inhibit_rules"]:
+            self.assertNotIn("MailPathHeartbeat", str(rule))
+
+    def test_the_address_is_not_the_owners_mailbox(self) -> None:
+        self.assertNotEqual(HEARTBEAT_ADDRESS, self.env["ALERT_RECIPIENT_EMAIL"])
+        rendered = render_alertmanager_config.render_alertmanager(self.template, self.set_env)
+        self.assertEqual(rendered.count(HEARTBEAT_ADDRESS), 1)
+        self.assertNotIn("ops@branchleft.co.uk", _receiver_block(rendered, "mail-heartbeat"))
+
+    def test_the_rule_group_is_added_once_and_removed_when_unset(self) -> None:
+        alerts = "# banner\ngroups:\n  - name: watchdog\n    rules: []\n"
+        added = render_alertmanager_config.set_mail_heartbeat_group(alerts, True)
+        self.assertEqual(added.count("alert: MailPathHeartbeat"), 1)
+        self.assertEqual(render_alertmanager_config.set_mail_heartbeat_group(added, True), added)
+        self.assertEqual(render_alertmanager_config.set_mail_heartbeat_group(added, False), alerts)
+        parsed = self.yaml.safe_load(added)
+        self.assertEqual([g["name"] for g in parsed["groups"]], ["mail_path", "watchdog"])
+
+    def test_the_rule_carries_no_address(self) -> None:
+        added = render_alertmanager_config.set_mail_heartbeat_group("x\ngroups:\n", True)
+        self.assertNotIn(HEARTBEAT_ADDRESS, added)
+
+    def test_the_address_is_never_logged(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            stack = pathlib.Path(tmp)
+            (stack / "prometheus").mkdir()
+            (stack / "prometheus" / "alerts.yml").write_text("x\ngroups:\n", encoding="utf-8")
+            captured = io.StringIO()
+            with contextlib.redirect_stdout(captured), contextlib.redirect_stderr(captured):
+                render_alertmanager_config.write_mail_heartbeat_rules(stack, self.set_env)
+                render_alertmanager_config.write_mail_heartbeat_rules(
+                    stack, dict(FULL_ENV, MAIL_HEARTBEAT_ADDRESS="bad@hc-ping.com")
+                )
+        self.assertNotIn(HEARTBEAT_ADDRESS, captured.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
