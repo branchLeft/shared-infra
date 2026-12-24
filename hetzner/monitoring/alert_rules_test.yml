@@ -4071,8 +4071,8 @@ tests:
               severity: warning
               host: ops1
             exp_annotations:
-              summary: "An erasure request has waited more than 21 days."
-              description: "The oldest erasure request has waited 21d 0h 9m 50s. The number still to be carried out is 3. Warning, never page. On ops1, read journalctl -u branchleft-erasure-late-textfile.service for the reason."
+              summary: 'An erasure request has waited more than 21 days.'
+              description: 'The oldest erasure request has waited 21d 0h 9m 50s. The number still to be carried out is 3. Warning, never page. On ops1, read journalctl -u branchleft-erasure-late-textfile.service for the reason.'
 
   # Switch off (no switch series): the same old request fires nothing.
   - interval: 1m
@@ -4118,8 +4118,8 @@ tests:
               severity: warning
               host: ops1
             exp_annotations:
-              summary: "The erasure count is missing or stale."
-              description: "branchleft_erasure_waiting_last_success_timestamp_seconds is written on ops1 by the erasure-late reader after each good read, every five minutes. This rule holds while that time is older than 30 minutes or is absent, for ten minutes. The count of erasures still to carry out is then unknown, not zero. Warning, never page. On ops1, read journalctl -u branchleft-erasure-late-textfile.service and systemctl list-timers branchleft-erasure-late-textfile.timer."
+              summary: 'The erasure count is missing or stale.'
+              description: 'branchleft_erasure_waiting_last_success_timestamp_seconds is written on ops1 by the erasure-late reader after each good read, every five minutes. This rule holds while that time is older than 30 minutes or is absent, for ten minutes. The count of erasures still to carry out is then unknown, not zero. Warning, never page. On ops1, read journalctl -u branchleft-erasure-late-textfile.service and systemctl list-timers branchleft-erasure-late-textfile.timer.'
 
   # No read has ever been written, the switch is on: absent counts as stale, after ten minutes.
   - interval: 1m
@@ -4137,8 +4137,8 @@ tests:
               severity: warning
               host: ops1
             exp_annotations:
-              summary: "The erasure count is missing or stale."
-              description: "branchleft_erasure_waiting_last_success_timestamp_seconds is written on ops1 by the erasure-late reader after each good read, every five minutes. This rule holds while that time is older than 30 minutes or is absent, for ten minutes. The count of erasures still to carry out is then unknown, not zero. Warning, never page. On ops1, read journalctl -u branchleft-erasure-late-textfile.service and systemctl list-timers branchleft-erasure-late-textfile.timer."
+              summary: 'The erasure count is missing or stale.'
+              description: 'branchleft_erasure_waiting_last_success_timestamp_seconds is written on ops1 by the erasure-late reader after each good read, every five minutes. This rule holds while that time is older than 30 minutes or is absent, for ten minutes. The count of erasures still to carry out is then unknown, not zero. Warning, never page. On ops1, read journalctl -u branchleft-erasure-late-textfile.service and systemctl list-timers branchleft-erasure-late-textfile.timer.'
 
   # Switch off and no read at all: the missing-number warning stays silent.
   - interval: 1m
