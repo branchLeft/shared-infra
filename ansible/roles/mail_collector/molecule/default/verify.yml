@@ -67,11 +67,12 @@
         unit_lines: '{{ (mail_collector_v_read.results[1].content | b64decode).splitlines() | reject("match", "^#") | list }}'
       ansible.builtin.assert:
         that:
-          - public_lines | length == 9
+          - public_lines | length == 10
           - "'COLLECTOR_DEMO_MAIL_DOMAIN=demo.example' in public_lines"
           - "'COLLECTOR_DESCRIPTOR_DIR=/descriptors' in public_lines"
           - "'COLLECTOR_DEDUPE_STATE_PATH=/state/dedupe.json' in public_lines"
           - "'COLLECTOR_PIN_STATE_DIR=/state/pins' in public_lines"
+          - "'COLLECTOR_DRAIN_TOKEN_DIR=/drain-tokens' in public_lines"
           - public_lines | select('match', '^COLLECTOR_SWEEGO_') | list | length == 0
           - "'COLLECTOR_SMTP_HOST=' ~ scenario_smtp_host in public_lines"
           - "'COLLECTOR_SMTP_PORT=465' in public_lines"
@@ -286,6 +287,32 @@
           - "'mail_collector_left_running_on_older_value 0' in (mail_collector_v_ready_files.results[1].content | b64decode)"
         quiet: true
 
+    # The drain token folder and the appt1 file, read by stat only: the content is never read or shown.
+    # The inode is kept by the ready run below, which applies the role a second time.
+    - name: Look at the drain token folder and file before the second ready run
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        follow: false
+        get_checksum: false
+        get_mime: false
+        get_attributes: false
+      loop:
+        - '{{ scenario_config_dir }}/drain-tokens'
+        - '{{ scenario_config_dir }}/drain-tokens/appt1'
+      register: mail_collector_v_drain_before
+
+    - name: Require the drain token folder and file to have the owner, mode and size the role means
+      ansible.builtin.assert:
+        that:
+          - mail_collector_v_drain_before.results[0].stat.isdir
+          - mail_collector_v_drain_before.results[0].stat.mode == '0755'
+          - mail_collector_v_drain_before.results[0].stat.pw_name == 'root'
+          - mail_collector_v_drain_before.results[1].stat.isreg
+          - mail_collector_v_drain_before.results[1].stat.mode == '0400'
+          - mail_collector_v_drain_before.results[1].stat.pw_name == scenario_account
+          - mail_collector_v_drain_before.results[1].stat.size == 64
+        quiet: true
+
     # A new credentials file, with a new inode, must restart the unit on the ready run. The content
     # is a stand-in, never a credential; the copy changes it, so the file is a new one.
     - name: Read the unit before the credentials file is replaced
@@ -313,6 +340,26 @@
       ansible.builtin.systemd_service:
         name: mail-collector.service
       register: mail_collector_v_replace_after
+
+    - name: Look at the drain token folder and file after the second ready run
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        follow: false
+        get_checksum: false
+        get_mime: false
+        get_attributes: false
+      loop:
+        - '{{ scenario_config_dir }}/drain-tokens'
+        - '{{ scenario_config_dir }}/drain-tokens/appt1'
+      register: mail_collector_v_drain_after
+
+    - name: Require the second ready run to keep the drain token folder and file by inode
+      ansible.builtin.assert:
+        that:
+          - mail_collector_v_drain_after.results[0].stat.inode == mail_collector_v_drain_before.results[0].stat.inode
+          - mail_collector_v_drain_after.results[1].stat.inode == mail_collector_v_drain_before.results[1].stat.inode
+          - mail_collector_v_drain_after.results[1].stat.size == 64
+        quiet: true
 
     - name: Require the unit to have been restarted, and to be active
       ansible.builtin.assert:

@@ -38,6 +38,7 @@ PUBLIC_NAMES = [
     "COLLECTOR_DESCRIPTOR_DIR",
     "COLLECTOR_DEDUPE_STATE_PATH",
     "COLLECTOR_PIN_STATE_DIR",
+    "COLLECTOR_DRAIN_TOKEN_DIR",
     "COLLECTOR_SMTP_HOST",
     "COLLECTOR_SMTP_PORT",
     "COLLECTOR_SMTP_SECURE",
@@ -267,12 +268,18 @@ class UnitFileTests(unittest.TestCase):
         start = unit_values(self.text, "ExecStart")[0]
         descriptors = str(role_vars()["mail_collector_descriptor_dir"])
         state = str(role_vars()["mail_collector_state_dir"])
+        # The three mounts, in the order the unit file gives them: descriptors, drain tokens, state.
         self.assertEqual(
             re.findall(r"--volume (\S+)", start),
             [
                 f"{descriptors}:{role_vars()['mail_collector_container_descriptor_dir']}:ro",
+                "/etc/branchleft/mail-collector/drain-tokens:/drain-tokens:ro",
                 f"{state}:{role_vars()['mail_collector_container_state_dir']}:rw",
             ],
+        )
+        self.assertEqual(
+            "/etc/branchleft/mail-collector/drain-tokens",
+            role_vars()["mail_collector_drain_token_dir"],
         )
 
     def test_the_container_gets_its_settings_from_the_two_files_in_that_order_and_nothing_else(
@@ -400,7 +407,7 @@ class RenderedFilesTests(unittest.TestCase):
         pairs = [line.split("=", 1) for line in text.splitlines() if line and line[0] != "#"]
         names = [name for name, _ in pairs]
         self.assertEqual(
-            names, [*PUBLIC_NAMES[:4], "COLLECTOR_DEMO_MAIL_DOMAIN", *PUBLIC_NAMES[4:]]
+            names, [*PUBLIC_NAMES[:5], "COLLECTOR_DEMO_MAIL_DOMAIN", *PUBLIC_NAMES[5:]]
         )
         self.assertEqual(dict(pairs)["COLLECTOR_DEMO_MAIL_DOMAIN"], "demo.example")
         self.assertNotIn("\n\n", text.split("COLLECTOR_DESCRIPTOR_DIR", 1)[1])
@@ -410,6 +417,10 @@ class RenderedFilesTests(unittest.TestCase):
         self.assertEqual(
             values["COLLECTOR_DESCRIPTOR_DIR"],
             role_vars()["mail_collector_container_descriptor_dir"],
+        )
+        self.assertEqual(
+            values["COLLECTOR_DRAIN_TOKEN_DIR"],
+            role_vars()["mail_collector_container_drain_token_dir"],
         )
         dedupe = values["COLLECTOR_DEDUPE_STATE_PATH"]
         self.assertTrue(dedupe.startswith(str(role_vars()["mail_collector_container_state_dir"])))
@@ -455,9 +466,11 @@ class RenderedFilesTests(unittest.TestCase):
         for text in rendered:
             for line in (line for line in text.splitlines() if line and line[0] != "#"):
                 name, value = line.split("=", 1)
-                self.assertNotRegex(
-                    name.removeprefix("COLLECTOR_").removeprefix("MAIL_COLLECTOR_"), smell
-                )
+                short = name.removeprefix("COLLECTOR_").removeprefix("MAIL_COLLECTOR_")
+                # The one name that says 'token' is the folder the tokens are in: a path, and no
+                # token value is written in this file.
+                if short != "DRAIN_TOKEN_DIR":
+                    self.assertNotRegex(short, smell)
                 self.assertRegex(value, r"^[A-Za-z0-9./:@_-]*\Z", name)
         # The control: a planted credential line is found by both halves of the check.
         planted = "COLLECTOR_SMTP_PASS=hunter2 and more\n"
@@ -668,7 +681,9 @@ class TaskTests(unittest.TestCase):
         tenant = {**good, "kind": "tenant", "identity": "sites"}
         self.assertTrue(holds(check, {"item": tenant}))
         self.assertFalse(holds(check, {"item": {**tenant, "identity": "single"}}))
-        self.assertFalse(holds(check, {"item": {k: v for k, v in tenant.items() if k != "identity"}}))
+        self.assertFalse(
+            holds(check, {"item": {k: v for k, v in tenant.items() if k != "identity"}})
+        )
         self.assertFalse(holds(check, {"item": {**good, "identity": "sites"}}))
         self.assertFalse(holds(check, {"item": {**tenant, "parent": "x.example"}}))
         self.assertFalse(holds(check, {"item": {**tenant, "mail": {}}}))

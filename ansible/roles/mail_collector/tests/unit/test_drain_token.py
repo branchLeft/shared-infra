@@ -5,11 +5,14 @@ owner set to the test's own user, so no host and no account is touched. The shap
 have is read from the approved look's source (LOOK_DIGEST_SHAPES in ansible/roles/pull_trigger),
 by parsing it, and not copied here, so a change there is a change the token must meet.
 
-Judged: an existing good token is not rewritten; a token with a line end, a wrong length, a link or
-a wrong owner or mode is refused by name and not replaced; a missing token is made in the shape the
-look prints, with the owner and mode asked for; check mode writes nothing; the value is in no
-message. The task that calls the module is read from tasks/main.yml: its loop is the fixed list,
-and it neither shows a value nor a diff.
+Judged: an existing good token is not rewritten; a token with a line end, an upper-case letter, a
+wrong length, a link, a directory, a wrong owner or mode is refused by its reason and not replaced;
+a missing token is made whole or not at all in the shape the look prints, with the owner and mode
+asked for; a stop before the link leaves nothing at the name; a file that appears at the name while
+the token is made is kept; check mode writes nothing; the value is in no message. Every file a test
+makes, and every link's target, is first given mode 0400, so a refusal comes from the thing under
+test. The task that calls the module is read from tasks/main.yml: its loop is the fixed list, and it
+neither shows a value nor a diff.
 """
 
 import ast
@@ -21,6 +24,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import cast
+from unittest import mock
 
 from ruamel.yaml import YAML
 
@@ -35,6 +39,8 @@ sys.path.insert(0, str(ROLE / "library"))
 import drain_token as dt  # noqa: E402
 
 LOOK_KEY = "/etc/branchleft/mail-collector/drain-tokens/appt1"
+GOOD_VALUE = b"0123456789abcdef" * 4
+READ_ONLY: int = 0o400
 
 
 def _look_pattern() -> str:
@@ -78,8 +84,29 @@ class TokenModuleTest(unittest.TestCase):
     def tearDown(self) -> None:
         shutil.rmtree(self.dir, ignore_errors=True)
 
+    def _file(self, name: str, data: bytes, mode: int = READ_ONLY) -> str:
+        """Make a file in the scratch folder with the given bytes, and set its mode first."""
+        target = str(self.dir / name)
+        Path(target).write_bytes(data)
+        os.chmod(target, mode)
+        return target
+
     def _run(self, check: bool = False) -> tuple[bool, str]:
-        return dt.run(self.path, self.uid, self.gid, 0o400, check)
+        """Run the module on the token path. An OS error is a failure of the test, not a refusal."""
+        try:
+            return dt.run(self.path, self.uid, self.gid, READ_ONLY, check)
+        except OSError as failure:
+            self.fail(f"unexpected OS error, errno {failure.errno}")
+
+    def _refusal(self, uid: int | None = None, mode: int = READ_ONLY) -> str:
+        """Run the module expecting a refusal; return its reason text. No refusal is a failure."""
+        try:
+            dt.run(self.path, self.uid if uid is None else uid, self.gid, mode, False)
+        except dt.TokenRefusedError as refused:
+            return str(refused)
+        except OSError as failure:
+            self.fail(f"unexpected OS error, errno {failure.errno}")
+        self.fail("no refusal: the file was accepted or replaced")
 
     def test_a_missing_token_is_made_in_the_shape_with_no_line_end(self) -> None:
         changed, _ = self._run()
@@ -100,31 +127,45 @@ class TokenModuleTest(unittest.TestCase):
         self.assertEqual(content, Path(self.path).read_bytes())
         self.assertEqual(before.st_ino, os.stat(self.path).st_ino)
 
-    def test_a_token_with_a_line_end_is_refused_and_not_replaced(self) -> None:
+    def test_a_token_with_a_line_end_is_refused_by_its_reason_and_not_replaced(self) -> None:
         bad = b"a" * 63 + b"\n"
-        Path(self.path).write_bytes(bad)
-        with self.assertRaises(dt.TokenRefusedError):
-            self._run()
+        self._file("appt1", bad)
+        reason = self._refusal()
+        self.assertIn("not 64 lower-case hex characters with no line end", reason)
         self.assertEqual(bad, Path(self.path).read_bytes())
 
-    def test_a_token_of_the_wrong_length_is_refused(self) -> None:
-        Path(self.path).write_bytes(b"a" * 40)
-        with self.assertRaisesRegex(dt.TokenRefusedError, "wrong length"):
-            self._run()
+    def test_a_token_with_an_upper_case_letter_is_refused_by_its_reason(self) -> None:
+        bad = b"A" + b"a" * 63
+        self._file("appt1", bad)
+        reason = self._refusal()
+        self.assertIn("not 64 lower-case hex characters with no line end", reason)
+        self.assertEqual(bad, Path(self.path).read_bytes())
 
-    def test_a_link_is_refused_and_its_target_is_not_read(self) -> None:
-        target = self.dir / "target"
-        target.write_bytes(b"0" * 64)
+    def test_a_token_of_the_wrong_length_is_refused_by_its_reason(self) -> None:
+        self._file("appt1", b"a" * 40)
+        self.assertIn("wrong length", self._refusal())
+
+    def test_a_link_to_a_good_file_is_refused_by_its_reason_and_not_followed(self) -> None:
+        target = self._file("target", GOOD_VALUE)
         os.symlink(target, self.path)
-        with self.assertRaises(dt.TokenRefusedError):
-            self._run()
+        self.assertIn("not a regular file", self._refusal())
         self.assertTrue(os.path.islink(self.path))
 
-    def test_a_wrong_owner_or_mode_is_refused(self) -> None:
-        Path(self.path).write_bytes(b"0" * 64)
-        os.chmod(self.path, 0o644)
-        with self.assertRaisesRegex(dt.TokenRefusedError, "owner or mode"):
-            self._run()
+    def test_a_directory_at_the_name_is_refused_by_its_reason(self) -> None:
+        os.mkdir(self.path)
+        self.assertIn("not a regular file", self._refusal())
+        self.assertTrue(os.path.isdir(self.path))
+
+    def test_a_wrong_mode_is_refused_by_its_reason(self) -> None:
+        self._file("appt1", GOOD_VALUE, mode=0o644)
+        self.assertIn("owner or mode differs", self._refusal())
+        self.assertEqual(0o644, stat.S_IMODE(os.stat(self.path).st_mode))
+
+    def test_a_wrong_owner_is_refused_by_its_reason(self) -> None:
+        # The expected owner is one user id more than the test's own; the file is the test's own.
+        self._file("appt1", GOOD_VALUE)
+        self.assertIn("owner or mode differs", self._refusal(uid=self.uid + 1))
+        self.assertEqual(GOOD_VALUE, Path(self.path).read_bytes())
 
     def test_check_mode_writes_nothing(self) -> None:
         changed, _ = self._run(check=True)
@@ -136,19 +177,47 @@ class TokenModuleTest(unittest.TestCase):
         _, message = self._run()
         value = Path(self.path).read_text(encoding="ascii")
         self.assertNotIn(value, message)
-        os.chmod(self.path, 0o600)
-        Path(self.path).write_bytes(b"x" * 40)
-        try:
-            self._run()
-        except dt.TokenRefusedError as refused:
-            self.assertNotIn("x" * 40, str(refused))
+        os.unlink(self.path)
+        self._file("appt1", b"x" * 40)
+        self.assertNotIn("x" * 40, self._refusal())
 
     def test_a_crash_leaves_no_partial_token_at_the_name(self) -> None:
         # Mechanism: the value is written under the temporary name and linked only once whole.
-        Path(self.path + dt.TEMP_SUFFIX).write_bytes(b"partial")
+        self._file("appt1" + dt.TEMP_SUFFIX, b"partial")
         self._run()
         self.assertFalse(os.path.exists(self.path + dt.TEMP_SUFFIX))
         self.assertEqual(64, len(Path(self.path).read_bytes()))
+
+    def test_a_stop_just_before_the_link_leaves_nothing_at_the_name(self) -> None:
+        # Mechanism: the stop is raised at the module's own link step. Nothing is at the name, and
+        # the next run makes a whole token there.
+        with mock.patch.object(os, "link", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                dt.run(self.path, self.uid, self.gid, READ_ONLY, False)
+        self.assertFalse(os.path.lexists(self.path))
+        changed, _ = self._run()
+        self.assertTrue(changed)
+        self.assertEqual(64, len(Path(self.path).read_bytes()))
+
+    def test_a_file_that_appears_while_the_token_is_made_is_kept_and_refused(self) -> None:
+        # Mechanism: the other file appears at the module's own sync step, after the value is
+        # written under the temporary name and before the link. The link must refuse, and the
+        # other file must stay as it is.
+        real_fsync = os.fsync
+        other = b"f" * 40
+        calls: list[int] = []
+
+        def appear_then_sync(descriptor: int) -> None:
+            if not calls:
+                calls.append(1)
+                Path(self.path).write_bytes(other)
+            real_fsync(descriptor)
+
+        with mock.patch.object(os, "fsync", new=appear_then_sync):
+            reason = self._refusal()
+        self.assertIn("appeared while it was made", reason)
+        self.assertEqual(other, Path(self.path).read_bytes())
+        self.assertFalse(os.path.exists(self.path + dt.TEMP_SUFFIX))
 
 
 def _named(tasks: list[object], prefix: str) -> dict[str, object]:
