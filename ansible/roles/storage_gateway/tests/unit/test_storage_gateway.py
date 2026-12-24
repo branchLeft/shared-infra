@@ -767,7 +767,10 @@ class TlsTest(unittest.TestCase):
 
     def test_the_server_certificate_names_the_private_address_and_is_not_a_ca(self) -> None:
         request = body(tls_task(N_SERVER_REQ))
-        self.assertEqual(request["subject_alt_name"], ["IP:{{ storage_gateway_private_address }}"])
+        self.assertEqual(
+            request["subject_alt_name"],
+            ["IP:{{ storage_gateway_private_address }}", "IP:127.0.3.202"],
+        )
         self.assertEqual(request["basic_constraints"], ["CA:FALSE"])
         self.assertEqual(request["key_usage"], ["digitalSignature"])
         self.assertEqual(request["extended_key_usage"], ["serverAuth"])

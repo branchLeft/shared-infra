@@ -176,8 +176,8 @@ small certificate authority.
   (`0700`). Its key `ca.key` is root's and `0400`. Its certificate `ca.crt` is public, `0444`, valid
   3650 days, and only signs certificates.
 - The server key is `/etc/branchleft/storage-gateway-keys/tls.key`, owned by the account, `0400`.
-  The server certificate `tls.crt` is signed by the authority, names the host's private address in
-  its subject alternative name, is not a CA, and is valid 825 days. The directory is root's,
+  The server certificate `tls.crt` is signed by the authority, names the host's private address and `127.0.3.202` (for a caller that arrives
+  through a tunnel) in its subject alternative name, is not a CA, and is valid 825 days. The directory is root's,
   `0750` with the account's group, so the account reads its files and can replace none of them.
 - Clients pin `/etc/branchleft/storage-gateway-ca/ca.crt`, not the server certificate, so a new server certificate needs no client
   change. Each delivery prints `ca.crt` (public, base64) and both end dates.
