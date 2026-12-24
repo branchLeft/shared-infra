@@ -972,6 +972,15 @@ class LocalAnswerOnTests(unittest.TestCase):
         ):
             self.assertIn("Restart the content-safety service", str(named(name)["notify"]))
 
+    def test_the_login_copies_wait_out_check_mode_because_their_sources_do_not_exist_yet(
+        self,
+    ) -> None:
+        for name in (
+            "Copy the listed sealed hash-source username into the credential directory",
+            "Copy the listed sealed hash-source password into the credential directory",
+        ):
+            self.assertIn("not ansible_check_mode", str(named(name)["when"]))
+
     def test_the_unit_installed_is_the_local_one_only_while_the_switch_is_on(self) -> None:
         plain = named("Install the service unit")
         local = named("Install the local answer's service unit")

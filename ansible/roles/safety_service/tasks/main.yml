@@ -271,6 +271,7 @@
   no_log: true
   notify: Restart the content-safety service
   when:
+    - not ansible_check_mode
     - safety_service_account_present
     - "'arachnid-username' in (host_age_identity_sealed | default([]) | map(attribute='name') | list)"
 
@@ -285,6 +286,7 @@
   no_log: true
   notify: Restart the content-safety service
   when:
+    - not ansible_check_mode
     - safety_service_account_present
     - "'arachnid-password' in (host_age_identity_sealed | default([]) | map(attribute='name') | list)"
 
