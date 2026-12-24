@@ -77,6 +77,15 @@
     quiet: true
     fail_msg: The erasure job's key and the caller-absent switch are both given; give exactly one.
 
+- name: Refuse the caller-absent switch while the pinned image cannot read it
+  ansible.builtin.assert:
+    that:
+      - not (storage_gateway_admin_erasure_caller_absent | bool) or storage_gateway_image_reads_erasure_absent | bool
+    quiet: true
+    fail_msg: >-
+      The pinned image does not read the caller-absent setting and would not start. Pin an image
+      that does, in the same change that turns storage_gateway_image_reads_erasure_absent on.
+
 - name: Refuse the two admin callers' keys being equal
   ansible.builtin.assert:
     that:
@@ -299,6 +308,22 @@
 - name: Note whether the gateway is meant to run
   ansible.builtin.set_fact:
     storage_gateway_run: '{{ storage_gateway_files_present | bool }}'
+
+# The rule below is reloaded without the admin port when the listener is off. A gateway still
+# serving it would be left unguarded until its restart, so it is stopped first; it is started
+# again, without the listener, further down.
+- name: Look for an admin callers' keys file from an earlier run
+  ansible.builtin.stat:
+    path: '{{ storage_gateway_admin_keys_file }}'
+  register: storage_gateway_admin_keys_before
+
+- name: Stop the gateway before the rule stops guarding an admin listener being turned off
+  ansible.builtin.systemd_service:
+    name: '{{ storage_gateway_unit }}'
+    state: stopped
+  when:
+    - not (storage_gateway_admin_on | bool)
+    - storage_gateway_admin_keys_before.stat.exists
 
 # --- The tenant port's input rule, loaded before the unit that needs it is installed or started.
 - name: Install and load the tenant port's input rule
