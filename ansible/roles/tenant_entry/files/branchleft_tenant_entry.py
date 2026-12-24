@@ -243,9 +243,14 @@ ENVIRONMENT_NAMES: Final = frozenset(
 # a different or added value is refused by name. A name added to ENVIRONMENT_NAMES later is frozen
 # until it is listed here. `mail` and `mail__transport` are frozen too, `mail__transport` with the
 # one release described at MAIL_TRANSPORT.
-# A cap is removed only by the explicit value `null`; leaving it out keeps the installed cap.
-CAP_NAMES: Final = frozenset(
-    {"hostSettings__limits__members__max", "hostSettings__limits__staff__max"}
+# The settings whose absence means something to Ghost: no cap, and federation not locked off. Each
+# is removed only by the explicit value `null`; leaving it out keeps what is installed.
+REMOVABLE_NAMES: Final = frozenset(
+    {
+        "hostSettings__limits__limitSocialWeb__disabled",
+        "hostSettings__limits__members__max",
+        "hostSettings__limits__staff__max",
+    }
 )
 
 RESTACKABLE_SETTINGS: Final = frozenset(
@@ -1130,7 +1135,7 @@ def read_stack_parameters(host: Host) -> StackParameters:
         if name not in ENVIRONMENT_NAMES:
             refuse("field-environment")
         if value is None:
-            if name not in CAP_NAMES:
+            if name not in REMOVABLE_NAMES:
                 refuse("field-environment", f"settings: {name}")
             removed.add(name)
             continue
@@ -1467,9 +1472,9 @@ def restack_parameters(host: Host, slug: str, requested: StackParameters) -> Sta
         differing.append("mail")
     if differing:
         refuse("frozen-setting", "settings: " + ", ".join(sorted(differing)))
-    # A restackable name the request omits keeps its installed value; a cap goes only on an explicit
-    # null. The merged values are judged by the same rules as a new request, so an installed value
-    # those rules refuse is refused, not carried over.
+    # A restackable name the request omits keeps its installed value; a cap or the federation lock
+    # goes only on an explicit null. The merged values are judged by the same rules as a new
+    # request, so an installed value those rules refuse is refused, not carried over.
     merged = dict(installed)
     for name in requested.removed:
         merged.pop(name, None)

@@ -4482,10 +4482,11 @@ class RestackKeepsInstalledTests(EntryTestCase):
 
 class RestackJudgesMergedTests(EntryTestCase):
     """A restack judges the merged values by the same rules as a new request: a value the site
-    already runs that those rules refuse stays refused, and a cap is removed only by an explicit
-    `null`, never by omission."""
+    already runs that those rules refuse stays refused, and a cap or the federation lock is removed
+    only by an explicit `null`, never by omission."""
 
     CAP = "hostSettings__limits__members__max"
+    LOCK = "hostSettings__limits__limitSocialWeb__disabled"
 
     def setUp(self) -> None:
         super().setUp()
@@ -4551,7 +4552,18 @@ class RestackJudgesMergedTests(EntryTestCase):
         after = jmap(json.loads(self.compose.read_text()), "services", "ghost-a", "environment")
         self.assertEqual(after[self.CAP], "50")
 
-    def test_null_on_a_name_that_is_not_a_cap_is_refused_by_name(self) -> None:
+    def test_an_explicit_null_lifts_the_federation_lock_and_leaving_it_out_keeps_it(self) -> None:
+        self.set_installed(self.LOCK, "true")
+        without = {k: v for k, v in self.env.items() if k != self.LOCK}
+        for env, kept in ((without, True), ({**without, self.LOCK: None}, False)):
+            code, _out, err = self.host.request(
+                f"restack {SLUG}", stack_parameters(environment=env)
+            )
+            self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+            after = jmap(json.loads(self.compose.read_text()), "services", "ghost-a", "environment")
+            self.assertEqual(self.LOCK in after, kept)
+
+    def test_null_on_any_other_name_is_refused_by_name(self) -> None:
         env = {**self.env, "hostSettings__settingsOverrides__transistor": None}
         before = self.compose.read_bytes()
         code, _out, err = self.host.request(f"restack {SLUG}", stack_parameters(environment=env))

@@ -11,7 +11,7 @@
 # content cannot be compared. They are listed under names_only_trees, not excluded: for each one
 # the round trip proves that the file is present and that its mode and owner are the older
 # release's, after a release and its return. It does NOT prove anything about the content of those
-# fourteen files: a return that left a different key, or a release that replaced one, would not
+# sixteen files: a return that left a different key, or a release that replaced one, would not
 # show. The roles' units, directories and other files are compared in full.
 host: ops1
 skip_roles:
