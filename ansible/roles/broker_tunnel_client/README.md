@@ -34,6 +34,8 @@ The role:
    "Broker tunnel NOT configured" in a visible line: a stated skip (ANS-10), not a pass.
 7. Enables the unit, starts it once the configuration and key are there, and restarts it when the
    unit or either file changed.
+8. With `broker_tunnel_client_container_bind_address` set, and only then, makes the trial broker
+   network and the rule that keeps it to one interface (see "The trial broker network" below).
 
 What it does not do, each on purpose:
 
@@ -51,10 +53,42 @@ What it does not do, each on purpose:
 | --------------------------------------------- | ------- | -------------------------------------------------------------------------------------- |
 | `broker_tunnel_client_demo1_address`          | none    | demo1's public IPv4 address                                                            |
 | `broker_tunnel_client_demo1_host_key`         | none    | demo1's `ssh-ed25519 <base64>` host key, no comment                                    |
-| `broker_tunnel_client_container_bind_address` | none    | Optional second forward: one private IPv4 address, for a container. Unset adds nothing |
+| `broker_tunnel_client_container_bind_address` | none    | Optional second forward: the trial broker network's gateway, `172.31.250.1`. Unset adds nothing |
 
 The paths, the remote account, the destination and the local end are constants in `vars/main.yml`
 and the unit file, not inputs: an inventory value cannot move them.
+
+## The trial broker network
+
+The demo lifecycle worker (`control_plane`) runs in a container, which cannot reach the tunnel's
+`127.0.0.1` end. So, when the container bind address is set, the tunnel also listens on that one
+address, and this role makes the network a container needs to reach it:
+
+| What                  | Value                                | Where                                                 |
+| --------------------- | ------------------------------------ | ----------------------------------------------------- |
+| Docker network        | `branchleft-trial-broker`, `--internal` | `vars/main.yml`, made by `tasks/_trial_broker.yml`  |
+| Bridge interface      | `br-trialbk` (fixed name)            | the network's `com.docker.network.bridge.name`         |
+| Subnet and gateway    | `172.31.250.0/29`, `172.31.250.1`    | the network; the gateway is the bind address           |
+| Rule                  | `ip daddr 172.31.250.1 tcp dport 18090 iifname != "br-trialbk" drop` | `templates/trial-broker.nft.j2` |
+| Rule unit             | `branchleft-trial-broker-rule.service` (oneshot, no `ExecStop`) | `files/`              |
+| Tunnel drop-in        | `Requires=` and `After=` the rule unit | `files/trial-broker.conf`                          |
+
+- The rule is a table of its own, `inet branchleft_trial_broker`, hooked at input with priority
+  `-300`, so it runs before Docker's own filter chains. Its file adds and deletes that one table in
+  one transaction: nothing else on the host is flushed.
+- The bind address must equal the gateway; the role refuses any other value before it writes.
+- The tunnel's drop-in makes the tunnel fail to start without the rule (fail closed: no rule, no
+  second listener).
+- `nftables.service` is masked, as `edge_firewall` masks it: its stop is `nft flush ruleset`.
+- The role installs `nftables` and `python3-docker` (the Docker SDK the `docker_network` module reads
+  the daemon through). Docker itself is `host_baseline`'s, unpinned, from Docker's stable channel.
+- Nothing here runs when the bind address is unset. Unsetting it later leaves the network, rule and
+  drop-in in place; removing them is a separate change.
+
+Only `control_plane`'s worker unit joins the network. The name is pinned equal in two tests: this
+role's `tests/unit/test_trial_broker.py` holds that no other unit, drop-in, compose file or template
+under `ansible/` names it, and `control_plane`'s `tests/unit/test_trial_broker_network.py` holds the
+worker's unit to the same name.
 
 ## The keys, and how each reaches the other host
 
@@ -117,6 +151,18 @@ No call ever reaches another host instead: the forward has one destination on ea
 
 It also enables the unit.
 
+With the container bind address set, it also writes these, and only then:
+
+| Path                                                                 | Owner | Mode   | What                               |
+| -------------------------------------------------------------------- | ----- | ------ | ---------------------------------- |
+| `/etc/branchleft/broker-tunnel/trial-broker`                         | root  | `0700` | The rule's directory               |
+| `/etc/branchleft/broker-tunnel/trial-broker/trial-broker.nft`        | root  | `0600` | The rule file                      |
+| `/etc/systemd/system/branchleft-trial-broker-rule.service`           | root  | `0644` | The rule unit, enabled and started |
+| `/etc/systemd/system/branchleft-broker-tunnel.service.d/trial-broker.conf` | root | `0644` | The drop-in                  |
+| `/etc/systemd/system/nftables.service`                               | root  | link to `/dev/null` | The mask                  |
+
+It also creates the Docker network `branchleft-trial-broker`, and installs `nftables` and `python3-docker`.
+
 ## How to test it
 
 From the repository root, with the pinned tools installed as `ansible/README.md` describes:
@@ -126,7 +172,10 @@ From the repository root, with the pinned tools installed as `ansible/README.md`
 ```
 
 `molecule/default` runs the role with a documentation address and a test host key; the role makes
-its own keypair, and the unit gets a stand-in command because the container has no demo1. `verify`
+its own keypair, and the unit gets a stand-in command because the container has no demo1. It sets no
+container bind address, so `verify` asserts that no trial broker file was written, and refuses a
+private bind address that is not the gateway. The network and the table are not asserted there: that
+needs a Docker daemon and netfilter, which the scenario's container does not have. `verify`
 first scans the log of every earlier run of the scenario for a private key header, then reads back
 the modes, the configuration's only forward, the pinned key, the user and the started unit, applies
 the role again and requires the same public half, and runs the refusal cases: one input without the
@@ -139,8 +188,11 @@ key. `tests/unit/test_broker_tunnel_key.py` holds that no task reads the private
   broker and nothing else is proven against a real sshd by ghost-platform's
   `demo-host-broker-tunnel-ci.yml`; that it does so between ops1 and demo1 needs the live hosts.
 - The local end is on ops1's loopback. A container reaches the broker through the container forward
-  above, on `172.17.0.1` (ops1's value is set in owner_vars in a separate PR). Wiring a container to
-  it is separate work.
+  above, on the trial broker network's gateway, `172.31.250.1` (ops1's value is in owner_vars). Only
+  the demo lifecycle worker joins that network.
+- Whether Docker's default route stays on the stack's network for a container that joins both, and
+  that the network's `--internal` flag holds on the live host, are checked on ops1 after the apply,
+  not here: the scenario has no Docker daemon.
 
 ## Licence
 
