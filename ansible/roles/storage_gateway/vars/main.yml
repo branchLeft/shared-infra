@@ -135,7 +135,6 @@ storage_gateway_tls_ca_validity_days: 3650
 storage_gateway_tls_library_package: python3-cryptography
 # The authority's certificate is issued again from the same key this long before it ends.
 storage_gateway_tls_ca_renew_days: 365
-storage_gateway_tls_server_common_name: storage-gateway
 storage_gateway_tls_server_validity_days: 825
 # The server certificate is renewed by the role, from the same key and authority.
 storage_gateway_tls_server_renew_days: 90

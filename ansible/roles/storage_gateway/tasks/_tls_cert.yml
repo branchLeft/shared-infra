@@ -56,12 +56,13 @@
 - name: Make the server's certificate request in memory
   community.crypto.openssl_csr_pipe:
     privatekey_path: '{{ storage_gateway_tls_key_file }}'
-    subject:
-      commonName: '{{ storage_gateway_tls_server_common_name }}'
+    # No subject: the authority refuses any (see its request), so the addresses are the only name.
+    # A certificate with no subject marks those names critical (RFC 5280).
     subject_alt_name:
       - 'IP:{{ storage_gateway_private_address }}'
       # The controller reaches the gateway through a tunnel that ends on its own loopback.
       - 'IP:127.0.3.202'
+    subject_alt_name_critical: true
     key_usage:
       - digitalSignature
     key_usage_critical: true

@@ -707,6 +707,8 @@ N_CA_DIR = "Make the certificate authority's directory, closed to everyone but r
 N_CA_KEY = "Make the certificate authority's private key, once"
 N_CA_REQ = "Make the certificate authority's request in memory"
 N_CA_CERT = "Issue the certificate authority's self-signed certificate"
+N_CA_ASKED = "Read what the authority's request asks for"
+N_CA_STALE = "Refuse an authority that does not carry the name constraint asked for now"
 N_SERVER_KEY = "Make the server's private key, once"
 N_SERVER_REQ = "Make the server's certificate request in memory"
 N_SERVER_CERT = "Issue the server's certificate from the authority"
@@ -968,6 +970,30 @@ class TlsTest(unittest.TestCase):
     def test_a_plan_reads_no_date_from_a_certificate_that_is_not_there(self) -> None:
         dates = tls_task("Read the end date of each certificate that is there")
         self.assertEqual(dates["when"], "item.stat.exists")
+
+    def test_an_authority_without_the_constraint_asked_for_now_stops_the_run(self) -> None:
+        that = cast("list[str]", body(tls_task(N_CA_STALE))["that"])
+        asked = {"2.5.29.30": {"critical": True, "value": "asked"}}
+
+        def passes(carried: dict[str, object]) -> bool:
+            overrides = {
+                "storage_gateway_tls_ca_info": {"extensions_by_oid": carried},
+                "storage_gateway_tls_ca_asked": {"extensions_by_oid": asked},
+            }
+            return all(evaluate("{{ " + e + " }}", overrides).strip() == "True" for e in that)
+
+        self.assertTrue(passes(dict(asked)))
+        self.assertFalse(passes({}))  # made before the constraint
+        self.assertFalse(passes({"2.5.29.30": {"critical": True, "value": "an old address"}}))
+        self.assertFalse(passes({"2.5.29.30": {"critical": False, "value": "asked"}}))
+
+    def test_the_authority_is_held_to_the_request_whether_or_not_it_is_due(self) -> None:
+        for name in (N_CA_REQ, N_CA_ASKED, N_CA_STALE):
+            with self.subTest(name):
+                self.assertNotIn("storage_gateway_tls_ca_due", json.dumps(tls_task(name)["when"]))
+        names = [str(t["name"]) for t in tasks("_tls_pair.yml")]
+        self.assertLess(names.index(N_CA_STALE), names.index(N_CA_CERT))
+        self.assertLess(names.index(N_CA_STALE), names.index(N_SERVER_KEY))
 
     def test_the_request_tasks_report_no_change(self) -> None:
         for name in (N_CA_REQ, N_SERVER_REQ):
