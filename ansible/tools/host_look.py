@@ -23,6 +23,7 @@ from __future__ import annotations
 import base64
 import binascii
 import ctypes
+import fnmatch
 import grp
 import hashlib
 import http.client
@@ -124,6 +125,9 @@ UNITS: Final[tuple[str, ...]] = (
     "branchleft-control-plane-backup.service",
     "branchleft-control-plane-backup.timer",
     "branchleft-control-plane-backup-failed.service",
+    # ops1: the nightly customer backup (`backup_worker`), another run than the control plane's.
+    "branchleft-backup-worker.service",
+    "branchleft-backup-worker.timer",
     # ops1: the enrolment of a tenant backup (tenant_backup_enrol, off by default). Its watcher, its
     # root oneshot and the timer that takes up what waits; the template names are the role's files.
     "branchleft-enrol-tenant-backup.path",
@@ -587,6 +591,30 @@ APPROVAL_SIGNING_PUBLIC_FILE: Final = "/etc/branchleft/approval-signing.pub"
 # 64 lower-case hex digits and a line feed. Public by design; the role's defaults and the check's
 # test pin the same path.
 BROKER_REQUEST_PUBLIC_FILE: Final = "/etc/branchleft/broker-request-key.pub"
+# The monitoring tunnel's public half, copied by the `tenant_scrape_tunnel` role on edge1 under a
+# plain name: its type and base64, one line, no comment. The role's
+# `tenant_scrape_tunnel_public_copy_file` is this path; a test pins the two together.
+TENANT_SCRAPE_PUBLIC_FILE: Final = "/etc/branchleft/tenant-scrape/tunnel-public-key"
+# edge1's Prometheus, on its loopback port only (`hetzner/monitoring/stack/compose.yml` publishes
+# it as 127.0.0.1:9090). The tenant hosts' `up` series are the `node` job's, labelled `host` as
+# below (`hetzner/monitoring/stack/prometheus/prometheus.yml`); tests hold these to those files.
+TENANT_SCRAPE_ADDRESS: Final = "127.0.0.1"
+TENANT_SCRAPE_PORT: Final = 9090
+TENANT_SCRAPE_JOB: Final = "node"
+# Each tenant host's `host` label, with the name of its field in the look's output.
+TENANT_SCRAPE_HOSTS: Final[tuple[tuple[str, str], ...]] = (
+    ("db-t1", "db_t1"),
+    ("app-t1", "app_t1"),
+    ("edge-t", "edge_t"),
+)
+# The one fixed query, as PromQL and as the percent-encoded path of its GET (a test pins the two).
+TENANT_SCRAPE_QUERY: Final = 'up{job="node",host=~"db-t1|app-t1|edge-t"}'
+TENANT_SCRAPE_QUERY_PATH: Final = (
+    "/api/v1/query?query=up%7Bjob%3D%22node%22%2Chost%3D~%22db-t1%7Capp-t1%7Cedge-t%22%7D"
+)
+# The most of the answer that is read; a longer body is an `error` for every host.
+TENANT_SCRAPE_BODY_LIMIT: Final = 64 * 1024
+TENANT_SCRAPE_WORDS: Final = ("up", "down", "absent", "refused", "timeout", "error")
 # The live colour of each tenant name on edge-t, written beside routes.map by branchleft-edge-entry
 # (hetzner/edge-t/entry). One exact path; a test pins it to the entry program's directory and name.
 EDGE_ROUTES_DIR: Final = "/etc/branchleft/edge-tenants"
@@ -682,6 +710,9 @@ FACT_FILES: Final[Mapping[str, tuple[str, ...]]] = {
     # printed, and only when the file holds exactly one well-formed ed25519 public key line.
     "approval-signing-public": (APPROVAL_SIGNING_PUBLIC_FILE,),
     "broker-request-public": (BROKER_REQUEST_PUBLIC_FILE,),
+    # edge1: the monitoring tunnel's public half (`TENANT_SCRAPE_PUBLIC_FILE`). Only its type and
+    # base64 are printed (`_tenant_scrape_public`), never a comment or any other text.
+    "tenant-scrape-public": (TENANT_SCRAPE_PUBLIC_FILE,),
     # edge-t: the live colour, routed port and live colour's port of each tenant name, one line
     # each. Read for the agreement of the two ports; only hashes, colours and ports are printed.
     "edge-live-colours": (EDGE_LIVE_COLOURS_FILE,),
@@ -939,12 +970,19 @@ class EdgeCertAsk:
     each. No input; the served name is read from the descriptors here and never printed."""
 
 
+@dataclass(frozen=True)
+class TenantScrapeUp:
+    """edge1's Prometheus answer for the three tenant hosts' `up` series: one word per host. No
+    input; the one fixed query is `TENANT_SCRAPE_QUERY`, read by `_tenant_scrape_up`."""
+
+
 Step = (
     CaddyConfig
     | EdgeUpstreams
     | UptimeSamples
     | SpoolQueue
     | EdgeCertAsk
+    | TenantScrapeUp
     | Run
     | EachContainer
     | EachContainerRootfs
@@ -983,6 +1021,23 @@ EDGE_CADDY_CONTAINER: Final = "edge-caddy-1"
 EDGE_CADDY_DIR: Final = "/opt/branchleft/edge/caddy"
 EDGE_CADDY_MOUNT: Final = "/etc/caddy"
 EDGE_CADDY_FILE_IN_CONTAINER: Final = "/etc/caddy/Caddyfile"
+# The media site files the Caddyfile imports (`import /etc/caddy-media/*.caddy`). The container
+# mounts the host directory `EDGE_MEDIA_DIR` read-only there. An edge with no media has neither,
+# and that is the word `absent`, not an error.
+EDGE_MEDIA_IN_CONTAINER: Final = "/etc/caddy-media"
+EDGE_MEDIA_DIR: Final = "/etc/branchleft/edge-media"
+# Caddy's autosave of the last successful load, in the container's config volume. Caddy writes it
+# on each successful load unless `persist_config` is off, which neither Caddyfile sets. A reload
+# that yields an identical config writes nothing, so "no load after a change" cannot be told from
+# "a load that changed nothing": `caddy_loaded` is `yes` or `unknown`, never `no`.
+CADDY_AUTOSAVE_IN_CONTAINER: Final = "/config/caddy/autosave.json"
+# What the Caddyfile imports, as (directory, pattern) in the container: the media sites, the media
+# folder maps and the tenant maps. Each is read for its change times only, never for its content.
+CADDY_IMPORTS: Final = (
+    (EDGE_MEDIA_IN_CONTAINER, "*.caddy"),
+    (f"{EDGE_MEDIA_IN_CONTAINER}/folders", "*.map"),
+    ("/etc/caddy-tenants", "*.map"),
+)
 PROC_ROOT: Final = "/proc"
 # The two fixed inspects of the caddy container: its state, image and mounts (the mount's source is
 # compared with `EDGE_CADDY_DIR` inside the template, so no path is printed), and its init pid.
@@ -994,6 +1049,7 @@ CADDY_INSPECT_FORMAT: Final = (
     + EDGE_CADDY_DIR
     + '"}}expected{{else}}other{{end}}:{{if .RW}}rw{{else}}ro{{end}}{{end}}'
     '{{if eq .Destination "' + EDGE_CADDY_FILE_IN_CONTAINER + '"}} file-mount{{end}}{{end}}'
+    " started={{.State.StartedAt}}"
 )
 CADDY_PID_FORMAT: Final = "{{.State.Pid}}"
 CADDY_INSPECT_ARGV: Final = (
@@ -1242,13 +1298,27 @@ def _portal_db_argv(query: str, statement_ms: int | None = None) -> tuple[str, .
 PORTAL_SETTINGS_ARGV: Final[tuple[str, ...]] = _portal_db_argv(PORTAL_SETTINGS_QUERY)
 PORTAL_HISTORY_ARGV: Final[tuple[str, ...]] = _portal_db_argv(PORTAL_HISTORY_QUERY)
 
-# The billing read (`portal-billing`): the billing table's row count, and whether the migration that
-# adds it (0014) is recorded in drizzle's table, by its sha256. One line, `|`-separated.
+# The billing read (`portal-billing`): the billing table's row count, whether the migration that
+# adds it (0014) is recorded in drizzle's table, by its sha256, the customers marked overdue, the
+# requests to erase on file, those from a customer with no approval, and the sign-ups the portal's
+# own clean-up may delete by age: 30 days old, no approval, not paid (the rule of its
+# `expire_signups`). One line, `|`-separated, counts only.
 BILLING_MIGRATION_HASH: Final = "c315f1dd75ce54950061fe7e5788d5a89f15b992f834d4aa855e1ee143806616"
 PORTAL_BILLING_QUERY: Final = (
     "SELECT (SELECT count(*) FROM drizzle.__drizzle_migrations WHERE hash = '"  # noqa: S608 (constant)
     f"{BILLING_MIGRATION_HASH}')"
     " || '|' || (SELECT count(*) FROM portal.tenant_billing)"
+    " || '|' || (SELECT count(*) FROM portal.tenant_billing WHERE payment_state = 'overdue')"
+    " || '|' || (SELECT count(*) FROM portal.tenant_erasure_request)"
+    " || '|' || (SELECT count(*) FROM portal.tenant_erasure_request AS e WHERE NOT EXISTS"
+    " (SELECT 1 FROM portal.approval AS a WHERE a.tenant_id = e.tenant_id))"
+    " || '|' || (SELECT count(*) FROM portal.tenant_register AS r"
+    " JOIN portal.account AS c ON c.account_id = r.account_id"
+    " WHERE r.kind = 'REAL' AND r.tenant_name IS NOT NULL AND c.signup_key IS NOT NULL"
+    " AND r.created_at <= now() - interval '30 days'"
+    " AND NOT EXISTS (SELECT 1 FROM portal.approval AS a WHERE a.tenant_id = r.tenant_id)"
+    " AND NOT EXISTS (SELECT 1 FROM portal.tenant_billing AS b"
+    " WHERE b.tenant_id = r.tenant_id AND b.payment_state = 'paid'))"
 )
 PORTAL_BILLING_ARGV: Final[tuple[str, ...]] = _portal_db_argv(
     PORTAL_BILLING_QUERY, PORTAL_STATEMENT_MS
@@ -1562,6 +1632,14 @@ SANDBOX_PROPERTY_FLAG: Final = (
 TENANT_UNIT_PROPERTY_FLAG: Final = "--property=ActiveState,SubState,Result,NRestarts,ExecMainStatus"
 
 
+# The failed units, whatever they are: one fixed command with no unit name in it. `Id` and the
+# unit's own file are read to choose the word that is printed (`_failed_word`), never printed raw.
+FAILED_UNITS_ARGV: Final = (
+    SYSTEMCTL, "show", "--no-pager", "--timestamp=utc", "--state=failed",
+    "--property=Id,ActiveState,FragmentPath,Result,ExecMainStatus,StateChangeTimestamp", "*",
+)  # fmt: skip
+
+
 def _show(unit: str) -> tuple[str, ...]:
     return (SYSTEMCTL, "show", "--no-pager", "--timestamp=utc", SHOW_PROPERTY_FLAG, unit)
 
@@ -1618,6 +1696,21 @@ def _journal_ident(ident: str, lines: int) -> Run:
 DEPLOY_IDENT: Final = "branchleft-deploy"
 DEPLOY_ENTRIES: Final = 20
 JOURNAL_DEPLOY_SINCE: Final = "--since=-14d"
+# The owner step's own success line in the entry journal, over 30 days. At most OWNER_ENTRY_LINES
+# lines are read: a read that fills the bound does not reach the window's start, so it answers
+# `beyond-reach`, never a zero.
+JOURNAL_OWNER_SINCE: Final = "--since=-30d"
+OWNER_ENTRY_LINES: Final = 500
+_OWNER_DONE: Final = re.compile(r"\bverb=owner\b.*\bresult=done\b")
+
+
+def _journal_owner() -> Run:
+    return Run(
+        (
+            JOURNALCTL, "-t", "branchleft-tenant-entry", "-n", str(OWNER_ENTRY_LINES), "--no-pager",
+            "-o", "short-iso", JOURNAL_OWNER_SINCE,
+        )
+    )  # fmt: skip
 
 
 def _journal_deploy() -> Run:
@@ -1644,6 +1737,7 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
         Run((SYSTEMCTL, "is-active", *UNITS)),
         Run((SYSTEMCTL, "list-units", "--failed", "--no-legend", "--no-pager", "--plain")),
         Run((SYSTEMCTL, "list-timers", "--all", "--no-legend", "--no-pager")),
+        Run(FAILED_UNITS_ARGV),
     ),
     # `systemctl show` of the named properties of every named unit (the journal checks count lines).
     # The slot units and the health routers, then one loopback answer of each colour's router.
@@ -1691,6 +1785,8 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     ),
     "etc-branchleft": (
         *(Names(directory) for directory in LIST_DIRECTORIES),
+        Fact("tenant-scrape-public"),
+        TenantScrapeUp(),
         Fact("owners"),
         Fact("signin-settings"),
         Fact("identity-outcome"),
@@ -1748,6 +1844,7 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
         Fact("tenant-ids"),
         Fact("run-state"),
         Run(PORTAL_DB_ARGV),
+        _journal_owner(),
     ),
     # The newest stored portal copy's age and the backup's last results, from the metric files the
     # backup program writes on ops1 (`FACT_FILES["backup-status"]`). One named read, no command.
@@ -1841,7 +1938,7 @@ _SYSTEMCTL_FLAGS: Final[frozenset[str]] = frozenset(
     }
 )
 _JOURNAL_FLAGS: Final[frozenset[str]] = frozenset(
-    {"--no-pager", "-o", "short-iso", JOURNAL_DEPLOY_SINCE}
+    {"--no-pager", "-o", "short-iso", JOURNAL_DEPLOY_SINCE, JOURNAL_OWNER_SINCE}
 )
 
 
@@ -1925,7 +2022,7 @@ def assert_read_only(step: Step) -> None:
         for argv in (CADDY_INSPECT_ARGV, CADDY_PID_ARGV):
             _assert_command(argv)
         return
-    elif isinstance(step, EdgeUpstreams | UptimeSamples | EdgeCertAsk):
+    elif isinstance(step, EdgeUpstreams | UptimeSamples | EdgeCertAsk | TenantScrapeUp):
         return
     else:
         _assert_command(step.argv)
@@ -1937,6 +2034,10 @@ def _assert_command(argv: Sequence[str]) -> None:
     if tuple(argv) in PORTAL_DB_ARGVS or tuple(argv) in IDENTITY_DB_ARGVS:
         # The one `docker exec`: the fixed database read above, by exact match. Any other exec, any
         # other script, or the same script with one more word, is refused below.
+        return
+    if tuple(argv) == FAILED_UNITS_ARGV:
+        # The one `systemctl show` of a pattern, by exact match: the failed units. A pattern in any
+        # other command is still refused below.
         return
     if tuple(argv) == VOLUME_LS_ARGV:
         # The one `docker volume` command: a listing of names, in exactly this shape. Every other
@@ -2108,6 +2209,26 @@ _REVISION: Final = re.compile(r"[0-9a-f]{40}|none")
 
 def _enum(*words: str) -> re.Pattern[str]:
     return re.compile("|".join(re.escape(word) for word in words))
+
+
+# Where the operating system's packages put unit files, and where the estate's roles put theirs.
+PACKAGED_UNIT_DIRS: Final = ("/usr/lib/systemd/system", "/lib/systemd/system")
+OWN_UNIT_DIR: Final = "/etc/systemd/system"
+# The roles' template units, by file name: an instance can be a site's name, its file never is.
+OWN_UNIT_TEMPLATES: Final = (
+    "branchleft-backup-worker-first-dump@.service",
+    "branchleft-compose@.service",
+    "branchleft-health-router@.service",
+    "branchleft-spool-path@.service",
+    "branchleft-tenant-health@.service",
+)
+# A packaged unit file's name: no escape, no slash, and nothing between an `@` and the suffix.
+_PACKAGED_UNIT: Final = re.compile(
+    r"[A-Za-z0-9][A-Za-z0-9_.-]{0,60}@?\.(?:service|socket|timer|path|mount|target|slice|scope)"
+)
+_FAILED_WORD: Final = re.compile(
+    rf"{_PACKAGED_UNIT.pattern}|{_enum(*UNITS, 'own-unlisted', 'no-packaged-file').pattern}"
+)
 
 
 UNIT_ACTIVE: Final = ("active", "inactive", "failed", "activating", "deactivating", "reloading")
@@ -2658,6 +2779,23 @@ _CONTROLLER_ERRORS: Final[Mapping[str, str]] = {
 # never by id: how the file read, the counts of its lines, and for each of the last `MAX_RUNS`
 # approvals its final event, its tenant (the public test slug or one word), its step counts, its
 # last failure as a word and the time of its last line. No id, key, digest or reason is printed.
+# A controller step's state in a run's history, as one word: the last event its key has there.
+# `absent` is a step the run never reached; `unreadable` is a history that was not read.
+STEP_STATES: Final = (
+    "complete", "not-applicable", "failed", "digest-mismatch", "started", "absent", "unreadable",
+)  # fmt: skip
+_STEP_STATE_OF: Final[Mapping[str, str]] = {
+    "complete": "complete",
+    "not-applicable": "not-applicable",
+    "step-failed": "failed",
+    "digest-mismatch": "digest-mismatch",
+    "started": "started",
+    "attempt-failed": "started",
+}
+# A count, or the word `unreadable` for a read that failed (never a zero for it).
+_COUNT_OR_UNREADABLE: Final = re.compile(r"\d{1,9}|unreadable")
+_COUNT_OR_BEYOND_OR_UNREADABLE: Final = re.compile(r"\d{1,9}|beyond-reach|unreadable")
+_TS_OR_UNREADABLE: Final = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z|none|unreadable")
 _RUN_STATE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "run_state_status": _enum(*READ_STATUS),
     "run_state_lines": _INT,
@@ -2677,6 +2815,10 @@ _RUN_STATE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "run_state_#_run_complete_records": _INT,
     "run_state_#_last_failure": _enum(*_CONTROLLER_FAILURE_WORDS, "none"),
     "run_state_#_last_record": _TS,
+    # The state of each controller step in the demo tenant's latest run (the last event its key has
+    # in that run's history), by the closed list of step names.
+    **{f"run_state_step_{_slug(step)}": _enum(*STEP_STATES) for step in CONTROLLER_STEPS},
+    "controller_secret_shaped_state": _COUNT_OR_UNREADABLE,
 }
 
 _PORTAL_DATABASE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
@@ -2700,6 +2842,7 @@ _PORTAL_BILLING_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "portal_billing_status": _enum("read", "unreadable"),
     "portal_billing_migration_recorded": _BOOL,
     "portal_billing_rows": _INT,
+    "portal_cleanup_would_act": _enum("none", "some", "unreadable"),
 }
 
 _PORTAL_DOCUMENTS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
@@ -2890,6 +3033,13 @@ SEALED_DISPOSITIONS: Final = ("new", "kept", "none")
 _SEALED_REFUSED_ITEM: Final = (
     rf"{_SEALED_NAME}=(?:not-opened|wrong-access|empty|blank)/(?:kept|none)"
 )
+_TENANT_SCRAPE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "tenant_scrape_public_status": _enum("ok", "absent", "unreadable", "not-regular", "too-large"),
+    "tenant_scrape_public_key": _SSH_ED25519_PUBLIC_KEY,
+}
+_TENANT_SCRAPE_UP_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    f"tenant_scrape_up_{field}": _enum(*TENANT_SCRAPE_WORDS) for _host, field in TENANT_SCRAPE_HOSTS
+}
 _HOST_AGE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "host_age_public_status": _enum(
         "ok", "absent", "unreadable", "not-regular", "too-large", "malformed"
@@ -3092,6 +3242,13 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     "units": _schema(
         {key: _enum(*UNIT_ACTIVE, "unknown") for key in _unit_keys("active")},
         {"failed_unit_#": _enum(*UNITS, OTHER)},
+        {
+            "failed_#_unit": _FAILED_WORD,
+            "failed_#_since": _TS,
+            "failed_#_result": _enum(*UNIT_RESULT, "none", OTHER),
+            "failed_#_exit_status": _INT_OR_NONE,
+            "failed_show_exit": _INT,
+        },
         {f"unit_{_slug(unit)}_next": _TS for unit in UNITS if unit.endswith(".timer")},
         {
             "failed_units": _INT,
@@ -3212,6 +3369,12 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "caddy_running_sha256": _CADDY_DIGEST,
             "caddy_host_sha256": _CADDY_DIGEST,
             "caddy_running_matches_host": _enum("yes", "no", "unknown"),
+            "caddy_media_count": _INT,
+            "caddy_media_sha256": _CADDY_DIGEST,
+            "caddy_media_host_count": _INT,
+            "caddy_media_host_sha256": _CADDY_DIGEST,
+            "caddy_media_matches_host": _enum("yes", "no", "unknown"),
+            "caddy_loaded": _enum("yes", "no", "unknown"),
         }
     ),
     "file-stat": _schema(
@@ -3229,6 +3392,8 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
         _SIGNIN_SETTINGS_SCHEMA,
         _IDENTITY_OUTCOME_SCHEMA,
         _IDENTITY_CHECK_SCHEMA,
+        _TENANT_SCRAPE_SCHEMA,
+        _TENANT_SCRAPE_UP_SCHEMA,
     ),
     "listeners": _schema(
         {
@@ -3311,6 +3476,10 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "controller_runs": _INT,
             "controller_runs_complete": _INT,
             "controller_runs_stopped": _INT,
+            # Counts of secret-shaped text in the controller's own journal lines, and of the entry
+            # journal's lines that say an image was verified and attested. Counts only.
+            "controller_secret_shaped_log": _COUNT_OR_UNREADABLE,
+            "entry_attested_verified_lines": _COUNT_OR_UNREADABLE,
             "controller_errors": _INT,
             "controller_errors_other": _INT,
             # The controller's count of the approvals its database role can read, from the line it
@@ -3342,6 +3511,8 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             # The owner verb's result lines, one per line by position (the last 20), dated, each
             # with the fixed word that says why it failed or was refused (`none` when it was done).
             "entry_owner_lines": _INT,
+            "owner_created_lines": _COUNT_OR_BEYOND_OR_UNREADABLE,
+            "owner_created_newest": _TS_OR_UNREADABLE,
             "entry_owner_#_at": _TS,
             "entry_owner_#_result": _enum(*ENTRY_RESULTS),
             "entry_owner_#_reason": _enum(*ENTRY_REASON_WORDS, "none", OTHER),
@@ -3681,6 +3852,78 @@ def _tenant_answer(bind: str, port: int, colour: str | None) -> str:
     return str(status) if str(status) in ANSWER_WORDS else "other-status"
 
 
+def _tenant_scrape_up_parse(body: bytes) -> dict[str, str]:
+    """Each tenant host's word from the answer to the one query. A body that is not the expected
+    vector is `error` for every host. An entry for a host seen twice, or whose value is neither
+    `1` nor `0`, is `error` for that host; another entry's word stands. Only the host names of
+    `TENANT_SCRAPE_HOSTS` are looked at, so no other label or value reaches the output."""
+    known = {host for host, _field in TENANT_SCRAPE_HOSTS}
+    failed = dict.fromkeys(known, "error")
+    try:
+        payload = json.loads(body)
+    except (ValueError, RecursionError):
+        return failed
+    if not isinstance(payload, dict) or payload.get("status") != "success":
+        return failed
+    data = payload.get("data")
+    if not isinstance(data, dict) or data.get("resultType") != "vector":
+        return failed
+    result = data.get("result")
+    if not isinstance(result, list):
+        return failed
+    words = dict.fromkeys(known, "absent")
+    seen: set[str] = set()
+    for entry in result:
+        metric = entry.get("metric") if isinstance(entry, dict) else None
+        host = metric.get("host") if isinstance(metric, dict) else None
+        if not isinstance(host, str) or host not in known:
+            continue
+        value = entry.get("value")
+        text = value[1] if isinstance(value, list) and len(value) == 2 else None
+        if host in seen or not isinstance(text, str):
+            words[host] = "error"
+        else:
+            words[host] = {"1": "up", "0": "down"}.get(text, "error")
+        seen.add(host)
+    return words
+
+
+def _tenant_scrape_up(
+    factory: type[http.client.HTTPConnection] = http.client.HTTPConnection,
+) -> dict[str, str]:
+    """One GET of edge1's Prometheus query for the three tenant hosts: the path is the constant
+    `TENANT_SCRAPE_QUERY_PATH`, and no header is sent beyond the defaults. No redirect is followed.
+    One word per host (see `_tenant_scrape_up_parse`); a refused connection or a timeout is that
+    word for every host, and any other failure, or a status other than 200, is `error`."""
+    failed = {host: "error" for host, _field in TENANT_SCRAPE_HOSTS}
+    connection = factory(TENANT_SCRAPE_ADDRESS, TENANT_SCRAPE_PORT, timeout=PROBE_SECONDS)
+    try:
+        connection.request("GET", TENANT_SCRAPE_QUERY_PATH)
+        response = connection.getresponse()
+        if response.status != 200:
+            return failed
+        body = response.read(TENANT_SCRAPE_BODY_LIMIT + 1)
+    except ConnectionRefusedError:
+        return {host: "refused" for host, _field in TENANT_SCRAPE_HOSTS}
+    except TimeoutError:
+        return {host: "timeout" for host, _field in TENANT_SCRAPE_HOSTS}
+    except (OSError, http.client.HTTPException):
+        return failed
+    finally:
+        connection.close()
+    if len(body) > TENANT_SCRAPE_BODY_LIMIT:
+        return failed
+    return _tenant_scrape_up_parse(body)
+
+
+def _tenant_scrape_up_fields(out: Out, raw: Raw) -> None:
+    """One `tenant_scrape_up_<host>` field per tenant host, from the `HOST WORD` lines of
+    `Files.tenant_scrape_up`. A host with no line is `error`."""
+    words = dict(line.split(" ", 1) for line in raw.lines if " " in line)
+    for host, field in TENANT_SCRAPE_HOSTS:
+        out.put(f"tenant_scrape_up_{field}", words.get(host, "error"))
+
+
 def _caddy_sites(text: str) -> list[tuple[str, list[str]]]:
     """Each top-level site block of a rendered Caddyfile: its label, and the upstream tokens of each
     `reverse_proxy` line inside it (a `@matcher` and the options after `{` are not upstreams).
@@ -3830,6 +4073,12 @@ class Files:
         name, why = _served_name()
         served = _ask_word(name) if name is not None else why
         return Raw(0, (f"served {served}", f"unserved {_ask_word(EDGE_UNSERVED_NAME)}"))
+
+    def tenant_scrape_up(self) -> Raw:
+        """Three lines, `HOST WORD`, one per tenant host in `TENANT_SCRAPE_HOSTS` order. The word
+        is `up`, `down`, `absent`, `refused`, `timeout` or `error`; nothing else is kept."""
+        words = _tenant_scrape_up()
+        return Raw(0, tuple(f"{host} {words[host]}" for host, _field in TENANT_SCRAPE_HOSTS))
 
     def edge_upstreams(self) -> Raw:
         """The Caddyfile's state word (code 1 absent, 2 unreadable, 3 not a regular file, 4 too
@@ -4499,24 +4748,217 @@ def _caddyfile_digest(path: str) -> str:
         return "unreadable"
 
 
+_STARTED: Final = re.compile(r" started=(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?Z")
+
+
+def _lstat(path: str) -> os.stat_result:
+    """`os.lstat` under one name: every change time the load check reads goes through it."""
+    return os.lstat(path)
+
+
+def _later(newest: float | None, value: float) -> float:
+    return value if newest is None else max(newest, value)
+
+
+def _absent_ctime(path: str) -> float | None:
+    """When `path` truly does not exist: the change time of its nearest existing ancestor, which a
+    create or delete below it changes. None if `path` exists, or the ancestor is not a real
+    directory, or anything cannot be read. A broken path is never taken for an absent one."""
+    try:
+        _lstat(path)
+    except FileNotFoundError:
+        ancestor = Path(path).parent
+    except OSError:
+        return None
+    else:
+        return None
+    while True:
+        try:
+            info = _lstat(str(ancestor))
+        except FileNotFoundError:
+            if ancestor.parent == ancestor:
+                return None
+            ancestor = ancestor.parent
+            continue
+        except OSError:
+            return None
+        return info.st_ctime if stat.S_ISDIR(info.st_mode) else None
+
+
+def _matching(directory: str, pattern: str) -> list[str] | None:
+    """The names directly in `directory` that `pattern` matches, in name order; None if the
+    directory cannot be listed. A listing error is never an empty listing."""
+    try:
+        with os.scandir(directory) as entries:
+            names = [entry.name for entry in entries if fnmatch.fnmatchcase(entry.name, pattern)]
+    except OSError:
+        return None
+    return sorted(names)
+
+
+def _media_listing(directory: str) -> tuple[int, str]:
+    """The count of `*.caddy` files directly in `directory`, and one digest over them. The digest
+    is over each file in name order: its name, a NUL, its length in decimal, a NUL, then its bytes.
+    Never printed. A directory that truly does not exist is `absent`; a matched entry that is not a
+    regular file is `none`; the others are `too-large` or `unreadable`."""
+    try:
+        info = _lstat(directory)
+    except FileNotFoundError:
+        return (0, "absent") if _absent_ctime(directory) is not None else (0, "unreadable")
+    except OSError:
+        return 0, "unreadable"
+    if not stat.S_ISDIR(info.st_mode):
+        return 0, "none"
+    names = _matching(directory, "*.caddy")
+    if names is None:
+        return 0, "unreadable"
+    digest = hashlib.sha256()
+    for name in names:
+        path = f"{directory}/{name}"
+        try:
+            info = _lstat(path)
+        except OSError:
+            return len(names), "unreadable"
+        if not stat.S_ISREG(info.st_mode):
+            return len(names), "none"
+        if info.st_size > FILE_LIMIT:
+            return len(names), "too-large"
+        try:
+            data = Path(path).read_bytes()
+        except OSError:
+            return len(names), "unreadable"
+        digest.update(name.encode() + b"\0" + str(len(data)).encode() + b"\0" + data)
+    return len(names), digest.hexdigest()
+
+
+def _ctime(path: str) -> float | None:
+    """The change time of one regular file, or None if it is not one."""
+    try:
+        info = _lstat(path)
+    except OSError:
+        return None
+    return info.st_ctime if stat.S_ISREG(info.st_mode) else None
+
+
+def _import_change_time(root: str) -> float | None:
+    """The newest change time among what the Caddyfile imports, read through the container root
+    `root`: each import directory, its nearest existing ancestor when it truly does not exist (so a
+    create, delete or rename counts), and each file its pattern matches. None when any of it is not
+    as it must be: a symlink, a non-regular file, a file over `FILE_LIMIT`, or unreadable."""
+    newest: float | None = None
+    for directory, pattern in CADDY_IMPORTS:
+        path = f"{root}{directory}"
+        try:
+            info = _lstat(path)
+        except FileNotFoundError:
+            gone = _absent_ctime(path)
+            if gone is None:
+                return None
+            newest = _later(newest, gone)
+            continue
+        except OSError:
+            return None
+        if not stat.S_ISDIR(info.st_mode):
+            return None
+        newest = _later(newest, info.st_ctime)
+        names = _matching(path, pattern)
+        if names is None:
+            return None
+        for name in names:
+            try:
+                entry = _lstat(f"{path}/{name}")
+            except OSError:
+                return None
+            if not stat.S_ISREG(entry.st_mode) or entry.st_size > FILE_LIMIT:
+                return None
+            newest = _later(newest, entry.st_ctime)
+    return newest
+
+
+def _load_time(pid: str, state: str) -> float | None:
+    """The mtime of Caddy's autosave in the container, when it is a regular file written after the
+    container started. None otherwise. The start alone is never evidence of a load."""
+    start = _STARTED.search(state)
+    if start is None:
+        return None
+    base = datetime.strptime(start.group(1), "%Y-%m-%dT%H:%M:%S").replace(tzinfo=UTC)
+    started = base.timestamp() + (float(f"0{start.group(2)}") if start.group(2) else 0.0)
+    try:
+        info = _lstat(f"{PROC_ROOT}/{pid}/root{CADDY_AUTOSAVE_IN_CONTAINER}")
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_mtime <= started:
+        return None
+    return info.st_mtime
+
+
+def _caddy_loaded(
+    pid: str,
+    state: str,
+    running: str,
+    host: str,
+    running_media: tuple[int, str],
+    host_media: tuple[int, str],
+    root: str,
+) -> str:
+    """`yes` only when every input is as it must be and the autosave is a load written after every
+    change to what Caddy reads: the Caddyfile (its host file, which is what the mount shows), every
+    import directory and file. The mount must be the expected directory mount, not a file mount.
+    `no` is never printed: a reload that yields an identical config writes nothing, so a load that
+    did not happen cannot be told from one that changed nothing. Anything else is `unknown`."""
+    if CADDY_PID.fullmatch(pid) is None:
+        return "unknown"
+    line = _CADDY_LINE.fullmatch(state.strip())
+    if line is None or line.group(3) != "expected" or line.group(5):
+        return "unknown"
+    if _SHA_HEX.fullmatch(running) is None or running != host:
+        return "unknown"
+    media = running_media[1]
+    if media != host_media[1] or (media != "absent" and _SHA_HEX.fullmatch(media) is None):
+        return "unknown"
+    caddyfile = _ctime(f"{EDGE_CADDY_DIR}/Caddyfile")
+    imports = _import_change_time(root)
+    load = _load_time(pid, state)
+    if caddyfile is None or imports is None or load is None:
+        return "unknown"
+    return "yes" if load > max(caddyfile, imports) else "unknown"
+
+
 def _caddy_config(runner: Runner) -> Raw:
-    """`STATE`-line of the caddy container (or `absent`), then the digest of the Caddyfile its
-    running process sees through the container root, then the digest of the host's Caddyfile."""
+    """Six lines: the STATE-line of the caddy container (or `absent`); the digest of the Caddyfile
+    its running process sees through the container root; the digest of the host's Caddyfile; the
+    media files the container sees and the host's, each as `COUNT DIGEST`; then `caddy_loaded`."""
     host = _caddyfile_digest(f"{EDGE_CADDY_DIR}/Caddyfile")
+    host_media = _media_listing(EDGE_MEDIA_DIR)
     code, listing = runner(CADDY_PS_ARGV, STEP_SECONDS)
     if code != 0:
         return Raw(code)
     if EDGE_CADDY_CONTAINER not in {line.strip() for line in listing.splitlines()}:
-        return Raw(0, ("absent", "none", host))
+        return Raw(0, ("absent", "none", host, "0 none", _media_line(host_media), "unknown"))
     _, state = runner(CADDY_INSPECT_ARGV, STEP_SECONDS)
     _, pid = runner(CADDY_PID_ARGV, STEP_SECONDS)
     pid = pid.strip()
-    running = (
-        _caddyfile_digest(f"{PROC_ROOT}/{pid}/root{EDGE_CADDY_FILE_IN_CONTAINER}")
-        if CADDY_PID.fullmatch(pid)
-        else "none"
+    root = f"{PROC_ROOT}/{pid}/root"
+    valid = CADDY_PID.fullmatch(pid) is not None
+    running = _caddyfile_digest(f"{root}{EDGE_CADDY_FILE_IN_CONTAINER}") if valid else "none"
+    running_media = _media_listing(f"{root}{EDGE_MEDIA_IN_CONTAINER}") if valid else (0, "none")
+    loaded = _caddy_loaded(pid, state, running, host, running_media, host_media, root)
+    return Raw(
+        0,
+        (
+            state.strip(),
+            running,
+            host,
+            _media_line(running_media),
+            _media_line(host_media),
+            loaded,
+        ),
     )
-    return Raw(0, (state.strip(), running, host))
+
+
+def _media_line(listing: tuple[int, str]) -> str:
+    count, digest = listing
+    return f"{count} {digest}"
 
 
 def _private_ipv4(text: str) -> bool:
@@ -4693,6 +5135,8 @@ def run_step(step: Step, runner: Runner, files: Files) -> Raw:
         return files.export_manifest()
     if isinstance(step, EdgeCertAsk):
         return files.edge_cert_ask()
+    if isinstance(step, TenantScrapeUp):
+        return files.tenant_scrape_up()
     if isinstance(step, EdgeUpstreams):
         return files.edge_upstreams()
     if isinstance(step, UptimeSamples):
@@ -4909,9 +5353,50 @@ def _failed_name(line: str) -> str:
     return words[0] if words and words[0] in UNITS else OTHER
 
 
+def _failed_word(name: str, file: str) -> str:
+    """The word for one failed unit, safe in a public log.
+
+    A unit on the closed list is named. So is one whose file the operating system's packages
+    installed, by its file's name: `foo@.service` for every instance, so what stands behind the `@`
+    is never printed. A unit file of the estate's own that is on no list may carry a site's name, so
+    it is `own-unlisted`; one with no file of either kind is `no-packaged-file`.
+    """
+    if name in UNITS:
+        return name
+    directory, _, base = file.rpartition("/")
+    if base in OWN_UNIT_TEMPLATES:
+        return base
+    if directory in PACKAGED_UNIT_DIRS and _PACKAGED_UNIT.fullmatch(base):
+        return base
+    return "own-unlisted" if directory == OWN_UNIT_DIR else "no-packaged-file"
+
+
+def _failed_details(out: Out, raw: Raw) -> None:
+    """For each failed unit: its word, since when, its result and its last exit code."""
+    _exit(out, "failed_show_exit", raw)
+    if raw.code != 0:
+        return
+    index = 0
+    for block in "\n".join(raw.lines).split("\n\n"):
+        props = _properties(Raw(0, tuple(block.splitlines())))
+        if props.get("ActiveState") != "failed":
+            continue
+        index += 1
+        word = _failed_word(props.get("Id", ""), props.get("FragmentPath", ""))
+        since = _SYSTEMD_STAMP.fullmatch(props.get("StateChangeTimestamp", ""))
+        status = props.get("ExecMainStatus", "")
+        out.put(f"failed_{index}_unit", word)
+        out.put(f"failed_{index}_since", _stamp(since[1], since[2]) if since else "none")
+        out.put(
+            f"failed_{index}_result", _pick(props.get("Result", "") or "none", UNIT_RESULT, OTHER)
+        )
+        out.put(f"failed_{index}_exit_status", status if status.isdigit() else "none")
+
+
 def fmt_units(out: Out, results: Sequence[Raw]) -> None:
     """Each named unit's active state, the failed units (each named if listed), and the timers."""
-    active, failed, timers = results
+    active, failed, timers, details = results
+    _failed_details(out, details)
     states = [line.strip() for line in active.lines if line.strip()]
     for index, unit in enumerate(UNITS):
         state = states[index] if len(states) == len(UNITS) else "unknown"
@@ -5540,11 +6025,29 @@ def _identity_check(out: Out, raw: Raw) -> None:
     out.put("signin_check_other", _found(bool(create - known), bool(differs - known)))
 
 
+def _tenant_scrape_public(out: Out, raw: Raw) -> None:
+    """The monitoring tunnel's public half when the file holds exactly one `ssh-ed25519` line of two
+    or three fields (type, base64, and an optional comment); only the type and the base64 are
+    printed. Any other text, or more than one line, is `unreadable`, and none of it is printed."""
+    state = raw.lines[0] if raw.lines else "absent"
+    text = raw.lines[1] if len(raw.lines) > 1 else ""
+    lines = text.splitlines()
+    fields = lines[0].split() if len(lines) == 1 else []
+    if state == "ok" and len(fields) in (2, 3):
+        key = f"{fields[0]} {fields[1]}"
+        if _SSH_ED25519_PUBLIC_KEY.fullmatch(key):
+            out.put("tenant_scrape_public_status", "ok")
+            out.put("tenant_scrape_public_key", key)
+            return
+    out.put("tenant_scrape_public_status", "unreadable" if state == "ok" else state)
+
+
 def fmt_etc_branchleft(out: Out, results: Sequence[Raw]) -> None:
-    """The count of entries in seven directories, whether they are root-only, three owners, the
-    sign-in settings' ids and tenant count, the identity step's outcome record, and what the
-    identity check found."""
-    *directories, owners, signin, identity, identity_check = results
+    """The count of entries in seven directories, whether they are root-only, the monitoring
+    tunnel's public half (`_tenant_scrape_public`) and edge1's Prometheus view of the tenant hosts
+    (`_tenant_scrape_up_fields`), then three owners, the sign-in settings' ids and tenant count, the
+    identity step's outcome record, and what the identity check found."""
+    *directories, scrape, up, owners, signin, identity, identity_check = results
     for prefix, raw in zip(
         (
             "etc_branchleft",
@@ -5563,6 +6066,8 @@ def fmt_etc_branchleft(out: Out, results: Sequence[Raw]) -> None:
     _signin_settings(out, signin)
     _identity_outcome(out, identity)
     _identity_check(out, identity_check)
+    _tenant_scrape_public(out, scrape)
+    _tenant_scrape_up_fields(out, up)
 
 
 def _address_class(local: str) -> str:
@@ -5943,6 +6448,7 @@ def _recorded_run_events(raw: Raw) -> list[str] | None:
 
 
 def _controller(out: Out, raw: Raw, run_state: Raw) -> None:
+    _controller_log_secrets(out, raw)
     records = _controller_records(raw)
     _readable_approvals(out, records)
     runs = [record for record in records if record.get("status") in RUN_STATUS]
@@ -6041,6 +6547,23 @@ def _owner_lines(out: Out, raw: Raw) -> None:
         out.put(f"entry_owner_{index}_result", result)
         reason = "none" if word is None else _pick(word, ENTRY_REASON_WORDS, OTHER)
         out.put(f"entry_owner_{index}_reason", reason)
+
+
+def _owner_created(out: Out, raw: Raw) -> None:
+    """The owner step's success lines (`verb=owner ... result=done`) in the 30-day window: their
+    count, the newest one's UTC time. `beyond-reach` when the read filled its bound, `unreadable`
+    when the read failed; never a line, slug or name."""
+    if raw.code != 0:
+        out.put("owner_created_lines", "unreadable")
+        out.put("owner_created_newest", "unreadable")
+        return
+    entries = _journal_entries(raw)
+    done = [moment for moment, text in entries if _OWNER_DONE.search(text)]
+    out.put(
+        "owner_created_lines",
+        "beyond-reach" if len(entries) >= OWNER_ENTRY_LINES else len(done),
+    )
+    out.put("owner_created_newest", max(done).strftime("%Y-%m-%dT%H:%M:%SZ") if done else "none")
 
 
 def _db_entry_results(out: Out, raw: Raw) -> None:
@@ -6157,6 +6680,94 @@ def _run_state_tenant(tenants: set[str], demo: set[str], known: set[str] | None)
     return DEMO_TENANT_SLOT if tenant in demo else OTHER
 
 
+# Secret-shaped text: counted, never printed or located. A `name=value` or `"name": "value"` pair
+# whose name says secret counts once. A bare run of 32 or more key characters counts once, unless
+# it is a digest or a UUID, which the controller writes on every line of its history. A bare
+# secret of exactly digest shape is not counted: the look says so; it is a count, not a proof.
+_SECRET_PAIR: Final = re.compile(
+    r'(?i)(?:password|passwd|secret|token|api[_-]?key|private[_-]?key|credential)[\w-]*"?'
+    r'\s*[=:]\s*"?[^\s",;}]{4,}'
+)
+_KEY_RUN: Final = re.compile(r"[A-Za-z0-9+/_-]{32,}={0,2}")
+_NOT_SECRET_RUN: Final = re.compile(
+    r"(?:sha256:)?[0-9a-f]{64}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+)
+_ATTESTED_LINE: Final = re.compile(r"\bverified: \S+ was attested by \S+")
+
+
+def _secret_shaped(text: str) -> int:
+    """How many secret-shaped values the text holds. The count is all that leaves this function."""
+    pairs = len(_SECRET_PAIR.findall(text))
+    rest = _SECRET_PAIR.sub(" ", text)
+    bare = [run for run in _KEY_RUN.findall(rest) if not _NOT_SECRET_RUN.fullmatch(run)]
+    return pairs + len(bare)
+
+
+def _state_secret_count(lines: Sequence[str]) -> int:
+    """The secret-shaped count of the history: a record's reason, or a refused line whole."""
+    total = 0
+    for line in lines:
+        record = _state_line(line)
+        reason = record.reason if record is not None else None
+        text = line if record is None else (reason if isinstance(reason, str) else "")
+        total += _secret_shaped(text)
+    return total
+
+
+def _controller_log_secrets(out: Out, raw: Raw) -> None:
+    """The controller's journal lines: the count of secret-shaped text, or `unreadable`."""
+    if raw.code != 0:
+        out.put("controller_secret_shaped_log", "unreadable")
+        return
+    total = sum(_secret_shaped(text) for _, text in _journal_entries(raw))
+    out.put("controller_secret_shaped_log", total)
+
+
+def _attested_lines(out: Out, raw: Raw) -> None:
+    """The entry journal's lines that say an image was verified and attested: a count, or
+    `unreadable` when the journal was not read."""
+    if raw.code != 0:
+        out.put("entry_attested_verified_lines", "unreadable")
+        return
+    matched = sum(1 for _, text in _journal_entries(raw) if _ATTESTED_LINE.search(text))
+    out.put("entry_attested_verified_lines", matched)
+
+
+_STEP_DONE: Final = ("complete", "not-applicable")
+
+
+def _step_state_fields(
+    out: Out, history: Sequence[_StateLine] | None, refused: bool = False
+) -> None:
+    """Each controller step's state for the demo tenant, from its records across every approval, in
+    file order. A completion on record (`complete` or `not-applicable`) is not replaced by a later
+    started, failed or refused record: the last completion wins, as the controller's own
+    `completedDigests` keeps it. Otherwise the last event of the step is the state. complete means
+    a completion is on record; it does not say that the step's inputs are unchanged. A step key is
+    `TENANT/STEP`, so a record counts only through its tenant; run records carry no key and name no
+    step. `unreadable` for every step when the register was not read or holds no demo entry
+    (`history` is None). When any line of the file was refused (`refused`), a step with no
+    completion on record is `unreadable` too: the refused line may have been its record. `absent`
+    only when the demo entry is there, the file was whole, and no record of the step is."""
+    last: dict[str, str] = {}
+    for record in history or ():
+        state = _STEP_STATE_OF.get(record.event)
+        if state is None or record.key is None:
+            continue
+        step = record.key.rpartition("/")[2]
+        if last.get(step) in _STEP_DONE and state not in _STEP_DONE:
+            continue
+        last[step] = state
+    for step in CONTROLLER_STEPS:
+        if history is None:
+            word = "unreadable"
+        elif last.get(step) in _STEP_DONE:
+            word = last[step]
+        else:
+            word = "unreadable" if refused else last.get(step, "absent")
+        out.put(f"run_state_step_{_slug(step)}", word)
+
+
 def _run_state(out: Out, raw: Raw, register: Raw) -> None:
     """Each approval's final event, tenant word and step counts from the controller's run history.
 
@@ -6168,6 +6779,8 @@ def _run_state(out: Out, raw: Raw, register: Raw) -> None:
     status, text = raw.lines
     out.put("run_state_status", _pick(status, READ_STATUS, "unreadable"))
     if status != "ok":
+        _step_state_fields(out, None)
+        out.put("controller_secret_shaped_state", "unreadable")
         return
     entries = _items(_json_object(register.lines[0], register.lines[1]), "entries")
     known = None if entries is None else _id_set(entries, "tenantId")
@@ -6179,6 +6792,7 @@ def _run_state(out: Out, raw: Raw, register: Raw) -> None:
     records = [record for record in parsed if record is not None]
     out.put("run_state_lines", len(records))
     out.put("run_state_lines_refused", len(parsed) - len(records))
+    out.put("controller_secret_shaped_state", _state_secret_count(lines))
     by_approval: dict[str, list[_StateLine]] = {}
     for record in records:
         by_approval.setdefault(record.approval, []).append(record)
@@ -6189,6 +6803,8 @@ def _run_state(out: Out, raw: Raw, register: Raw) -> None:
     if records:
         out.put("run_state_first_record", min(record.at for record in records))
         out.put("run_state_last_record", max(record.at for record in records))
+    demo_records = [record for record in records if record.tenant in demo]
+    _step_state_fields(out, demo_records if demo else None, refused=len(parsed) > len(records))
     for index, history in enumerate(list(by_approval.values())[-MAX_RUNS:], start=1):
         done: dict[str, str] = {}
         for record in history:
@@ -6453,7 +7069,7 @@ def fmt_portal_db_look(out: Out, results: Sequence[Raw]) -> None:
     out.put("portal_db_look_approval_table", table == "1")
 
 
-_PORTAL_BILLING_LINE: Final = re.compile(r"(\d{1,3})\|(\d{1,9})\Z")
+_PORTAL_BILLING_LINE: Final = re.compile(r"(\d{1,3})\|" + r"(\d{1,9})\|" * 4 + r"(\d{1,9})\Z")
 _PORTAL_DOCUMENTS_LINE: Final = re.compile(r"(\d{1,9})\|(\d{1,9})\Z")
 _PORTAL_GRANTS_LINE: Final = re.compile(
     r"(none|[a-z_]+\.[A-Z]+(?:,[a-z_]+\.[A-Z]+)*)\|(\d{1,3})\|(\d{1,3})\Z"
@@ -6467,17 +7083,24 @@ def _single_answer(raw: Raw) -> str | None:
 
 
 def fmt_portal_billing(out: Out, results: Sequence[Raw]) -> None:
-    """Whether the billing migration is recorded and the billing table's row count. A failed or
-    odd answer prints `portal_billing_status: unreadable` and nothing of the answer."""
+    """Whether the billing migration is recorded, the billing table's row count, the customers
+    marked overdue, the requests to erase on file, those with no approval, and the sign-ups the
+    clean-up may delete by age. A failed or odd answer prints `portal_billing_status: unreadable`
+    and nothing of the answer."""
     answer = _single_answer(results[0])
     match = _PORTAL_BILLING_LINE.fullmatch(answer) if answer is not None else None
     if match is None:
         out.put("portal_billing_status", "unreadable")
+        out.put("portal_cleanup_would_act", "unreadable")
         return
-    recorded, rows = match.groups()
+    recorded, rows, overdue, requests, unapproved, lapsed = match.groups()
     out.put("portal_billing_status", "read")
     out.put("portal_billing_migration_recorded", recorded != "0")
     out.put("portal_billing_rows", rows)
+    # One word, not the three counts: the log is public, and a count of 1 would say which customer
+    # it is. Which rule the clean-up would apply is read in the admin portal, by the owner.
+    counts = (int(overdue), int(requests), int(lapsed))
+    out.put("portal_cleanup_would_act", "none" if not any(counts) else "some")
 
 
 def fmt_portal_documents(out: Out, results: Sequence[Raw]) -> None:
@@ -6955,13 +7578,15 @@ def fmt_demo_egress_chain(out: Out, results: Sequence[Raw]) -> None:
 
 def fmt_controller_pass(out: Out, results: Sequence[Raw]) -> None:
     """The controller's runs by position and the counts of each journal that shows its pass."""
-    unit, relay, entry, db_entry, ssh, tenant_ids, run_state, portal_db = results
+    unit, relay, entry, db_entry, ssh, tenant_ids, run_state, portal_db, owner_window = results
     _tenant_ids(out, tenant_ids)
     _run_state(out, run_state, Raw(0, tenant_ids.lines[:2]))
     _controller(out, unit, run_state)
     _relay_results(out, relay)
     _entry_results(out, entry)
+    _attested_lines(out, entry)
     _owner_lines(out, entry)
+    _owner_created(out, owner_window)
     _db_entry_results(out, db_entry)
     _journal(out, "journal_controller", unit)
     _journal(out, "journal_relay", relay)
@@ -7192,6 +7817,7 @@ def _tenant_ids(out: Out, raw: Raw) -> None:
 
 _CADDY_LINE: Final = re.compile(
     r"state=(\S+) image=(\S+)(?: mount=(expected|other):(rw|ro))?( file-mount)?"
+    r"(?: started=\S+)?"
 )
 
 
@@ -7222,6 +7848,27 @@ def fmt_caddy_config(out: Out, results: Sequence[Raw]) -> None:
     both = _SHA_HEX.fullmatch(running) is not None and _SHA_HEX.fullmatch(host) is not None
     same = "yes" if running == host else "no"
     out.put("caddy_running_matches_host", same if both else "unknown")
+    run_count, run_media = _split_media(raw.lines[3])
+    host_count, host_media = _split_media(raw.lines[4])
+    out.put("caddy_media_count", run_count)
+    out.put("caddy_media_sha256", run_media)
+    out.put("caddy_media_host_count", host_count)
+    out.put("caddy_media_host_sha256", host_media)
+    known = (run_media == "absent" or _SHA_HEX.fullmatch(run_media) is not None) and (
+        host_media == "absent" or _SHA_HEX.fullmatch(host_media) is not None
+    )
+    out.put(
+        "caddy_media_matches_host",
+        ("yes" if run_media == host_media else "no") if known else "unknown",
+    )
+    out.put("caddy_loaded", _pick(raw.lines[5], ("yes", "unknown"), "unknown"))
+
+
+def _split_media(line: str) -> tuple[str, str]:
+    """`COUNT DIGEST` as the check made it: a count of at most nine digits, and a digest word."""
+    count, _, word = line.partition(" ")
+    count = count if _INT.fullmatch(count) else "0"
+    return count, word if _CADDY_DIGEST.fullmatch(word) else "none"
 
 
 def _stat_word(name: str) -> str:
