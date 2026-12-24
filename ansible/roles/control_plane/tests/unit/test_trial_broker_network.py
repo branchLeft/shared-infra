@@ -4,7 +4,7 @@ The two roles may not import each other, so the name is pinned here by reading t
 variables file as text: the worker's unit must join exactly the network that role names, and must
 fail its start when that network is missing rather than run without it.
 
-Sabotage: a worker unit that names another network fails the equality test, with the two names shown.
+Sabotage: a worker unit that names another network fails the equality test, with both names shown.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ import re
 import unittest
 from pathlib import Path
 
-import yaml
+import yaml  # type: ignore[import-untyped]
 
 ROLE = Path(__file__).resolve().parent.parent.parent
 TUNNEL_VARS = ROLE.parent / "broker_tunnel_client" / "vars" / "main.yml"
@@ -47,7 +47,7 @@ class SharedNetworkNameTests(unittest.TestCase):
         name = tunnel_network()
         check = [line for line in self.unit.splitlines() if line.startswith("ExecStartPre=")]
         self.assertTrue(
-            any(f"network inspect" in line and line.endswith(name) for line in check),
+            any("network inspect" in line and line.endswith(name) for line in check),
             f"no ExecStartPre inspects the trial network {name} before the run: {check}",
         )
         self.assertFalse(

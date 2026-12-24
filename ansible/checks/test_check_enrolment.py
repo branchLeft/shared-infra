@@ -1801,17 +1801,16 @@ class Sabotage(unittest.TestCase):
         self.assertEqual(check(self.root), [])
         self._edit(
             "owner_vars/ops1.yml",
-            "demo_lifecycle_broker_url: 'http",
-            "broker_tunnel_client_container_bind_address: '172.17.0.1'\n"
-            "demo_lifecycle_broker_url: 'http",
+            "broker_tunnel_client_container_bind_address: '172.31.250.1'",
+            "broker_tunnel_client_container_bind_address: '172.17.0.1'",
         )
         self.assertEqual(check(self.root), [])
 
     def test_r10_ops1_tunnel_container_bind_address_must_be_text(self) -> None:
         self._edit(
             "owner_vars/ops1.yml",
-            "demo_lifecycle_broker_url: 'http",
-            "broker_tunnel_client_container_bind_address: 7\ndemo_lifecycle_broker_url: 'http",
+            "broker_tunnel_client_container_bind_address: '172.31.250.1'",
+            "broker_tunnel_client_container_bind_address: 7",
         )
         self._assert_one(
             "R10 owner_vars/ops1.yml: broker_tunnel_client_container_bind_address must be text"
