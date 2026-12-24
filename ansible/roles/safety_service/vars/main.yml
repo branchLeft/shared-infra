@@ -21,6 +21,11 @@ safety_service_config_file: /etc/branchleft/safety-service/config.json
 safety_service_env_file: /etc/branchleft/safety-service/service.env
 safety_service_state_dir: /var/lib/branchleft/safety-service
 safety_service_audit_file: /var/lib/branchleft/safety-service/audit.jsonl
+# Ordinary lookups (the local answer only): a file of their own, rotated by size and count, so the
+# matches file above is the only one that keeps for ever. 10 MiB, three files.
+safety_service_lookups_file: /var/lib/branchleft/safety-service/lookups.jsonl
+safety_service_lookups_max_bytes: 10485760
+safety_service_lookups_max_files: 3
 
 # Paths the role names and never writes. The directory is made, and its key written, by the
 # safety_channel_key role, which refuses any file in it that is not the key: so the hash-source
@@ -34,6 +39,10 @@ safety_service_signing_key_file: /etc/branchleft/content-safety/channel-signing.
 safety_service_credential_dir: /etc/branchleft/arachnid
 safety_service_username_file: /etc/branchleft/arachnid/username
 safety_service_password_file: /etc/branchleft/arachnid/password
+# The local answer reads the two values from where host_age_identity writes a listed value, the only
+# place its closed list allows: /etc/branchleft/sealed/<name>. The unit mounts each file there.
+safety_service_local_username_file: /etc/branchleft/sealed/arachnid-username
+safety_service_local_password_file: /etc/branchleft/sealed/arachnid-password
 
 safety_service_unit_dir: /etc/systemd/system
 # The local answer's paths and limits. The folder is a tmpfs of its own, written by the service and

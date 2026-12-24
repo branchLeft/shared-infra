@@ -327,7 +327,7 @@ class RenderedFilesTests(unittest.TestCase):
         )
         self.assertEqual(set(arachnid), {"baseUrl", "usernameFile", "passwordFile"})
         self.assertNotRegex(
-            CONFIG_TEMPLATE.read_text(encoding="utf-8"), r"lookup|query|slurp|vault"
+            CONFIG_TEMPLATE.read_text(encoding="utf-8"), r"lookup\(|query\(|slurp|vault"
         )
 
     def test_the_negative_lifetime_is_inside_the_services_cap(self) -> None:
@@ -842,10 +842,37 @@ class LocalAnswerOnTests(unittest.TestCase):
         for path in (
             "/etc/branchleft/safety-service/config.json",
             "/etc/branchleft/content-safety/channel-signing.key",
-            "/etc/branchleft/arachnid/username",
-            "/etc/branchleft/arachnid/password",
+            "/etc/branchleft/sealed/arachnid-username",
+            "/etc/branchleft/sealed/arachnid-password",
         ):
             self.assertIn(f"ConditionPathExists={path}", text)
+
+    def test_ordinary_lookups_go_to_a_bounded_file_apart_from_the_matches(self) -> None:
+        # The service refuses a clean-lookups file it cannot size: it needs audit.lookups with a
+        # size and a count, and that file must not be the matches file, which keeps for ever.
+        audit = cast("dict[str, object]", self.config()["audit"])
+        lookups = cast("dict[str, object]", audit["lookups"])
+        self.assertEqual(set(lookups), {"file", "maxBytes", "maxFiles"})
+        self.assertNotEqual(lookups["file"], audit["file"])
+        self.assertEqual(lookups["maxBytes"], 10 * 1024 * 1024)
+        self.assertEqual(lookups["maxFiles"], 3)
+
+    def test_the_service_reads_the_hash_source_values_where_the_sealed_entries_put_them(self) -> None:
+        # host_age_identity writes a listed value only at /etc/branchleft/sealed/<name>, and nowhere
+        # else. The configuration and the unit must name exactly those paths, or the service never
+        # finds the values it is given.
+        listed = {
+            "arachnid-username": "/etc/branchleft/sealed/arachnid-username",
+            "arachnid-password": "/etc/branchleft/sealed/arachnid-password",
+        }
+        arachnid = cast("dict[str, object]", self.config()["arachnid"])
+        self.assertEqual(arachnid["usernameFile"], listed["arachnid-username"])
+        self.assertEqual(arachnid["passwordFile"], listed["arachnid-password"])
+        text = LOCAL_UNIT.read_text(encoding="utf-8")
+        for dest in listed.values():
+            self.assertIn(f"ConditionPathExists={dest}", text)
+            self.assertIn(f"source={dest},target={dest},readonly", text)
+        self.assertNotIn("/etc/branchleft/arachnid", text)
 
     def test_the_answer_folder_is_a_small_tmpfs_the_group_enters_and_nothing_else_can(self) -> None:
         text = render_as_ansible(MOUNT_TEMPLATE.read_text(encoding="utf-8"), local_vars())
