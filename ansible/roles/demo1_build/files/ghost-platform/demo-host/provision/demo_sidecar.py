@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Starts and stops one demo colour's drain sidecar, from that colour's unit.
 
-Run as root by ExecStartPost (`start`) and by ExecStop and ExecStopPost
-(`stop`); runs alone. See demo_sidecar.md. Exit 0 on success, 1 on failure.
+Run as root by ExecStartPost (`start`), by ExecStop and ExecStopPost (`stop`
+and then `stop-ghost`); runs alone. See demo_sidecar.md. Exit 0 on success, 1 on failure.
 """
 
 from __future__ import annotations
@@ -24,7 +24,6 @@ ROUTER_UID = 30008
 SOCKET_ROOT = "/var/lib/branchleft/demo-router"
 SOCKET_NAME = "health.sock"
 SOCKET_DIR_MODE = 0o700
-SLOT_DIR = "/opt/branchleft/demo-{slot}"
 FLAG_DIR = "/var/lib/branchleft-broker/drain-flags"
 FLAG_FILE = "{slot}-{colour}.drain"
 
@@ -49,6 +48,12 @@ CONTAINER_FLAG_DIR = "/run/drain"
 PIDS_LIMIT = "64"
 MEMORY_LIMIT = "128m"
 COMMAND_TIMEOUT_SECONDS = 60
+# The stop call has its own 75 s limit and passes no `-t`: the container's
+# own 60 s grace period applies.
+STOP_TIMEOUT_SECONDS = 75
+
+COMPOSE_PROJECT_LABEL = "com.docker.compose.project"
+COMPOSE_SERVICE_LABEL = "com.docker.compose.service"
 
 Runner = Callable[..., "subprocess.CompletedProcess[str]"]
 
@@ -138,27 +143,69 @@ def run_arguments(
     ]  # fmt: skip
 
 
-def _run(run: Runner, argv: Sequence[str], **kwargs: object) -> "subprocess.CompletedProcess[str]":
+def _run(
+    run: Runner, argv: Sequence[str], *, timeout: int = COMMAND_TIMEOUT_SECONDS, **kwargs: object
+) -> "subprocess.CompletedProcess[str]":
     try:
-        return run(
-            list(argv), capture_output=True, text=True, timeout=COMMAND_TIMEOUT_SECONDS, **kwargs
-        )
+        return run(list(argv), capture_output=True, text=True, timeout=timeout, **kwargs)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise SidecarError(f"{argv[0]} {' '.join(argv[1:3])}: {exc}") from exc
 
 
-def ghost_container_id(
-    slot: str, colour: str, *, run: Runner, slot_dir: str, docker: str = DOCKER
-) -> str:
-    """The running container of this slot's Ghost for this colour, asked of
-    the slot's own Compose project. Exactly one running container or a
-    refusal: joining the wrong network namespace would put this sidecar
-    beside a different Ghost."""
-    result = _run(run, [docker, "compose", "ps", "-q", f"ghost-{colour}"], cwd=slot_dir)
-    ids = result.stdout.split()
-    if result.returncode != 0 or len(ids) != 1 or not CONTAINER_ID_PATTERN.match(ids[0]):
+def compose_projects(slot: str) -> tuple[str, ...]:
+    """The Compose project names a slot's Ghost can run under: a demo slot's
+    is `demo-<slot>`, slot 0's is `slot-0`."""
+    return (f"demo-{slot}", f"slot-{slot}")
+
+
+def _ghost_ids(
+    slot: str, colour: str, *, run: Runner, docker: str, every_state: bool
+) -> list[str]:
+    """The ids of this colour's Ghost containers, found by their Compose
+    labels in either of the slot's projects. Running ones only unless
+    `every_state`."""
+    _check_names(slot, colour)
+    ids: list[str] = []
+    for project in compose_projects(slot):
+        result = _run(
+            run,
+            [
+                docker, "ps", "-aq" if every_state else "-q", "--no-trunc",
+                "--filter", f"label={COMPOSE_PROJECT_LABEL}={project}",
+                "--filter", f"label={COMPOSE_SERVICE_LABEL}=ghost-{colour}",
+            ],
+        )  # fmt: skip
+        if result.returncode != 0:
+            raise SidecarError(
+                f"docker ps for ghost-{colour} of slot {slot} failed: {result.stderr.strip()}"
+            )
+        ids.extend(result.stdout.split())
+    return ids
+
+
+def ghost_container_id(slot: str, colour: str, *, run: Runner, docker: str = DOCKER) -> str:
+    """The running container of this slot's Ghost for this colour, found by
+    its Compose labels. Exactly one running container, or a refusal."""
+    ids = _ghost_ids(slot, colour, run=run, docker=docker, every_state=False)
+    if len(ids) != 1 or not CONTAINER_ID_PATTERN.match(ids[0]):
         raise SidecarError(f"ghost-{colour} of slot {slot} is not a single running container")
     return ids[0]
+
+
+def stop_ghost(
+    slot: str, colour: str, *, run: Runner = subprocess.run, docker: str = DOCKER
+) -> None:
+    """Stops this colour's Ghost containers, found by their Compose labels,
+    whatever state they are in. None found is success. Every id is checked
+    before any is stopped."""
+    ids = _ghost_ids(slot, colour, run=run, docker=docker, every_state=True)
+    for container in ids:
+        if not CONTAINER_ID_PATTERN.match(container):
+            raise SidecarError(f"ghost-{colour} of slot {slot} has an id that is not hex")
+    for container in ids:
+        result = _run(run, [docker, "stop", container], timeout=STOP_TIMEOUT_SECONDS)
+        if result.returncode != 0:
+            raise SidecarError(f"docker stop {container} failed: {result.stderr.strip()}")
 
 
 def remove(slot: str, colour: str, *, run: Runner, docker: str = DOCKER) -> None:
@@ -180,7 +227,6 @@ def start(
     run: Runner = subprocess.run,
     root: str = SOCKET_ROOT,
     owner_uid: int = ROUTER_UID,
-    slot_dir: str | None = None,
     flag_dir: str = FLAG_DIR,
     docker: str = DOCKER,
 ) -> None:
@@ -190,8 +236,7 @@ def start(
     nothing running; the unit's ExecStopPost removes it again regardless."""
     image = validate_image(env.get(IMAGE_VARIABLE))
     colour_dir = verify_colour_dir(root, slot, colour, owner_uid)
-    resolved_slot_dir = slot_dir if slot_dir is not None else SLOT_DIR.format(slot=slot)
-    ghost_id = ghost_container_id(slot, colour, run=run, slot_dir=resolved_slot_dir, docker=docker)
+    ghost_id = ghost_container_id(slot, colour, run=run, docker=docker)
     remove(slot, colour, run=run, docker=docker)
     try:
         result = _run(
@@ -217,12 +262,11 @@ def stop(slot: str, colour: str, *, run: Runner = subprocess.run, docker: str = 
 
 def main(argv: list[str] | None = None, *, env: Mapping[str, str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("verb", choices=("start", "stop"))
+    parser.add_argument("verb", choices=("start", "stop", "stop-ghost"))
     parser.add_argument("slot")
     parser.add_argument("colour")
     parser.add_argument("--socket-root", default=SOCKET_ROOT)
     parser.add_argument("--owner-uid", type=int, default=ROUTER_UID)
-    parser.add_argument("--slot-dir")
     parser.add_argument("--flag-dir", default=FLAG_DIR)
     parser.add_argument("--docker", default=DOCKER)
     args = parser.parse_args(argv)
@@ -230,11 +274,13 @@ def main(argv: list[str] | None = None, *, env: Mapping[str, str] | None = None)
         if args.verb == "start":
             start(
                 args.slot, args.colour, env=os.environ if env is None else env,
-                root=args.socket_root, owner_uid=args.owner_uid, slot_dir=args.slot_dir,
+                root=args.socket_root, owner_uid=args.owner_uid,
                 flag_dir=args.flag_dir, docker=args.docker,
             )  # fmt: skip
-        else:
+        elif args.verb == "stop":
             stop(args.slot, args.colour, docker=args.docker)
+        else:
+            stop_ghost(args.slot, args.colour, docker=args.docker)
     except SidecarError as exc:
         print(f"demo_sidecar: {exc}", file=sys.stderr)
         return 1
