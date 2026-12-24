@@ -152,6 +152,7 @@ const STORAGE_GATEWAY_SPOOL_MOUNTPOINT = '/';
 const SAFETY_HASH_SOURCE_SELECTOR = `job="node", expected_up="true", ${OPS1_SERIES}`;
 /** The service's own unit, on the same node target. Its state is read from the systemd collector. */
 const SAFETY_UNIT_SELECTOR = `${SAFETY_HASH_SOURCE_SELECTOR}, name="content-safety.service", state="active"`;
+const SAFETY_UNIT_FAILED_SELECTOR = `${SAFETY_HASH_SOURCE_SELECTOR}, name="content-safety.service", state="failed"`;
 
 export const NODE_EXPORTER_PORT = 9100;
 export const MYSQLD_EXPORTER_PORT = 9104;
@@ -1379,6 +1380,7 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     `          safety_hash_source_up{${SAFETY_HASH_SOURCE_SELECTOR}} == 0`,
     `          or (node_systemd_unit_state{${SAFETY_UNIT_SELECTOR}} == 0 and on(instance) safety_hash_source_up{${SAFETY_HASH_SOURCE_SELECTOR}})`,
     `          or (node_systemd_unit_state{${SAFETY_UNIT_SELECTOR}} == 1 unless on(instance) safety_hash_source_up{${SAFETY_HASH_SOURCE_SELECTOR}})`,
+    `          or (max_over_time(node_systemd_unit_state{${SAFETY_UNIT_FAILED_SELECTOR}}[10m]) == 1 unless on(instance) safety_hash_source_up{${SAFETY_HASH_SOURCE_SELECTOR}})`,
     '        for: 5m',
     '        labels:',
     '          severity: page',
