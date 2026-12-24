@@ -1,0 +1,26 @@
+---
+# The authority's certificate is public: clients pin it, and nobody reads this host by hand. Each
+# delivery prints it with the two end dates. No key is read.
+- name: Read the authority's certificate
+  ansible.builtin.slurp:
+    src: '{{ storage_gateway_tls_ca_cert_file }}'
+  register: storage_gateway_tls_ca_public
+  failed_when: false
+
+- name: Read the two end dates
+  community.crypto.x509_certificate_info:
+    path: '{{ item }}'
+  loop:
+    - '{{ storage_gateway_tls_ca_cert_file }}'
+    - '{{ storage_gateway_tls_cert_file }}'
+  register: storage_gateway_tls_ends
+  when: storage_gateway_tls_ca_public.content is defined
+
+- name: Print the authority's public certificate and the two end dates
+  ansible.builtin.debug:
+    msg: >-
+      storage_gateway_tls: clients pin this authority certificate, which ends
+      {{ storage_gateway_tls_ends.results[0].not_after }}; the server certificate ends
+      {{ storage_gateway_tls_ends.results[1].not_after }}. Base64 of ca.crt:
+      {{ storage_gateway_tls_ca_public.content }}
+  when: storage_gateway_tls_ca_public.content is defined

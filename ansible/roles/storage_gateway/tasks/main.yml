@@ -214,6 +214,16 @@
     group: root
     mode: '0755'
 
+# The account reads its keys and may write none of them: root writes into this directory.
+- name: Make the keys directory, root's and readable by the account
+  ansible.builtin.file:
+    path: '{{ storage_gateway_keys_dir }}'
+    state: directory
+    owner: root
+    group: '{{ storage_gateway_account }}'
+    mode: '0750'
+  when: storage_gateway_account_present
+
 - name: Make the directories the account owns, closed to everyone else
   ansible.builtin.file:
     path: '{{ item }}'
@@ -222,7 +232,6 @@
     group: '{{ storage_gateway_account }}'
     mode: '0700'
   loop:
-    - '{{ storage_gateway_keys_dir }}'
     - '{{ storage_gateway_state_dir }}'
     - '{{ storage_gateway_spool_dir }}'
     - '{{ storage_gateway_anchor_dir }}'
@@ -424,6 +433,22 @@
   notify:
     - Reload systemd manager
     - Restart the storage gateway probe timer
+
+# The gateway reads its certificate only at its start, so a renewal is issued here, close to the
+# handlers: a run that failed between a new certificate and the restart would lose the restart.
+- name: Renew the server's certificate when it is due or no longer matches
+  ansible.builtin.include_tasks: _tls_cert.yml
+  when:
+    - storage_gateway_account_present
+    - storage_gateway_tls_can_run | default(false) | bool
+    - storage_gateway_tls_own | default(false) | bool
+
+- name: Print the authority's public certificate and end dates
+  ansible.builtin.include_tasks: _tls_show.yml
+  when:
+    - storage_gateway_account_present
+    - storage_gateway_tls_can_run | default(false) | bool
+    - storage_gateway_tls_own | default(false) | bool
 
 # The admin callers' keys are written here, directly before the handlers run: a run that failed
 # between writing a new key and the restart would lose the restart, and the gateway would go on

@@ -678,9 +678,12 @@ class TasksTest(unittest.TestCase):
         self.assertNotIn("volume", json.dumps(role_vars()).lower())
 
 
+TLS_FILES = ("_tls.yml", "_tls_pair.yml", "_tls_cert.yml", "_tls_show.yml")
+
+
 def tls_tasks() -> list[dict[str, object]]:
-    """Return the tasks of the file that makes the role's certificate authority and server pair."""
-    return tasks("_tls.yml")
+    """Return the tasks of the files that make the role's certificate authority and server pair."""
+    return [task for name in TLS_FILES for task in tasks(name)]
 
 
 def tls_task(name: str) -> dict[str, object]:
@@ -698,9 +701,8 @@ def body(task: Mapping[str, object]) -> dict[str, object]:
 
 CHANGING_TLS_MODULES = {"file", "openssl_privatekey", "openssl_csr_pipe", "x509_certificate"}
 KEY_TLS_MODULES = {"openssl_privatekey", "openssl_csr_pipe", "x509_certificate"}
-N_CA_RENEW = "Refuse a certificate authority with under 365 days left"
+N_CA_LOST = "Refuse an authority certificate whose key is gone"
 N_OWN = "Note whether this role makes the authority and the server pair"
-N_SERVER_RENEW = "Note whether the server's certificate needs issuing"
 N_CA_DIR = "Make the certificate authority's directory, closed to everyone but root"
 N_CA_KEY = "Make the certificate authority's private key, once"
 N_CA_REQ = "Make the certificate authority's request in memory"
@@ -781,62 +783,151 @@ class TlsTest(unittest.TestCase):
     def test_the_renewal_windows_are_90_days_for_the_server_and_365_for_the_authority(self) -> None:
         self.assertEqual(role_vars()["storage_gateway_tls_server_renew_days"], 90)
         self.assertEqual(role_vars()["storage_gateway_tls_ca_renew_days"], 365)
-        info = next(
-            t
-            for t in tls_tasks()
-            if "community.crypto.x509_certificate_info" in t
-            and body(t)["path"] == "{{ storage_gateway_tls_cert_file }}"
-        )
-        self.assertIn("{{ storage_gateway_tls_server_renew_days }}", json.dumps(info))
+        server = tls_task("Read how long the server's certificate has left")
+        self.assertIn("{{ storage_gateway_tls_server_renew_days }}", json.dumps(server))
+        authority = tls_task("Read how long the authority's certificate has left")
+        self.assertIn("{{ storage_gateway_tls_ca_renew_days }}", json.dumps(authority))
 
-    def test_the_server_certificate_is_renewed_from_the_same_key_and_restarts_the_gateway(
-        self,
-    ) -> None:
+    def test_a_due_server_certificate_is_issued_again_and_restarts_the_gateway(self) -> None:
         issued = tls_task(N_SERVER_CERT)
         self.assertEqual(issued["notify"], "Restart the storage gateway")
-        self.assertEqual(body(issued)["csr_content"], "{{ storage_gateway_tls_server_csr.csr }}")
-        self.assertEqual(body(tls_task(N_SERVER_REQ))["privatekey_path"],
-                         "{{ storage_gateway_tls_key_file }}")  # fmt: skip
+        force = str(body(issued)["force"])
 
-    def test_the_authority_renewal_check_fails_before_any_key_is_touched(self) -> None:
-        names = [str(t["name"]) for t in tls_tasks()]
-        check = tls_task(N_CA_RENEW)
-        self.assertIn("storage_gateway[ca-renew]", str(body(check)["fail_msg"]))
-        first_key = names.index(N_CA_KEY)
-        self.assertLess(names.index(N_CA_RENEW), first_key)
-        for task in tls_tasks()[: names.index(N_CA_RENEW)]:
+        def forced(there: bool, in_time: bool) -> bool:
+            overrides = {
+                "storage_gateway_tls_cert_now": {"stat": {"exists": there}},
+                "storage_gateway_tls_server_info": {"valid_at": {"horizon": in_time}},
+            }
+            return evaluate(force, overrides).strip() == "True"
+
+        self.assertTrue(forced(there=True, in_time=False))
+        self.assertFalse(forced(there=True, in_time=True))
+
+    def test_a_renewal_is_issued_after_every_other_change_and_close_to_the_restart(self) -> None:
+        main = tasks()
+        names = [str(task["name"]) for task in main]
+        renew = names.index("Renew the server's certificate when it is due or no longer matches")
+        flush = names.index("Load the units before they are handled")
+        self.assertEqual(main[renew].get("ansible.builtin.include_tasks"), "_tls_cert.yml")
+        between = {name for name in names[renew + 1 : flush]}
+        self.assertEqual(
+            between,
+            {
+                "Print the authority's public certificate and end dates",
+                "Write the admin callers' keys file",
+                "Write its SHA-256 digest beside the admin callers' keys file",
+            },
+        )
+
+    def test_a_due_authority_certificate_is_issued_again_from_the_same_key(self) -> None:
+        due = str(
+            body(tls_task("Note whether the authority's certificate is due"))[
+                "storage_gateway_tls_ca_due"
+            ]
+        )
+
+        def is_due(there: bool, in_time: bool) -> bool:
+            overrides = {
+                "storage_gateway_tls_ca_cert_stat": {"stat": {"exists": there}},
+                "storage_gateway_tls_ca_info": {"valid_at": {"horizon": in_time}},
+            }
+            return evaluate(due, overrides).strip() == "True"
+
+        self.assertTrue(is_due(there=False, in_time=True))
+        self.assertTrue(is_due(there=True, in_time=False))
+        self.assertFalse(is_due(there=True, in_time=True))
+        self.assertIs(body(tls_task(N_CA_CERT))["force"], True)
+        self.assertEqual(body(tls_task(N_CA_KEY))["regenerate"], "never")
+
+    def test_an_authority_certificate_with_no_key_stops_before_any_change(self) -> None:
+        check = tls_task(N_CA_LOST)
+        self.assertIn("storage_gateway[ca-key-lost]", str(body(check)["fail_msg"]))
+        that = "{{ " + str(body(check)["that"]) + " }}"
+
+        def passes(key: bool, certificate: bool) -> bool:
+            overrides = {
+                "storage_gateway_tls_ca_key_stat": {"stat": {"exists": key}},
+                "storage_gateway_tls_ca_cert_stat": {"stat": {"exists": certificate}},
+            }
+            return evaluate(that, overrides).strip() == "True"
+
+        self.assertFalse(passes(key=False, certificate=True))
+        self.assertTrue(passes(key=True, certificate=False))
+        self.assertTrue(passes(key=False, certificate=False))
+        pair = tasks("_tls_pair.yml")
+        before = pair[: [str(t["name"]) for t in pair].index(N_CA_LOST)]
+        for task in before:
             self.assertNotIn(TasksTest.module(task), CHANGING_TLS_MODULES)
-
-    def test_the_renewal_check_for_the_authority_is_a_window_of_365_days(self) -> None:
-        info = [
-            t
-            for t in tls_tasks()
-            if "community.crypto.x509_certificate_info" in t and "ca" in str(t["name"]).lower()
-        ]
-        self.assertTrue(info)
-        self.assertIn("{{ storage_gateway_tls_ca_renew_days }}", json.dumps(info[0]))
 
     def test_a_pair_placed_by_hand_is_left_alone(self) -> None:
         expression = str(body(tls_task(N_OWN))["storage_gateway_tls_own"])
 
-        def own(ca_key: bool, server_key: bool, server_cert: bool) -> bool:
+        def own(ca_key: bool, server_key: bool, server_cert: bool, issuer: str = "") -> bool:
+            found = {"issuer": {"commonName": issuer}} if issuer else {}
             overrides = {
                 "storage_gateway_tls_ca_key_stat": {"stat": {"exists": ca_key}},
                 "storage_gateway_tls_server_key_stat": {"stat": {"exists": server_key}},
                 "storage_gateway_tls_server_cert_stat": {"stat": {"exists": server_cert}},
+                "storage_gateway_tls_server_found": found,
+                "storage_gateway_tls_ca_common_name": "storage-gateway-ca",
             }
             return evaluate(expression, overrides).strip() == "True"
 
         self.assertTrue(own(False, False, False))  # a fresh host: the role makes all of it
-        self.assertTrue(own(True, True, True))  # the role's own pair, with its authority
-        self.assertFalse(own(False, True, False))  # a key with no authority: placed by hand
-        self.assertFalse(own(False, False, True))  # a certificate with no authority: by hand
+        self.assertTrue(own(True, True, False))  # a run that died before the first certificate
+        self.assertTrue(own(True, True, True, issuer="storage-gateway-ca"))  # the role's own pair
+        self.assertTrue(
+            own(False, True, True, issuer="storage-gateway-ca")
+        )  # its authority removed
+        self.assertFalse(own(True, True, True, issuer="someone-else"))  # placed over the role's
+        self.assertFalse(own(True, True, True))  # a certificate that cannot be read
+        self.assertFalse(own(False, True, False))  # a key alone: someone placed it
 
-    def test_every_change_in_the_tls_file_is_behind_the_hand_placed_guard(self) -> None:
-        for task in tls_tasks():
+    def test_every_change_in_the_tls_files_is_behind_the_hand_placed_guard(self) -> None:
+        for task in tasks("_tls_pair.yml"):
             if TasksTest.module(task) in CHANGING_TLS_MODULES:
                 with self.subTest(task["name"]):
                     self.assertIn("storage_gateway_tls_own", json.dumps(task.get("when", "")))
+        included = [
+            task
+            for name in ("main.yml", "_tls_pair.yml")
+            for task in tasks(name)
+            if task.get("ansible.builtin.include_tasks") == "_tls_cert.yml"
+        ]
+        self.assertEqual(len(included), 2)
+        for task in included:
+            self.assertIn("storage_gateway_tls_own", json.dumps(task["when"]))
+
+    def test_the_library_is_installed_first_and_check_mode_without_it_skips_the_rest(self) -> None:
+        first = tasks("_tls.yml")[0]
+        self.assertEqual(body(first)["name"], "{{ storage_gateway_tls_library_package }}")
+        self.assertEqual(role_vars()["storage_gateway_tls_library_package"], "python3-cryptography")
+        can = str(body(tasks("_tls.yml")[1])["storage_gateway_tls_can_run"])
+
+        def runs(check: bool, changed: bool) -> bool:
+            overrides = {
+                "ansible_check_mode": check,
+                "storage_gateway_tls_library": {"changed": changed},
+            }
+            return evaluate(can.replace("is changed", ".changed"), overrides).strip() == "True"
+
+        self.assertFalse(runs(check=True, changed=True))
+        self.assertTrue(runs(check=True, changed=False))
+        self.assertTrue(runs(check=False, changed=True))
+
+    def test_the_service_account_cannot_write_where_root_writes_the_pair(self) -> None:
+        made = body(task_named("Make the keys directory, root's and readable by the account"))
+        self.assertEqual(
+            (made["owner"], made["group"], made["mode"]),
+            ("root", "{{ storage_gateway_account }}", "0750"),
+        )
+        owned = task_named("Make the directories the account owns, closed to everyone else")
+        self.assertNotIn("{{ storage_gateway_keys_dir }}", cast("list[str]", owned["loop"]))
+
+    def test_what_is_printed_is_the_public_certificate_and_no_key(self) -> None:
+        text = (ROLE / "tasks" / "_tls_show.yml").read_text(encoding="utf-8")
+        self.assertIn("storage_gateway_tls_ca_cert_file", text)
+        self.assertNotIn("_key_file", text)
 
     def test_every_task_that_handles_a_key_or_a_certificate_hides_it(self) -> None:
         for task in tls_tasks():
@@ -853,21 +944,17 @@ class TlsTest(unittest.TestCase):
                 with self.subTest(task["name"]):
                     self.assertIs(body(task)["get_checksum"], False)
 
-    def test_the_request_task_reports_no_change_and_is_made_only_to_issue(self) -> None:
+    def test_the_request_tasks_report_no_change(self) -> None:
         for name in (N_CA_REQ, N_SERVER_REQ):
             with self.subTest(name):
-                task = tls_task(name)
-                self.assertIs(task["changed_when"], False)
-                self.assertIn("when", task)
-        when = json.dumps(tls_task(N_SERVER_REQ)["when"])
-        self.assertIn("storage_gateway_tls_issue_server", when)
+                self.assertIs(tls_task(name)["changed_when"], False)
 
-    def test_every_key_and_certificate_is_made_only_when_absent_or_due(self) -> None:
-        for name in (N_CA_KEY, N_CA_CERT, N_SERVER_KEY):
+    def test_no_key_is_replaced_and_the_authority_certificate_only_when_due(self) -> None:
+        for name in (N_CA_KEY, N_SERVER_KEY):
             with self.subTest(name):
+                self.assertEqual(body(tls_task(name))["regenerate"], "never")
                 self.assertIn("exists", json.dumps(tls_task(name)["when"]))
-        when = json.dumps(tls_task(N_SERVER_CERT)["when"])
-        self.assertIn("storage_gateway_tls_issue_server", when)
+        self.assertIn("storage_gateway_tls_ca_due", json.dumps(tls_task(N_CA_CERT)["when"]))
 
     def test_the_readme_no_longer_says_the_owner_places_the_tls_key_or_makes_no_certificate(
         self,
