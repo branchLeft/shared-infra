@@ -444,6 +444,8 @@ class AnswerLine(Approved):
             ],
             answers,
         )
+
+
 class SlotRecordFormat(Approved):
     """The broker's real record (services/broker slotRecords.ts): `demo-N` is the broker's slot N,
     the demo id may be missing, and the file's owner, mode, links and size are checked on the open
