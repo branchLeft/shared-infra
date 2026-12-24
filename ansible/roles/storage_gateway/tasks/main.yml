@@ -318,8 +318,9 @@
     storage_gateway_run: '{{ storage_gateway_files_present | bool }}'
 
 # The rule below is reloaded without the admin port when the listener is off. A gateway still
-# serving it would be left unguarded until its restart, so it is stopped first; it is started
-# again, without the listener, further down.
+# serving it would be left unguarded, now or at a boot after a run that failed part way. So it is
+# stopped, and the environment file and the keys it would serve with are removed, before the rule
+# changes. The environment file is written again, without the listener, further down.
 - name: Look for an admin callers' keys file from an earlier run
   ansible.builtin.stat:
     path: '{{ storage_gateway_admin_keys_file }}'
@@ -329,6 +330,27 @@
   ansible.builtin.systemd_service:
     name: '{{ storage_gateway_unit }}'
     state: stopped
+  when:
+    - not (storage_gateway_admin_on | bool)
+    - storage_gateway_admin_keys_before.stat.exists
+
+# The unit does not start without this file.
+- name: Remove the container environment file so that no boot serves the listener
+  ansible.builtin.file:
+    path: '{{ storage_gateway_container_env_file }}'
+    state: absent
+  when:
+    - not (storage_gateway_admin_on | bool)
+    - storage_gateway_admin_keys_before.stat.exists
+
+# The keys file last: while it is there, a later run does all of this again.
+- name: Remove the admin callers' keys before the rule stops guarding their port
+  ansible.builtin.file:
+    path: '{{ item }}'
+    state: absent
+  loop:
+    - '{{ storage_gateway_admin_digest_file }}'
+    - '{{ storage_gateway_admin_keys_file }}'
   when:
     - not (storage_gateway_admin_on | bool)
     - storage_gateway_admin_keys_before.stat.exists
@@ -374,30 +396,6 @@
 - name: Take the digest of the admin callers' keys file text
   ansible.builtin.set_fact:
     storage_gateway_admin_callers_digest: '{{ storage_gateway_admin_callers_text | hash(''sha256'') }}'
-
-- name: Write the admin callers' keys file
-  ansible.builtin.copy:
-    content: '{{ storage_gateway_admin_callers_text }}'
-    dest: '{{ storage_gateway_admin_keys_file }}'
-    owner: root
-    group: root
-    mode: '0444'
-  when:
-    - storage_gateway_admin_on | bool
-    - storage_gateway_account_present
-  notify: Restart the storage gateway
-
-- name: Write its SHA-256 digest beside the admin callers' keys file
-  ansible.builtin.copy:
-    content: '{{ storage_gateway_admin_callers_digest }}'
-    dest: '{{ storage_gateway_admin_digest_file }}'
-    owner: root
-    group: root
-    mode: '0444'
-  when:
-    - storage_gateway_admin_on | bool
-    - storage_gateway_account_present
-  notify: Restart the storage gateway
 
 # With the listener off, neither file is left in effect: the gateway reads neither, and neither is
 # on the host.
@@ -452,6 +450,33 @@
   notify:
     - Reload systemd manager
     - Restart the storage gateway probe timer
+
+# The admin callers' keys are written here, directly before the handlers run: a run that failed
+# between writing a new key and the restart would lose the restart, and the gateway would go on
+# trusting the old key.
+- name: Write the admin callers' keys file
+  ansible.builtin.copy:
+    content: '{{ storage_gateway_admin_callers_text }}'
+    dest: '{{ storage_gateway_admin_keys_file }}'
+    owner: root
+    group: root
+    mode: '0444'
+  when:
+    - storage_gateway_admin_on | bool
+    - storage_gateway_account_present
+  notify: Restart the storage gateway
+
+- name: Write its SHA-256 digest beside the admin callers' keys file
+  ansible.builtin.copy:
+    content: '{{ storage_gateway_admin_callers_digest }}'
+    dest: '{{ storage_gateway_admin_digest_file }}'
+    owner: root
+    group: root
+    mode: '0444'
+  when:
+    - storage_gateway_admin_on | bool
+    - storage_gateway_account_present
+  notify: Restart the storage gateway
 
 # Without this the handlers run at the end of the play, and the tasks below would meet a unit
 # systemd has not read.

@@ -705,6 +705,43 @@ class PinnedImageTest(unittest.TestCase):
         self.assertIs(role_vars()["storage_gateway_image_reads_erasure_absent"], False)
 
 
+STOP_FOR_OFF = "Stop the gateway before the rule stops guarding an admin listener being turned off"
+RULE_INCLUDE = "Install and load the tenant port's input rule"
+KEYS_WRITE = "Write the admin callers' keys file"
+DIGEST_WRITE = "Write its SHA-256 digest beside the admin callers' keys file"
+FLUSH = "Load the units before they are handled"
+
+
+class AdminFailedRunTest(unittest.TestCase):
+    """A run that stops part way leaves no admin port unguarded and no old key trusted."""
+
+    def names(self) -> list[str]:
+        return [str(task.get("name", "")) for task in tasks()]
+
+    def test_turning_off_removes_what_would_serve_the_port_before_the_rule_is_reloaded(self) -> None:
+        names = self.names()
+        rule = names.index(RULE_INCLUDE)
+        for name in (
+            STOP_FOR_OFF,
+            "Remove the container environment file so that no boot serves the listener",
+            "Remove the admin callers' keys before the rule stops guarding their port",
+        ):
+            self.assertLess(names.index(STOP_FOR_OFF) - 1, names.index(name), name)
+            self.assertLess(names.index(name), rule, name)
+
+    def test_nothing_that_can_fail_lies_between_a_new_key_and_the_restart(self) -> None:
+        names = self.names()
+        flush = names.index(FLUSH)
+        self.assertEqual(names[flush - 2 : flush], [KEYS_WRITE, DIGEST_WRITE])
+
+    def test_a_key_whose_last_character_was_mistyped_is_refused(self) -> None:
+        pattern = str(role_vars()["storage_gateway_admin_key_pattern"])
+        python = re.compile(pattern)
+        for key in (CONTROLLER_KEY, ERASURE_KEY):
+            self.assertIsNotNone(python.match(key))
+            self.assertIsNone(python.match(key[:42] + "B="), "a last character no 32-byte key ends in")
+
+
 def admin_overrides(controller: str, erasure: str, absent: object) -> dict[str, object]:
     """The three admin inputs as a host would be given them."""
     return {

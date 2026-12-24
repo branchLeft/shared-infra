@@ -105,7 +105,7 @@ storage_gateway_uploads_min: 1
 storage_gateway_uploads_max: 32
 # A public Ed25519 key: base64 of the raw 32 bytes, 43 characters and one padding sign. Anything
 # else is refused before any change.
-storage_gateway_admin_key_pattern: '^[A-Za-z0-9+/]{43}=\Z'
+storage_gateway_admin_key_pattern: '^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=\Z'
 
 # The admin listener. Fixed by the role: its port and the one source admitted to it (ops1, the
 # estate's operations host, HOST_IPS.ops1 in hetzner-host/addressPlan.ts, held by a test). The keys
