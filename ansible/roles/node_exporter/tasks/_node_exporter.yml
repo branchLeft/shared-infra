@@ -107,6 +107,15 @@
     mode: '0755'
     follow: false
 
+# The content-safety gauge directory. Made if absent with no owner or mode stated, so a host where
+# the safety_service role made it keeps that role's owner: the service writes it.
+- name: Create the safety gauge directory the exporter also reads, if absent
+  ansible.builtin.file:
+    path: '{{ node_exporter_safety_textfile_dir }}'
+    state: directory
+    mode: '0755'
+    follow: false
+
 # Regenerated from this run's address every time, so a host that changes its private
 # address does not keep serving on a stale one. The write is compared by content, so an
 # unchanged value does not restart the service.

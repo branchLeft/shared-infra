@@ -22,6 +22,12 @@ safety_service_env_file: /etc/branchleft/safety-service/service.env
 safety_service_state_dir: /var/lib/branchleft/safety-service
 safety_service_audit_file: /var/lib/branchleft/safety-service/audit.jsonl
 
+# The hash-source gauge: one textfile, in a directory of its own that node_exporter reads (it is in
+# the node_exporter unit's --collector.textfile.directory list). The service writes it; the mount
+# is that directory alone, so the container can write this one file and no other.
+safety_service_gauge_dir: /var/lib/branchleft/safety-exporter
+safety_service_gauge_file: /var/lib/branchleft/safety-exporter/safety_hash_source.prom
+
 # Paths the role names and never writes. The directory is made, and its key written, by the
 # safety_channel_key role, which refuses any file in it that is not the key: so the hash-source
 # credential cannot live there. Held equal to that role's constants by

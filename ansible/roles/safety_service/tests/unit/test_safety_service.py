@@ -43,7 +43,7 @@ HOST = {
 # service refuses a key it does not know, so a rendered key outside these lists would keep it from
 # starting. pin and next_pin are not in that reader yet: the content-safety change that adds them
 # must be released before any host is listed (the list is empty by default).
-SERVICE_CONFIG_KEYS = {"arachnid", "channel", "cache", "audit", "shutdownGraceMs", "hosts"}
+SERVICE_CONFIG_KEYS = {"arachnid", "channel", "cache", "audit", "hashSourceGauge", "shutdownGraceMs", "hosts"}
 SERVICE_HOST_KEYS = {"id", "kind", "safety", "endpoint"}
 SERVICE_HOST_KEYS_WITH_PIN = SERVICE_HOST_KEYS | {"pin"}
 ENV_NAMES = ["SAFETY_SERVICE_IMAGE", "SAFETY_SERVICE_USER"]
@@ -51,6 +51,7 @@ ALLOWED_PREFIXES = (
     "/etc/branchleft/safety-service",
     "/etc/branchleft/arachnid",
     "/var/lib/branchleft/safety-service",
+    "/var/lib/branchleft/safety-exporter",
     "/etc/systemd/system/content-safety.service",
 )
 WRITING_MODULES = {"copy", "template", "file"}
@@ -238,6 +239,7 @@ class UnitFileTests(unittest.TestCase):
         secrets = str(role_vars()["safety_service_secrets_dir"])
         credentials = str(role_vars()["safety_service_credential_dir"])
         state = str(role_vars()["safety_service_state_dir"])
+        gauge = str(role_vars()["safety_service_gauge_dir"])
         self.assertEqual(
             re.findall(r"--volume (\S+)", start),
             [
@@ -245,6 +247,7 @@ class UnitFileTests(unittest.TestCase):
                 f"{secrets}:{secrets}:ro",
                 f"{credentials}:{credentials}:ro",
                 f"{state}:{state}:rw",
+                f"{gauge}:{gauge}:rw",
             ],
         )
 

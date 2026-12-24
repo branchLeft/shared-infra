@@ -148,6 +148,8 @@ const SCANNER_SELECTOR = 'job="node", expected_up="true"';
 const STORAGE_GATEWAY_HOST = 'micros1';
 const STORAGE_GATEWAY_SELECTOR = `job="node", expected_up="true", host="${STORAGE_GATEWAY_HOST}"`;
 const STORAGE_GATEWAY_SPOOL_MOUNTPOINT = '/';
+/** The content-safety service runs on ops1; its hash-source gauge is a textfile on that host's node target. */
+const SAFETY_HASH_SOURCE_SELECTOR = `job="node", expected_up="true", ${OPS1_SERIES}`;
 
 export const NODE_EXPORTER_PORT = 9100;
 export const MYSQLD_EXPORTER_PORT = 9104;
@@ -1364,6 +1366,25 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            requests and so raises none. No threshold is set here: the',
     '            owner sets the targets that would add a rate or an age',
     '            bound. One alert per kind (timeout, error) per tenant.',
+    '',
+    // The content-safety service's hash-source gauge, a node_exporter textfile on ops1
+    // (ansible/roles/safety_service). The service sets it from its own lookups: a run of failures
+    // reads 0, one success reads 1. It is written on a change only, so it holds the last state.
+    '  - name: safety',
+    '    rules:',
+    '      - alert: SafetyHashSourceDown',
+    '        expr: >-',
+    `          safety_hash_source_up{${SAFETY_HASH_SOURCE_SELECTOR}} == 0`,
+    '        labels:',
+    '          severity: page',
+    '        annotations:',
+    '          summary: "The picture-safety service cannot get answers from its hash source."',
+    '          description: >-',
+    '            Until it answers again every new upload is held, so nothing new is published.',
+    '            The service sets this gauge from its own lookups, not from a probe, so with no',
+    '            uploads it keeps its last value. On ops1, read journalctl -u content-safety for',
+    '            the hash-lookup-failed lines, which carry only the outcome. The page resolves',
+    '            on the first answer.',
     '',
     // The storage gateway host's own probe, written as a node_exporter textfile
     // (ansible/roles/storage_gateway). Every rule is scoped to expected_up="true" on the

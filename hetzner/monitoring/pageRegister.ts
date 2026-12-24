@@ -101,6 +101,18 @@ export const PAGE_REGISTER: readonly PageRegisterEntry[] = [
     tenantScoped: false,
   },
   {
+    id: 'safety-hash-source-down',
+    name: 'The picture-safety hash source is down',
+    reason:
+      'With no answer from its hash source the picture-safety service cannot judge a new ' +
+      'upload, so every upload is held until it answers again. The owner has to know before ' +
+      'the held queue grows, and the page resolves when the service answers.',
+    alertName: 'SafetyHashSourceDown',
+    deliveryPath: 'alertmanager',
+    dormant: false,
+    tenantScoped: false,
+  },
+  {
     id: 'drain-worker-stopped',
     name: 'A stopped drain worker',
     reason:
