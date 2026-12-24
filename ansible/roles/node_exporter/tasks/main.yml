@@ -74,6 +74,15 @@
 - name: Install the tenant metrics reader
   ansible.builtin.include_tasks: _tenant_metrics_reader.yml
 
+- name: Install the tenant readers' shared module beside them
+  ansible.builtin.copy:
+    src: branchleft_tenant_reader_common.py
+    dest: '{{ node_exporter_tenant_mail_reader_bin | dirname }}/branchleft_tenant_reader_common.py'
+    owner: root
+    group: root
+    mode: '0644'
+  when: node_exporter_tenant_mail_reader_enabled | bool or node_exporter_tenant_public_reader_enabled | bool
+
 - name: Install the tenant mail reader
   ansible.builtin.include_tasks: _tenant_mail_reader.yml
   when: node_exporter_tenant_mail_reader_enabled | bool

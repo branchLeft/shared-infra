@@ -128,6 +128,13 @@ class Refusals(PublicTest):
         self.run_reader()
         self.assertIsNone(self.gauge("alpha"))
 
+    def test_hard_linked_list_refused(self) -> None:
+        self.descriptor("alpha", "news.alpha.example")
+        self.live_file(["news.alpha.example a 40001 40003"])
+        os.link(self.live, self.root / "second-name")
+        self.run_reader()
+        self.assertIsNone(self.gauge("alpha"))
+
     def test_line_of_another_shape_refused(self) -> None:
         self.descriptor("alpha", "news.alpha.example")
         self.live_file(["news.alpha.example a 40001"])
