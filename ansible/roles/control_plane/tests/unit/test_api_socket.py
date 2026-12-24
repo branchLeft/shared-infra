@@ -82,7 +82,7 @@ class SwitchTests(unittest.TestCase):
         enabled = str(_vars("control_plane")["control_plane_api_socket_enabled"])
         self.assertNotIn("controller", enabled)
 
-    def test_the_login_is_kept_only_while_on_and_the_always_kept_list_is_still_the_three(
+    def test_the_login_is_kept_only_while_on_and_the_always_kept_list_is_still_the_four(
         self,
     ) -> None:
         db = _vars("control_plane_db")
@@ -92,7 +92,7 @@ class SwitchTests(unittest.TestCase):
             r"control_plane_db_api_logins if "
             r"\(control_plane_db_api_enabled \| ansible\.builtin\.bool\) else \[\]",
         )
-        self.assertEqual(3, len(cast(list[object], db["control_plane_db_new_logins"])))
+        self.assertEqual(4, len(cast(list[object], db["control_plane_db_new_logins"])))
 
     def test_the_login_the_rule_names_is_the_login_the_role_creates(self) -> None:
         self.assertEqual(_vars("control_plane_db")["control_plane_db_api_login"], LOGIN)

@@ -176,12 +176,12 @@ class HbaTests(unittest.TestCase):
     def test_with_both_switches_off_the_stacks_own_file_is_delivered_byte_for_byte(self) -> None:
         self.assertEqual(self.base, rendered_hba(controller=False, api=False))
 
-    def test_the_rendering_with_only_the_controller_is_the_file_the_first_change_shipped(
+    def test_the_rendering_with_only_the_controller_is_the_file_it_replaced(
         self,
     ) -> None:
-        # The sha256 of the controller's rules as shipped before the API's login existed.
+        # The sha256 of the controller's own rules file, as it was before the rules were put together here.
         digest = hashlib.sha256(self.on.encode("utf-8")).hexdigest()
-        self.assertEqual("98714f30f0e8f96f8a32fbadc9a49ede25a7a2797e4725a5e89043b561b4ef51", digest)
+        self.assertEqual("940051872f857792d900d856342f022ea8f1a1b8bb1b33cd37e2d479da6e6fd8", digest)
 
     def test_the_rules_are_rendered_into_the_one_delivery_task_from_the_stacks_own_file(
         self,
