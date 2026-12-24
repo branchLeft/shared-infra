@@ -320,7 +320,9 @@ services:
   # holds the prospect login's connection file alone (a login that may INSERT a request and read back a few
   # columns of the demo-request tables, and reach nothing else) and none of the owner's or the tenants'. The
   # control_plane_db role's delivery makes that file and sets it readable to the image's user; this service
-  # cannot start without it. It is removed until switch-on, so it is pinned to zero replicas below.
+  # cannot start without it. While either input is not there, the control_plane role writes FRONTDOOR_SCALE=0 into
+  # .env and this service runs no container, so the rest of the stack starts without it and the role names what
+  # is missing; once both are there it writes FRONTDOOR_SCALE=1.
   # The front door's /healthz is the one path that answers a signed-out caller with success, and the external probes
   # (sites.ts probePath) read it. The probe below asks for the form page and accepts any answer that is not a
   # server error (a signed-out request is 401 by design), so an image built before /healthz existed still
@@ -330,9 +332,7 @@ services:
   frontdoor:
     image: ${IMAGE}
     profiles: [apps]
-    # Removed until switch-on: pinned to zero replicas, with no variable an env file could set. Owner ruling:
-    # "Remove until switch-on".
-    scale: 0
+    scale: ${FRONTDOOR_SCALE:-0}
     restart: unless-stopped
     command: ['node', 'dist/frontdoor/main.js']
     depends_on:
