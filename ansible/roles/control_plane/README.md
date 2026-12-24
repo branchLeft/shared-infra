@@ -487,9 +487,9 @@ its host side in place; it does not build or pull its image.
   mail goes to the one sealed address, with that page address in it.
 - **When the timer runs.** One expression, `control_plane_lifecycle_ready` in `vars/main.yml`: the
   three inputs are set and every file and directory in `control_plane_lifecycle_required_paths`
-  exists (the signing key, the two copies, the estate file and the sink directory). Then the timer is
-  enabled and started; otherwise it is stopped and disabled, so a file that has not arrived yet
-  leaves the worker inert and not failing every minute.
+  exists (the signing key, the two copies, the estate file, the trial mail list and the sink
+  directory). Then the timer is enabled and started; otherwise it is stopped and disabled, so a file
+  that has not arrived yet leaves the worker inert and not failing every minute.
 - **Static units.** The service and the timer in `files/` are copied byte for byte and never
   templated. They restate the paths and ids in `vars/main.yml`, and a unit test holds the two equal.
   The image is the one in `/etc/branchleft/control-plane.image.env`. Neither has a line the plan's

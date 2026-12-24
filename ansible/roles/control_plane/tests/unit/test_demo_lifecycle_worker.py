@@ -81,6 +81,7 @@ REQUIRED_PATH_NAMES = (
     "control_plane_lifecycle_database_url_file",
     "control_plane_lifecycle_smtp_password_file",
     "control_plane_lifecycle_estate_file",
+    "control_plane_lifecycle_arrival_list_file",
     "control_plane_sink_dir",
 )
 
@@ -313,6 +314,7 @@ def worker_findings(unit: str, values: Mapping[str, object]) -> list[str]:
     required = [
         *required,
         str(values["control_plane_lifecycle_smtp_password_file"]),
+        str(values["control_plane_lifecycle_arrival_list_file"]),
     ]
     # The originals stay root-only and are never mounted: the worker is given its own copies.
     for copy in _items(values["control_plane_lifecycle_secret_copies"]):

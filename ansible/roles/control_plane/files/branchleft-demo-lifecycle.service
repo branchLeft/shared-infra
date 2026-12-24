@@ -26,6 +26,7 @@ ConditionPathExists=/etc/branchleft/demo-lifecycle/broker-signing-key
 ConditionPathExists=/etc/branchleft/demo-lifecycle/estate.json
 ConditionPathExists=/etc/branchleft/demo-lifecycle/database-url
 ConditionPathExists=/etc/branchleft/demo-lifecycle/smtp-password
+ConditionPathExists=/etc/branchleft/demo-lifecycle/arrival-accounts
 
 [Service]
 Type=oneshot
