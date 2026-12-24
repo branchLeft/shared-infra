@@ -57,8 +57,6 @@ if os.environ.get("FAKE_HANG") and os.environ["FAKE_HANG"] in args:
 fail = os.environ.get("FAKE_FAIL_INSERT")
 if fail and " -I " in args and fail in args:
     sys.exit(1)
-if "-S DOCKER-USER" in args:
-    sys.exit(int(os.environ.get("@DOCKER_USER_EXIT@", "1")))
 state_path = os.environ.get("FAKE_STATE")
 words = sys.argv[1:]
 if state_path:
@@ -68,15 +66,29 @@ if state_path:
     except FileNotFoundError:
         state = {}
     key = os.path.basename(sys.argv[0]) + " " + words[3]
-    rule = " ".join(words[5:] if " -I " in args else words[4:])
     rules = state.setdefault(key, [])
+    if " -S " in args:
+        print("-N " + words[3])
+        for stored in rules:
+            print("-A " + words[3] + " " + stored)
+        sys.exit(int(os.environ.get("@DOCKER_USER_EXIT@", "1")))
+    rule = " ".join(words[5:] if " -I " in args else words[4:])
     if " -C " in args:
         sys.exit(0 if rule in rules else 1)
+    if " -D " in args:
+        if rule not in rules:
+            sys.exit(1)
+        rules.remove(rule)
+        with open(state_path, "w", encoding="utf-8") as handle:
+            json.dump(state, handle)
+        sys.exit(0)
     if " -I " in args:
         rules.insert(int(words[4]) - 1, " ".join(words[5:]))
         with open(state_path, "w", encoding="utf-8") as handle:
             json.dump(state, handle)
     sys.exit(0)
+if "-S DOCKER-USER" in args:
+    sys.exit(int(os.environ.get("@DOCKER_USER_EXIT@", "1")))
 if " -C " in args:
     if os.environ.get("FAKE_ABSENT", "@@none@@") in args:
         sys.exit(1)
@@ -252,8 +264,13 @@ class PolicyCase(unittest.TestCase):
         ip_exit: str = "0",
         program: Path = PROGRAM,
         fail_insert: str | None = None,
+        seed: Mapping[str, Sequence[str]] | None = None,
     ) -> subprocess.CompletedProcess[str]:
-        """Run the program as a host would, as a separate process."""
+        """Run the program as a host would, as a separate process.
+
+        A seed is the chains the host already holds before the run, keyed as the fake keys them
+        (for example "iptables DOCKER-USER"); a seeded run is stateful.
+        """
         if drop_iptables:
             (self.bin_dir / "iptables").unlink()
         if not ip6_present:
@@ -264,7 +281,11 @@ class PolicyCase(unittest.TestCase):
         }
         if absent is not None:
             extra["FAKE_ABSENT"] = absent
-        if stateful:
+        if seed is not None:
+            self.state_path.write_text(
+                json.dumps({key: list(rules) for key, rules in seed.items()}), encoding="utf-8"
+            )
+        if stateful or seed is not None:
             extra["FAKE_STATE"] = str(self.state_path)
         if fail_insert is not None:
             extra["FAKE_FAIL_INSERT"] = fail_insert
@@ -1107,6 +1128,54 @@ class FailedProbeTests(PolicyCase):
         self.assertEqual(stopped.exception.code, 1)
         self.assertEqual(len(calls), 1)
         self.assertIn("could not learn whether iptables has a chain", err.getvalue())
+
+
+DB_RULE = "-d 10.20.1.20 -p tcp --dport 3306 -j ACCEPT"
+META_DROP = "-d 169.254.169.254 -j DROP"
+# The owned order on an app host told the storage gateway: the reply accept, the spool drop,
+# the storage accept, the database accept, then the subnet and metadata drops.
+STORAGE_ORDER = [CONNTRACK_RULE, FORWARD_DROP, STORAGE_RULE, DB_RULE, SUBNET_DROP, META_DROP]
+
+
+class ReconcileTests(PolicyCase):
+    """The DOCKER-USER chain ends in the owned order, whatever order a host was left in."""
+
+    def stored(self, key: str = "iptables DOCKER-USER") -> list[str]:
+        """Return the chain the fake holds after the run."""
+        rules: list[str] = json.loads(self.state_path.read_text(encoding="utf-8"))[key]
+        return rules
+
+    def test_a_fresh_host_gets_the_owned_order_with_the_storage_accept(self) -> None:
+        result = self.run_program(policy_env=STORAGE_ENV, stateful=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.stored(), STORAGE_ORDER)
+
+    def test_a_rerun_that_adds_the_storage_accept_puts_it_under_the_spool_drop(self) -> None:
+        # The host was configured before the storage accept existed. The rerun inserts the
+        # accept at the top, and the reconcile must move it under the spool drop.
+        result = self.run_program(
+            policy_env=STORAGE_ENV, seed={"iptables DOCKER-USER": SPOOL_RULES}
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.stored(), STORAGE_ORDER)
+
+    def test_a_host_already_in_the_wrong_order_is_put_right(self) -> None:
+        # The storage accept sits above the conntrack accept, as a rerun on the old program left it.
+        wrong = [STORAGE_RULE, CONNTRACK_RULE, FORWARD_DROP, DB_RULE, SUBNET_DROP, META_DROP]
+        result = self.run_program(policy_env=STORAGE_ENV, seed={"iptables DOCKER-USER": wrong})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.stored(), STORAGE_ORDER)
+        self.assertEqual(sorted(self.stored()), sorted(wrong))
+
+    def test_a_reconcile_of_a_correct_chain_issues_no_delete_and_no_insert(self) -> None:
+        first = self.run_program(policy_env=STORAGE_ENV, stateful=True)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.iptables_log.unlink()
+        second = self.run_program(policy_env=STORAGE_ENV, stateful=True)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        calls = self.iptables_calls()
+        self.assertEqual([call for call in calls if " -D " in call or " -I " in call], [])
+        self.assertEqual(self.stored(), STORAGE_ORDER)
 
 
 class ProgramFileTests(unittest.TestCase):

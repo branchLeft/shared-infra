@@ -17,6 +17,13 @@ the reverse of the order the rules are evaluated in. That order is load-bearing:
 the conntrack accept must be evaluated before any drop, or the replies of
 allowed flows are dropped. The role's README and the unit tests say why.
 
+An insert on a rerun lands at its position whatever sits in the chain already, so the
+inserts alone do not hold the order: a rule added later (the storage accept, say) can
+land above the conntrack accept. So after the IPv4 inserts the program reconciles the
+DOCKER-USER chain: each owned rule that sits above the owned rule before it is moved
+directly under that rule. A rule already in place is never moved, and a rule the program
+does not own is never touched.
+
 Every external command runs from an argument list, never through a shell, under
 a timeout. A probe that cannot run, does not finish, or exits with a status that is
 not one of its documented answers counts as no answer, and the program stops rather
@@ -32,7 +39,7 @@ import shutil
 import stat
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import NoReturn
 
@@ -77,6 +84,9 @@ NO_SUCH_CHAIN_STATUS = 1
 BRIDGE_NAME = re.compile(r"[A-Za-z0-9_.-]{1,15}")
 PORT_NUMBER = re.compile(r"[0-9]{1,5}")
 CONNTRACK_REPLIES = ("-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT")
+# The options whose address iptables prints with a /32 where the rule wrote a bare address.
+ADDRESS_OPTIONS = ("-d", "-s", "--ctorigdst")
+RuleKey = tuple[tuple[str, bool, tuple[str, ...]], ...]
 
 
 def die(*lines: str, status: int = 1) -> NoReturn:
@@ -338,6 +348,104 @@ def ensure_spool_rules(tool: str, forward_position: int, bridge: str) -> None:
     ensure_rule_at(tool, 1, "INPUT", "-i", bridge, *CONNTRACK_REPLIES)
 
 
+def rule_key(words: Sequence[str]) -> RuleKey:
+    """Return a rule as its set of options, so the order iptables prints them in does not matter.
+
+    iptables writes a host address with /32, sorts a comma list its own way, and names the tcp
+    match that -p tcp already implies. Two spellings of one rule give one key.
+    """
+    options: list[tuple[str, bool, list[str]]] = []
+    negated = False
+    for word in words:
+        if word == "!":
+            negated = True
+        elif word.startswith("-"):
+            options.append((word, negated, []))
+            negated = False
+        elif options:
+            options[-1][2].append(word)
+    key: list[tuple[str, bool, tuple[str, ...]]] = []
+    for flag, negate, values in options:
+        if flag == "-m" and values == ["tcp"]:
+            continue
+        normal: list[str] = []
+        for value in values:
+            if flag in ADDRESS_OPTIONS and value.endswith("/32"):
+                value = value[: -len("/32")]
+            normal.append(",".join(sorted(value.split(","))))
+        key.append((flag, negate, tuple(normal)))
+    return tuple(sorted(key))
+
+
+def listed_docker_user() -> list[list[str]]:
+    """Return the DOCKER-USER rules as they stand, top to bottom, each as its words.
+
+    Only the rule lines count, so a position is a rule's position. A listing that fails is no
+    answer, and the program stops rather than reorder on a guess.
+    """
+    argv = ["iptables", "-t", "filter", "-S", "DOCKER-USER"]
+    result = learn(argv, "which DOCKER-USER rules are in place")
+    if result.returncode != 0:
+        passthrough(result)
+        die(
+            f"{PREFIX}: could not list DOCKER-USER: {' '.join(argv)} exited {result.returncode}",
+            f"{PREFIX}: refusing rather than guess",
+        )
+    return [
+        line.split()[2:]
+        for line in result.stdout.splitlines()
+        if line.startswith("-A DOCKER-USER ")
+    ]
+
+
+def position_of(chain: Sequence[Sequence[str]], key: RuleKey) -> int | None:
+    """Return the 1-based position of the first rule in a listing that has this key, or None."""
+    for number, words in enumerate(chain, start=1):
+        if rule_key(words) == key:
+            return number
+    return None
+
+
+def reconcile_order(owned: Sequence[tuple[str, ...]]) -> None:
+    """Hold the DOCKER-USER chain to the owned order, moving only the rules out of place.
+
+    Walks the owned rules in order. A rule present in the chain that is not below the owned rule
+    before it (the nearest one present) is deleted and inserted directly under that rule. Each
+    walk step re-lists the chain, and a rule already in place is never moved. Rules outside
+    the owned list (Docker's own, for one) are never read as a position to move to.
+    """
+    previous: RuleKey | None = None
+    for words in owned:
+        key = rule_key(words)
+        chain = listed_docker_user()
+        here = position_of(chain, key)
+        if here is None:
+            continue
+        if previous is None:
+            previous = key
+            continue
+        above = position_of(chain, previous)
+        if above is None:
+            die(f"{PREFIX}: the owned rule above {' '.join(words)} is no longer in DOCKER-USER")
+        if here > above:
+            previous = key
+            continue
+        deleted = run(["iptables", "-t", "filter", "-D", "DOCKER-USER", *words])
+        if deleted is None or deleted.returncode != 0:
+            if deleted is not None:
+                passthrough(deleted)
+            die(
+                f"{PREFIX}: could not move {' '.join(words)} in DOCKER-USER",
+                status=status_of(deleted),
+            )
+        after = listed_docker_user()
+        target = position_of(after, previous)
+        if target is None:
+            die(f"{PREFIX}: the owned rule above {' '.join(words)} is no longer in DOCKER-USER")
+        ensure_rule_at("iptables", target + 1, "DOCKER-USER", *words)
+        previous = key
+
+
 def ensure_mail_range_input(mail_range: str) -> None:
     """Accept replies from the mail range on the host, and refuse the rest of what it sends.
 
@@ -455,6 +563,33 @@ def apply(settings: Settings) -> None:
             insert(2, *port_drop(settings, port))
 
     ensure_spool_rules("iptables", 2, settings.mail_spool_bridge)
+    # The owned order, top to bottom: what a fresh host's inserts leave in the chain, restricted to
+    # the rules this host has. The reconcile holds the chain to it, so a rerun that adds a rule
+    # (the storage accept) cannot leave that rule above the conntrack accept or the spool drop.
+    owned: list[tuple[str, ...]] = [
+        CONNTRACK_REPLIES,
+        ("-i", settings.mail_spool_bridge, "!", "-o", settings.mail_spool_bridge, "-j", "DROP"),
+    ]
+    if holds_protected:
+        owned.extend(port_drop(settings, port) for port in reversed(settings.protected_ports))
+    if settings.storage_gateway_ip is not None and settings.storage_gateway_port is not None:
+        owned.append(
+            (
+                "-d",
+                settings.storage_gateway_ip,
+                "-p",
+                "tcp",
+                "--dport",
+                settings.storage_gateway_port,
+                "-j",
+                "ACCEPT",
+            )
+        )
+    if db_host:
+        owned.append(("-d", db_host, "-p", "tcp", "--dport", settings.db_port, "-j", "ACCEPT"))
+    owned.append(("-d", settings.subnet, "-j", "DROP"))
+    owned.append(("-d", METADATA_ADDRESS, "-j", "DROP"))
+    reconcile_order(owned)
     ensure_mail_range_input(settings.mail_range)
     ensure_spool_rules("ip6tables", 1, settings.mail_spool_bridge)
     print(f"{PREFIX}: app-host isolation applied in DOCKER-USER")
