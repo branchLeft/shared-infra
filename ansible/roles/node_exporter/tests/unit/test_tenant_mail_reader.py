@@ -58,7 +58,8 @@ class MailReaderTest(unittest.TestCase):
         return directory
 
     def run_reader(self) -> tuple[int, list[str]]:
-        return reader.run(self.opt, self.out, 1000.0, owner_uid=OWNER)
+        result: tuple[int, list[str]] = reader.run(self.opt, self.out, 1000.0, owner_uid=OWNER)
+        return result
 
     def gauge(self, slug: str) -> str | None:
         path = self.out / f"{slug}{reader.OUTPUT_SUFFIX}"
