@@ -468,7 +468,11 @@ class OtherRenderedFiles(unittest.TestCase):
 
 
 def trigger(name: str, **observed: artifacts.Value) -> bool:
-    """The value of one of the role's boolean variables, with the named values replacing the defaults."""
+    """One of the role's boolean variables, with the named values replacing the defaults.
+
+    Raises:
+        RoleFileError: when the variable does not render as a boolean.
+    """
     rendered = artifacts.role_variables(observed)[name]
     if rendered not in ("True", "False"):
         raise artifacts.RoleFileError(name, f"rendered as {rendered!r}, not a boolean")
