@@ -2668,6 +2668,134 @@ class Sabotage(unittest.TestCase):
         )
         self._assert_one("R2 edge1.yml: role deploy_tooling is not on edge1's list")
 
+    # R2, post_tasks: ops1 carries exactly one post task, the include of the file that ends the run
+    # red on the identity problem. Each sabotage below is red on its own finding.
+    ENDING_INCLUDE_LINE = "      ansible.builtin.include_tasks: includes/fail_on_identity_problem.yml\n"
+    ENDING_BLOCK = (
+        "  post_tasks:\n"
+        "    - name: End the run red when the identity step did not complete\n" + ENDING_INCLUDE_LINE
+    )
+    ENDING_FINDING = "R2 ops1.yml: post_tasks must be exactly"
+    ENDING_FILE_FINDING = "R2 playbooks/includes/fail_on_identity_problem.yml"
+
+    def _ending_file(self) -> Path:
+        return self.ansible / "playbooks" / "includes" / "fail_on_identity_problem.yml"
+
+    def test_post_tasks_the_real_tree_carries_the_ending_and_the_file_is_one_fail(self) -> None:
+        self.assertEqual(check(ROOT), [])
+        play = yaml.safe_load((ROOT / "ansible" / "playbooks" / "ops1.yml").read_text())[0]
+        self.assertEqual(
+            play["post_tasks"],
+            [
+                {
+                    "name": "End the run red when the identity step did not complete",
+                    "ansible.builtin.include_tasks": "includes/fail_on_identity_problem.yml",
+                }
+            ],
+        )
+        tasks = yaml.safe_load(
+            (ROOT / "ansible" / "playbooks" / "includes" / "fail_on_identity_problem.yml").read_text()
+        )
+        self.assertEqual(
+            tasks,
+            [
+                {
+                    "name": "End the run red when the identity step did not complete",
+                    "ansible.builtin.fail": {"msg": "{{ control_plane_identity_problem }}"},
+                    "when": "control_plane_identity_problem | default('') | length > 0",
+                }
+            ],
+        )
+
+    def test_post_tasks_missing_from_ops1_is_refused(self) -> None:
+        self._edit("playbooks/ops1.yml", self.ENDING_BLOCK, "")
+        self._assert_one(self.ENDING_FINDING)
+
+    def test_post_tasks_changed_target_is_refused(self) -> None:
+        self._edit(
+            "playbooks/ops1.yml",
+            self.ENDING_INCLUDE_LINE,
+            "      ansible.builtin.include_tasks: includes/require_signers.yml\n",
+        )
+        self._assert_one(self.ENDING_FINDING)
+
+    def test_post_tasks_extra_task_before_the_ending_is_refused(self) -> None:
+        self._edit(
+            "playbooks/ops1.yml",
+            "  post_tasks:\n",
+            "  post_tasks:\n    - name: Extra\n      ansible.builtin.debug:\n        msg: hi\n",
+        )
+        self._assert_one(self.ENDING_FINDING)
+
+    def test_post_tasks_extra_task_after_the_ending_is_refused(self) -> None:
+        self._edit(
+            "playbooks/ops1.yml",
+            self.ENDING_INCLUDE_LINE,
+            self.ENDING_INCLUDE_LINE + "    - name: Extra\n      ansible.builtin.debug:\n        msg: hi\n",
+        )
+        self._assert_one(self.ENDING_FINDING)
+
+    def test_post_tasks_ending_with_a_when_is_refused(self) -> None:
+        self._edit(
+            "playbooks/ops1.yml",
+            self.ENDING_INCLUDE_LINE,
+            self.ENDING_INCLUDE_LINE + "      when: true\n",
+        )
+        self._assert_one(self.ENDING_FINDING)
+
+    def test_post_tasks_ending_with_tags_is_refused(self) -> None:
+        self._edit(
+            "playbooks/ops1.yml",
+            self.ENDING_INCLUDE_LINE,
+            self.ENDING_INCLUDE_LINE + "      tags: always\n",
+        )
+        self._assert_one(self.ENDING_FINDING)
+
+    def test_post_tasks_ending_with_ignore_errors_is_refused(self) -> None:
+        self._edit(
+            "playbooks/ops1.yml",
+            self.ENDING_INCLUDE_LINE,
+            self.ENDING_INCLUDE_LINE + "      ignore_errors: true\n",
+        )
+        self._assert_one(self.ENDING_FINDING)
+
+    def test_post_tasks_on_another_host_is_refused(self) -> None:
+        for host in ("edge1", "app1", "db1", "demo1"):
+            with self.subTest(host=host):
+                path = self.ansible / "playbooks" / f"{host}.yml"
+                path.write_text(path.read_text(encoding="utf-8") + self.ENDING_BLOCK, "utf-8")
+                self._assert_one(f"R2 {host}.yml: play key post_tasks is not allowed")
+                self.setUp()
+
+    def test_post_tasks_included_file_message_changed_is_refused(self) -> None:
+        self._edit(
+            "playbooks/includes/fail_on_identity_problem.yml",
+            "msg: '{{ control_plane_identity_problem }}'",
+            "msg: 'failed'",
+        )
+        self._assert_one(self.ENDING_FILE_FINDING)
+
+    def test_post_tasks_included_file_when_removed_is_refused(self) -> None:
+        self._edit(
+            "playbooks/includes/fail_on_identity_problem.yml",
+            "  when: control_plane_identity_problem | default('') | length > 0\n",
+            "",
+        )
+        self._assert_one(self.ENDING_FILE_FINDING)
+
+    def test_post_tasks_included_file_second_task_is_refused(self) -> None:
+        path = self._ending_file()
+        path.write_text(
+            path.read_text(encoding="utf-8")
+            + "- name: Extra\n  ansible.builtin.debug:\n    msg: hi\n",
+            encoding="utf-8",
+        )
+        self._assert_one(self.ENDING_FILE_FINDING)
+
+    def test_post_tasks_included_file_missing_is_refused(self) -> None:
+        self._ending_file().unlink()
+        self._assert_one(self.ENDING_FILE_FINDING)
+
 
 class _PurePythonAnyTagLoader(yaml.SafeLoader):  # type: ignore[misc]
     """_AnyTagLoader's reader on the pure-Python parser: the reference its parse is held to."""

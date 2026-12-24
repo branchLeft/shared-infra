@@ -1,0 +1,9 @@
+---
+# The last task of ops1's play. The control_plane role's identity step records a failure in
+# control_plane_identity_problem and lets the other roles run; this task ends the run red on that
+# fact, so the failure is seen. It is the only task after the roles, and it has no tag, so a step
+# run (which selects tags) never reaches it: no identity task runs in a step run either.
+- name: End the run red when the identity step did not complete
+  ansible.builtin.fail:
+    msg: '{{ control_plane_identity_problem }}'
+  when: control_plane_identity_problem | default('') | length > 0
