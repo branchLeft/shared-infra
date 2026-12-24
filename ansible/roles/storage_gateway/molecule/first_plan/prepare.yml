@@ -65,14 +65,14 @@
     - name: Look at the addresses on the loopback
       ansible.builtin.command:
         argv: [ip, -4, -o, addr, show, dev, lo]
-      register: first_plan_addresses
+      register: storage_gateway_test_addresses
       changed_when: false
 
     - name: Give the loopback the host's private address
       ansible.builtin.command:
         argv: [ip, addr, add, '{{ scenario_private_address }}/32', dev, lo]
       changed_when: true
-      when: (scenario_private_address ~ '/32') not in first_plan_addresses.stdout
+      when: (scenario_private_address ~ '/32') not in storage_gateway_test_addresses.stdout
 
 # The two roles of playbooks/bootstrap/micros1.yml, with the variables it gives them. The playbook
 # itself refuses any host that is not called micros1, and a test container is not.

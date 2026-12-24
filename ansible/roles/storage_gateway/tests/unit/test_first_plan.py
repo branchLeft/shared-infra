@@ -37,6 +37,7 @@ PARENT_REFUSED = "A parent directory of the role is missing"
 SAID = "storage_gateway: not on this host yet"
 
 Stat = dict[str, object]
+GONE: Stat = {"exists": False}
 
 
 def there(path: str) -> Stat:
@@ -108,7 +109,7 @@ class FirstPlanTest(unittest.TestCase):
 
     def test_the_first_plan_names_what_is_missing_and_goes_on(self) -> None:
         passed, output = run(
-            host(docker={"exists": False}, parents={"exists": False}),
+            host(docker=GONE, parents=GONE),
             check=True,
             applied_before=False,
         )
@@ -121,9 +122,7 @@ class FirstPlanTest(unittest.TestCase):
     def test_the_delivery_refuses_the_same_host(self) -> None:
         for wrong, message in (("docker", DOCKER_REFUSED), ("parents", PARENT_REFUSED)):
             with self.subTest(wrong):
-                passed, output = run(
-                    host(**{wrong: {"exists": False}}), check=False, applied_before=False
-                )
+                passed, output = run(host(**{wrong: GONE}), check=False, applied_before=False)
                 self.assertFalse(passed, output)
                 self.assertIn(message, output)
                 self.assertNotIn(SAID, output)
@@ -131,9 +130,7 @@ class FirstPlanTest(unittest.TestCase):
     def test_a_plan_of_a_host_the_role_was_applied_to_refuses(self) -> None:
         for wrong, message in (("docker", DOCKER_REFUSED), ("parents", PARENT_REFUSED)):
             with self.subTest(wrong):
-                passed, output = run(
-                    host(**{wrong: {"exists": False}}), check=True, applied_before=True
-                )
+                passed, output = run(host(**{wrong: GONE}), check=True, applied_before=True)
                 self.assertFalse(passed, output)
                 self.assertIn(message, output)
 
