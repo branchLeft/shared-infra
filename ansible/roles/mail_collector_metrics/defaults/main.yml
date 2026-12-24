@@ -1,0 +1,5 @@
+---
+# The owner's switch. Off by default: the program and its units are placed, the timer stays
+# disabled and stopped, and no textfile is written. A mail collector without /metrics answers 404,
+# which is "not there yet" while the switch is off and a failed reading once it is on.
+mail_collector_metrics_enabled: false
