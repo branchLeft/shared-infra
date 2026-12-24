@@ -9,6 +9,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from typing import cast
 
 import branchleft_sgw_listener_rule as program
 from netfilter_fake import FakeTable
@@ -53,6 +54,11 @@ class Run(FakeTable):
             env=self.environment(**env),
             timeout=60,
         )
+
+
+def chain_of(run: Run) -> list[str]:
+    """The role's chain, which a run that succeeded has made."""
+    return cast("list[str]", run.table()["chain"])
 
 
 class Apply(unittest.TestCase):
@@ -455,7 +461,7 @@ class AdminPort(unittest.TestCase):
     ) -> None:
         run = Run(self)
         self.assertEqual(run.run(*ADMIN_ARGS).returncode, 0)
-        tenant, admin = run.table()["chain"][:3], run.table()["chain"][3:]
+        tenant, admin = chain_of(run)[:3], chain_of(run)[3:]
         for rule in tenant:
             self.assertNotIn(f"--dport {ADMIN_PORT}", rule)
         for rule in admin:
@@ -469,13 +475,13 @@ class AdminPort(unittest.TestCase):
         self.assertEqual(run.run(*ADMIN_ARGS).returncode, 0)
         accepted = [
             rule
-            for rule in run.table()["chain"]
+            for rule in chain_of(run)
             if rule.endswith("-j ACCEPT") and f"--dport {ADMIN_PORT} " in rule + " "
         ]
         sources = sorted(rule.split("-s ")[1].split("/")[0] for rule in accepted)
         self.assertEqual(sources, sorted([HOST, ADMIN_SOURCE]))
         self.assertNotIn(OTHER, " ".join(accepted))
-        self.assertEqual(run.table()["chain"][-1], ADMIN_DROP)
+        self.assertEqual(chain_of(run)[-1], ADMIN_DROP)
 
     def test_the_restore_with_the_admin_pair_names_the_two_ports_and_no_other_chain(self) -> None:
         text = program.restore_text(SOURCE, HOST, PORT, ADMIN)
@@ -488,7 +494,7 @@ class AdminPort(unittest.TestCase):
         stray = f"-A {CHAIN} -s {OTHER}/32 -p tcp -m tcp --dport {ADMIN_PORT} -j ACCEPT"
         run.put(input_rules=[JUMP], chain=TENANT_RULES + [stray, ADMIN_DROP])
         self.assertEqual(run.run(*ADMIN_ARGS).returncode, 0)
-        self.assertEqual(run.table()["chain"], TENANT_RULES + ADMIN_RULES)
+        self.assertEqual(chain_of(run), TENANT_RULES + ADMIN_RULES)
 
     def test_a_chain_with_the_admin_rules_is_left_alone_on_a_second_run(self) -> None:
         run = Run(self)
@@ -502,7 +508,7 @@ class AdminPort(unittest.TestCase):
         run = Run(self)
         run.put(input_rules=[JUMP], chain=TENANT_RULES + ADMIN_RULES)
         self.assertEqual(run.run().returncode, 0)
-        self.assertEqual(run.table()["chain"], TENANT_RULES)
+        self.assertEqual(chain_of(run), TENANT_RULES)
 
     def test_check_with_the_admin_pair_names_its_rules_as_missing_when_absent(self) -> None:
         run = Run(self)
@@ -537,12 +543,18 @@ class AdminPort(unittest.TestCase):
         cases = {
             "source without port": ("--admin-source", ADMIN_SOURCE),
             "port without source": ("--admin-port", ADMIN_PORT),
-            "source that is not one address": ("--admin-source", "10.20.1.0/24", "--admin-port", ADMIN_PORT),
-            "source that is unspecified": ("--admin-source", "0.0.0.0", "--admin-port", ADMIN_PORT),  # noqa: S104
+            "source that is not one address": (
+                "--admin-source", "10.20.1.0/24", "--admin-port", ADMIN_PORT,
+            ),
+            "source that is unspecified": (
+                "--admin-source", "0.0.0.0", "--admin-port", ADMIN_PORT,  # noqa: S104
+            ),
             "port below 1024": ("--admin-source", ADMIN_SOURCE, "--admin-port", "22"),
             "port above 65535": ("--admin-source", ADMIN_SOURCE, "--admin-port", "65536"),
             "port that is the tenant port": ("--admin-source", ADMIN_SOURCE, "--admin-port", PORT),
-            "source that is the tenant client": ("--admin-source", SOURCE, "--admin-port", ADMIN_PORT),
+            "source that is the tenant client": (
+                "--admin-source", SOURCE, "--admin-port", ADMIN_PORT,
+            ),
         }  # fmt: skip
         for name, extra in cases.items():
             with self.subTest(name):

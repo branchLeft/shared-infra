@@ -104,9 +104,7 @@ def normal(line: str) -> tuple[str, ...]:
     return tuple(out)
 
 
-def chain_lines(
-    source: str, host: str, port: str, admin: Admin | None = None
-) -> list[str]:
+def chain_lines(source: str, host: str, port: str, admin: Admin | None = None) -> list[str]:
     """The chain's rules as `iptables` takes them: the tenant port's three, then, when admin is
     on, the admin port's three. Every admin rule names the admin port alone, so the tenant rules
     never see its traffic and the admin rules never see the tenant port's."""
