@@ -596,6 +596,22 @@ APPROVAL_SIGNING_PUBLIC_FILE: Final = "/etc/branchleft/approval-signing.pub"
 # 64 lower-case hex digits and a line feed. Public by design; the role's defaults and the check's
 # test pin the same path.
 BROKER_REQUEST_PUBLIC_FILE: Final = "/etc/branchleft/broker-request-key.pub"
+# The provisioning controller's `current` link on ops1 points at `releases/<bundle sha256>`, the
+# release the role moved it to. The check prints that sha256's first 12 digits, never the path.
+CONTROLLER_RELEASES_DIR: Final = "/opt/branchleft/provisioning-controller/releases"
+CONTROLLER_CURRENT_LINK: Final = "/opt/branchleft/provisioning-controller/current"
+# ops1's image-only public half, written by the `ops1_image_push` role beside its private half,
+# which the role never prints or copies. The role's directory is root's and 0700 and
+# its `make_push_key.py` opens this file with mode 0644 and no chown, so the file is root's and 0644
+# under the usual umask 022. The content is 64 lower-case hex digits and a line feed. A test pins
+# the path and these two values to the role once it is on main.
+IMAGE_PUSH_PUBLIC_FILE: Final = "/etc/branchleft/image-push/push.pub.hex"
+IMAGE_PUSH_PUBLIC_OWNER: Final = "0"
+IMAGE_PUSH_PUBLIC_MODE: Final = "0644"
+PUBLIC_KEY_FILE_LIMIT: Final = 4096
+# The one public-key file a `PublicKeyFile` step may read: its owner, mode and text, never printed
+# unless it is exactly the expected key (`fmt_approval_signing_key`).
+PUBLIC_KEY_FILES: Final[frozenset[str]] = frozenset({IMAGE_PUSH_PUBLIC_FILE})
 # A database login's check value, written once by the database_login_values role
 # (ansible/roles/database_login_values). The role's password file beside it is never named here.
 DATABASE_VERIFIER_FILE: Final = "/etc/branchleft/database-logins/tenants-db-dump/verifier"
@@ -881,6 +897,12 @@ class EachImage:
 
 
 @dataclass(frozen=True)
+class DemoEdgeImage:
+    """The demo edge image the role pins, asked of Docker with the role's exact reference
+    (`DEMO_EDGE_IMAGE`). Its answer is one word: `present`, `absent` or `unknown`."""
+
+
+@dataclass(frozen=True)
 class Fact:
     """One named read of `FACT_FILES`: its files are fixed there; the text is never printed."""
 
@@ -900,6 +922,19 @@ class SecretStat:
     only. The file is never opened: its text is not read at all (`SECRET_STAT_FILES`)."""
 
     path: str
+
+
+@dataclass(frozen=True)
+class PublicKeyFile:
+    """One file of `PUBLIC_KEY_FILES`: its owner and mode, and its text, read but never printed
+    unless it is exactly the expected public key. A link is never followed."""
+
+    path: str
+
+
+@dataclass(frozen=True)
+class ControllerRelease:
+    """The `current` link of the provisioning controller: the release it points at, by digest."""
 
 
 @dataclass(frozen=True)
@@ -1008,6 +1043,7 @@ class TenantScrapeUp:
 
 Step = (
     CaddyConfig
+    | DemoEdgeImage
     | EdgeUpstreams
     | UptimeSamples
     | SpoolQueue
@@ -1027,6 +1063,8 @@ Step = (
     | Fact
     | Document
     | SecretStat
+    | PublicKeyFile
+    | ControllerRelease
     | Pin
     | RegistryConfig
     | Answer
@@ -1691,6 +1729,15 @@ def _tenant_journal(unit: str) -> tuple[str, ...]:
 IMAGE_LS_ARGV: Final = (DOCKER, "image", "ls", "--digests", "--no-trunc", "--format", IMAGE_FORMAT)
 DOCKER_VERSION_ARGV: Final = (DOCKER, "version", "--format", VERSION_FORMAT)
 
+# The demo edge image the role pins: `demo1_edge_image` in
+# ansible/roles/demo1_edge/defaults/main.yml.
+# This program runs on the host and cannot read that repository file, so the pin is held here as a
+# constant, and a test holds it equal to the role's pin. Empty while the role's pin is empty: then
+# nothing is asked of Docker and the word is `unknown`. Only `present`, `absent` or `unknown` is
+# printed; the reference itself is never printed.
+DEMO_EDGE_IMAGE: Final = ""
+DEMO_EDGE_PIN: Final = re.compile(r"[a-z][a-z0-9-]*@sha256:[0-9a-f]{64}")
+
 
 JOURNAL_MAX_LINES: Final = 500
 # The one wider read: the ssh unit's accepted logins alone. The filter is the exact word below (no
@@ -1808,6 +1855,7 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     "image-digests": (
         Run(IMAGE_LS_ARGV),
         EachImage(IMAGE_REVISION_FORMAT),
+        DemoEdgeImage(),
         *(Pin(path) for path in PIN_FILES),
         *(RegistryConfig(path) for path in REGISTRY_CONFIG_PATHS),
     ),
@@ -1917,7 +1965,12 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # and the zitadel database; counts and dates only, no row value.
     "identity-counts": (Run(IDENTITY_COUNTS_ARGV), Run(IDENTITY_DAYS_ARGV)),
     "host-age-key": (Fact("host-age-public"), Fact("host-age-sealed")),
-    "approval-signing-key": (Fact("approval-signing-public"), Fact("broker-request-public")),
+    "controller-release": (ControllerRelease(),),
+    "approval-signing-key": (
+        Fact("approval-signing-public"),
+        Fact("broker-request-public"),
+        PublicKeyFile(IMAGE_PUSH_PUBLIC_FILE),
+    ),
     # A database login's check value and the database's CA certificate body. Each prints one
     # state word, then the value only in its own shape (`fmt_database_login`).
     "database-login": (Fact("database-login-verifier"), Fact("database-ca-certificate")),
@@ -2034,6 +2087,12 @@ def assert_read_only(step: Step) -> None:
     elif isinstance(step, SecretStat):
         if step.path not in SECRET_STAT_PATHS:
             raise NotReadOnly("secret-stat-path-not-allowed")
+    elif isinstance(step, PublicKeyFile):
+        if step.path not in PUBLIC_KEY_FILES:
+            raise NotReadOnly("public-key-path-not-allowed")
+        assert_fact_path(step.path, "public-key-file")
+    elif isinstance(step, ControllerRelease):
+        pass
     elif isinstance(step, NamedContainers):
         if step.format not in CONFIG_IMAGE_FORMATS:
             raise NotReadOnly("inspect-format-not-allowed")
@@ -2059,6 +2118,11 @@ def assert_read_only(step: Step) -> None:
             _assert_command(argv)
         return
     elif isinstance(step, EdgeUpstreams | UptimeSamples | EdgeCertAsk | TenantScrapeUp):
+        return
+    elif isinstance(step, DemoEdgeImage):
+        # The reference is a constant; when set it must be a name@sha256 pin, as the role's is.
+        if DEMO_EDGE_IMAGE and not DEMO_EDGE_PIN.fullmatch(DEMO_EDGE_IMAGE):
+            raise NotReadOnly("demo-edge-image-not-a-pin")
         return
     else:
         _assert_command(step.argv)
@@ -3061,6 +3125,12 @@ _AGE_PUBLIC_KEY: Final = re.compile(r"age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}
 _SSH_ED25519_PUBLIC_KEY: Final = re.compile(r"ssh-ed25519 [A-Za-z0-9+/]{68}")
 # The demo lifecycle worker's request-signing public half: 64 lower-case hex digits.
 _BROKER_REQUEST_PUBLIC_KEY: Final = re.compile(r"[0-9a-f]{64}")
+# The image-only public half: the same 64 lower-case hex digits, printed only as that exact key.
+_IMAGE_PUSH_PUBLIC_KEY: Final = re.compile(r"[0-9a-f]{64}")
+_CONTROLLER_DIGEST: Final = re.compile(r"[0-9a-f]{64}")
+_CONTROLLER_RELEASE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "controller_release": re.compile(r"sha256:[0-9a-f]{12}|absent|unreadable|not-a-link|malformed"),
+}
 _APPROVAL_SIGNING_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "approval_signing_public_status": _enum(
         "ok", "absent", "unreadable", "not-regular", "too-large", "malformed"
@@ -3070,6 +3140,16 @@ _APPROVAL_SIGNING_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
         "ok", "absent", "unreadable", "not-regular", "too-large", "malformed"
     ),
     "broker_request_public_key": _BROKER_REQUEST_PUBLIC_KEY,
+    "image_push_public_status": _enum(
+        "ok",
+        "absent",
+        "unreadable",
+        "not-regular",
+        "too-large",
+        "wrong-access",
+        "malformed",
+    ),
+    "image_push_public_key": _IMAGE_PUSH_PUBLIC_KEY,
 }
 # A database login's check value: `$A$005$`, a 20-character salt and a 43-character digest, all in
 # the crypt alphabet. Printed only as that whole line.
@@ -3411,6 +3491,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "image_#_id": _SHA256,
             "image_#_revision": _REVISION,
             "images_revision_exit": _INT,
+            "demo_edge_image": _enum("present", "absent", "unknown"),
         },
         _IMAGE_PIN_SCHEMA,
         _REGISTRY_SCHEMA,
@@ -3610,6 +3691,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     "identity-counts": _schema(_IDENTITY_COUNTS_SCHEMA),
     "host-age-key": _schema(_HOST_AGE_SCHEMA),
     "approval-signing-key": _schema(_APPROVAL_SIGNING_SCHEMA),
+    "controller-release": _schema(_CONTROLLER_RELEASE_SCHEMA),
     "database-login": _schema(_DATABASE_LOGIN_SCHEMA),
     "secret-file-mode": _schema(_SECRET_STAT_SCHEMA),
     "edge-live-colour": _schema(_EDGE_LIVE_SCHEMA),
@@ -4554,6 +4636,57 @@ class Files:
         mode = f"{info.st_mode & 0o7777:04o} {info.st_uid} {info.st_gid} {int(info.st_mtime)}"
         return Raw(0, (mode,))
 
+    def controller_release(self) -> Raw:
+        """The sha256 release directory name the controller's `current` link points at, read by
+        `readlink` only and never followed. Codes: 1 absent, 2 unreadable, 3 not a link, 4 a target
+        that is not a digest directory under the releases directory."""
+        try:
+            info = Path(CONTROLLER_CURRENT_LINK).lstat()
+        except FileNotFoundError:
+            return Raw(1)
+        except OSError:
+            return Raw(2)
+        if not stat.S_ISLNK(info.st_mode):
+            return Raw(3)
+        try:
+            target = os.readlink(CONTROLLER_CURRENT_LINK)
+        except OSError:
+            return Raw(2)
+        name = os.path.basename(target)
+        if os.path.dirname(target) != CONTROLLER_RELEASES_DIR or not _CONTROLLER_DIGEST.fullmatch(
+            name
+        ):
+            return Raw(4)
+        return Raw(0, (name,))
+
+    def public_key_file(self, path: str) -> Raw:
+        """The owner and mode of one allowed public-key file, then its text. Codes: 1 absent, 2
+        unreadable, 3 not a regular file (a link counts as one, and is never followed), 4 too large.
+        The text is returned to the formatter only, which prints it only as the exact key."""
+        try:
+            info = Path(path).lstat()
+        except FileNotFoundError:
+            return Raw(1)
+        except OSError:
+            return Raw(2)
+        if not stat.S_ISREG(info.st_mode):
+            return Raw(3)
+        if info.st_size > PUBLIC_KEY_FILE_LIMIT:
+            return Raw(4)
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        except OSError:
+            return Raw(2)
+        with os.fdopen(fd, "rb") as source:
+            opened = os.fstat(fd)
+            if not stat.S_ISREG(opened.st_mode):
+                return Raw(3)
+            data = source.read(PUBLIC_KEY_FILE_LIMIT + 1)
+        if len(data) > PUBLIC_KEY_FILE_LIMIT:
+            return Raw(4)
+        owner_mode = f"{opened.st_mode & 0o7777:04o} {opened.st_uid}"
+        return Raw(0, (owner_mode, data.decode("utf-8", errors="replace")))
+
     def file_stat(self, path: str) -> Raw:
         """The one line `_stat_line` makes for one allowed path: state, kind, mode, owner, group and
         the content's digest. Nothing is opened except a regular file, which is hashed."""
@@ -4788,6 +4921,30 @@ def _each_container_rootfs(runner: Runner) -> Raw:
         code, text = runner((DOCKER, "inspect", "--format", ROOTFS_FORMAT, name), STEP_SECONDS)
         lines.append(text.strip() if code == 0 else "unreadable")
     return Raw(0, tuple(lines))
+
+
+def _demo_edge_image(runner: Runner) -> Raw:
+    """One word for the demo edge image: `present` or `absent` by the role's own check (the exact
+    reference is among the image's repository digests), asked of Docker with the role's exact
+    command. `unknown` when no reference is pinned, when Docker fails or times out, or when the
+    answer is not in a shape the check reads. A failure is never `absent`. Only the word is
+    printed."""
+    reference = DEMO_EDGE_IMAGE
+    if not reference:
+        return Raw(0, ("unknown",))
+    argv = (DOCKER, "image", "inspect", "--format", "{{json .RepoDigests}}", reference)
+    code, text = runner(argv, STEP_SECONDS)
+    if code == 0:
+        try:
+            digests = json.loads(text)
+        except json.JSONDecodeError:
+            return Raw(0, ("unknown",))
+        if not isinstance(digests, list) or not all(isinstance(item, str) for item in digests):
+            return Raw(0, ("unknown",))
+        return Raw(0, ("present" if reference in digests else "absent",))
+    if code == 1 and "No such image" in text:
+        return Raw(0, ("absent",))
+    return Raw(0, ("unknown",))
 
 
 def _each_image(fmt: str, runner: Runner) -> Raw:
@@ -5200,6 +5357,8 @@ def run_step(step: Step, runner: Runner, files: Files) -> Raw:
         return _named_containers(step.format, runner)
     if isinstance(step, EachImage):
         return _each_image(step.format, runner)
+    if isinstance(step, DemoEdgeImage):
+        return _demo_edge_image(runner)
     if isinstance(step, Fact):
         return files.fact(step.name)
     if isinstance(step, Tail):
@@ -5214,6 +5373,10 @@ def run_step(step: Step, runner: Runner, files: Files) -> Raw:
         return files.document(step.path)
     if isinstance(step, SecretStat):
         return files.secret_stat(step.path)
+    if isinstance(step, PublicKeyFile):
+        return files.public_key_file(step.path)
+    if isinstance(step, ControllerRelease):
+        return files.controller_release()
     if isinstance(step, Pin):
         return files.pin(step.path)
     if isinstance(step, RegistryConfig):
@@ -5940,10 +6103,11 @@ def fmt_image_digests(out: Out, results: Sequence[Raw]) -> None:
     """Per image, by position: its digest, id and revision label. Never a repository or tag. Then
     each demo image pin's digest and whether that image is on the host, and the size of root's
     docker client configuration."""
-    listing, revisions, *rest = results
+    listing, revisions, edge, *rest = results
     pins, registry = rest[: len(PIN_FILES)], rest[len(PIN_FILES) :]
     _exit(out, "images_exit", listing)
     _exit(out, "images_revision_exit", revisions)
+    out.put("demo_edge_image", edge.lines[0] if edge.lines else "unknown")
     rows = [line.split("\t") for line in listing.lines if line.strip()]
     _image_pins(out, pins, rows if listing.code == 0 else None)
     for raw in registry:
@@ -7109,6 +7273,33 @@ def fmt_host_age_key(out: Out, results: Sequence[Raw]) -> None:
     out.put("sealed_refused", ",".join(refused) if refused else "none")
 
 
+_PUBLIC_KEY_STATE: Final[Mapping[int, str]] = {
+    1: "absent",
+    2: "unreadable",
+    3: "not-regular",
+    4: "too-large",
+}
+
+
+def _image_push_public(out: Out, raw: Raw) -> None:
+    """The image-only public half when its file is the owner's root 0644 and holds exactly 64
+    lower-case hex digits and an optional line feed; otherwise one word for why not. The file's text
+    is never printed unless it is that key: a wrong owner or mode is `wrong-access` before the text
+    is looked at, and wrong content is `malformed`."""
+    if raw.code != 0:
+        out.put("image_push_public_status", _PUBLIC_KEY_STATE.get(raw.code, "unreadable"))
+        return
+    owner_mode, text = raw.lines[0].split(), raw.lines[1]
+    if owner_mode != [IMAGE_PUSH_PUBLIC_MODE, IMAGE_PUSH_PUBLIC_OWNER]:
+        out.put("image_push_public_status", "wrong-access")
+        return
+    if re.fullmatch(r"[0-9a-f]{64}\n?", text):
+        out.put("image_push_public_status", "ok")
+        out.put("image_push_public_key", text.rstrip("\n"))
+    else:
+        out.put("image_push_public_status", "malformed")
+
+
 def _mail_collector_state(out: Out, raw: Raw) -> None:
     """The collector's decision and reason, when the file holds exactly those two closed words."""
     state = raw.lines[0] if raw.lines else "absent"
@@ -7128,7 +7319,8 @@ def fmt_approval_signing_key(out: Out, results: Sequence[Raw]) -> None:
     """The approval-signing public key when the file holds exactly one ed25519 key line, and the
     request-signing public half when its file holds exactly 64 lower-case hex digits and an optional
     line feed; otherwise a word for why not. No file's text is printed otherwise."""
-    ssh_raw, broker_raw = results
+    ssh_raw, broker_raw, image_raw = results
+    _image_push_public(out, image_raw)
     state = ssh_raw.lines[0] if ssh_raw.lines else "absent"
     text = ssh_raw.lines[1].strip() if len(ssh_raw.lines) > 1 else ""
     if state == "ok" and _SSH_ED25519_PUBLIC_KEY.fullmatch(text):
@@ -7143,6 +7335,18 @@ def fmt_approval_signing_key(out: Out, results: Sequence[Raw]) -> None:
         out.put("broker_request_public_key", text.rstrip("\n"))
     else:
         out.put("broker_request_public_status", "malformed" if state == "ok" else state)
+
+
+def fmt_controller_release(out: Out, results: Sequence[Raw]) -> None:
+    """`sha256:` and the first 12 digits of the release the controller's `current` link points at;
+    otherwise one word for why not. The path is never printed."""
+    raw = results[0]
+    words = {1: "absent", 2: "unreadable", 3: "not-a-link", 4: "malformed"}
+    if raw.code == 0 and raw.lines and _CONTROLLER_DIGEST.fullmatch(raw.lines[0]):
+        value = f"sha256:{raw.lines[0][:12]}"
+    else:
+        value = words.get(raw.code, "unreadable")
+    out.put("controller_release", value)
 
 
 def _database_verifier(out: Out, raw: Raw) -> None:
@@ -8388,6 +8592,7 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "identity-counts": fmt_identity_counts,
     "host-age-key": fmt_host_age_key,
     "approval-signing-key": fmt_approval_signing_key,
+    "controller-release": fmt_controller_release,
     "database-login": fmt_database_login,
     "secret-file-mode": fmt_secret_file_mode,
     "edge-live-colour": fmt_edge_live_colour,
