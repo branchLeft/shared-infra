@@ -30,5 +30,9 @@ demo1_edge_config_mount_dir: /var/lib/branchleft/demo-edge/config
 
 # The front door's pin file, which the unit reads as its EnvironmentFile (demo1_build writes it).
 demo1_edge_pin_file: /etc/branchleft/demo-edge.image.env
+# The private switch's slot list: each entry a slot number from 0 to 6 (the slot table), at most two.
+demo1_edge_slot_pattern: '\A[0-6]\Z'
+demo1_edge_private_max_slots: 2
+
 demo1_edge_unit_name: branchleft-demo-edge.service
 demo1_edge_unit_dest: /etc/systemd/system/branchleft-demo-edge.service

@@ -1,8 +1,9 @@
 ---
-# Reads the host and the scenario's log back. 1: the switch-off run and the refused run wrote nothing.
-# 2: the passing run wrote the unit to start the image its pin file names, with the fixed flags, and no pull.
-# 3: the candidate was checked with no network in a scratch copy that is gone, and the live Caddyfile
-#    was never written by the role.
+# Reads the host and the scenario's log back. 1: the switch-off run stated its skip; the closed run with
+# no token stated its close and needed no token; the open run with no token was refused and wrote nothing.
+# 2: the private run ran go-live with --own-trial-only none and the live file was placed; the unit runs the
+# pinned image with the fixed flags and never pulls; the candidate was checked with no network. 3: the last
+# closed run removed the live file and disabled the edge.
 - name: Verify
   hosts: all
   gather_facts: false
@@ -14,21 +15,22 @@
         demo1_edge_log: "{{ lookup('ansible.builtin.file', lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') ~ '/ansible.log') }}"
       no_log: true
 
-    - name: Assert the log holds the switch-off stated skip
+    - name: Assert the log holds the switch-off stated skip and the closed run's stated close
       ansible.builtin.assert:
         that:
           - "'Demo edge NOT installed' in demo1_edge_log"
+          - "'Demo edge CLOSED' in demo1_edge_log"
         quiet: true
-        fail_msg: The scenario's log does not hold the switch-off run.
+        fail_msg: The scenario's log does not hold the switch-off run or the closed run.
 
-    - name: Assert the refused run said so and named the token
+    - name: Assert the open run with no token was refused with its own message
       ansible.builtin.assert:
         that:
           - "'The DNS token is not placed' in demo1_edge_log"
         quiet: true
-        fail_msg: The run with no token was not refused with its own message.
+        fail_msg: The open run with no token was not refused with its own message.
 
-    - name: Read the unit the passing run wrote
+    - name: Read the unit the runs wrote
       ansible.builtin.slurp:
         src: /etc/systemd/system/branchleft-demo-edge.service
       register: demo1_edge_unit_raw
@@ -40,21 +42,33 @@
       register: demo1_edge_calls_raw
       no_log: true
 
+    - name: Read the stand-in go-live's arguments
+      ansible.builtin.slurp:
+        src: /var/lib/fake-provision/argv
+      register: demo1_edge_argv_raw
+      no_log: true
+
     - name: Assert the unit runs the pinned image with the fixed flags and never pulls
       ansible.builtin.assert:
         that:
-          - "'${DEMO_EDGE_IMAGE} caddy run' in (demo1_edge_unit_raw.content | b64decode)"
-          - "'EnvironmentFile=/etc/branchleft/demo-edge.image.env' in (demo1_edge_unit_raw.content | b64decode)"
+          - (demo1_edge_unit_raw.content | b64decode) is search(pin ~ ' caddy run')
           - "'--pull never' in (demo1_edge_unit_raw.content | b64decode)"
           - "'--cap-add NET_BIND_SERVICE' in (demo1_edge_unit_raw.content | b64decode)"
           - "'--privileged' not in (demo1_edge_unit_raw.content | b64decode)"
-          - "'no-new-privileges' not in (demo1_edge_unit_raw.content | b64decode)"
           - "'ConditionPathExists=/etc/branchleft/demo-edge/Caddyfile' in (demo1_edge_unit_raw.content | b64decode)"
           - not ((demo1_edge_calls_raw.content | b64decode) is search('(^| )pull( |$)'))
         quiet: true
         fail_msg: The unit does not carry the pinned image and its fixed flags, or a pull was attempted.
 
-    - name: Assert the candidate was validated with no network, in a copy that is gone
+    - name: Assert go-live ran with the own-trial door and no slots, which is the private switch with none
+      ansible.builtin.assert:
+        that:
+          - "'--own-trial-only none' in (demo1_edge_argv_raw.content | b64decode)"
+          - "'--install /etc/branchleft/demo-edge/Caddyfile' in (demo1_edge_argv_raw.content | b64decode)"
+        quiet: true
+        fail_msg: go-live did not run with --own-trial-only none for the private switch with no slots.
+
+    - name: Assert the candidate was validated with no network
       ansible.builtin.assert:
         that:
           - "'--network none' in (demo1_edge_calls_raw.content | b64decode)"
@@ -73,15 +87,25 @@
         quiet: true
         fail_msg: The scratch copy of the candidate was left behind.
 
-    - name: Look for the live Caddyfile, which the role must never write
+    - name: Look for the live Caddyfile, which the closed run must have removed
       ansible.builtin.stat:
         path: /etc/branchleft/demo-edge/Caddyfile
       register: demo1_edge_live
 
-    - name: Assert the role did not write the live Caddyfile and did not start the edge
+    - name: Assert the closed run removed the live Caddyfile
       ansible.builtin.assert:
-        that:
-          - not demo1_edge_live.stat.exists
-          - "'Demo edge NOT started' in demo1_edge_log"
+        that: not demo1_edge_live.stat.exists
         quiet: true
-        fail_msg: The role wrote the live Caddyfile, or started the edge with none placed.
+        fail_msg: The closed run left the live Caddyfile in place.
+
+    - name: Read whether the edge is enabled for a reboot
+      ansible.builtin.command: systemctl is-enabled branchleft-demo-edge.service
+      register: demo1_edge_enabled_state
+      changed_when: false
+      failed_when: false
+
+    - name: Assert the edge is disabled after the closed run, so no reboot starts it
+      ansible.builtin.assert:
+        that: demo1_edge_enabled_state.stdout == 'disabled'
+        quiet: true
+        fail_msg: The edge is still enabled after the closed run.

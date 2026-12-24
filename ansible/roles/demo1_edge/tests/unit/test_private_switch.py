@@ -1,0 +1,154 @@
+"""Tests of the demo edge's switches: off by default, the private switch, and what closing and opening do.
+
+They read the role's own files, so a change that removes a refusal, a removal or a restart rule is red here,
+before any host is touched. Molecule runs the same paths on a container in CI.
+"""
+
+from __future__ import annotations
+
+import unittest
+from pathlib import Path
+
+import yaml
+
+ROLE = Path(__file__).resolve().parent.parent.parent
+TASKS = ROLE / "tasks"
+
+
+def load(path: Path) -> object:
+    with path.open(encoding="utf-8") as handle:
+        return yaml.safe_load(handle)
+
+
+def tasks_of(name: str) -> list[dict]:
+    loaded = load(TASKS / name)
+    if not isinstance(loaded, list):
+        raise AssertionError(f"{name} is not a task list")
+    return [task for task in loaded if isinstance(task, dict)]
+
+
+def text_of(name: str) -> str:
+    return (TASKS / name).read_text(encoding="utf-8")
+
+
+def include_target(task: dict) -> str | None:
+    value = task.get("ansible.builtin.include_tasks", task.get("include_tasks"))
+    return value if isinstance(value, str) else None
+
+
+def find(tasks: list[dict], module: str) -> list[dict]:
+    return [task for task in tasks if module in task]
+
+
+class SwitchDefaultsTests(unittest.TestCase):
+    def test_private_switch_is_off_by_default(self) -> None:
+        defaults = load(ROLE / "defaults" / "main.yml")
+        self.assertIs(defaults["demo1_edge_private"], False)
+        self.assertIs(defaults["demo1_edge_open"], False)
+        self.assertIs(defaults["demo1_edge_enabled"], False)
+
+    def test_argument_spec_declares_the_private_switch_off_by_default(self) -> None:
+        spec = load(ROLE / "meta" / "argument_specs.yml")
+        options = spec["argument_specs"]["main"]["options"]
+        self.assertEqual(options["demo1_edge_private"]["type"], "bool")
+        self.assertIs(options["demo1_edge_private"]["default"], False)
+
+    def test_the_slot_limit_is_two(self) -> None:
+        constants = load(ROLE / "vars" / "main.yml")
+        self.assertEqual(constants["demo1_edge_private_max_slots"], 2)
+
+
+class PlanRefusalsTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.main = tasks_of("main.yml")
+        self.install_index = next(i for i, t in enumerate(self.main) if include_target(t) == "_install.yml")
+
+    def test_both_switches_true_is_refused_before_any_install_task(self) -> None:
+        both = [i for i, t in enumerate(self.main) if "ansible.builtin.assert" in t and "not ((demo1_edge_open | bool) and (demo1_edge_private | bool))" in t["ansible.builtin.assert"]["that"]]
+        self.assertEqual(len(both), 1)
+        self.assertLess(both[0], self.install_index)
+        self.assertNotIn("when", self.main[both[0]])
+
+    def test_private_slot_list_is_checked_before_any_install_task(self) -> None:
+        checks = [i for i, t in enumerate(self.main) if "ansible.builtin.assert" in t and any("demo1_edge_private_max_slots" in c for c in t["ansible.builtin.assert"]["that"])]
+        self.assertEqual(len(checks), 1)
+        self.assertLess(checks[0], self.install_index)
+        self.assertEqual(self.main[checks[0]].get("when"), "demo1_edge_private | bool")
+
+    def test_a_refusal_for_both_switches_says_so_in_plain_words(self) -> None:
+        refusal = next(t for t in self.main if "ansible.builtin.assert" in t and "demo1_edge_open and demo1_edge_private cannot both be true" in t["ansible.builtin.assert"].get("fail_msg", ""))
+        self.assertIn("Nothing was written", refusal["ansible.builtin.assert"]["fail_msg"])
+
+
+class ClosingTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.close = tasks_of("_close.yml")
+        self.install = tasks_of("_install.yml")
+
+    def test_closing_is_reached_only_when_neither_switch_is_on(self) -> None:
+        include = next(t for t in self.install if include_target(t) == "_close.yml")
+        self.assertEqual(include["when"], "not (demo1_edge_open | bool) and not (demo1_edge_private | bool)")
+
+    def test_closing_removes_the_live_caddyfile(self) -> None:
+        removals = [t for t in find(self.close, "ansible.builtin.file") if t["ansible.builtin.file"].get("state") == "absent"]
+        self.assertEqual(len(removals), 1)
+        self.assertEqual(removals[0]["ansible.builtin.file"]["path"], "{{ demo1_edge_live_caddyfile }}")
+
+    def test_closing_stops_and_disables_the_edge(self) -> None:
+        stops = find(self.close, "ansible.builtin.systemd_service")
+        self.assertEqual(len(stops), 1)
+        self.assertEqual(stops[0]["ansible.builtin.systemd_service"]["state"], "stopped")
+        self.assertIs(stops[0]["ansible.builtin.systemd_service"]["enabled"], False)
+
+    def test_closing_needs_no_token_candidate_or_image(self) -> None:
+        text = text_of("_close.yml")
+        self.assertNotIn("demo1_edge_token_file", text)
+        self.assertNotIn("demo1_edge_candidate", text)
+        self.assertNotIn("demo1_edge_image", text)
+
+
+class OpeningTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.open_tasks = tasks_of("_open.yml")
+        self.install = tasks_of("_install.yml")
+
+    def test_opening_is_reached_for_either_switch(self) -> None:
+        include = next(t for t in self.install if include_target(t) == "_open.yml")
+        self.assertEqual(include["when"], "demo1_edge_open | bool or demo1_edge_private | bool")
+
+    def test_the_private_switch_runs_go_live_with_the_own_trial_flag(self) -> None:
+        argv = next(t for t in self.open_tasks if "ansible.builtin.set_fact" in t and "demo1_edge_go_live_argv" in t["ansible.builtin.set_fact"])
+        text = argv["ansible.builtin.set_fact"]["demo1_edge_go_live_argv"]
+        self.assertIn("demo1_edge_own_trial_args if (demo1_edge_private | bool)", text)
+        own = next(t for t in self.open_tasks if "ansible.builtin.set_fact" in t and "demo1_edge_own_trial_args" in t["ansible.builtin.set_fact"])
+        self.assertIn("--own-trial-only", own["ansible.builtin.set_fact"]["demo1_edge_own_trial_args"])
+        self.assertIn("['none']", own["ansible.builtin.set_fact"]["demo1_edge_own_trial_args"])
+
+    def test_go_live_refusal_stops_the_apply_with_its_own_message(self) -> None:
+        refusal = [t for t in self.open_tasks if "ansible.builtin.fail" in t]
+        self.assertEqual(len(refusal), 1)
+        self.assertIn("demo1_edge_go_live.stderr", refusal[0]["ansible.builtin.fail"]["msg"])
+        self.assertIn("demo1_edge_go_live.rc != 0", refusal[0]["when"])
+
+
+class RestartTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.install = tasks_of("_install.yml")
+
+    def test_the_edge_restarts_only_when_the_live_caddyfile_changed(self) -> None:
+        enable = next(t for t in self.install if "ansible.builtin.systemd_service" in t and "enabled" in t["ansible.builtin.systemd_service"])
+        state = enable["ansible.builtin.systemd_service"]["state"]
+        self.assertIn("demo1_edge_live_changed", state)
+        self.assertIn("restarted", state)
+        self.assertIn("started", state)
+        self.assertNotIn("demo1_edge_unit_result", state)
+
+    def test_the_live_change_is_judged_by_checksum_before_and_after(self) -> None:
+        text = text_of("_open.yml")
+        self.assertIn("checksum_algorithm: sha256", text)
+        self.assertIn("demo1_edge_live_before.stat.checksum", text)
+        self.assertIn("demo1_edge_live_after.stat.checksum", text)
+
+
+if __name__ == "__main__":
+    unittest.main()
