@@ -5697,7 +5697,12 @@ class JumpKeyReadTests(unittest.TestCase):
         self.assertEqual(look.JUMP_KEY_FILE, roles["ci_jump_key_file"])
         self.assertEqual(look.FACT_FILES["jump-keys"], (roles["ci_jump_key_file"],))
         port = f":{roles['ci_jump_port']}"
-        names = {"10.20.1.201": "appt1", "10.20.1.200": "dbt1", "94.130.108.53": "edget"}
+        names = {
+            "10.20.1.201": "appt1",
+            "10.20.1.200": "dbt1",
+            "10.20.1.202": "micros1",
+            "94.130.108.53": "edget",
+        }
         edge1 = yaml.safe_load((ROOT / "ansible/owner_vars/edge1.yml").read_text())
         edget = yaml.safe_load((ROOT / "ansible/owner_vars/edget.yml").read_text())
         listed = []

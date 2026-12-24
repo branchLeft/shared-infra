@@ -139,6 +139,11 @@ provisioning_controller_host_edge1_host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AA
 provisioning_controller_host_edget_host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIgjReiZTc5t23ewIP5/bRtv8RzE8tI+V4VbNA2v2Ro5'
 provisioning_controller_host_app_t1_host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGQahQopfKbFgJ7gHiuTIJXTbW/tAdZvTsTxg0BovtiQ'
 provisioning_controller_host_db_t1_host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGtnwEJSQAQinpY+CCwotXhrPZJwbuSdn5KPbgqjd6AI'
+# The micros1 far host's public host key for the tenants_paths tenants-gateway row (the host look prints it).
+# Empty until then; the role refuses it only when that row is enabled.
+tenants_paths_micros1_host_key: ''
+# The rows of the tenants_paths table whose forward ops1 runs, by name. An empty list runs none.
+tenants_paths_enabled: []
 #
 # The health collector's host list (the health_collector_host role): the estate's tenant hosts and
 # each one's private address, which the collector asks for each tenant's health. It is a fact about

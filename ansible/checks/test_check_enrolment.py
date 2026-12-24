@@ -1742,6 +1742,8 @@ class Sabotage(unittest.TestCase):
                     "control_plane_db_identity_hostnames",
                     "broker_tunnel_client_demo1_address",
                     "broker_tunnel_client_demo1_host_key",
+                    "tenants_paths_enabled",
+                    "tenants_paths_micros1_host_key",
                     CONTROL_PLANE_BACKUP_TIMER_KEY,
                     CONTROL_PLANE_PROVISIONING_KEY,
                     DEMO_LIFECYCLE_BROKER_URL_KEY,
@@ -2340,6 +2342,20 @@ class Sabotage(unittest.TestCase):
     def test_r10_the_health_collector_hosts_must_be_a_list(self) -> None:
         self._set_health_hosts("health_collector_host_hosts: app-t1\n")
         self._assert_one("R10 owner_vars/ops1.yml: health_collector_host_hosts must be a list")
+
+    def test_r10_the_tenants_paths_switch_must_be_a_list_of_text(self) -> None:
+        self.assertEqual(check(self.root), [])
+        for value in ("tenants-gateway", "[7]", "true"):
+            with self.subTest(value=value):
+                self._reset()
+                self._edit(
+                    "owner_vars/ops1.yml",
+                    "tenants_paths_enabled: []\n",
+                    f"tenants_paths_enabled: {value}\n",
+                )
+                self._assert_one(
+                    "R10 owner_vars/ops1.yml: tenants_paths_enabled must be a list of text entries"
+                )
 
     def test_r10_the_health_collector_hosts_are_ops1s_alone(self) -> None:
         for host in ("edge1", "edget"):

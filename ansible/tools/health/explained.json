@@ -207,6 +207,13 @@
     {
       "host": "ops1",
       "kind": "unit",
+      "name": "branchleft-tenants-path@.service",
+      "reason": "a template unit: its instances are the rows owner_vars/ops1.yml names in tenants_paths_enabled, which is empty, so no instance is named and none is listed; each instance is started under its own name",
+      "file": "ansible/roles/tenants_paths/files/branchleft-tenants-path@.service"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
       "name": "uptime-collect.service",
       "reason": "the role renders this template as branchleft-status-uptime-collect.service (status_page/tasks/_uptime.yml, dest), which the timers list names",
       "file": "ansible/roles/status_page/templates/uptime-collect.service.j2"

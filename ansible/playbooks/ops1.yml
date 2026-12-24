@@ -83,6 +83,10 @@
 # written, so its failure holds nothing else back. It needs nothing from the control plane while it
 # runs; the timer's run is what reads the console container.
 #
+# The tenants paths role comes after the provisioning controller's, whose key one of its rows uses. It
+# holds ops1's forwards to single ports in the tenants network, and starts one only when
+# owner_vars/ops1.yml names its row.
+#
 # The broker tunnel's client is last: it holds ops1's one ssh -L forward to the demo broker on
 # demo1, makes its keypair on this host, takes demo1's address and host key from
 # owner_vars/ops1.yml and stays inactive until both are set, so its failure holds nothing else back.
@@ -138,6 +142,7 @@
     - role: ../roles/ring_controller_host # noqa: role-name[path]
     - role: ../roles/provisioning_controller_host # noqa: role-name[path]
     - role: ../roles/tenant_backup_enrol # noqa: role-name[path]
+    - role: ../roles/tenants_paths # noqa: role-name[path]
     - role: ../roles/health_collector_host # noqa: role-name[path]
     - role: ../roles/tunnel_keys # noqa: role-name[path]
     - role: ../roles/broker_tunnel_client # noqa: role-name[path]

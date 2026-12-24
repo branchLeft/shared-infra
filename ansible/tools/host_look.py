@@ -2221,6 +2221,7 @@ OWN_UNIT_TEMPLATES: Final = (
     "branchleft-health-router@.service",
     "branchleft-spool-path@.service",
     "branchleft-tenant-health@.service",
+    "branchleft-tenants-path@.service",
 )
 # A packaged unit file's name: no escape, no slash, and nothing between an `@` and the suffix.
 _PACKAGED_UNIT: Final = re.compile(
@@ -2498,6 +2499,7 @@ PERMITOPEN_TARGETS: Final[Mapping[str, str]] = {
     "94.130.108.53:22": "edget:22",
     "10.20.1.201:22": "appt1:22",
     "10.20.1.200:22": "dbt1:22",
+    "10.20.1.202:22": "micros1:22",
 }
 PERMITOPEN_WORDS: Final[tuple[str, ...]] = (*PERMITOPEN_TARGETS.values(), OTHER)
 JUMP_KEY_STATES: Final[tuple[str, ...]] = (

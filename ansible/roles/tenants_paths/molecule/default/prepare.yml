@@ -1,0 +1,289 @@
+---
+# Test scaffolding, not role tasks. The pinned test image has no OpenSSH server,
+# so this installs the real one and starts it as the service the role reloads.
+# The container's own sshd stands in for the far host, and a small listener
+# stands in for the port a forward leads to. Keys are made here with ssh-keygen,
+# so nothing that holds a private key is in the repository, and no private key
+# leaves the container.
+- name: Prepare the instance
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Install the SSH server, its client and the process tools
+      ansible.builtin.apt:
+        name:
+          - openssh-server
+          - openssh-client
+          - procps
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Make the host keys of the SSH server
+      ansible.builtin.command:
+        argv:
+          - ssh-keygen
+          - -A
+        creates: /etc/ssh/ssh_host_ed25519_key
+
+    # Close to the Debian defaults: key authentication only. PAM is off because a
+    # container has no login session for it to open; the converge play sets the
+    # account's password field so sshd accepts a key login with PAM off.
+    - name: Put the test SSH server's configuration in place
+      ansible.builtin.copy:
+        content: |
+          UsePAM no
+          PasswordAuthentication no
+          KbdInteractiveAuthentication no
+          PubkeyAuthentication yes
+          StrictModes yes
+        dest: /etc/ssh/sshd_config.d/10-sshd-test.conf
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Check the whole SSH server configuration
+      ansible.builtin.command:
+        argv:
+          - /usr/sbin/sshd
+          - -t
+      changed_when: false
+
+    - name: Start the SSH server as the service the role reloads
+      ansible.builtin.systemd_service:
+        name: ssh
+        state: restarted
+        enabled: true
+
+    - name: Wait for the SSH server to listen on loopback
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 22
+        timeout: 30
+
+    # host_inputs makes it on ops1. Made first and open to enter: a directory made as a missing parent gets
+    # the mode of the one asked for, and the path account could then not reach its own config.
+    - name: Make /etc/branchleft as host_inputs does
+      ansible.builtin.file:
+        path: /etc/branchleft
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    # The row keys are made here, one pair for each row. The private halves stay
+    # in root-only directories; the role reads neither, the unit loads one by
+    # LoadCredential, and the far end gets the public half through the table.
+    - name: Make the directories the row keys are made in
+      ansible.builtin.file:
+        path: '{{ tenants_paths_test_key_root }}/{{ item }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+      loop:
+        - tenants-db
+        - tenants-second
+
+    - name: Make one key pair for each row
+      ansible.builtin.command:
+        argv:
+          - ssh-keygen
+          - -q
+          - -t
+          - ed25519
+          - -N
+          - ''
+          - -C
+          - scenario
+          - -f
+          - '{{ tenants_paths_test_key_root }}/{{ item }}/id_ed25519'
+        creates: '{{ tenants_paths_test_key_root }}/{{ item }}/id_ed25519.pub'
+      loop:
+        - tenants-db
+        - tenants-second
+      no_log: true
+
+    - name: Set the mode of each row's private key
+      ansible.builtin.file:
+        path: '{{ tenants_paths_test_key_root }}/{{ item }}/id_ed25519'
+        owner: root
+        group: root
+        mode: '0600'
+      loop:
+        - tenants-db
+        - tenants-second
+
+    # The key the scenario's clients present when no file lists it.
+    - name: Make one throwaway client key that no file will list
+      ansible.builtin.command:
+        argv:
+          - ssh-keygen
+          - -q
+          - -t
+          - ed25519
+          - -N
+          - ''
+          - -C
+          - scenario-intruder
+          - -f
+          - '{{ tenants_paths_test_key_root }}/intruder'
+        creates: '{{ tenants_paths_test_key_root }}/intruder.pub'
+      no_log: true
+
+    # Stands in for the jump host's login: the row's key may open the far host's ssh port and nothing else.
+    - name: Create the jump account
+      ansible.builtin.user:
+        name: '{{ tenants_paths_test_jump_user }}'
+        password: '*'
+        shell: /usr/sbin/nologin
+      no_log: true
+
+    - name: Make the jump account's ssh directory
+      ansible.builtin.file:
+        path: '/home/{{ tenants_paths_test_jump_user }}/.ssh'
+        state: directory
+        owner: '{{ tenants_paths_test_jump_user }}'
+        group: '{{ tenants_paths_test_jump_user }}'
+        mode: '0700'
+
+    - name: Read the first row's public key
+      ansible.builtin.slurp:
+        src: '{{ tenants_paths_test_key_root }}/tenants-db/id_ed25519.pub'
+      register: tenants_paths_test_jump_pub
+      no_log: true
+
+    - name: Let the first row's key pass the jump, to the far host's ssh port only
+      ansible.builtin.copy:
+        content: |
+          restrict,port-forwarding,permitopen="{{ tenants_paths_test_row_a.address }}:22" {{ tenants_paths_test_jump_pub.content | b64decode | trim }}
+        dest: '/home/{{ tenants_paths_test_jump_user }}/.ssh/authorized_keys'
+        owner: '{{ tenants_paths_test_jump_user }}'
+        group: '{{ tenants_paths_test_jump_user }}'
+        mode: '0600'
+      no_log: true
+
+    - name: Make the directory of the scenario's state
+      ansible.builtin.file:
+        path: /etc/branchleft/tenants-paths-scenario
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    # The unit's filters (seccomp) need CAP_SYS_ADMIN kept while systemd drops to the unit's user, and this
+    # unprivileged container has none. A runtime drop-in turns off exactly the options that install a filter.
+    # The options that do not stay as shipped. The unit file itself is untouched and lives in /run.
+    - name: Make the directory of the unit template's container drop-in
+      ansible.builtin.file:
+        path: /run/systemd/system/branchleft-tenants-path@.service.d
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Turn off the unit's seccomp options, which an unprivileged container cannot grant
+      ansible.builtin.copy:
+        content: |
+          [Service]
+          PrivateDevices=no
+          ProtectKernelTunables=no
+          ProtectKernelModules=no
+          RestrictNamespaces=no
+          LockPersonality=no
+          MemoryDenyWriteExecute=no
+          SystemCallArchitectures=
+          RestrictAddressFamilies=
+        dest: /run/systemd/system/branchleft-tenants-path@.service.d/10-container.conf
+        owner: root
+        group: root
+        mode: '0644'
+
+    # Stands in for the port a forward leads to: it answers each connection with one line, then reads until the client closes.
+    - name: Install the listener that answers the forwards
+      ansible.builtin.copy:
+        content: |
+          #!/usr/bin/python3
+          # Answers each connection with one line, as the port a forward leads to would.
+          import socket
+          import sys
+
+
+          def main() -> None:
+              address = sys.argv[1]
+              port = int(sys.argv[2])
+              with socket.create_server((address, port)) as server:
+                  while True:
+                      connection, _ = server.accept()
+                      with connection:
+                          connection.settimeout(5)
+                          connection.sendall(b'{{ tenants_paths_test_listener_answer }}\n')
+                          try:
+                              while connection.recv(4096):
+                                  pass
+                          except OSError:
+                              pass
+
+
+          if __name__ == '__main__':
+              main()
+        dest: /usr/local/sbin/scenario-listener.py
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Install the listener's unit
+      ansible.builtin.copy:
+        content: |
+          [Unit]
+          Description=Answers the scenario's forwards at the row's address and port
+          After=network-online.target
+          Wants=network-online.target
+
+          [Service]
+          ExecStart=/usr/bin/python3 /usr/local/sbin/scenario-listener.py {{ tenants_paths_test_row_a.address }} {{ tenants_paths_test_row_a.port }}
+          Restart=always
+          RestartSec=1
+
+          [Install]
+          WantedBy=multi-user.target
+        dest: /etc/systemd/system/scenario-listener.service
+        owner: root
+        group: root
+        mode: '0644'
+      register: tenants_paths_test_listener_unit
+
+    - name: Reload systemd so the listener and the unit's drop-in are read
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+
+    - name: Start the listener
+      ansible.builtin.systemd_service:
+        name: scenario-listener.service
+        state: started
+        enabled: true
+
+# The check run the ANS-16 log scan reads: converge.yml in check mode with --diff
+# against this fresh host, before anything is converged. The harness does the
+# same as its check-fresh step, but a caller that runs only `molecule test` has
+# no such step, so this makes the scenario hold on its own.
+# It is a second ansible-playbook run with the command-line --check, not a play
+# keyword: the role's guards read the command-line flag. The run inherits
+# Molecule's environment, so its output lands in the same log.
+- name: Check the fresh host
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Run converge.yml in check mode with a diff against the fresh host
+      ansible.builtin.command:
+        argv:
+          - '{{ ansible_playbook_python }}'
+          - -m
+          - ansible.cli.playbook
+          - --inventory
+          - "{{ lookup('ansible.builtin.env', 'MOLECULE_INVENTORY_FILE') }}"
+          - --check
+          - --diff
+          - '{{ playbook_dir }}/converge.yml'
+      changed_when: false
