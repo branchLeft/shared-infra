@@ -450,6 +450,20 @@
       "file": "ansible/roles/control_plane/files/branchleft-demo-lifecycle.timer"
     },
     {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-erasure-late-textfile.service",
+      "reason": "off on ops1: erasure_late_textfile_enabled defaults to false and owner_vars/ops1.yml does not set it, so the role removes the unit instead of installing it",
+      "file": "ansible/roles/erasure_late_textfile/defaults/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-erasure-late-textfile.timer",
+      "reason": "off on ops1: erasure_late_textfile_enabled defaults to false and owner_vars/ops1.yml does not set it, so the timer is not installed or enabled",
+      "file": "ansible/roles/erasure_late_textfile/defaults/main.yml"
+    },
+    {
       "host": "demo1",
       "kind": "unit",
       "name": "export-sweep.service",
