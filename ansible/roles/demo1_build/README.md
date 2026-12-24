@@ -1555,3 +1555,40 @@ host, not in the Molecule container, because the container is unprivileged and c
   127.0.0.1 at 10100 to 10106 (`systemctl is-active`, `ss -ltn`).
 - **Idempotence, on demo1:** a second apply reports zero changes for the router tasks and restarts no router.
 - **The restart, on demo1:** after the gated apply that changed the router program, `ss -ltnp` shows `python3` on 127.0.0.1:10100 to 10106. The Molecule container cannot run a router, so the restart is held by the unit test `tests/unit/test_router_restart.py`, which reads the tasks and handlers.
+
+## The front door's candidate and its image pin
+
+Two additions, neither of which starts or opens anything.
+
+- **The slot list.** `demo1_build_edge_slots` (default `[]`) names the slots the demo edge's one static
+  front door routes: digit strings or integers from 0 to 6, each once. `[]` is a front door that
+  refuses every trial. Anything else fails the plan with a plain sentence (`tasks/_front_door.yml`).
+- **The front door's candidate.** `tasks/_front_door.yml` renders it with the pinned
+  `render_demo_site.py --front-door`, from the slot list only: `--slots` is the list, and `--policy` is
+  the owner's edge input of the lowest occupied slot, which the renderer reads and the role does not.
+  The result is staged, root `0600`, as `/var/lib/branchleft/demo-candidates/front-door.Caddyfile`. It
+  is judged like the per-slot Caddyfile (the Caddy image, the wildcard and the text check). The per-slot
+  candidate is unchanged. Nothing reads the front-door file here, and no live file is written.
+- **The image pin.** `tasks/_edge_pin.yml` writes `/etc/branchleft/demo-edge.image.env`, root `0644`,
+  one line `DEMO_EDGE_IMAGE=branchleft/demo-edge@sha256:<digest>`, on the gate's pattern. The digest is
+  the one `demo1_build_caddy_image` is pinned to. The slot wrapper names a loaded image
+  `branchleft/demo-edge` only when its id is that digest, and the edge unit (`demo1_edge`) starts
+  `${DEMO_EDGE_IMAGE}` from it, so the image that arrives under the pin's name is the one that runs.
+- **Stated skips, one line each, nothing fails:** no wildcard base; no DNS token file; no Caddy image set;
+  the image not loaded; the renderer not staged (check mode, first plan); no slot with an edge input to
+  take the policy from. With no Caddy image set, the pin is not written and a line says so.
+
+**Carried programs (pins in one place).** `render_demo_site.py` is carried from a ghost-platform pull-request head
+at `14009aaf`, and `branchleft_slot.py` from main at `726671d1` (merged; the same bytes as the pull-request head it came from), each held to its sha256 in
+`defaults/main.yml` (`demo1_build_release_files`). `demo1_build_source_sha` names `14009aaf`. The last
+commit of the carry sets those pins and the source sha to main's commits.
+
+**Bytes in the plan.** The release directory is new for the new source sha, so the plan shows the copies
+of the programs in it. The two carried programs are about 33 KB (`render_demo_site.py`) and 89 KB
+(`branchleft_slot.py`), the others as before. The pin line is 109 bytes (with its newline). The candidates are hidden.
+
+**Tests.** `tests/unit/test_front_door_carry.py` (nine tests: the pins, the slot list default, that
+`--slots` comes from the list alone, the renderer routes only the listed slots and refuses slot 7, and the
+pin line is the wrapper's line). Molecule: `default/converge.yml` lists slot 0 only, and `default/verify.yml`
+checks the candidate's mode and routes, and the pin's line and mode; `plan/converge.yml` watches both new
+paths, so a plan writes neither.

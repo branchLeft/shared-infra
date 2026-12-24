@@ -134,6 +134,18 @@ _GATE_PIN_LINE = re.compile(
     rf"{GATE_IMAGE_VARIABLE}={re.escape(GATE_IMAGE_NAME)}@(sha256:[0-9a-f]{{64}})"
 )
 
+# The front door's image (the demo edge's Caddy), on the gate's pattern exactly:
+# its unit reads `DEMO_EDGE_IMAGE=<name>@sha256:<digest>` from that file and
+# runs with `--pull never`. A digest that another name's pin also holds is
+# refused here, so two pins never share one. The name is the host's own label,
+# as the gate's is. Duplicated like every literal here.
+EDGE_IMAGE_NAME = "branchleft/demo-edge"
+EDGE_IMAGE_ENV_PATH = "/etc/branchleft/demo-edge.image.env"
+EDGE_IMAGE_VARIABLE = "DEMO_EDGE_IMAGE"
+_EDGE_PIN_LINE = re.compile(
+    rf"{EDGE_IMAGE_VARIABLE}={re.escape(EDGE_IMAGE_NAME)}@(sha256:[0-9a-f]{{64}})"
+)
+
 # The mail spool's image (`ghcr.io/branchleft/mailgun-shim`), the name the
 # signed spool push pins it under (`SPOOL_IMAGE_REF` in
 # `services/broker/src/controlPlaneSpoolImagePush.ts`, which a test reads to
@@ -917,6 +929,34 @@ def _pinned_gate_id(path: str) -> str | None:
     return match.group(1) if match else None
 
 
+def _pinned_edge_id(path: str, taken: frozenset[str]) -> str | None:
+    """The digest the host pins for the front door, or None.
+
+    The gate's rules exactly (`_pinned_gate_id`), for `path` (always
+    `EDGE_IMAGE_ENV_PATH`): its one line must be exactly
+    `DEMO_EDGE_IMAGE=EDGE_IMAGE_NAME@sha256:<64 lowercase hex>`. A digest in
+    `taken`, the digest another pin file names, is refused: answers None.
+    """
+    text = _read_root_owned_text(path, _SIDECAR_IMAGE_ENV_READ_BYTES)
+    if text is None:
+        return None
+    match = _EDGE_PIN_LINE.fullmatch(text.removesuffix("\n"))
+    if match is None or match.group(1) in taken:
+        return None
+    return match.group(1)
+
+
+def _pinned_digests_of_other_names() -> frozenset[str]:
+    """The digests the sidecar, the gate and the spool pin, as the other names see them."""
+    spool = _pinned_spool_image(SPOOL_COMPOSE_PATH)
+    digests: set[str | None] = {
+        _pinned_sidecar_id(SIDECAR_IMAGE_ENV_PATH),
+        _pinned_gate_id(GATE_IMAGE_ENV_PATH),
+        spool.digest if spool is not None else None,
+    }
+    return frozenset(digest for digest in digests if digest is not None)
+
+
 @dataclass(frozen=True)
 class PinnedSpoolImage:
     """The one image the spool's Compose file names: `reference` as written
@@ -950,7 +990,8 @@ def _name_for_loaded_image(image_id: str) -> str:
     """The name a loaded image is given: the sidecar's when its id is the
     digest the host pins for the sidecar, the gate's when its id is the digest
     the host pins for the gate, the spool's when its id is the digest the
-    host's spool Compose file pins, the slot image's otherwise."""
+    host's spool Compose file pins, the front door's when its id is the digest
+    the host pins for the front door, the slot image's otherwise."""
     if _pinned_sidecar_id(SIDECAR_IMAGE_ENV_PATH) == image_id:
         return SIDECAR_IMAGE_NAME
     if _pinned_gate_id(GATE_IMAGE_ENV_PATH) == image_id:
@@ -958,6 +999,8 @@ def _name_for_loaded_image(image_id: str) -> str:
     spool = _pinned_spool_image(SPOOL_COMPOSE_PATH)
     if spool is not None and spool.digest == image_id:
         return SPOOL_IMAGE_NAME
+    if _pinned_edge_id(EDGE_IMAGE_ENV_PATH, _pinned_digests_of_other_names()) == image_id:
+        return EDGE_IMAGE_NAME
     return SLOT_IMAGE_NAME
 
 
