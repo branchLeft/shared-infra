@@ -343,9 +343,71 @@
       vars:
         storage_gateway_permitted_der: MECgNjAKhwgKFAHK/////zAKhwh/AAPK/////zAcghpzdG9yYWdlLWdhdGV3YXktY2EuaW52YWxpZKEGMASkAjAA
 
+    # Converge puts made-up text where the server pair goes, as a pair placed by hand, so its later
+    # applies leave the certificate tasks alone. That stand-in pair is removed here and the tasks run
+    # over their own: they issue it, take it for theirs, and find nothing to renew.
+    - name: Remove the stand-in server pair
+      ansible.builtin.file:
+        path: '{{ item }}'
+        state: absent
+      loop:
+        - '{{ scenario_tls_key_file }}'
+        - '{{ scenario_tls_cert_file }}'
+
+    - name: Keep the gateway as it is while the certificate tasks run
+      ansible.builtin.set_fact:
+        storage_gateway_run: false
+
+    - name: Make the server pair again, from the authority that is there
+      ansible.builtin.include_role:
+        name: branchleft.storage_gateway
+        tasks_from: _tls.yml
+      vars:
+        storage_gateway_private_address: '{{ scenario_private_address }}'
+
+    - name: Note the two certificates as issued
+      ansible.builtin.stat:
+        path: '{{ item }}'
+      loop:
+        - /etc/branchleft/storage-gateway-ca/ca.crt
+        - '{{ scenario_tls_cert_file }}'
+      register: storage_gateway_issued
+
+    - name: Run the certificate tasks over the role's own pair
+      ansible.builtin.include_role:
+        name: branchleft.storage_gateway
+        tasks_from: _tls.yml
+      vars:
+        storage_gateway_private_address: '{{ scenario_private_address }}'
+
+    - name: Run the renewal over the certificate that is there
+      ansible.builtin.include_role:
+        name: branchleft.storage_gateway
+        tasks_from: _tls_cert.yml
+      vars:
+        storage_gateway_private_address: '{{ scenario_private_address }}'
+
+    - name: Look at the two certificates again
+      ansible.builtin.stat:
+        path: '{{ item }}'
+      loop:
+        - /etc/branchleft/storage-gateway-ca/ca.crt
+        - '{{ scenario_tls_cert_file }}'
+      register: storage_gateway_kept
+
+    - name: Require the role to take the pair for its own and leave both certificates as they were
+      ansible.builtin.assert:
+        that:
+          - storage_gateway_tls_own | bool
+          - >-
+            storage_gateway_kept.results | map(attribute='stat.checksum') | list
+            == storage_gateway_issued.results | map(attribute='stat.checksum') | list
+        quiet: true
+        fail_msg: A second run did not keep the role's own certificates.
+
     - name: Read the server certificate the authority signed
       community.crypto.x509_certificate_info:
-        path: /etc/branchleft/storage-gateway-keys/tls.crt
+        path: '{{ scenario_tls_cert_file }}'
       register: storage_gateway_server_certificate
 
     - name: Require the server certificate to name itself by address alone, with no subject
@@ -353,5 +415,39 @@
         that:
           - storage_gateway_server_certificate.subject | length == 0
           - storage_gateway_server_certificate.subject_alt_name_critical
+          - storage_gateway_server_certificate.issuer.commonName == 'storage-gateway-ca'
         quiet: true
         fail_msg: The authority refuses a subject, and names with no subject are critical.
+
+    - name: Require a changed address to stop at the authority
+      block:
+        - name: Run the certificate tasks with another private address
+          ansible.builtin.include_role:
+            name: branchleft.storage_gateway
+            tasks_from: _tls.yml
+          vars:
+            storage_gateway_private_address: 10.20.1.203
+
+        - name: Stop if the run went on
+          ansible.builtin.fail:
+            msg: The authority was not held to the new address.
+      rescue:
+        - name: Require the refusal to be the named one
+          ansible.builtin.assert:
+            that: "'storage_gateway[ca-constraint]' in ansible_failed_result.msg"
+            quiet: true
+            fail_msg: Something other than the authority's constraint stopped the run.
+
+    # The later check run expects the host as converge left it, stand-in pair included.
+    - name: Put the stand-in server pair back
+      ansible.builtin.copy:
+        content: 'NOT-A-REAL-SECRET stand-in for {{ item.path }}'
+        dest: '{{ item.path }}'
+        owner: '{{ scenario_account }}'
+        group: '{{ scenario_account }}'
+        mode: '{{ item.mode }}'
+      loop:
+        - { path: '{{ scenario_tls_key_file }}', mode: '0600' }
+        - { path: '{{ scenario_tls_cert_file }}', mode: '0644' }
+      loop_control:
+        label: '{{ item.path }}'
