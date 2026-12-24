@@ -23,6 +23,7 @@ from __future__ import annotations
 import base64
 import binascii
 import ctypes
+import fnmatch
 import grp
 import hashlib
 import http.client
@@ -1030,6 +1031,13 @@ EDGE_MEDIA_DIR: Final = "/etc/branchleft/edge-media"
 # that yields an identical config writes nothing, so "no load after a change" cannot be told from
 # "a load that changed nothing": `caddy_loaded` is `yes` or `unknown`, never `no`.
 CADDY_AUTOSAVE_IN_CONTAINER: Final = "/config/caddy/autosave.json"
+# What the Caddyfile imports, as (directory, pattern) in the container: the media sites, the media
+# folder maps and the tenant maps. Each is read for its change times only, never for its content.
+CADDY_IMPORTS: Final = (
+    (EDGE_MEDIA_IN_CONTAINER, "*.caddy"),
+    (f"{EDGE_MEDIA_IN_CONTAINER}/folders", "*.map"),
+    ("/etc/caddy-tenants", "*.map"),
+)
 PROC_ROOT: Final = "/proc"
 # The two fixed inspects of the caddy container: its state, image and mounts (the mount's source is
 # compared with `EDGE_CADDY_DIR` inside the template, so no path is printed), and its init pid.
@@ -4686,86 +4694,177 @@ def _caddyfile_digest(path: str) -> str:
 _STARTED: Final = re.compile(r" started=(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?Z")
 
 
-def _media_listing(directory: str) -> tuple[int, str, float | None]:
-    """The count of `*.caddy` files directly in `directory`, one digest over them, and the newest
-    change time among them. The digest is over each file in name order: its name, a NUL, its
-    length in decimal, a NUL, then its bytes. Never printed. A missing directory is `absent`; a
-    matched entry that is not a regular file is `none`; the others are `unreadable`/`too-large`."""
-    path = Path(directory)
+def _lstat(path: str) -> os.stat_result:
+    """`os.lstat` under one name: every change time the load check reads goes through it."""
+    return os.lstat(path)
+
+
+def _later(newest: float | None, value: float) -> float:
+    return value if newest is None else max(newest, value)
+
+
+def _absent_ctime(path: str) -> float | None:
+    """When `path` truly does not exist: the change time of its nearest existing ancestor, which a
+    create or delete below it changes. None if `path` exists, or the ancestor is not a real
+    directory, or anything cannot be read. A broken path is never taken for an absent one."""
     try:
-        info = path.lstat()
+        _lstat(path)
     except FileNotFoundError:
-        return 0, "absent", None
+        ancestor = Path(path).parent
     except OSError:
-        return 0, "unreadable", None
-    if not stat.S_ISDIR(info.st_mode):
-        return 0, "none", None
+        return None
+    else:
+        return None
+    while True:
+        try:
+            info = _lstat(str(ancestor))
+        except FileNotFoundError:
+            if ancestor.parent == ancestor:
+                return None
+            ancestor = ancestor.parent
+            continue
+        except OSError:
+            return None
+        return info.st_ctime if stat.S_ISDIR(info.st_mode) else None
+
+
+def _matching(directory: str, pattern: str) -> list[str] | None:
+    """The names directly in `directory` that `pattern` matches, in name order; None if the
+    directory cannot be listed. A listing error is never an empty listing."""
     try:
-        entries = sorted(path.glob("*.caddy"), key=lambda entry: entry.name)
+        with os.scandir(directory) as entries:
+            names = [entry.name for entry in entries if fnmatch.fnmatchcase(entry.name, pattern)]
     except OSError:
-        return 0, "unreadable", None
-    count = len(entries)
+        return None
+    return sorted(names)
+
+
+def _media_listing(directory: str) -> tuple[int, str]:
+    """The count of `*.caddy` files directly in `directory`, and one digest over them. The digest
+    is over each file in name order: its name, a NUL, its length in decimal, a NUL, then its bytes.
+    Never printed. A directory that truly does not exist is `absent`; a matched entry that is not a
+    regular file is `none`; the others are `too-large` or `unreadable`."""
+    try:
+        info = _lstat(directory)
+    except FileNotFoundError:
+        return (0, "absent") if _absent_ctime(directory) is not None else (0, "unreadable")
+    except OSError:
+        return 0, "unreadable"
+    if not stat.S_ISDIR(info.st_mode):
+        return 0, "none"
+    names = _matching(directory, "*.caddy")
+    if names is None:
+        return 0, "unreadable"
     digest = hashlib.sha256()
-    newest: float | None = None
-    for entry in entries:
+    for name in names:
+        path = f"{directory}/{name}"
         try:
-            info = entry.lstat()
+            info = _lstat(path)
         except OSError:
-            return count, "unreadable", None
+            return len(names), "unreadable"
         if not stat.S_ISREG(info.st_mode):
-            return count, "none", None
+            return len(names), "none"
         if info.st_size > FILE_LIMIT:
-            return count, "too-large", None
+            return len(names), "too-large"
         try:
-            data = entry.read_bytes()
+            data = Path(path).read_bytes()
         except OSError:
-            return count, "unreadable", None
-        digest.update(entry.name.encode() + b"\0" + str(len(data)).encode() + b"\0" + data)
-        newest = info.st_ctime if newest is None else max(newest, info.st_ctime)
-    return count, digest.hexdigest(), newest
+            return len(names), "unreadable"
+        digest.update(name.encode() + b"\0" + str(len(data)).encode() + b"\0" + data)
+    return len(names), digest.hexdigest()
 
 
 def _ctime(path: str) -> float | None:
     """The change time of one regular file, or None if it is not one."""
     try:
-        info = Path(path).lstat()
+        info = _lstat(path)
     except OSError:
         return None
     return info.st_ctime if stat.S_ISREG(info.st_mode) else None
 
 
+def _import_change_time(root: str) -> float | None:
+    """The newest change time among what the Caddyfile imports, read through the container root
+    `root`: each import directory, its nearest existing ancestor when it truly does not exist (so a
+    create, delete or rename counts), and each file its pattern matches. None when any of it is not
+    as it must be: a symlink, a non-regular file, a file over `FILE_LIMIT`, or unreadable."""
+    newest: float | None = None
+    for directory, pattern in CADDY_IMPORTS:
+        path = f"{root}{directory}"
+        try:
+            info = _lstat(path)
+        except FileNotFoundError:
+            gone = _absent_ctime(path)
+            if gone is None:
+                return None
+            newest = _later(newest, gone)
+            continue
+        except OSError:
+            return None
+        if not stat.S_ISDIR(info.st_mode):
+            return None
+        newest = _later(newest, info.st_ctime)
+        names = _matching(path, pattern)
+        if names is None:
+            return None
+        for name in names:
+            try:
+                entry = _lstat(f"{path}/{name}")
+            except OSError:
+                return None
+            if not stat.S_ISREG(entry.st_mode) or entry.st_size > FILE_LIMIT:
+                return None
+            newest = _later(newest, entry.st_ctime)
+    return newest
+
+
+def _load_time(pid: str, state: str) -> float | None:
+    """The mtime of Caddy's autosave in the container, when it is a regular file written after the
+    container started. None otherwise. The start alone is never evidence of a load."""
+    start = _STARTED.search(state)
+    if start is None:
+        return None
+    base = datetime.strptime(start.group(1), "%Y-%m-%dT%H:%M:%S").replace(tzinfo=UTC)
+    started = base.timestamp() + (float(f"0{start.group(2)}") if start.group(2) else 0.0)
+    try:
+        info = _lstat(f"{PROC_ROOT}/{pid}/root{CADDY_AUTOSAVE_IN_CONTAINER}")
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_mtime <= started:
+        return None
+    return info.st_mtime
+
+
 def _caddy_loaded(
     pid: str,
     state: str,
-    caddyfile_changed: float | None,
-    media: tuple[int, str, float | None],
+    running: str,
+    host: str,
+    running_media: tuple[int, str],
+    host_media: tuple[int, str],
+    root: str,
 ) -> str:
-    """`yes` when the later of the container's start and the autosave's write is after the last
-    change to the Caddyfile and to the media files; otherwise `unknown`. `no` is never printed: a
-    reload that yields an identical config writes nothing, so a load that did not happen cannot be
-    told from one that changed nothing. Any missing or unreadable input is `unknown`."""
-    _, media_digest, media_changed = media
-    if CADDY_PID.fullmatch(pid) is None or caddyfile_changed is None:
+    """`yes` only when every input is as it must be and the autosave is a load written after every
+    change to what Caddy reads: the Caddyfile (its host file, which is what the mount shows), every
+    import directory and file. The mount must be the expected directory mount, not a file mount.
+    `no` is never printed: a reload that yields an identical config writes nothing, so a load that
+    did not happen cannot be told from one that changed nothing. Anything else is `unknown`."""
+    if CADDY_PID.fullmatch(pid) is None:
         return "unknown"
-    if media_digest != "absent" and _SHA_HEX.fullmatch(media_digest) is None:
+    line = _CADDY_LINE.fullmatch(state.strip())
+    if line is None or line.group(3) != "expected" or line.group(5):
         return "unknown"
-    loads: list[float] = []
-    start = _STARTED.search(state)
-    if start is not None:
-        base = datetime.strptime(start.group(1), "%Y-%m-%dT%H:%M:%S").replace(tzinfo=UTC)
-        loads.append(base.timestamp() + (float(f"0{start.group(2)}") if start.group(2) else 0.0))
-    try:
-        autosave = Path(f"{PROC_ROOT}/{pid}/root{CADDY_AUTOSAVE_IN_CONTAINER}").lstat()
-    except FileNotFoundError:
-        autosave = None
-    except OSError:
+    if _SHA_HEX.fullmatch(running) is None or running != host:
         return "unknown"
-    if autosave is not None and stat.S_ISREG(autosave.st_mode):
-        loads.append(autosave.st_mtime)
-    if not loads:
+    media = running_media[1]
+    if media != host_media[1] or (media != "absent" and _SHA_HEX.fullmatch(media) is None):
         return "unknown"
-    changed = caddyfile_changed if media_changed is None else max(caddyfile_changed, media_changed)
-    return "yes" if max(loads) > changed else "unknown"
+    caddyfile = _ctime(f"{EDGE_CADDY_DIR}/Caddyfile")
+    imports = _import_change_time(root)
+    load = _load_time(pid, state)
+    if caddyfile is None or imports is None or load is None:
+        return "unknown"
+    return "yes" if load > max(caddyfile, imports) else "unknown"
 
 
 def _caddy_config(runner: Runner) -> Raw:
@@ -4782,17 +4881,11 @@ def _caddy_config(runner: Runner) -> Raw:
     _, state = runner(CADDY_INSPECT_ARGV, STEP_SECONDS)
     _, pid = runner(CADDY_PID_ARGV, STEP_SECONDS)
     pid = pid.strip()
-    running = (
-        _caddyfile_digest(f"{PROC_ROOT}/{pid}/root{EDGE_CADDY_FILE_IN_CONTAINER}")
-        if CADDY_PID.fullmatch(pid)
-        else "none"
-    )
-    running_media = (
-        _media_listing(f"{PROC_ROOT}/{pid}/root{EDGE_MEDIA_IN_CONTAINER}")
-        if CADDY_PID.fullmatch(pid)
-        else (0, "none", None)
-    )
-    loaded = _caddy_loaded(pid, state, _ctime(f"{EDGE_CADDY_DIR}/Caddyfile"), running_media)
+    root = f"{PROC_ROOT}/{pid}/root"
+    valid = CADDY_PID.fullmatch(pid) is not None
+    running = _caddyfile_digest(f"{root}{EDGE_CADDY_FILE_IN_CONTAINER}") if valid else "none"
+    running_media = _media_listing(f"{root}{EDGE_MEDIA_IN_CONTAINER}") if valid else (0, "none")
+    loaded = _caddy_loaded(pid, state, running, host, running_media, host_media, root)
     return Raw(
         0,
         (
@@ -4806,8 +4899,8 @@ def _caddy_config(runner: Runner) -> Raw:
     )
 
 
-def _media_line(listing: tuple[int, str, float | None]) -> str:
-    count, digest, _ = listing
+def _media_line(listing: tuple[int, str]) -> str:
+    count, digest = listing
     return f"{count} {digest}"
 
 

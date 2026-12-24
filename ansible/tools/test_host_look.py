@@ -8585,15 +8585,39 @@ class CaddyConfigTests(unittest.TestCase):
         host_dir = root / "host-caddy"
         host_dir.mkdir()
         (host_dir / "Caddyfile").write_bytes(self.CONTENT_HOST)
+        # Change times cannot be set on disk, so every path under the test root reports a change
+        # time of two hours ago unless a test sets its own with `set_ctime`. Real mtimes are kept.
+        real_lstat = os.lstat
+        self.root_key = os.path.normpath(str(root))
+        self.default_ctime = datetime.now(UTC).timestamp() - 7200
+        self.ctimes: dict[str, float] = {}
+
+        def lstat(path: str) -> os.stat_result:
+            info = real_lstat(path)
+            key = os.path.normpath(path)
+            if not key.startswith(self.root_key):
+                return info
+            ctime = self.ctimes.get(key, self.default_ctime)
+            return os.stat_result(
+                (
+                    info.st_mode, info.st_ino, info.st_dev, info.st_nlink, info.st_uid,
+                    info.st_gid, info.st_size, int(info.st_atime), int(info.st_mtime), int(ctime),
+                ),
+                {"st_atime": info.st_atime, "st_mtime": info.st_mtime, "st_ctime": ctime},
+            )  # fmt: skip
+
         self.patches = [
             mock.patch.object(look, "PROC_ROOT", str(root / "proc")),
             mock.patch.object(look, "EDGE_CADDY_DIR", str(host_dir)),
             mock.patch.object(look, "EDGE_MEDIA_DIR", str(root / "host-media")),
         ]
+        self.lstat_patch = mock.patch.object(look, "_lstat", lstat)
         for patch in self.patches:
             patch.start()
+        self.lstat_patch.start()
 
     def tearDown(self) -> None:
+        self.lstat_patch.stop()
         for patch in self.patches:
             patch.stop()
         self.tmp.cleanup()
@@ -8750,23 +8774,130 @@ class CaddyConfigTests(unittest.TestCase):
         self.assertNotIn(planted, text)
         self.assertIsNone(re.search(r"\d{4}-\d\d-\d\d", text))
 
-    def test_loaded_is_yes_when_the_container_started_after_every_change(self) -> None:
-        got, _, _ = self.look_at(inspect=self.inspect_started(self.now() + 3600))
-        self.assertEqual("yes", got["caddy_loaded"])
+    GOOD_MOUNT = f"state=running image={IMAGE} mount=expected:ro"
+    # The autosave's mtime and the container's start, relative to now. The load is after the start
+    # and after every default change time (two hours ago).
+    LOAD = -3600
+    START = -7200
 
-    def test_loaded_is_yes_when_the_autosave_is_the_later_load(self) -> None:
-        self.write_autosave(self.now() + 3600)
-        got, _, _ = self.look_at(inspect=self.inspect_started(self.now() - 7200))
-        self.assertEqual("yes", got["caddy_loaded"])
+    def same_caddyfile(self) -> None:
+        (Path(look.EDGE_CADDY_DIR) / "Caddyfile").write_bytes(self.CONTENT_RUNNING)
 
-    def test_a_change_after_the_last_load_is_unknown_never_no(self) -> None:
-        self.write_autosave(self.now() - 3600)
-        got, _, _ = self.look_at(inspect=self.inspect_started(self.now() - 7200))
+    def container_path(self, rel: str) -> str:
+        return os.path.normpath(f"{look.PROC_ROOT}/{self.PID}/root{rel}")
+
+    def set_ctime(self, path: str, when: float) -> None:
+        self.ctimes[os.path.normpath(path)] = when
+
+    def put_file(self, rel: str, data: bytes) -> None:
+        path = Path(self.container_path(rel))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+    def good_inspect(self, started: float) -> str:
+        stamp = datetime.fromtimestamp(started, UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        return f"{self.GOOD_MOUNT} started={stamp}"
+
+    def all_good(self) -> str:
+        """Every input as it must be, the autosave written after the start and after every change.
+        Returns the loaded word."""
+        self.same_caddyfile()
+        self.put_media({"a.caddy": self.MEDIA_ONE}, {"a.caddy": self.MEDIA_ONE})
+        self.put_file("/etc/caddy-media/folders/x.map", b"x\n")
+        self.put_file("/etc/caddy-tenants/t.map", b"t\n")
+        self.write_autosave(self.now() + self.LOAD)
+        got, _, _ = self.look_at(inspect=self.good_inspect(self.now() + self.START))
+        return got["caddy_loaded"]
+
+    def test_all_inputs_as_they_must_be_load_is_yes(self) -> None:
+        self.assertEqual("yes", self.all_good())
+
+    def test_a_media_file_changed_after_the_load_is_unknown(self) -> None:
+        self.all_good()
+        self.set_ctime(self.container_path("/etc/caddy-media/a.caddy"), self.now() - 1800)
+        got, _, _ = self.look_at(inspect=self.good_inspect(self.now() + self.START))
         self.assertEqual("unknown", got["caddy_loaded"])
 
-    def test_a_media_file_newer_than_the_load_is_unknown(self) -> None:
-        self.put_media({"a.caddy": self.MEDIA_ONE}, {})
-        got, _, _ = self.look_at(inspect=self.inspect_started(self.now() - 7200))
+    def test_a_media_file_deleted_after_the_load_is_unknown(self) -> None:
+        both = {"a.caddy": self.MEDIA_ONE, "b.caddy": self.MEDIA_TWO}
+        self.put_media(both, both)
+        self.put_file("/etc/caddy-media/folders/x.map", b"x\n")
+        # The delete removes b.caddy on both sides, so the digests still agree; only the
+        # directory's change time (set after the load) shows that a file went.
+        (Path(self.container_path("/etc/caddy-media")) / "b.caddy").unlink()
+        (Path(look.EDGE_MEDIA_DIR) / "b.caddy").unlink()
+        self.same_caddyfile()
+        self.write_autosave(self.now() + self.LOAD)
+        self.set_ctime(self.container_path("/etc/caddy-media"), self.now() - 1800)
+        got, _, _ = self.look_at(inspect=self.good_inspect(self.now() + self.START))
+        self.assertEqual("unknown", got["caddy_loaded"])
+
+    def test_a_folder_map_written_after_the_load_is_unknown(self) -> None:
+        self.all_good()
+        self.set_ctime(self.container_path("/etc/caddy-media/folders/x.map"), self.now() - 1800)
+        got, _, _ = self.look_at(inspect=self.good_inspect(self.now() + self.START))
+        self.assertEqual("unknown", got["caddy_loaded"])
+
+    def test_a_tenant_map_written_after_the_load_is_unknown(self) -> None:
+        self.all_good()
+        self.set_ctime(self.container_path("/etc/caddy-tenants/t.map"), self.now() - 1800)
+        got, _, _ = self.look_at(inspect=self.good_inspect(self.now() + self.START))
+        self.assertEqual("unknown", got["caddy_loaded"])
+
+    def test_a_caddyfile_replaced_after_the_load_is_unknown(self) -> None:
+        self.all_good()
+        self.set_ctime(f"{look.EDGE_CADDY_DIR}/Caddyfile", self.now() - 1800)
+        got, _, _ = self.look_at(inspect=self.good_inspect(self.now() + self.START))
+        self.assertEqual("unknown", got["caddy_loaded"])
+
+    def test_a_running_caddyfile_that_differs_from_the_host_is_unknown(self) -> None:
+        self.all_good()
+        (Path(look.EDGE_CADDY_DIR) / "Caddyfile").write_bytes(self.CONTENT_HOST)
+        got, _, _ = self.look_at(inspect=self.good_inspect(self.now() + self.START))
+        self.assertEqual("unknown", got["caddy_loaded"])
+
+    def test_media_that_differs_from_the_host_is_unknown(self) -> None:
+        self.all_good()
+        self.put_media({"a.caddy": self.MEDIA_TWO}, {"a.caddy": self.MEDIA_ONE})
+        got, _, _ = self.look_at(inspect=self.good_inspect(self.now() + self.START))
+        self.assertEqual("unknown", got["caddy_loaded"])
+
+    def test_a_file_mount_or_another_source_mount_is_unknown(self) -> None:
+        self.all_good()
+        good = self.good_inspect(self.now() + self.START)
+        for inspect in (
+            good.replace("mount=expected:ro", "mount=expected:ro file-mount"),
+            good.replace("mount=expected:ro", "mount=other:ro"),
+        ):
+            self.assertIn("started=", inspect)
+            with self.subTest(inspect=inspect.split(" started=")[0]):
+                got, _, _ = self.look_at(inspect=inspect)
+                self.assertEqual("unknown", got["caddy_loaded"])
+
+    def test_no_autosave_with_a_recent_start_is_unknown(self) -> None:
+        self.same_caddyfile()
+        got, _, _ = self.look_at(inspect=self.good_inspect(self.now() - 60))
+        self.assertEqual("unknown", got["caddy_loaded"])
+
+    def test_an_autosave_older_than_the_start_is_unknown(self) -> None:
+        self.same_caddyfile()
+        self.write_autosave(self.now() - 3600)
+        got, _, _ = self.look_at(inspect=self.good_inspect(self.now() - 1800))
+        self.assertEqual("unknown", got["caddy_loaded"])
+
+    def test_a_ctime_newer_than_an_old_mtime_is_unknown(self) -> None:
+        self.all_good()
+        old = self.now() - 10000
+        # Every input's mtime is old, so only a change time can make the load unknown.
+        for rel in (
+            "/etc/caddy-media/a.caddy",
+            "/etc/caddy-media/folders/x.map",
+            "/etc/caddy-tenants/t.map",
+        ):
+            os.utime(self.container_path(rel), (old, old))
+        path = self.container_path("/etc/caddy-media/a.caddy")
+        self.set_ctime(path, self.now() - 1800)
+        got, _, _ = self.look_at(inspect=self.good_inspect(self.now() + self.START))
         self.assertEqual("unknown", got["caddy_loaded"])
 
     def test_no_load_record_is_unknown(self) -> None:
