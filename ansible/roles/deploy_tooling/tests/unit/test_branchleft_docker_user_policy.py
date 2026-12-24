@@ -760,6 +760,75 @@ class ReaderPortGuardTests(PolicyCase):
         self.assertIn("8305 must stay open to the gateway", str(caught.exception))
 
 
+STORAGE_ENV = {"STORAGE_GATEWAY_IP": "10.20.1.202", "STORAGE_GATEWAY_PORT": "8443"}
+STORAGE_RULE = "-d 10.20.1.202 -p tcp --dport 8443 -j ACCEPT"
+CONNTRACK_RULE = "-m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT"
+SUBNET_DROP = "-d 10.20.1.0/24 -j DROP"
+
+
+class StorageGatewayTests(PolicyCase):
+    """A host told the storage gateway's address and port gets one accept for that pair alone."""
+
+    def assert_storage_accept_is_one_address_and_port(self, chain: Sequence[str]) -> None:
+        accepts = [rule for rule in chain if " ACCEPT" in rule and "--dport 8443" in rule]
+        self.assertEqual(accepts, [STORAGE_RULE])
+
+    def sabotaged_program(self, old: str, new: str) -> Path:
+        """Write a copy of the program with one literal changed, and prove the change landed."""
+        text = PROGRAM.read_text(encoding="utf-8")
+        broken = text.replace(old, new)
+        self.assertNotEqual(broken, text, f"the sabotage found nothing to change: {old!r}")
+        path = Path(self.tmp.name) / "sabotaged_policy.py"
+        path.write_text(broken, encoding="utf-8")
+        return path
+
+    def test_the_gateway_accept_names_its_address_and_port_only(self) -> None:
+        result = self.run_program(policy_env=STORAGE_ENV)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_storage_accept_is_one_address_and_port(self.final_chain_order())
+
+    def test_the_gateway_accept_sits_above_the_subnet_drop_and_under_conntrack(self) -> None:
+        result = self.run_program(policy_env=STORAGE_ENV)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        chain = self.final_chain_order()
+        self.assertEqual(chain[0], CONNTRACK_RULE)
+        self.assertLess(chain.index(STORAGE_RULE), chain.index(SUBNET_DROP))
+
+    def test_a_host_not_told_the_gateway_writes_no_gateway_rule(self) -> None:
+        result = self.run_program()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([rule for rule in self.final_chain_order() if "10.20.1.202" in rule], [])
+
+    def test_the_gateway_address_and_port_are_set_together(self) -> None:
+        result = self.run_program(policy_env={"STORAGE_GATEWAY_IP": "10.20.1.202"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("set together or not at all", result.stderr)
+        self.assertEqual(self.inserted(), [])
+
+    def test_a_gateway_port_that_is_not_a_port_is_refused_before_any_rule(self) -> None:
+        result = self.run_program(
+            policy_env={"STORAGE_GATEWAY_IP": "10.20.1.202", "STORAGE_GATEWAY_PORT": "99999"}
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not a usable value", result.stderr)
+        self.assertEqual(self.inserted(), [])
+
+    def test_sabotage_the_accept_widened_to_the_subnet_is_caught(self) -> None:
+        # Red: the accept names the whole subnet, so every host in it opens 8443 to a tenant.
+        broken = self.sabotaged_program(
+            "            settings.storage_gateway_ip,\n", "            settings.subnet,\n"
+        )
+        result = self.run_program(policy_env=STORAGE_ENV, program=broken)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with self.assertRaises(AssertionError):
+            self.assert_storage_accept_is_one_address_and_port(self.final_chain_order())
+        # Green: the program as it stands passes the same check.
+        self.iptables_log.unlink()
+        result = self.run_program(policy_env=STORAGE_ENV)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_storage_accept_is_one_address_and_port(self.final_chain_order())
+
+
 class VariantTests(PolicyCase):
     """Self-identification, not a one-off environment variable, decides the variant."""
 
