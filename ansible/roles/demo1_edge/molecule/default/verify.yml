@@ -98,14 +98,13 @@
         quiet: true
         fail_msg: The closed run left the live Caddyfile in place.
 
-    - name: Read whether the edge is enabled for a reboot
-      ansible.builtin.command: systemctl is-enabled branchleft-demo-edge.service
-      register: demo1_edge_enabled_state
-      changed_when: false
-      failed_when: false
+    - name: Look for the edge's enable link, which a reboot follows
+      ansible.builtin.stat:
+        path: /etc/systemd/system/multi-user.target.wants/branchleft-demo-edge.service
+      register: demo1_edge_enable_link
 
     - name: Assert the edge is disabled after the closed run, so no reboot starts it
       ansible.builtin.assert:
-        that: demo1_edge_enabled_state.stdout == 'disabled'
+        that: not demo1_edge_enable_link.stat.exists
         quiet: true
         fail_msg: The edge is still enabled after the closed run.

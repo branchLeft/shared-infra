@@ -186,7 +186,9 @@
 
 - name: Hold the private switch's own-trial arguments, the slot list or none
   ansible.builtin.set_fact:
-    demo1_edge_own_trial_args: "{{ ['--own-trial-only'] + ((demo1_build_edge_slots | map('string') | list) if (demo1_build_edge_slots | length) > 0 else ['none']) }}"
+    demo1_edge_own_trial_args: >-
+      {{ ['--own-trial-only']
+         + ((demo1_build_edge_slots | map('string') | list) if (demo1_build_edge_slots | length) > 0 else ['none']) }}
   when: demo1_edge_private | bool
 
 - name: Hold the go-live program's arguments

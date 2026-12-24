@@ -6,17 +6,18 @@ Runs the demo edge on demo1: Caddy (the `demo-edge` image, Caddy with the Hetzne
 
 ## The switches
 
-| Switch | Default | Set by | What it does |
-|---|---|---|---|
-| `demo1_edge_enabled` | false | a pull request | The role's master switch. False writes nothing. |
-| `demo1_edge_open` | false | a pull request | Opens the demo to visitors. go-live runs with no own-trial door. |
-| `demo1_edge_private` | false | a pull request | Opens only our own trials: go-live runs with `--own-trial-only` and exactly the slots of `demo1_build_edge_slots`. An empty list means `none`: the front door refuses every trial. |
+| Switch               | Default | Set by         | What it does                                                                                                                                                                       |
+| -------------------- | ------- | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `demo1_edge_enabled` | false   | a pull request | The role's master switch. False writes nothing.                                                                                                                                    |
+| `demo1_edge_open`    | false   | a pull request | Opens the demo to visitors. go-live runs with no own-trial door.                                                                                                                   |
+| `demo1_edge_private` | false   | a pull request | Opens only our own trials: go-live runs with `--own-trial-only` and exactly the slots of `demo1_build_edge_slots`. An empty list means `none`: the front door refuses every trial. |
 
 **On** (`enabled` true, one of `open` or `private` true): the role checks the candidate and runs the pinned go-live program. The live Caddyfile is written only by go-live, and the edge is restarted only when that file changed.
 
 **Off** (`enabled` true, `open` and `private` both false): the role removes the live Caddyfile, stops the edge and disables its unit, so no reboot starts it. Closing needs no DNS token, candidate or image: it checks only the pin and docker.
 
 **Refused, before any write, whether or not the edge is enabled:**
+
 - `demo1_edge_open` and `demo1_edge_private` both true.
 - `demo1_edge_private` true with a slot list that is missing, is not a list, has more than two slots, or names a slot outside 0 to 6, or repeats one.
 
