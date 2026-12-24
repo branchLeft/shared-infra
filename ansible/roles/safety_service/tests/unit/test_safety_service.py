@@ -665,6 +665,61 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(module_of(install), "copy")
         self.assertNotIn("content", args_of(install))
 
+    def test_the_expected_marker_is_a_file_beside_the_gauge_with_the_gauges_owner(self) -> None:
+        expected = str(role_vars()["safety_service_expected_file"])
+        self.assertEqual(
+            expected,
+            str(role_vars()["safety_service_gauge_dir"]) + "/safety_hash_source_expected.prom",
+        )
+        write = named("Write the hash-source expected marker")
+        self.assertEqual(module_of(write), "copy")
+        args = args_of(write)
+        self.assertEqual(args["dest"], "{{ safety_service_expected_file }}")
+        self.assertEqual(args["content"], "safety_hash_source_expected 1\n")
+        self.assertEqual(args["owner"], "{{ safety_service_account }}")
+        self.assertEqual(args["group"], "{{ safety_service_account }}")
+        self.assertEqual(args["mode"], "0644")
+        self.assertIs(args["follow"], False)
+
+    def test_the_marker_is_written_only_while_the_switch_and_the_service_are_on(self) -> None:
+        write = named("Write the hash-source expected marker")
+        expression = "{{ " + str(write["when"]) + " }}"
+        for switch, run, written in (
+            (False, False, "False"),
+            (False, True, "False"),
+            (True, False, "False"),
+            (True, True, "True"),
+        ):
+            with self.subTest(switch=switch, run=run):
+                variables = {
+                    "safety_service_hash_source_gauge": switch,
+                    "safety_service_run": run,
+                    "safety_service_account_present": True,
+                }
+                self.assertEqual(render(expression, variables), written)
+
+    def test_both_files_are_removed_whenever_the_switch_or_the_service_is_off(self) -> None:
+        gauge = named("Remove the hash-source gauge when")
+        marker = named("Remove the hash-source expected marker")
+        self.assertEqual(module_of(gauge), "file")
+        self.assertEqual(args_of(gauge)["path"], "{{ safety_service_gauge_file }}")
+        self.assertEqual(args_of(gauge)["state"], "absent")
+        self.assertEqual(module_of(marker), "file")
+        self.assertEqual(args_of(marker)["path"], "{{ safety_service_expected_file }}")
+        self.assertEqual(args_of(marker)["state"], "absent")
+        self.assertEqual(gauge["when"], marker["when"])
+        remove = gauge
+        expression = "{{ " + str(remove["when"]) + " }}"
+        for switch, run, removed in (
+            (False, False, "True"),
+            (False, True, "True"),
+            (True, False, "True"),
+            (True, True, "False"),
+        ):
+            with self.subTest(switch=switch, run=run):
+                variables = {"safety_service_hash_source_gauge": switch, "safety_service_run": run}
+                self.assertEqual(render(expression, variables), removed)
+
 
 if __name__ == "__main__":
     unittest.main()
