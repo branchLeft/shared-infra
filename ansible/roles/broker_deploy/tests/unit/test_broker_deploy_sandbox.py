@@ -29,6 +29,7 @@ WRAPPER = (
 )
 LOCK_DIR = "/run/branchleft"
 VOLUME_ROOT = "/var/lib/docker/volumes"
+OCCUPANCY_DIR = "/var/lib/branchleft/demo-occupancy"
 # The entries that were already there, and what each is for: see the unit's own comments.
 EXPECTED_READ_WRITE = [
     "/opt/branchleft",
@@ -36,6 +37,7 @@ EXPECTED_READ_WRITE = [
     "/var/lib/branchleft/broker-slots",
     LOCK_DIR,
     VOLUME_ROOT,
+    OCCUPANCY_DIR,
 ]
 # A parent of a listed path would make far more writable than the wrapper needs.
 TOO_WIDE = [
@@ -140,6 +142,10 @@ class WrapperAgreement(unittest.TestCase):
     def test_the_volume_root_is_the_wrappers(self) -> None:
         self.assertEqual(VOLUME_ROOT, wrapper_constant("DOCKER_VOLUME_ROOT"))
         self.assertIn(wrapper_constant("DOCKER_VOLUME_ROOT"), one("ReadWritePaths").split())
+
+    def test_the_occupancy_directory_is_the_wrappers(self) -> None:
+        self.assertEqual(OCCUPANCY_DIR, wrapper_constant("OCCUPANCY_DIR"))
+        self.assertIn(wrapper_constant("OCCUPANCY_DIR"), one("ReadWritePaths").split())
 
     def test_the_other_paths_the_wrapper_writes_are_under_a_listed_path(self) -> None:
         listed = one("ReadWritePaths").split()

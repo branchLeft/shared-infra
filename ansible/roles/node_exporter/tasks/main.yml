@@ -70,3 +70,6 @@
 
 - name: Install the node_exporter exporter
   ansible.builtin.include_tasks: _node_exporter.yml
+
+- name: Install the tenant metrics reader
+  ansible.builtin.include_tasks: _tenant_metrics_reader.yml

@@ -191,6 +191,17 @@ export const RELEASE_WATCHER_HOST = 'raw.githubusercontent.com';
 export const RELEASE_WATCHER_METRICS_PATH =
   '/branchLeft/ghost-platform/state/release-watcher/release-watcher.prom';
 
+/** The newest attested tenant image, written by the same repository's image push, on its own state branch. */
+export const TENANT_IMAGE_METRICS_PATH =
+  '/branchLeft/ghost-platform/state/tenant-image/tenant-image.prom';
+
+/**
+ * Stacks TenantImageBehind leaves out, by stack name. The owner's blog runs an old image on purpose
+ * until it moves to the new platform. Remove its entry here once the blog has moved to the new
+ * platform, so that it alerts like every other stack. The rule test fails for any other stack.
+ */
+export const TENANT_IMAGE_EXEMPT_STACKS: readonly string[] = ['blog'];
+
 /** See render.comments.md, block 24. */
 function mailProbeStaticConfig(ports: readonly number[], module: string): string {
   const targetLines = ports.map((port) => `          - ${MX1_HOSTNAME}:${port}`).join('\n');
@@ -437,6 +448,16 @@ export function renderPrometheusConfig(
     // No expected_up label, on purpose: an outage of GitHub's raw host is not
     // ours to page for. TargetDownUnmarked reads it at 24 hours instead, and
     // ReleaseWatcherStale's absent() branch is the signal that matters.
+    '        labels: {host: github}',
+    '',
+    // The same raw host and the same no-credential pull as release_watcher, so no new outgoing
+    // address from edge1. Unmarked for the same reason: GitHub's outage is not ours to page for.
+    '  - job_name: tenant_image',
+    '    scrape_interval: 2m',
+    '    scheme: https',
+    `    metrics_path: ${TENANT_IMAGE_METRICS_PATH}`,
+    '    static_configs:',
+    `      - targets: ['${RELEASE_WATCHER_HOST}:443']`,
     '        labels: {host: github}',
   ].join('\n')}\n`;
 }
@@ -1277,6 +1298,35 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            mailbox like every warning, and whether it is carried by',
     "            owner_action or the page register is the owner's call.",
     '',
+    '      - alert: TenantMetricsReaderStopped',
+    '        expr: >-',
+    `          time() - branchleft_tenant_metrics_reader_run_timestamp_seconds{${SCANNER_SELECTOR}} > 600`,
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "The tenant metrics reader on {{ $labels.host }} has not run for ten minutes."',
+    '          description: >-',
+    '            The reader copies each paying tenant scanner file into the',
+    '            exporter directory every minute. Its heartbeat is older than',
+    '            ten minutes, so every tenant file on this host is older too. A',
+    '            host with no reader writes no heartbeat and this rule reads',
+    '            nothing. A warning, never a page.',
+    '',
+    '      - alert: TenantMetricsFileRefused',
+    '        expr: >-',
+    `          branchleft_tenant_metrics_file_state{state="refused", ${SCANNER_SELECTOR}} == 1`,
+    '        for: 15m',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "The metrics file of {{ $labels.tenant }} has been refused for 15 minutes, so its scanner series are missing."',
+    '          description: >-',
+    '            The reader refused the tenant file on every try for fifteen',
+    '            minutes: a link, a file over 256 KiB, an invalid line, or a',
+    '            series whose tenant label is not the tenant. Its scanner series',
+    '            are absent until the file is fixed, so an absent series says',
+    '            nothing. A warning, never a page.',
+    '',
     '      - alert: ScannerUploadsRefused',
     '        expr: >-',
     `          increase(scanning_storage_uploads_refused_total{reason="unconfigured", ${SCANNER_SELECTOR}}[15m]) > 0`,
@@ -1831,6 +1881,47 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            repository with no activity for 60 days has its schedules disabled',
     '            by GitHub, which is the other silent stop this alert exists for.',
     '            See render.md#the-release-watcher-scrape-path.',
+    '',
+    // branchleft_slot_image_info is written on each app host (the slot image textfile role) and
+    // ghost_platform_tenant_image_info by the release watcher's image push; both reach Prometheus
+    // through the node job and the tenant_image job. Warning, routed to the on-host mailbox: a slot
+    // on an old image is a chore to schedule, never a page.
+    `  - name: tenant-image`,
+    '    rules:',
+    '      - alert: TenantImageBehind',
+    '        expr: >-',
+    `          count by (stack) (branchleft_slot_image_info{stack!~"${TENANT_IMAGE_EXEMPT_STACKS.join('|')}"} unless on(digest) ghost_platform_tenant_image_info)`,
+    '          and on() ghost_platform_tenant_image_info',
+    '        for: 48h',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "A tenant slot has run an image behind the newest attested one for 48 hours."',
+    '          description: >-',
+    '            A tenant stack on this app host is pinned to a digest other than the newest',
+    '            one attested in ghost-platform (tenant-image.prom on the state/tenant-image',
+    '            branch, read by the tenant_image job). The stack label names it. The',
+    '            `and on()` half keeps this silent when the newest-image gauge is absent,',
+    '            which TenantImageMetricAbsent reports instead. `for: 48h` survives a',
+    '            restart of Prometheus within its default one-hour tolerance (the stack',
+    '            sets no --rules.alert.for-outage-tolerance). A longer outage, or a sample',
+    '            missing for one evaluation, restarts the clock, so the alert can come up',
+    '            to 48 hours late. The owner blog is left out on purpose',
+    '            (TENANT_IMAGE_EXEMPT_STACKS in render.ts). See render.md#the-tenant-image-rule-group.',
+    '      - alert: TenantImageMetricAbsent',
+    '        expr: >-',
+    '          absent(branchleft_slot_image_info) or absent(ghost_platform_tenant_image_info)',
+    '        for: 30m',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "The tenant image gauges are missing, so slot image drift cannot be checked."',
+    '          description: >-',
+    '            Either the slot image gauge (branchleft_slot_image_info, from the app hosts) or',
+    '            the newest-image gauge (ghost_platform_tenant_image_info, from the tenant_image',
+    '            job) has no series. TenantImageBehind cannot see drift while either is absent,',
+    '            so this is the signal for that. `for: 30m` covers one failed scrape of the raw',
+    '            host, as ReleaseWatcherStale does. See render.md#the-tenant-image-rule-group.',
   ].join('\n')}\n`;
 }
 

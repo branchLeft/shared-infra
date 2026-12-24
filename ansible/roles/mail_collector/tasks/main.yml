@@ -52,17 +52,20 @@
   ansible.builtin.assert:
     that:
       - item is mapping
-      - item.keys() | sort | list == mail_collector_host_keys
+      - item.keys() | list | reject('in', mail_collector_host_keys + mail_collector_host_optional_keys) | list == []
+      - mail_collector_host_keys | reject('in', item.keys() | list) | list == []
       - item.slug is string
       - item.slug is match(mail_collector_slug_pattern)
       - item.kind is string
       - item.kind in mail_collector_host_kinds
       - item.app_host_ip is string
       - item.app_host_ip is match(mail_collector_private_ipv4_pattern)
+      - (item.kind == 'tenant' and item.get('identity') == mail_collector_identity_kind) or (item.kind == 'demo' and 'identity' not in item)
     quiet: true
     fail_msg: >-
-      A mail_collector_hosts entry must hold exactly slug, kind and app_host_ip, a slug of
-      lowercase letters, digits and hyphens, a kind of demo or tenant, and a private IPv4 address.
+      A mail_collector_hosts entry must hold slug, kind and app_host_ip, a slug of lowercase
+      letters, digits and hyphens, a kind of demo or tenant, and a private IPv4 address. A tenant
+      entry must set identity to sites, and a demo entry must not set identity.
   loop: '{{ mail_collector_hosts }}'
   loop_control:
     label: host {{ ansible_loop.index }}
@@ -110,11 +113,11 @@
     quiet: true
     fail_msg: mail_collector_smtp_secure must be true or false, and mail_collector_shim_scheme http or https.
 
-# The three places the collector keeps state across a restart (pins, the record of submitted
-# messages, the Sweego usage counters) must each be set and sit under the one persistent volume the
-# unit mounts. Anything else leaves that state in memory, and a restart forgets pins, dedupe and
-# the usage counters without a sign. Refused here, before anything changes, whatever the cause: an
-# empty value, a path elsewhere, a path that climbs out with two dots.
+# The two places the collector keeps state across a restart (pins and the record of submitted
+# messages) must each be set and sit under the one persistent volume the unit mounts. Anything
+# else leaves that state in memory, and a restart forgets pins and dedupe without a sign. Refused
+# here, before anything changes, whatever the cause: an empty value, a path elsewhere, a path that
+# climbs out with two dots.
 - name: Refuse a state path that is empty or not under the persistent state directory
   ansible.builtin.assert:
     that:
@@ -127,7 +130,6 @@
   loop:
     - '{{ mail_collector_container_dedupe_file }}'
     - '{{ mail_collector_container_pin_dir }}'
-    - '{{ mail_collector_container_sweego_usage_file }}'
   loop_control:
     label: state path {{ ansible_loop.index }}
     extended: true

@@ -132,6 +132,9 @@ UNITS: Final[tuple[str, ...]] = (
     "enrol-tenant-backup.path",
     "enrol-tenant-backup.service",
     "enrol-tenant-backup.timer",
+    # ops1: the demo lifecycle worker (control_plane, off until the owner sets its three inputs).
+    "branchleft-demo-lifecycle.service",
+    "branchleft-demo-lifecycle.timer",
     "warmup-controller.service",
     "warmup-controller.timer",
     # demo1: the settle timer that names loaded carried images (off until the owner switches it on,
@@ -196,6 +199,8 @@ UNITS: Final[tuple[str, ...]] = (
     "branchleft-slot-image-textfile.service",
     "branchleft-slot-image-textfile.timer",
     "branchleft-sweego-drain-rule.service",
+    "branchleft-tenant-metrics-reader.service",
+    "branchleft-tenant-metrics-reader.timer",
     "branchleft-tenant-scrape.service",
     "content-safety.service",
     "mail-collector.service",
@@ -323,9 +328,6 @@ DIGEST_FIELDS: Final[Mapping[str, str]] = {
     # The tenant entry program (tenant_entry role), whose restack refuses a change to the
     # break-glass sign-in settings: its digest equals the sha256 of the same file on main.
     "/usr/local/sbin/branchleft-tenant-entry": "tenant_entry_program",
-    "/etc/pull-trigger/config.json": "pull_trigger_config",
-    "/etc/sudoers.d/ansible-ci": "sudoers_ansible_ci",
-    "/etc/sudoers.d/ansible-look": "sudoers_ansible_look",
     "/etc/systemd/system/branchleft-broker.service": "unit_file_broker",
     "/etc/systemd/system/provisioning-controller.service": "unit_file_provisioning_controller",
     "/etc/systemd/system/ring-controller.service": "unit_file_ring_controller",
@@ -364,9 +366,8 @@ DIGEST_FIELDS: Final[Mapping[str, str]] = {
     f"{DEMO_RELEASE_DIRECTORY}/render_slot_sudoers.py": "demo_release_render_slot_sudoers",
     f"{DEMO_RELEASE_DIRECTORY}/branchleft_slot.py": "demo_release_slot_wrapper",
     f"{DEMO_RELEASE_DIRECTORY}/demo_sidecar.py": "demo_release_sidecar",
-    # demo1: the slot sudoers grant (`render_slot_sudoers.py`) and the health router's template unit
-    # (`render_router_unit.py`): both are rendered files a delivery puts in place.
-    "/etc/sudoers.d/branchleft-slot": "sudoers_branchleft_slot",
+    # demo1: the health router's template unit (`render_router_unit.py`): a rendered file a delivery
+    # puts in place. The slot sudoers grant is owner and mode only (`FACT_FILES["owners"]`).
     "/etc/systemd/system/branchleft-health-router@.service": "unit_file_health_router",
     # edge1: three files of the monitoring stack the `monitoring_stack` role delivers by byte copy
     # (`monitoring_stack_files`): Alertmanager's template (placeholder names, no value), the alert
@@ -464,6 +465,13 @@ SECRET_STAT_FILES: Final[tuple[tuple[str, str], ...]] = (
     ("demo1_dns_token", "/run/pull-trigger-delivery/demo1-dns-token"),  # demo1
     # ops1: made by the control_plane_db delivery
     ("control_plane_prospect_url", "/etc/branchleft/control-plane/prospect-database-url"),  # ops1
+    # ops1: made by the sign-in service on its first start; the control_plane role closes it to 0600
+    (
+        "control_plane_signin_token",
+        "/var/lib/branchleft/control-plane/zitadel-state/reconciler.pat",
+    ),  # ops1
+    # ops1: whom the demo lifecycle worker may send trial mail; written by the control_plane role
+    ("demo_lifecycle_mail_list", "/etc/branchleft/demo-lifecycle/arrival-accounts"),  # ops1
 )
 SECRET_STAT_PATHS: Final[frozenset[str]] = frozenset(path for _slug, path in SECRET_STAT_FILES)
 # The only directories a digested file may sit in, and the file names never digested whatever the
@@ -474,8 +482,6 @@ DIGEST_DIRECTORIES: Final[frozenset[str]] = frozenset(
         # The demo host's release directory, by its `current` link: one exact directory.
         DEMO_RELEASE_DIRECTORY,
         "/usr/local/sbin",
-        "/etc/pull-trigger",
-        "/etc/sudoers.d",
         "/etc/systemd/system",
         "/opt/branchleft/db/provision",
         "/opt/branchleft/website",
@@ -577,6 +583,10 @@ SEALED_STATUS_FILE: Final = "/etc/branchleft/sealed-status"
 # The approval-signing public key the control_plane role publishes (ansible/roles/control_plane).
 # Public by design; the role's defaults and the check's test pin the same path.
 APPROVAL_SIGNING_PUBLIC_FILE: Final = "/etc/branchleft/approval-signing.pub"
+# The request-signing public half the control_plane role publishes for the demo lifecycle worker:
+# 64 lower-case hex digits and a line feed. Public by design; the role's defaults and the check's
+# test pin the same path.
+BROKER_REQUEST_PUBLIC_FILE: Final = "/etc/branchleft/broker-request-key.pub"
 # The live colour of each tenant name on edge-t, written beside routes.map by branchleft-edge-entry
 # (hetzner/edge-t/entry). One exact path; a test pins it to the entry program's directory and name.
 EDGE_ROUTES_DIR: Final = "/etc/branchleft/edge-tenants"
@@ -617,16 +627,23 @@ FACT_FILES: Final[Mapping[str, tuple[str, ...]]] = {
     # and the kernel's route tables.
     "resolver": ("/etc/resolv.conf",),
     "routes": ("/proc/net/route", "/proc/net/ipv6_route"),
-    # The owner, group and mode of five paths, by `lstat`: never read, never digested. In this
+    # The owner, group and mode of nine paths, by `lstat`: never read, never digested. In this
     # order: the website's failure counter volume directory, the counter file in it (app1), the slot
-    # wrapper's lock directory (demo1), the broker's state root (`broker_deploy`), and the edge's
-    # entry grant on edget (`edge_entry`, its sudoers file).
+    # wrapper's lock directory (demo1), the broker's state root (`broker_deploy`), the edge's entry
+    # grant on edget (`edge_entry`, its sudoers file), the three sudoers grants that were digested
+    # before (the look's, the CI login's and the broker's slot grant), and the pull trigger's
+    # config, which lists the signers root applies. Their text is rendered from templates, so a
+    # digest of it could be checked against guessed text.
     "owners": (
         "/var/lib/docker/volumes/website_contact-metrics/_data",
         "/var/lib/docker/volumes/website_contact-metrics/_data/contact-send-failures.count",
         "/run/branchleft",
         "/var/lib/branchleft",
         "/etc/sudoers.d/edge-entry",
+        "/etc/sudoers.d/ansible-ci",
+        "/etc/sudoers.d/ansible-look",
+        "/etc/sudoers.d/branchleft-slot",
+        "/etc/pull-trigger/config.json",
     ),
     # The jump hosts' one key file (the ci_jump role's `ci_jump_key_file`): public key lines with
     # their forwarding options. Read for the controller's line alone, by key fingerprint, and only
@@ -643,6 +660,14 @@ FACT_FILES: Final[Mapping[str, tuple[str, ...]]] = {
     # the sign-up application's org and client ids are named and how many tenant ids it names; no
     # id, name or other text of the file is printed (`_signin_settings`).
     "signin-settings": ("/etc/branchleft/control-plane/identity-outputs.json",),
+    # ops1: the outcome record the control_plane identity step writes on each apply. Read whole for
+    # its outcome word, its exit code and which kinds it names; no name, detail or other text is
+    # printed (`_identity_outcome`).
+    "identity-outcome": ("/var/lib/branchleft/control-plane/identity-outcome.json",),
+    # ops1: what the read-only identity check found, written by an apply of the control_plane role
+    # while the reconciler is off. Read whole for its exit code and the kinds it names; no other
+    # text is printed (`_identity_check`).
+    "identity-check": ("/var/lib/branchleft/control-plane/identity-check.json",),
     # Any host: the memory file, then the root filesystem and the two directories' filesystems.
     # Each path is read by `statvfs` (totals and free bytes, never the path) and `/` is allowed for
     # this read alone (`assert_fact_path`). Free is the space an unprivileged user may use.
@@ -656,6 +681,7 @@ FACT_FILES: Final[Mapping[str, tuple[str, ...]]] = {
     # ops1: the approval-signing public key the control_plane role publishes. Only the key is
     # printed, and only when the file holds exactly one well-formed ed25519 public key line.
     "approval-signing-public": (APPROVAL_SIGNING_PUBLIC_FILE,),
+    "broker-request-public": (BROKER_REQUEST_PUBLIC_FILE,),
     # edge-t: the live colour, routed port and live colour's port of each tenant name, one line
     # each. Read for the agreement of the two ports; only hashes, colours and ports are printed.
     "edge-live-colours": (EDGE_LIVE_COLOURS_FILE,),
@@ -1667,6 +1693,8 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
         *(Names(directory) for directory in LIST_DIRECTORIES),
         Fact("owners"),
         Fact("signin-settings"),
+        Fact("identity-outcome"),
+        Fact("identity-check"),
     ),
     # The edge's Caddy: its state, image and directory mount; the digest of the Caddyfile its
     # running process reads and of the host's; and whether the two agree.
@@ -1759,7 +1787,7 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # and the zitadel database; counts and dates only, no row value.
     "identity-counts": (Run(IDENTITY_COUNTS_ARGV), Run(IDENTITY_DAYS_ARGV)),
     "host-age-key": (Fact("host-age-public"), Fact("host-age-sealed")),
-    "approval-signing-key": (Fact("approval-signing-public"),),
+    "approval-signing-key": (Fact("approval-signing-public"), Fact("broker-request-public")),
     # The app host's DOCKER-USER chain read back against the isolation policy: one verdict word, the
     # variant that matched, and the counts of the policy's rules and of the other rules. No rule and
     # no error text is printed.
@@ -2441,6 +2469,10 @@ _OWNER_PREFIXES: Final = (
     "run_branchleft_dir",
     "state_root",
     "sudoers_edge_entry",
+    "sudoers_ansible_ci",
+    "sudoers_ansible_look",
+    "sudoers_branchleft_slot",
+    "pull_trigger_config",
 )
 _OWNERS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     **{f"{prefix}_state": _enum(*DIR_STATE) for prefix in _OWNER_PREFIXES},
@@ -2808,16 +2840,48 @@ _SIGNIN_SETTINGS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "signin_settings_tenants": _INT,
 }
 
+# The outcome words the identity step writes, and the kinds it names. Any other word prints
+# `unknown`, and any kind outside RUN_KINDS sets `signin_run_kind_other`.
+RUN_OUTCOME_WORDS: Final = (
+    "running", "clean", "hostname", "token", "drift", "failed", "tenants", "restart", "other",
+)  # fmt: skip
+RUN_KINDS: Final = (
+    "organisation", "project", "role", "application", "grant", "smtp", "user", "text", "policy",
+    "restriction",
+)  # fmt: skip
+_EXIT_OR_NONE: Final = re.compile(r"25[0-5]|2[0-4]\d|1\d\d|\d{1,2}|none")
+_IDENTITY_OUTCOME_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "signin_run_status": _enum(*READ_STATUS, "malformed"),
+    "signin_run_outcome": _enum(*RUN_OUTCOME_WORDS, "unknown"),
+    "signin_run_exit": _EXIT_OR_NONE,
+    **{f"signin_run_kind_{kind}": _BOOL for kind in (*RUN_KINDS, "other")},
+}
+# The kinds of object the identity check names, and the word printed for each: `none`, `create`,
+# `differs`, or `both`. Any kind outside the list is counted under `other` and never printed.
+IDENTITY_KINDS: Final = RUN_KINDS
+IDENTITY_FOUND: Final = ("none", "create", "differs", "both")
+_IDENTITY_CHECK_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "signin_check_status": _enum(*READ_STATUS, "malformed"),
+    "signin_check_exit": re.compile(r"25[0-5]|2[0-4]\d|1\d\d|\d{1,2}"),
+    **{f"signin_check_{kind}": _enum(*IDENTITY_FOUND) for kind in (*IDENTITY_KINDS, "other")},
+}
+
 _MIB_OR_ABSENT: Final = re.compile(r"\d{1,9}|absent")
 # An age X25519 public key: `age1` and 58 characters of bech32.
 _AGE_PUBLIC_KEY: Final = re.compile(r"age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}")
 # An OpenSSH ed25519 public key line: the type and the 68-character base64 blob, nothing after it.
 _SSH_ED25519_PUBLIC_KEY: Final = re.compile(r"ssh-ed25519 [A-Za-z0-9+/]{68}")
+# The demo lifecycle worker's request-signing public half: 64 lower-case hex digits.
+_BROKER_REQUEST_PUBLIC_KEY: Final = re.compile(r"[0-9a-f]{64}")
 _APPROVAL_SIGNING_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "approval_signing_public_status": _enum(
         "ok", "absent", "unreadable", "not-regular", "too-large", "malformed"
     ),
     "approval_signing_public_key": _SSH_ED25519_PUBLIC_KEY,
+    "broker_request_public_status": _enum(
+        "ok", "absent", "unreadable", "not-regular", "too-large", "malformed"
+    ),
+    "broker_request_public_key": _BROKER_REQUEST_PUBLIC_KEY,
 }
 # A sealed value's name, its state and what is at its destination: the closed words the role writes.
 _SEALED_NAME: Final = r"[a-z][a-z0-9-]{0,62}"
@@ -3163,6 +3227,8 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
         _dir_schema("support_access"),
         _OWNERS_SCHEMA,
         _SIGNIN_SETTINGS_SCHEMA,
+        _IDENTITY_OUTCOME_SCHEMA,
+        _IDENTITY_CHECK_SCHEMA,
     ),
     "listeners": _schema(
         {
@@ -5402,10 +5468,83 @@ def _signin_settings(out: Out, raw: Raw) -> None:
     out.put("signin_settings_tenants", len(tenants))
 
 
+def _identity_outcome(out: Out, raw: Raw) -> None:
+    """The identity step's outcome record: its outcome word (`unknown` for any other word), its exit
+    code (0 to 255, or none) and one boolean per kind it names. A file that is not exactly an object
+    of the three keys, with the types the step writes, prints its status word alone. No text of the
+    file is printed."""
+    state = raw.lines[0] if raw.lines else "absent"
+    text = raw.lines[1] if len(raw.lines) > 1 else ""
+    document = _json_object(state, text)
+    kinds = document.get("kinds") if document is not None else None
+    exit_code = document.get("exit") if document is not None else None
+    outcome = document.get("outcome") if document is not None else None
+    well_formed = (
+        document is not None
+        and set(document) == {"outcome", "kinds", "exit"}
+        and isinstance(outcome, str)
+        and isinstance(kinds, list)
+        and all(isinstance(kind, str) for kind in kinds)
+        and (exit_code is None or (type(exit_code) is int and 0 <= exit_code <= 255))
+    )
+    if not well_formed:
+        status = "malformed" if state == "ok" else _pick(state, READ_STATUS, "unreadable")
+        out.put("signin_run_status", status)
+        return
+    named = {kind for kind in kinds if isinstance(kind, str)} if isinstance(kinds, list) else set()
+    out.put("signin_run_status", "ok")
+    out.put("signin_run_outcome", outcome if outcome in RUN_OUTCOME_WORDS else "unknown")
+    out.put("signin_run_exit", "none" if exit_code is None else exit_code)
+    for kind in RUN_KINDS:
+        out.put(f"signin_run_kind_{kind}", kind in named)
+    out.put("signin_run_kind_other", bool(named - set(RUN_KINDS)))
+
+
+def _word_set(value: object) -> frozenset[str] | None:
+    """The words of a JSON list of strings, or None for anything else."""
+    if not isinstance(value, list) or not all(isinstance(word, str) for word in value):
+        return None
+    return frozenset(str(word) for word in value)
+
+
+def _found(create: bool, differs: bool) -> str:
+    """The word of `IDENTITY_FOUND` for one kind of object."""
+    return IDENTITY_FOUND[int(create) + 2 * int(differs)]
+
+
+def _identity_check(out: Out, raw: Raw) -> None:
+    """What the read-only identity check found: its exit code (0 to 255) and, for each kind of
+    object, whether some would be created, some differ, both or none. A file that is not exactly an
+    object of the three keys, with the types the role writes, prints its status word alone. No text
+    of the file is printed."""
+    state = raw.lines[0] if raw.lines else "absent"
+    text = raw.lines[1] if len(raw.lines) > 1 else ""
+    document = _json_object(state, text) or {}
+    create, differs = _word_set(document.get("create")), _word_set(document.get("differs"))
+    code = document.get("exit")
+    if (
+        set(document) != {"create", "differs", "exit"}
+        or create is None
+        or differs is None
+        or type(code) is not int
+        or not 0 <= code <= 255
+    ):
+        status = "malformed" if state == "ok" else _pick(state, READ_STATUS, "unreadable")
+        out.put("signin_check_status", status)
+        return
+    out.put("signin_check_status", "ok")
+    out.put("signin_check_exit", code)
+    for kind in IDENTITY_KINDS:
+        out.put(f"signin_check_{kind}", _found(kind in create, kind in differs))
+    known = frozenset(IDENTITY_KINDS)
+    out.put("signin_check_other", _found(bool(create - known), bool(differs - known)))
+
+
 def fmt_etc_branchleft(out: Out, results: Sequence[Raw]) -> None:
-    """The count of entries in seven directories, whether they are root-only, three owners, and
-    the sign-in settings' ids and tenant count."""
-    *directories, owners, signin = results
+    """The count of entries in seven directories, whether they are root-only, three owners, the
+    sign-in settings' ids and tenant count, the identity step's outcome record, and what the
+    identity check found."""
+    *directories, owners, signin, identity, identity_check = results
     for prefix, raw in zip(
         (
             "etc_branchleft",
@@ -5422,6 +5561,8 @@ def fmt_etc_branchleft(out: Out, results: Sequence[Raw]) -> None:
         _directory(out, prefix, raw)
     _owners(out, owners)
     _signin_settings(out, signin)
+    _identity_outcome(out, identity)
+    _identity_check(out, identity_check)
 
 
 def _address_class(local: str) -> str:
@@ -6253,16 +6394,24 @@ def fmt_host_age_key(out: Out, results: Sequence[Raw]) -> None:
 
 
 def fmt_approval_signing_key(out: Out, results: Sequence[Raw]) -> None:
-    """The approval-signing public key when the file holds exactly one ed25519 key line; otherwise a
-    word for why not. The file's text is never printed."""
-    (raw,) = results
-    state = raw.lines[0] if raw.lines else "absent"
-    text = raw.lines[1].strip() if len(raw.lines) > 1 else ""
+    """The approval-signing public key when the file holds exactly one ed25519 key line, and the
+    request-signing public half when its file holds exactly 64 lower-case hex digits and an optional
+    line feed; otherwise a word for why not. No file's text is printed otherwise."""
+    ssh_raw, broker_raw = results
+    state = ssh_raw.lines[0] if ssh_raw.lines else "absent"
+    text = ssh_raw.lines[1].strip() if len(ssh_raw.lines) > 1 else ""
     if state == "ok" and _SSH_ED25519_PUBLIC_KEY.fullmatch(text):
         out.put("approval_signing_public_status", "ok")
         out.put("approval_signing_public_key", text)
-        return
-    out.put("approval_signing_public_status", "malformed" if state == "ok" else state)
+    else:
+        out.put("approval_signing_public_status", "malformed" if state == "ok" else state)
+    state = broker_raw.lines[0] if broker_raw.lines else "absent"
+    text = broker_raw.lines[1] if len(broker_raw.lines) > 1 else ""
+    if state == "ok" and re.fullmatch(r"[0-9a-f]{64}\n?", text):
+        out.put("broker_request_public_status", "ok")
+        out.put("broker_request_public_key", text.rstrip("\n"))
+    else:
+        out.put("broker_request_public_status", "malformed" if state == "ok" else state)
 
 
 def fmt_secret_file_mode(out: Out, results: Sequence[Raw]) -> None:

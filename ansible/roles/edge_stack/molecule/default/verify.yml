@@ -2619,10 +2619,12 @@
               ansible.builtin.set_fact:
                 edge_stack_p36_refused: true
 
-        - name: Look for the entry files after the three runs that must not place them
+        - name: Look for the entry files and the certificate check after the three runs that must not place them
           ansible.builtin.stat:
             path: '{{ item }}'
-          loop: '{{ edge_stack_entry_dirs + [edge_stack_entry_program, edge_stack_entry_zones_path] }}'
+          loop: >-
+            {{ edge_stack_entry_dirs + [edge_stack_entry_program, edge_stack_entry_zones_path,
+            edge_stack_verify_dir ~ '/compose.override.yml'] }}
           register: edge_stack_p36_after_none
 
         - name: Assert the estate profile, the switch and the refusal placed nothing
@@ -2632,8 +2634,8 @@
               - edge_stack_p36_after_none.results | map(attribute='stat.exists') | select | list | length == 0
             quiet: true
             fail_msg: >-
-              An entry file or directory was made by the estate profile, by a switched-off role or by a run
-              that refused the stack.
+              An entry file or directory, or the certificate check's override, was made by the estate profile,
+              by a switched-off role or by a run that refused the stack.
 
         - name: Return to the converged host after the estate run
           ansible.builtin.include_tasks: tasks/reset.yml

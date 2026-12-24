@@ -45,6 +45,8 @@ ROLE_DEFAULTS = ROOT / "ansible" / "roles" / "host_age_identity" / "defaults" / 
 # A well-formed age public key shape (58 bech32 characters after age1), public by design.
 AGE_PUBLIC_KEY = "age1" + "q" * 58
 SSH_PUBLIC_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + "A" * 43
+# A public stand-in of the request-signing half: 64 lower-case hex digits, never a real key.
+BROKER_REQUEST_PUBLIC = "ab" * 32
 CONTROL_PLANE_DEFAULTS = ROOT / "ansible" / "roles" / "control_plane" / "defaults" / "main.yml"
 
 # Planted in the input of every check. None may ever reach an output.
@@ -591,6 +593,34 @@ class ExistingListEntryTests(unittest.TestCase):
         self.assertNotIn(self.NEW_STATS[1], look.EXPORT_DIGEST_FIELDS)
         self.assertIn(self.NEW_STATS[1], look.FACT_FILES["owners"])
 
+    PRIVILEGED_RULES = (
+        "/etc/sudoers.d/ansible-ci",
+        "/etc/sudoers.d/ansible-look",
+        "/etc/sudoers.d/branchleft-slot",
+        "/etc/pull-trigger/config.json",
+    )
+
+    def test_no_privileged_rule_file_is_in_any_list_that_prints_a_digest(self) -> None:
+        # Every list whose entries get a SHA-256 printed: the delivered digests, the export
+        # digests and the file-stat digest. A rule's text is rendered from templates on main, so a
+        # digest of it lets anyone test guessed text against the log.
+        digested = (*look.DIGEST_FIELDS, *look.EXPORT_DIGEST_FIELDS, *look.STAT_PATHS)
+        for path in digested:
+            with self.subTest(path):
+                self.assertFalse(path.startswith("/etc/sudoers.d/"))
+                self.assertFalse(path.startswith("/etc/pull-trigger/"))
+        for path in self.PRIVILEGED_RULES:
+            with self.subTest(path):
+                self.assertNotIn(path, digested)
+                self.assertIn(path, look.FACT_FILES["owners"])
+                self.assertNotIn(path, look.DIGEST_PATHS)
+                with self.assertRaises(look.NotReadOnly):
+                    look.assert_digest_path(path)
+
+    def test_the_sudoers_directory_is_not_a_digest_directory(self) -> None:
+        self.assertNotIn("/etc/sudoers.d", look.DIGEST_DIRECTORIES)
+        self.assertNotIn("/etc/pull-trigger", look.DIGEST_DIRECTORIES)
+
 
 def _journal_line(minute: int, ident: str, message: str) -> str:
     return f"2026-12-02T10:{minute:02d}:00+0000 ops1 {ident}[12]: {message}"
@@ -881,6 +911,10 @@ OWNER_LINES = (
     "present dir 0755 0 0",
     "present dir 0755 0 0",
     "present file 0440 0 0",
+    "present file 0440 0 0",
+    "present file 0440 0 0",
+    "present file 0440 0 0",
+    "present file 0644 0 0",
 )
 
 
@@ -912,6 +946,12 @@ JUMP_KEY_FILE_TEXT = (
 # The sign-in settings with the tenant name, an id and an address planted in it.
 SIGNIN_PLANTED = json.dumps(
     {"prospectOrgId": TENANT, "clientIds": {"prospect": IP}, "tenantOrgIds": {TENANT: IP}}
+)
+
+
+# The identity check's answer with a tenant name and an address planted among its kinds.
+IDENTITY_CHECK_PLANTED = json.dumps(
+    {"exit": 3, "create": ["application", TENANT], "differs": ["application", IP]}
 )
 
 
@@ -958,9 +998,12 @@ class HostileFiles(look.Files):
             "backup-status": ("ok", BACKUP_METRICS, "ok", BACKUP_FAILURE),
             "status-uptime": ("ok", STATUS_UPTIME_TEXT),
             "signin-settings": ("ok", SIGNIN_PLANTED),
+            "identity-outcome": ("ok", _outcome_text(OUTCOME_CANARY, [OUTCOME_CANARY], 3)),
+            "identity-check": ("ok", IDENTITY_CHECK_PLANTED),
             "host-age-public": ("ok", AGE_PUBLIC_KEY + "\n"),
             "host-age-sealed": ("absent",),
             "approval-signing-public": ("ok", SSH_PUBLIC_KEY + "\n"),
+            "broker-request-public": ("ok", BROKER_REQUEST_PUBLIC + "\n"),
             "edge-live-colours": ("ok", f"{TENANT}.sites.example.test b 40000 40001\n"),
             "resources": (
                 "ok",
@@ -1217,7 +1260,7 @@ class FieldTests(unittest.TestCase):
         got = self.fields("files-sha256")
         digests = {name: value for name, value in got.items() if name.startswith("sha256_")}
         self.assertEqual(len(digests), len(look.DIGEST_FIELDS) + len(look.EXPORT_DIGEST_FIELDS))
-        self.assertEqual(got["sha256_sudoers_ansible_ci"], DIGEST_A)
+        self.assertNotIn("sha256_sudoers_ansible_ci", got)
         self.assertEqual(got["sha256_export_bundler_cli"], DIGEST_A)
         self.assertEqual(got["sha256_db_dump_nightly"], DIGEST_A)
 
@@ -2500,7 +2543,6 @@ NEW_DIGESTS = {
     ),
 }
 BATCH2_DIGESTS = {
-    "/etc/sudoers.d/branchleft-slot": "sha256_sudoers_branchleft_slot",
     "/etc/systemd/system/branchleft-health-router@.service": "sha256_unit_file_health_router",
 }
 SLOT_FIELDS = tuple(
@@ -2605,6 +2647,24 @@ NEW_FIELDS: dict[str, tuple[str, ...]] = {
         "signin_settings_prospect_org",
         "signin_settings_prospect_client",
         "signin_settings_tenants",
+        "signin_run_status",
+        "signin_run_outcome",
+        "signin_run_exit",
+        "signin_run_kind_organisation",
+        "signin_run_kind_project",
+        "signin_run_kind_role",
+        "signin_run_kind_application",
+        "signin_run_kind_grant",
+        "signin_run_kind_smtp",
+        "signin_run_kind_user",
+        "signin_run_kind_text",
+        "signin_run_kind_policy",
+        "signin_run_kind_restriction",
+        "signin_run_kind_other",
+        "signin_check_status",
+        "signin_check_exit",
+        "signin_check_application",
+        "signin_check_other",
         "counter_volume_state",
         "counter_volume_owner_uid",
         "counter_volume_owner_gid",
@@ -2617,6 +2677,18 @@ NEW_FIELDS: dict[str, tuple[str, ...]] = {
         "sudoers_edge_entry_state",
         "sudoers_edge_entry_mode",
         "sudoers_edge_entry_owner_uid",
+        "sudoers_ansible_ci_state",
+        "sudoers_ansible_ci_mode",
+        "sudoers_ansible_ci_owner_uid",
+        "sudoers_ansible_look_state",
+        "sudoers_ansible_look_mode",
+        "sudoers_ansible_look_owner_uid",
+        "sudoers_branchleft_slot_state",
+        "sudoers_branchleft_slot_mode",
+        "sudoers_branchleft_slot_owner_uid",
+        "pull_trigger_config_state",
+        "pull_trigger_config_mode",
+        "pull_trigger_config_owner_uid",
     ),
     "listeners": (
         "default_route_v4_status",
@@ -3155,6 +3227,10 @@ class NamedReadGuardTests(unittest.TestCase):
             "/run/branchleft",
             "/var/lib/branchleft",
             "/etc/sudoers.d/edge-entry",
+            "/etc/sudoers.d/ansible-ci",
+            "/etc/sudoers.d/ansible-look",
+            "/etc/sudoers.d/branchleft-slot",
+            "/etc/pull-trigger/config.json",
         ),
         "jump-keys": ("/etc/ssh/authorized_keys.d/branchleft-jump",),
         "backup-status": (
@@ -3164,9 +3240,12 @@ class NamedReadGuardTests(unittest.TestCase):
         "resources": ("/proc/meminfo", "/", "/var/backups", "/var/lib/docker"),
         "status-uptime": ("/var/lib/branchleft/status-uptime/report.json",),
         "signin-settings": ("/etc/branchleft/control-plane/identity-outputs.json",),
+        "identity-outcome": ("/var/lib/branchleft/control-plane/identity-outcome.json",),
+        "identity-check": ("/var/lib/branchleft/control-plane/identity-check.json",),
         "host-age-public": ("/etc/branchleft/host-age.pub",),
         "host-age-sealed": ("/etc/branchleft/sealed-status",),
         "approval-signing-public": ("/etc/branchleft/approval-signing.pub",),
+        "broker-request-public": ("/etc/branchleft/broker-request-key.pub",),
         "edge-live-colours": ("/etc/branchleft/edge-tenants/live-colours.txt",),
     }
 
@@ -3406,8 +3485,10 @@ class NewFieldSabotageTests(unittest.TestCase):
                     "demo-edge": 2,
                     "routes": 4,
                     "resolver": 2,
-                    "owners": 5,
+                    "owners": 9,
                     "signin-settings": 2,
+                    "identity-outcome": 2,
+                    "identity-check": 2,
                 }
                 return look.Raw(
                     0, ("ok", junk) * (counts[name] // 2) + (("ok",) * (counts[name] % 2))
@@ -4056,9 +4137,10 @@ class BatchTwoTests(unittest.TestCase):
         with self.assertRaises(look.NotReadOnly):
             look.assert_read_only(look.Answer("0", "c"))
 
-    def test_the_router_unit_and_the_sudoers_grant_are_digest_paths(self) -> None:
+    def test_the_router_unit_is_a_digest_path_and_the_sudoers_grant_is_refused(self) -> None:
         look.assert_digest_path("/etc/systemd/system/branchleft-health-router@.service")
-        look.assert_digest_path("/etc/sudoers.d/branchleft-slot")
+        with self.assertRaises(look.NotReadOnly):
+            look.assert_digest_path("/etc/sudoers.d/branchleft-slot")
 
     def test_the_media_count_leaves_out_size_links_and_other_volumes(self) -> None:
         import tempfile
@@ -6226,8 +6308,10 @@ class SigninSettingsTests(unittest.TestCase):
 
     def test_the_check_reads_the_sign_in_settings_last_so_earlier_positions_hold(self) -> None:
         steps = look.CHECKS["etc-branchleft"]
-        self.assertEqual(steps[-1], look.Fact("signin-settings"))
-        self.assertEqual(steps[-2], look.Fact("owners"))
+        self.assertEqual(steps[-1], look.Fact("identity-check"))
+        self.assertEqual(steps[-2], look.Fact("identity-outcome"))
+        self.assertEqual(steps[-3], look.Fact("signin-settings"))
+        self.assertEqual(steps[-4], look.Fact("owners"))
 
     def test_the_planted_values_reach_no_output_and_the_fields_are_counts(self) -> None:
         text = look.run_check("etc-branchleft", hostile_runner, HostileFiles())
@@ -6256,6 +6340,238 @@ class SigninSettingsTests(unittest.TestCase):
             "'{{ control_plane_db_config_dir }}/identity-outputs.json'",
             roles,
         )
+
+
+OUTCOME_WORDS = (
+    "running", "clean", "hostname", "token", "drift", "failed", "tenants", "restart", "other",
+)  # fmt: skip
+RUN_KINDS = (
+    "organisation", "project", "role", "application", "grant", "smtp", "user", "text", "policy",
+    "restriction",
+)  # fmt: skip
+OUTCOME_CANARY = "CANARY-run-7431"
+
+
+def _outcome_text(outcome: object, kinds: object, exit_code: object) -> str:
+    return json.dumps({"outcome": outcome, "kinds": kinds, "exit": exit_code})
+
+
+def _outcome_out(state: str, text: str) -> str:
+    out = look.Out(look.SCHEMAS["etc-branchleft"])
+    look._identity_outcome(out, look.Raw(0, (state, text)))
+    return out.text()
+
+
+def _outcome_fields(state: str, text: str) -> dict[str, str]:
+    return dict(allowed_lines("etc-branchleft", _outcome_out(state, text)))
+
+
+def _outcome_expected(outcome: str, exit_text: str, kinds: Sequence[str]) -> dict[str, str]:
+    fields = {
+        "signin_run_status": "ok",
+        "signin_run_outcome": outcome,
+        "signin_run_exit": exit_text,
+    }
+    for kind in RUN_KINDS:
+        fields[f"signin_run_kind_{kind}"] = "true" if kind in kinds else "false"
+    fields["signin_run_kind_other"] = "true" if set(kinds) - set(RUN_KINDS) else "false"
+    return fields
+
+
+class IdentityOutcomeTests(unittest.TestCase):
+    """The identity outcome record the step writes: its outcome word, its exit code and which kinds
+    it names, as fixed words and booleans. No name, detail or other text of the file is printed,
+    and a file that is absent, malformed or unreadable prints its status alone. Red before the
+    formatter, green after."""
+
+    def test_a_drift_record_prints_its_outcome_exit_and_the_kinds_it_names(self) -> None:
+        text = _outcome_text("drift", ["application", "user"], 3)
+        self.assertEqual(
+            _outcome_fields("ok", text),
+            _outcome_expected("drift", "3", ["application", "user"]),
+        )
+
+    def test_each_outcome_word_prints_as_itself(self) -> None:
+        for word in OUTCOME_WORDS:
+            with self.subTest(word=word):
+                fields = _outcome_fields("ok", _outcome_text(word, [], 0))
+                self.assertEqual(fields["signin_run_outcome"], word)
+
+    def test_an_unknown_outcome_word_prints_unknown_and_never_the_word(self) -> None:
+        fields = _outcome_fields("ok", _outcome_text("half-applied", [], 0))
+        self.assertEqual(fields["signin_run_outcome"], "unknown")
+        self.assertNotIn("half-applied", _outcome_out("ok", _outcome_text("half-applied", [], 0)))
+
+    def test_each_named_kind_prints_true_alone(self) -> None:
+        for kind in RUN_KINDS:
+            with self.subTest(kind=kind):
+                fields = _outcome_fields("ok", _outcome_text("failed", [kind], 1))
+                self.assertEqual(fields, _outcome_expected("failed", "1", [kind]))
+
+    def test_an_unknown_kind_sets_the_other_kind_and_is_never_printed(self) -> None:
+        text = _outcome_text("tenants", ["widget"], 1)
+        fields = _outcome_fields("ok", text)
+        self.assertEqual(fields["signin_run_kind_other"], "true")
+        self.assertNotIn("widget", _outcome_out("ok", text))
+
+    def test_the_exit_is_an_integer_from_0_to_255_or_none(self) -> None:
+        def exit_of(code: object) -> str:
+            return _outcome_fields("ok", _outcome_text("clean", [], code))["signin_run_exit"]
+
+        self.assertEqual(exit_of(None), "none")
+        self.assertEqual(exit_of(0), "0")
+        self.assertEqual(exit_of(255), "255")
+        for bad in (256, -1):
+            with self.subTest(exit=bad):
+                malformed = _outcome_out("ok", _outcome_text("clean", [], bad))
+                self.assertEqual(malformed, "signin_run_status: malformed\n")
+
+    def test_a_malformed_file_prints_its_status_alone(self) -> None:
+        texts = (
+            "{not json",
+            "[]",
+            _outcome_text(1, [], 0),
+            _outcome_text("clean", "application", 0),
+            _outcome_text("clean", [1], 0),
+            _outcome_text("clean", [], "3"),
+            _outcome_text("clean", [], True),
+            _outcome_text("clean", [], 1.5),
+            json.dumps({"outcome": "clean", "kinds": []}),
+            json.dumps({"outcome": "clean", "kinds": [], "exit": 0, "extra": "x"}),
+        )
+        for text in texts:
+            with self.subTest(text=text):
+                self.assertEqual(_outcome_out("ok", text), "signin_run_status: malformed\n")
+
+    def test_an_absent_unreadable_or_large_file_prints_its_state_word_alone(self) -> None:
+        for state in ("absent", "unreadable", "too-large", "not-regular"):
+            with self.subTest(state=state):
+                self.assertEqual(_outcome_out(state, ""), f"signin_run_status: {state}\n")
+
+    def test_a_canary_in_the_outcome_and_the_kinds_is_never_printed(self) -> None:
+        text = _outcome_text(OUTCOME_CANARY, [OUTCOME_CANARY], 0)
+        printed = _outcome_out("ok", text)
+        self.assertNotIn(OUTCOME_CANARY, printed)
+        self.assertEqual(
+            dict(allowed_lines("etc-branchleft", printed))["signin_run_outcome"], "unknown"
+        )
+
+    def test_the_check_reads_the_identity_outcome_after_the_sign_in_settings(self) -> None:
+        steps = look.CHECKS["etc-branchleft"]
+        self.assertEqual(steps[-2], look.Fact("identity-outcome"))
+        self.assertEqual(steps[-3], look.Fact("signin-settings"))
+
+    def test_the_fact_is_the_file_the_role_writes_and_the_age_is_left_out(self) -> None:
+        self.assertEqual(
+            look.FACT_FILES["identity-outcome"],
+            ("/var/lib/branchleft/control-plane/identity-outcome.json",),
+        )
+        role_file = ROOT / "ansible/roles/control_plane/tasks/_identity.yml"
+        role = role_file.read_text(encoding="utf-8")
+        self.assertIn("control_plane_identity_state_dir: /var/lib/branchleft/control-plane", role)
+        self.assertNotIn("signin_run_age_minutes", look.SCHEMAS["etc-branchleft"])
+
+
+class IdentityCheckTests(unittest.TestCase):
+    """What the read-only identity check found: its exit code and a word for each kind of object,
+    never a name and never any other text of the file."""
+
+    def _text(self, state: str, text: str) -> str:
+        out = look.Out(look.SCHEMAS["etc-branchleft"])
+        look._identity_check(out, look.Raw(0, (state, text)))
+        return out.text()
+
+    def _fields(self, state: str, text: str) -> dict[str, str]:
+        return dict(allowed_lines("etc-branchleft", self._text(state, text)))
+
+    def test_each_kind_says_whether_it_would_be_created_differs_both_or_neither(self) -> None:
+        text = json.dumps(
+            {"exit": 3, "create": ["application", "role"], "differs": ["application", "text"]}
+        )
+        self.assertEqual(
+            self._fields("ok", text),
+            {
+                "signin_check_status": "ok",
+                "signin_check_exit": "3",
+                "signin_check_organisation": "none",
+                "signin_check_project": "none",
+                "signin_check_role": "create",
+                "signin_check_application": "both",
+                "signin_check_grant": "none",
+                "signin_check_smtp": "none",
+                "signin_check_user": "none",
+                "signin_check_text": "differs",
+                "signin_check_policy": "none",
+                "signin_check_restriction": "none",
+                "signin_check_other": "none",
+            },
+        )
+
+    def test_a_kind_outside_the_list_is_other_and_is_never_printed(self) -> None:
+        text = json.dumps({"exit": 3, "create": [TENANT], "differs": ["idp"]})
+        printed = self._text("ok", text)
+        self.assertEqual(self._fields("ok", text)["signin_check_other"], "both")
+        self.assertNotIn(TENANT, printed)
+        self.assertNotIn("idp", printed)
+        self.assertNotIn("fields_rejected", printed)
+
+    def test_a_clean_check_reads_zero_and_every_kind_none(self) -> None:
+        fields = self._fields("ok", json.dumps({"exit": 0, "create": [], "differs": []}))
+        self.assertEqual(fields.pop("signin_check_status"), "ok")
+        self.assertEqual(fields.pop("signin_check_exit"), "0")
+        self.assertEqual(set(fields.values()), {"none"})
+
+    def test_any_other_shape_is_malformed_and_nothing_else(self) -> None:
+        good: dict[str, object] = {"exit": 3, "create": ["role"], "differs": []}
+        for text in (
+            "{not json",
+            json.dumps([good]),
+            json.dumps({**good, "exit": "3"}),
+            json.dumps({**good, "exit": True}),
+            json.dumps({**good, "exit": None}),
+            json.dumps({**good, "exit": 256}),
+            json.dumps({**good, "exit": -1}),
+            json.dumps({**good, "create": "role"}),
+            json.dumps({**good, "differs": [{"role": 1}]}),
+            json.dumps({**good, "extra": 1}),
+            json.dumps({"exit": 3, "create": []}),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self._fields("ok", text), {"signin_check_status": "malformed"})
+
+    def test_a_missing_file_prints_its_state_word_alone(self) -> None:
+        for state in ("absent", "unreadable", "too-large"):
+            self.assertEqual(self._fields(state, ""), {"signin_check_status": state})
+
+    def test_the_role_writes_the_file_and_the_token_the_look_reads(self) -> None:
+        role = (ROOT / "ansible/roles/control_plane/tasks/_identity.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("control_plane_identity_state_dir: /var/lib/branchleft/control-plane", role)
+        self.assertIn("'{{ control_plane_identity_state_dir }}/identity-check.json'", role)
+        self.assertIn("'{{ control_plane_identity_state_dir }}/zitadel-state'", role)
+        self.assertIn("'{{ control_plane_identity_pat_dir }}/reconciler.pat'", role)
+        self.assertEqual(
+            look.FACT_FILES["identity-check"],
+            ("/var/lib/branchleft/control-plane/identity-check.json",),
+        )
+        self.assertEqual(
+            dict(look.SECRET_STAT_FILES)["control_plane_signin_token"],
+            "/var/lib/branchleft/control-plane/zitadel-state/reconciler.pat",
+        )
+        for paths in look.FACT_FILES.values():
+            self.assertFalse([path for path in paths if path.endswith(".pat")])
+
+    def test_the_trial_mail_list_is_looked_at_where_the_role_writes_it(self) -> None:
+        settings = (ROOT / "ansible/roles/control_plane/vars/main.yml").read_text(encoding="utf-8")
+        self.assertIn(
+            "control_plane_lifecycle_config_dir: /etc/branchleft/demo-lifecycle\n", settings
+        )
+        self.assertIn("'{{ control_plane_lifecycle_config_dir }}/arrival-accounts'\n", settings)
+        path = "/etc/branchleft/demo-lifecycle/arrival-accounts"
+        self.assertEqual(dict(look.SECRET_STAT_FILES)["demo_lifecycle_mail_list"], path)
+        for paths in look.FACT_FILES.values():
+            self.assertNotIn(path, paths)
 
 
 def _backup_fields(metrics: tuple[str, str], now: float) -> dict[str, str]:
@@ -7808,20 +8124,29 @@ class SealedStatusTests(unittest.TestCase):
 
 class ApprovalSigningKeyTests(unittest.TestCase):
     """The approval-signing-key check prints the ed25519 public key only, and only when the file
-    holds exactly one well-formed public key line. Nothing else of the file is printed."""
+    holds exactly one well-formed public key line. The request-signing public half is printed only
+    when its file holds exactly 64 lower-case hex digits and an optional line feed. Nothing else is
+    printed."""
 
     class OneFile(look.Files):
-        """A Files whose one named read is the given state and text, and nothing else."""
+        """A Files whose two named reads are the given states and texts, and nothing else."""
 
-        def __init__(self, state: str, text: str) -> None:
+        def __init__(self, state: str, text: str, broker: tuple[str, str] = ("absent", "")) -> None:
             self.state = state
             self.text = text
+            self.broker = broker
 
         def fact(self, name: str) -> look.Raw:
+            if name == "broker-request-public":
+                return look.Raw(0, self.broker)
             return look.Raw(0, (self.state, self.text))
 
-    def run_with(self, state: str, text: str) -> dict[str, str]:
-        text_out = look.run_check("approval-signing-key", hostile_runner, self.OneFile(state, text))
+    def run_with(
+        self, state: str, text: str, broker: tuple[str, str] = ("absent", "")
+    ) -> dict[str, str]:
+        text_out = look.run_check(
+            "approval-signing-key", hostile_runner, self.OneFile(state, text, broker)
+        )
         return dict(allowed_lines("approval-signing-key", text_out))
 
     def test_a_well_formed_public_key_line_is_printed(self) -> None:
@@ -7829,11 +8154,15 @@ class ApprovalSigningKeyTests(unittest.TestCase):
         expected = {
             "approval_signing_public_status": "ok",
             "approval_signing_public_key": SSH_PUBLIC_KEY,
+            "broker_request_public_status": "absent",
         }
         self.assertEqual(expected, got)
 
     def test_a_missing_file_prints_a_word_and_no_key(self) -> None:
-        self.assertEqual({"approval_signing_public_status": "absent"}, self.run_with("absent", ""))
+        self.assertEqual(
+            {"approval_signing_public_status": "absent", "broker_request_public_status": "absent"},
+            self.run_with("absent", ""),
+        )
 
     def test_a_private_key_or_any_other_text_prints_malformed_and_never_its_text(self) -> None:
         # A planted stand-in shaped like a private key, never a real one.
@@ -7844,17 +8173,50 @@ class ApprovalSigningKeyTests(unittest.TestCase):
         self.assertNotIn("PRIVATE", text_out)
         self.assertNotIn("PLANTED", text_out)
         got = dict(allowed_lines("approval-signing-key", text_out))
-        self.assertEqual({"approval_signing_public_status": "malformed"}, got)
+        self.assertEqual("malformed", got["approval_signing_public_status"])
 
     def test_two_key_lines_are_malformed(self) -> None:
         got = self.run_with("ok", SSH_PUBLIC_KEY + "\n" + SSH_PUBLIC_KEY + "\n")
-        self.assertEqual({"approval_signing_public_status": "malformed"}, got)
+        self.assertEqual("malformed", got["approval_signing_public_status"])
 
-    def test_the_published_path_is_the_control_plane_default(self) -> None:
+    def test_the_request_public_half_is_printed_when_it_is_64_hex_and_a_line_feed(self) -> None:
+        got = self.run_with("absent", "", ("ok", BROKER_REQUEST_PUBLIC + "\n"))
+        self.assertEqual("ok", got["broker_request_public_status"])
+        self.assertEqual(BROKER_REQUEST_PUBLIC, got["broker_request_public_key"])
+
+    def test_the_request_public_half_without_a_line_feed_is_printed(self) -> None:
+        got = self.run_with("absent", "", ("ok", BROKER_REQUEST_PUBLIC))
+        self.assertEqual(BROKER_REQUEST_PUBLIC, got["broker_request_public_key"])
+
+    def test_a_request_public_half_that_is_not_exactly_64_lower_case_hex_is_malformed(self) -> None:
+        for bad in (
+            BROKER_REQUEST_PUBLIC.upper() + "\n",
+            BROKER_REQUEST_PUBLIC + "0\n",
+            " " + BROKER_REQUEST_PUBLIC + "\n",
+            BROKER_REQUEST_PUBLIC + "\n" + BROKER_REQUEST_PUBLIC + "\n",
+            SSH_PUBLIC_KEY + "\n",
+        ):
+            with self.subTest(bad=bad[:12]):
+                text_out = look.run_check(
+                    "approval-signing-key", hostile_runner, self.OneFile("absent", "", ("ok", bad))
+                )
+                got = dict(allowed_lines("approval-signing-key", text_out))
+                self.assertEqual("malformed", got["broker_request_public_status"])
+                self.assertNotIn("broker_request_public_key", got)
+
+    def test_the_published_paths_are_the_control_plane_defaults(self) -> None:
         text = CONTROL_PLANE_DEFAULTS.read_text(encoding="utf-8")
         self.assertIn(
             f"control_plane_approval_signing_public_file: {look.APPROVAL_SIGNING_PUBLIC_FILE}", text
         )
+        vars_text = (ROOT / "ansible" / "roles" / "control_plane" / "vars" / "main.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(
+            f"control_plane_lifecycle_request_public_file: {look.BROKER_REQUEST_PUBLIC_FILE}",
+            vars_text,
+        )
+        self.assertEqual("/etc/branchleft/broker-request-key.pub", look.BROKER_REQUEST_PUBLIC_FILE)
 
 
 class EdgeLiveColourTests(unittest.TestCase):

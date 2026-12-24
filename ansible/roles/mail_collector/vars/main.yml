@@ -32,16 +32,15 @@ mail_collector_state_dir: /var/lib/branchleft/mail-collector
 mail_collector_credentials_file: /etc/branchleft/mail-collector/credentials.env
 mail_collector_credentials_mode: '0600'
 
-# Where the directories appear inside the container, and the three places the collector keeps what
-# must outlive a restart: the record of submitted messages, the per-message target pins and the
-# Sweego usage counters. All three sit under the state directory, which is the one persistent
-# volume; with any of them unset or elsewhere the collector holds that state in memory only, and a
-# restart forgets it. The tasks refuse a run where any of the three is empty or not under it.
+# Where the directories appear inside the container, and the two places the collector keeps what
+# must outlive a restart: the record of submitted messages and the per-message target pins. Both
+# sit under the state directory, which is the one persistent volume; with either unset or elsewhere
+# the collector holds that state in memory only, and a restart forgets it. The tasks refuse a run
+# where either is empty or not under it. Sweego is not configured by this role (see the README).
 mail_collector_container_descriptor_dir: /descriptors
 mail_collector_container_state_dir: /state
 mail_collector_container_dedupe_file: /state/dedupe.json
 mail_collector_container_pin_dir: /state/pins
-mail_collector_container_sweego_usage_file: /state/sweego-usage.json
 mail_collector_host_pin_dir: /var/lib/branchleft/mail-collector/pins
 
 mail_collector_unit_dir: /etc/systemd/system
@@ -62,14 +61,27 @@ mail_collector_shim_schemes:
   - http
   - https
 
-# A descriptor is one JSON file per host, named for its slug, that holds exactly these four keys
-# and nothing else (the collector reads only these). The three the owner supplies are public:
-# a host's name, whether it is a demo, and the private address the collector dials. expiresAt is
-# always null, because a host's descriptor ends by the host leaving the list, not by a date.
+# The parent domain every customer site sends mail under, one label below it. It is a constant and
+# not an input: the sites are named from provisioning_controller_host_platform_zone (the same value,
+# held equal by a unit test), and a wrong parent makes the collector refuse every site's mail on
+# the host for good. The owner never types it per host.
+mail_collector_sites_parent: sites.publicpress.co.uk
+# The identity kind a tenant host's descriptor states. The only kind the collector reads for a
+# host with many sites. An entry may name it, and the role refuses any other value.
+mail_collector_identity_kind: sites
+
+# A descriptor is one JSON file per host, named for its slug, that holds these keys and nothing
+# else (the collector reads only these). The three the owner supplies are public: a host's name,
+# whether it is a demo, and the private address the collector dials. expiresAt is always null,
+# because a host's descriptor ends by the host leaving the list, not by a date. A tenant host's
+# descriptor also holds the mail object, with the identity kind and the constant parent above.
 mail_collector_host_keys:
   - app_host_ip
   - kind
   - slug
+# The one key an entry may add. It is required on a tenant host and refused on a demo host.
+mail_collector_host_optional_keys:
+  - identity
 mail_collector_host_kinds:
   - demo
   - tenant

@@ -32,7 +32,7 @@ The source of truth is the directory `hetzner/edge/stack` (the link `files/stack
 
 - It never runs `docker compose up`. The unit `branchleft-compose@edge.service` is the only path that does (`up -d --remove-orphans --wait`, no force-recreate), and the role only restarts it. `branchleft-deploy` restarts the same unit when the image digest changes, so `edge.image.env` is in no fingerprint.
 - It never writes `/etc/branchleft/edge.image.env` (`branchleft-deploy` does) and writes `/etc/branchleft/edge.env` only on edge-t, where the owner's opt-in makes it when it is absent ("Generated secrets file"). On edge1 the owner places it (RUNBOOK-edge step 3), and this role never writes it there. No value of `edge.env` comes into the Ansible run or its log; "Environment semantics" below says which processes read the file on the host. Only its sha256 comes back, for the Compose fingerprint, so a rotated key reaches the containers by restarting the unit, which recreates them. Every task that handles that hash has `no_log: true`.
-- It never restarts Caddy for a config change, and it does not apply a posture flip. A posture flip (`docker restart` of Caddy, RUNBOOK-edge 10a) stays an owner step, verified by step 8a.
+- It never restarts Caddy for a config change: it reloads it. A posture flip is a change to the rendered files, so it is placed and loaded like any other (a reload is enough, RUNBOOK-edge 10a step 4); its verification (RUNBOOK-edge 8a) is not run here.
 - It starts no unit that is not enabled, installs no package, and removes nothing outside `crowdsec/acquis.d`. It restarts the unit for no change to the unit's drop-in.
 - It has no saved-file or rollback path (see "Rollback").
 
@@ -232,7 +232,7 @@ The stamp steps are tested here and in `monitoring_stack`'s scenario, and the mo
 
 - The stand-ins prove the role's wiring, not Docker, Caddy, CrowdSec or systemd. That `docker compose config -q` agrees with the real one, that `caddy validate` finds what the stand-in's marker finds, and that CrowdSec's API answers are live facts.
 - The in-container sha proves the mount sees the new bytes, not that Caddy loaded them. That is the exit status of `caddy reload`. A live apply puts both on the issue: the in-container sha equal to the repository's, and the reload's exit status.
-- Posture flips are not applied.
+- A posture flip is applied but its effect is not verified.
 - A torn Caddyfile after a power cut (above).
 - The read of `edge.image.env` is early (a pin the role refuses stops it before anything changes), again inside the validation and again before the module acts. The module acts only on the pin the validation read, so a writer that does not take the lock is refused (exit code 74), never acted on. What stays on the host after that refusal is in "Lock windows".
 - The fingerprints are computed from the first read of the repository. A checkout that changes before the candidate Compose file is copied leaves a stamp that is not the fingerprint of the file that was placed (the placed file is the one that was validated). The next run sees the difference and acts again.

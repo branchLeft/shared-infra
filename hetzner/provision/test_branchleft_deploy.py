@@ -931,6 +931,7 @@ PERCONA_SIGNER = "branchLeft/ghost-platform/.github/workflows/percona-image.yml"
 WEBSITE = f"ghcr.io/branchleft/website@sha256:{'c' * 64}"
 WEBSITE_SIGNER = "branchLeft/website/.github/workflows/ci.yml"
 MYSQLD_EXPORTER_SIGNER = "branchLeft/ghost-platform/.github/workflows/mysqld-exporter-image.yml"
+ODASK_SIGNER = "branchLeft/ghost-platform/.github/workflows/odask-image.yml"
 ACTIVITYPUB_SIGNER = "branchLeft/ghost-platform/.github/workflows/activitypub-image.yml"
 ACTIVITYPUB = f"ghcr.io/branchleft/activitypub@sha256:{'a' * 64}"
 ACTIVITYPUB_MIGRATE = f"ghcr.io/branchleft/activitypub-migrate@sha256:{'f' * 64}"
@@ -1021,6 +1022,7 @@ class AttestationTests(unittest.TestCase):
                 "ghcr.io/branchleft/percona-server": PERCONA_SIGNER,
                 "ghcr.io/branchleft/website": WEBSITE_SIGNER,
                 "ghcr.io/branchleft/mysqld-exporter": MYSQLD_EXPORTER_SIGNER,
+                "ghcr.io/branchleft/odask": ODASK_SIGNER,
                 "ghcr.io/branchleft/activitypub": ACTIVITYPUB_SIGNER,
                 "ghcr.io/branchleft/activitypub-migrate": ACTIVITYPUB_SIGNER,
             },
