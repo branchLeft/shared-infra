@@ -10705,7 +10705,7 @@ class ControllerReleaseTests(unittest.TestCase):
 
     SHA = "a" * 63 + "b"
 
-    def run_with(self, build: "Callable[[Path], None]") -> dict[str, str]:
+    def run_with(self, build: Callable[[Path], None]) -> dict[str, str]:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             releases = base / "releases"
