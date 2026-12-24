@@ -4057,6 +4057,8 @@ tests:
     input_series:
       - series: 'safety_hash_source_up{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100"}'
         values: '0x10 1x10'
+      - series: 'safety_hash_source_expected{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100"}'
+        values: '1x20'
       - series: 'node_systemd_unit_state{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100", name="content-safety.service", state="active"}'
         values: '1x20'
     alert_rule_test:
@@ -4083,6 +4085,8 @@ tests:
   - interval: 1m
     input_series:
       - series: 'safety_hash_source_up{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100"}'
+        values: '1x20'
+      - series: 'safety_hash_source_expected{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100"}'
         values: '1x20'
       - series: 'node_systemd_unit_state{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100", name="content-safety.service", state="active"}'
         values: '0x20'
@@ -4164,8 +4168,11 @@ tests:
         exp_alerts: []
 
   # The service runs but writes no gauge: the missing metric pages rather than staying silent.
+  # The marker says the switch is on, so the absence of the gauge is the service's fault.
   - interval: 1m
     input_series:
+      - series: 'safety_hash_source_expected{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100"}'
+        values: '1x20'
       - series: 'node_systemd_unit_state{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100", name="content-safety.service", state="active"}'
         values: '1x20'
     alert_rule_test:
@@ -4186,6 +4193,35 @@ tests:
             exp_annotations:
               summary: 'The picture-safety service is not judging uploads.'
               description: 'Uploads are held while it is down, so nothing new is published. Three things set this alert: its hash source has not answered; the service is stopped after it was set up; or it runs without writing its gauge. The gauge keeps its last value while no uploads come in. On ops1, read journalctl -u content-safety for the hash-lookup-failed lines, which carry only the outcome.'
+
+  # The switch is off and the service runs with no gauge and no marker: a host that was never set
+  # up for the gauge must stay silent, however long the unit has been active.
+  - interval: 1m
+    input_series:
+      - series: 'node_systemd_unit_state{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100", name="content-safety.service", state="active"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: SafetyHashSourceDown
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: SafetyHashSourceDown
+        exp_alerts: []
+
+  # A leftover gauge reads 0 after the switch was turned off, with no marker: silent.
+  - interval: 1m
+    input_series:
+      - series: 'safety_hash_source_up{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100"}'
+        values: '0x20'
+      - series: 'node_systemd_unit_state{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100", name="content-safety.service", state="active"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: SafetyHashSourceDown
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: SafetyHashSourceDown
+        exp_alerts: []
 
   # A healthy configured service: the gauge reads 1 and the unit is active. Silent.
   - interval: 1m

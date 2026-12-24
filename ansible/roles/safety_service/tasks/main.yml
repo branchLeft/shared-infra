@@ -227,6 +227,32 @@
     follow: false
   when: safety_service_account_present
 
+# The expected marker: a textfile beside the gauge that says the gauge should exist. Written only
+# while the switch and the service are both on, so the alert judges a service that should write
+# its gauge. Owned and moded as the gauge is.
+- name: Write the hash-source expected marker when the switch and the service are on
+  ansible.builtin.copy:
+    dest: '{{ safety_service_expected_file }}'
+    content: "safety_hash_source_expected 1\n"
+    owner: '{{ safety_service_account }}'
+    group: '{{ safety_service_account }}'
+    mode: '0644'
+    follow: false
+  when: safety_service_hash_source_gauge | bool and safety_service_run | bool and safety_service_account_present
+
+# When the switch or the service is off, both files go: a leftover gauge must not page for ever.
+- name: Remove the hash-source gauge when the gauge is off
+  ansible.builtin.file:
+    path: '{{ safety_service_gauge_file }}'
+    state: absent
+  when: not (safety_service_hash_source_gauge | bool and safety_service_run | bool)
+
+- name: Remove the hash-source expected marker when the gauge is off
+  ansible.builtin.file:
+    path: '{{ safety_service_expected_file }}'
+    state: absent
+  when: not (safety_service_hash_source_gauge | bool and safety_service_run | bool)
+
 # --- The configuration and the environment. Public values only, written whole.
 - name: Write the configuration when the service is meant to run
   ansible.builtin.template:

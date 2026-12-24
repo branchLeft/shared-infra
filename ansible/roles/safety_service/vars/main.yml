@@ -27,6 +27,9 @@ safety_service_audit_file: /var/lib/branchleft/safety-service/audit.jsonl
 # is that directory alone, so the container can write this one file and no other.
 safety_service_gauge_dir: /var/lib/branchleft/safety-exporter
 safety_service_gauge_file: /var/lib/branchleft/safety-exporter/safety_hash_source.prom
+# The marker says the gauge is expected: the role writes it beside the gauge only while the switch
+# and the service are both on. The alert needs it, so a leftover gauge with no marker stays silent.
+safety_service_expected_file: /var/lib/branchleft/safety-exporter/safety_hash_source_expected.prom
 
 # Paths the role names and never writes. The directory is made, and its key written, by the
 # safety_channel_key role, which refuses any file in it that is not the key: so the hash-source
