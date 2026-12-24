@@ -5189,6 +5189,17 @@ class RunStepStateTests(unittest.TestCase):
         )
         self.assertEqual(got["create-database"], "complete")
 
+    def test_refused_lines_make_a_step_without_a_completion_unreadable(self) -> None:
+        got = self.words(
+            "this line is not a record",
+            '{"approval": "truncated',
+            _state(APPROVAL_A, "complete", "create-database"),
+            _state(APPROVAL_A, "started", "first-deploy"),
+        )
+        self.assertEqual(got["create-database"], "complete")
+        self.assertEqual(got["first-deploy"], "unreadable")
+        self.assertEqual(got["publish-mail-dns"], "unreadable")
+
     def test_not_applicable_sticks_against_later_started_and_failed(self) -> None:
         got = self.words(
             _state(APPROVAL_A, "not-applicable", "publish-mail-dns"),
@@ -8075,18 +8086,28 @@ class PortalNewReadsTests(unittest.TestCase):
                 self.assertIn(check, look.CHECKS)
                 self.assertIsNotNone(self.run_answer(check, "garbage"))
 
-    def test_billing_prints_the_migration_flag_and_each_count_under_its_own_name(self) -> None:
+    def test_billing_prints_the_migration_flag_and_one_word_for_the_clean_up(self) -> None:
         text = self.run_answer("portal-billing", "1|3|2|5|4|6")
         self.assertEqual(
             text,
             "portal_billing_status: read\n"
             "portal_billing_migration_recorded: true\n"
             "portal_billing_rows: 3\n"
-            "portal_billing_overdue: 2\n"
-            "portal_erasure_requests: 5\n"
-            "portal_erasure_requests_unapproved: 4\n"
-            "portal_signups_lapsed: 6\n",
+            "portal_cleanup_would_act: some\n"
+            "portal_erasure_requests_unapproved: 4\n",
         )
+
+    def test_billing_says_none_only_when_all_three_counts_are_zero(self) -> None:
+        self.assertIn(
+            "portal_cleanup_would_act: none\n",
+            self.run_answer("portal-billing", "1|3|0|0|4|0"),
+        )
+        for answer in ("1|3|1|0|0|0", "1|3|0|1|0|0", "1|3|0|0|0|1"):
+            with self.subTest(answer=answer):
+                self.assertIn(
+                    "portal_cleanup_would_act: some\n",
+                    self.run_answer("portal-billing", answer),
+                )
 
     def test_billing_an_unrecorded_migration_and_an_odd_answer(self) -> None:
         self.assertIn(
@@ -8102,7 +8123,10 @@ class PortalNewReadsTests(unittest.TestCase):
         ):
             with self.subTest(answer=answer):
                 text = self.run_answer("portal-billing", answer)
-                self.assertEqual(text, "portal_billing_status: unreadable\n")
+                self.assertEqual(
+                    text,
+                    "portal_billing_status: unreadable\nportal_cleanup_would_act: unreadable\n",
+                )
                 self.assertNotIn("Jane", text)
 
     def test_documents_prints_the_published_versions_and_the_accepting_tenants(self) -> None:

@@ -2824,10 +2824,8 @@ _PORTAL_BILLING_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "portal_billing_status": _enum("read", "unreadable"),
     "portal_billing_migration_recorded": _BOOL,
     "portal_billing_rows": _INT,
-    "portal_billing_overdue": _INT,
-    "portal_erasure_requests": _INT,
     "portal_erasure_requests_unapproved": _INT,
-    "portal_signups_lapsed": _INT,
+    "portal_cleanup_would_act": _enum("none", "some", "unreadable"),
 }
 
 _PORTAL_DOCUMENTS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
@@ -6702,7 +6700,9 @@ def _attested_lines(out: Out, raw: Raw) -> None:
 _STEP_DONE: Final = ("complete", "not-applicable")
 
 
-def _step_state_fields(out: Out, history: Sequence[_StateLine] | None) -> None:
+def _step_state_fields(
+    out: Out, history: Sequence[_StateLine] | None, refused: bool = False
+) -> None:
     """Each controller step's state for the demo tenant, from its records across every approval, in
     file order. A completion on record (`complete` or `not-applicable`) is not replaced by a later
     started, failed or refused record: the last completion wins, as the controller's own
@@ -6710,7 +6710,9 @@ def _step_state_fields(out: Out, history: Sequence[_StateLine] | None) -> None:
     a completion is on record; it does not say that the step's inputs are unchanged. A step key is
     `TENANT/STEP`, so a record counts only through its tenant; run records carry no key and name no
     step. `unreadable` for every step when the register was not read or holds no demo entry
-    (`history` is None); `absent` only when the demo entry is there and no record of the step is."""
+    (`history` is None). When any line of the file was refused (`refused`), a step with no
+    completion on record is `unreadable` too: the refused line may have been its record. `absent`
+    only when the demo entry is there, the file was whole, and no record of the step is."""
     last: dict[str, str] = {}
     for record in history or ():
         state = _STEP_STATE_OF.get(record.event)
@@ -6721,7 +6723,12 @@ def _step_state_fields(out: Out, history: Sequence[_StateLine] | None) -> None:
             continue
         last[step] = state
     for step in CONTROLLER_STEPS:
-        word = "unreadable" if history is None else last.get(step, "absent")
+        if history is None:
+            word = "unreadable"
+        elif last.get(step) in _STEP_DONE:
+            word = last[step]
+        else:
+            word = "unreadable" if refused else last.get(step, "absent")
         out.put(f"run_state_step_{_slug(step)}", word)
 
 
@@ -6761,7 +6768,7 @@ def _run_state(out: Out, raw: Raw, register: Raw) -> None:
         out.put("run_state_first_record", min(record.at for record in records))
         out.put("run_state_last_record", max(record.at for record in records))
     demo_records = [record for record in records if record.tenant in demo]
-    _step_state_fields(out, demo_records if demo else None)
+    _step_state_fields(out, demo_records if demo else None, refused=len(parsed) > len(records))
     for index, history in enumerate(list(by_approval.values())[-MAX_RUNS:], start=1):
         done: dict[str, str] = {}
         for record in history:
@@ -7048,15 +7055,17 @@ def fmt_portal_billing(out: Out, results: Sequence[Raw]) -> None:
     match = _PORTAL_BILLING_LINE.fullmatch(answer) if answer is not None else None
     if match is None:
         out.put("portal_billing_status", "unreadable")
+        out.put("portal_cleanup_would_act", "unreadable")
         return
     recorded, rows, overdue, requests, unapproved, lapsed = match.groups()
     out.put("portal_billing_status", "read")
     out.put("portal_billing_migration_recorded", recorded != "0")
     out.put("portal_billing_rows", rows)
-    out.put("portal_billing_overdue", overdue)
-    out.put("portal_erasure_requests", requests)
+    # One word, not the three counts: the log is public, and a count of 1 would say which customer
+    # it is. Which rule the clean-up would apply is read in the admin portal, by the owner.
+    counts = (int(overdue), int(requests), int(lapsed))
+    out.put("portal_cleanup_would_act", "none" if not any(counts) else "some")
     out.put("portal_erasure_requests_unapproved", unapproved)
-    out.put("portal_signups_lapsed", lapsed)
 
 
 def fmt_portal_documents(out: Out, results: Sequence[Raw]) -> None:
