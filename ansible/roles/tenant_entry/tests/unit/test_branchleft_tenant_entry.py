@@ -4501,7 +4501,7 @@ class RestackJudgesMergedTests(EntryTestCase):
         self.compose = self.host.opt / SLUG / "compose.yml"
 
     def set_installed(self, name: str, value: object) -> None:
-        """Write a value straight into the installed compose, as a site that predates the rules has."""
+        """Write a value into the installed compose, as a site that predates the rules has."""
         document = json.loads(self.compose.read_text())
         jmap(document, "services", "ghost-a", "environment")[name] = value
         self.compose.write_text(json.dumps(document))
