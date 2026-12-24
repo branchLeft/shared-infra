@@ -330,11 +330,15 @@
         path: /etc/branchleft/storage-gateway-ca/ca.crt
       register: storage_gateway_authority
 
+    # The module has no field for a name constraint, only the extension as issued. The value is the
+    # DER for three permitted entries: IP 10.20.1.202/32 (this scenario's private address), IP
+    # 127.0.3.202/32 and DNS storage-gateway-ca.invalid.
     - name: Require the authority to carry its critical name constraint
       ansible.builtin.assert:
         that:
-          - storage_gateway_authority.name_constraints_critical
-          - storage_gateway_authority.name_constraints_permitted | length == 3
-          - "'DNS:storage-gateway-ca.invalid' in storage_gateway_authority.name_constraints_permitted"
+          - storage_gateway_authority.extensions_by_oid['2.5.29.30'].critical
+          - storage_gateway_authority.extensions_by_oid['2.5.29.30'].value == storage_gateway_permitted_der
         quiet: true
-        fail_msg: The authority can vouch for more than the gateway.
+        fail_msg: The authority's name constraint is not the gateway's addresses and the one unused name.
+      vars:
+        storage_gateway_permitted_der: MDigNjAKhwgKFAHK/////zAKhwh/AAPK/////zAcghpzdG9yYWdlLWdhdGV3YXktY2EuaW52YWxpZA==
