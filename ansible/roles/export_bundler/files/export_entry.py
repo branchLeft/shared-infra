@@ -887,19 +887,26 @@ def serve_approved(
         argv = build_approved_argv(paths, request, document)
         before = _archives(paths)
         log(f"started approved slot={request.slot} attempt={approved.attempt}")
-        status = exit_status_of(runner(argv, CHILD_ENVIRONMENT))
-        if status == EXIT_EXPORTED and not _same_slot(paths, request.slot, record):
-            raise RefusalError("record-changed", EXIT_REFUSED)
-        if status == EXIT_EXPORTED:
-            figures = record_finished(
-                paths, request.slot, approved.attempt, document, current, before, log
-            )
-            if figures is not None and answer is not None:
-                answer(figures_line("export-finished", request.slot, approved.attempt, *figures))
-        else:
-            _discard_new_archives(paths, before)
-        log(f"finished approved slot={request.slot} attempt={approved.attempt} status={status}")
-        return status
+        kept = False
+        try:
+            status = exit_status_of(runner(argv, CHILD_ENVIRONMENT))
+            if status == EXIT_EXPORTED and not _same_slot(paths, request.slot, record):
+                raise RefusalError("record-changed", EXIT_REFUSED)
+            if status == EXIT_EXPORTED:
+                figures = record_finished(
+                    paths, request.slot, approved.attempt, document, current, before, log
+                )
+                kept = figures is not None
+                if figures is not None and answer is not None:
+                    answer(
+                        figures_line("export-finished", request.slot, approved.attempt, *figures)
+                    )
+            log(f"finished approved slot={request.slot} attempt={approved.attempt} status={status}")
+            return status
+        finally:
+            # Only an archive that has a finished record is kept; any other run leaves none in out/.
+            if not kept:
+                _discard_new_archives(paths, before)
     finally:
         os.close(descriptor)
 
