@@ -190,6 +190,10 @@ UNITS: Final[tuple[str, ...]] = (
     "branchleft-docker-user-watch.timer",
     "branchleft-edge-ban-owner.service",
     "branchleft-edge-ban-owner.timer",
+    # ops1: the erasure-late gauges' timer and its service (the erasure_late_textfile role's units).
+    # Each reads inactive where it is not installed.
+    "branchleft-erasure-late-textfile.service",
+    "branchleft-erasure-late-textfile.timer",
     "branchleft-media-backup.service",
     "branchleft-media-backup.timer",
     "branchleft-nat.service",
