@@ -1564,31 +1564,49 @@ Two additions, neither of which starts or opens anything.
   front door routes: digit strings or integers from 0 to 6, each once. `[]` is a front door that
   refuses every trial. Anything else fails the plan with a plain sentence (`tasks/_front_door.yml`).
 - **The front door's candidate.** `tasks/_front_door.yml` renders it with the pinned
-  `render_demo_site.py --front-door`, from the slot list only: `--slots` is the list, and `--policy` is
-  the owner's edge input of the lowest occupied slot, which the renderer reads and the role does not.
-  The result is staged, root `0600`, as `/var/lib/branchleft/demo-candidates/front-door.Caddyfile`. It
-  is judged like the per-slot Caddyfile (the Caddy image, the wildcard and the text check). The per-slot
-  candidate is unchanged. Nothing reads the front-door file here, and no live file is written.
+  `render_demo_site.py --front-door`: `--slots` is the slot list, and `--policy` is the fixed file
+  `files/front_door_policy.json`, which the release carries to `demo-host/provision/front_door_policy.json`
+  and `_vendored.yml` holds to its sha256. No owner edge input is read, so the front door is staged with no
+  `/etc/branchleft/demo-*.edge.json` at all. An empty slot list (and an empty server) stages a front door that
+  refuses every trial. The result is staged, root `0600`, as `/var/lib/branchleft/demo-candidates/front-door.Caddyfile`,
+  and judged like the per-slot Caddyfile. The per-slot candidate is unchanged. No live file is written.
+- **The front door's policy, and where each value comes from.** Every field is what the broker's render gives
+  each demo today (the test `BrokerPolicy` in `tests/unit/test_front_door_carry.py` holds the file to a copy
+  of those values, with each source line):
+  - `gate.kind` `passphrase`: `services/broker/src/controlPlaneDemoDescriptor.ts:111`. The per-trial argon2id hash
+    is not a policy field the front door reads, and it has no fixed value, so it is not in the file.
+  - `requestBodyMaxSize` `64MiB`: `render-core/src/runtime.ts:69` (`${uploadCeilingMib / 2}MiB`), with the default
+    ceiling of 128 at `runtime.ts:28`, passed to every render at `render-core/src/render.ts:268`. The renderer caps a
+    demo's body at 10MiB (`render_demo_site.py`, `DEMO_BODY_LIMIT`); that is the limit a demo gets today, and
+    uploads stay refused elsewhere.
+  - `contentSecurityPolicy` and `contentSecurityPolicyMode` `report-only`: `render-core/src/edge.ts:175-183`, the
+    default policy with no theme policy (`THEME_CSP_UNAVAILABLE`, `edge.ts:56`) and no payments
+    (`PAYMENTS_CSP_NONE`, `edge.ts:69`). The same headers for every slot.
+  - Response headers (`X-Robots-Tag`, `X-Content-Type-Options`, the policy header) are rendered by the renderer
+    from these fields, the same text for every site (`render_policy`).
+    The file is 279 bytes.
 - **The image pin.** `tasks/_edge_pin.yml` writes `/etc/branchleft/demo-edge.image.env`, root `0644`,
   one line `DEMO_EDGE_IMAGE=branchleft/demo-edge@sha256:<digest>`, on the gate's pattern. The digest is
   the one `demo1_build_caddy_image` is pinned to. The slot wrapper names a loaded image
   `branchleft/demo-edge` only when its id is that digest, and the edge unit (`demo1_edge`) starts
   `${DEMO_EDGE_IMAGE}` from it, so the image that arrives under the pin's name is the one that runs.
 - **Stated skips, one line each, nothing fails:** no wildcard base; no DNS token file; no Caddy image set;
-  the image not loaded; the renderer not staged (check mode, first plan); no slot with an edge input to
-  take the policy from. With no Caddy image set, the pin is not written and a line says so.
+  the image not loaded; the renderer not staged (check mode, first plan). With no Caddy image set, the pin
+  is not written and a line says so.
 
-**Carried programs (pins in one place).** `render_demo_site.py` is carried from a ghost-platform pull-request head
-at `14009aaf`, and `branchleft_slot.py` from main at `726671d1` (merged; the same bytes as the pull-request head it came from), each held to its sha256 in
-`defaults/main.yml` (`demo1_build_release_files`). `demo1_build_source_sha` names `14009aaf`. The last
-commit of the carry sets those pins and the source sha to main's commits.
+**Carried programs (pins in one place).** `render_demo_site.py`, `branchleft_slot.py` and `demo_go_live.py` are read
+from ghost-platform main at `b272280f` (`git show b272280f:demo-host/provision/<name>`), each held to its sha256 in
+`defaults/main.yml` (`demo1_build_release_files`). `demo1_build_source_sha` names `b272280f`. The other programs are
+still the efa10ce copies; at `b272280f`, `demo_sidecar.py` and `render_colour_units.py` differ from them, and moving
+those two is the last step of the carry.
 
 **Bytes in the plan.** The release directory is new for the new source sha, so the plan shows the copies
 of the programs in it. The two carried programs are about 33 KB (`render_demo_site.py`) and 89 KB
 (`branchleft_slot.py`), the others as before. The pin line is 109 bytes (with its newline). The candidates are hidden.
 
-**Tests.** `tests/unit/test_front_door_carry.py` (nine tests: the pins, the slot list default, that
-`--slots` comes from the list alone, the renderer routes only the listed slots and refuses slot 7, and the
-pin line is the wrapper's line). Molecule: `default/converge.yml` lists slot 0 only, and `default/verify.yml`
+**Tests.** `tests/unit/test_front_door_carry.py` (fourteen tests: the pins, the policy file equal to the broker's
+values and held to its sha256, no owner edge input read by the front door, the slot list default, that `--slots`
+comes from the list alone, the renderer routes only the listed slots and refuses slot 7, and the pin line is the
+wrapper's line). Sabotage: `--policy` pointed at the occupied slot's edge file makes the no-owner-input test red. Molecule: `default/converge.yml` lists slot 0 only, and `default/verify.yml`
 checks the candidate's mode and routes, and the pin's line and mode; `plan/converge.yml` watches both new
 paths, so a plan writes neither.

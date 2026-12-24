@@ -7,16 +7,16 @@
 # that does not match stops the role before it writes. The commit must be at or after
 # 0a23634b652a37260d77e656ded3c37ff24d62ec, the commit that moved the drain flags to
 # /var/lib/branchleft-broker/drain-flags.
-demo1_build_source_sha: 14009aaf6520b319348e59edc7932d5e0f3761ca
+demo1_build_source_sha: b272280fa0d1a19c1dcf264c46bff3802ebe0ed2
 
-# CARRIED PINS (the front door). The front door needs two programs. One is still a pull-request
-# head (the renderer is not merged), the other is on main:
-#   render_demo_site.py  from ghost-platform a pull-request head, commit 14009aaf (--front-door)
-#   branchleft_slot.py   from ghost-platform main, commit 726671d1 (merged; the front door's pin name)
-# demo1_build_source_sha is the first of those commits; the release directory is named for it.
-# The other programs are main's copies, unchanged from efa10ce. a pull-request head also changed demo_sidecar.py
-# and render_colour_units.py; they are not carried, so the release holds main's copies of them. The
-# last commit of the carry sets both pins above and demo1_build_source_sha to main's commits.
+# CARRIED PINS (the front door). The renderer, the slot wrapper and the go-live program are read from
+# ghost-platform main, commit b272280f, with git from that commit (git show b272280f:demo-host/provision/<name>).
+# demo1_build_source_sha names that commit, and the release directory is named for it.
+#   render_demo_site.py  --front-door
+#   branchleft_slot.py   the front door's pin name
+#   demo_go_live.py      the owner's go-live step, with its last fix
+# The other programs are still the copies at efa10ce, unchanged. At b272280f, main's demo_sidecar.py
+# and render_colour_units.py differ from those copies; moving them to b272280f is the last step of the carry.
 # Every program the role carries, one path and one sha256 each, relative to the
 # repository root. This is the import closure of the programs the role runs
 # (render_*, the wrapper's constants) plus the two programs systemd runs and the
@@ -26,7 +26,7 @@ demo1_build_release_files:
   - path: demo-host/provision/branchleft_slot.py
     sha256: f27e44902c842be96f76ba91c3d88cdd8eca9d830b6e92c97988c9cec1f63f1d
   - path: demo-host/provision/demo_go_live.py
-    sha256: ef033f14770bb76c3de3759729bf7bd54e97e2b5db930b96a5f237e95c90ffcb
+    sha256: b350298ea56b4b160d80d3596a9b367716db082fa593380228a5882c188da73b
   - path: demo-host/provision/demo_sidecar.py
     sha256: 038dd55e6316b12a8c04c9c2dd3846c44668be401952aaa44c8576bbdca6c6c3
   - path: demo-host/provision/demo_uid_claims.py
