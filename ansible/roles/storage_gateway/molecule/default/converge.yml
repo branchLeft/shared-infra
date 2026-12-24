@@ -85,3 +85,37 @@
       loop: '{{ storage_gateway_canaries_before.results | zip(storage_gateway_canaries_after.results) | list }}'
       loop_control:
         label: '{{ item.0.item }}'
+
+    # The picture reader is off in this scenario, so the role leaves no trace of it: no unit, no
+    # boot file, no socket folder and no account. Its own switch is tested by the unit tests.
+    - name: Look for the picture reader's unit, boot file and socket folder
+      ansible.builtin.stat:
+        path: '{{ item }}'
+      loop:
+        - /etc/systemd/system/picture-reader.service
+        - /etc/tmpfiles.d/branchleft-picture-reader.conf
+        - /run/picture-reader
+      register: storage_gateway_reader_absent
+
+    - name: Require the picture reader to leave no unit, boot file or folder when it is off
+      ansible.builtin.assert:
+        that:
+          - not item.stat.exists
+        quiet: true
+        fail_msg: The picture reader left a file on a host where its switch is off.
+      loop: '{{ storage_gateway_reader_absent.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+
+    - name: Look for the picture reader's account
+      ansible.builtin.getent:
+        database: passwd
+        key: picture-reader
+        fail_key: false
+
+    - name: Require the picture reader to have no account when it is off
+      ansible.builtin.assert:
+        that:
+          - getent_passwd['picture-reader'] is none
+        quiet: true
+        fail_msg: The picture reader's account exists on a host where its switch is off.

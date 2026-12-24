@@ -103,3 +103,37 @@ storage_gateway_origin_pattern: '^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])
 storage_gateway_region_pattern: '^[a-z][a-z0-9-]{1,30}\Z'
 storage_gateway_uploads_min: 1
 storage_gateway_uploads_max: 32
+
+# --- The picture reader. Fixed here, as the gateway's paths are: the reader's
+# account, its folder and socket, its unit and its boot file. The socket's folder is shared by
+# the reader and the gateway and by no one else. Its owner is the reader's account and its group
+# is the reader's group, mode 0750: the gateway joins that group to connect (the unit's
+# --group-add), and the group has no write, so the gateway cannot create, replace or remove the
+# socket. The reader's own umask makes the socket group-writable (mode 0770), so the gateway may
+# connect and nothing else may.
+storage_gateway_reader_account: picture-reader
+storage_gateway_reader_unit: picture-reader.service
+storage_gateway_reader_unit_dest: /etc/systemd/system/picture-reader.service
+storage_gateway_reader_socket_dir: /run/picture-reader
+storage_gateway_reader_socket: /run/picture-reader/reader.sock
+# /run is cleared at boot, so a boot file recreates the folder before the reader or the gateway
+# needs it. Its content is a static file the role installs (files/branchleft-picture-reader.conf).
+storage_gateway_reader_tmpfiles_file: branchleft-picture-reader.conf
+storage_gateway_reader_tmpfiles_dest: /etc/tmpfiles.d/branchleft-picture-reader.conf
+# The reader's container limits. The memory figure is the sum the reader can reach on this host,
+# written down here so that a change to it is a change to the sum:
+#   one child that reads a picture: 705 MiB (measured, the Opus review of 24 Dec 2026);
+#   two children at once (fingerprint-pool size 2): 2 x 705 = 1410 MiB;
+#   the reader's own Node process: about 50 MiB (estimated, not measured);
+#   sum: about 1460 MiB; the limit is 1536 MiB, which leaves about 76 MiB for the rest.
+# The host has 4 GB and runs the gateway too, which has no limit of its own. When the limit is
+# reached, the kernel kills a child inside the reader's own limit, and that child's file is
+# refused as unreadable; the gateway's memory is not taken. The reader's processes also carry
+# the higher out-of-memory score (below), so under host-wide pressure the reader gives way first.
+storage_gateway_reader_memory_mib: 1536
+storage_gateway_reader_pids_limit: 64
+storage_gateway_reader_cpus: '1.0'
+storage_gateway_reader_oom_score_adj: 1000
+# The gateway's own out-of-memory score while the picture check is on: lower than the reader's, so
+# the host's killer takes the reader first. The gateway's unit sets it only with the check on.
+storage_gateway_gateway_oom_score_adj: -500

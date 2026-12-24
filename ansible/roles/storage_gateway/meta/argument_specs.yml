@@ -37,3 +37,15 @@ argument_specs:
         description: >-
           The most uploads the gateway receives or forwards at once, from 1 to 32. Each spools its body to the
           local disk, up to the tenant's upload ceiling (128 MiB by default).
+      storage_gateway_picture_reader_enabled:
+        type: bool
+        default: false
+        description: >-
+          Whether the picture reader (a second container that opens pictures and can reach nothing)
+          runs on this host. Off removes its container, folder, unit and account.
+      storage_gateway_picture_check:
+        type: bool
+        default: false
+        description: >-
+          Whether the gateway checks pictures (its STORAGE_GATEWAY_PICTURE_CHECK). Only with the
+          picture reader on: the plan refuses it otherwise.
