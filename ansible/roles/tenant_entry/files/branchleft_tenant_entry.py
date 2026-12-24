@@ -275,6 +275,13 @@ CODE_INJECTION_NAMES: Final = (
     "hostSettings__settingsOverrides__codeinjection_foot",
     "hostSettings__settingsOverrides__codeinjection_head",
 )
+# The only values the controller sends the switches: the client-side error reporting off, and the two
+# third-party integrations off. Any other value, or a secret reference, is refused by name.
+SWITCH_VALUES: Final = {
+    "client_sentry__disabled": "true",
+    "hostSettings__settingsOverrides__firstpromoter": "false",
+    "hostSettings__settingsOverrides__transistor": "false",
+}
 # A widget address is `<the site's own url>/bl-assets/<one of these>`: the seven files the edge
 # image holds. Any other address is refused by name, and its value is never printed.
 WIDGET_ADDRESS_NAMES: Final = (
@@ -1119,6 +1126,9 @@ def read_stack_parameters(host: Host) -> StackParameters:
     for name in CODE_INJECTION_NAMES:
         if name in checked and checked[name] != "":
             refuse("field-environment", f"settings: {name}")
+    for name, expected in SWITCH_VALUES.items():
+        if name in checked and checked[name] != expected:
+            refuse("field-environment", f"settings: {name}")
     return StackParameters(size, mail, checked)
 
 
@@ -1438,7 +1448,9 @@ def restack_parameters(host: Host, slug: str, requested: StackParameters) -> Sta
     if differing:
         refuse("frozen-setting", "settings: " + ", ".join(sorted(differing)))
     check_widget_addresses(requested.environment, installed.get("url"))
-    merged = {name: value for name, value in installed.items() if name not in RESTACKABLE_SETTINGS}
+    # A restackable name the request omits keeps its installed value: a restack never removes a pin,
+    # an address or a switch the site already runs. Only the names the request carries change.
+    merged = dict(installed)
     merged.update(
         (name, value)
         for name, value in requested.environment.items()

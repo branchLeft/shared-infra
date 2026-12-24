@@ -2685,6 +2685,13 @@ class PlatformContractTests(EntryTestCase):
         values["url"] = SITE_ADDRESS
         values.update({name: "" for name in CODE_INJECTION})
         values.update(WIDGET_ADDRESSES)
+        values.update(
+            {
+                "client_sentry__disabled": True,
+                "hostSettings__settingsOverrides__firstpromoter": False,
+                "hostSettings__settingsOverrides__transistor": False,
+            }
+        )
         self.assertEqual(
             self.host.stack(**stack_parameters(environment=values))[0], entry.EXIT_DONE
         )
@@ -4338,3 +4345,136 @@ class ControllerSentNamesTests(unittest.TestCase):
             sorted(set(CONTROLLER_SENT) - without),
             ["hostSettings__settingsOverrides__transistor"],
         )
+
+
+SWITCH_NAMES = (
+    "client_sentry__disabled",
+    "hostSettings__settingsOverrides__firstpromoter",
+    "hostSettings__settingsOverrides__transistor",
+)
+
+
+class ScriptCheckStackTests(EntryTestCase):
+    """A first `stack` takes only the values the controller sends for the switches and the
+    injection boxes, and only exact widget addresses, each refusal naming its setting."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.host.get_to("enable")
+        self.env = environment_of(stack_parameters())
+
+    def refused_for(self, name: str, value: object) -> tuple[int, str, str]:
+        return self.host.stack(**stack_parameters(environment={**self.env, name: value}))
+
+    def test_a_switch_with_another_value_is_refused_by_name(self) -> None:
+        # Guard: the controller sends `true` for client_sentry and `false` for the two third-party
+        # switches. A `true` for a third-party switch, or a secret reference, is refused by name.
+        for name, bad in (
+            ("client_sentry__disabled", False),
+            ("hostSettings__settingsOverrides__firstpromoter", True),
+            ("hostSettings__settingsOverrides__transistor", {"secret": "GHOST_SWITCH"}),
+        ):
+            with self.subTest(setting=name):
+                code, _out, err = self.refused_for(name, bad)
+                self.assertEqual(
+                    (code, err),
+                    (entry.EXIT_REFUSED, f"refused: field-environment\nsettings: {name}\n"),
+                )
+                self.assertNotIn("GHOST_SWITCH", err)
+
+    def test_the_controllers_switch_values_are_accepted(self) -> None:
+        values = {
+            "client_sentry__disabled": True,
+            "hostSettings__settingsOverrides__firstpromoter": False,
+            "hostSettings__settingsOverrides__transistor": False,
+        }
+        code, _out, err = self.host.stack(**stack_parameters(environment={**self.env, **values}))
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+
+    def test_a_secret_reference_as_an_injection_value_is_refused(self) -> None:
+        # Guard: an injection box is empty or refused; a secret reference is never a value.
+        for name in CODE_INJECTION:
+            with self.subTest(setting=name):
+                code, _out, err = self.refused_for(name, {"secret": "GHOST_INJECT"})
+                self.assertEqual(
+                    (code, err),
+                    (entry.EXIT_REFUSED, f"refused: field-environment\nsettings: {name}\n"),
+                )
+                self.assertNotIn("GHOST_INJECT", err)
+
+    def test_a_second_bad_address_is_refused_though_the_first_is_exact(self) -> None:
+        # Guard: every address is checked, not only the first one the request sends.
+        env = {**self.env, **WIDGET_ADDRESSES, "comments__url": f"{SITE_ADDRESS}/x/comments.js"}
+        code, _out, err = self.host.stack(**stack_parameters(environment=env))
+        self.assertEqual(
+            (code, err),
+            (entry.EXIT_REFUSED, "refused: field-environment\nsettings: comments__url\n"),
+        )
+
+    def test_an_address_with_a_suffix_is_refused(self) -> None:
+        # Guard: the match is the whole address; a suffix after an exact file name is refused.
+        suffixed = WIDGET_ADDRESSES["portal__url"] + "x"
+        code, _out, err = self.refused_for("portal__url", suffixed)
+        self.assertEqual(
+            (code, err),
+            (entry.EXIT_REFUSED, "refused: field-environment\nsettings: portal__url\n"),
+        )
+
+    def test_an_address_in_other_case_is_refused(self) -> None:
+        # Guard: the match is exact and case-sensitive.
+        upper = f"{SITE_ADDRESS}/bl-assets/PORTAL.MIN.JS"
+        code, _out, err = self.refused_for("portal__url", upper)
+        self.assertEqual(
+            (code, err),
+            (entry.EXIT_REFUSED, "refused: field-environment\nsettings: portal__url\n"),
+        )
+
+
+class RestackKeepsInstalledTests(EntryTestCase):
+    """A restack that omits a restackable name keeps the installed value: it never removes a pin,
+    an address or a switch the site already runs."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.host.get_to("enable")
+        self.env = environment_of(stack_parameters())
+        self.env["url"] = SITE_ADDRESS
+        installed_with_names = {**self.env, **TEN_NEW_NAMES}
+        self.assertEqual(
+            self.host.stack(**stack_parameters(environment=installed_with_names))[0],
+            entry.EXIT_DONE,
+        )
+        self.host.running.add(f"branchleft-compose@{SLUG}.service")
+        self.compose = self.host.opt / SLUG / "compose.yml"
+
+    def installed_env(self) -> dict[str, object]:
+        return dict(
+            jmap(json.loads(self.compose.read_text()), "services", "ghost-a", "environment")
+        )
+
+    def test_a_restack_omitting_the_new_names_keeps_the_installed_values(self) -> None:
+        before = self.installed_env()
+        code, _out, err = self.host.request(
+            f"restack {SLUG}", stack_parameters(environment=dict(self.env))
+        )
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        after = self.installed_env()
+        for name in TEN_NEW_NAMES:
+            with self.subTest(setting=name):
+                self.assertIn(name, after)
+                self.assertEqual(after[name], before[name])
+
+    def test_a_restack_with_another_switch_value_is_refused_by_name(self) -> None:
+        before = self.compose.read_bytes()
+        env = {**self.env, "hostSettings__settingsOverrides__transistor": True}
+        code, _out, err = self.host.request(
+            f"restack {SLUG}", stack_parameters(environment=dict(env))
+        )
+        self.assertEqual(
+            (code, err),
+            (
+                entry.EXIT_REFUSED,
+                "refused: field-environment\nsettings: hostSettings__settingsOverrides__transistor\n",
+            ),
+        )
+        self.assertEqual(self.compose.read_bytes(), before)
