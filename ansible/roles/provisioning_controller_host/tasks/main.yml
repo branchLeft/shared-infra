@@ -134,6 +134,28 @@
     quiet: true
     fail_msg: provisioning_controller_host_owners_key_enabled must be true or false.
 
+# The rollout switch is a boolean. Switched on, the sites and the controller's uid must be set and shaped
+# as the controller reads them, so a half-set switch refuses here and names the input at fault.
+- name: Refuse a rollout switch that is not true or false
+  ansible.builtin.assert:
+    that: provisioning_controller_host_rollout_enabled is boolean
+    quiet: true
+    fail_msg: provisioning_controller_host_rollout_enabled must be true or false.
+
+- name: Refuse a rollout switched on with sites that are not site slugs
+  ansible.builtin.assert:
+    that:
+      - not (provisioning_controller_host_rollout_enabled | bool) or (provisioning_controller_host_rollout_sites is sequence and provisioning_controller_host_rollout_sites is not string)
+      - not (provisioning_controller_host_rollout_enabled | bool) or (provisioning_controller_host_rollout_sites | select('match', '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$') | list | length == provisioning_controller_host_rollout_sites | length)
+    quiet: true
+    fail_msg: provisioning_controller_host_rollout_sites must be a list of site slugs when the rollout is on.
+
+- name: Refuse a rollout switched on with a controller uid that is not a number
+  ansible.builtin.assert:
+    that: not (provisioning_controller_host_rollout_enabled | bool) or ((provisioning_controller_host_rollout_controller_uid | string) is match('^[0-9]+$'))
+    quiet: true
+    fail_msg: provisioning_controller_host_rollout_controller_uid must be the controller account's uid when the rollout is on.
+
 # The database switch is a boolean too. Switched on, every connection input must be set, so a half-set
 # switch refuses here, before anything changes, and names the input at fault.
 - name: Refuse a database switch that is not true or false
