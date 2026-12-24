@@ -140,5 +140,30 @@ class ParseTests(unittest.TestCase):
         self.assertTrue(ok)
 
 
+class DomainChoiceTests(unittest.TestCase):
+    def _run(self, raw: bytes, *args: str) -> int:
+        import contextlib, io, os, tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "m.eml")
+            with open(path, "wb") as f:
+                f.write(raw)
+            with contextlib.redirect_stdout(io.StringIO()):
+                return check.main([*args, path])
+
+    def test_the_default_domain_is_publicpress(self):
+        self.assertEqual(self._run(_message(_sig(PUBLICPRESS, "bl"))), 0)
+
+    def test_the_parent_domain_is_checked_when_asked(self):
+        raw = _message(_sig("sites.publicpress.co.uk", "bl"))
+        self.assertEqual(self._run(raw, "--domain", "sites.publicpress.co.uk"), 0)
+        self.assertEqual(self._run(raw), 1)
+
+    def test_a_domain_outside_the_closed_choice_is_refused(self):
+        import contextlib, io
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as caught:
+            self._run(_message(_sig(PUBLICPRESS, "bl")), "--domain", "branchleft.co.uk")
+        self.assertEqual(caught.exception.code, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

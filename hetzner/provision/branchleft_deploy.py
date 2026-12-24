@@ -78,6 +78,8 @@ ATTESTED_IMAGES: dict[str, str] = {
     # The website image, built and attested by branchLeft/website's own CI workflow.
     "ghcr.io/branchleft/website": "branchLeft/website/.github/workflows/ci.yml",
     "ghcr.io/branchleft/mysqld-exporter": f"{ATTESTED_REPO}/.github/workflows/mysqld-exporter-image.yml",
+    # The certificate check beside the tenant edge's Caddy (hetzner/edge-t/stack/compose.override.yml.j2).
+    "ghcr.io/branchleft/odask": f"{ATTESTED_REPO}/.github/workflows/odask-image.yml",
     # The two ActivityPub images, both pushed and attested by one workflow in ghost-platform.
     "ghcr.io/branchleft/activitypub": f"{ATTESTED_REPO}/.github/workflows/activitypub-image.yml",
     "ghcr.io/branchleft/activitypub-migrate": f"{ATTESTED_REPO}/.github/workflows/activitypub-image.yml",

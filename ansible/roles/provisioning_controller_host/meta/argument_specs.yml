@@ -62,6 +62,20 @@ argument_specs:
         default: ''
         description: >-
           app-t1's ssh host key, as above. Pinned for the address 10.20.1.201.
+      provisioning_controller_host_storage_gateway_url:
+        type: str
+        default: ''
+        description: >-
+          The https origin of the storage gateway's admin interface, with no path, query, fragment
+          or user name, or empty. Set together with the CA certificate below, or not at all. Setting
+          it turns on the controller's storageGateway section and makes the role's admin key.
+      provisioning_controller_host_storage_gateway_ca_certificate:
+        type: str
+        default: ''
+        description: >-
+          The PEM text of the public CA certificate the admin interface's certificate must chain to,
+          one BEGIN and END CERTIFICATE block, or empty. Never a private key. Set together with the
+          URL above, or not at all.
       provisioning_controller_host_db_t1_host_key:
         type: str
         default: ''
@@ -85,16 +99,16 @@ argument_specs:
           The tenants' database port, from 1 to 65535.
       provisioning_controller_host_customer_s3_region:
         type: str
-        default: ''
+        default: nbg1
         description: >-
-          The object storage region for the customer stack. Empty until the owner sets it, and
-          refused by name while the database switch is on.
+          The object storage region of the media buckets. Refused by name when empty or of the wrong
+          shape while the database switch is on.
       provisioning_controller_host_customer_s3_endpoint:
         type: str
-        default: ''
+        default: https://nbg1.your-objectstorage.com
         description: >-
-          The object storage https address, with no trailing slash. Empty until set, and refused by
-          name while the database switch is on.
+          The object storage https address of the media buckets, with no trailing slash. Refused by
+          name when empty or of the wrong shape while the database switch is on.
       provisioning_controller_host_customer_gateway_address:
         type: str
         default: ''

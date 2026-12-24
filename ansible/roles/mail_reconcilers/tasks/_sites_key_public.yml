@@ -1,0 +1,33 @@
+---
+# The public half of the sites key, written where the zone's check reads it (_sites_key_zone_record.yml).
+# The file holds the one ssh line the program's answer gives, and nothing else: the answer's field is
+# checked against the pattern before anything is written. _sites_key_answer.yml imports this file, so a
+# plan reaches it as well as a real run. In a plan the write runs in check mode: an absent or changed
+# file shows as a change, and nothing is written.
+
+- name: Make the directory of the sites public key
+  ansible.builtin.file:
+    path: '{{ mail_reconcilers_sites_key_public_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Refuse a sites public key that is not one ssh line of an RSA-2048 key with exponent 65537
+  ansible.builtin.assert:
+    that:
+      - (mail_reconcilers_run.stdout | from_json).ssh_public_key is match(mail_reconcilers_sites_key_public_pattern)
+    quiet: true
+    fail_msg: >-
+      REFUSED: the sites_key answer's public key is not one ssh line of an RSA-2048 key with exponent
+      65537. Nothing is written. Its value is withheld.
+  no_log: true
+
+- name: Write the public half of the sites key, one ssh line
+  ansible.builtin.copy:
+    content: "{{ (mail_reconcilers_run.stdout | from_json).ssh_public_key }}\n"
+    dest: '{{ mail_reconcilers_sites_key_public_file }}'
+    owner: root
+    group: root
+    mode: '0444'
+  no_log: true

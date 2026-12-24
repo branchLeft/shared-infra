@@ -3,13 +3,14 @@
 # abuse-report page. The loader's only input is the publish-only pager token, and it is optional:
 # until the owner seeds the host's inputs file the plan stops at host_inputs[file-missing], and
 # once the file is there an absent token leaves mx1_abuse_page off.
-# host_baseline comes next for the Docker the stack needs. mail_reconcilers is on this list for
-# its plain apply, which places programs and runs none; the host has no owner_vars file, so none
-# of its steps can be requested through the pull (R10). mx1_abuse_page is last: it reads the
-# mailbox through the Stalwart that mx1_stack brings up.
+# host_baseline comes next for the Docker the stack needs. mx1_abuse_page reads the mailbox through
+# the Stalwart that mx1_stack brings up. mail_reconcilers is last on this list for its plain apply,
+# which places programs and runs the three switches its owner_vars file turns on; that file holds
+# only those three switches, so none of its steps can be requested through the pull (R10). Its zone
+# check refuses by design, so it must come after every role that has to run.
 - host_inputs
 - host_baseline
 - owner_login_keys
 - mx1_stack
-- mail_reconcilers
 - mx1_abuse_page
+- mail_reconcilers

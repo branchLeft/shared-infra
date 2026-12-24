@@ -1,0 +1,88 @@
+---
+# Refuse the names before anything is made: each is one short lower-case word, and none repeats.
+- name: Refuse a key name that is not one short lower-case word, or that is repeated
+  ansible.builtin.assert:
+    that:
+      - tunnel_keys_names | select('match', tunnel_keys_name_pattern) | list | length == tunnel_keys_names | length
+      - tunnel_keys_names | unique | list | length == tunnel_keys_names | length
+    quiet: true
+    fail_msg: >-
+      Each tunnel_keys_names entry must match ^[a-z][a-z0-9-]{0,30}\Z, and no name may repeat.
+
+- name: Look at /etc/branchleft
+  ansible.builtin.stat:
+    path: /etc/branchleft
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: tunnel_keys_parent
+  check_mode: false
+
+# host_inputs makes it, first in the play; this role never does.
+- name: Refuse an /etc/branchleft that is missing or that someone else can change
+  ansible.builtin.assert:
+    that:
+      - tunnel_keys_parent.stat.isdir | default(false)
+      - not (tunnel_keys_parent.stat.islnk | default(true))
+      - tunnel_keys_parent.stat.uid == 0
+      - not tunnel_keys_parent.stat.wgrp
+      - not tunnel_keys_parent.stat.woth
+    quiet: true
+    fail_msg: /etc/branchleft must be a directory, not a link, root's, and writable by no one else.
+
+- name: Make the tunnel keys' directory, root's only
+  ansible.builtin.file:
+    path: '{{ tunnel_keys_root }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: Make one directory per key, root's only
+  ansible.builtin.file:
+    path: '{{ tunnel_keys_root }}/{{ item }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+  loop: '{{ tunnel_keys_names }}'
+
+# Looked at, never read: the keypair task below uses only whether each directory exists.
+- name: Look at each key's directory before its keypair
+  ansible.builtin.stat:
+    path: '{{ tunnel_keys_root }}/{{ item }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  loop: '{{ tunnel_keys_names }}'
+  loop_control:
+    label: '{{ item }}'
+  register: tunnel_keys_dir_stats
+  check_mode: false
+
+# Reached in a check run on a fresh host only: the directories above are not made there.
+- name: Say that the tunnel keys would be made once their directories are
+  ansible.builtin.debug:
+    msg: The tunnel keys would be made on this host.
+  changed_when: true
+  when: tunnel_keys_dir_stats.results | rejectattr('stat.exists') | list | length > 0
+
+# Made on this host, once. An existing key is never replaced (regenerate: never). No task reads
+# either half. The module's output is kept out of the log by no_log.
+- name: Make each tunnel key's pair on this host, once
+  community.crypto.openssh_keypair:
+    path: '{{ tunnel_keys_root }}/{{ item.item }}/id_ed25519'
+    type: ed25519
+    comment: 'ops1-tunnel-{{ item.item }}'
+    owner: root
+    group: root
+    mode: '0600'
+    regenerate: never
+  loop: '{{ tunnel_keys_dir_stats.results }}'
+  loop_control:
+    label: '{{ item.item }}'
+  when: item.stat.exists
+  no_log: true
+  diff: false

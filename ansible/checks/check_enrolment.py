@@ -87,6 +87,14 @@ EDGE_STACK_ACME_EMAIL_KEY = "edge_stack_acme_email"
 # text whose shape the role holds (edge_entry_key_pattern), so only the type is read here. Both are
 # required on edget, where the file ships the switch false.
 EDGE_ENTRY_SWITCH_KEY = "edge_entry_enabled"
+# mx1's three switches: the sites key on, the collector off until its own preconditions hold, and
+# the delivery report mailboxes on.
+MX1_SITES_SWITCH_KEY = "mail_reconcilers_sites_key_enabled"
+MX1_COLLECTOR_SWITCH_KEY = "mail_reconcilers_collector_enabled"
+MX1_RETURN_PATH_SWITCH_KEY = "mail_reconcilers_return_path_enabled"
+MX1_SWITCH_KEYS = frozenset(
+    (MX1_SITES_SWITCH_KEY, MX1_COLLECTOR_SWITCH_KEY, MX1_RETURN_PATH_SWITCH_KEY)
+)
 EDGE_ENTRY_KEY_KEY = "edge_entry_key"
 APPS_IMAGE_KEY = "control_plane_db_apps_image"
 # See check_enrolment.comments.md, block 4.
@@ -151,6 +159,23 @@ MAIL_COLLECTOR_KEYS = (
     | MAIL_COLLECTOR_PORT_KEYS
     | frozenset((MAIL_COLLECTOR_HOSTS_KEY, MAIL_COLLECTOR_SECURE_KEY))
 )
+# The address the client also listens on so a container on ops1 can reach the forward. Public text,
+# and optional: without it the forward stays on loopback. The role holds it to one private IPv4
+# address.
+BROKER_TUNNEL_CONTAINER_BIND_KEY = "broker_tunnel_client_container_bind_address"
+# The digest of the site image a new trial starts on, public. Text only: the demo lifecycle role
+# holds the shape (sha256 and 64 hex), and its timer stays off while the value is absent or empty.
+DEMO_LIFECYCLE_IMAGE_DIGEST_KEY = "demo_lifecycle_image_digest"
+# The storage gateway's admin origin and the public CA certificate its certificate chains to, for
+# the provisioning_controller_host role. Both are public text, and optional: a file without them
+# leaves the role's empty defaults, which keep the gateway off. The role holds their shapes and
+# that both are set or neither.
+PROVISIONING_CONTROLLER_OPTIONAL_TEXT_KEYS = frozenset(
+    (
+        "provisioning_controller_host_storage_gateway_url",
+        "provisioning_controller_host_storage_gateway_ca_certificate",
+    )
+)
 # The health_collector_host role's one input: the estate's tenant hosts and their private
 # addresses, a list. It is optional, since an empty list is the role's inert default. The role holds
 # what a name and an address may be (its argument_specs and vars), so only that it is a list is read
@@ -182,12 +207,15 @@ DEMO_LIFECYCLE_BROKER_URL_KEY = "demo_lifecycle_broker_url"
 _BASE_OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
     "ops1": frozenset(
         (
+            DEMO_LIFECYCLE_IMAGE_DIGEST_KEY,
+            BROKER_TUNNEL_CONTAINER_BIND_KEY,
             CONTROL_PLANE_BACKUP_TIMER_KEY,
             CONTROL_PLANE_IMAGE_KEY,
             CONTROL_PLANE_PROVISIONING_KEY,
             HEALTH_COLLECTOR_HOSTS_KEY,
         )
     )
+    | PROVISIONING_CONTROLLER_OPTIONAL_TEXT_KEYS
     | RING_CONTROLLER_OPTIONAL_TEXT_KEYS
     | MAIL_COLLECTOR_KEYS
     | SPOOL_OPS1_KEYS,
@@ -232,13 +260,18 @@ PROVISIONING_CONTROLLER_TEXT_KEYS = frozenset(
 # The broker tunnel's public values: demo1's address and host key for ops1's client, and the
 # public half of ops1's key for demo1. Each is text, empty until it has been read off the host.
 BROKER_TUNNEL_CLIENT_KEYS = frozenset(
-    ("broker_tunnel_client_demo1_address", "broker_tunnel_client_demo1_host_key")
+    (
+        "broker_tunnel_client_demo1_address",
+        "broker_tunnel_client_demo1_host_key",
+        BROKER_TUNNEL_CONTAINER_BIND_KEY,
+    )
 )
 BROKER_TUNNEL_ACCOUNT_KEYS = frozenset(("demo1_build_tunnel_ops1_public_key",))
 _BASE_OWNER_KEYS = {
     "appt1": SPOOL_APPT1_KEYS,
     "demo1": BROKER_TUNNEL_ACCOUNT_KEYS,
     "edge1": CI_LOGIN_VARS | SWEEGO_RECEIVER_PORT_KEYS | frozenset((EDGE_STACK_ACME_EMAIL_KEY,)),
+    "mx1": MX1_SWITCH_KEYS,
     "edget": frozenset(
         (
             EDGE_STACK_FIRST_IMAGE_KEY,
@@ -263,10 +296,16 @@ _BASE_OWNER_KEYS = {
     | RING_CONTROLLER_TEXT_KEYS
     | RING_CONTROLLER_OPTIONAL_TEXT_KEYS
     | PROVISIONING_CONTROLLER_TEXT_KEYS
+    | PROVISIONING_CONTROLLER_OPTIONAL_TEXT_KEYS
     | BROKER_TUNNEL_CLIENT_KEYS
     | MAIL_COLLECTOR_KEYS
     | frozenset(
-        (HEALTH_COLLECTOR_HOSTS_KEY, DEMO_LIFECYCLE_BROKER_URL_KEY, IDENTITY_HOSTNAMES_KEY)
+        (
+            HEALTH_COLLECTOR_HOSTS_KEY,
+            DEMO_LIFECYCLE_BROKER_URL_KEY,
+            DEMO_LIFECYCLE_IMAGE_DIGEST_KEY,
+            IDENTITY_HOSTNAMES_KEY,
+        )
     ),
 }
 OWNER_VARS_KEYS = {
@@ -1210,6 +1249,9 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
         problems.append(f"{EDGE_STACK_SWITCH_KEY} must be a bool")
     if EDGE_ENTRY_SWITCH_KEY in doc and not isinstance(doc[EDGE_ENTRY_SWITCH_KEY], bool):
         problems.append(f"{EDGE_ENTRY_SWITCH_KEY} must be a bool")
+    for key in sorted(MX1_SWITCH_KEYS & set(doc)):
+        if not isinstance(doc[key], bool):
+            problems.append(f"{key} must be a bool")
     if EDGE_ENTRY_KEY_KEY in doc and not isinstance(doc[EDGE_ENTRY_KEY_KEY], str):
         problems.append(f"{EDGE_ENTRY_KEY_KEY} must be text")
     if CONTROL_PLANE_PROVISIONING_KEY in doc and not isinstance(
@@ -1222,6 +1264,7 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
             RING_CONTROLLER_TEXT_KEYS
             | RING_CONTROLLER_OPTIONAL_TEXT_KEYS
             | PROVISIONING_CONTROLLER_TEXT_KEYS
+            | PROVISIONING_CONTROLLER_OPTIONAL_TEXT_KEYS
             | BROKER_TUNNEL_CLIENT_KEYS
             | BROKER_TUNNEL_ACCOUNT_KEYS
             | frozenset((TENANTS_PATHS_MICROS1_HOST_KEY_KEY,))
@@ -1240,6 +1283,10 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
         doc[DEMO_LIFECYCLE_BROKER_URL_KEY], str
     ):
         problems.append(f"{DEMO_LIFECYCLE_BROKER_URL_KEY} must be text")
+    if DEMO_LIFECYCLE_IMAGE_DIGEST_KEY in doc and not isinstance(
+        doc[DEMO_LIFECYCLE_IMAGE_DIGEST_KEY], str
+    ):
+        problems.append(f"{DEMO_LIFECYCLE_IMAGE_DIGEST_KEY} must be text")
     problems.extend(_mail_collector_problems(doc))
     problems.extend(_age_identity_problems(doc))
     if HEALTH_COLLECTOR_HOSTS_KEY in doc and not isinstance(doc[HEALTH_COLLECTOR_HOSTS_KEY], list):

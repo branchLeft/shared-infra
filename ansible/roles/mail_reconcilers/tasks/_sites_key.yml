@@ -1,0 +1,29 @@
+---
+# The sites_key switch, run by a plain apply when mail_reconcilers_sites_key_enabled is set (see
+# main.yml, which carries the condition). It makes the sending domain for the sites host and its
+# one DKIM key, by running the placed sending-domain program. The program creates the key inside
+# Stalwart and prints only the public half, so the record to publish is the only output. A
+# second run makes no second key and reports no change.
+
+- name: Check the install directory and the credential files before sites_key
+  ansible.builtin.import_tasks: _preconditions.yml
+
+- name: Run the sending domain program for the sites domain
+  ansible.builtin.command:
+    argv:
+      - '{{ mail_reconcilers_install_dir }}/{{ mail_reconcilers_sites_key_program }}'
+      - '{{ mail_reconcilers_sites_key_domain }}'
+      - --selector
+      - '{{ mail_reconcilers_sites_key_selector }}'
+      - --dkim-only
+      - --json
+  environment: '{{ mail_reconcilers_program_environment }}'
+  register: mail_reconcilers_run
+  changed_when: 'mail_reconcilers_run.rc == 0 and mail_reconcilers_run.stdout is search(''"changed": true'')'
+  failed_when: false
+  no_log: true
+  when: not ansible_check_mode
+
+- name: Check the sites_key answer and print the one DNS line
+  ansible.builtin.import_tasks: _sites_key_answer.yml
+  when: not ansible_check_mode

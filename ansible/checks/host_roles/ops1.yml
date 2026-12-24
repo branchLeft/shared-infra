@@ -27,4 +27,5 @@
 - provisioning_controller_host
 - tenants_paths
 - health_collector_host
+- tunnel_keys
 - broker_tunnel_client

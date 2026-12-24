@@ -6,6 +6,8 @@ See test_control_plane_stack.md.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import pathlib
 import re
 import sys
@@ -23,6 +25,7 @@ COMPOSE = HETZNER / "control-plane" / "stack" / "compose.yml"
 SITES = REPOSITORY / "sites.ts"
 PG_HBA = HETZNER / "control-plane" / "stack" / "postgres" / "pg_hba.conf"
 INIT_OVERLAY = HETZNER / "control-plane" / "stack" / "compose.init.yml"
+PLACEMENT = COMPOSE.parent / "placement" / "estate.json"
 UNIT = HETZNER / "provision" / "branchleft-compose@.service"
 FIXTURE = HETZNER / "provision" / "fixtures" / "stack-keys-quoted-env-file.yml"
 
@@ -550,6 +553,37 @@ class ControlPlaneStackTests(unittest.TestCase):
         ports = published_ports(service_blocks(compose_text())["zitadel"])
         self.assertIn("127.0.0.1:8300:8080", ports)
         self.assertIn(f"{OPS1_PRIVATE_IP}:8300:8080", ports)
+
+    def test_the_console_reads_placement_settings_it_accepts(self):
+        """The console stops at start on a file it refuses, so the file is held to its rules here.
+
+        A new site starts on the image our own test site runs, and its media goes to a bucket that is declared.
+        """
+        settings = json.loads(PLACEMENT.read_text(encoding="utf-8"))
+        self.assertEqual(set(settings), {"hosts", "perHostLimit", "mediaBucket", "imageDigest", "mediaMode"})
+        self.assertEqual(settings["hosts"], ["app-t1"])
+        self.assertIs(type(settings["perHostLimit"]), int)
+        self.assertIn(settings["perHostLimit"], range(2, 1000), "our own test site holds one place")
+        self.assertEqual(settings["mediaMode"], "gateway")
+        buckets = (REPOSITORY / "hetzner/mediaBuckets.ts").read_text(encoding="utf-8")
+        declared = re.search(r"SHARED_BUCKET_NAMES = \[(.*?)\]", buckets, re.DOTALL)
+        assert declared, "hetzner/mediaBuckets.ts no longer lists SHARED_BUCKET_NAMES"
+        self.assertIn(settings["mediaBucket"], re.findall(r"'([^']+)'", declared.group(1)))
+        register = REPOSITORY / "ansible/roles/provisioning_controller_host/files/register.json"
+        entries = json.loads(register.read_text(encoding="utf-8"))["entries"]
+        self.assertEqual([entry["imageDigest"] for entry in entries], [settings["imageDigest"]])
+        self.assertRegex(settings["imageDigest"], r"\Asha256:[0-9a-f]{64}\Z")
+
+    def test_a_changed_placement_file_recreates_the_console(self):
+        """Compose recreates a service only when its configuration changes, so the file's checksum is part of it."""
+        console = yaml.safe_load(compose_text())["services"]["console"]
+        self.assertIn("./placement:/run/placement:ro", console["volumes"])
+        self.assertEqual(console["environment"]["CONSOLE_PLACEMENT_FILE"], f"/run/placement/{PLACEMENT.name}")
+        self.assertEqual(
+            console["environment"]["CONSOLE_PLACEMENT_SHA256"],
+            hashlib.sha256(PLACEMENT.read_bytes()).hexdigest(),
+            "placement/estate.json changed: write this checksum in compose.yml",
+        )
 
     def test_the_database_mounts_the_hba_directory_and_selects_the_file_in_it_at_start(self):
         # A directory, not the single file: a delivered file replaces the old one by rename,

@@ -1,0 +1,79 @@
+---
+# The delivery report mailboxes switch in check mode (a plan): it reads mx1 with the program's
+# --read-only flag and names each change a real run would make, under a fixed name, since the log of
+# a plan shows only the names of changed tasks. It writes nothing. A plan that did not read says so
+# under its own name; it never looks clean.
+
+- name: Hold whether the placed program is the repository's, and the credential file is in place
+  ansible.builtin.import_tasks: _plan_program_ready.yml
+  vars:
+    plan_program: '{{ mail_reconcilers_return_path_program }}'
+
+# check_mode false: the program reads mx1 and writes nothing, so its answer is read in check mode.
+- name: Read the delivery report plan from the program, which writes nothing
+  ansible.builtin.command:
+    argv:
+      - '{{ mail_reconcilers_install_dir }}/{{ mail_reconcilers_return_path_program }}'
+      - --return-path-only
+      - --read-only
+  environment: '{{ mail_reconcilers_program_environment }}'
+  register: mail_reconcilers_run
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  no_log: true
+  when: mail_reconcilers_plan_ready
+
+# Named for a plan: one address would be made by a real run.
+- name: A delivery report mailbox is not made yet
+  ansible.builtin.command:
+    argv: [/bin/true]
+  environment: '{{ mail_reconcilers_program_environment }}'
+  changed_when: true
+  failed_when: false
+  check_mode: false
+  no_log: true
+  when: mail_reconcilers_plan_ready and mail_reconcilers_run.rc == 0 and mail_reconcilers_run.stdout is search('"would-create"')
+
+# Named for a plan: a domain is absent. Named whatever the sites_key switch says; in a plan where it
+# makes that domain, the debug line below says it is expected, but the name still shows.
+- name: A delivery report mailbox waits for its domain
+  ansible.builtin.command:
+    argv: [/bin/true]
+  environment: '{{ mail_reconcilers_program_environment }}'
+  changed_when: true
+  failed_when: false
+  check_mode: false
+  no_log: true
+  when: >-
+    mail_reconcilers_plan_ready and mail_reconcilers_run.rc == 0
+    and mail_reconcilers_run.stdout is search('"domain-absent"')
+
+- name: Say that the sites domain is expected, when the sites_key switch makes it in the same apply
+  ansible.builtin.debug:
+    msg: 'delivery report mailboxes: the sites domain is absent now; the sites_key switch makes it in this same apply, before this switch runs.'
+  when: >-
+    mail_reconcilers_plan_ready and mail_reconcilers_run.rc == 0
+    and mail_reconcilers_run.stdout is search('"domain-absent"') and mail_reconcilers_sites_key_enabled
+
+# Named for a plan that did not read: the program or the credential file is not in place, or the API was
+# not reached. The plan does not fail on an unreachable API, since an apply may be what brings it up.
+- name: The delivery report mailboxes could not be read
+  ansible.builtin.command:
+    argv: [/bin/true]
+  environment: '{{ mail_reconcilers_program_environment }}'
+  changed_when: true
+  failed_when: false
+  check_mode: false
+  no_log: true
+  when: (not mail_reconcilers_plan_ready) or mail_reconcilers_run.rc == 1
+
+# Any other answer is not one the plan understands, so the plan fails, and its output is withheld.
+- name: Refuse a delivery report plan answer that the plan does not understand
+  ansible.builtin.fail:
+    msg: 'REFUSED: the delivery report plan was refused or did not get an answer it understands (exit {{ mail_reconcilers_run.rc }}). Its output is withheld.'
+  when: >-
+    mail_reconcilers_plan_ready and not (mail_reconcilers_run.rc == 1
+    or (mail_reconcilers_run.rc == 0 and mail_reconcilers_run.stdout is match('(?s)\\s*\\{.*\\}\\s*\\Z')
+    and (mail_reconcilers_run.stdout | from_json).keys() | sort | list == mail_reconcilers_return_path_addresses | sort | list
+    and (mail_reconcilers_run.stdout | from_json).values() | reject('in', ['present', 'would-create', 'domain-absent']) | list | length == 0))

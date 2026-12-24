@@ -1293,13 +1293,13 @@ tests:
   # SNDSAccessLinkExpiringSoon: the only alert in this group that fires BEFORE
   # an outage. 26 days since the link was first seen is past the 25-day
   # threshold, leaving four days to rotate before Microsoft starts answering
-  # 404.
-  - interval: 1h
+  # 404. The first-seen time is negative because the test clock starts at 0.
+  - interval: 1m
     input_series:
       - series: 'snds_access_link_first_seen_timestamp_seconds'
-        values: '0x624'
+        values: '-2245800x10'
     alert_rule_test:
-      - eval_time: 624h
+      - eval_time: 10m
         alertname: SNDSAccessLinkExpiringSoon
         exp_alerts:
           - exp_labels:
@@ -1314,12 +1314,12 @@ tests:
   # 24 days is inside the threshold -- a link rotated three weeks ago must not
   # page. Without this case the comparison could be inverted or the threshold
   # set to zero and the firing case above would still pass.
-  - interval: 1h
+  - interval: 1m
     input_series:
       - series: 'snds_access_link_first_seen_timestamp_seconds'
-        values: '0x576'
+        values: '-2073000x10'
     alert_rule_test:
-      - eval_time: 576h
+      - eval_time: 10m
         alertname: SNDSAccessLinkExpiringSoon
         exp_alerts: []
 
@@ -2176,6 +2176,44 @@ tests:
       - expr: ALERTS{alertname="ScannerVerdictChannelFailing", alertstate="firing"}
         eval_time: 25m
         exp_samples: []
+
+  # The tenant metrics reader. TenantMetricsReaderStopped: app1's heartbeat advances every
+  # sample, so it is never older than ten minutes; app2's is frozen at 0, so it is stale from
+  # 600s and fires at 15m; app3 is frozen but not expected up, so it stays silent. A host with
+  # no heartbeat series raises nothing. TenantMetricsFileRefused: tenant-a is refused for the
+  # whole run and fires once its 15m `for` is met (silent at 14m); tenant-b is ok and silent;
+  # tenant-c is refused on a host not expected up and silent.
+  - interval: 30s
+    input_series:
+      - series: 'branchleft_tenant_metrics_reader_run_timestamp_seconds{job="node", instance="10.20.1.30:9100", host="app1", expected_up="true"}'
+        values: '0+30x60'
+      - series: 'branchleft_tenant_metrics_reader_run_timestamp_seconds{job="node", instance="10.20.1.31:9100", host="app2", expected_up="true"}'
+        values: '0x60'
+      - series: 'branchleft_tenant_metrics_reader_run_timestamp_seconds{job="node", instance="10.20.1.32:9100", host="app3", expected_up="false"}'
+        values: '0x60'
+      - series: 'branchleft_tenant_metrics_file_state{job="node", instance="10.20.1.30:9100", host="app1", expected_up="true", tenant="tenant-a", state="refused"}'
+        values: '1x60'
+      - series: 'branchleft_tenant_metrics_file_state{job="node", instance="10.20.1.30:9100", host="app1", expected_up="true", tenant="tenant-b", state="ok"}'
+        values: '1x60'
+      - series: 'branchleft_tenant_metrics_file_state{job="node", instance="10.20.1.31:9100", host="app2", expected_up="false", tenant="tenant-c", state="refused"}'
+        values: '1x60'
+    promql_expr_test:
+      - expr: ALERTS{alertname="TenantMetricsReaderStopped", alertstate="firing"}
+        eval_time: 5m
+        exp_samples: []
+      - expr: ALERTS{alertname="TenantMetricsReaderStopped", alertstate="firing"}
+        eval_time: 15m
+        exp_samples:
+          - labels: 'ALERTS{alertname="TenantMetricsReaderStopped", alertstate="firing", severity="warning", job="node", instance="10.20.1.31:9100", host="app2", expected_up="true"}'
+            value: 1
+      - expr: ALERTS{alertname="TenantMetricsFileRefused", alertstate="firing"}
+        eval_time: 14m
+        exp_samples: []
+      - expr: ALERTS{alertname="TenantMetricsFileRefused", alertstate="firing"}
+        eval_time: 16m
+        exp_samples:
+          - labels: 'ALERTS{alertname="TenantMetricsFileRefused", alertstate="firing", severity="warning", job="node", instance="10.20.1.30:9100", host="app1", expected_up="true", tenant="tenant-a", state="refused"}'
+            value: 1
 
   # No scanner series at all, only the host's own `up`: the group raises
   # nothing. A host that never exported, or an adapter with export off, is
@@ -3311,6 +3349,101 @@ tests:
     promql_expr_test:
       - expr: ALERTS{alertname="BinlogPullStale", alertstate="firing"}
         eval_time: 120m
+        exp_samples: []
+
+  # TenantImageBehind and TenantImageMetricAbsent. The slot gauge is written on each app host and the
+  # newest-image gauge is scraped from the state/tenant-image branch; both series are fed at a 2m
+  # spacing, inside the five-minute lookback. Checked through ALERTS, so the prose is not pinned here.
+  #
+  # A slot pinned to an old digest while the newest attested digest is another: pending from the start,
+  # firing from 48h.
+  - interval: 2m
+    input_series:
+      - series: 'branchleft_slot_image_info{job="node", host="app1", stack="site-a", digest="sha256:old"}'
+        values: '1x1800'
+      - series: 'ghost_platform_tenant_image_info{job="tenant_image", host="github", digest="sha256:new"}'
+        values: '1x1800'
+    promql_expr_test:
+      - expr: ALERTS{alertname="TenantImageBehind", alertstate="pending"}
+        eval_time: 47h
+        exp_samples:
+          - labels: 'ALERTS{alertname="TenantImageBehind", alertstate="pending", severity="warning", stack="site-a"}'
+            value: 1
+      - expr: ALERTS{alertname="TenantImageBehind", alertstate="firing"}
+        eval_time: 47h
+        exp_samples: []
+      - expr: ALERTS{alertname="TenantImageBehind", alertstate="firing"}
+        eval_time: 49h
+        exp_samples:
+          - labels: 'ALERTS{alertname="TenantImageBehind", alertstate="firing", severity="warning", stack="site-a"}'
+            value: 1
+      - expr: ALERTS{alertname="TenantImageMetricAbsent", alertstate="firing"}
+        eval_time: 49h
+        exp_samples: []
+
+  # Every slot on the newest digest: silent for the whole window, and both gauges present so the absent
+  # alert is silent too.
+  - interval: 2m
+    input_series:
+      - series: 'branchleft_slot_image_info{job="node", host="app1", stack="site-a", digest="sha256:new"}'
+        values: '1x1800'
+      - series: 'ghost_platform_tenant_image_info{job="tenant_image", host="github", digest="sha256:new"}'
+        values: '1x1800'
+    alert_rule_test:
+      - eval_time: 59h
+        alertname: TenantImageBehind
+        exp_alerts: []
+      - eval_time: 59h
+        alertname: TenantImageMetricAbsent
+        exp_alerts: []
+
+  # The owner blog is exempt: a blog slot on an old digest never fires, while another stack on an old
+  # digest in the same window does. This is the test that the exemption covers exactly one stack.
+  - interval: 2m
+    input_series:
+      - series: 'branchleft_slot_image_info{job="node", host="app1", stack="blog", digest="sha256:old"}'
+        values: '1x1800'
+      - series: 'branchleft_slot_image_info{job="node", host="app1", stack="site-b", digest="sha256:old"}'
+        values: '1x1800'
+      - series: 'ghost_platform_tenant_image_info{job="tenant_image", host="github", digest="sha256:new"}'
+        values: '1x1800'
+    promql_expr_test:
+      - expr: ALERTS{alertname="TenantImageBehind", alertstate="firing"}
+        eval_time: 59h
+        exp_samples:
+          - labels: 'ALERTS{alertname="TenantImageBehind", alertstate="firing", severity="warning", stack="site-b"}'
+            value: 1
+
+  # The slot gauge is absent: TenantImageMetricAbsent fires after its 30m, and TenantImageBehind has no
+  # slot series to report on, so it stays silent.
+  - interval: 2m
+    input_series:
+      - series: 'ghost_platform_tenant_image_info{job="tenant_image", host="github", digest="sha256:new"}'
+        values: '1x1800'
+    promql_expr_test:
+      - expr: ALERTS{alertname="TenantImageMetricAbsent", alertstate="firing"}
+        eval_time: 1h
+        exp_samples:
+          - labels: 'ALERTS{alertname="TenantImageMetricAbsent", alertstate="firing", severity="warning"}'
+            value: 1
+      - expr: ALERTS{alertname="TenantImageBehind"}
+        eval_time: 1h
+        exp_samples: []
+
+  # The newest-image gauge is absent: TenantImageMetricAbsent fires, and TenantImageBehind stays silent
+  # even though a slot is on a digest that is not the newest. The `and on()` half is what keeps it quiet.
+  - interval: 2m
+    input_series:
+      - series: 'branchleft_slot_image_info{job="node", host="app1", stack="site-a", digest="sha256:old"}'
+        values: '1x1800'
+    promql_expr_test:
+      - expr: ALERTS{alertname="TenantImageMetricAbsent", alertstate="firing"}
+        eval_time: 1h
+        exp_samples:
+          - labels: 'ALERTS{alertname="TenantImageMetricAbsent", alertstate="firing", severity="warning"}'
+            value: 1
+      - expr: ALERTS{alertname="TenantImageBehind"}
+        eval_time: 59h
         exp_samples: []
 
   # ReleaseWatcherStale: the watcher runs every six

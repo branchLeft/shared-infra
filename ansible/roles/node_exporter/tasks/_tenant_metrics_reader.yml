@@ -1,0 +1,44 @@
+---
+# The tenant metrics reader: a root timer that copies each paying tenant's scanner metrics file
+# into the textfile directory the exporter reads. The directory is made on every host, so the
+# exporter's fourth flag never names a missing directory. A host with no Docker has no tenant
+# volumes; the reader then writes its heartbeat and no series, and does not fail.
+- name: Create the tenant metrics textfile directory the exporter reads
+  ansible.builtin.file:
+    path: '{{ node_exporter_tenant_metrics_textfile_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install the tenant metrics reader program
+  ansible.builtin.copy:
+    src: branchleft_tenant_metrics_reader.py
+    dest: '{{ node_exporter_tenant_metrics_reader_bin }}'
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install the tenant metrics reader service and timer
+  ansible.builtin.copy:
+    src: '{{ item }}'
+    dest: '{{ node_exporter_tenant_metrics_reader_unit_dir }}/{{ item }}'
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - branchleft-tenant-metrics-reader.service
+    - branchleft-tenant-metrics-reader.timer
+  notify: Reload systemd manager
+
+# Check mode writes no unit file on a fresh host, so the timer is enabled and started only in a
+# real run (ANS-10): systemd cannot enable a unit it does not yet have.
+- name: Load the new units before the timer is enabled
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start the tenant metrics reader timer
+  ansible.builtin.systemd_service:
+    name: branchleft-tenant-metrics-reader.timer
+    enabled: true
+    state: started
+  when: not ansible_check_mode
