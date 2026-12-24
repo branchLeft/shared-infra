@@ -2641,7 +2641,7 @@ NEW_FIELDS: dict[str, tuple[str, ...]] = {
         *SLOT_FIELDS,
     ),
     "containers": ("docker_server_major",),
-    "image-digests": ("image_1_revision", "image_2_revision"),
+    "image-digests": ("image_1_revision", "image_2_revision", "demo_edge_image"),
     "etc-branchleft": (
         "tenant_scrape_up_db_t1",
         "tenant_scrape_up_app_t1",
@@ -10612,3 +10612,83 @@ class TenantScrapeUpTests(unittest.TestCase):
             for word in look.TENANT_SCRAPE_WORDS:
                 self.assertIsNotNone(pattern.fullmatch(word))
             self.assertIsNone(pattern.fullmatch("200"))
+
+
+EDGE_REF = f"branchleft-demo-edge@sha256:{'e' * 64}"
+EDGE_OTHER = f"branchleft-demo-edge@sha256:{'f' * 64}"
+
+
+def _edge_word(
+    code: int, text: str, reference: str = EDGE_REF, recorder: Recorder | None = None
+) -> tuple[str, str]:
+    """The printed `demo_edge_image` word and the whole output, with the reference pinned for a test."""
+
+    def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+        if recorder is not None:
+            recorder(argv, timeout)
+        if tuple(argv[1:3]) == ("image", "inspect") and argv[-1] == EDGE_REF:
+            return code, text
+        return hostile_runner(argv, timeout)
+
+    with mock.patch.object(look, "DEMO_EDGE_IMAGE", reference):
+        text_out = _look("image-digests", runner=runner)
+    return dict(allowed_lines("image-digests", text_out))["demo_edge_image"], text_out
+
+
+class DemoEdgeImageWordTests(unittest.TestCase):
+    """`demo_edge_image`: one word, from the role's own check asked of Docker; never `absent` on a
+    failure, and never the reference itself."""
+
+    def test_present_when_docker_lists_the_pinned_reference(self) -> None:
+        word, _ = _edge_word(0, json.dumps([EDGE_REF]) + "\n")
+        self.assertEqual(word, "present")
+
+    def test_absent_when_docker_lists_only_another_digest(self) -> None:
+        word, _ = _edge_word(0, json.dumps([EDGE_OTHER]) + "\n")
+        self.assertEqual(word, "absent")
+
+    def test_absent_when_docker_says_no_such_image(self) -> None:
+        word, _ = _edge_word(1, f"Error: No such image: {EDGE_REF}\n")
+        self.assertEqual(word, "absent")
+
+    def test_a_docker_failure_is_unknown_never_absent(self) -> None:
+        for text in ("", "Cannot connect to the Docker daemon. Is the docker daemon running?\n"):
+            word, _ = _edge_word(1, text)
+            self.assertEqual(word, "unknown")
+
+    def test_a_time_out_or_a_missing_program_is_unknown(self) -> None:
+        for code in (124, 127):
+            word, _ = _edge_word(code, "")
+            self.assertEqual(word, "unknown")
+
+    def test_an_answer_the_check_cannot_read_is_unknown(self) -> None:
+        for text in ("not json\n", "null\n", '{"a": 1}\n', "[1, 2]\n"):
+            word, _ = _edge_word(0, text)
+            self.assertEqual(word, "unknown")
+
+    def test_no_pin_is_unknown_and_asks_docker_nothing(self) -> None:
+        recorder = Recorder()
+        word, _ = _edge_word(0, "", reference="", recorder=recorder)
+        self.assertEqual(word, "unknown")
+        asked = [call for call in recorder.calls if "{{json .RepoDigests}}" in call]
+        self.assertEqual(asked, [])
+
+    def test_docker_is_asked_with_the_roles_exact_command_and_reference(self) -> None:
+        recorder = Recorder()
+        _edge_word(0, json.dumps([EDGE_REF]) + "\n", recorder=recorder)
+        self.assertIn(
+            (look.DOCKER, "image", "inspect", "--format", "{{json .RepoDigests}}", EDGE_REF),
+            recorder.calls,
+        )
+
+    def test_the_reference_is_never_printed(self) -> None:
+        _, text_out = _edge_word(0, json.dumps([EDGE_REF]) + "\n")
+        self.assertNotIn(EDGE_REF, text_out)
+        self.assertNotIn("branchleft-demo-edge", text_out)
+        self.assertEqual(text_out.count("demo_edge_image: "), 1)
+        self.assertNotIn("demo_gate_image", text_out)
+
+    def test_the_constant_is_the_roles_pin(self) -> None:
+        role = Path(__file__).resolve().parents[1] / "roles" / "demo1_edge" / "defaults" / "main.yml"
+        pin = yaml.safe_load(role.read_text())["demo1_edge_image"]
+        self.assertEqual(look.DEMO_EDGE_IMAGE, pin)

@@ -863,6 +863,12 @@ class EachImage:
 
 
 @dataclass(frozen=True)
+class DemoEdgeImage:
+    """The demo edge image the role pins, asked of Docker with the role's exact reference
+    (`DEMO_EDGE_IMAGE`). Its answer is one word: `present`, `absent` or `unknown`."""
+
+
+@dataclass(frozen=True)
 class Fact:
     """One named read of `FACT_FILES`: its files are fixed there; the text is never printed."""
 
@@ -998,6 +1004,7 @@ class TenantScrapeUp:
 
 Step = (
     CaddyConfig
+    | DemoEdgeImage
     | EdgeUpstreams
     | UptimeSamples
     | SpoolQueue
@@ -1682,6 +1689,14 @@ def _tenant_journal(unit: str) -> tuple[str, ...]:
 IMAGE_LS_ARGV: Final = (DOCKER, "image", "ls", "--digests", "--no-trunc", "--format", IMAGE_FORMAT)
 DOCKER_VERSION_ARGV: Final = (DOCKER, "version", "--format", VERSION_FORMAT)
 
+# The demo edge image the role pins: `demo1_edge_image` in ansible/roles/demo1_edge/defaults/main.yml.
+# This program runs on the host and cannot read that repository file, so the pin is held here as a
+# constant, and a test holds it equal to the role's pin. Empty while the role's pin is empty: then
+# nothing is asked of Docker and the word is `unknown`. Only `present`, `absent` or `unknown` is
+# printed; the reference itself is never printed.
+DEMO_EDGE_IMAGE: Final = ""
+DEMO_EDGE_PIN: Final = re.compile(r"[a-z][a-z0-9-]*@sha256:[0-9a-f]{64}")
+
 
 JOURNAL_MAX_LINES: Final = 500
 # The one wider read: the ssh unit's accepted logins alone. The filter is the exact word below (no
@@ -1796,6 +1811,7 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     "image-digests": (
         Run(IMAGE_LS_ARGV),
         EachImage(IMAGE_REVISION_FORMAT),
+        DemoEdgeImage(),
         *(Pin(path) for path in PIN_FILES),
         *(RegistryConfig(path) for path in REGISTRY_CONFIG_PATHS),
     ),
@@ -2052,6 +2068,11 @@ def assert_read_only(step: Step) -> None:
             _assert_command(argv)
         return
     elif isinstance(step, EdgeUpstreams | UptimeSamples | EdgeCertAsk | TenantScrapeUp):
+        return
+    elif isinstance(step, DemoEdgeImage):
+        # The reference is a constant; when set it must be a name@sha256 pin, as the role's is.
+        if DEMO_EDGE_IMAGE and not DEMO_EDGE_PIN.fullmatch(DEMO_EDGE_IMAGE):
+            raise NotReadOnly("demo-edge-image-not-a-pin")
         return
     else:
         _assert_command(step.argv)
@@ -3392,6 +3413,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "image_#_id": _SHA256,
             "image_#_revision": _REVISION,
             "images_revision_exit": _INT,
+            "demo_edge_image": _enum("present", "absent", "unknown"),
         },
         _IMAGE_PIN_SCHEMA,
         _REGISTRY_SCHEMA,
@@ -4760,6 +4782,29 @@ def _each_container_rootfs(runner: Runner) -> Raw:
     return Raw(0, tuple(lines))
 
 
+def _demo_edge_image(runner: Runner) -> Raw:
+    """One word for the demo edge image: `present` or `absent` by the role's own check (the exact
+    reference is among the image's repository digests), asked of Docker with the role's exact
+    command. `unknown` when no reference is pinned, when Docker fails or times out, or when the answer
+    is not in a shape the check reads. A failure is never `absent`. Nothing is printed but the word."""
+    reference = DEMO_EDGE_IMAGE
+    if not reference:
+        return Raw(0, ("unknown",))
+    argv = (DOCKER, "image", "inspect", "--format", "{{json .RepoDigests}}", reference)
+    code, text = runner(argv, STEP_SECONDS)
+    if code == 0:
+        try:
+            digests = json.loads(text)
+        except json.JSONDecodeError:
+            return Raw(0, ("unknown",))
+        if not isinstance(digests, list) or not all(isinstance(item, str) for item in digests):
+            return Raw(0, ("unknown",))
+        return Raw(0, ("present" if reference in digests else "absent",))
+    if code == 1 and "No such image" in text:
+        return Raw(0, ("absent",))
+    return Raw(0, ("unknown",))
+
+
 def _each_image(fmt: str, runner: Runner) -> Raw:
     """One line per row of the image listing, in its order: that image's revision label text."""
     code, listing = runner(IMAGE_LS_ARGV, STEP_SECONDS)
@@ -5170,6 +5215,8 @@ def run_step(step: Step, runner: Runner, files: Files) -> Raw:
         return _named_containers(step.format, runner)
     if isinstance(step, EachImage):
         return _each_image(step.format, runner)
+    if isinstance(step, DemoEdgeImage):
+        return _demo_edge_image(runner)
     if isinstance(step, Fact):
         return files.fact(step.name)
     if isinstance(step, Tail):
@@ -5911,10 +5958,11 @@ def fmt_image_digests(out: Out, results: Sequence[Raw]) -> None:
     """Per image, by position: its digest, id and revision label. Never a repository or tag. Then
     each demo image pin's digest and whether that image is on the host, and the size of root's
     docker client configuration."""
-    listing, revisions, *rest = results
+    listing, revisions, edge, *rest = results
     pins, registry = rest[: len(PIN_FILES)], rest[len(PIN_FILES) :]
     _exit(out, "images_exit", listing)
     _exit(out, "images_revision_exit", revisions)
+    out.put("demo_edge_image", edge.lines[0] if edge.lines else "unknown")
     rows = [line.split("\t") for line in listing.lines if line.strip()]
     _image_pins(out, pins, rows if listing.code == 0 else None)
     for raw in registry:
