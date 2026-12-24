@@ -227,15 +227,20 @@ On, the role makes:
 - `picture-reader.service`, a unit that runs the gateway's own image digest with `env -i` and
   `node dist/reader/main.js`, under a `sh` wrapper that sets `umask 007`, so the socket is
   group-writable and no one else can use it;
-- the two child numbers `storage_gateway_reader_child_uids` (61201 and 61202). The role reads them
+- the two child numbers `storage_gateway_reader_child_uids` (60201 and 60202, below systemd's DynamicUser range from 61184 up, which no unit of this repository uses). The role reads them
   with `getent` and refuses to run when either is taken by an account or a group, or when they are
   not two distinct numbers above zero. No account is made for them.
 
-**Two users inside the reader.** The parent is root inside its container (`--user 0:0`) with
-`--cap-drop ALL` and three capabilities back: SETUID, SETGID and KILL. Each child that reads a
-picture runs as one of the two child numbers, with the same group, and holds no capability and no
-right to the folder. The reader is given the two numbers in `PICTURE_READER_CHILD_UIDS`, and it
-refuses to start when either is 0 or they are equal.
+**Two users inside the reader.** The parent is root inside its container, in the reader's own group
+(`--user 0:<reader gid>`), with `--cap-drop ALL` and three capabilities back: SETUID, SETGID and KILL.
+It makes the socket under `umask 007`, so the socket takes the reader's group at mode 0770, and the
+gateway, which is in that group through `--group-add`, can enter the folder and connect. Each child
+that reads a picture runs as one of the two child numbers, with the same group, and holds no
+capability and no right to the folder. The reader is given the two numbers in
+`PICTURE_READER_CHILD_UIDS`, and it refuses to start when either is 0 or they are equal.
+
+**Restart.** The reader has no start limit (`StartLimitIntervalSec=0`), and `Restart=always` with
+`RestartSec=15`: it comes back every 15 seconds for good, and each picture meanwhile is refused.
 
 The container has `--network none`, a read-only root, `--log-driver none`, `no-new-privileges`, no
 `--env` or `--env-file`, a single read-write mount (its folder), and `--no-healthcheck`. It has no
@@ -265,12 +270,14 @@ folder is not mounted into the gateway by this role; that is a later change.
 **Memory, written down.** One child that reads a picture reached 705 MiB when measured. Two run at
 once: 2 x 705 = 1410 MiB. The reader's own Node process is about 50 MiB (estimated). The parent holds
 the file bodies: two being read and four waiting, 64 MiB each, 384 MiB (the queued files alone are
-256 MiB). The sum is about 1844 MiB, and the container's limit is 1920 MiB (`--memory`, with swap held
-to the same figure). On the 4 GB host that leaves 2176 MiB for the gateway (which the contract bounds at 384 MiB; its
-unit sets no limit of its own) and the system. When the reader reaches its limit, the
-kernel kills a child inside the reader's own limit, and that child's file is refused as unreadable.
-The reader's processes carry an out-of-memory score of 1000 and the gateway's -500, so under host-wide
-pressure the reader gives way first.
+256 MiB). The sum is about 1844 MiB, and the reader's limit is 1920 MiB (`--memory`, with swap held to
+the same figure). The gateway's limit is 768 MiB (`storage_gateway_memory_mib`, 256 MiB of judged
+bytes, 32 uploads of 4 MiB, and the program itself), set in its unit whatever the check. The safety
+service is 256 MiB. Together 1920 + 768 + 256 = 2944 of the 4096 MiB host. All of these are
+calculated, not measured, and the gateway's unit is not yet on any host. When the reader reaches its
+limit, the kernel kills a child inside the reader's own limit, and that child's file is refused as
+unreadable. The reader's processes carry an out-of-memory score of 1000 and the gateway's -500, so
+under host-wide pressure the reader gives way first.
 
 **Health.** The probe asks the reader's `GET /healthz` over its socket each minute, and writes
 `branchleft_storage_gateway_picture_reader_up` (1 or 0). The line is written only while the

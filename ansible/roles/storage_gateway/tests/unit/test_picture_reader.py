@@ -9,6 +9,7 @@ socket served by this file, not a stand-in.
 import copy
 import http.server
 import json
+import re
 import shutil
 import socket
 import socketserver
@@ -43,7 +44,9 @@ ROLE_README = ROLE / "README.md"
 GATEWAY_UID = str(inputs()["storage_gateway_uid"])
 READER_GID = "995"
 # The two child users the parent starts, one per place (contract: "Two users inside the reader").
-CHILD_UIDS = "61201,61202"
+CHILD_UIDS = "60201,60202"
+# systemd gives DynamicUser the range from this number up; the children must sit below it.
+DYNAMIC_USER_FLOOR = 61184
 # The gateway's picture names, recorded from its own reader: services/storage-gateway/src/config.ts,
 # ENV.pictureCheck, ENV.localAnswerSocket and ENV.pictureReaderSocket. The timeout and the deadline
 # are optional and are not required with the check on.
@@ -60,6 +63,8 @@ READING_FILES = 2  # files read at once, each a body held by the parent
 QUEUED_FILES = 4  # files waiting, each a body held by the parent
 PICTURE_CHILDREN = 2  # children at once
 HOST_MIB = 4096
+GATEWAY_MIB = 768  # the gateway unit's own limit
+SAFETY_MIB = 256  # the safety service's limit, as the coordinator gave it
 CLAUSE = (
     "storage_gateway_picture_reader_enabled | bool or not (storage_gateway_picture_check | bool)"
 )
@@ -122,8 +127,8 @@ def reader_findings(text: str) -> list[str]:
         found.append("the parent does not hold exactly SETUID, SETGID and KILL")
     if "no-new-privileges" not in command:
         found.append("the reader does not set no-new-privileges")
-    if _values(words, "--user") != ["0:0"]:
-        found.append("the parent does not run as root inside its container")
+    if _values(words, "--user") != [f"0:{READER_GID}"]:
+        found.append("the parent is not root inside, in the reader's group")
     if _values(words, "--log-driver") != ["none"]:
         found.append("the reader's log is not off (--log-driver none)")
     limits = _values(words, "--memory")
@@ -145,10 +150,11 @@ def reader_findings(text: str) -> list[str]:
             if "storage-gateway" in line:
                 found.append("the reader's unit names the gateway's unit")
     unit = unit_section(text, "Unit")
-    if "StartLimitIntervalSec=600" not in unit or "StartLimitBurst=5" not in unit:
-        found.append("the start limits are not in the [Unit] section")
-    if "StartLimitIntervalSec=600" in unit_section(text, "Service"):
-        found.append("the start limits are in the [Service] section")
+    service = unit_section(text, "Service")
+    if "StartLimitIntervalSec=0" not in unit:
+        found.append("a start limit can stop the reader for good")
+    if "Restart=always" not in service or "RestartSec=15" not in service:
+        found.append("the reader is not always restarted, 15 seconds apart")
     if f"RequiresMountsFor={socket_dir}" not in unit:
         found.append("the reader does not require the mount of its socket's folder")
     if f"ExecStartPre=-/usr/bin/find {socket_dir} -mindepth 1 -delete" not in text:
@@ -192,10 +198,10 @@ class ReaderUnitTest(unittest.TestCase):
                 "--volume /etc/branchleft/storage-gateway-keys:/keys:ro --read-only",
                 1,
             ),
-            "the parent not root": text.replace(
-                "--user 0:0", f"--user {READER_GID}:{READER_GID}", 1
+            "the parent in the root group": text.replace("--user 0:995", "--user 0:0", 1),
+            "the gateway's user": text.replace(
+                "--user 0:995", f"--user {GATEWAY_UID}:{READER_GID}", 1
             ),
-            "the gateway's user": text.replace("--user 0:0", f"--user {GATEWAY_UID}:0", 1),
             "a logged reader": text.replace("--log-driver none ", "", 1),
             "swap beyond the limit": text.replace("--memory-swap 1920m", "--memory-swap -1", 1),
             "a bind to the gateway": text.replace(
@@ -203,9 +209,10 @@ class ReaderUnitTest(unittest.TestCase):
             ),
             "the environment not cleared": text.replace("/usr/bin/env -i ", "/usr/bin/env ", 1),
             "no child users": text.replace(f"PICTURE_READER_CHILD_UIDS={CHILD_UIDS} ", "", 1),
-            "start limits in the service": text.replace("StartLimitBurst=5\n", "", 1).replace(
-                "[Service]\n", "[Service]\nStartLimitBurst=5\n", 1
+            "a start limit": text.replace(
+                "StartLimitIntervalSec=0", "StartLimitIntervalSec=600", 1
             ),
+            "restart only on failure": text.replace("Restart=always", "Restart=on-failure", 1),
             "no folder mount": text.replace("RequiresMountsFor=/run/picture-reader\n", "", 1),
             "no emptying at start": text.replace(
                 "ExecStartPre=-/usr/bin/find /run/picture-reader -mindepth 1 -delete\n", "", 1
@@ -218,7 +225,7 @@ class ReaderUnitTest(unittest.TestCase):
 
     def test_the_parent_holds_only_three_capabilities_and_is_root_inside(self) -> None:
         words = exec_start(reader_unit()).split()
-        self.assertEqual(_values(words, "--user"), ["0:0"])
+        self.assertEqual(_values(words, "--user"), ["0:995"])
         self.assertEqual(_values(words, "--cap-add"), ["SETUID", "SETGID", "KILL"])
 
     def test_the_child_users_are_two_numbers_that_the_reader_is_given(self) -> None:
@@ -227,7 +234,7 @@ class ReaderUnitTest(unittest.TestCase):
         values = cast("list[int]", uids)
         self.assertEqual(len(values), PICTURE_CHILDREN)
         self.assertEqual(len(set(values)), PICTURE_CHILDREN)
-        self.assertTrue(all(60000 <= v <= 65000 for v in values), values)
+        self.assertTrue(all(60000 <= v < DYNAMIC_USER_FLOOR for v in values), values)
         self.assertEqual(",".join(str(v) for v in values), CHILD_UIDS)
 
     def test_the_child_numbers_are_reserved_by_the_role_before_anything_changes(self) -> None:
@@ -258,12 +265,17 @@ class ReaderUnitTest(unittest.TestCase):
             + (READING_FILES + QUEUED_FILES) * FILE_CAP_MIB
         )
         self.assertEqual(total, 1844)
+        everything = limit_mib + GATEWAY_MIB + SAFETY_MIB
+        self.assertEqual(everything, 2944)
+        self.assertLessEqual(everything, HOST_MIB)
         self.assertGreaterEqual(limit_mib, total)
         self.assertLessEqual(limit_mib, HOST_MIB // 2)
 
     def test_the_written_sum_in_vars_is_the_sum_the_test_computes(self) -> None:
         text = (ROLE / "vars" / "main.yml").read_text(encoding="utf-8")
         self.assertIn("sum: about 1844 MiB", text)
+        self.assertIn("together 2944 of 4096 MiB", text)
+        self.assertIn("calculated, not measured", text)
         self.assertIn(f"limit is {role_vars()['storage_gateway_reader_memory_mib']} MiB", text)
 
     def test_the_memory_limit_in_the_unit_is_the_one_in_the_vars(self) -> None:
@@ -275,6 +287,60 @@ class ReaderUnitTest(unittest.TestCase):
             if line.startswith(("Requires=", "Wants=", "After=", "BindsTo=", "PartOf=")):
                 self.assertNotIn("storage-gateway", line)
                 self.assertNotIn("picture-reader", line)
+
+
+def socket_access_findings(reader: str, gateway: str, mount: str) -> list[str]:
+    """Return what keeps the gateway from entering the folder or opening the socket; [] when sound.
+
+    The parent makes the socket, so it takes the parent's group (its --user gid) and the umask in
+    the reader's own command. The gateway reaches the socket through the groups it is given.
+    """
+    found: list[str] = []
+    user = _values(exec_start(reader).split(), "--user")
+    if len(user) != 1 or ":" not in user[0]:
+        return ["the parent has no single user and group"]
+    parent_gid = user[0].split(":")[1]
+    if parent_gid not in _values(exec_start(gateway).split(), "--group-add"):
+        found.append("the gateway is not in the group the socket is made with")
+    options = (
+        next(line for line in unit_section(mount, "Mount") if line.startswith("Options="))
+        .removeprefix("Options=")
+        .split(",")
+    )
+    folder_gid = next(o.split("=", 1)[1] for o in options if o.startswith("gid="))
+    folder_mode = int(next(o.split("=", 1)[1] for o in options if o.startswith("mode=")), 8)
+    if folder_gid != parent_gid:
+        found.append("the folder's group is not the parent's group, so the socket's group is wrong")
+    if folder_mode & 0o050 != 0o050:
+        found.append("the gateway cannot enter the folder")
+    umask_match = re.search(r"umask (\d{3})", exec_start(reader))
+    if umask_match is None:
+        return [*found, "the reader sets no umask"]
+    socket_mode = 0o777 & ~int(umask_match.group(1), 8)
+    if not socket_mode & 0o020:
+        found.append("the socket is not writable by its group, so the gateway cannot connect")
+    return found
+
+
+class SocketAccessTest(unittest.TestCase):
+    """The gateway reaches the socket through its group: folder, socket and unit agree."""
+
+    def test_the_shipped_units_let_the_gateway_connect(self) -> None:
+        findings = socket_access_findings(reader_unit(), gateway_unit(picture=True), mount_unit())
+        self.assertEqual(findings, [])
+
+    def test_a_parent_in_the_root_group_is_found(self) -> None:
+        sabotaged = reader_unit().replace("--user 0:995", "--user 0:0", 1)
+        self.assertTrue(socket_access_findings(sabotaged, gateway_unit(picture=True), mount_unit()))
+
+
+class GatewayMemoryTest(unittest.TestCase):
+    """The gateway has a memory limit of its own, so its share of the sum is a bound."""
+
+    def test_the_gateway_unit_has_its_own_memory_limit(self) -> None:
+        for picture in (False, True):
+            with self.subTest(picture=picture):
+                self.assertIn("--memory 768m --memory-swap 768m", gateway_unit(picture=picture))
 
 
 class SocketFolderTest(unittest.TestCase):
