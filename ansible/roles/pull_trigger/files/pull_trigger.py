@@ -316,16 +316,16 @@ LOOK_MAX_ISSUE: Final = 99_999_999
 LOOK_UNIT_STATES: Final = frozenset(
     {"active", "inactive", "failed", "activating", "deactivating", "reloading", "maintenance"}
 )
-# The public key files an ssh_public_key fact may read: exactly these exact paths, no glob and no
+# The public key files an ssh_public_key fact may read: exactly these paths, no glob and no
 # directory. One is the provisioning controller's public key, which shared-infra delivers (mode
 # 0444). Another is the public half of ops1's broker tunnel key, which ops1 makes on the host.
 # Another is the host's own ed25519 host key, `.pub` only, which is how the delivery's strictly
 # checked connection brings a host's key into the plan log so it can be committed to
-# ansible/tools/look_known_hosts. The last two are the public halves of the keys the mail spool's
-# path accounts on app-t1 and demo1 accept. All are public by design, not secrets, and a private
-# key's path is never on this list; a file beside one of these paths is not readable either.
-# Adding a path is a change to this program, reviewed by the owner. Only the key type and the key
-# of the first line are printed; the comment is dropped.
+# ansible/tools/look_known_hosts. The last two are the public halves of the keys ops1 makes for
+# the mail spool's path accounts on app-t1 and demo1. All are public by design, not secrets, and
+# a private key's path is never on this list; a file beside one of these paths is not readable
+# either. Adding a path is a change to this program, reviewed by the owner. Only the key type and
+# the key of the first line are printed; the comment is dropped.
 LOOK_SSH_PUBLIC_KEY_PATHS: Final = frozenset(
     {
         # The public half of a tunnel key made on ops1, for a tunnel to a private host.
