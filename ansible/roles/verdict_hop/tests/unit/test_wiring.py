@@ -47,7 +47,7 @@ class WiringTests(unittest.TestCase):
         for name in ("hop.yml", "_volumes.yml"):
             inc = _includes(TENANT_TASKS / name)
             self.assertEqual(len(inc), 1, f"{name} includes the role once")
-            self.assertEqual(inc[0]["name"], "../roles/verdict_hop")
+            self.assertEqual(inc[0]["name"], "verdict_hop")
             self.assertEqual(inc[0]["_task"]["vars"]["verdict_hop_uids"], "{{ tenant_onboarding_hop_uids }}")
 
     def test_no_caller_copies_the_gid_or_the_volume_name(self) -> None:

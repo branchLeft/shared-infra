@@ -550,6 +550,7 @@ class NoGithubFetchTest(unittest.TestCase):
                 "pull_trigger",
                 "host_inputs",
                 "broker_deploy",
+                "verdict_hop",
                 "demo1_build",
                 "demo1_egress_spool",
                 "demo1_gate",

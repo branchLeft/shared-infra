@@ -87,6 +87,6 @@
 
 - name: Make the claimed slot's hop directory
   ansible.builtin.include_role:
-    name: ../roles/verdict_hop
+    name: verdict_hop
   vars:
     verdict_hop_uids: '{{ tenant_onboarding_hop_uids }}'

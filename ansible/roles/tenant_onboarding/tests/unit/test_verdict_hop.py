@@ -138,7 +138,7 @@ class ImportAndTagTests(unittest.TestCase):
     def test_the_guarded_step_imports_the_slot_directory_task(self) -> None:
         volumes = _tasks(TASKS / "_volumes.yml")
         includes = [t["ansible.builtin.include_role"]["name"] for t in volumes if "ansible.builtin.include_role" in t]
-        self.assertIn("../roles/verdict_hop", includes)
+        self.assertIn("verdict_hop", includes)
 
     def test_the_guarded_step_sets_the_claimed_uid_as_its_only_slot(self) -> None:
         volumes = _tasks(TASKS / "_volumes.yml")
