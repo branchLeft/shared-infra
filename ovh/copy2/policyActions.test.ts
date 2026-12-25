@@ -67,12 +67,27 @@ const usersOf = (file: string): Settings['users'] => {
   return stack.config['branchleft-ovh-copy2:users'] as Settings['users'];
 };
 
+/** OVHcloud documents `s3:*` too. Only the throwaway bucket the probe must empty may use it. */
+const EVERY_ACTION = 's3:*';
+
 describe.each(['Pulumi.probe.yaml', 'Pulumi.copy2.yaml'])('the policies in %s', (file) => {
   it('ask only for actions OVHcloud lists as supported', () => {
     const actions = usersOf(file).flatMap((user) =>
       (user.statements ?? []).flatMap((statement) => statement.actions)
     );
     expect(actions.length).toBeGreaterThan(0);
-    expect(actions.filter((action) => !SUPPORTED_ACTIONS.includes(action))).toEqual([]);
+    const named = actions.filter((action) => action !== EVERY_ACTION);
+    expect(named.filter((action) => !SUPPORTED_ACTIONS.includes(action))).toEqual([]);
   });
+});
+
+it('gives every action to the probe user on bucket A, and to nothing else', () => {
+  const holders = ['Pulumi.probe.yaml', 'Pulumi.copy2.yaml'].flatMap((file) =>
+    usersOf(file).flatMap((user) =>
+      (user.statements ?? [])
+        .filter((statement) => statement.actions.includes(EVERY_ACTION))
+        .map((statement) => ({ user: user.name, buckets: statement.buckets }))
+    )
+  );
+  expect(holders).toEqual([{ user: 'zz-probe-rw', buckets: ['zz-probe-a'] }]);
 });
