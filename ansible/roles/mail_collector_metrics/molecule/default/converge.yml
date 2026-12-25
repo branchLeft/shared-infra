@@ -25,15 +25,35 @@
             quiet: true
             fail_msg: The role failed on the switch for a reason other than the switch.
 
-    # The switch on: the timer is enabled and started, so the reader runs on its timer.
-    - name: Apply the role with the switch on
-      ansible.builtin.include_role:
-        name: branchleft.mail_collector_metrics
-      vars:
-        mail_collector_metrics_enabled: true
+    # The idempotence run must converge to one state, so the switch is turned on and proved here
+    # and skipped on that second run. Check mode changes nothing, so there is no timer to prove.
+    - name: Prove the switch on enables and starts the timer
+      when: not ansible_check_mode
+      tags: [molecule-idempotence-notest]
+      block:
+        - name: Apply the role with the switch on
+          ansible.builtin.include_role:
+            name: branchleft.mail_collector_metrics
+          vars:
+            mail_collector_metrics_enabled: true
 
-    # The switch off, the owner's default: the timer is held off and the textfile a reading
-    # left is removed. prepare.yml places a stale textfile, so this run must remove it.
+        - name: Ask systemd for the timer with the switch on
+          ansible.builtin.systemd_service:
+            name: branchleft-mail-collector-metrics.timer
+          register: mail_collector_metrics_converge_timer
+          changed_when: false
+
+        - name: Assert the timer is installed, enabled and running
+          ansible.builtin.assert:
+            that:
+              - mail_collector_metrics_converge_timer.status.LoadState == 'loaded'
+              - mail_collector_metrics_converge_timer.status.UnitFileState == 'enabled'
+              - mail_collector_metrics_converge_timer.status.ActiveState == 'active'
+            quiet: true
+            fail_msg: The metrics timer is not installed and on with the switch on.
+
+    # The switch off, the owner's default, and the state every later step meets: the timer is
+    # disabled and stopped, and the textfile prepare.yml placed is removed.
     - name: Apply the role with the switch off, the default
       ansible.builtin.include_role:
         name: branchleft.mail_collector_metrics
