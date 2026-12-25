@@ -1,0 +1,39 @@
+---
+- name: Converge
+  hosts: all
+  gather_facts: false
+  tasks:
+    # The switch is read as a boolean and refused otherwise, before anything changes. The
+    # string 'yes' is not a boolean, so the role must stop with its message and place nothing.
+    - name: Prove a switch that is not a boolean is refused
+      when: not ansible_check_mode
+      block:
+        - name: Apply the role with a string in place of the switch
+          ansible.builtin.include_role:
+            name: branchleft.mail_collector_metrics
+          vars:
+            mail_collector_metrics_enabled: 'yes'
+
+        - name: Fail if the non-boolean switch was accepted
+          ansible.builtin.fail:
+            msg: The role accepted a switch that is not a boolean.
+      rescue:
+        - name: Assert the refusal was the switch
+          ansible.builtin.assert:
+            that:
+              - "'must be true or false' in (ansible_failed_result | string)"
+            quiet: true
+            fail_msg: The role failed on the switch for a reason other than the switch.
+
+    # The switch on: the timer is enabled and started, so the reader runs on its timer.
+    - name: Apply the role with the switch on
+      ansible.builtin.include_role:
+        name: branchleft.mail_collector_metrics
+      vars:
+        mail_collector_metrics_enabled: true
+
+    # The switch off, the owner's default: the timer is held off and the textfile a reading
+    # left is removed. prepare.yml places a stale textfile, so this run must remove it.
+    - name: Apply the role with the switch off, the default
+      ansible.builtin.include_role:
+        name: branchleft.mail_collector_metrics
