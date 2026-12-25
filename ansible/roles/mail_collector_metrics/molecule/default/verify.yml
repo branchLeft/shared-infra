@@ -82,3 +82,37 @@
           - not mail_collector_metrics_verify_output.stat.exists
         quiet: true
         fail_msg: A stale textfile was left while the switch is off.
+
+    # The reader's real read path, as far as a scenario host allows: with no such container it must
+    # fail closed. It writes its failed reading to a scratch file, never to the textfile above.
+    - name: Run the reader against a container that is not there
+      ansible.builtin.command:
+        argv:
+          - '{{ mail_collector_metrics_program }}'
+          - --container
+          - branchleft-molecule-no-such-container
+          - --output
+          - /run/branchleft-mail-collector-verify.prom
+      register: mail_collector_metrics_verify_read
+      changed_when: false
+      failed_when: false
+
+    - name: Read the scratch reading the reader wrote
+      ansible.builtin.slurp:
+        src: /run/branchleft-mail-collector-verify.prom
+      register: mail_collector_metrics_verify_scratch
+
+    - name: Assert the reader fails closed when the container is not there
+      ansible.builtin.assert:
+        that:
+          - mail_collector_metrics_verify_read.rc == 1
+          - "'not running' in mail_collector_metrics_verify_read.stderr"
+          - "'branchleft_mail_collector_reader_ok 0' in (mail_collector_metrics_verify_scratch.content | b64decode)"
+          - "'mail_collector_sweego_account_cap_reached ' not in (mail_collector_metrics_verify_scratch.content | b64decode)"
+        quiet: true
+        fail_msg: The reader did not fail closed when the collector's container was not there.
+
+    - name: Remove the scratch reading
+      ansible.builtin.file:
+        path: /run/branchleft-mail-collector-verify.prom
+        state: absent
