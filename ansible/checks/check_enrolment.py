@@ -200,6 +200,9 @@ SPOOL_APPT1_KEYS = frozenset((SPOOL_SWITCH_KEY,)) | SPOOL_TEXT_KEYS
 SPOOL_PATHS_HOSTS_KEY = "spool_paths_hosts"
 SPOOL_PATHS_ALIAS_KEY = "spool_paths_alias_block"
 SPOOL_OPS1_KEYS = frozenset((SPOOL_PATHS_HOSTS_KEY, SPOOL_PATHS_ALIAS_KEY))
+# The owner's switch for the identity reconciler in ops1's apply. A bool the control_plane role
+# reads; absent keeps the reconciler off (the role's default). Optional.
+IDENTITY_SWITCH_KEY = "control_plane_identity_enabled"
 # The address the demo lifecycle worker reaches the demo broker on, through the broker_tunnel_client
 # forward. Text only: the demo lifecycle role holds the shape (a private IPv4 http URL), so only the
 # type is read here.
@@ -213,6 +216,7 @@ _BASE_OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
             CONTROL_PLANE_IMAGE_KEY,
             CONTROL_PLANE_PROVISIONING_KEY,
             HEALTH_COLLECTOR_HOSTS_KEY,
+            IDENTITY_SWITCH_KEY,
         )
     )
     | PROVISIONING_CONTROLLER_OPTIONAL_TEXT_KEYS
@@ -297,6 +301,7 @@ _BASE_OWNER_KEYS = {
             DEMO_LIFECYCLE_BROKER_URL_KEY,
             DEMO_LIFECYCLE_IMAGE_DIGEST_KEY,
             IDENTITY_HOSTNAMES_KEY,
+            IDENTITY_SWITCH_KEY,
         )
     ),
 }
@@ -1280,6 +1285,8 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
         problems.append(f"{DEMO_LIFECYCLE_IMAGE_DIGEST_KEY} must be text")
     problems.extend(_mail_collector_problems(doc))
     problems.extend(_age_identity_problems(doc))
+    if IDENTITY_SWITCH_KEY in doc and not isinstance(doc[IDENTITY_SWITCH_KEY], bool):
+        problems.append(f"{IDENTITY_SWITCH_KEY} must be a bool")
     if HEALTH_COLLECTOR_HOSTS_KEY in doc and not isinstance(doc[HEALTH_COLLECTOR_HOSTS_KEY], list):
         problems.append(f"{HEALTH_COLLECTOR_HOSTS_KEY} must be a list")
     if IDENTITY_HOSTNAMES_KEY in doc:
