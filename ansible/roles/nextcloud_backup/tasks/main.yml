@@ -1,0 +1,75 @@
+---
+# The timer switches are the only inputs. The argument spec coerces a wrong type rather
+# than rejecting it, so the first task rejects it.
+- name: Refuse a timer switch that is not a boolean
+  ansible.builtin.assert:
+    that:
+      - nextcloud_backup_timer_enabled is boolean
+      - nextcloud_backup_timer_may_disable is boolean
+    fail_msg: >-
+      nextcloud_backup refused its input (rule: types): both timer switches must be true or false.
+    quiet: true
+
+- name: Refuse a source that is not pinned to a full commit and a sha256
+  ansible.builtin.assert:
+    that:
+      - nextcloud_backup_source_sha is match('^[0-9a-f]{40}$')
+      - nextcloud_backup_source_sha256 is match('^[0-9a-f]{64}$')
+    fail_msg: >-
+      nextcloud_backup refused its source: the commit needs 40 lowercase hex characters and
+      the sha256 needs 64.
+    quiet: true
+
+- name: Create the directory the program is installed into
+  ansible.builtin.file:
+    path: '{{ nextcloud_backup_program_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+# Downloaded at the pinned commit and held to its sha256: a file that differs from the
+# pin fails the download, and the previous program stays. Root owns it, so nothing that
+# is not root can rewrite what the timer runs.
+- name: Download the program and hold it to its checksum
+  ansible.builtin.get_url:
+    url: '{{ nextcloud_backup_source_url }}'
+    dest: '{{ nextcloud_backup_program_path }}'
+    checksum: 'sha256:{{ nextcloud_backup_source_sha256 }}'
+    owner: root
+    group: root
+    mode: '0755'
+  diff: false
+
+- name: Install the service and the timer units
+  ansible.builtin.copy:
+    src: '{{ item }}'
+    dest: '{{ nextcloud_backup_unit_dir }}/{{ item }}'
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - '{{ nextcloud_backup_service_unit }}'
+    - '{{ nextcloud_backup_timer_unit }}'
+  notify: Reload systemd manager
+
+- name: Load queued unit changes before the timer is handled
+  ansible.builtin.meta: flush_handlers
+
+# Check mode writes no unit, so on a fresh host there is nothing for systemd to enable.
+- name: Read back the timer unit file
+  ansible.builtin.stat:
+    path: '{{ nextcloud_backup_unit_dir }}/{{ nextcloud_backup_timer_unit }}'
+    get_checksum: false
+  register: nextcloud_backup_timer_stat
+
+# A timer the host already has on is left alone unless nextcloud_backup_timer_may_disable
+# is true: with the defaults this task does nothing.
+- name: Hold the nightly timer to the state the variable asks for
+  ansible.builtin.systemd_service:
+    name: '{{ nextcloud_backup_timer_unit }}'
+    enabled: '{{ nextcloud_backup_timer_enabled | bool }}'
+    state: "{{ 'started' if nextcloud_backup_timer_enabled | bool else 'stopped' }}"
+  when:
+    - nextcloud_backup_timer_stat.stat.exists
+    - nextcloud_backup_timer_enabled | bool or nextcloud_backup_timer_may_disable | bool

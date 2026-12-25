@@ -13,6 +13,7 @@
 - control_plane
 - status_page
 - nextcloud_stack
+- nextcloud_backup
 - backup_worker
 - tenant_backup_enrol
 - backup_restore
