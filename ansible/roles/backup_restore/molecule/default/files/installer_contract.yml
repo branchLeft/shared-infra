@@ -14,7 +14,7 @@
 # role's lists and pins together, and let the scenario compare them. Nothing
 # here is fetched at test time, so the scenario cannot see an installer that
 # changed after this commit; that is the README's named limit.
-installer_contract_commit: 7ae09ce9a3c7792699f3c90ee297274ca1e35319
+installer_contract_commit: bf9cbc33ec2f9fdea24739069943016e0d5dcf04
 
 # The sha256 of each program the role stages and the installers' own files; the
 # role's pin for each (backup_worker_release_files) must equal it.
