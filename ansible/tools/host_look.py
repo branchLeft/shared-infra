@@ -205,6 +205,8 @@ UNITS: Final[tuple[str, ...]] = (
     "branchleft-sweego-drain-rule.service",
     "branchleft-tenant-metrics-reader.service",
     "branchleft-tenant-metrics-reader.timer",
+    "branchleft-mail-collector-metrics.service",
+    "branchleft-mail-collector-metrics.timer",
     "branchleft-tenant-scrape.service",
     "content-safety.service",
     "mail-collector.service",
