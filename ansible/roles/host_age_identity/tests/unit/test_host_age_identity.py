@@ -1101,11 +1101,41 @@ class SealedMetricTests(unittest.TestCase):
             "isdir",
             "not",
             "islnk",
-            "pw_name == 'root'",
+            "== 'root'",
         ):
             self.assertIn(condition, when)
-        note = self._named(self._tasks(), "Say the sealed-value metric was not written")
+        note = self._named(self._tasks(), "Say the sealed-value metric was not written:")
         self.assertIn("ansible.builtin.debug", note)
+
+    def _metric_block(self) -> dict[str, object]:
+        top = cast(list[dict[str, object]], load(ROLE / "tasks" / "_sealed.yml"))
+        inner = cast(list[dict[str, object]], next(t for t in top if "block" in t)["block"])
+        found = [t for t in inner if "block" in t and "metric" in str(t.get("name", ""))]
+        self.assertEqual(len(found), 1)
+        return found[0]
+
+    def test_a_metric_that_cannot_be_written_never_stops_the_delivery(self) -> None:
+        # Without a rescue of its own, a full disk would reach the role's rescue, which removes the
+        # status file and stops the play, although every value was installed.
+        block = self._metric_block()
+        inner = [str(t.get("name")) for t in cast(list[dict[str, object]], block["block"])]
+        self.assertTrue(any("Look at the exporter's folder" in name for name in inner))
+        self.assertTrue(any("Write the sealed-value metric" in name for name in inner))
+        rescue = cast(list[dict[str, object]], block["rescue"])
+        self.assertEqual([list(t)[1] for t in rescue], ["ansible.builtin.debug"])
+        removal = self._named(self._main(), "Remove the sealed-value metric when no sealed value")
+        self.assertIs(removal["failed_when"], False)
+
+    def test_the_metric_is_never_a_change_to_report(self) -> None:
+        # On a fresh server the folder comes later in the first run, so the second run writes the file
+        # for the first time. A second run must report no change.
+        write = self._named(self._tasks(), "Write the sealed-value metric")
+        self.assertIs(write["changed_when"], False)
+
+    def test_an_owner_without_a_name_does_not_break_the_folder_check(self) -> None:
+        for part in ("Write the sealed-value metric", "Say the sealed-value metric was not written:"):
+            task = self._named(self._tasks(), part)
+            self.assertIn("pw_name | default('')", str(task["when"]), part)
 
     def test_no_task_of_the_role_makes_the_exporter_folder(self) -> None:
         for tasks in role_task_files():

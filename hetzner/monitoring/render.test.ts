@@ -818,11 +818,11 @@ describe('the rendered alert rules', () => {
     expect(block).toContain(
       'summary: "{{ $labels.host }} refused the sealed value {{ $labels.name }}."'
     );
-    // The description names the state, the older value that may still be in use, that the delivery went
-    // on, and the two steps the owner or an agent takes.
+    // The description names the state, the older value that may still be in use, that a green
+    // delivery proves nothing, and the two steps the owner or an agent takes.
     expect(block).toContain('{{ $labels.state }}');
     expect(block).toContain('older value');
-    expect(block).toContain('the delivery itself went on');
+    expect(block).toContain('The delivery can be green all the same');
     expect(block).toContain('host-look check host-age-key');
     expect(block).toContain('seal the value again to that server');
   });

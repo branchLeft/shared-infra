@@ -3112,7 +3112,7 @@ tests:
             exp_annotations:
               summary: 'ops1 refused the sealed value e2e-root.'
               description: >-
-                The host refused to open the sealed value e2e-root; its state is wrong-access, so no new value was installed. An older value may still be in use, and the delivery itself went on. Run the host-look check host-age-key on that host, then seal the value again to that server's key, and this clears on the next apply that opens it.
+                The host refused to open the sealed value e2e-root; its state is wrong-access, so no new value was installed. An older value may still be in use. The delivery can be green all the same. Run the host-look check host-age-key on that host, then seal the value again to that server's key, and this clears on the next apply that opens it.
       - eval_time: 25m
         alertname: SealedValueRefused
         exp_alerts: []

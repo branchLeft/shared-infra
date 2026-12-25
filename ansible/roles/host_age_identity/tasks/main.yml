@@ -38,6 +38,7 @@
       ansible.builtin.file:
         path: '{{ host_age_identity_metrics_file }}'
         state: absent
+      failed_when: false
       when:
         - host_age_identity_sealed | length == 0
         - not ansible_check_mode

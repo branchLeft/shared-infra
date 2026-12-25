@@ -301,7 +301,7 @@ after a ship (the prune that follows it) is not hidden by that ship.
 `SealedValueRefused` reads `branchleft_sealed_value_refused`, the textfile gauge the `host_age_identity`
 role writes on each host that holds sealed values: one series per listed value, 1 when the host refused
 to open it and 0 when it opened it. The expression names no server. The `host` and `name` labels name the
-server and the value. It holds for 5m and is a warning that never pages: the delivery itself went on, and an
+server and the value. It holds for 5m and is a warning that never pages: the refusal alone stops nothing, and an
 older value may still be in use. The gauge is written only into the exporter's folder when that folder
 exists, so a host without it shows nothing.
 

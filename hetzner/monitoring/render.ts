@@ -1158,8 +1158,8 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '',
     // A value a host refused to open, written by the host_age_identity Ansible role on each host that
     // holds sealed values: one series per listed value, 1 when refused. One rule for every host, so no
-    // list of servers; the host and the value come from the labels. A warning, never a page: the delivery
-    // itself went on, and an older value may still be in use.
+    // list of servers; the host and the value come from the labels. A warning, never a page: the refusal
+    // alone stops nothing, and an older value may still be in use.
     '      - alert: SealedValueRefused',
     '        expr: >-',
     '          branchleft_sealed_value_refused == 1',
@@ -1170,8 +1170,8 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '          summary: "{{ $labels.host }} refused the sealed value {{ $labels.name }}."',
     '          description: >-',
     '            The host refused to open the sealed value {{ $labels.name }}; its state is',
-    '            {{ $labels.state }}, so no new value was installed. An older value may still be in use,',
-    '            and the delivery itself went on. Run the host-look check host-age-key on that host, then',
+    '            {{ $labels.state }}, so no new value was installed. An older value may still be in use.',
+    '            The delivery can be green all the same. Run the host-look check host-age-key on that host, then',
     "            seal the value again to that server's key, and this clears on the next apply that opens it.",
     '',
     // See render.comments.md, block 39.

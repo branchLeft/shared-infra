@@ -658,8 +658,8 @@ groups:
           summary: "{{ $labels.host }} refused the sealed value {{ $labels.name }}."
           description: >-
             The host refused to open the sealed value {{ $labels.name }}; its state is
-            {{ $labels.state }}, so no new value was installed. An older value may still be in use,
-            and the delivery itself went on. Run the host-look check host-age-key on that host, then
+            {{ $labels.state }}, so no new value was installed. An older value may still be in use.
+            The delivery can be green all the same. Run the host-look check host-age-key on that host, then
             seal the value again to that server's key, and this clears on the next apply that opens it.
 
       - alert: BinlogPullGap
