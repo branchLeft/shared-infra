@@ -13,6 +13,7 @@ import {
   NTFY_PAGER_TOKEN_PLACEHOLDER,
   PAGE_GROUP_INTERVAL,
   PAGE_REGISTER,
+  PAGE_NO_RESOLVE_RECEIVER_NAME,
   PAGE_RECEIVER_NAME,
   findLiveEntriesWithoutPageRule,
   findUnregisteredPageSeverityAlerts,
@@ -630,10 +631,21 @@ describe('the page routes deliver fast and re-page inside the hour', () => {
   it('sends the resolved notice from the page receiver in the whole template', () => {
     const receiver = rendered.slice(
       rendered.indexOf('  - name: ntfy-page\n'),
-      rendered.indexOf('  - name: email\n')
+      rendered.indexOf(`  - name: ${PAGE_NO_RESOLVE_RECEIVER_NAME}\n`)
     );
     expect(receiver).toContain('send_resolved: true');
     expect(receiver).not.toContain('send_resolved: false');
+  });
+
+  it('sends no resolved push for GhostReleaseHeldNew, so the held release pages exactly once', () => {
+    const route = rendered.match(/- alertname = "GhostReleaseHeldNew"\n\s+receiver: (\S+)/);
+    expect(route).not.toBeNull();
+    const receiverName = route![1];
+    expect(receiverName).toBe(PAGE_NO_RESOLVE_RECEIVER_NAME);
+    const start = rendered.indexOf(`  - name: ${receiverName}\n`);
+    const block = rendered.slice(start, rendered.indexOf('\n  - name: ', start + 1));
+    expect(block).toContain('send_resolved: false');
+    expect(block).not.toContain('send_resolved: true');
   });
 
   it('the reader itself sees a fast and a slow node as different, so a pass is not a blind one', () => {
@@ -672,8 +684,10 @@ describe('the amtool routing cases (OBS-3)', () => {
       // GhostReleaseHeldNew is critical by design (the page is the first 45 minutes
       // after a hold, not a page-severity entry), so its case carries that label.
       const severity = name === 'GhostReleaseHeldNew' ? 'critical' : 'page';
+      const receiver =
+        name === 'GhostReleaseHeldNew' ? PAGE_NO_RESOLVE_RECEIVER_NAME : PAGE_RECEIVER_NAME;
       expect(workflow, `no amtool case for ${name}`).toMatch(
-        new RegExp(`route ${PAGE_RECEIVER_NAME} alertname=${name} severity=${severity}`)
+        new RegExp(`route ${receiver} alertname=${name} severity=${severity}`)
       );
     }
   });

@@ -2,6 +2,7 @@ import { APP_HOST_IPS, HOST_IPS, TENANTS_HOST_IPS } from '@branchleft/hetzner-ho
 
 import type { EdgeSite } from '../../siteTypes';
 import {
+  PAGE_NO_RESOLVE_RECEIVER_NAME,
   PAGE_RECEIVER_NAME,
   PAGE_REGISTER,
   holdEdgeBanOwnerStale,
@@ -2073,7 +2074,7 @@ export function renderAlertmanagerTemplate(
     '      repeat_interval: 24h',
     '    - matchers:',
     '        - alertname = "GhostReleaseHeldNew"',
-    `      receiver: ${PAGE_RECEIVER_NAME}`,
+    `      receiver: ${PAGE_NO_RESOLVE_RECEIVER_NAME}`,
     "      group_by: ['alertname', 'version']",
     '      group_wait: 10s',
     '      group_interval: 1m',
@@ -2152,6 +2153,8 @@ export function renderAlertmanagerTemplate(
     '',
     'receivers:',
     renderPageReceiverBlock(),
+    // false: GhostReleaseHeldNew's recovery would be a second page for one hold.
+    renderPageReceiverBlock(PAGE_NO_RESOLVE_RECEIVER_NAME, false),
     '',
     '  - name: email',
     '    email_configs:',
