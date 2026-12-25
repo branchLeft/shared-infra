@@ -6,7 +6,7 @@
 # The image is the one build the unit runs, pinned by digest: the digest the gateway's image
 # workflow printed for a run on main whose scan and attestation both passed. A bump is a change to
 # this line and nothing else, and the owner's merge, as the whole role is.
-storage_gateway_image: ghcr.io/branchleft/priv/storage-gateway@sha256:ce3c89e2fa5771413aca918a6cba7f9a39d17fdb986ec7bfa9cc576d841e6ebd
+storage_gateway_image: ghcr.io/branchleft/priv/storage-gateway@sha256:6468801bc7305ed7a379b83d0fefdcbe60bf3ee19b2c2e92c3d3a64089a810c2
 # The object storage service the gateway forwards to, and the region every tenant's credential
 # scope must name. Public values, held equal to MEDIA_ENDPOINT and MEDIA_LOCATION in
 # hetzner/mediaBuckets.ts by a unit test, so a bucket's location cannot move without this.
