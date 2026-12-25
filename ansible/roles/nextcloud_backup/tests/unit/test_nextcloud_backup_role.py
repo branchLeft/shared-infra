@@ -63,6 +63,25 @@ class NextcloudBackupRoleTest(unittest.TestCase):
         self.assertIsNotNone(re.search(r"nextcloud_backup_timer_unit", tasks))
         self.assertIsNotNone(re.search(r"nextcloud_backup_service_unit", tasks))
 
+    def test_download_waits_for_the_program_directory_so_check_mode_passes(self) -> None:
+        # get_url refuses a destination whose directory is missing; check mode does not
+        # create the directory, so the download must be guarded by a stat of it.
+        loaded = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text(encoding="utf-8"))
+        assert isinstance(loaded, list)
+        names = [str(task.get("name", "")) for task in loaded if isinstance(task, dict)]
+        def module(task: dict) -> str:
+            return next((key for key in task if key.split(".")[-1] in ("get_url", "stat")), "")
+
+        download = next(task for task in loaded if isinstance(task, dict)
+                        and module(task).endswith("get_url"))
+        stat_index = next(i for i, task in enumerate(loaded) if isinstance(task, dict)
+                          and module(task).endswith("stat")
+                          and task[module(task)].get("path") == "{{ nextcloud_backup_program_dir }}")
+        self.assertLess(stat_index, loaded.index(download))
+        guard = str(download.get("when", ""))
+        self.assertIn("nextcloud_backup_program_dir_stat.stat.exists", guard)
+        self.assertTrue(names)
+
 
 if __name__ == "__main__":
     unittest.main()
