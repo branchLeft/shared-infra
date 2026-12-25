@@ -48,6 +48,7 @@
           - backup_restore_one_row.green.status != 0
           - backup_restore_one_row.green.members_short_by_one
           - not backup_restore_one_row.green.success_metric
+          - backup_restore_one_row.green.leftovers | length == 0
         quiet: true
         fail_msg: 'The green pass did not refuse the lost row: {{ backup_restore_one_row.green.output }}'
 

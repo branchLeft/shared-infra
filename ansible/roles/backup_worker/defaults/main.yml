@@ -19,7 +19,7 @@ backup_worker_install_prereqs: true
 # downloaded from this commit, never copied here, and each file is held to the
 # checksum below. Bump the commit and every checksum together: a checksum that
 # does not match the file at the commit fails the download.
-backup_worker_source_sha: 7ae09ce9a3c7792699f3c90ee297274ca1e35319
+backup_worker_source_sha: bf9cbc33ec2f9fdea24739069943016e0d5dcf04
 backup_worker_source_base_url: 'https://raw.githubusercontent.com/branchLeft/ghost-platform/{{ backup_worker_source_sha }}'
 
 # Every file of the release, relative to the release root: what the loop

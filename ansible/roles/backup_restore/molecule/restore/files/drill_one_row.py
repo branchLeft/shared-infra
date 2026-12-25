@@ -71,12 +71,21 @@ class RestoreDrainedModule(Protocol):
     restore_only: RestoreOnly
 
 
+class DrillLocations(Protocol):
+    """The release's DrillConfig, as far as this wrapper reads where a run leaves files."""
+
+    work_dir: pathlib.Path
+    flag_root: pathlib.Path
+
+
 class DrillModule(Protocol):
     """The release's restore_drill module, as this wrapper drives it."""
 
+    CONTAINER_LABEL: str
     bw: BackupWorkerModule
     restore_drained: RestoreDrainedModule
     compare_with_manifest: Callable[[object, object], None]
+    config_from_env: Callable[[Mapping[str, str]], DrillLocations]
 
     def main(self, argv: Sequence[str]) -> int: ...
 
@@ -181,6 +190,31 @@ def short_members_line(output: str) -> bool:
     return int(found.group("backed_up")) - int(found.group("restored")) == 1
 
 
+def leftovers(drill: DrillModule) -> list[str]:
+    """What a finished run left behind: labelled containers, and run-* directories.
+
+    A failed check of docker ps is raised, never read as an empty list (fail closed).
+
+    Raises:
+        RuntimeError: docker ps exits non-zero, so the leftovers are unknown.
+    """
+    listing = subprocess.run(  # noqa: S603 - fixed argv, no shell
+        ["docker", "ps", "-aq", "--filter", f"label={drill.CONTAINER_LABEL}"],  # noqa: S607 - docker is the nested daemon's CLI
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if listing.returncode != 0:
+        msg = f"docker ps failed while checking for leftovers: {listing.stderr.strip()}"
+        raise RuntimeError(msg)
+    found = [f"container {cid}" for cid in listing.stdout.split()]
+    config = drill.config_from_env(os.environ)
+    for root in (config.work_dir, config.flag_root):
+        if root.is_dir():
+            found.extend(f"directory {path}" for path in sorted(root.glob("run-*")))
+    return found
+
+
 def self_test(drill_path: pathlib.Path, argv: Sequence[str]) -> None:
     """Run the red and the green pass once and record both."""
     drill = load_drill(drill_path)
@@ -197,6 +231,7 @@ def self_test(drill_path: pathlib.Path, argv: Sequence[str]) -> None:
             "status": green_status,
             "success_metric": green_success,
             "members_short_by_one": short_members_line(green_out),
+            "leftovers": leftovers(drill),
             "output": green_out[-2000:],
         },
     }
