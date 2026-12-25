@@ -205,7 +205,25 @@
             # existed) is brought up to them first, with the administrator's URL given on standard input;
             # an image without the mode skips it. See _principals.yml.
             - name: Bring the database up to the principals the image's manifest names
-              ansible.builtin.import_tasks: _principals.yml
+              block:
+                - name: Run the principals step's tasks
+                  ansible.builtin.import_tasks: _principals.yml
+              rescue:
+                # A failed principals run may have kept the provisioning API's password file. Left behind, the next
+                # apply sees it, skips delivery and can report success while the API has no login. Only a file this
+                # run made is taken off; then the apply stops by name, so the next apply delivers again.
+                - name: Take off the provisioning API's password file this run made
+                  ansible.builtin.file:
+                    path: '{{ control_plane_db_api_credential_file }}'
+                    state: absent
+                  when: not (control_plane_db_api_credential_stat.stat.exists | default(true))
+
+                - name: Stop the apply by name after the principals run failed
+                  ansible.builtin.fail:
+                    msg: >-
+                      REFUSED: adding the principals of {{ control_plane_db_apps_image }} did not end clean (the refusal
+                      above). The provisioning API's password file this run made was taken off, so the next apply delivers
+                      again. The stack was not moved.
 
             # With the switch on, the login must be on the server after the principals step, or the stack would
             # start on a password file that suggests a login the database does not have. A failure takes off the

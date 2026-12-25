@@ -213,5 +213,43 @@ class ImageAndServerTests(unittest.TestCase):
                 self.assertEqual(expect, _holds(values, removal.get("when")), why)
 
 
+class FailedPrincipalsRunTests(unittest.TestCase):
+    """A failed principals run must leave no password file, so the next apply delivers again."""
+
+    def test_a_failed_principals_run_removes_the_password_file_this_run_made(self) -> None:
+        wrapper = _named("Bring the database up to the principals the image's manifest names")
+        rescue = cast("list[Task]", wrapper.get("rescue", []))
+        removal = next(
+            (
+                t
+                for t in rescue
+                if str(t.get("name", "")).startswith(
+                    "Take off the provisioning API's password file"
+                )
+            ),
+            None,
+        )
+        self.assertIsNotNone(
+            removal,
+            "a principals run that fails must take off the password file this run made, "
+            "or the next apply sees the file, skips delivery and reports success",
+        )
+        removal_task = cast("Task", removal)
+        for existed, expect, why in (
+            (False, True, "a file this run made is taken off"),
+            (True, False, "a file that was there before is never taken off"),
+        ):
+            values = _values(True)
+            values["control_plane_db_api_credential_stat"] = {"stat": {"exists": existed}}
+            with self.subTest(case=why):
+                self.assertEqual(expect, _holds(values, removal_task.get("when")), why)
+        last = rescue[-1]
+        self.assertIn(
+            "ansible.builtin.fail",
+            last,
+            "the rescue must end by failing, or the apply goes on after a failed principals run",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
