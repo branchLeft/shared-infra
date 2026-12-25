@@ -360,11 +360,11 @@ class VolumeBytesTest(unittest.TestCase):
     def test_sabotage_a_volume_that_names_a_large_file_by_size_is_red(self) -> None:
         real = probe.volume_line
 
-        def sized(path: str, *rest: object) -> tuple[str, int] | None:
+        def sized(path: str, policy: probe.Policy | None = None) -> tuple[str, int] | None:
             info = os.lstat(path)
             if stat.S_ISREG(info.st_mode) and info.st_size > 64 * 1024:
                 return f"file {info.st_size}", info.st_size
-            return real(path, *rest)
+            return real(path, policy)
 
         with (
             mock.patch.object(probe, "volume_line", sized),

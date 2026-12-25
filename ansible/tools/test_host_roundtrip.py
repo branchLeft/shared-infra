@@ -1578,7 +1578,9 @@ class ContainerNamedPathsTest(unittest.TestCase):
             f"var/lib/containerd/io.containerd.runtime.v2.task/moby/{container}/init.pid": "1",
         }
         if extra:
-            files[f"var/lib/containerd/io.containerd.runtime.v2.task/moby/{container}/{extra}"] = "x"
+            files[f"var/lib/containerd/io.containerd.runtime.v2.task/moby/{container}/{extra}"] = (
+                "x"
+            )
         return self.tree(files)
 
     def snapshot(self, root: Path, keys: Mapping[str, str]) -> dict[str, str]:
@@ -1593,7 +1595,10 @@ class ContainerNamedPathsTest(unittest.TestCase):
             self.snapshot(returned, {self.ID_B: "edge-caddy-1"}),
         )
         self.assertTrue(
-            any("/docker/containers/edge-caddy-1/" in k for k in self.snapshot(control, {self.ID_A: "edge-caddy-1"}))
+            any(
+                "/docker/containers/edge-caddy-1/" in k
+                for k in self.snapshot(control, {self.ID_A: "edge-caddy-1"})
+            )
         )
 
     def test_a_real_leftover_under_the_named_task_is_red(self) -> None:
@@ -1619,9 +1624,21 @@ class SecretEnvTest(unittest.TestCase):
 
     def record(self, env: list[str]) -> dict[str, object]:
         return {
-            "Config": {"Cmd": ["run"], "Entrypoint": None, "Env": env, "User": "", "WorkingDir": "/"},
-            "HostConfig": {"Binds": None, "PortBindings": {}, "NetworkMode": "bridge",
-                           "Privileged": False, "CapAdd": None, "CapDrop": None},
+            "Config": {
+                "Cmd": ["run"],
+                "Entrypoint": None,
+                "Env": env,
+                "User": "",
+                "WorkingDir": "/",
+            },
+            "HostConfig": {
+                "Binds": None,
+                "PortBindings": {},
+                "NetworkMode": "bridge",
+                "Privileged": False,
+                "CapAdd": None,
+                "CapDrop": None,
+            },
             "Mounts": [],
         }
 

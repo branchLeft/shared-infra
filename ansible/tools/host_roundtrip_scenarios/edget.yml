@@ -36,7 +36,8 @@ excludes:
   'file:/var/lib/docker/engine-id': the test daemon's own random engine id, measured to differ between two equal hosts
   'file:/var/lib/docker/network/files/local-kv.db': the test daemon's own network database, measured to differ between two equal hosts
   'file:/var/lib/docker/volumes/metadata.db': Docker's own volume bookkeeping, rewritten as the daemon runs; volumes are compared through the Docker layer
-  'file:/var/lib/docker/image/identity-cache.db': the test daemon's own image identity cache, rewritten as the daemon runs; images are compared by id through the Docker layer
+  'file:/var/lib/docker/image/identity-cache.db': >-
+    the test daemon's own image identity cache, rewritten as the daemon runs; images are compared by id through the Docker layer
 # Files the edge stack's containers write at runtime. Each is made, or rewritten, by the container
 # itself when it starts, so its content differs between two equal hosts; its presence, mode and
 # owner are compared, and a file a return leaves behind or a release adds is still seen.
@@ -54,14 +55,18 @@ names_only_trees:
     the machine password crowdsec makes on its first start; it is a secret, so its content is never read here
   /var/lib/docker/volumes/edge_crowdsec-data/_data/crowdsec.db: >-
     crowdsec's decision database, rewritten as it runs; its presence, mode and owner are compared
-  /etc/branchleft/edge.env: the secrets file the edge_stack role generates once on this host, holding a key made by openssl; its content differs between two equal hosts
-  /var/lib/branchleft/edge.compose.applied: the stamp of the Compose fingerprint, which holds the hash of the generated edge.env; it differs with that key and changes only when the Compose project changes
+  /etc/branchleft/edge.env: >-
+    the secrets file the edge_stack role generates once on this host, holding a key made by openssl; its content differs between two equal hosts
+  /var/lib/branchleft/edge.compose.applied: >-
+    the stamp of the Compose fingerprint, which holds the hash of the generated edge.env; it differs with that key and changes only when the Compose
+    project changes
 # The nested test daemon's own snapshot store. Its snapshots are numbered in the order the daemon
 # made them, so two equal hosts number the same layer differently, and a writable snapshot is
 # rewritten by its container at start (a CA bundle, a package database). The images are compared
 # by id through the Docker layer, and every container's rootfs by its name.
 excluded_trees:
-  /var/lib/containerd/io.containerd.snapshotter.v1.overlayfs: the test daemon's snapshot store; snapshots are numbered per daemon and writable ones are rewritten by their containers at start
+  /var/lib/containerd/io.containerd.snapshotter.v1.overlayfs: >-
+    the test daemon's snapshot store; snapshots are numbered per daemon and writable ones are rewritten by their containers at start
 secret_env:
   CROWDSEC_BOUNCER_KEY: the bouncer key the edge_stack role generates into edge.env; caddy and crowdsec both read it
   BOUNCER_KEY_caddy: the same generated key, passed to crowdsec so it registers caddy's bouncer
