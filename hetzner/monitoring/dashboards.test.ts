@@ -241,6 +241,19 @@ describe('the mail queue page reads no reading, not zero, when mx1 or a counter 
     }
   });
 
+  it('a counter never raised adds zero only while mx1 delivery counters exist, so one absent term still reads a number', () => {
+    const anchored = (counter: string, window: string): string =>
+      `(sum(increase(${counter}[${window}])) or sum(increase(delivery_completed[${window}])) * 0)`;
+    expect(exprOf(14)).toContain(anchored('delivery_dsn_perm_fail', '24h'));
+    expect(exprOf(14)).toContain(anchored('delivery_rcpt_to_rejected', '24h'));
+    expect(exprOf(13)).toContain(anchored('delivery_dsn_temp_fail', '24h'));
+    expect(exprOf(13)).toContain(anchored('queue_rescheduled', '24h'));
+    expect(exprOf(18)).toContain(anchored('delivery_dsn_perm_fail', '7d'));
+    expect(exprOf(17)).toContain(anchored('queue_rescheduled', '7d'));
+    expect(exprOf(6)).toContain(anchored('delivery_rcpt_to_rejected', '6h'));
+    expect(exprOf(6)).toContain(anchored('delivery_dsn_perm_fail', '6h'));
+  });
+
   it('the outage time is in milliseconds, the unit its panel reads', () => {
     expect(exprOf(20)).toMatch(/\[7d:1m\]\) \* 1000$/);
   });

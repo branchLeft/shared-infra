@@ -386,7 +386,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "(sum(increase(delivery_dsn_perm_fail[6h])) + sum(increase(delivery_rcpt_to_rejected[6h]))) / sum(increase(delivery_completed[6h]))",
+          "expr": "((sum(increase(delivery_dsn_perm_fail[6h])) or sum(increase(delivery_completed[6h])) * 0) + (sum(increase(delivery_rcpt_to_rejected[6h])) or sum(increase(delivery_completed[6h])) * 0)) / sum(increase(delivery_completed[6h]))",
           "legendFormat": "failed",
           "instant": true,
           "range": false
@@ -693,7 +693,7 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "(sum(increase(delivery_dsn_temp_fail[24h])) + sum(increase(queue_rescheduled[24h]))) and on() up{job=\"stalwart\"} == 1",
+          "expr": "((sum(increase(delivery_dsn_temp_fail[24h])) or sum(increase(delivery_completed[24h])) * 0) + (sum(increase(queue_rescheduled[24h])) or sum(increase(delivery_completed[24h])) * 0)) and on() up{job=\"stalwart\"} == 1",
           "instant": true,
           "range": false
         }
@@ -720,7 +720,7 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "(sum(increase(delivery_dsn_perm_fail[24h])) + sum(increase(delivery_rcpt_to_rejected[24h]))) and on() up{job=\"stalwart\"} == 1",
+          "expr": "((sum(increase(delivery_dsn_perm_fail[24h])) or sum(increase(delivery_completed[24h])) * 0) + (sum(increase(delivery_rcpt_to_rejected[24h])) or sum(increase(delivery_completed[24h])) * 0)) and on() up{job=\"stalwart\"} == 1",
           "instant": true,
           "range": false
         }
@@ -747,7 +747,7 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "(sum(increase(delivery_dsn_perm_fail[24h])) + sum(increase(delivery_rcpt_to_rejected[24h]))) / (sum(increase(delivery_completed[24h])) > 0) and on() up{job=\"stalwart\"} == 1",
+          "expr": "((sum(increase(delivery_dsn_perm_fail[24h])) or sum(increase(delivery_completed[24h])) * 0) + (sum(increase(delivery_rcpt_to_rejected[24h])) or sum(increase(delivery_completed[24h])) * 0)) / (sum(increase(delivery_completed[24h])) > 0) and on() up{job=\"stalwart\"} == 1",
           "instant": true,
           "range": false
         }
@@ -801,7 +801,7 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "(sum(increase(delivery_dsn_temp_fail[7d])) + sum(increase(queue_rescheduled[7d]))) and on() up{job=\"stalwart\"} == 1",
+          "expr": "((sum(increase(delivery_dsn_temp_fail[7d])) or sum(increase(delivery_completed[7d])) * 0) + (sum(increase(queue_rescheduled[7d])) or sum(increase(delivery_completed[7d])) * 0)) and on() up{job=\"stalwart\"} == 1",
           "instant": true,
           "range": false
         }
@@ -828,7 +828,7 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "(sum(increase(delivery_dsn_perm_fail[7d])) + sum(increase(delivery_rcpt_to_rejected[7d]))) and on() up{job=\"stalwart\"} == 1",
+          "expr": "((sum(increase(delivery_dsn_perm_fail[7d])) or sum(increase(delivery_completed[7d])) * 0) + (sum(increase(delivery_rcpt_to_rejected[7d])) or sum(increase(delivery_completed[7d])) * 0)) and on() up{job=\"stalwart\"} == 1",
           "instant": true,
           "range": false
         }
@@ -855,7 +855,7 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "(sum(increase(delivery_dsn_perm_fail[7d])) + sum(increase(delivery_rcpt_to_rejected[7d]))) / (sum(increase(delivery_completed[7d])) > 0) and on() up{job=\"stalwart\"} == 1",
+          "expr": "((sum(increase(delivery_dsn_perm_fail[7d])) or sum(increase(delivery_completed[7d])) * 0) + (sum(increase(delivery_rcpt_to_rejected[7d])) or sum(increase(delivery_completed[7d])) * 0)) / (sum(increase(delivery_completed[7d])) > 0) and on() up{job=\"stalwart\"} == 1",
           "instant": true,
           "range": false
         }
