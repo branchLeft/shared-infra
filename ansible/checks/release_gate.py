@@ -46,7 +46,7 @@ NONE = "none"
 AT_TARGET_DETAIL = "already at the target, nothing to read"
 # Hosts that can never be named, whatever a list says: a host that is not enrolled. This is the
 # second lock, so one wrong line in delivered_hosts.json cannot put one into a list.
-NEVER_HOSTS = frozenset()
+NEVER_HOSTS: frozenset[str] = frozenset()
 # Hosts whose every release decision is HELD, whatever the answers say: a change to one of them
 # is the owner's to approve, so it is never routine or later. A host here is in the delivered
 # section, and the gate rewrites its decision to held and refuses any run that leaves it otherwise.
