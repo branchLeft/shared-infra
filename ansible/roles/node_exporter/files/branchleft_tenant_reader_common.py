@@ -36,7 +36,11 @@ def _refusal(what: str, rule: str) -> str:
 
 
 def read_trusted(fd: int, owner_uid: int, max_bytes: int, what: str) -> bytes:
-    """Read an open file; a refusal names the rule `what` broke."""
+    """Read an open file; a refusal names the rule `what` broke.
+
+    Raises:
+        RefusedError: the file is not a trusted regular file, or is too large.
+    """
     status = os.fstat(fd)
     if not stat.S_ISREG(status.st_mode):
         raise RefusedError(_refusal(what, "is not a regular file"))

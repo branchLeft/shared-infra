@@ -66,7 +66,11 @@ MAIL_TRANSPORT_UNKNOWN = "mail__transport is neither stub nor SMTP"
 
 
 def read_held(opt_fd: int, slug: str, owner_uid: int) -> int | None:
-    """Return 1 for stub, 0 for SMTP, None with no stack file."""
+    """Return 1 for stub, 0 for SMTP, None with no stack file.
+
+    Raises:
+        RefusedError: the stack file is not a trusted regular file.
+    """
     directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
     try:
         site_fd = os.open(slug, directory_flags, dir_fd=opt_fd)
@@ -92,7 +96,11 @@ def read_held(opt_fd: int, slug: str, owner_uid: int) -> int | None:
 
 
 def held_from_file(fd: int, owner_uid: int) -> int:
-    """Return the gauge value of one open stack file."""
+    """Return the gauge value of one open stack file.
+
+    Raises:
+        RefusedError: the file is not a trusted regular file, or is too large.
+    """
     data = read_trusted(fd, owner_uid, MAX_BYTES, "the stack file")
     try:
         parsed: object = json.loads(data.decode("utf-8"))

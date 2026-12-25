@@ -58,7 +58,11 @@ LIVE_BAD_LINE = "a live-colours line has the wrong shape"
 
 
 def read_served_hosts(path: Path, owner_uid: int = 0) -> set[str]:
-    """Return the served host names in live-colours."""
+    """Return the served host names in live-colours.
+
+    Raises:
+        RefusedError: the live-colours file is not a trusted regular file, or is too large.
+    """
     try:
         fd = open_file_nofollow(path)
         try:
