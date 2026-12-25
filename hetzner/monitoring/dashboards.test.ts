@@ -187,6 +187,16 @@ describe('the committed dashboards', () => {
     expect(shadowed).toEqual([]);
   });
 
+  it('keep the always-firing heartbeat out of every firing-alert count and list', () => {
+    const firing = [...dashboards.values()]
+      .flatMap((d) => dashboardExprs(d))
+      .filter((expr) => expr.includes('alertstate="firing"'));
+    expect(firing.length).toBeGreaterThanOrEqual(2);
+    for (const expr of firing) {
+      expect(expr, expr).toContain('MailPathHeartbeat');
+    }
+  });
+
   it('name the provisioned datasource, by uid, on every panel and target', () => {
     const uid = /^\s*uid:\s*(\S+)\s*$/m.exec(readFileSync(DATASOURCE_FILE, 'utf8'))?.[1];
     expect(uid).toBe('prometheus');
