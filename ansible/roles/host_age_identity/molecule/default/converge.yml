@@ -457,6 +457,8 @@
           vars:
             host_age_identity_enabled: true
             host_age_identity_status_file: /etc/branchleft/sealed-status-listed
+            # A folder that is never there: the role must say so, go on, and not make it.
+            host_age_identity_metrics_dir: /var/lib/branchleft/no-such-folder
             host_age_identity_sealed:
               - name: e2e-root
                 src: '{{ host_age_identity_e2e_dir }}/e2e-root.age'
@@ -697,6 +699,7 @@
               vars:
                 host_age_identity_enabled: true
                 host_age_identity_status_file: /etc/branchleft/sealed-status-kept
+                host_age_identity_metrics_file: /var/lib/branchleft/backup-worker-exporter/sealed_values-kept.prom
                 host_age_identity_sealed:
                   - name: e2e-keep
                     src: '{{ host_age_identity_e2e_dir }}/e2e-good.age'
@@ -716,6 +719,7 @@
               vars:
                 host_age_identity_enabled: true
                 host_age_identity_status_file: /etc/branchleft/sealed-status-kept
+                host_age_identity_metrics_file: /var/lib/branchleft/backup-worker-exporter/sealed_values-kept.prom
                 host_age_identity_sealed:
                   - name: e2e-keep
                     src: '{{ host_age_identity_e2e_dir }}/e2e-other.age'
@@ -744,6 +748,18 @@
                 fail_msg: A value that does not open replaced the good one, or the status file does not say so.
               no_log: true
 
+        - name: Look for the folder the listed run was pointed at
+          ansible.builtin.stat:
+            path: /var/lib/branchleft/no-such-folder
+          register: host_age_identity_no_folder
+
+        - name: Refuse a role that made the exporter's folder itself
+          ansible.builtin.assert:
+            that:
+              - not host_age_identity_no_folder.stat.exists
+            quiet: true
+            fail_msg: The role made the exporter's folder, which is another role's.
+
         # The exporter's folder is made here as node_exporter makes it on a fresh server; the role never makes it.
         - name: Make the exporter's folder, as node_exporter makes it
           ansible.builtin.file:
@@ -753,7 +769,8 @@
             group: root
             mode: '0755'
 
-        # Each role run here has a status file of its own, because one shared file would change on every run.
+        # Each role run here has a status file and a metric file of its own, because one shared file would change
+        # on every run.
         # Case two: five bad values and one good value in ONE role run. The play must pass; only the good value is
         # installed; the status file has the six lines, in list order. Made-up values only.
         - name: Apply the role once with five bad values and one good value
@@ -762,6 +779,7 @@
           vars:
             host_age_identity_enabled: true
             host_age_identity_status_file: /etc/branchleft/sealed-status-six
+            host_age_identity_metrics_file: /var/lib/branchleft/backup-worker-exporter/sealed_values-six.prom
             host_age_identity_sealed:
               - name: e2e-mismatch
                 src: '{{ host_age_identity_e2e_dir }}/e2e-root.age'
@@ -827,12 +845,12 @@
         # the opened one. It is a root-owned regular file, mode 0644, in the exporter's folder.
         - name: Read the sealed-value metric of the one run
           ansible.builtin.slurp:
-            src: /var/lib/branchleft/backup-worker-exporter/sealed_values.prom
+            src: /var/lib/branchleft/backup-worker-exporter/sealed_values-six.prom
           register: host_age_identity_one_run_metric
 
         - name: Look at the sealed-value metric's owner and mode
           ansible.builtin.stat:
-            path: /var/lib/branchleft/backup-worker-exporter/sealed_values.prom
+            path: /var/lib/branchleft/backup-worker-exporter/sealed_values-six.prom
             follow: false
             get_checksum: false
           register: host_age_identity_one_run_metric_stat
@@ -864,16 +882,25 @@
             fail_msg: The sealed-value metric of the one run does not hold the six right lines, or is not root's 0644 file.
           no_log: true
 
-        # With no value listed the role removes the metric file, as it removes the status file.
+        # With no value listed the role removes the metric file, as it removes the status file. The file is left
+        # there on the first run only, so the second converge has nothing to remove.
+        - name: Leave a metric file, as an earlier run with values would
+          ansible.builtin.copy:
+            dest: /var/lib/branchleft/backup-worker-exporter/sealed_values-gone.prom
+            content: 'branchleft_sealed_value_refused{name="e2e-good",state="ok"} 0'
+            mode: '0644'
+          when: not host_age_identity_orphan_marker.stat.exists
+
         - name: Apply the role with no sealed value listed, which must remove the metric file
           ansible.builtin.include_role:
             name: branchleft.host_age_identity
           vars:
             host_age_identity_enabled: true
+            host_age_identity_metrics_file: /var/lib/branchleft/backup-worker-exporter/sealed_values-gone.prom
 
         - name: Look for the sealed-value metric after the empty run
           ansible.builtin.stat:
-            path: /var/lib/branchleft/backup-worker-exporter/sealed_values.prom
+            path: /var/lib/branchleft/backup-worker-exporter/sealed_values-gone.prom
             follow: false
             get_checksum: false
           register: host_age_identity_empty_metric_stat
@@ -908,6 +935,7 @@
               vars:
                 host_age_identity_enabled: true
                 host_age_identity_status_file: /etc/branchleft/sealed-status-no-age
+                host_age_identity_metrics_file: /var/lib/branchleft/backup-worker-exporter/sealed_values-no-age.prom
                 host_age_identity_sealed:
                   - name: e2e-good
                     src: '{{ host_age_identity_e2e_dir }}/e2e-good.age'
