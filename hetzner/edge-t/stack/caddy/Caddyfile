@@ -403,7 +403,6 @@ EDGE_BLOCKED_PAGE_EOF 403
 }
 
 (tenant_media) {
-	sabotage_probe_directive_do_not_merge
 	log {
 		output file /var/log/caddy/access.log {
 			roll_size 100MiB
