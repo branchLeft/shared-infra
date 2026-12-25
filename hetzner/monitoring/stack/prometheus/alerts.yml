@@ -1347,7 +1347,7 @@ groups:
       - alert: GhostReleaseHeld
         expr: ghost_platform_release_held_info == 1
         labels:
-          severity: critical
+          severity: warning
         annotations:
           summary: "Ghost release {{ $labels.version }} was held back and is not rolling out."
           description: >-
@@ -1355,7 +1355,21 @@ groups:
             at source {{ $labels.source }}, for: {{ $labels.reason }}. The old version keeps
             serving. The gauge is written by promote-candidate in ghost-platform to its
             state/release-held branch; it clears when a release replaces the held candidate.
-            Alertmanager repeats it hourly to the phone and daily by email until the hold clears.
+            Alertmanager repeats it daily by email until the hold clears.
+      - alert: GhostReleaseHeldNew
+        expr: >-
+          ghost_platform_release_held_info == 1
+          and on(version)
+          ((time() - ghost_platform_release_held_timestamp_seconds) < 2700)
+        labels:
+          severity: critical
+        annotations:
+          summary: "Ghost release {{ $labels.version }} was just held back and is not rolling out."
+          description: >-
+            The release check refused {{ $labels.version }} (from {{ $labels.from_version }})
+            at source {{ $labels.source }}, for: {{ $labels.reason }}. This page is sent once,
+            in the first 45 minutes after the hold was first recorded. The daily email
+            GhostReleaseHeld carries the hold from then on.
   - name: release-watcher
     rules:
       - alert: ReleaseWatcherStale

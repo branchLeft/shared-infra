@@ -157,10 +157,11 @@ export const PAGE_REGISTER: readonly PageRegisterEntry[] = [
     name: 'A Ghost release held back',
     reason:
       'A held Ghost release is a tenant rollout stopped on a refused candidate, and the ' +
-      'old version keeps serving, so it cannot wait for a digest. GhostReleaseHeld is ' +
-      'critical, not page severity: its own route in the Alertmanager template sends it to ' +
-      'the phone, grouped by version, repeating hourly until the hold clears.',
-    alertName: 'GhostReleaseHeld',
+      'old version keeps serving, so the first sighting cannot wait for a digest. ' +
+      'GhostReleaseHeldNew is critical and fires only in the 45 minutes after the hold is ' +
+      'first recorded, so its own route sends one page per held version; the hold after ' +
+      'that is a daily email from the warning GhostReleaseHeld.',
+    alertName: 'GhostReleaseHeldNew',
     deliveryPath: 'alertmanager',
     dormant: false,
     tenantScoped: false,

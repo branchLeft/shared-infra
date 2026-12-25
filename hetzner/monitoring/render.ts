@@ -1893,12 +1893,18 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     // render.md#the-release-watcher-scrape-path. Warning, which Alertmanager
     // routes to the on-host mailbox: a stalled version watcher is an alert,
     // never a page, and its fix is a repository change the agents make.
+    // A held release is a tenant rollout stopped on a refused candidate. The
+    // persistent alert is a warning: email, repeating daily, for as long as the
+    // hold lasts. The phone sees it once, from GhostReleaseHeldNew below, which
+    // fires only in the first 45 minutes after that version was first held
+    // (the timestamp promote-candidate keeps across nightly reruns), so a hold
+    // of weeks pages once and ends by itself.
     '  - name: release-held',
     '    rules:',
     '      - alert: GhostReleaseHeld',
     '        expr: ghost_platform_release_held_info == 1',
     '        labels:',
-    '          severity: critical',
+    '          severity: warning',
     '        annotations:',
     '          summary: "Ghost release {{ $labels.version }} was held back and is not rolling out."',
     '          description: >-',
@@ -1906,7 +1912,21 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            at source {{ $labels.source }}, for: {{ $labels.reason }}. The old version keeps',
     '            serving. The gauge is written by promote-candidate in ghost-platform to its',
     '            state/release-held branch; it clears when a release replaces the held candidate.',
-    '            Alertmanager repeats it hourly to the phone and daily by email until the hold clears.',
+    '            Alertmanager repeats it daily by email until the hold clears.',
+    '      - alert: GhostReleaseHeldNew',
+    '        expr: >-',
+    '          ghost_platform_release_held_info == 1',
+    '          and on(version)',
+    '          ((time() - ghost_platform_release_held_timestamp_seconds) < 2700)',
+    '        labels:',
+    '          severity: critical',
+    '        annotations:',
+    '          summary: "Ghost release {{ $labels.version }} was just held back and is not rolling out."',
+    '          description: >-',
+    '            The release check refused {{ $labels.version }} (from {{ $labels.from_version }})',
+    '            at source {{ $labels.source }}, for: {{ $labels.reason }}. This page is sent once,',
+    '            in the first 45 minutes after the hold was first recorded. The daily email',
+    '            GhostReleaseHeld carries the hold from then on.',
     '  - name: release-watcher',
     '    rules:',
     '      - alert: ReleaseWatcherStale',
@@ -2040,18 +2060,10 @@ export function renderAlertmanagerTemplate(
     '      group_wait: 0s',
     '      group_interval: 1m',
     '      repeat_interval: 1m',
-    // A held release groups by version, not by tenant, and repeats at a
-    // reminder pace: hourly on the phone (the page repeat bound) and daily by
-    // email. The email node ends the chain, so the generic critical nodes
-    // below never see it.
-    '    - matchers:',
-    '        - alertname = "GhostReleaseHeld"',
-    `      receiver: ${PAGE_RECEIVER_NAME}`,
-    "      group_by: ['alertname', 'version']",
-    '      group_wait: 10s',
-    '      group_interval: 1m',
-    '      repeat_interval: 1h',
-    '      continue: true',
+    // A held release groups by version, not by tenant. The daily email is the
+    // reminder for as long as the hold lasts, and it ends the chain. The phone
+    // gets GhostReleaseHeldNew only: it fires for 45 minutes after the hold is
+    // first recorded, and the 1h repeat means it pages once in that window.
     '    - matchers:',
     '        - alertname = "GhostReleaseHeld"',
     '      receiver: email',
@@ -2059,6 +2071,13 @@ export function renderAlertmanagerTemplate(
     '      group_wait: 30s',
     '      group_interval: 1h',
     '      repeat_interval: 24h',
+    '    - matchers:',
+    '        - alertname = "GhostReleaseHeldNew"',
+    `      receiver: ${PAGE_RECEIVER_NAME}`,
+    "      group_by: ['alertname', 'version']",
+    '      group_wait: 10s',
+    '      group_interval: 1m',
+    '      repeat_interval: 1h',
     // See render.comments.md, block 47.
     '    - matchers:',
     '        - severity = "critical"',

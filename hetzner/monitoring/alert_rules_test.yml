@@ -4115,19 +4115,27 @@ tests:
         eval_time: 15m
         exp_samples: []
 
-  # GhostReleaseHeld: promote-candidate writes ghost_platform_release_held_info
-  # to the state/release-held branch, and the release_held scrape job reads it.
-  # It has no `for:`, so it fires on the first evaluation that sees the series,
-  # and it clears when the series goes stale (a release replaces the candidate
-  # and the gauge is no longer written). Critical, routed to the phone by its
-  # own route and repeated hourly while held.
+  # GhostReleaseHeld (warning, daily email) and GhostReleaseHeldNew (critical,
+  # the one page). promote-candidate writes ghost_platform_release_held_info and,
+  # beside it, the first-held time of that version, kept across nightly reruns.
+  # GhostReleaseHeldNew fires only in the 45 minutes after that time (time() is
+  # seconds from the start of the test). Version 1.4.0 is first held at t=0 and
+  # stays held for four hours; 1.5.0 is first held at two hours and two minutes.
   - interval: 2m
     input_series:
       - series: 'ghost_platform_release_held_info{job="release_held", host="github", version="1.4.0", from_version="1.3.2", source="ghost-release-feed", reason="signature"}'
-        values: '1x5 _x10'
+        values: '1x120'
+      - series: 'ghost_platform_release_held_timestamp_seconds{job="release_held", host="github", version="1.4.0"}'
+        values: '0x130'
+      - series: 'ghost_platform_release_held_info{job="release_held", host="github", version="1.5.0", from_version="1.4.0", source="ghost-release-feed", reason="signature"}'
+        values: '_x61 1x60'
+      - series: 'ghost_platform_release_held_timestamp_seconds{job="release_held", host="github", version="1.5.0"}'
+        values: '_x61 7200x60'
     alert_rule_test:
+      # First held: the page fires on the first evaluation inside the window,
+      # and the warning email fires with it.
       - eval_time: 2m
-        alertname: GhostReleaseHeld
+        alertname: GhostReleaseHeldNew
         exp_alerts:
           - exp_labels:
               severity: critical
@@ -4138,9 +4146,65 @@ tests:
               source: ghost-release-feed
               reason: signature
             exp_annotations:
+              summary: 'Ghost release 1.4.0 was just held back and is not rolling out.'
+              description: >-
+                The release check refused 1.4.0 (from 1.3.2) at source ghost-release-feed, for: signature. This page is sent once, in the first 45 minutes after the hold was first recorded. The daily email GhostReleaseHeld carries the hold from then on.
+      - eval_time: 2m
+        alertname: GhostReleaseHeld
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: release_held
+              host: github
+              version: '1.4.0'
+              from_version: '1.3.2'
+              source: ghost-release-feed
+              reason: signature
+            exp_annotations:
               summary: 'Ghost release 1.4.0 was held back and is not rolling out.'
               description: >-
-                The release check refused 1.4.0 (from 1.3.2) at source ghost-release-feed, for: signature. The old version keeps serving. The gauge is written by promote-candidate in ghost-platform to its state/release-held branch; it clears when a release replaces the held candidate. Alertmanager repeats it hourly to the phone and daily by email until the hold clears.
-      - eval_time: 20m
+                The release check refused 1.4.0 (from 1.3.2) at source ghost-release-feed, for: signature. The old version keeps serving. The gauge is written by promote-candidate in ghost-platform to its state/release-held branch; it clears when a release replaces the held candidate. Alertmanager repeats it daily by email until the hold clears.
+      # Still inside the window is a page; the 45-minute mark ends it.
+      - eval_time: 46m
+        alertname: GhostReleaseHeldNew
+        exp_alerts: []
+      # Two hours later: no page, but the warning email is still firing.
+      - eval_time: 2h
+        alertname: GhostReleaseHeldNew
+        exp_alerts: []
+      - eval_time: 2h
+        alertname: GhostReleaseHeld
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: release_held
+              host: github
+              version: '1.4.0'
+              from_version: '1.3.2'
+              source: ghost-release-feed
+              reason: signature
+            exp_annotations:
+              summary: 'Ghost release 1.4.0 was held back and is not rolling out.'
+              description: >-
+                The release check refused 1.4.0 (from 1.3.2) at source ghost-release-feed, for: signature. The old version keeps serving. The gauge is written by promote-candidate in ghost-platform to its state/release-held branch; it clears when a release replaces the held candidate. Alertmanager repeats it daily by email until the hold clears.
+      # A new held version pages again, once, on its own first-held time; the
+      # old 1.4.0 hold, two hours old, does not page a second time.
+      - eval_time: 2h2m
+        alertname: GhostReleaseHeldNew
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: release_held
+              host: github
+              version: '1.5.0'
+              from_version: '1.4.0'
+              source: ghost-release-feed
+              reason: signature
+            exp_annotations:
+              summary: 'Ghost release 1.5.0 was just held back and is not rolling out.'
+              description: >-
+                The release check refused 1.5.0 (from 1.4.0) at source ghost-release-feed, for: signature. This page is sent once, in the first 45 minutes after the hold was first recorded. The daily email GhostReleaseHeld carries the hold from then on.
+      # Once the hold is released, the page clears; no series means no alert.
+      - eval_time: 4h10m
         alertname: GhostReleaseHeld
         exp_alerts: []

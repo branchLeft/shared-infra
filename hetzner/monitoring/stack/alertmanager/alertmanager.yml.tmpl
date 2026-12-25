@@ -26,19 +26,18 @@ route:
       repeat_interval: 1m
     - matchers:
         - alertname = "GhostReleaseHeld"
-      receiver: ntfy-page
-      group_by: ['alertname', 'version']
-      group_wait: 10s
-      group_interval: 1m
-      repeat_interval: 1h
-      continue: true
-    - matchers:
-        - alertname = "GhostReleaseHeld"
       receiver: email
       group_by: ['alertname', 'version']
       group_wait: 30s
       group_interval: 1h
       repeat_interval: 24h
+    - matchers:
+        - alertname = "GhostReleaseHeldNew"
+      receiver: ntfy-page
+      group_by: ['alertname', 'version']
+      group_wait: 10s
+      group_interval: 1m
+      repeat_interval: 1h
     - matchers:
         - severity = "critical"
       receiver: ntfy-page
