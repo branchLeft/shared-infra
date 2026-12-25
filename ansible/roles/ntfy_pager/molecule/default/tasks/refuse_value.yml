@@ -38,7 +38,7 @@
       - "'NTFY_WATCHER_TOKEN=test-sentinel-watcher-token-0002' in ntfy_pager_verify_value_lines"
       - "'NTFY_OWNER_PASSWORD_HASH=test-sentinel-owner-hash-0003' in ntfy_pager_verify_value_lines"
       - "'NTFY_MACHINE_PASSWORD_HASH=test-sentinel-machine-hash-0004' in ntfy_pager_verify_value_lines"
-      - "'NTFY_MX1_TOKEN=test-sentinel-mx1-token-0006' in ntfy_pager_verify_value_lines"
+      - "'NTFY_MX1_TOKEN=tk_testsentinelmx1token0006abcde' in ntfy_pager_verify_value_lines"
       - "ntfy_pager_verify_value_lines | select('match', 'NTFY_') | list | length == 5"
       - "'test-sentinel-newline-0005' not in (ntfy_pager_verify_value_env.content | b64decode)"
     quiet: true

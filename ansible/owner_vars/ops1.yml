@@ -68,8 +68,41 @@ control_plane_backup_timer_enabled: true
 #
 # This host's age identity (host_age_identity role): made once on ops1, root-only, its public half published
 # for host-look's host-age-key check. A production apply: the owner's merge of this line makes the key pair.
-# Values sealed to it are listed in host_age_identity_sealed when the owner commits them (none yet).
+# Values sealed to it are listed in host_age_identity_sealed: the mail collector's submission password and its
+# alarm address, the address the trial worker copies the owner on, and the login of the picture check
+# service. Each file is age ciphertext.
 host_age_identity_enabled: true
+host_age_identity_sealed:
+  - name: collector-smtp-password
+    src: sealed/ops1/collector-smtp-password.age
+    dest: /etc/branchleft/sealed/collector-smtp-password
+    owner: root
+    group: root
+    mode: '0600'
+  - name: collector-heartbeat-url
+    src: sealed/ops1/collector-heartbeat-url.age
+    dest: /etc/branchleft/sealed/collector-heartbeat-url
+    owner: root
+    group: root
+    mode: '0600'
+  - name: demo-lifecycle-owner-email
+    src: sealed/ops1/demo-lifecycle-owner-email.age
+    dest: /etc/branchleft/sealed/demo-lifecycle-owner-email
+    owner: root
+    group: root
+    mode: '0600'
+  - name: arachnid-username
+    src: sealed/ops1/arachnid-username.age
+    dest: /etc/branchleft/sealed/arachnid-username
+    owner: root
+    group: root
+    mode: '0600'
+  - name: arachnid-password
+    src: sealed/ops1/arachnid-password.age
+    dest: /etc/branchleft/sealed/arachnid-password
+    owner: root
+    group: root
+    mode: '0600'
 #
 # The step account's route (the ci_step_login role). ci_step_login_key is the public half of the
 # step key the owner's deployment environment holds the private half of; the host keeps it as the
@@ -98,14 +131,19 @@ ring_controller_host_bundle_url: ''
 # four host keys are set here; the two jump account names are not in this file. They are host inputs
 # (ops1's private inputs file, seeded by seed_host_inputs.py). The six route inputs, the names
 # included, are set all together or not at all.
-provisioning_controller_host_bundle_sha256: 'dafe0e81cb42a5fa91025a4f30962984f8f2bda04b9c654328d3d22d7beca58b'
+provisioning_controller_host_bundle_sha256: '95fac38cd70dfa745f61d7ff409d4af08caa403d2ca86f99bf70298da033f0d1'
 provisioning_controller_host_bundle_url:
   "https://github.com/branchLeft/ghost-platform/releases/download/\
-  provisioning-controller-v0.1.4/provisioning-controller-bundle-0.1.4.tgz"
+  provisioning-controller-v0.3.0/provisioning-controller-bundle-0.3.0.tgz"
 provisioning_controller_host_edge1_host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIE1TuOBLF5S73X0aIm0kpnj+YYcc2tuuGckmkOPjnpbY'
 provisioning_controller_host_edget_host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIgjReiZTc5t23ewIP5/bRtv8RzE8tI+V4VbNA2v2Ro5'
 provisioning_controller_host_app_t1_host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGQahQopfKbFgJ7gHiuTIJXTbW/tAdZvTsTxg0BovtiQ'
 provisioning_controller_host_db_t1_host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGtnwEJSQAQinpY+CCwotXhrPZJwbuSdn5KPbgqjd6AI'
+# The micros1 far host's public host key for the tenants_paths tenants-gateway row (the host look prints it).
+# Empty until then; the role refuses it only when that row is enabled.
+tenants_paths_micros1_host_key: ''
+# The rows of the tenants_paths table whose forward ops1 runs, by name. An empty list runs none.
+tenants_paths_enabled: []
 #
 # The health collector's host list (the health_collector_host role): the estate's tenant hosts and
 # each one's private address, which the collector asks for each tenant's health. It is a fact about
@@ -123,3 +161,8 @@ health_collector_host_hosts:
 # them together. The host key is the delivery look demo1-ssh-host-key.
 broker_tunnel_client_demo1_address: '2.28.114.186'
 broker_tunnel_client_demo1_host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJDCYvp0Y4zUS8B8npr/KbVmhiC0DGziZt3NK0CsKyhx'
+#
+# The mail collector's image (the mail_collector role), pinned by digest: built, scanned and attested by
+# mail-collector-image.yml from ghost-platform main ccf50b19. The pin alone starts nothing: the collector
+# also needs a sending server (mail_collector_smtp_host) and a listed host, and neither is set here.
+mail_collector_image: 'ghcr.io/branchleft/mail-collector@sha256:fe5d8ae03a36463810dbccbed288a3301d46522d75a76ce52993502c90c46de1'

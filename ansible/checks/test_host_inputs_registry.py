@@ -443,6 +443,20 @@ class RealTree(unittest.TestCase):
             ],
         )
 
+    def test_the_secrets_typed_on_two_hosts_are_exactly_the_named_hand_copies(self) -> None:
+        # A name on two hosts' rows is a value typed twice by hand. The two named copies are
+        # listed here; a new one fails until it is named. ci_jump_user is typed on edge1 and edget.
+        # The mail host's token is typed on edge1 and on mx1 under two names, the same value.
+        rows = rows_of(ROOT / "ansible")
+        hosts_by_name: dict[str, list[str]] = {}
+        for host, names in rows.items():
+            for name in names:
+                hosts_by_name.setdefault(name, []).append(host)
+        shared = {name: sorted(hosts) for name, hosts in hosts_by_name.items() if len(hosts) > 1}
+        self.assertEqual(shared, {"ci_jump_user": ["edge1", "edget"]})
+        self.assertIn("ntfy_pager_mx1_token", rows["edge1"])
+        self.assertIn("mx1_abuse_page_token", rows["mx1"])
+
 
 class Mutations(unittest.TestCase):
     def setUp(self) -> None:

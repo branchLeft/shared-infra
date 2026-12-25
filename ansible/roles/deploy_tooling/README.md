@@ -285,9 +285,19 @@ What reads this result is a limit, not a feature: see "Named limits".
   established-traffic accept, the mail-spool bridge forward drop, the protected-port drops
   (variant `protected_no_db` only), the database accept (variant `standard` only), the
   subnet drop and the metadata drop. IPv6 `DOCKER-USER`, when the chain exists, carries
-  the forward drop alone. IPv4 and IPv6 `INPUT` each carry the established accept and the
-  drop for the mail-spool bridge. A host whose Docker made no IPv6 chain is checked
+  the forward drop alone. IPv4 `INPUT` carries the mail range's established accept and drop
+  above the mail-spool bridge's established accept and drop; IPv6 `INPUT` carries the bridge's
+  pair alone. A host whose Docker made no IPv6 chain is checked
   without it.
+- **The mail range is matched by source, not by bridge.** Each mail spool network is a /29 out
+  of `DEFAULT_MAIL_RANGE` in the policy program, and its bridge's name is not fixed in advance, so
+  a rule on one bridge name would miss the others. The host refuses every packet from the range that does not belong to
+  a connection already set up, on any bridge. The accept takes ESTABLISHED and RELATED, so it
+  also passes replies to connections the host opened itself. The order of the IPv4 `INPUT` rules after a first run
+  is: the range's established accept, the range's drop, the bridge's established accept, the
+  bridge's drop. The accept is written before the drop, so a run that stops between them leaves
+  an accept with no drop. The range is refused as a value if it is `/0`, has host bits set, or
+  overlaps the estate's subnet. On a host with no such network the rules match nothing.
 - **`DOCKER-USER` has to be reached first.** Every drop of the policy sits in `DOCKER-USER`,
   and a packet only meets them if `FORWARD` sends it there before any other rule can accept
   it. Docker puts that jump first in `FORWARD`. In each family where `DOCKER-USER` exists the

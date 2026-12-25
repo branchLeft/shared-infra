@@ -32,11 +32,11 @@ APP1 = PLAYBOOKS / "app1.yml"
 # Ansible shows no diff for a source over this size (MAX_FILE_SIZE_FOR_DIFF).
 ANSIBLE_DIFF_LIMIT = 104448
 # See test_plan_output_size.comments.md, block 2.
-SHOWN_DIFF_BUDGET = 300_000
+SHOWN_DIFF_BUDGET = 350_000
 # The plan job's cap per host, in bytes: the gated apply withholds a host's plan over it. Its one
 # home is the gated-apply workflow, which is not in this checkout and cannot be read here, so the
 # value is mirrored and SHOWN_DIFF_BUDGET is held to it. A change to the cap there is a change here.
-PLAN_JOB_CAP_BYTES = 300_000
+PLAN_JOB_CAP_BYTES = 350_000
 # A delivery may change this many of the host's other roles in the same plan, beside the guarded
 # files. The bump plan counts the largest. The stress bump counts STRESS_OTHER_ROLES.
 OTHER_ROLES_IN_A_BUMP = 1

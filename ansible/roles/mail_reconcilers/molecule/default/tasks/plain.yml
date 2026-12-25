@@ -1,0 +1,22 @@
+# Run converge.yml on the controller against the instance, as a plain apply: no tag, and no
+# step. A refusal is an answer, so the exit status is kept. The run is verbose, as ask.yml's is.
+#
+# Takes plain_name, optionally plain_extra (a mapping) and plain_check.
+- name: 'Plain apply: {{ plain_name }}'
+  ansible.builtin.command:
+    argv: >-
+      {{ ['ansible-playbook', '-vv', '-i', lookup('ansible.builtin.env', 'MOLECULE_INVENTORY_FILE'),
+          playbook_dir ~ '/converge.yml']
+         + (['-e', plain_extra | ansible.builtin.to_json] if (plain_extra | default({})) | length > 0 else [])
+         + (['--check'] if plain_check | default(false) else []) }}
+  delegate_to: localhost
+  register: mail_reconcilers_verify_plain
+  failed_when: false
+  changed_when: false
+
+- name: 'No throwaway secret in the output of: {{ plain_name }}'
+  ansible.builtin.assert:
+    that:
+      - scenario_needles | select('in', mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr) | list | length == 0
+    quiet: true
+    fail_msg: A throwaway secret appeared in the output of a plain apply, so a task that handles it is missing no_log.

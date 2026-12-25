@@ -81,7 +81,7 @@
 
 - name: Deliver the dump, prune and binlog-ship units
   ansible.builtin.copy:
-    src: 'units/{{ item }}'
+    src: 'ghost-platform/db/provision/{{ item }}'
     dest: '{{ db1_backup_timers_unit_dir }}/{{ item }}'
     owner: root
     group: root

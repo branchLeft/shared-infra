@@ -9,11 +9,16 @@ with the finding that names the rule. The keys are made up for the test and have
 The README gives the command, with the files directory and the library directory on PYTHONPATH.
 """
 
+import base64
 import itertools
+import re
 import unittest
+from pathlib import Path
+from typing import Any
 
 import jinja2
 import tunnel_artifacts as artifacts
+import yaml  # type: ignore[import-untyped]
 
 KEY = artifacts.synthetic_key("scraper")
 OTHER_KEY = artifacts.synthetic_key("other")
@@ -463,7 +468,11 @@ class OtherRenderedFiles(unittest.TestCase):
 
 
 def trigger(name: str, **observed: artifacts.Value) -> bool:
-    """The value of one of the role's boolean variables, with the named values replacing the defaults."""
+    """One of the role's boolean variables, with the named values replacing the defaults.
+
+    Raises:
+        RoleFileError: when the variable does not render as a boolean.
+    """
     rendered = artifacts.role_variables(observed)[name]
     if rendered not in ("True", "False"):
         raise artifacts.RoleFileError(name, f"rendered as {rendered!r}, not a boolean")
@@ -507,7 +516,9 @@ class ScraperTeardownTrigger(unittest.TestCase):
             )
 
     def test_the_tunnel_is_never_both_enabled_and_removed(self) -> None:
-        for host_key, endpoint, installed in itertools.product(("", KEY), ("", "host.test"), (False, True)):
+        for host_key, endpoint, installed in itertools.product(
+            ("", KEY), ("", "host.test"), (False, True)
+        ):
             enabled = trigger(
                 "tenant_scrape_tunnel_is_scraper_enabled",
                 tenant_scrape_tunnel_target_host_key=host_key,
@@ -538,7 +549,9 @@ class TargetTeardownTrigger(unittest.TestCase):
 
 
 class ScraperTeardownFiles(unittest.TestCase):
-    def test_the_files_removed_are_the_unit_its_files_and_the_key_pair_and_no_directory(self) -> None:
+    def test_the_files_removed_are_the_unit_its_files_and_the_key_pair_and_no_directory(
+        self,
+    ) -> None:
         listed = artifacts.role_variables()["tenant_scrape_tunnel_scraper_files"]
         self.assertEqual(
             [
@@ -547,9 +560,139 @@ class ScraperTeardownFiles(unittest.TestCase):
                 "/etc/branchleft/tenant-scrape/known_hosts",
                 "/etc/branchleft/tenant-scrape/id_ed25519",
                 "/etc/branchleft/tenant-scrape/id_ed25519.pub",
+                "/etc/branchleft/tenant-scrape/tunnel-public-key",
             ],
             listed,
         )
+
+
+ROLE_TASKS = Path(artifacts.ROLE) / "tasks" / "_edge1_install.yml"
+PUBLIC_HALF_CHECK = "Refuse a public half that is not one ed25519 key line"
+PUBLIC_HALF_COPY = "Write the public half alone to its own file"
+# Made-up text in the shapes the public half can take; no private key text is written whole here.
+PRIVATE_HEADER = "-----BEGIN " + "OPENSSH PRIVATE KEY-----"
+
+
+def _task(name: str) -> dict[str, Any]:
+    tasks = yaml.safe_load(ROLE_TASKS.read_text(encoding="utf-8"))
+    (found,) = [task for task in tasks if task.get("name") == name]
+    return found
+
+
+def _all_tasks(tasks: list[Any]) -> list[dict[str, Any]]:
+    """Every task of a list, including those inside `block`, `rescue` and `always`."""
+    found: list[dict[str, Any]] = []
+    for task in tasks:
+        found.append(task)
+        for key in ("block", "rescue", "always"):
+            found.extend(_all_tasks(task.get(key) or []))
+    return found
+
+
+def _env() -> jinja2.Environment:
+    env = artifacts.environment()
+    env.filters["b64decode"] = lambda text: base64.b64decode(text).decode("utf-8")
+    env.tests["match"] = lambda value, pattern: re.match(pattern, value) is not None
+    return env
+
+
+def _pub(text: str) -> dict[str, str]:
+    """The registered `slurp` of the public half: base64 of the given text."""
+    return {"content": base64.b64encode(text.encode("utf-8")).decode("ascii")}
+
+
+class TunnelPublicHalfTests(unittest.TestCase):
+    """The public half the scraper host publishes is one key line, and the look reads a copy of
+    it alone. Rendered from the real task expressions, not from a copy of them."""
+
+    def setUp(self) -> None:
+        self.variables = artifacts.role_variables()
+        self.pattern = self.variables["tenant_scrape_tunnel_ed25519_pattern"]
+
+    def _content(self, text: str) -> str:
+        expression = _task(PUBLIC_HALF_COPY)["ansible.builtin.copy"]["content"]
+        return _env().from_string(expression).render(tenant_scrape_tunnel_pub=_pub(text))
+
+    def _accepted(self, text: str) -> bool:
+        """The assert's own `that` expression, compiled and evaluated for its truth."""
+        check = _task(PUBLIC_HALF_CHECK)["ansible.builtin.assert"]["that"][0]
+        expression = _env().compile_expression(check)
+        return bool(
+            expression(
+                tenant_scrape_tunnel_pub=_pub(text),
+                tenant_scrape_tunnel_ed25519_pattern=self.pattern,
+            )
+        )
+
+    def test_a_key_with_a_comment_is_written_as_its_two_fields_and_one_newline(self) -> None:
+        key = artifacts.synthetic_key("scraper")
+        self.assertEqual(self._content(f"{key} operator-note\n"), f"{key}\n")
+
+    def test_a_key_without_a_comment_is_written_the_same(self) -> None:
+        key = artifacts.synthetic_key("scraper")
+        self.assertEqual(self._content(key + "\n"), f"{key}\n")
+
+    def test_the_assert_accepts_one_key_line_with_or_without_a_comment(self) -> None:
+        key = artifacts.synthetic_key("scraper")
+        self.assertTrue(self._accepted(key + "\n"))
+        self.assertTrue(self._accepted(f"{key} comment\n"))
+
+    def test_the_assert_refuses_two_lines_a_private_key_another_type_and_empty_text(self) -> None:
+        key = artifacts.synthetic_key("scraper")
+        other = artifacts.synthetic_key("other")
+        refused = {
+            "two lines": f"{key}\n{other}\n",
+            "private key text": f"{PRIVATE_HEADER}\nb3BlbnNzaC1rZXktdjEAAAAAPLANTED\n",
+            "another key type": "ssh-rsa " + "C" * 68 + " note\n",
+            "empty": "",
+        }
+        for label, text in refused.items():
+            with self.subTest(label):
+                self.assertFalse(self._accepted(text))
+
+    def test_the_rule_and_its_message_name_no_text_of_the_file(self) -> None:
+        task = _task(PUBLIC_HALF_CHECK)
+        self.assertTrue(task["no_log"])
+        self.assertIn(
+            "TENANT_SCRAPE_TUNNEL_BAD_PUBLIC_HALF", task["ansible.builtin.assert"]["fail_msg"]
+        )
+        self.assertNotIn("content", task["ansible.builtin.assert"]["fail_msg"])
+
+    def test_the_copy_reads_only_the_registered_public_half_and_writes_the_plain_file(self) -> None:
+        task = _task(PUBLIC_HALF_COPY)
+        args = task["ansible.builtin.copy"]
+        self.assertEqual(args["dest"], "{{ tenant_scrape_tunnel_public_copy_file }}")
+        self.assertEqual(args["owner"], "root")
+        self.assertEqual(args["group"], "root")
+        self.assertEqual(args["mode"], "0444")
+        self.assertTrue(task["no_log"])
+        self.assertFalse(task["diff"])
+        self.assertEqual(task["when"], "tenant_scrape_tunnel_pub.content is defined")
+        self.assertIn("tenant_scrape_tunnel_pub.content", args["content"])
+
+    def test_the_copy_file_is_the_plain_name_in_the_key_directory(self) -> None:
+        self.assertEqual(
+            self.variables["tenant_scrape_tunnel_public_copy_file"],
+            f"{self.variables['tenant_scrape_tunnel_key_dir']}/tunnel-public-key",
+        )
+
+    def test_no_task_in_the_role_reads_copies_or_fetches_the_private_key(self) -> None:
+        # Every module that could read, copy, fetch or print a file's text. The private half's
+        # variable is `tenant_scrape_tunnel_key_file`; the public half's is `..._key_pub_file`.
+        reads = {
+            "ansible.builtin.slurp",
+            "ansible.builtin.copy",
+            "ansible.builtin.fetch",
+            "ansible.builtin.lineinfile",
+            "ansible.builtin.command",
+            "ansible.builtin.shell",
+        }
+        private = "tenant_scrape_tunnel_key_file"
+        for path in sorted((Path(artifacts.ROLE) / "tasks").rglob("*.yml")):
+            for task in _all_tasks(yaml.safe_load(path.read_text(encoding="utf-8")) or []):
+                for module in set(task) & reads:
+                    with self.subTest(file=path.name, task=task.get("name")):
+                        self.assertNotIn(private, str(task[module]))
 
 
 if __name__ == "__main__":

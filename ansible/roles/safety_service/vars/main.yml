@@ -49,10 +49,21 @@ safety_service_negative_ttl_ms: 86400000
 safety_service_image_pattern: '^ghcr\.io/branchleft/content-safety@sha256:[0-9a-f]{64}\Z'
 safety_service_origin_pattern: '^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?\Z'
 safety_service_host_id_pattern: '^[A-Za-z0-9._-]{1,64}\Z'
+# A pin and a next pin are the same shape: 64 lower-case hex digits of a public key's digest.
+safety_service_pin_pattern: '^[0-9a-f]{64}\Z'
 safety_service_host_kinds:
   - demo
   - tenant
+# The keys every host entry must hold, and the one it may hold only when a rotation sets it.
 safety_service_host_keys:
   - endpoint
   - id
   - kind
+  - pin
+  - safety
+safety_service_host_optional_keys:
+  - next_pin
+# The two flags the service reads from an entry's safety mapping, and no others.
+safety_service_host_safety_keys:
+  - exact
+  - near

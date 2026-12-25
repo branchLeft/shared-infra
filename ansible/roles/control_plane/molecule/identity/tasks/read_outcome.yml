@@ -1,0 +1,27 @@
+---
+# The identity outcome record the role left, now: its text, and the record parsed as an object when one
+# exists. Every fact is set afresh, so a case never reads a record an earlier case left. The record is
+# root:root 0600 and holds no secret, but its text is kept under no_log all the same, as the other reads.
+- name: Look at the identity outcome record
+  ansible.builtin.stat:
+    path: /var/lib/branchleft/control-plane/identity-outcome.json
+    get_checksum: false
+  register: control_plane_case_record_stat
+  no_log: true
+
+- name: Read the identity outcome record's text
+  ansible.builtin.slurp:
+    src: /var/lib/branchleft/control-plane/identity-outcome.json
+  register: control_plane_case_record_raw
+  when: control_plane_case_record_stat.stat.exists
+  no_log: true
+
+- name: Take the record's text and the record as an object
+  ansible.builtin.set_fact:
+    control_plane_case_record_text: >-
+      {{ control_plane_case_record_raw.content | ansible.builtin.b64decode
+         if control_plane_case_record_stat.stat.exists else '' }}
+    control_plane_case_record: >-
+      {{ control_plane_case_record_raw.content | ansible.builtin.b64decode | ansible.builtin.from_json
+         if control_plane_case_record_stat.stat.exists else {} }}
+  no_log: true

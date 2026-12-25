@@ -1,0 +1,25 @@
+---
+# Makes the second account when it is absent, or puts its settings back when it exists. main.yml
+# imports it after _guards_spool.yml and after the sweep of _retire.yml, so a refusal of the second
+# account's inputs or of the host, or a failed sweep, changes nothing, and it runs before any file is
+# written. It runs only while ci_jump_spool_manage_keys is true.
+#
+# The account is a system account with no home directory, /usr/sbin/nologin as its shell and '*' as
+# its password field. A '*' matches no password, so nobody can log in with one. The password field is
+# not password_lock ('!'): a locked '!' field makes some sshd builds on hosts that do not use PAM
+# refuse the account's key even though the key is right, and the account exists only to take its key.
+# The same settings edge_entry's account uses (roles/edge_entry/tasks/_account.yml), for the same reason.
+#
+# An account of this name that already exists is never given a command shell: the guard has refused
+# one before this task runs (E-USER-SHELL). The account is not the pipeline's: its name is the role's
+# constant ci_jump_spool_account, which differs from every name in ci_jump_owned_accounts.
+- name: Make the spool account, a nologin system account with no home and a '*' password field
+  ansible.builtin.user:
+    name: '{{ ci_jump_spool_account }}'
+    comment: Spool tunnel jump, forced nologin
+    system: true
+    shell: /usr/sbin/nologin
+    create_home: false
+    home: /nonexistent
+    password: '*'
+  no_log: true

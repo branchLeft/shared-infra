@@ -25,22 +25,32 @@ RESTARTS = "--collector.systemd.enable-restarts-metrics"
 
 
 def exec_start_words() -> list[str]:
-    """The words of the unit's one ExecStart= line."""
+    """The words of the unit's one ExecStart= line.
+
+    Raises:
+        AssertionError: there is not exactly one ExecStart= line.
+    """
     lines = [
         line.strip()
         for line in UNIT.read_text(encoding="utf-8").splitlines()
         if line.strip().startswith("ExecStart=")
     ]
     if len(lines) != 1:
-        raise AssertionError(f"expected one ExecStart= line, found {len(lines)}")
+        message = f"expected one ExecStart= line, found {len(lines)}"
+        raise AssertionError(message)
     return lines[0].removeprefix("ExecStart=").split()
 
 
 def include_pattern() -> str:
-    """The unit-include regular expression, as systemd passes it to the exporter."""
+    """The unit-include regular expression, as systemd passes it to the exporter.
+
+    Raises:
+        AssertionError: there is not exactly one unit-include flag.
+    """
     values = [word.removeprefix(INCLUDE) for word in exec_start_words() if word.startswith(INCLUDE)]
     if len(values) != 1:
-        raise AssertionError(f"expected one {INCLUDE} flag, found {len(values)}")
+        message = f"expected one {INCLUDE} flag, found {len(values)}"
+        raise AssertionError(message)
     return values[0]
 
 
@@ -65,6 +75,17 @@ class SystemdCollectorScopeTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertIsNotNone(pattern.match(name))
 
+    def test_the_include_matches_the_provisioning_and_first_backup_units(self) -> None:
+        # The provisioning controller's pass and its relay, and the tenant backup enrolment's run.
+        pattern = re.compile(f"^(?:{include_pattern()})$")
+        for name in (
+            "provisioning-controller.service",
+            "provisioning-controller-relay.service",
+            "branchleft-enrol-tenant-backup.service",
+        ):
+            with self.subTest(name=name):
+                self.assertIsNotNone(pattern.match(name))
+
     def test_the_include_matches_no_other_unit(self) -> None:
         pattern = re.compile(f"^(?:{include_pattern()})$")
         for name in (
@@ -76,6 +97,13 @@ class SystemdCollectorScopeTests(unittest.TestCase):
             "node_exporter.service",
             "branchleft-deploy.service",
             "xbranchleft-compose@edge.service",
+            "provisioning-controller.timer",
+            "provisioning-controller.path",
+            "provisioning-controller-extra.service",
+            "provisioning-controller-relay.timer",
+            "branchleft-enrol-tenant-backup.timer",
+            "branchleft-enrol-tenant-backup.path",
+            "xprovisioning-controller.service",
         ):
             with self.subTest(name=name):
                 self.assertIsNone(pattern.match(name))

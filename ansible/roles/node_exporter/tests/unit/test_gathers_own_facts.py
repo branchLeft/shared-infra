@@ -28,16 +28,26 @@ def load(relative: str) -> object:
 
 
 def as_dict(value: object) -> dict[str, object]:
-    """Narrow a parsed value to a mapping, failing the test if it is not one."""
+    """Narrow a parsed value to a mapping, failing the test if it is not one.
+
+    Raises:
+        TypeError: the value is not a mapping.
+    """
     if not isinstance(value, dict):
-        raise AssertionError(f"expected a mapping, got {type(value).__name__}")
+        message = f"expected a mapping, got {type(value).__name__}"
+        raise TypeError(message)
     return {str(key): item for key, item in value.items()}
 
 
 def as_list(value: object) -> list[object]:
-    """Narrow a parsed value to a list, failing the test if it is not one."""
+    """Narrow a parsed value to a list, failing the test if it is not one.
+
+    Raises:
+        TypeError: the value is not a list.
+    """
     if not isinstance(value, list):
-        raise AssertionError(f"expected a list, got {type(value).__name__}")
+        message = f"expected a list, got {type(value).__name__}"
+        raise TypeError(message)
     return list(value)
 
 
@@ -47,10 +57,15 @@ def main_tasks() -> list[dict[str, object]]:
 
 
 def the_gathering(tasks: list[dict[str, object]]) -> tuple[int, dict[str, object]]:
-    """The index and the arguments of the one setup task; the test fails if there is not one."""
+    """The index and the arguments of the one setup task; the test fails if there is not one.
+
+    Raises:
+        AssertionError: there is not exactly one setup task.
+    """
     found = [(index, task) for index, task in enumerate(tasks) if SETUP in task]
     if len(found) != 1:
-        raise AssertionError(f"expected exactly one {SETUP} task in main.yml, found {len(found)}")
+        message = f"expected exactly one {SETUP} task in main.yml, found {len(found)}"
+        raise AssertionError(message)
     index, task = found[0]
     return index, as_dict(task[SETUP])
 

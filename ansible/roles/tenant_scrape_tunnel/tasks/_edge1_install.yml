@@ -62,6 +62,34 @@
   no_log: true
   check_mode: false
 
+# The public half must be exactly one ed25519 line, with at most a comment after it. A failing
+# assert may show its values, so no_log: the message names the rule, never the text.
+- name: Refuse a public half that is not one ed25519 key line
+  ansible.builtin.assert:
+    that:
+      - (tenant_scrape_tunnel_pub.content | b64decode | trim) is match(tenant_scrape_tunnel_ed25519_pattern)
+    quiet: true
+    fail_msg: >-
+      TENANT_SCRAPE_TUNNEL_BAD_PUBLIC_HALF: the public half must be one line, 'ssh-ed25519 <base64>'
+      with an optional comment.
+  when: tenant_scrape_tunnel_pub.content is defined
+  no_log: true
+  diff: false
+
+# The look reads this copy: only the key type and its base64, one newline, never the comment and
+# never the private half. Under --check on a fresh host the public half does not exist yet, so
+# this task is skipped with the one before it.
+- name: Write the public half alone to its own file
+  ansible.builtin.copy:
+    content: "{{ (tenant_scrape_tunnel_pub.content | b64decode | trim).split(' ')[:2] | join(' ') }}\n"
+    dest: '{{ tenant_scrape_tunnel_public_copy_file }}'
+    owner: root
+    group: root
+    mode: '0444'
+  when: tenant_scrape_tunnel_pub.content is defined
+  no_log: true
+  diff: false
+
 # This is public data, so it is the one task here that shows a value. Its prefix is what the
 # operator's agent searches the apply log for (README, "Turning the tunnel on").
 - name: Show the scraper host's public key for the target host's data

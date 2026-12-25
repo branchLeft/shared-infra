@@ -1,4 +1,5 @@
 import { blockedPageErrorBlock } from '../edge/blockedPage';
+import { ghostBodyCapDirectives, ghostBodyCapMatchers } from '../edge/ghostRequests';
 import type { EdgePosture } from '../edge/posture';
 import {
   ACCESS_LOG,
@@ -15,8 +16,10 @@ import {
   protectionChain,
   tlsDirective,
   uploadGuard,
+  widgetAssets,
   type Block,
 } from '../edge/render';
+import { noSiteAnswerLines } from './noSitePage';
 
 // Why: the tenant edge's names are data, never text in this repository. Pure strings,
 // spliced into the tenant Caddyfile. See render.md, "Tenant names are data".
@@ -34,19 +37,6 @@ export const TENANT_ROUTED = 'tenant_routed';
 const TENANT_ZONE = 'tenant_per_ip';
 /** The bound on one request body until a tenant's own limit is data (render.md). */
 export const TENANT_REQUEST_BODY_MAX = '64MiB';
-/** Narrower caps on Ghost's JSON routes, below the site-wide bound (render.md, "Request body caps"). */
-export const TENANT_MEMBERS_BODY_MAX = '1MiB';
-export const TENANT_ADMIN_JSON_BODY_MAX = '8MiB';
-/** The Admin API's upload routes and the content import: these keep the site-wide bound. */
-export const TENANT_BODY_UPLOAD_PATHS = [
-  '/ghost/api/admin/images/upload*',
-  '/ghost/api/admin/media/upload*',
-  '/ghost/api/admin/files/upload*',
-  '/ghost/api/admin/themes/upload*',
-  '/ghost/api/admin/members/upload*',
-  '/ghost/api/admin/db*',
-];
-
 /** Where Caddy's admin socket is, inside its container; the host's end is held equal to the entry program's. */
 export const TENANT_ADMIN_DIR = '/run/caddy-admin';
 export const TENANT_ADMIN_SOCKET = `${TENANT_ADMIN_DIR}/admin.sock`;
@@ -91,32 +81,7 @@ export function tenantProxyLines(): string[] {
     `handle @${TENANT_ROUTED} {`,
     `\treverse_proxy {${TENANT_UPSTREAM}}`,
     '}',
-    'respond "No site is served at this name." 503',
-  ];
-}
-
-/** Named matchers for the two narrower caps, defined at site-block scope. */
-export function tenantBodyCapMatchers(): string[] {
-  return [
-    '@members_body {',
-    '\tpath /members/*',
-    '}',
-    '@admin_json_body {',
-    '\tpath /ghost/api/*',
-    `\tnot path ${TENANT_BODY_UPLOAD_PATHS.join(' ')}`,
-    '}',
-  ];
-}
-
-/** The two `request_body` directives using those matchers; each is smaller than the site cap. */
-export function tenantBodyCapDirectives(): string[] {
-  return [
-    'request_body @members_body {',
-    `\tmax_size ${TENANT_MEMBERS_BODY_MAX}`,
-    '}',
-    'request_body @admin_json_body {',
-    `\tmax_size ${TENANT_ADMIN_JSON_BODY_MAX}`,
-    '}',
+    ...noSiteAnswerLines(),
   ];
 }
 
@@ -132,7 +97,7 @@ export function renderTenantHttpsBlock(posture: EdgePosture): Block {
     ...ghostSetupMatcher(),
     ...ghostThemeInstallMatcher(),
     ...breakGlassStripMatcher(),
-    ...tenantBodyCapMatchers(),
+    ...ghostBodyCapMatchers(),
     'route {',
     ...hstsDirective().map((line) => `\t${line}`),
     ...nosniffDirective().map((line) => `\t${line}`),
@@ -141,13 +106,16 @@ export function renderTenantHttpsBlock(posture: EdgePosture): Block {
     `\t\tmax_size ${TENANT_REQUEST_BODY_MAX}`,
     '\t}',
     // Ordered after the site-wide cap: each later request_body wraps the body in a smaller limit.
-    ...tenantBodyCapDirectives().map((line) => `\t${line}`),
+    ...ghostBodyCapDirectives().map((line) => `\t${line}`),
     ...protectionChain(posture, TENANT_ZONE, { appsec: 'all', membersMagicLink: true }).map(
       (line) => `\t${line}`
     ),
     `\t${ghostSetupRefusal()}`,
     `\t${ghostThemeInstallRefusal()}`,
     ...uploadGuard().map((line) => `\t${line}`),
+    // After the protection chain and the upload guard, before the route lookup: a name the
+    // edge does not hold is a 404 here, never a proxied request (render.md, "Widget assets").
+    ...widgetAssets().map((line) => `\t${line}`),
     ...tenantRouteLookup().map((line) => `\t${line}`),
     ...tenantProxyLines().map((line) => `\t${line}`),
     '}',

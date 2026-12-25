@@ -1,0 +1,34 @@
+---
+# Test scaffolding, not role tasks. host_inputs makes /etc/branchleft first on ops1; this
+# stands in for it.
+- name: Prepare
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Make /etc/branchleft as host_inputs does
+      ansible.builtin.file:
+        path: /etc/branchleft
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    # A check run on a fresh host: the role must report what it would do, change nothing and
+    # not fail. The directory it would make must not exist afterwards.
+    - name: Run the role in check mode on a fresh host
+      ansible.builtin.include_role:
+        name: branchleft.database_login_values
+        apply: { check_mode: true }
+      no_log: true
+
+    - name: Look for the database logins' directory after the check run
+      ansible.builtin.stat:
+        path: /etc/branchleft/database-logins
+      register: database_login_values_after_check
+
+    - name: Require that the check run made nothing
+      ansible.builtin.assert:
+        that:
+          - not database_login_values_after_check.stat.exists
+        quiet: true
+        fail_msg: A check run on a fresh host made /etc/branchleft/database-logins.

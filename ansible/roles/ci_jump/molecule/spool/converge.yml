@@ -3,6 +3,9 @@
   hosts: all
   gather_facts: false
   tasks:
+    # The plan on a host without the second account is the harness's check-fresh step: this whole
+    # play under --check, before anything is applied. A task-level check_mode cannot stand for it:
+    # ansible_check_mode stays false there, so the role would read back files nobody wrote.
     - name: Apply the role with both accounts
       ansible.builtin.include_tasks: tasks/apply_role.yml
 

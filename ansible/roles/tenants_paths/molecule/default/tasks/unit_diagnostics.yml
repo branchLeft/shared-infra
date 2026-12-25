@@ -1,0 +1,38 @@
+---
+# Fails the play with what the host says about the instance, so a unit that does not come up shows its
+# cause in the failed run's log. Input: diagnose_reason, one sentence. Nothing here prints a file of the
+# role: the status and journal hold addresses and ssh's own errors, never a key.
+- name: Read the instance's status
+  ansible.builtin.command:
+    argv: [systemctl, status, '{{ tenants_paths_test_unit_name }}', --no-pager]
+  register: tenants_paths_test_diagnose_status
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the instance's journal
+  ansible.builtin.command:
+    argv:
+      [
+        journalctl,
+        --unit,
+        '{{ tenants_paths_test_unit_name }}',
+        --no-pager,
+        --lines,
+        '60',
+        --output,
+        short-precise,
+      ]
+  register: tenants_paths_test_diagnose_journal
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Fail with what the host reports
+  ansible.builtin.fail:
+    msg: |-
+      {{ diagnose_reason }}
+      ---- systemctl status {{ tenants_paths_test_unit_name }}
+      {{ tenants_paths_test_diagnose_status.stdout }}
+      ---- journalctl --unit {{ tenants_paths_test_unit_name }} (last 60 lines)
+      {{ tenants_paths_test_diagnose_journal.stdout }}

@@ -1,7 +1,7 @@
 """The ops1 pin of the provisioning controller bundle names one release, consistently.
 
 The URL's tag and the bundle's file name must carry the same version, and that version is the one
-reviewed for ops1 (v0.1.3). The digest is the one GitHub reports for that release asset.
+reviewed for ops1 (PINNED_VERSION). The digest is the one GitHub reports for that release asset.
 """
 
 import re
@@ -11,8 +11,8 @@ from pathlib import Path
 import yaml  # type: ignore[import-untyped]
 
 OWNER_VARS = Path(__file__).resolve().parents[4] / "owner_vars" / "ops1.yml"
-PINNED_VERSION = "0.1.4"
-PINNED_DIGEST = "dafe0e81cb42a5fa91025a4f30962984f8f2bda04b9c654328d3d22d7beca58b"
+PINNED_VERSION = "0.3.0"
+PINNED_DIGEST = "95fac38cd70dfa745f61d7ff409d4af08caa403d2ca86f99bf70298da033f0d1"
 URL = re.compile(
     r"https://github\.com/branchLeft/ghost-platform/releases/download/"
     r"provisioning-controller-v(\d+\.\d+\.\d+)/provisioning-controller-bundle-(\d+\.\d+\.\d+)\.tgz"

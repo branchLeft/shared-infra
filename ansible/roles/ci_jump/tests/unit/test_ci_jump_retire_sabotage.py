@@ -158,6 +158,15 @@ ROWS = (
         HOLDS_RESCUE,
     ),
     Row(
+        "order: the account is made before the sweep, and again after it",
+        "tasks/main.yml",
+        "import_tasks: _retire.yml",
+        "import_tasks: _account_spool.yml\n  when: ci_jump_spool_manage_keys | bool\n\n"
+        "- name: Sweep\n"
+        "  ansible.builtin.import_tasks: _retire.yml",
+        HOLDS_SEQUENCE,
+    ),
+    Row(
         "reload: the record is taken before the sweep and the writes",
         "tasks/main.yml",
         "import_tasks: _retire.yml",

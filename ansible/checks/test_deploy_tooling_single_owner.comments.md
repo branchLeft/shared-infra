@@ -16,6 +16,8 @@ limits say what these checks cannot see. One role is allowed for now, and only f
 program and its unit: it is retired by its own follow-up after this role has run on the host.
 demo1_build is allowed to read and name the compose template unit, and nothing else of the
 owner's, as ALLOWED_SECOND_OWNER_PROGRAMS says; it is still refused a copy or a link of it.
+tenant_mail_spool may give the policy unit's bare name to systemd, as ALLOWED_UNIT_NAMES says;
+it is still refused the unit's path, a copy and a link.
 ```
 
 ## Block 2 (source lines 122-127)

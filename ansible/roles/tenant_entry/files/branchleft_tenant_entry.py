@@ -96,6 +96,7 @@ ENV_KEY_PATTERN: Final = re.compile(r"\A[A-Za-z][A-Za-z0-9_]{0,99}\Z")
 ENVIRONMENT_NAMES: Final = frozenset(
     {
         "BRANCHLEFT_ALLOW_LOCAL_STORAGE",
+        "BRANCHLEFT_DEMO_SLUG",
         "VERDICT_HOST_INBOUND_PORT",
         "VERDICT_HOST_INBOUND_TLS",
         "adapters__sso__BreakGlassSSO__publicKey",
@@ -121,6 +122,8 @@ ENVIRONMENT_NAMES: Final = frozenset(
         "hostSettings__limits__limitStripeConnect__disabled",
         "hostSettings__limits__members__max",
         "hostSettings__limits__staff__max",
+        "hostSettings__settingsOverrides__codeinjection_foot",
+        "hostSettings__settingsOverrides__codeinjection_head",
         "hostSettings__settingsOverrides__firstpromoter",
         "hostSettings__settingsOverrides__transistor",
         "logging__transports",
@@ -138,6 +141,7 @@ ENVIRONMENT_NAMES: Final = frozenset(
         "privacy__useGravatar",
         "privacy__useUpdateCheck",
         "security__allowWebhookInternalIPs",
+        "sendWelcomeEmail",
         "signupForm__url",
         "sodoSearch__styles",
         "sodoSearch__url",
@@ -237,15 +241,77 @@ ENVIRONMENT_NAMES: Final = frozenset(
 # The only settings a restack may change after a tenant's first stack. Every other setting holds the
 # value the installed file has: a request that omits it gets that value, an equal value passes, and
 # a different or added value is refused by name. A name added to ENVIRONMENT_NAMES later is frozen
-# until it is listed here, and `mail` is frozen as well.
-RESTACKABLE_SETTINGS: Final = frozenset(
+# until it is listed here. `mail` and `mail__transport` are frozen too, `mail__transport` with the
+# one release described at MAIL_TRANSPORT.
+# The settings whose absence means something to Ghost: no cap, and federation not locked off. Each
+# is removed only by the explicit value `null`; leaving it out keeps what is installed.
+REMOVABLE_NAMES: Final = frozenset(
     {
         "hostSettings__limits__limitSocialWeb__disabled",
         "hostSettings__limits__members__max",
         "hostSettings__limits__staff__max",
+    }
+)
+
+RESTACKABLE_SETTINGS: Final = frozenset(
+    {
+        "adminToolbar__url",
+        "announcementBar__url",
+        "client_sentry__disabled",
+        "comments__url",
+        "hostSettings__limits__limitSocialWeb__disabled",
+        "hostSettings__limits__members__max",
+        "hostSettings__limits__staff__max",
+        "hostSettings__settingsOverrides__codeinjection_foot",
+        "hostSettings__settingsOverrides__codeinjection_head",
+        "hostSettings__settingsOverrides__firstpromoter",
+        "hostSettings__settingsOverrides__transistor",
+        "portal__url",
+        "signupForm__url",
+        "sodoSearch__styles",
+        "sodoSearch__url",
         "theme__uploadLimits__compressedBytes",
         "theme__uploadLimits__entryUncompressedBytes",
         "theme__uploadLimits__totalUncompressedBytes",
+    }
+)
+# `mail__transport` is frozen, with one exception: it may move from exactly `stub` to exactly
+# `SMTP`, and only when this slug's awaiting-import record says `passed`. Nothing else may change.
+MAIL_TRANSPORT: Final = "mail__transport"
+MAIL_TRANSPORT_STUB: Final = "stub"
+MAIL_TRANSPORT_SMTP: Final = "SMTP"
+# No tenant script on the shared domain: the two code-injection settings may only ever be empty.
+CODE_INJECTION_NAMES: Final = (
+    "hostSettings__settingsOverrides__codeinjection_foot",
+    "hostSettings__settingsOverrides__codeinjection_head",
+)
+# The only values the controller sends the switches: error reporting off, and the two third-party
+# integrations off. Any other value, or a secret reference, is refused by name.
+SWITCH_VALUES: Final = {
+    "client_sentry__disabled": "true",
+    "hostSettings__settingsOverrides__firstpromoter": "false",
+    "hostSettings__settingsOverrides__transistor": "false",
+}
+# A widget address is `<the site's own url>/bl-assets/<one of these>`: the seven files the edge
+# image holds. Any other address is refused by name, and its value is never printed.
+WIDGET_ADDRESS_NAMES: Final = (
+    "adminToolbar__url",
+    "announcementBar__url",
+    "comments__url",
+    "portal__url",
+    "signupForm__url",
+    "sodoSearch__styles",
+    "sodoSearch__url",
+)
+WIDGET_FILE_NAMES: Final = frozenset(
+    {
+        "admin-toolbar.min.js",
+        "announcement-bar.min.js",
+        "comments-ui.min.js",
+        "portal.min.js",
+        "signup-form.min.js",
+        "sodo-search.min.css",
+        "sodo-search.min.js",
     }
 )
 # The most names one request may carry: every name the set holds, so a maximal render is
@@ -1019,6 +1085,7 @@ class StackParameters:
     size: str
     mail: bool
     environment: dict[str, str]
+    removed: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -1061,13 +1128,49 @@ def read_stack_parameters(host: Host) -> StackParameters:
     if not isinstance(environment, dict) or not 0 < len(environment) <= MAX_ENVIRONMENT:
         refuse("field-environment")
     checked: dict[str, str] = {}
+    removed: set[str] = set()
     for name, value in environment.items():
         if not isinstance(name, str) or ENV_KEY_PATTERN.match(name) is None:
             refuse("field-environment")
         if name not in ENVIRONMENT_NAMES:
             refuse("field-environment")
+        if value is None:
+            if name not in REMOVABLE_NAMES:
+                refuse("field-environment", f"settings: {name}")
+            removed.add(name)
+            continue
         checked[name] = environment_value(value)
-    return StackParameters(size, mail, checked)
+    judge_settings(checked)
+    return StackParameters(size, mail, checked, frozenset(removed))
+
+
+def judge_settings(values: Mapping[str, str]) -> None:
+    """Refuse by name any value the switches and the code-injection boxes may not hold. The same
+    rules judge a new request and the merged values a restack builds, so a value a site already
+    runs is judged too."""
+    for name in CODE_INJECTION_NAMES:
+        if name in values and values[name] != "":
+            refuse("field-environment", f"settings: {name}")
+    for name, expected in SWITCH_VALUES.items():
+        if name in values and values[name] != expected:
+            refuse("field-environment", f"settings: {name}")
+
+
+def check_widget_addresses(requested: Mapping[str, str], site_url: object) -> None:
+    """Refuse a widget address the request sends unless it is exactly the site's own
+    `<url>/bl-assets/<pinned file>`. Every address in `requested` is checked: a restack passes the
+    merged values, so an address the site already runs is judged too. A refusal names the setting,
+    never its value.
+    """
+    addresses = [name for name in WIDGET_ADDRESS_NAMES if name in requested]
+    if not addresses:
+        return
+    if not isinstance(site_url, str):
+        refuse("field-environment", "settings: url")
+    allowed = {f"{site_url}/bl-assets/{file}" for file in WIDGET_FILE_NAMES}
+    for name in addresses:
+        if requested[name] not in allowed:
+            refuse("field-environment", f"settings: {name}")
 
 
 def environment_value(value: object) -> str:
@@ -1249,6 +1352,7 @@ def step_stack(host: Host, slug: str) -> list[str]:
     """
     marker = require_secrets(host, slug)
     parameters = read_stack_parameters(host)
+    check_widget_addresses(parameters.environment, parameters.environment.get("url"))
     compose = check_slot_targets(host, slug)
     secrets_text = read_secrets_text(host, slug)
     text = build_stack(slug, marker, read_bind_address(host), parameters)
@@ -1330,31 +1434,59 @@ def installed_stack(host: Host, slug: str) -> tuple[dict[str, str], bool]:
     return cast(dict[str, str], environment), "networks" in ghost
 
 
+def mail_release_passed(
+    host: Host, slug: str, installed: Mapping[str, str], requested: Mapping[str, str]
+) -> bool:
+    """True when the request moves `mail__transport` from stub to SMTP and the slug's import passed.
+
+    The awaiting record is read only for that exact change. A missing record, or one that says
+    `awaiting`, is not a release; a record that cannot be trusted is refused by `read_awaiting`.
+    """
+    if installed.get(MAIL_TRANSPORT) != MAIL_TRANSPORT_STUB:
+        return False
+    if requested.get(MAIL_TRANSPORT) != MAIL_TRANSPORT_SMTP:
+        return False
+    record = read_awaiting(host, slug)
+    return record is not None and record["state"] == "passed"
+
+
 def restack_parameters(host: Host, slug: str, requested: StackParameters) -> StackParameters:
     """The parameters a restack builds from: the request's values for the restackable settings,
     and the installed value for every other setting.
 
     A frozen setting that the request changes, adds, or sets to something other than its installed
     value is refused as `frozen-setting`, naming the settings and never a value. Omitting a frozen
-    setting keeps its installed value. `mail` is frozen too.
+    setting keeps its installed value. `mail` is frozen too. `mail__transport` may change only as
+    `mail_release_passed` allows, and then the merged environment carries SMTP.
     """
     installed, installed_mail = installed_stack(host, slug)
+    released = mail_release_passed(host, slug, installed, requested.environment)
     differing = [
         name
         for name in set(installed) | set(requested.environment)
         if name not in RESTACKABLE_SETTINGS
+        and not (released and name == MAIL_TRANSPORT)
         and requested.environment.get(name, installed.get(name)) != installed.get(name)
     ]
     if requested.mail != installed_mail:
         differing.append("mail")
     if differing:
         refuse("frozen-setting", "settings: " + ", ".join(sorted(differing)))
-    merged = {name: value for name, value in installed.items() if name not in RESTACKABLE_SETTINGS}
+    # A restackable name the request omits keeps its installed value; a cap or the federation lock
+    # goes only on an explicit null. The merged values are judged by the same rules as a new
+    # request, so an installed value those rules refuse is refused, not carried over.
+    merged = dict(installed)
+    for name in requested.removed:
+        merged.pop(name, None)
     merged.update(
         (name, value)
         for name, value in requested.environment.items()
         if name in RESTACKABLE_SETTINGS
     )
+    judge_settings(merged)
+    check_widget_addresses(merged, installed.get("url"))
+    if released:
+        merged[MAIL_TRANSPORT] = MAIL_TRANSPORT_SMTP
     return StackParameters(requested.size, installed_mail, merged)
 
 

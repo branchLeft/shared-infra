@@ -616,6 +616,15 @@ and takes an authenticated write (the sign-in service's branding files); it need
 `publicPaths`. A site cannot also be a webhook or a signed object gateway, which already
 admit only their own paths.
 
+`refusedPaths` names what stays closed under a listed prefix, for a page the service serves
+there and the estate does not use: an exception to the list, never a list of its own. Each
+entry must lie inside a `publicPaths` prefix and may not cover a whole entry, or the render
+fails. For the sign-in service it is the service's own sign-up forms (`/ui/login/register`
+with everything below it, and `/ui/login/externaluser/*`): the portal makes accounts, so
+nothing links to them. The sign-in page can still draw a sign-up form in answer to its own
+request, but the form is sent to a refused path. The newer login pages (`/ui/v2/login`) are
+not listed at all.
+
 The shipped list, for the sign-in service: the discovery document (`/.well-known/*`), the
 OIDC endpoints including the key set (`/oauth/v2/*`, `/oidc/v1/*`), the login pages with
 their static files (`/ui/login/*`), the two health probes (`/debug/healthz`, `/debug/ready`),
@@ -627,7 +636,7 @@ Placement: after the throttle and the CrowdSec bouncer, before AppSec and the up
 a probe of a refused path counts against its address (CrowdSec's admin-interface scenario
 reads a 404 on an admin-looking path) and never reaches a WAF or the service. Two answers, in this order: 400 for a
 `.` or `..` segment in the request as it arrived, written literally or percent-encoded,
-with the separator also literal or `%2F`; then 404 for an unlisted path. The dot-segment
+with the separator also literal or `%2F`; then 404 for a refused path and for an unlisted one. The dot-segment
 rule exists because Caddy matches `path` with dot segments resolved and proxies the path as
 sent (the gateway section above), so such a request could be judged on one path and read
 as another. No sign-in request carries a dot segment. The matchers were run in a stock Caddy 2 with a stand-in upstream and raw requests (an admin path, a case-changed one, a doubled slash, literal, encoded and `%2F`-joined dot segments, a listed path carrying an admin path in its query): every unlisted path got 404, every dot-segment form 400, every listed path was forwarded. Caddy's `path` matcher is
@@ -887,11 +896,16 @@ script, style sheet, font, image or frame, from the edge or anywhere else. Styli
 `respond` body and a CSS rule is written in braces. It is served `no-store` (a ban is
 temporary) and `noindex`.
 
-**The words are the owner's.** The page ships with the ALL_CAPS placeholders in
-`BLOCKED_PAGE_PLACEHOLDERS` (title, heading, explanation, next steps, contact, and the label
-before the time). To set the copy, replace each placeholder in `BLOCKED_PAGE_HTML`, run
-`pnpm run render`, and change the placeholder expectations in `blockedPage.test.ts` in the
-same pull request. The copy must not carry the address, the ban reason or any internal name.
+**The words are the owner's.** The page carries the owner's approved wording in
+`BLOCKED_PAGE_HTML`. To change it, edit that text, run `pnpm run render`, and change the
+expectations in `blockedPage.test.ts` in the same pull request. The copy must not carry the
+address, the ban reason or any internal name.
+
+**Our pages.** The refusal page and the answer for a name with no site
+(`edge-t/noSitePage.ts`) share one look and one content policy, in `edge/ourPages.ts`: the
+inline styles of the body and heading, the policy, and the four headers (type, `no-store`,
+`noindex`, policy). Each page's answer sits in its own `handle`, so a header set for it never
+reaches a response of a tenant's site. The no-site answer keeps `503`; the refusal keeps `403`.
 
 **What proves it.** `blockedPage.test.ts` checks the rendered text of every block kind, that
 the page names no hostname, upstream or address of the estate and loads nothing, then loads
@@ -1325,3 +1339,31 @@ proves the matcher with the renderer's own lines.
 
 The demo edge is not rendered by this file. Its half (the demo host's own Caddy config) is
 a ghost-platform change and is named on the ticket, not done here.
+
+## `siteBlock`: Content API
+
+A site with `contentApi: 'sign-up-box-only'` answers three Content API reads and refuses the rest
+with 403. The three are what Ghost's sign-up box requests on every page: `settings`, `newsletters`
+and `tiers`. Nothing else on such a site's pages uses that API, except the search box, which finds
+nothing while this is set.
+
+- **The query is the edge's own.** Each of the three reads is rewritten to one fixed query, and only
+  the public `key` is taken from the request, escaped. A caller cannot add a parameter.
+- **Every spelling.** The path matcher works on the decoded, cleaned path in any case, so doubled
+  slashes, `%63ontent` and the versioned forms (`/ghost/api/v5/content/`) are refused too. A path
+  whose cleaned form differs from what the client sent, because it holds a `..` segment, is refused
+  on the sent form; browsers never send one.
+- **After the protection chain**, as the setup refusal is, so a prober is throttled and seen by
+  CrowdSec before it is answered.
+
+## `siteBlock`: Webmentions
+
+A site with `webmentions: 'refused'` answers 403 at `/webmentions` and everything under it, in any
+spelling, after the protection chain. Ghost takes notices there from other sites that link to it or
+recommend it. No page of a site calls it, so readers see no difference; the publisher no longer sees
+such notices in Ghost Admin.
+
+## `siteBlock`: Ghost body caps
+
+A Ghost site also takes the tenant edge's two smaller request-body caps
+(`edge-t/render.md`, "Request body caps"); both edges use `ghostRequests.ts`.

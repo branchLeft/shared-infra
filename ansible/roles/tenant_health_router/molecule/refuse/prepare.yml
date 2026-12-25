@@ -10,21 +10,6 @@
   hosts: all
   gather_facts: true
   tasks:
-    - name: Create the fixture tenant group for the third claim
-      ansible.builtin.group:
-        name: fixture-three
-        gid: 30003
-        system: false
-
-    - name: Create the fixture tenant user for the third claim
-      ansible.builtin.user:
-        name: fixture-three
-        uid: 30003
-        group: fixture-three
-        shell: /usr/sbin/nologin
-        create_home: false
-        system: false
-
     - name: Write the third claim marker
       ansible.builtin.copy:
         dest: /etc/branchleft/tenant-entry/fixture-three.json

@@ -189,7 +189,6 @@ NAMES: list[Case] = [
     Case("a name that is another host's", "names db1, not edge1", named("db1/2026.12.08.1")),
 ]
 HOST_RULES: list[Case] = [
-    Case("the mail host", "mx1 is excluded", named("mx1/2026.12.08.1", "mx1")),
     Case(
         "a host not enrolled", "micros1 is not enrolled", named("micros1/2026.12.08.1", "micros1")
     ),
@@ -551,11 +550,20 @@ class Refusals(CutTestCase):
                     case = Case("", "not exactly", named(f"{host}/{tail}", host))
                     self.assertIn("not exactly", self.run_case(case) or "allowed")
 
-    def test_mx1_is_refused_with_every_other_rule_met(self) -> None:
-        for tag in ("mx1/2026.12.08.1", "mx1/2026.12.09.7"):
+    def test_mx1_is_a_delivered_host_so_its_tag_may_be_cut(self) -> None:
+        for tag in ("mx1/2026.12.08.1", "mx1/2026.12.07.1"):
             with self.subTest(tag=tag):
-                found = self.run_case(Case("", "", named(tag, "mx1")))
-                self.assertIn("mx1 is excluded", found or "allowed")
+                self.assertIsNone(self.run_case(Case("", "", named(tag, "mx1"))))
+
+    def test_a_host_the_list_excludes_is_refused_with_its_reason(self) -> None:
+        with tempfile.TemporaryDirectory() as work:
+            world = self.base.copy_to(Path(work) / "w")
+            chosen = replace(
+                good(world).asking(host="zed1", tag="zed1/2026.12.08.1"),
+                delivered=rc.Delivered({"edge1": "pull"}, {"zed1": "by rule"}, {}),
+            )
+            with self.assertRaisesRegex(rc.CutRefused, "zed1 is excluded from release: by rule"):
+                rc.check_cut(world.root, chosen.request, chosen.delivered, chosen.rulesets, TODAY)
 
 
 class Sabotage(CutTestCase):
@@ -643,7 +651,7 @@ class Rulesets(unittest.TestCase):
 
 
 class DeliveredList(unittest.TestCase):
-    def test_the_real_list_holds_the_eight_hosts_and_two_reasons(self) -> None:
+    def test_the_real_list_holds_the_nine_hosts_and_one_reason(self) -> None:
         found = rc.read_delivered()
         self.assertEqual(
             dict(found.routes),
@@ -655,10 +663,11 @@ class DeliveredList(unittest.TestCase):
                 "demo1": "push",
                 "edge1": "pull",
                 "edget": "pull",
+                "mx1": "pull",
                 "ops1": "pull",
             },
         )
-        self.assertEqual(sorted(found.excluded), ["mx1"])
+        self.assertEqual(sorted(found.excluded), [])
         self.assertEqual(sorted(found.not_enrolled), ["micros1"])
 
     def test_every_playbook_is_in_one_section_and_every_host_has_a_playbook(self) -> None:
@@ -689,8 +698,8 @@ class DeliveredList(unittest.TestCase):
         )
         self.assertEqual(pushed, sorted(bundle))
 
-    def test_mx1_is_never_a_delivered_host(self) -> None:
-        self.assertNotIn("mx1", rc.read_delivered().routes)
+    def test_mx1_is_a_pull_host_and_micros1_is_still_not_delivered(self) -> None:
+        self.assertEqual("pull", rc.read_delivered().routes["mx1"])
         self.assertNotIn("micros1", rc.read_delivered().routes)
 
     def test_a_list_that_is_wrong_is_refused(self) -> None:
@@ -710,7 +719,7 @@ class DeliveredList(unittest.TestCase):
             ),
             "a section missing": '{"schema": 1, "delivered": {"a": "pull"}, "excluded": {}}',
             "a reason that is empty": good_text.replace(
-                '"excluded from releases by rule; its delivery is approved by the owner"', '""'
+                '"not enrolled for delivery yet; enrolling it adds one line to delivered"', '""'
             ),
         }
         for label, text in bad.items():

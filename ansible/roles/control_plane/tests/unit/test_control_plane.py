@@ -567,7 +567,7 @@ class HbaDeliveryTests(unittest.TestCase):
     def test_the_rules_are_delivered_into_a_subdirectory_the_role_makes_first(self) -> None:
         variables = _vars()
         self.assertIn("postgres/pg_hba.conf", _vars_list("control_plane_stack_files"))
-        self.assertEqual(variables["control_plane_stack_dirs"], ["postgres"])
+        self.assertEqual(variables["control_plane_stack_dirs"], ["placement", "postgres"])
         self.assertLess(self._position(MAKE_SUBDIRECTORIES), self._position(DELIVER_OTHER))
         self.assertLess(self._position(MAKE_SUBDIRECTORIES), self._position(DELIVER_COMPOSE))
         for relative in _vars_list("control_plane_stack_files"):
@@ -1503,20 +1503,42 @@ class StackFilesKeptOnFailedStartTests(unittest.TestCase):
         environment = Environment(undefined=StrictUndefined)  # noqa: S701 (not HTML)
         kept = {"dest": "/p/compose.yml", "backup_file": "/p/compose.yml.1~"}
         unchanged = {"dest": "/p/compose.init.yml"}
+        placement = {
+            "dest": "/p/placement/estate.json",
+            "backup_file": "/p/placement/estate.json.3~",
+        }
         env_kept = {"dest": "/p/.env", "backup_file": "/p/.env.2~"}
-        cases: tuple[tuple[dict[str, object], dict[str, str], list[dict[str, str]]], ...] = (
-            # Both compose files replaced, and the interpolation file too.
-            ({"results": [kept]}, env_kept, [kept, env_kept]),
+        cases: tuple[
+            tuple[dict[str, object], dict[str, object], dict[str, str], list[dict[str, str]]], ...
+        ] = (
+            # Every kind of file replaced.
+            (
+                {"results": [kept]},
+                {"results": [placement]},
+                env_kept,
+                [kept, placement, env_kept],
+            ),
+            # Only the placement settings replaced: they are kept on their own.
+            ({"results": [unchanged]}, {"results": [placement]}, unchanged, [placement]),
             # Nothing replaced: a second apply of one commit keeps nothing.
-            ({"results": [unchanged]}, unchanged, []),
+            ({"results": [unchanged]}, {"results": [unchanged]}, unchanged, []),
             # First deploy, or check mode: no file to keep, and the registers may be empty.
-            ({}, {}, []),
+            ({}, {}, {}, []),
         )
-        for compose, env, expected in cases:
+        for compose, other, env, expected in cases:
             rendered = environment.from_string(
                 "{{ (" + template.strip().removeprefix("{{").removesuffix("}}") + ") | tojson }}"
-            ).render(control_plane_compose_delivery=compose, control_plane_env_delivery=env)
-            self.assertEqual(json.loads(rendered), expected, (compose, env))
+            ).render(
+                control_plane_compose_delivery=compose,
+                control_plane_other_delivery=other,
+                control_plane_env_delivery=env,
+            )
+            self.assertEqual(json.loads(rendered), expected, (compose, other, env))
+
+    def test_the_stacks_other_files_are_kept_when_replaced(self) -> None:
+        task = self.by_name[DELIVER_OTHER]
+        self.assertIs(_section(task, "ansible.builtin.copy").get("backup"), True)
+        self.assertEqual(task.get("register"), "control_plane_other_delivery")
 
 
 class StackFilesUndoneOnlyForAFailedStartTests(unittest.TestCase):
@@ -2017,7 +2039,7 @@ class WrapperTailTests(unittest.TestCase):
             'Error response from daemon: invalid value "abc123xyz"',
             "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7",
             "opaque 9fA3kQz7LmP2xR8T",
-            "-----BEGIN PRIVATE KEY-----",
+            "-----BEGIN " + "PRIVATE KEY-----",
         ]
         for line in leaks:
             with self.subTest(line=line):

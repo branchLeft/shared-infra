@@ -559,6 +559,7 @@ class NoGithubFetchTest(unittest.TestCase):
                 "owner_login_keys",
                 "host_tls_identity",
                 "node_exporter_public",
+                "demo1_image_settle",
                 "export_bundler",
             ],
             playbook_roles(ROOT),

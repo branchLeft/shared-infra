@@ -217,6 +217,29 @@ def _plant_no_state_dir(tree: Tree) -> None:
     tree.state.rmdir()
 
 
+def _plant_records_dir(tree: Tree) -> None:
+    _touch(tree.state / "records" / "slot-records.json")
+
+
+def _plant_state_file_beside_records(tree: Tree) -> None:
+    _plant_records_dir(tree)
+    _plant_state_file(tree)
+
+
+def _plant_records_file(tree: Tree) -> None:
+    _touch(tree.state / "records")
+
+
+def _plant_records_link(tree: Tree) -> None:
+    elsewhere = tree.root / "records-elsewhere"
+    elsewhere.mkdir()
+    (tree.state / "records").symlink_to(elsewhere)
+
+
+def _plant_lease_records_dir(tree: Tree) -> None:
+    (tree.lease / "records").mkdir()
+
+
 def _plant_no_lease_dir(tree: Tree) -> None:
     tree.lease.rmdir()
 
@@ -303,6 +326,13 @@ def _plant_other_release_file(tree: Tree) -> None:
 SIGNS: dict[str, tuple[Callable[[Tree], None], str]] = {
     "a slot state file": (_plant_state_file, "contents"),
     "a lease file": (_plant_lease_file, "contents"),
+    "a slot state file beside the records directory": (
+        _plant_state_file_beside_records,
+        "contents",
+    ),
+    "a file named records in the state directory": (_plant_records_file, "contents"),
+    "a link named records in the state directory": (_plant_records_link, "contents"),
+    "a records directory in the lease directory": (_plant_lease_records_dir, "contents"),
     "a hidden file in the state directory": (_plant_hidden_state_file, "contents"),
     "no slot state directory": (_plant_no_state_dir, "plain"),
     "no lease directory": (_plant_no_lease_dir, "plain"),
@@ -332,7 +362,8 @@ BREAKS: dict[str, tuple[str, str]] = {
         "| rejectattr('stat.islnk') | list | length >= 0",
     ),
     "contents": (
-        "(demo1_build_fresh_dirs_found.results | map(attribute='matched', default=0) | sum) == 0",
+        "(demo1_build_fresh_dirs_found.results | map(attribute='matched', default=0) | sum)"
+        " == demo1_build_fresh_records | length",
         "true",
     ),
     "paths": (
@@ -388,6 +419,7 @@ def _plant_a_flag(tree: Tree) -> None:
 DECISIONS: dict[str, tuple[Callable[[Tree], None], str]] = {
     "a host the broker just started": (lambda _tree: None, "True"),
     "the pinned release directory is not a sign": (_plant_pinned_release_contents, "True"),
+    "the records directory a starting broker makes is not a sign": (_plant_records_dir, "True"),
     "a drop-in on the router template is not a sign": (_plant_router_template_drop_in, "True"),
     "no flag directory: this run makes it, as before": (_plant_no_flag_directory, "True"),
     "the marker, with the broker's empty directory": (_plant_marker, "False"),
@@ -442,6 +474,25 @@ class SabotageTests(unittest.TestCase):
         results = _run_many({name: (SIGNS[name][0], always) for name in one_of_each.values()})
         for name, (decided, output) in results.items():
             with self.subTest(sign=name):
+                self.assertEqual("True", decided, output)
+
+    def test_without_the_records_allowance_a_started_broker_is_refused(self) -> None:
+        source = FRESH.read_text(encoding="utf-8")
+        broken = source.replace("== demo1_build_fresh_records | length", "== 0")
+        self.assertNotEqual(broken, source)
+        results = _run_many({"records": (_plant_records_dir, broken)})
+        decided, output = results["records"]
+        self.assertIsNone(decided, output)
+        self.assertIn(REFUSED, output)
+
+    def test_an_allowance_for_any_entry_named_records_seeds_a_file_and_a_link(self) -> None:
+        source = FRESH.read_text(encoding="utf-8")
+        broken = source.replace("| selectattr('isdir') ", "")
+        self.assertNotEqual(broken, source)
+        cases = {"file": _plant_records_file, "link": _plant_records_link}
+        results = _run_many({name: (plant, broken) for name, plant in cases.items()})
+        for name, (decided, output) in results.items():
+            with self.subTest(entry=name):
                 self.assertEqual("True", decided, output)
 
     def test_each_break_changes_one_check_only(self) -> None:

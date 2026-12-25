@@ -2,6 +2,8 @@
 -P FORWARD ACCEPT
 -P OUTPUT ACCEPT
 -N DOCKER-USER
+-A INPUT -s 10.231.204.0/23 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+-A INPUT -s 10.231.204.0/23 -j DROP
 -A INPUT -i br-mailspool -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
 -A INPUT -i br-mailspool -j DROP
 -A FORWARD -j DOCKER-USER

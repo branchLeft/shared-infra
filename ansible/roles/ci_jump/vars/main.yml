@@ -41,6 +41,14 @@ ci_jump_owned_accounts:
   ci_login: ansible-ci
   tunnel_account: dbtunnel
 
+# The second account's name. A constant of the role, not a host input: the role makes the account
+# itself (tasks/_account_spool.yml), so the name is not the owner's to type. It may be public,
+# unlike the first account's name: this account opens one port on one private host, and nothing in
+# the pipeline uses it. The first account is the pipeline's (ansible-ci's home is held out of the
+# repository), so the second must never be that name; ansible/checks/test_ci_jump_pins.py holds
+# this one apart from every name in ci_jump_owned_accounts.
+ci_jump_spool_account: spool-jump
+
 # The second account's files and marker. Its account has its own two files so that neither
 # account's write can remove the other's keys, and no path is made from either account's name.
 # The module pins the same two paths (SPOOL_KEY_FILE, SPOOL_DROPIN_FILE); test_ci_jump_pins.py

@@ -1,0 +1,48 @@
+---
+# Constants and pins, not inputs: a role variable outranks every value a caller passes.
+
+# The ghost-platform commit the vendored Compose file is from. The role's copy is held to the
+# sha256 below before anything is written, and ansible/checks/check_vendored_ghost_platform.py
+# compares it with that commit. Before the switch is turned on, this pin moves to the commit on
+# ghost-platform's main that holds this file.
+tenant_mail_spool_source_sha: fa5a99b009b20fdf4b55d5134eceee832c15bf71
+tenant_mail_spool_compose_src: render-core/test/golden/mail-spool-compose.appt1.yml
+tenant_mail_spool_compose_sha256: 638bc96e8bf7398ac5d749179f6c4a1d1dd2b04456c0552d881d821993b6253c
+tenant_mail_spool_vendored_root: '{{ role_path }}/files/ghost-platform'
+
+# The stack is named mail-spool-for-all-tenant-sites: 31 characters. A site's name is at most 26 (a MySQL limit that
+# sign-up also holds), so this name can never be a site's, and the health gate reads it as it reads
+# every compose stack.
+tenant_mail_spool_service: mail-spool
+tenant_mail_spool_container: mail-spool-for-all-tenant-sites-mail-spool-1
+tenant_mail_spool_project_dir: /opt/branchleft/mail-spool-for-all-tenant-sites
+tenant_mail_spool_compose_dest: /opt/branchleft/mail-spool-for-all-tenant-sites/compose.yml
+# The stamp: one SHA-256 of what the running container depends on, written only after the
+# read-back passed. A stamp that is missing or differs means the next apply restarts the spool.
+tenant_mail_spool_stamp_path: /opt/branchleft/mail-spool-for-all-tenant-sites/.tenant_mail_spool_stamp
+# The golden names no stop grace period. The switch-off stop gives the container 30 seconds: this
+# role's choice.
+tenant_mail_spool_stop_timeout: 30
+tenant_mail_spool_hash_env_path: /etc/branchleft/mail-spool-for-all-tenant-sites.env
+tenant_mail_spool_image_env_path: /etc/branchleft/mail-spool-for-all-tenant-sites.image.env
+tenant_mail_spool_compose_unit: branchleft-compose@mail-spool-for-all-tenant-sites.service
+tenant_mail_spool_compose_template_path: /etc/systemd/system/branchleft-compose@.service
+tenant_mail_spool_dropin_dir: /etc/systemd/system/branchleft-compose@mail-spool-for-all-tenant-sites.service.d
+tenant_mail_spool_dropin_dest: /etc/systemd/system/branchleft-compose@mail-spool-for-all-tenant-sites.service.d/10-boot-order-and-firewall.conf
+tenant_mail_spool_policy_unit: branchleft-docker-user-policy.service
+
+tenant_mail_spool_docker: /usr/bin/docker
+tenant_mail_spool_volume: branchleft-mail-spool-data
+tenant_mail_spool_volume_path_pattern: '^/var/lib/docker/volumes/branchleft-mail-spool-data/_data\Z'
+tenant_mail_spool_uid: 31000
+tenant_mail_spool_gid: 31000
+
+# The drain endpoint: published on 127.0.0.1 only, by the pinned Compose file.
+tenant_mail_spool_drain_port: 8095
+tenant_mail_spool_container_port: 8081
+tenant_mail_spool_drain_network: branchleft-mail-spool-drain
+tenant_mail_spool_slot_networks: "{{ range(30000, 30064) | map('string') | map('regex_replace', '^', 'branchleft-mail-') | list }}"
+
+tenant_mail_spool_image_pattern: '^[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?@sha256:[0-9a-f]{64}\Z'
+tenant_mail_spool_hash_pattern: '^[0-9a-f]{64}\Z'
+tenant_mail_spool_drain_token_interpolation_pattern: '^\$\{SHIM_DRAIN_TOKEN_SHA256:\?[^}]*\}\Z'

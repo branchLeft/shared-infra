@@ -556,6 +556,46 @@ class GateTests(unittest.TestCase):
         answer = rig.ask(COMMIT_A)
         self.assertEqual(answer.out, "health=green count=0\n", rig.journal_text())
 
+    def first_delivery(self, host: str, reader_service: str) -> tuple[str, str]:
+        """Ask the gate about a host's real list, healthy but for the metrics reader's service.
+
+        The timer is active; its service is what `systemctl show` prints in the text given.
+        """
+        path = Path(__file__).resolve().parents[2] / "ansible" / "tools" / "health" / f"{host}.json"
+        body = json.loads(path.read_text(encoding="utf-8"))
+        name = "branchleft-tenant-metrics-reader"
+        self.assertIn({"timer": f"{name}.timer", "service": f"{name}.service"}, body["timers"])
+        reader = FakeReader()
+        for spec in body["timers"]:
+            reader.units[spec["timer"]] = unit("active", "waiting")
+            reader.units[spec["service"]] = unit("inactive", "dead")
+        for listed in body["units"]:
+            reader.units[listed] = unit()
+        for stack in body["compose"]:
+            reader.add_stack(stack["instance"], stack["services"])
+        reader.ports = set(body["ports"])
+        reader.units[f"{name}.service"] = tool.SystemReader(lambda _argv: reader_service).unit(name)
+        rig = Rig(self, body)
+        rig.reader = reader
+        return rig.ask(COMMIT_A).out, rig.journal_text()
+
+    def test_a_new_timer_whose_service_has_not_run_yet_is_green_on_every_host(self) -> None:
+        # The state after the first delivery, and after a reboot, until the timer first fires; then
+        # the state while that first run is under way.
+        idle = "ActiveState=inactive\nSubState=dead\nResult=success\n"
+        running = "ActiveState=activating\nSubState=start\nResult=success\n"
+        failed = "ActiveState=failed\nSubState=failed\nResult=exit-code\n"
+        rest = "LoadState=loaded\nNRestarts=0\nExecMainStatus=0\n"
+        for host in ("app1", "appt1", "db1", "dbt1", "edge1", "edget", "ops1"):
+            for state, text in (("never run", idle), ("first run under way", running)):
+                with self.subTest(host=host, state=state):
+                    out, journal = self.first_delivery(host, rest + text)
+                    self.assertEqual(out, "health=green count=0\n", journal)
+            with self.subTest(host=host, state="first run failed"):
+                self.assertEqual(
+                    self.first_delivery(host, rest + failed)[0], "health=red count=1\n"
+                )
+
     def test_a_closed_port_a_missing_service_and_an_unhealthy_service_are_red(self) -> None:
         changes: list[Callable[[FakeReader], object]] = [
             lambda r: r.ports.discard(443),

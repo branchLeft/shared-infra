@@ -24,9 +24,39 @@
     # The digest in the deploy wrapper's record in the record cases.
     verify_recorded_image: example.invalid/example-app@sha256:4444444444444444444444444444444444444444444444444444444444444444
     verify_sink_source: '{{ verify_repo }}ansible/roles/control_plane/files'
+    # The worker's inputs as molecule.yml sets them, and the estate they and the repository give.
+    verify_lifecycle_broker_url: http://10.20.1.50:18091
+    verify_lifecycle_owner_email: owner@example.invalid
+    verify_lifecycle_estate:
+      zones:
+        demoZone: trypublicpress.co.uk
+        platformZone: sites.publicpress.co.uk
+        ownedDomains:
+          - trypublicpress.co.uk
+          - publicpress.co.uk
+        demoMailDomain: trypublicpress.co.uk
+      image: ghcr.io/branchleft/ghost-tenant@sha256:0000000000000000000000000000000000000000000000000000000000000001
+      appHostIp: 10.20.9.9
+      uidBase: 30001
+      appPortBase: 9300
+      healthPortBase: 10100
+      dataRoot: /data
+      spoolRoot: /var/spool
+      mail:
+        ceiling: 20
+        estateCeiling: 100
+      limits:
+        membersCap: null
+        staffCap: null
+      caps:
+        cpus: '1.0'
+        cpuShares: 512
+        pidsLimit: 256
+        nofile: 4096
     verify_stack_files:
       - compose.yml
       - compose.init.yml
+      - placement/estate.json
       - postgres/pg_hba.conf
   tasks:
     # rstrip=False: the lookup strips trailing whitespace by default, and slurp on
@@ -41,6 +71,8 @@
           value: '{{ verify_stack_source }}/compose.yml'
         - key: compose.init.yml
           value: '{{ verify_stack_source }}/compose.init.yml'
+        - key: placement/estate.json
+          value: '{{ verify_stack_source }}/placement/estate.json'
         - key: postgres/pg_hba.conf
           value: '{{ verify_stack_source }}/postgres/pg_hba.conf'
         - key: branchleft_docker_user_policy.py
@@ -49,6 +81,10 @@
           value: '{{ verify_policy_source }}/branchleft-docker-user-policy.service'
         - key: branchleft-sink-reader.service
           value: '{{ verify_sink_source }}/branchleft-sink-reader.service'
+        - key: branchleft-demo-lifecycle.service
+          value: '{{ verify_sink_source }}/branchleft-demo-lifecycle.service'
+        - key: branchleft-demo-lifecycle.timer
+          value: '{{ verify_sink_source }}/branchleft-demo-lifecycle.timer'
       loop_control:
         label: '{{ item.key }}'
       no_log: true
@@ -77,7 +113,7 @@
     - name: Read the mode and owner of the project directory and each stack file
       ansible.builtin.stat:
         path: '{{ verify_project_dir }}/{{ item }}'
-      loop: '{{ [".", "postgres"] + verify_stack_files }}'
+      loop: '{{ [".", "placement", "postgres"] + verify_stack_files }}'
       register: control_plane_verify_stats
       loop_control:
         label: '{{ item }}'
@@ -88,7 +124,7 @@
           - item.stat.exists
           - item.stat.pw_name == 'root'
           - item.stat.gr_name == 'root'
-          - item.stat.mode == ('0755' if item.item in ['.', 'postgres'] else '0644')
+          - item.stat.mode == ('0755' if item.item in ['.', 'placement', 'postgres'] else '0644')
         quiet: true
         fail_msg: '{{ item.item }} is not root:root with the mode the role sets.'
       loop: '{{ control_plane_verify_stats.results }}'
@@ -1669,6 +1705,191 @@
         quiet: true
         fail_msg: branchleft-sink-reader.service differs from its source in the repository.
       no_log: true
+
+    # ----- The demo lifecycle worker's host side -----
+    # The scenario sets the worker's three inputs (molecule.yml), so its files are written. No original
+    # of the two secrets exists in the container, so no copy is made; the units are not started here.
+    - name: Look up the worker's account on the instance
+      ansible.builtin.getent:
+        database: passwd
+        key: demo-lifecycle
+      register: control_plane_verify_worker_id
+
+    - name: Assert the account has its fixed id, the shared group and no shell
+      ansible.builtin.assert:
+        that:
+          - control_plane_verify_worker_id.ansible_facts.getent_passwd['demo-lifecycle'][1] == '10102'
+          - control_plane_verify_worker_id.ansible_facts.getent_passwd['demo-lifecycle'][2] == '10100'
+          - control_plane_verify_worker_id.ansible_facts.getent_passwd['demo-lifecycle'][5] == '/usr/sbin/nologin'
+        quiet: true
+        fail_msg: The worker's account is not at its fixed id, in the shared group, with no login shell.
+
+    - name: Look at the worker's directories
+      ansible.builtin.stat:
+        path: '{{ item }}'
+      loop:
+        - /etc/branchleft/demo-lifecycle
+        - /var/lib/branchleft/demo-lifecycle
+      register: control_plane_verify_worker_stats
+      loop_control:
+        label: '{{ item }}'
+
+    - name: Assert their owners, groups and modes
+      ansible.builtin.assert:
+        that:
+          - control_plane_verify_worker_stats.results[0].stat.mode == '0700'
+          - control_plane_verify_worker_stats.results[0].stat.pw_name == 'root'
+          - control_plane_verify_worker_stats.results[0].stat.gr_name == 'root'
+          - control_plane_verify_worker_stats.results[1].stat.mode == '0755'
+          - control_plane_verify_worker_stats.results[1].stat.pw_name == 'demo-lifecycle'
+          - control_plane_verify_worker_stats.results[1].stat.gr_name == 'mailsink'
+        quiet: true
+        fail_msg: A worker directory does not have the owner, group and mode the role sets.
+
+    # The request-signing key the switch makes: 32 raw bytes, owned by the worker's uid, mode 0400, and
+    # the public half published as 64 lower-case hex digits and a line feed.
+    - name: Look at the worker's request-signing key and its public half
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        follow: false
+      loop:
+        - /etc/branchleft/demo-lifecycle/broker-signing-key
+        - /etc/branchleft/broker-request-key.pub
+      register: control_plane_verify_request_key
+      loop_control:
+        label: '{{ item }}'
+      no_log: true
+      diff: false
+
+    - name: Assert the key's size, owner and mode, and that the public half is the published form
+      ansible.builtin.assert:
+        that:
+          - control_plane_verify_request_key.results[0].stat.isreg
+          - control_plane_verify_request_key.results[0].stat.size == 32
+          - control_plane_verify_request_key.results[0].stat.uid == 10102
+          - control_plane_verify_request_key.results[0].stat.mode == '0400'
+          - control_plane_verify_request_key.results[1].stat.isreg
+          - control_plane_verify_request_key.results[1].stat.size == 65
+          - control_plane_verify_request_key.results[1].stat.mode == '0644'
+        quiet: true
+        fail_msg: The request-signing key or its published public half does not have the form the role makes.
+      no_log: true
+
+    - name: Read the published public half on the instance
+      ansible.builtin.slurp:
+        src: /etc/branchleft/broker-request-key.pub
+      register: control_plane_verify_request_public
+      no_log: true
+      diff: false
+
+    - name: Assert the published public half is 64 lower-case hex digits and a line feed
+      ansible.builtin.assert:
+        that:
+          - (control_plane_verify_request_public.content | ansible.builtin.b64decode) is match('\A[0-9a-f]{64}\n\Z')
+        quiet: true
+        fail_msg: The published public half is not 64 lower-case hex digits and a line feed.
+      no_log: true
+
+    - name: Read the worker's two unit files on the instance
+      ansible.builtin.slurp:
+        src: '/etc/systemd/system/{{ item }}'
+      loop:
+        - branchleft-demo-lifecycle.service
+        - branchleft-demo-lifecycle.timer
+      register: control_plane_verify_worker_units
+      loop_control:
+        label: '{{ item }}'
+
+    - name: Assert each unit file is byte-equal to its source in the repository
+      ansible.builtin.assert:
+        that:
+          - (item.content | ansible.builtin.b64decode) == control_plane_verify_sources[item.item]
+        quiet: true
+        fail_msg: '{{ item.item }} differs from its source in the repository.'
+      loop: '{{ control_plane_verify_worker_units.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+      no_log: true
+
+    - name: Read the worker's environment file and estate file
+      ansible.builtin.slurp:
+        src: '/etc/branchleft/demo-lifecycle/{{ item }}'
+      loop:
+        - lifecycle.env
+        - estate.json
+      register: control_plane_verify_lifecycle_files
+      loop_control:
+        label: '{{ item }}'
+
+    - name: Assert the environment file holds the three inputs and the estate file reads back equal
+      ansible.builtin.assert:
+        that:
+          - "('LIFECYCLE_BROKER_URL=' ~ verify_lifecycle_broker_url) in control_plane_verify_env_lines"
+          - "('OWNER_DUE_DILIGENCE_EMAIL=' ~ verify_lifecycle_owner_email) in control_plane_verify_env_lines"
+          - control_plane_verify_estate_read == verify_lifecycle_estate
+        quiet: true
+        fail_msg: The worker's environment file or estate file does not hold the inputs.
+      vars:
+        control_plane_verify_env_lines: >-
+          {{ (control_plane_verify_lifecycle_files.results[0].content | ansible.builtin.b64decode).splitlines() }}
+        control_plane_verify_estate_read: >-
+          {{ control_plane_verify_lifecycle_files.results[1].content | ansible.builtin.b64decode | ansible.builtin.from_json }}
+
+    # The trial mail switch ships off, so the list file is present and empty, and the environment file
+    # names none of the three arrival settings.
+    - name: Read the trial mail list the worker reads
+      ansible.builtin.slurp:
+        src: /etc/branchleft/demo-lifecycle/arrival-accounts
+      register: control_plane_verify_arrival_list
+      no_log: true
+
+    - name: Assert the trial mail list is present and empty while the switch is off
+      ansible.builtin.assert:
+        that:
+          - control_plane_verify_arrival_list.content is defined
+          - (control_plane_verify_arrival_list.content | ansible.builtin.b64decode) == ''
+          - >-
+            (control_plane_verify_lifecycle_files.results[0].content | ansible.builtin.b64decode)
+            is not search('LIFECYCLE_ARRIVAL|LIFECYCLE_TRIAL_PAGE_URL')
+        quiet: true
+        fail_msg: The trial mail list is not empty, or the environment file names an arrival setting, while the switch is off.
+      no_log: true
+
+    - name: Run the role with a loopback broker address
+      block:
+        - name: Apply the role with the tunnel's loopback address, which a container cannot reach
+          ansible.builtin.include_role:
+            name: branchleft.control_plane
+          vars:
+            demo_lifecycle_broker_url: 'http://127.0.0.1:18090'
+        - name: Fail if the role went on
+          ansible.builtin.fail:
+            msg: The role went on with a loopback broker address.
+      rescue:
+        - name: Record the message the run stopped with
+          ansible.builtin.set_fact:
+            control_plane_verify_message: '{{ ansible_failed_result.msg | default("") }}'
+
+    - name: Assert the run stopped with its own code, named the input and did not print the value
+      ansible.builtin.assert:
+        that:
+          - "control_plane_verify_message.startswith('control_plane[demo-lifecycle-broker-url]: ')"
+          - "'demo_lifecycle_broker_url' in control_plane_verify_message"
+          - "'127.0.0.1' not in control_plane_verify_message"
+        quiet: true
+        fail_msg: 'The refusal was not the broker address refusal: {{ control_plane_verify_message | truncate(200) }}'
+
+    - name: Read the environment file again after the refused run
+      ansible.builtin.slurp:
+        src: /etc/branchleft/demo-lifecycle/lifecycle.env
+      register: control_plane_verify_lifecycle_after
+
+    - name: Assert the refused run changed nothing
+      ansible.builtin.assert:
+        that:
+          - control_plane_verify_lifecycle_after.content == control_plane_verify_lifecycle_files.results[0].content
+        quiet: true
+        fail_msg: A run refused for a loopback broker address still wrote the environment file.
 
     # Last, so the log holds every apply above, the two with different values too.
     # Both marker prefixes contain THROWAWAY-.

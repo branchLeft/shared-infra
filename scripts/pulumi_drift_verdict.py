@@ -131,6 +131,7 @@ APPLY_JOB_NAMES = {
     "estate": "Apply (hetzner estate, pulumi up)",
     "dns": "Apply (hetzner dns, pulumi up)",
     "tenants": "Apply (hetzner tenants, pulumi up)",
+    "media": "Apply (hetzner media, pulumi up)",
 }
 REWRAP_JOB_NAME = "Re-key the tenants state (production)"
 # The event a workflow's runs are read for: ci.yml applies only on a push.

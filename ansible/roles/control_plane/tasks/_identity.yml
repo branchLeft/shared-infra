@@ -7,33 +7,45 @@
 #
 # The rules this file holds, each proven by the role's `identity` scenario and its unit tests:
 # - The service account's token is read by the reconciler from its own 0600 file, which is mounted
-#   into the one-off container read-only. This role only stats the file. The token is never read into
-#   a variable, never in an argument or an environment value, and the task that runs the reconciler
-#   has no_log. Only the reconciler's status lines are printed, and of each only its status, kind and
-#   name: the rest of a line (a detail in brackets) is withheld.
+#   into the one-off container read-only. This role stats the file and takes 0644 down to 0600. The
+#   token is never read into a variable, never in an argument or an environment value, and the task
+#   that runs the reconciler has no_log. Only the reconciler's status lines are printed, and of each
+#   only its status, kind and name: the rest of a line (a detail in brackets) is withheld.
 # - Drift is never overwritten. A drift line, or any other failure, skips the install of the
 #   identifiers, so the file the stack reads is the last good one.
 # - A failure here does not stop the rest of the run. It is recorded plainly in
 #   control_plane_identity_problem and the roles after this one run; the play's last task (the host's
 #   playbook, where it ends the run) fails on that fact, so the run ends red and is seen.
 # - Identifiers that would drop a tenant the installed file names are refused, and never written.
-# - A changed identifiers file is the only reason the portal and the console are restarted, because
-#   the file is replaced by rename and a running container keeps the file it was started with.
+# - The portal and the console are restarted when either started before the identifiers file last
+#   changed, because the file is replaced by rename and a running container keeps the file it was
+#   started with. Judged from the containers' start times, not from this run's change, so a restart
+#   that failed is tried again on the next run, and the run after that restarts nothing.
 # - A second run of one commit changes nothing: the reconciler reports `unchanged` for every object,
 #   the identifiers are byte-equal, and the scratch directory is made and removed with no change
 #   reported (it is not state of the host).
 # - Check mode writes nothing and starts nothing, with one exception. When control_plane_identity_check_supported
 #   is set (the image has `--check`), a plan runs the reconciler's read-only check: it reads the instance,
-#   reads its configuration on stdin, writes no file to the host, and exit 3 (drift or an object to create)
-#   fails the plan. Without the switch a plan says that it would run, with a debug line that is not a change
-#   (README, "What a plan shows").
+#   reads its configuration on stdin, and writes no file to the host. With control_plane_identity_enabled
+#   set, exit 3 (drift or an object to create) fails the plan. With it unset, the plan only shows the check's
+#   lines and an exit-code line; nothing in that plan fails it or records a problem, and a task that fails
+#   there prints one plain line that the list could not be read (README, "What a plan shows").
+#   With the reconciler on and the check off, a plan says that it would run, with a debug line that is
+#   not a change.
+# - An apply with the reconciler off runs that same read-only check, never the reconciler, and leaves the
+#   check's exit code and the kinds of object it named in one small file of root's, which host-look prints.
+#   No name is in it. Nothing there fails the apply either.
+# - The sign-in service makes its token file readable to all (0644), inside a directory that only its own
+#   user may enter. An apply takes that down to 0600. It never makes, reads or widens the file.
 #
 # The hostnames and the tenant list are the play's own variables in the
 # owner's file for the host (the names the control_plane_db role takes), so the two roles read one
-# value and cannot disagree. Off unless control_plane_identity_enabled is set.
+# value and cannot disagree. An apply never starts the reconciler unless control_plane_identity_enabled is set.
 
-- name: Run the identity reconciler when the host enables it
-  when: control_plane_identity_enabled | ansible.builtin.bool
+- name: Run the identity reconciler when the host enables it, or its read-only check on a supported image
+  when: >-
+    control_plane_identity_enabled | ansible.builtin.bool
+    or control_plane_identity_check_supported | ansible.builtin.bool
   vars:
     # Constants, not inputs. A block variable outranks an inventory or play variable of the same name
     # (only an extra variable beats it, which the pull route never passes).
@@ -66,6 +78,25 @@
     control_plane_identity_detail_pattern: '^(created|updated|unchanged|drift)\s+(\S+)\s+(.*?)(?:\s+\(.*\))?$'
     control_plane_identity_change_pattern: '^(created|updated)\s'
     control_plane_identity_drift_pattern: '^drift\s'
+    # The identity outcome record: one small file the look reads, written in this step and never a change.
+    control_plane_identity_record_file: '{{ control_plane_identity_state_dir }}/identity-outcome.json'
+    # The kinds of a status line: its kind is the second word, a lower-case word; the name and the detail
+    # are never kept. The drift kinds are read for the drift outcome; the created, updated and drift kinds
+    # for the failed, tenants and restart outcomes.
+    control_plane_identity_drift_line_pattern: '^drift\s+[a-z][a-z0-9_-]{0,31}\s'
+    control_plane_identity_drift_kind_pattern: '^drift\s+([a-z][a-z0-9_-]{0,31})\s.*$'
+    control_plane_identity_changed_line_pattern: '^(created|updated|drift)\s+[a-z][a-z0-9_-]{0,31}\s'
+    control_plane_identity_changed_kind_pattern: '^(?:created|updated|drift)\s+([a-z][a-z0-9_-]{0,31})\s.*$'
+    # The outcome word of each refusal, by the name of its task. Any task not named here is `other`.
+    control_plane_identity_outcome_words:
+      Refuse the identity configuration when a hostname is empty or not a hostname: hostname
+      Refuse a service account token that is absent, a link, not the image user's, or open to others: token
+      Refuse drift between the sign-in service and the committed configuration: drift
+      Refuse a reconciler run that did not end clean: failed
+      Refuse identifiers that would drop a tenant the installed identifiers name: tenants
+      Restart the portal and the console on the identifiers, only when the file changed: restart
+      Refuse a plan that finds drift or an object the reconciler would create: drift
+      Refuse a plan whose identity check did not run clean: failed
     control_plane_identity_status_lines: >-
       {{ (control_plane_identity_run.stdout_lines | default([]))
          | select('match', control_plane_identity_status_pattern)
@@ -77,8 +108,58 @@
     control_plane_identity_check_lines: >-
       {{ (control_plane_identity_check.stdout_lines | default([]))
          | select('match', control_plane_identity_check_pattern) | list }}
+    # What the check found, for host-look: its exit code, and the kinds (the second word of a line) of the
+    # objects it would create and of those that differ. A name is never kept.
+    control_plane_identity_check_record_file: '{{ control_plane_identity_state_dir }}/identity-check.json'
+    control_plane_identity_create_kind_pattern: '^would-create\s+([a-z][a-z0-9_-]{0,31})\s.*$'
+    control_plane_identity_differs_kind_pattern: '^differs\s+([a-z][a-z0-9_-]{0,31})\s.*$'
+    control_plane_identity_check_create: >-
+      {{ control_plane_identity_check_lines | select('match', control_plane_identity_create_kind_pattern)
+         | map('regex_replace', control_plane_identity_create_kind_pattern, '\1') | unique | sort | list }}
+    control_plane_identity_check_differs: >-
+      {{ control_plane_identity_check_lines | select('match', control_plane_identity_differs_kind_pattern)
+         | map('regex_replace', control_plane_identity_differs_kind_pattern, '\1') | unique | sort | list }}
   block:
+    # First, before anything can fail, so an earlier run's answer is never read as this run's: a check
+    # that is refused or skipped leaves no file.
+    - name: Remove what an earlier run's identity check found
+      ansible.builtin.file:
+        path: '{{ control_plane_identity_check_record_file }}'
+        state: absent
+      when: not ansible_check_mode
+      changed_when: false
+
+    # The outcome facts of this run start empty, so no rescue reads an earlier run's kinds or exit.
+    - name: Reset the outcome facts of this run, before anything can fail
+      ansible.builtin.set_fact:
+        control_plane_identity_run_exit: null
+        control_plane_identity_run_kinds_drift: []
+        control_plane_identity_run_kinds_changed: []
+      diff: false
+
+    # The record an earlier run left is removed, then `running` is written, before anything can fail, so
+    # an old record is never read as this run's. Neither write reports a change, and neither can fail the step.
+    - name: Remove the identity outcome record an earlier run left
+      ansible.builtin.file:
+        path: '{{ control_plane_identity_state_dir }}/identity-outcome.json'
+        state: absent
+      when: control_plane_identity_enabled | ansible.builtin.bool and not ansible_check_mode
+      changed_when: false
+      failed_when: false
+
+    - name: Write the identity outcome record as running, before anything can fail
+      ansible.builtin.copy:
+        content: "{{ {'outcome': 'running', 'kinds': [], 'exit': none} | ansible.builtin.to_json(sort_keys=True) }}"
+        dest: '{{ control_plane_identity_state_dir }}/identity-outcome.json'
+        owner: root
+        group: root
+        mode: '0600'
+      when: control_plane_identity_enabled | ansible.builtin.bool and not ansible_check_mode
+      changed_when: false
+      failed_when: false
+
     - name: Refuse the identity configuration when a hostname is empty or not a hostname
+      when: control_plane_identity_enabled | ansible.builtin.bool
       ansible.builtin.assert:
         that:
           - control_plane_identity_hostnames_bad | length == 0
@@ -97,6 +178,35 @@
           nothing, because control_plane_identity_check_supported is not set, so it cannot show which objects
           would be created.
       when: ansible_check_mode and not control_plane_identity_check_supported | ansible.builtin.bool
+
+    # The sign-in service creates its token file with mode 0644, whatever the directory. Only that exact
+    # mode, on a plain file of the image user in a real 0700 directory, is taken down to 0600. Any other
+    # mode, owner or kind was not made by the service, so it is left as it is and refused below.
+    - name: Look at the service account's token as the sign-in service left it
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        get_checksum: false
+      loop:
+        - '{{ control_plane_identity_pat_dir }}'
+        - '{{ control_plane_identity_pat_file }}'
+      register: control_plane_identity_pat_made
+      when: not ansible_check_mode
+
+    - name: Close the service account's token to every account but the image user's
+      ansible.builtin.file:
+        path: '{{ control_plane_identity_pat_file }}'
+        state: file
+        mode: '0600'
+        follow: false
+      when:
+        - not ansible_check_mode
+        - control_plane_identity_pat_made.results[0].stat.exists
+        - control_plane_identity_pat_made.results[0].stat.isdir
+        - control_plane_identity_pat_made.results[0].stat.mode == '0700'
+        - control_plane_identity_pat_made.results[1].stat.exists
+        - control_plane_identity_pat_made.results[1].stat.isreg
+        - control_plane_identity_pat_made.results[1].stat.uid | string == control_plane_identity_image_user.split(':')[0]
+        - control_plane_identity_pat_made.results[1].stat.mode == '0644'
 
     # The sign-in service writes this file on its first start; this role never makes, copies or
     # widens it. Its directory is what keeps it from every other account. A plan reads it only when
@@ -128,13 +238,16 @@
           start; this role never creates, copies or widens it. The reconciler was not run.
       when: not ansible_check_mode or control_plane_identity_check_supported | ansible.builtin.bool
 
-    # A plan on an image that has --check runs the reconciler's read-only check. It reads the instance and
+    # A plan, and an apply with the reconciler off, runs the reconciler's read-only check on an image that
+    # has --check. It reads the instance and
     # changes nothing: its configuration goes on stdin, so no file is written to the host, and the scratch
     # directory is not made. The image user and the token mount are those of the apply. The check's reason
     # for check_mode false: it must run in a plan, and it is read-only (--check writes no identifiers file,
     # no password file and changes nothing in the instance).
-    - name: Check the identity configuration against the sign-in service, in a plan on a supported image
-      when: ansible_check_mode and control_plane_identity_check_supported | ansible.builtin.bool
+    - name: Check the identity configuration against the sign-in service, read-only, on a supported image
+      when: >-
+        control_plane_identity_check_supported | ansible.builtin.bool
+        and (ansible_check_mode or not control_plane_identity_enabled | ansible.builtin.bool)
       block:
         # A host whose image is not on it yet is not a failed plan: the check is skipped and the plan says
         # so. docker image inspect reads the local store only, and makes no change.
@@ -185,9 +298,21 @@
               ansible.builtin.debug:
                 msg: '{{ control_plane_identity_check_lines }}'
 
+            # With the switch off, the plan cannot fail on the check: its exit code is shown instead, with what
+            # the code means. A code the list does not name is "unexpected".
+            - name: Show the identity check's exit code and what it means, when the switch is off
+              ansible.builtin.debug:
+                msg: >-
+                  identity check exit {{ control_plane_identity_check.rc | default('none') }}:
+                  {{ {0: 'all as wanted', 3: 'something would be created or differs',
+                      4: 'the sign-in service could not be read', 2: 'the configuration is unusable'}
+                     .get(control_plane_identity_check.rc | default(-1), 'unexpected') }}
+              when: not control_plane_identity_enabled | ansible.builtin.bool
+
             # Exit 3 is drift: an object the reconciler would create, or one that differs. The plan reports it
             # and fails, so nobody approves a plan the check did not read as clean.
             - name: Refuse a plan that finds drift or an object the reconciler would create
+              when: control_plane_identity_enabled | ansible.builtin.bool
               ansible.builtin.assert:
                 that:
                   - control_plane_identity_check.rc | default(-1) != 3
@@ -198,6 +323,7 @@
                   {{ control_plane_identity_check_lines }}
 
             - name: Refuse a plan whose identity check did not run clean
+              when: control_plane_identity_enabled | ansible.builtin.bool
               ansible.builtin.assert:
                 that:
                   - control_plane_identity_check.rc | default(-1) == 0
@@ -207,8 +333,25 @@
                   {{ control_plane_identity_check.rc | default('none') }}, not 0. Its text is withheld because it may
                   quote a request. The lines it printed: {{ control_plane_identity_check_lines }}
 
+    - name: Leave what the identity check found for host-look, as kinds alone
+      ansible.builtin.copy:
+        content: >-
+          {{ {'exit': control_plane_identity_check.rc, 'create': control_plane_identity_check_create,
+              'differs': control_plane_identity_check_differs} | ansible.builtin.to_json(sort_keys=True) }}
+        dest: '{{ control_plane_identity_check_record_file }}'
+        owner: root
+        group: root
+        mode: '0600'
+      when:
+        - not ansible_check_mode
+        - not control_plane_identity_enabled | ansible.builtin.bool
+        - (control_plane_identity_check | default({})).rc is defined
+      changed_when: false
+
+    # The only part that writes to the sign-in service. An apply reaches this file with the switch off too,
+    # for the check above, so the switch is asked again here.
     - name: Reconcile the identity configuration, then clear the scratch directory and the run's output
-      when: not ansible_check_mode
+      when: not ansible_check_mode and control_plane_identity_enabled | ansible.builtin.bool
       block:
         # A killed run can leave the scratch directory behind; it is removed, not reused.
         - name: Look at the scratch directory an earlier run may have left
@@ -272,6 +415,24 @@
             | select('match', control_plane_identity_change_pattern) | list | length > 0
           failed_when: false
           no_log: true
+
+        # The kinds and the exit code of this run, kept in facts of their own before the output is emptied
+        # below. A kind is the second word of a status line and nothing else of it is kept.
+        - name: Keep the kinds and the exit code of the reconciler's run, for the outcome record
+          ansible.builtin.set_fact:
+            control_plane_identity_run_exit: '{{ control_plane_identity_run.rc | default(none) }}'
+            control_plane_identity_run_kinds_drift: >-
+              {{ (control_plane_identity_run.stdout_lines | default([]))
+                 | select('match', control_plane_identity_drift_line_pattern)
+                 | map('regex_replace', control_plane_identity_drift_kind_pattern, '\1')
+                 | unique | sort | list }}
+            control_plane_identity_run_kinds_changed: >-
+              {{ (control_plane_identity_run.stdout_lines | default([]))
+                 | select('match', control_plane_identity_changed_line_pattern)
+                 | map('regex_replace', control_plane_identity_changed_kind_pattern, '\1')
+                 | unique | sort | list }}
+          no_log: true
+          diff: false
 
         # What the reconciler did to each object, for the apply's log, before any refusal below, so a
         # drift is seen where it is. Status, kind and name only; every other line is withheld.
@@ -365,11 +526,72 @@
           register: control_plane_identity_installed
 
         # copy replaces the file by rename, and a container started on the old file keeps the old file
-        # until it is restarted, so a changed file does not reach the portal or the console by itself. A
-        # restart drops their sessions for a moment, which is why it is done only when the file changed.
-        # The restart is the change this task reports.
+        # until it is restarted. The file's modification time is read after the install: copy leaves it
+        # alone when the content is the same.
+        - name: Look at the identifiers file as it is now, for its modification time
+          ansible.builtin.stat:
+            path: '{{ control_plane_identity_outputs_file }}'
+            get_checksum: false
+          register: control_plane_identity_outputs_now
+
+        # Read only: the start time of each container, as docker holds it (UTC, nanoseconds, trailing zeros
+        # trimmed). One task per container, so each reading is one value. A failed read is not a failed run
+        # here; the restart decision below treats it as due, and the restart reports it.
+        - name: Read the start time of the portal (read only)
+          ansible.builtin.command:
+            argv:
+              - docker
+              - inspect
+              - --format
+              - '{% raw %}{{.State.StartedAt}}{% endraw %}'
+              - '{{ control_plane_portal_container }}'
+          register: control_plane_identity_portal_started
+          changed_when: false
+          failed_when: false
+
+        - name: Read the start time of the console (read only)
+          ansible.builtin.command:
+            argv:
+              - docker
+              - inspect
+              - --format
+              - '{% raw %}{{.State.StartedAt}}{% endraw %}'
+              - '{{ control_plane_console_container }}'
+          register: control_plane_identity_console_started
+          changed_when: false
+          failed_when: false
+
+        # Each time and the file's time become the same fixed-width text, to the microsecond, so a text
+        # comparison is a time comparison. A start time's fraction may be cut short (docker trims trailing
+        # zeros) or be nanoseconds: it is padded with zeros and cut to six digits. A restart is due when
+        # either container started before the file last changed, or when a start time could not be read.
+        # A restart that failed on an earlier run leaves a container started before the file, so the next
+        # run restarts it.
+        - name: Decide whether the portal or the console started before the identifiers file last changed
+          ansible.builtin.set_fact:
+            control_plane_identity_restart_due: >-
+              {{ control_plane_identity_portal_started.rc != 0
+                 or control_plane_identity_console_started.rc != 0
+                 or control_plane_identity_portal_at < control_plane_identity_file_at
+                 or control_plane_identity_console_at < control_plane_identity_file_at }}
+          vars:
+            control_plane_identity_portal_at: >-
+              {{ control_plane_identity_portal_started.stdout[:19] ~ '.'
+                 ~ ((control_plane_identity_portal_started.stdout[20:-1]
+                     if '.' in control_plane_identity_portal_started.stdout else '') ~ '000000')[:6] }}
+            control_plane_identity_console_at: >-
+              {{ control_plane_identity_console_started.stdout[:19] ~ '.'
+                 ~ ((control_plane_identity_console_started.stdout[20:-1]
+                     if '.' in control_plane_identity_console_started.stdout else '') ~ '000000')[:6] }}
+            control_plane_identity_mtime: '{{ control_plane_identity_outputs_now.stat.mtime | default(0) }}'
+            control_plane_identity_file_at: >-
+              {{ '%Y-%m-%dT%H:%M:%S' | ansible.builtin.strftime(control_plane_identity_mtime | int, utc=true)
+                 ~ '.' ~ '%06d' | format((((control_plane_identity_mtime | float) - (control_plane_identity_mtime | int)) * 1000000) | int) }}
+          diff: false
+
         # A handler would run at the end of the play or at the next flush of a later role, not here, and a
-        # recorded failure of the restart must be this step's.
+        # recorded failure of the restart must be this step's. Both containers are restarted together, as
+        # before, when either is due.
         - name: Restart the portal and the console on the identifiers, only when the file changed # noqa: no-handler
           ansible.builtin.command:
             argv:
@@ -378,7 +600,22 @@
               - '{{ control_plane_portal_container }}'
               - '{{ control_plane_console_container }}'
           changed_when: true
-          when: control_plane_identity_installed is ansible.builtin.changed
+          when: control_plane_identity_restart_due | ansible.builtin.bool
+
+        # Last in the apply: written only when every step above passed. It names no kinds, and a failure to
+        # write it leaves `running` in the file and does not fail the step.
+        - name: Write the identity outcome record as clean
+          ansible.builtin.copy:
+            content: >-
+              {{ {'outcome': 'clean', 'kinds': [], 'exit': control_plane_identity_run_exit | default(none)}
+                 | ansible.builtin.to_json(sort_keys=True) }}
+            dest: '{{ control_plane_identity_state_dir }}/identity-outcome.json'
+            owner: root
+            group: root
+            mode: '0600'
+          when: control_plane_identity_enabled | ansible.builtin.bool and not ansible_check_mode
+          changed_when: false
+          failed_when: false
       always:
         - name: Remove the scratch directory
           ansible.builtin.file:
@@ -403,7 +640,42 @@
           as it was. The other roles ran. Failed task: {{ ansible_failed_task.name | default('unknown') }}.
           {{ ansible_failed_result.msg | default('') }}
       diff: false
+      when: control_plane_identity_enabled | ansible.builtin.bool
 
     - name: Say now that the identity step did not complete
       ansible.builtin.debug:
         msg: '{{ control_plane_identity_problem }}'
+      when: control_plane_identity_enabled | ansible.builtin.bool
+
+    # A run that only checks records no problem and never fails: it names the failed task in one plain line
+    # and goes on. The failed task's own message is not shown, because it may belong to a task with no_log.
+    - name: Say that the identity list could not be read, in a run that does not enable the step
+      ansible.builtin.debug:
+        msg: >-
+          The identity check list could not be read: the task {{ ansible_failed_task.name | default('unknown') }}
+          did not complete. Nothing was changed in the sign-in service, and the run goes on.
+      when: not control_plane_identity_enabled | ansible.builtin.bool
+
+    # The word of the failed task, through the one map above, and the kinds that word may name. Only an
+    # apply with the switch on writes the record. They are task variables: a fact cannot be read in the
+    # task that sets it.
+    - name: Write the identity outcome record of the failed task
+      vars:
+        control_plane_identity_outcome: "{{ control_plane_identity_outcome_words.get(ansible_failed_task.name | default(''), 'other') }}"
+        control_plane_identity_outcome_kinds: >-
+          {{ control_plane_identity_run_kinds_drift
+             if control_plane_identity_outcome == 'drift'
+             else (control_plane_identity_run_kinds_changed
+                   if control_plane_identity_outcome in ['failed', 'tenants', 'restart'] else []) }}
+      ansible.builtin.copy:
+        content: >-
+          {{ {'outcome': control_plane_identity_outcome, 'kinds': control_plane_identity_outcome_kinds,
+              'exit': control_plane_identity_run_exit | default(none)}
+             | ansible.builtin.to_json(sort_keys=True) }}
+        dest: '{{ control_plane_identity_state_dir }}/identity-outcome.json'
+        owner: root
+        group: root
+        mode: '0600'
+      when: control_plane_identity_enabled | ansible.builtin.bool and not ansible_check_mode
+      changed_when: false
+      failed_when: false

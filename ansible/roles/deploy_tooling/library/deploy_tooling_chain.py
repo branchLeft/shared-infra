@@ -201,6 +201,7 @@ LITERAL_NAMES = (
     "PROTECTED_ADDRESS",
     "PROTECTED_PORTS",
     "MAIL_SPOOL_BRIDGE",
+    "MAIL_RANGE",
     "METADATA_ADDRESS",
     "DB_HOST",
 )
@@ -376,6 +377,7 @@ class Literals:
     protected_address: str
     protected_ports: tuple[str, ...]
     mail_spool_bridge: str
+    mail_range: str
     metadata_address: str
     db_host: str
 
@@ -642,6 +644,8 @@ def _checked_literals(values: Mapping[str, str]) -> Literals:
         raise LiteralInvalidError("PROTECTED_PORTS", values["PROTECTED_PORTS"])
     if BRIDGE_NAME.fullmatch(values["MAIL_SPOOL_BRIDGE"]) is None:
         raise LiteralInvalidError("MAIL_SPOOL_BRIDGE", values["MAIL_SPOOL_BRIDGE"])
+    if not _mail_range_usable(values["MAIL_RANGE"], values["SUBNET"]):
+        raise LiteralInvalidError("MAIL_RANGE", values["MAIL_RANGE"])
     return Literals(
         subnet=values["SUBNET"],
         db_port=values["DB_PORT"],
@@ -649,9 +653,23 @@ def _checked_literals(values: Mapping[str, str]) -> Literals:
         protected_address=values["PROTECTED_ADDRESS"],
         protected_ports=ports,
         mail_spool_bridge=values["MAIL_SPOOL_BRIDGE"],
+        mail_range=values["MAIL_RANGE"],
         metadata_address=values["METADATA_ADDRESS"],
         db_host=values["DB_HOST"],
     )
+
+
+def _mail_range_usable(value: str, subnet: str) -> bool:
+    """Return whether the mail range is a network written as itself, not /0, clear of the subnet.
+
+    The same rule the program applies to its own value, so a value it refuses is refused here too.
+    """
+    try:
+        network = ipaddress.IPv4Network(value)
+        estate = ipaddress.IPv4Network(subnet)
+    except ValueError:
+        return False
+    return "/" in value and network.prefixlen > 0 and not network.overlaps(estate)
 
 
 def _plausible(name: str, value: str) -> bool:
@@ -813,6 +831,18 @@ def _spool_input(literals: Literals) -> tuple[Owned, Owned]:
     )
 
 
+def _mail_range_input(literals: Literals) -> tuple[Owned, Owned]:
+    # Above the bridge pair in IPv4 INPUT, in the order the program inserts them.
+    source = literals.mail_range
+    return (
+        Owned(
+            "mail range established accept",
+            Rule(target=ACCEPT, src=source, ctstate=CONNTRACK_STATES),
+        ),
+        Owned("mail range input drop", Rule(target=DROP, src=source)),
+    )
+
+
 def _db_accept(literals: Literals) -> Owned:
     return Owned(
         "database accept",
@@ -861,7 +891,7 @@ def policies(literals: Literals, variant: Variant) -> tuple[ChainPolicy, ...]:
         ChainPolicy(
             "iptables", DOCKER_USER, docker_user, protected if standard else database, False
         ),
-        ChainPolicy("iptables", INPUT, spool_input, (), False),
+        ChainPolicy("iptables", INPUT, (*_mail_range_input(literals), *spool_input), (), False),
         ChainPolicy("ip6tables", INPUT, spool_input, (), False),
         ChainPolicy("ip6tables", DOCKER_USER, (_spool_forward_drop(literals),), (), True),
     )
