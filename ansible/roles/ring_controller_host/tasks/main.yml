@@ -311,9 +311,20 @@
   diff: false
   when: ring_controller_host_ledger_writer_key | default('', true) | length > 0
 
-# The restart runs the controller once on the new path. Its exit status 78 is a refusal (a key or config
-# it will not accept); any other status means it read the key. The copy in the account's folder goes only
-# when the controller did not refuse, so a refused key is kept until the owner fixes it.
+# The environment file names the key path the controller reads, so it is written before the restart.
+# Without this, an existing host's restart would run on the old path.
+- name: Write the environment file of public values
+  ansible.builtin.template:
+    src: ring-controller.env.j2
+    dest: '{{ ring_controller_host_env_file }}'
+    owner: root
+    group: root
+    mode: '0644'
+  register: ring_controller_host_env_write
+  notify: Restart the ring controller once
+
+# The restart runs the controller once on the new path. The old copy of the key goes only after this
+# apply's restart ended with systemd reporting success, so a refused, failed or skipped run keeps it.
 - name: Flush the restart of the ring controller before its exit status is read
   ansible.builtin.meta: flush_handlers
 
@@ -336,7 +347,8 @@
   when:
     - ring_controller_host_ledger_writer_key | default('', true) | length > 0
     - not ansible_check_mode
-    - ring_controller_host_exit_status.status.ExecMainStatus | default('') | string != '78'
+    - ring_controller_host_exit_status.status.Result == 'success'
+    - ring_controller_host_env_write is changed or ring_controller_host_ledger_writer_key_write is changed
 
 # The file is the role's own, and the owner unsetting the input means no key. A file left behind would
 # keep the controller publishing with a key the owner has withdrawn.
@@ -438,15 +450,6 @@
     - ring_controller_host_binary_stat.stat.exists
 
 # --- The units and the environment file. The units are static files, never templated.
-- name: Write the environment file of public values
-  ansible.builtin.template:
-    src: ring-controller.env.j2
-    dest: '{{ ring_controller_host_env_file }}'
-    owner: root
-    group: root
-    mode: '0644'
-  notify: Restart the ring controller once
-
 # The service unit's diff is not shown: it names the record-signing key to systemd with a
 # directive whose name the plan's secret scan would read as a credential assignment, and the
 # directive cannot be reworded (ANS-16, owner ruling: choice A). The timer is
