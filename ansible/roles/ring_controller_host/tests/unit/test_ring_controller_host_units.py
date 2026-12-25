@@ -521,7 +521,8 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(module_of(task), "file")
         args = args_of(task)
         self.assertEqual(args["state"], "directory")
-        self.assertEqual(args["owner"], "{{ ring_controller_host_account }}")
+        # Root's directory, readable by the account's group only: the account enters it to read the key.
+        self.assertEqual(args["owner"], "root")
         self.assertEqual(args["group"], "{{ ring_controller_host_account }}")
         self.assertEqual(
             args["mode"], "{{ ring_controller_host_ledger_writer_key_directory_mode }}"
@@ -529,7 +530,7 @@ class TaskTests(unittest.TestCase):
         self.assertIs(task.get("no_log"), True)
         self.assertIs(task.get("diff"), False)
         variables = role_vars()
-        self.assertEqual(variables["ring_controller_host_ledger_writer_key_directory_mode"], "0700")
+        self.assertEqual(variables["ring_controller_host_ledger_writer_key_directory_mode"], "0750")
         directory = render("{{ ring_controller_host_ledger_writer_key_directory }}")
         key_file = render("{{ ring_controller_host_ledger_writer_key_file }}")
         config = render("{{ ring_controller_host_config_dir }}")
