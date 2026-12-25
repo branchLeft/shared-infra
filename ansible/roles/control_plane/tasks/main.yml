@@ -700,6 +700,7 @@
     owner: '{{ control_plane_api_socket_owner }}'
     group: '{{ control_plane_api_socket_group }}'
     mode: '{{ control_plane_api_socket_dir_mode }}'
+    follow: false
   when: control_plane_api_socket_enabled | ansible.builtin.bool
 
 - name: Choose the compose override that matches the switches that are on
