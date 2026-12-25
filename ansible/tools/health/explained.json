@@ -431,6 +431,20 @@
     {
       "host": "ops1",
       "kind": "unit",
+      "name": "branchleft-nextcloud-backup.timer",
+      "reason": "off on ops1: nextcloud_backup_timer_enabled defaults to false in the role, so the timer is installed but not enabled",
+      "file": "ansible/roles/nextcloud_backup/defaults/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-nextcloud-backup.service",
+      "reason": "a oneshot the timer starts; it is installed by the role and has no state of its own between runs",
+      "file": "ansible/roles/nextcloud_backup/tasks/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
       "name": "branchleft-enrol-tenant-backup.timer",
       "reason": "off on ops1: tenant_backup_enrol_enabled defaults to false and owner_vars/ops1.yml does not set it, so the timer is not enabled",
       "file": "ansible/roles/tenant_backup_enrol/defaults/main.yml"
