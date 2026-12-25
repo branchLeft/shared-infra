@@ -186,7 +186,10 @@ export const PAGE_REGISTER: readonly PageRegisterEntry[] = [
 export const PAGE_RECEIVER_NAME = 'ntfy-page';
 
 /** The page alerts that have their own route with the no-resolve receiver, not the generic page route. */
-export const NO_RESOLVE_PAGE_ALERTS: readonly string[] = ['GhostReleaseHeldNew', 'RolloutStoppedNew'];
+export const NO_RESOLVE_PAGE_ALERTS: readonly string[] = [
+  'GhostReleaseHeldNew',
+  'RolloutStoppedNew',
+];
 
 /** The receiver for GhostReleaseHeldNew alone: the same phone topic, but no
  * resolved push. Its recovery, 45 minutes on, would be a second page for one
