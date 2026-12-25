@@ -4604,6 +4604,19 @@ class JournalRelayTests(unittest.TestCase):
         self.assertEqual(got["relay_runs_removed"], "0")
         self.assertEqual(got["relay_approvals_removed"], "0")
 
+    def test_the_ledger_count_is_the_relay_figure_after_its_last_counted_run(self) -> None:
+        # The last counted run added 1 to the 5 it found held: the ledger holds 6 after it.
+        got = _fields("journal-relay", runner=_relay_runner(RELAY_JOURNAL_MESSAGES))
+        self.assertEqual(got["relay_ledger_held_last"], "6")
+
+    def test_a_removal_only_run_leaves_the_count_at_what_the_ledger_held_after_it(self) -> None:
+        got = _fields("journal-relay", runner=_relay_runner(RELAY_REMOVAL_ONLY_MESSAGES))
+        self.assertEqual(got["relay_ledger_held_last"], "2")
+
+    def test_a_journal_with_no_counted_run_reports_none(self) -> None:
+        got = _fields("journal-relay", runner=_relay_runner(("relay refused: E-ENTRY",)))
+        self.assertEqual(got["relay_ledger_held_last"], "none")
+
 
 class JournalHealthTests(unittest.TestCase):
     """journal-health: the collector's own journal, by the allowed `journalctl -u UNIT -n N`."""

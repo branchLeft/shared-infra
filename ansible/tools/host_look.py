@@ -3593,6 +3593,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "relay_approvals_removed": _INT,
             "relay_runs_unchanged": _INT,
             "relay_runs_refused": _INT,
+            "relay_ledger_held_last": _INT_OR_NONE,
             "relay_runs_departures_left_out": _INT,
             "relay_departures_left_out": _INT,
         },
@@ -3666,6 +3667,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "relay_approvals_removed": _INT,
             "relay_runs_unchanged": _INT,
             "relay_runs_refused": _INT,
+            "relay_ledger_held_last": _INT_OR_NONE,
             # The owner verb's first and last result on the app host, and the word for why.
             "entry_owner_first_result": _enum(*OWNER_RESULTS),
             "entry_owner_last_result": _enum(*OWNER_RESULTS),
@@ -6755,6 +6757,10 @@ _ENTRY_RESULT: Final = re.compile(
 _DB_ENTRY_RESULT: Final = re.compile(r"\]: (created-undelivered|created|refused)(?: |\Z)")
 _RELAY_ADDED: Final = re.compile(r"\brelay: (\d{1,9}) new approval\(s\) added")
 _RELAY_UNCHANGED: Final = re.compile(r"\brelay: ledger up to date")
+_RELAY_HELD_UP_TO_DATE: Final = re.compile(r"\brelay: ledger up to date, (\d{1,9}) approval\(s\) held")
+_RELAY_HELD_AFTER_ADD: Final = re.compile(
+    r"\brelay: (\d{1,9}) new approval\(s\) added, (\d{1,9}) already held"
+)
 _RELAY_REFUSED: Final = re.compile(r"\brelay refused:")
 _RELAY_REMOVED: Final = re.compile(
     r"\brelay: (\d{1,9}) approval\(s\) no longer listed removed from the ledger"
@@ -6850,6 +6856,20 @@ def _relay_results(out: Out, raw: Raw) -> None:
     out.put("relay_approvals_removed", sum(removed))
     out.put("relay_runs_unchanged", sum(1 for text in texts if _RELAY_UNCHANGED.search(text)))
     out.put("relay_runs_refused", sum(1 for text in texts if _RELAY_REFUSED.search(text)))
+    out.put("relay_ledger_held_last", _relay_held_last(texts))
+
+
+def _relay_held_last(texts: Sequence[str]) -> str:
+    """How many approvals the ledger held after the last relay run that printed a count. A run that
+    added prints the ones it found held before the add, so the add is taken on top; the relay's own
+    figure, so an absent source file still reads as what the relay printed."""
+    held = "none"
+    for text in texts:
+        if (match := _RELAY_HELD_AFTER_ADD.search(text)) is not None:
+            held = str(int(match[1]) + int(match[2]))
+        elif (match := _RELAY_HELD_UP_TO_DATE.search(text)) is not None:
+            held = match[1]
+    return held
 
 
 def fmt_journal_relay(out: Out, results: Sequence[Raw]) -> None:
