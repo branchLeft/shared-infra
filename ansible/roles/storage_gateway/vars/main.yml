@@ -34,6 +34,7 @@ storage_gateway_unit_env_file: /etc/branchleft/storage-gateway/service.env
 storage_gateway_container_env_file: /etc/branchleft/storage-gateway/gateway.env
 storage_gateway_keys_dir: /etc/branchleft/storage-gateway-keys
 storage_gateway_state_dir: /var/lib/storage-gateway
+storage_gateway_registry_docker_config: /etc/branchleft/registry/docker
 storage_gateway_store_file: /var/lib/storage-gateway/credentials.db
 storage_gateway_switches_file: /var/lib/storage-gateway/write-switches.json
 storage_gateway_spool_dir: /var/lib/storage-gateway/spool
@@ -103,6 +104,63 @@ storage_gateway_origin_pattern: '^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])
 storage_gateway_region_pattern: '^[a-z][a-z0-9-]{1,30}\Z'
 storage_gateway_uploads_min: 1
 storage_gateway_uploads_max: 32
+
+# --- The picture reader. Fixed here, as the gateway's paths are: the reader's
+# account, its folder and socket, its unit and its boot file. The socket's folder is shared by
+# the reader and the gateway and by no one else. Its owner is the reader's account and its group
+# is the reader's group, mode 0750: the gateway joins that group to connect (the unit's
+# --group-add), and the group has no write, so the gateway cannot create, replace or remove the
+# socket. The reader's own umask makes the socket group-writable (mode 0770), so the gateway may
+# connect and nothing else may.
+storage_gateway_reader_account: picture-reader
+storage_gateway_reader_unit: picture-reader.service
+storage_gateway_reader_unit_dest: /etc/systemd/system/picture-reader.service
+storage_gateway_reader_socket_dir: /run/picture-reader
+storage_gateway_reader_socket: /run/picture-reader/reader.sock
+# The folder is a tmpfs of its own, mounted by a mount unit (templates/picture-reader-socket.mount.j2)
+# at boot and at each start of the role. The unit's name is systemd's escape of the folder's path.
+storage_gateway_reader_mount_unit: 'run-picture\x2dreader.mount'
+storage_gateway_reader_mount_dest: '/etc/systemd/system/run-picture\x2dreader.mount'
+# The safety service's socket, which the gateway asks with the check on (its
+# STORAGE_GATEWAY_LOCAL_ANSWER_SOCKET). A fixed path the safety_service role makes and names the same way.
+# The folder is a tmpfs that the safety_service role mounts while its local answer is on; this role
+# mounts it into the gateway's container only while the picture check is on, and the gateway joins the
+# folder's group to connect (storage_gateway_safety_group). Nothing else mounts it.
+storage_gateway_safety_dir: /run/safety-answer
+storage_gateway_safety_socket: /run/safety-answer/answer.sock
+storage_gateway_safety_group: safety-answer
+# The two numbers the reader's parent gives its children as their user and group (gid = uid). They
+# exist nowhere else on the host: the role refuses to run when either is taken, and the reader refuses
+# to start when either is 0 or equal. Each child is one place's user, so one child cannot touch the other.
+# They sit below systemd's DynamicUser range, which starts at 61184 and which the host's services draw
+# from: no unit of this repository uses 60201 or 60202 (a grep of the whole repository, 24 Dec 2026).
+storage_gateway_reader_child_uids:
+  - 60201
+  - 60202
+# The reader's container limits. The memory figure is the sum the reader can reach on this host,
+# written down here so that a change to it is a change to the sum:
+#   two children at once (the pool of 2), each measured at 705 MiB (the Opus review of 24 Dec 2026):
+#     2 x 705 = 1410 MiB;
+#   the reader's own Node process: about 50 MiB (estimated, not measured);
+#   file bodies the parent holds: 2 being read and 4 waiting, 64 MiB each: 6 x 64 = 384 MiB
+#     (the queued files alone are 256 MiB; the two being read are the other 128 MiB);
+#   sum: about 1844 MiB; the limit is 1920 MiB, which leaves about 76 MiB above the sum.
+# The sum of the three limits on the host is calculated, not measured: the reader 1920, the gateway
+# 768 (storage_gateway_memory_mib) and the safety service 256, together 2944 of 4096 MiB.
+# When the limit is reached, the kernel kills a child inside the reader's own limit,
+# and that child's file is refused as unreadable; the gateway's memory is not taken. The reader's
+# processes also carry the higher out-of-memory score (below), so under host-wide pressure the reader
+# gives way first.
+storage_gateway_reader_memory_mib: 1920
+storage_gateway_reader_pids_limit: 64
+storage_gateway_reader_cpus: '1.0'
+storage_gateway_reader_oom_score_adj: 1000
+# The gateway's own out-of-memory score while the picture check is on: lower than the reader's, so
+# the host's killer takes the reader first. The gateway's unit sets it only with the check on.
+storage_gateway_gateway_oom_score_adj: -500
+# The gateway's own memory limit, which its unit sets whatever the check: 256 MiB of judged picture
+# bytes, 32 uploads of 4 MiB held in memory, and the program itself. Calculated, not measured.
+storage_gateway_memory_mib: 768
 # A public Ed25519 key: base64 of the raw 32 bytes, 43 characters and one padding sign. Anything
 # else is refused before any change.
 storage_gateway_admin_key_pattern: '^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=\Z'

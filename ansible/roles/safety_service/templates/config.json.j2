@@ -1,4 +1,5 @@
-{{ {
+{% set local = safety_service_local_answer_enabled | bool %}
+{% set cfg = {
   'arachnid': {
     'baseUrl': safety_service_arachnid_base_url,
     'usernameFile': safety_service_username_file,
@@ -13,5 +14,35 @@
   'audit': {
     'file': safety_service_audit_file
   },
-  'hosts': safety_service_hosts
-} | to_nice_json }}
+  'hosts': [] if local else safety_service_hosts
+} %}
+{% if local %}
+{% set _ = cfg.update({
+  'audit': {
+    'file': safety_service_audit_file,
+    'lookups': {
+      'file': safety_service_lookups_file,
+      'maxBytes': safety_service_lookups_max_bytes,
+      'maxFiles': safety_service_lookups_max_files
+    }
+  },
+  'cache': {
+    'negativeTtlMs': safety_service_negative_ttl_ms,
+    'maxEntries': safety_service_local_cache_max_entries
+  },
+  'hashSourceGauge': {
+    'textfile': safety_service_gauge_file,
+    'failuresBeforeDown': safety_service_local_gauge_failures
+  },
+  'localAnswer': {
+    'socketPath': safety_service_answer_socket,
+    'socketGroupId': safety_service_answer_gid | int,
+    'kind': safety_service_local_answer_kind,
+    'safety': {'near': true, 'exact': true},
+    'deadlineMs': safety_service_local_deadline_ms,
+    'maxConcurrent': safety_service_local_max_concurrent,
+    'maxQuestionBytes': safety_service_local_max_question_bytes
+  }
+}) %}
+{% endif %}
+{{ cfg | to_nice_json }}

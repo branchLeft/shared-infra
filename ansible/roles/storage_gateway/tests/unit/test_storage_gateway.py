@@ -30,7 +30,7 @@ from ruamel.yaml import YAML
 
 ROLE = Path(__file__).resolve().parents[2]
 REPO = ROLE.parents[2]
-UNIT = ROLE / "files" / "storage-gateway.service"
+UNIT = ROLE / "templates" / "storage-gateway.service.j2"
 PROBE_UNIT = ROLE / "files" / "storage-gateway-probe.service"
 PROBE_TIMER = ROLE / "files" / "storage-gateway-probe.timer"
 UNIT_ENV_TEMPLATE = ROLE / "templates" / "service.env.j2"
@@ -186,6 +186,18 @@ def inputs() -> dict[str, object]:
     }
 
 
+def gateway_unit(picture: bool = False) -> str:
+    """Return the gateway unit as the role renders it, with the picture check off or on."""
+    return render(
+        UNIT.read_text(encoding="utf-8"),
+        {
+            "storage_gateway_picture_check": picture,
+            "storage_gateway_reader_gid": "995",
+            "storage_gateway_safety_gid": "994",
+        },
+    )
+
+
 def env_names(text: str) -> list[str]:
     """Return the names an environment file sets, in order."""
     return [
@@ -242,10 +254,10 @@ class UnitTest(unittest.TestCase):
     """The gateway unit runs on the host network behind the rule, and mounts two directories."""
 
     def test_the_shipped_unit_has_no_finding(self) -> None:
-        self.assertEqual(unit_findings(UNIT.read_text(encoding="utf-8")), [])
+        self.assertEqual(unit_findings(gateway_unit()), [])
 
     def test_the_check_finds_each_way_the_port_could_be_opened(self) -> None:
-        text = UNIT.read_text(encoding="utf-8")
+        text = gateway_unit()
         sabotage = {
             "a published port": text.replace("--network host", "--publish 8443:8443/tcp", 1),
             "a bridge network": text.replace("--network host", "--network bridge", 1),
@@ -272,7 +284,7 @@ class UnitTest(unittest.TestCase):
 
     def test_the_mounts_are_the_two_directories_and_the_keys_are_read_only(self) -> None:
         vars_ = role_vars()
-        text = UNIT.read_text(encoding="utf-8")
+        text = gateway_unit()
         words = exec_start(text).split()
         mounts = [words[i + 1] for i, w in enumerate(words[:-1]) if w == "--volume"]
         want = {
@@ -297,7 +309,7 @@ class UnitTest(unittest.TestCase):
         self.assertNotEqual(vars_["storage_gateway_spool_dir"], vars_["storage_gateway_anchor_dir"])
 
     def test_the_unit_uses_only_the_two_variables_the_environment_file_sets(self) -> None:
-        used = set(re.findall(r"\$\{(\w+)\}", exec_start(UNIT.read_text(encoding="utf-8"))))
+        used = set(re.findall(r"\$\{(\w+)\}", exec_start(gateway_unit())))
         rendered = render(UNIT_ENV_TEMPLATE.read_text(encoding="utf-8"), inputs())
         self.assertEqual(used, {"STORAGE_GATEWAY_IMAGE", "STORAGE_GATEWAY_USER"})
         self.assertTrue(used <= set(env_names(rendered)))
@@ -305,7 +317,7 @@ class UnitTest(unittest.TestCase):
     def test_the_unit_names_the_registry_key_directory_the_pulls_use(self) -> None:
         self.assertIn(
             "Environment=DOCKER_CONFIG=/etc/branchleft/registry/docker",
-            UNIT.read_text(encoding="utf-8"),
+            gateway_unit(),
         )
 
     def test_the_probe_unit_runs_the_installed_program_with_the_same_port(self) -> None:
@@ -499,6 +511,8 @@ class InterfaceTest(unittest.TestCase):
                 "storage_gateway_upstream_endpoint",
                 "storage_gateway_region",
                 "storage_gateway_max_concurrent_uploads",
+                "storage_gateway_picture_reader_enabled",
+                "storage_gateway_picture_check",
                 "storage_gateway_admin_controller_public_key",
                 "storage_gateway_admin_erasure_public_key",
                 "storage_gateway_admin_erasure_caller_absent",
@@ -1459,6 +1473,7 @@ class ProbeTest(unittest.TestCase):
         used = set(re.findall(r"branchleft_storage_gateway_\w+", rules))
         text = probe.render_metrics(
             now=0, up=False, counts=probe.LogCounts(0, 0, 0), exposure=probe.Exposure(0, 0, 0),
+            reader_up=True,
         )  # fmt: skip
         written = set(re.findall(r"^# TYPE (\S+) gauge$", text, re.MULTILINE))
         self.assertTrue(used, "the rules read no gateway metric")

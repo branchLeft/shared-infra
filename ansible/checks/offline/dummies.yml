@@ -98,6 +98,16 @@ overrides:
   storage_gateway_gid:
     type: str
     value: '992'
+  # The group id of the answer socket's group, read from the host's group database while the role
+  # runs. A throwaway id, and getent gives it as text.
+  safety_service_answer_gid:
+    type: str
+    value: '993'
+  # The group id of the picture reader's socket group, read from the host's group database while
+  # the role runs. A throwaway id, and getent gives it as text.
+  storage_gateway_reader_gid:
+    type: str
+    value: '994'
   storage_gateway_private_address:
     type: str
     value: 10.20.1.202
