@@ -513,9 +513,10 @@
       Provisioning controller ssh public half (authorized_keys line):
       {{ provisioning_controller_host_ssh_key_result.public_key | default('not yet made', true) }}
 
-# --- The storage gateway's admin key, only while its inputs are set. The module makes it in one process
-# and returns the public half; the key is the controller's account's, mode 0400, in a directory the
-# account cannot write. The refusal is a fixed code and a path, read out by the assert below.
+# --- The storage gateway's admin key. It is made on every apply, whether or not the gateway is set:
+# the key is the controller's account's, mode 0400, in a directory the account cannot write, and it
+# is kept, so a later gateway configuration finds it. The module makes it in one process and returns
+# the public half. The refusal is a fixed code and a path, read out by the assert below.
 - name: Make the storage gateway's admin key if it is absent
   provisioning_controller_host_gateway_key:
     directory: '{{ provisioning_controller_host_storage_gateway_key_directory }}'
@@ -526,7 +527,6 @@
   no_log: true
   diff: false
   when:
-    - provisioning_controller_host_storage_gateway_enabled | bool
     - provisioning_controller_host_key_ready
     - provisioning_controller_host_account_present
 
@@ -538,7 +538,6 @@
       {{ provisioning_controller_host_gateway_key_result.msg | default('the key module returned no result') }}
     quiet: true
   when:
-    - provisioning_controller_host_storage_gateway_enabled | bool
     - provisioning_controller_host_key_ready
     - provisioning_controller_host_account_present
 
@@ -557,7 +556,6 @@
     msg: >-
       Provisioning controller storage gateway admin public half (base64 of 32 raw bytes):
       {{ provisioning_controller_host_gateway_key_result.public_key | default('not yet made', true) }}
-  when: provisioning_controller_host_storage_gateway_enabled | bool
 
 # The CA certificate the controller checks the admin interface against: public, the account's, 0444.
 - name: Write the storage gateway's CA certificate, the account's and readable by all

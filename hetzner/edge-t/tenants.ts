@@ -16,6 +16,7 @@ import {
   protectionChain,
   tlsDirective,
   uploadGuard,
+  widgetAssets,
   type Block,
 } from '../edge/render';
 
@@ -111,6 +112,9 @@ export function renderTenantHttpsBlock(posture: EdgePosture): Block {
     `\t${ghostSetupRefusal()}`,
     `\t${ghostThemeInstallRefusal()}`,
     ...uploadGuard().map((line) => `\t${line}`),
+    // After the protection chain and the upload guard, before the route lookup: a name the
+    // edge does not hold is a 404 here, never a proxied request (render.md, "Widget assets").
+    ...widgetAssets().map((line) => `\t${line}`),
     ...tenantRouteLookup().map((line) => `\t${line}`),
     ...tenantProxyLines().map((line) => `\t${line}`),
     '}',

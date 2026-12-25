@@ -1411,8 +1411,6 @@ class StackTests(EntryTestCase):
             "storage__media__bucket": 'a", "user": "0:0", "volumes": ["/:/host',
             "mail__from": "}}, 'privileged': true, {",
             "mail__options__host": "x\\n  privileged: true",
-            "portal__url": "key: value # comment",
-            "sodoSearch__url": "ghcr.io/example/evil@sha256:" + "c" * 64,
         }
         code, _out, err = self.host.stack(**stack_parameters(environment=hostile))
         self.assertEqual(code, entry.EXIT_DONE, err)
@@ -1494,7 +1492,6 @@ class StackTests(EntryTestCase):
             ("field-environment", {"environment": {"url": "a\x00b"}}),
             ("field-environment", {"environment": {"url": "é"}}),
             ("field-environment", {"environment": {"url": "x" * 501}}),
-            ("field-environment", {"environment": {"url": None}}),
             ("field-environment", {"environment": {"url": 1.5}}),
             ("field-environment", {"environment": {"url": -1}}),
             ("field-environment", {"environment": {"url": 2**40}}),
@@ -1896,7 +1893,7 @@ class StackTests(EntryTestCase):
 
 
 SITE_ADDRESS = "https://blog.example.invalid"
-SCRIPT_ADDRESS = "https://scripts.example.invalid/toolbar.js"
+SCRIPT_ADDRESS = f"{SITE_ADDRESS}/bl-assets/admin-toolbar.min.js"
 
 
 class FrozenSettingTests(EntryTestCase):
@@ -1944,7 +1941,7 @@ class FrozenSettingTests(EntryTestCase):
         code, _out, err = self.restack_with(env)
         self.assertEqual(
             (code, err),
-            (entry.EXIT_REFUSED, "refused: frozen-setting\nsettings: adminToolbar__url\n"),
+            (entry.EXIT_REFUSED, "refused: field-environment\nsettings: adminToolbar__url\n"),
         )
         self.assertNotIn("elsewhere.example.invalid", err)
 
@@ -2041,9 +2038,21 @@ class FrozenSettingTests(EntryTestCase):
         self.assertEqual(
             sorted(entry.RESTACKABLE_SETTINGS),
             [
+                "adminToolbar__url",
+                "announcementBar__url",
+                "client_sentry__disabled",
+                "comments__url",
                 "hostSettings__limits__limitSocialWeb__disabled",
                 "hostSettings__limits__members__max",
                 "hostSettings__limits__staff__max",
+                "hostSettings__settingsOverrides__codeinjection_foot",
+                "hostSettings__settingsOverrides__codeinjection_head",
+                "hostSettings__settingsOverrides__firstpromoter",
+                "hostSettings__settingsOverrides__transistor",
+                "portal__url",
+                "signupForm__url",
+                "sodoSearch__styles",
+                "sodoSearch__url",
                 "theme__uploadLimits__compressedBytes",
                 "theme__uploadLimits__entryUncompressedBytes",
                 "theme__uploadLimits__totalUncompressedBytes",
@@ -2703,7 +2712,19 @@ class PlatformContractTests(EntryTestCase):
         # A maximal request: every name the platform produces at once, which the cap must admit.
         names = contract_names()
         self.assertEqual(len(names), entry.MAX_ENVIRONMENT)
-        values = {name: "v" for name in names}
+        values: dict[str, object] = {name: "v" for name in names}
+        # The script settings take their only allowed values: empty code injection and the site's
+        # own widget addresses. Every other name takes the placeholder.
+        values["url"] = SITE_ADDRESS
+        values.update({name: "" for name in CODE_INJECTION})
+        values.update(WIDGET_ADDRESSES)
+        values.update(
+            {
+                "client_sentry__disabled": True,
+                "hostSettings__settingsOverrides__firstpromoter": False,
+                "hostSettings__settingsOverrides__transistor": False,
+            }
+        )
         self.assertEqual(
             self.host.stack(**stack_parameters(environment=values))[0], entry.EXIT_DONE
         )
@@ -4167,3 +4188,425 @@ class ProofPrefetchTests(EntryTestCase):
                 "prefetch=done",
             ],
         )
+
+
+# Why: the code-injection settings are empty only, and a widget address is the site's own
+# `<url>/bl-assets/<pinned file>`. Each refusal names its setting and never prints a value.
+WIDGET_FILES = (
+    "admin-toolbar.min.js",
+    "announcement-bar.min.js",
+    "comments-ui.min.js",
+    "portal.min.js",
+    "signup-form.min.js",
+    "sodo-search.min.css",
+    "sodo-search.min.js",
+)
+WIDGET_ADDRESSES = {
+    "adminToolbar__url": f"{SITE_ADDRESS}/bl-assets/admin-toolbar.min.js",
+    "announcementBar__url": f"{SITE_ADDRESS}/bl-assets/announcement-bar.min.js",
+    "comments__url": f"{SITE_ADDRESS}/bl-assets/comments-ui.min.js",
+    "portal__url": f"{SITE_ADDRESS}/bl-assets/portal.min.js",
+    "signupForm__url": f"{SITE_ADDRESS}/bl-assets/signup-form.min.js",
+    "sodoSearch__styles": f"{SITE_ADDRESS}/bl-assets/sodo-search.min.css",
+    "sodoSearch__url": f"{SITE_ADDRESS}/bl-assets/sodo-search.min.js",
+}
+CODE_INJECTION = {
+    "hostSettings__settingsOverrides__codeinjection_foot": "",
+    "hostSettings__settingsOverrides__codeinjection_head": "",
+}
+TEN_NEW_NAMES = {**CODE_INJECTION, **WIDGET_ADDRESSES, "client_sentry__disabled": True}
+JSDELIVR = "https://cdn.jsdelivr.net/ghost/portal@~2/umd/portal.min.js"
+
+
+class ScriptSettingStackTests(EntryTestCase):
+    """A first `stack` refuses a script setting that is not the empty code injection or the site's
+    own widget address, by name."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.host.get_to("enable")
+        self.env = environment_of(stack_parameters())
+
+    def with_env(self, **changes: object) -> dict[str, object]:
+        return {**self.env, **changes}
+
+    def test_a_code_injection_value_that_is_not_empty_is_refused_by_name(self) -> None:
+        # Guard: no tenant script on the shared domain; the value is never printed.
+        for name in CODE_INJECTION:
+            code, _out, err = self.host.stack(
+                **stack_parameters(environment=self.with_env(**{name: "<script>x()</script>"}))
+            )
+            self.assertEqual(
+                (code, err), (entry.EXIT_REFUSED, f"refused: field-environment\nsettings: {name}\n")
+            )
+            self.assertNotIn("<script>", err)
+
+    def test_empty_code_injection_values_are_accepted(self) -> None:
+        code, _out, err = self.host.stack(
+            **stack_parameters(environment=self.with_env(**CODE_INJECTION))
+        )
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+
+    def test_a_widget_address_off_the_site_is_refused_by_name(self) -> None:
+        # Guard: the default address is a CDN; the value is never printed.
+        code, _out, err = self.host.stack(
+            **stack_parameters(environment=self.with_env(portal__url=JSDELIVR))
+        )
+        self.assertEqual(
+            (code, err), (entry.EXIT_REFUSED, "refused: field-environment\nsettings: portal__url\n")
+        )
+        self.assertNotIn("jsdelivr", err)
+
+    def test_a_widget_address_naming_an_unpinned_file_is_refused(self) -> None:
+        address = f"{SITE_ADDRESS}/bl-assets/evil.js"
+        code, _out, err = self.host.stack(
+            **stack_parameters(environment=self.with_env(comments__url=address))
+        )
+        self.assertEqual(
+            (code, err),
+            (entry.EXIT_REFUSED, "refused: field-environment\nsettings: comments__url\n"),
+        )
+        self.assertNotIn("evil.js", err)
+
+    def test_widget_addresses_on_the_site_for_each_pinned_file_are_accepted(self) -> None:
+        self.assertEqual(
+            sorted(WIDGET_FILES), sorted({a.rsplit("/", 1)[1] for a in WIDGET_ADDRESSES.values()})
+        )
+        code, _out, err = self.host.stack(
+            **stack_parameters(environment=self.with_env(**WIDGET_ADDRESSES))
+        )
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+
+    def test_a_widget_address_without_a_site_url_is_refused_by_name(self) -> None:
+        env = {k: v for k, v in self.env.items() if k != "url"}
+        code, _out, err = self.host.stack(
+            **stack_parameters(environment={**env, **WIDGET_ADDRESSES})
+        )
+        self.assertEqual(
+            (code, err), (entry.EXIT_REFUSED, "refused: field-environment\nsettings: url\n")
+        )
+
+
+class ScriptSettingRestackTests(EntryTestCase):
+    """A restack may set the ten names, to their allowed values, on a site without them."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.host.get_to("enable")
+        self.env = environment_of(stack_parameters())
+        self.env["url"] = SITE_ADDRESS
+        self.assertEqual(
+            self.host.stack(**stack_parameters(environment=self.env))[0], entry.EXIT_DONE
+        )
+        self.host.running.add(f"branchleft-compose@{SLUG}.service")
+        self.compose = self.host.opt / SLUG / "compose.yml"
+
+    def restack_with(self, environment: Mapping[str, object]) -> tuple[int, str, str]:
+        return self.host.request(f"restack {SLUG}", stack_parameters(environment=dict(environment)))
+
+    def test_a_restack_adds_all_ten_names_to_a_site_installed_without_them(self) -> None:
+        installed = jmap(json.loads(self.compose.read_text()), "services", "ghost-a", "environment")
+        self.assertFalse(set(TEN_NEW_NAMES) & set(installed))
+        code, _out, err = self.restack_with({**self.env, **TEN_NEW_NAMES})
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        after = jmap(json.loads(self.compose.read_text()), "services", "ghost-a", "environment")
+        self.assertEqual(set(TEN_NEW_NAMES) <= set(after), True)
+
+    def test_an_old_restack_without_the_new_names_still_passes(self) -> None:
+        code, _out, err = self.restack_with(self.env)
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+
+    def test_a_restack_with_a_jsdelivr_widget_address_is_refused_by_name(self) -> None:
+        before = self.compose.read_bytes()
+        code, _out, err = self.restack_with({**self.env, "portal__url": JSDELIVR})
+        self.assertEqual(
+            (code, err), (entry.EXIT_REFUSED, "refused: field-environment\nsettings: portal__url\n")
+        )
+        self.assertNotIn("jsdelivr", err)
+        self.assertEqual(self.compose.read_bytes(), before)
+
+
+# Why: the names the controller sends a site at ghost-platform 029504b4, copied from its
+# csp/gate/magic_link_gate.py (WIDGET_ADDRESS_KEYS, WIDGET_SWITCH_KEYS) and render-core's
+# environment.ts (CODE_INJECTION_OVERRIDES). A restack of a running site must accept every one.
+CONTROLLER_WIDGET_ADDRESS_KEYS = (
+    "portal__url",
+    "sodoSearch__url",
+    "sodoSearch__styles",
+    "announcementBar__url",
+    "comments__url",
+    "adminToolbar__url",
+    "signupForm__url",
+)
+CONTROLLER_WIDGET_SWITCH_KEYS = (
+    "client_sentry__disabled",
+    "hostSettings__settingsOverrides__firstpromoter",
+    "hostSettings__settingsOverrides__transistor",
+)
+CONTROLLER_CODE_INJECTION_KEYS = (
+    "hostSettings__settingsOverrides__codeinjection_foot",
+    "hostSettings__settingsOverrides__codeinjection_head",
+)
+CONTROLLER_SENT = (
+    CONTROLLER_WIDGET_ADDRESS_KEYS + CONTROLLER_WIDGET_SWITCH_KEYS + CONTROLLER_CODE_INJECTION_KEYS
+)
+
+
+class ControllerSentNamesTests(unittest.TestCase):
+    """Every name the controller sends a site must be restackable and allowed, spelled as it is."""
+
+    def test_the_controller_sends_twelve_names(self) -> None:
+        self.assertEqual(len(CONTROLLER_SENT), 12)
+        self.assertEqual(len(set(CONTROLLER_SENT)), 12)
+
+    def test_every_controller_name_is_restackable(self) -> None:
+        # Guard: a frozen name the controller sends would refuse a restack of a running site.
+        missing = sorted(set(CONTROLLER_SENT) - entry.RESTACKABLE_SETTINGS)
+        self.assertEqual(missing, [], "controller names not restackable")
+
+    def test_every_controller_name_is_an_allowed_name(self) -> None:
+        self.assertEqual(sorted(set(CONTROLLER_SENT) - entry.ENVIRONMENT_NAMES), [])
+
+    def test_the_program_addresses_are_the_controller_addresses(self) -> None:
+        self.assertEqual(set(entry.WIDGET_ADDRESS_NAMES), set(CONTROLLER_WIDGET_ADDRESS_KEYS))
+        self.assertEqual(set(entry.CODE_INJECTION_NAMES), set(CONTROLLER_CODE_INJECTION_KEYS))
+
+    def test_control_removing_one_name_is_reported(self) -> None:
+        # Control: the comparison fails when one restackable name is absent.
+        without = entry.RESTACKABLE_SETTINGS - {"hostSettings__settingsOverrides__transistor"}
+        self.assertEqual(
+            sorted(set(CONTROLLER_SENT) - without),
+            ["hostSettings__settingsOverrides__transistor"],
+        )
+
+
+SWITCH_NAMES = (
+    "client_sentry__disabled",
+    "hostSettings__settingsOverrides__firstpromoter",
+    "hostSettings__settingsOverrides__transistor",
+)
+
+
+class ScriptCheckStackTests(EntryTestCase):
+    """A first `stack` takes only the values the controller sends for the switches and the
+    injection boxes, and only exact widget addresses, each refusal naming its setting."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.host.get_to("enable")
+        self.env = environment_of(stack_parameters())
+
+    def refused_for(self, name: str, value: object) -> tuple[int, str, str]:
+        return self.host.stack(**stack_parameters(environment={**self.env, name: value}))
+
+    def test_a_switch_with_another_value_is_refused_by_name(self) -> None:
+        # Guard: the controller sends `true` for client_sentry and `false` for the two third-party
+        # switches. A `true` for a third-party switch, or a secret reference, is refused by name.
+        for name, bad in (
+            ("client_sentry__disabled", False),
+            ("hostSettings__settingsOverrides__firstpromoter", True),
+            ("hostSettings__settingsOverrides__transistor", {"secret": "GHOST_SWITCH"}),
+        ):
+            with self.subTest(setting=name):
+                code, _out, err = self.refused_for(name, bad)
+                self.assertEqual(
+                    (code, err),
+                    (entry.EXIT_REFUSED, f"refused: field-environment\nsettings: {name}\n"),
+                )
+                self.assertNotIn("GHOST_SWITCH", err)
+
+    def test_the_controllers_switch_values_are_accepted(self) -> None:
+        values = {
+            "client_sentry__disabled": True,
+            "hostSettings__settingsOverrides__firstpromoter": False,
+            "hostSettings__settingsOverrides__transistor": False,
+        }
+        code, _out, err = self.host.stack(**stack_parameters(environment={**self.env, **values}))
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+
+    def test_a_secret_reference_as_an_injection_value_is_refused(self) -> None:
+        # Guard: an injection box is empty or refused; a secret reference is never a value.
+        for name in CODE_INJECTION:
+            with self.subTest(setting=name):
+                code, _out, err = self.refused_for(name, {"secret": "GHOST_INJECT"})
+                self.assertEqual(
+                    (code, err),
+                    (entry.EXIT_REFUSED, f"refused: field-environment\nsettings: {name}\n"),
+                )
+                self.assertNotIn("GHOST_INJECT", err)
+
+    def test_a_second_bad_address_is_refused_though_the_first_is_exact(self) -> None:
+        # Guard: every address is checked, not only the first one the request sends.
+        env = {**self.env, **WIDGET_ADDRESSES, "comments__url": f"{SITE_ADDRESS}/x/comments.js"}
+        code, _out, err = self.host.stack(**stack_parameters(environment=env))
+        self.assertEqual(
+            (code, err),
+            (entry.EXIT_REFUSED, "refused: field-environment\nsettings: comments__url\n"),
+        )
+
+    def test_an_address_with_a_suffix_is_refused(self) -> None:
+        # Guard: the match is the whole address; a suffix after an exact file name is refused.
+        suffixed = WIDGET_ADDRESSES["portal__url"] + "x"
+        code, _out, err = self.refused_for("portal__url", suffixed)
+        self.assertEqual(
+            (code, err),
+            (entry.EXIT_REFUSED, "refused: field-environment\nsettings: portal__url\n"),
+        )
+
+    def test_an_address_in_other_case_is_refused(self) -> None:
+        # Guard: the match is exact and case-sensitive.
+        upper = f"{SITE_ADDRESS}/bl-assets/PORTAL.MIN.JS"
+        code, _out, err = self.refused_for("portal__url", upper)
+        self.assertEqual(
+            (code, err),
+            (entry.EXIT_REFUSED, "refused: field-environment\nsettings: portal__url\n"),
+        )
+
+
+class RestackKeepsInstalledTests(EntryTestCase):
+    """A restack that omits a restackable name keeps the installed value: it never removes a pin,
+    an address or a switch the site already runs."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.host.get_to("enable")
+        self.env = environment_of(stack_parameters())
+        self.env["url"] = SITE_ADDRESS
+        installed_with_names = {**self.env, **TEN_NEW_NAMES}
+        self.assertEqual(
+            self.host.stack(**stack_parameters(environment=installed_with_names))[0],
+            entry.EXIT_DONE,
+        )
+        self.host.running.add(f"branchleft-compose@{SLUG}.service")
+        self.compose = self.host.opt / SLUG / "compose.yml"
+
+    def installed_env(self) -> dict[str, object]:
+        return dict(
+            jmap(json.loads(self.compose.read_text()), "services", "ghost-a", "environment")
+        )
+
+    def test_a_restack_omitting_the_new_names_keeps_the_installed_values(self) -> None:
+        before = self.installed_env()
+        code, _out, err = self.host.request(
+            f"restack {SLUG}", stack_parameters(environment=dict(self.env))
+        )
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        after = self.installed_env()
+        for name in TEN_NEW_NAMES:
+            with self.subTest(setting=name):
+                self.assertIn(name, after)
+                self.assertEqual(after[name], before[name])
+
+    def test_a_restack_with_another_switch_value_is_refused_by_name(self) -> None:
+        before = self.compose.read_bytes()
+        env = {**self.env, "hostSettings__settingsOverrides__transistor": True}
+        code, _out, err = self.host.request(
+            f"restack {SLUG}", stack_parameters(environment=dict(env))
+        )
+        self.assertEqual(
+            (code, err),
+            (
+                entry.EXIT_REFUSED,
+                "refused: field-environment\n"
+                "settings: hostSettings__settingsOverrides__transistor\n",
+            ),
+        )
+        self.assertEqual(self.compose.read_bytes(), before)
+
+
+class RestackJudgesMergedTests(EntryTestCase):
+    """A restack judges the merged values by the same rules as a new request: a value the site
+    already runs that those rules refuse stays refused, and a cap or the federation lock is removed
+    only by an explicit `null`, never by omission."""
+
+    CAP = "hostSettings__limits__members__max"
+    LOCK = "hostSettings__limits__limitSocialWeb__disabled"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.host.get_to("enable")
+        self.env = environment_of(stack_parameters())
+        self.env["url"] = SITE_ADDRESS
+        self.env[self.CAP] = 50
+        self.assertEqual(
+            self.host.stack(**stack_parameters(environment=dict(self.env)))[0],
+            entry.EXIT_DONE,
+        )
+        self.host.running.add(f"branchleft-compose@{SLUG}.service")
+        self.compose = self.host.opt / SLUG / "compose.yml"
+
+    def set_installed(self, name: str, value: object) -> None:
+        """Write a value into the installed compose, as a site that predates the rules has."""
+        document = json.loads(self.compose.read_text())
+        jmap(document, "services", "ghost-a", "environment")[name] = value
+        self.compose.write_text(json.dumps(document))
+
+    def test_an_installed_switch_the_rules_refuse_is_refused_when_omitted(self) -> None:
+        self.set_installed("hostSettings__settingsOverrides__firstpromoter", "true")
+        before = self.compose.read_bytes()
+        code, _out, err = self.host.request(
+            f"restack {SLUG}", stack_parameters(environment=dict(self.env))
+        )
+        self.assertEqual(
+            (code, err),
+            (
+                entry.EXIT_REFUSED,
+                "refused: field-environment\n"
+                "settings: hostSettings__settingsOverrides__firstpromoter\n",
+            ),
+        )
+        self.assertEqual(self.compose.read_bytes(), before)
+
+    def test_an_installed_foreign_widget_address_is_refused_when_omitted(self) -> None:
+        self.set_installed("portal__url", "https://cdn.example.invalid/portal.min.js")
+        before = self.compose.read_bytes()
+        code, _out, err = self.host.request(
+            f"restack {SLUG}", stack_parameters(environment=dict(self.env))
+        )
+        self.assertEqual(
+            (code, err),
+            (
+                entry.EXIT_REFUSED,
+                "refused: field-environment\nsettings: portal__url\n",
+            ),
+        )
+        self.assertEqual(self.compose.read_bytes(), before)
+
+    def test_an_explicit_null_removes_an_installed_cap(self) -> None:
+        env = {**self.env, self.CAP: None}
+        code, _out, err = self.host.request(f"restack {SLUG}", stack_parameters(environment=env))
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        after = jmap(json.loads(self.compose.read_text()), "services", "ghost-a", "environment")
+        self.assertNotIn(self.CAP, after)
+
+    def test_leaving_a_cap_out_keeps_it(self) -> None:
+        env = {k: v for k, v in self.env.items() if k != self.CAP}
+        code, _out, err = self.host.request(f"restack {SLUG}", stack_parameters(environment=env))
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        after = jmap(json.loads(self.compose.read_text()), "services", "ghost-a", "environment")
+        self.assertEqual(after[self.CAP], "50")
+
+    def test_an_explicit_null_lifts_the_federation_lock_and_leaving_it_out_keeps_it(self) -> None:
+        self.set_installed(self.LOCK, "true")
+        without = {k: v for k, v in self.env.items() if k != self.LOCK}
+        for env, kept in ((without, True), ({**without, self.LOCK: None}, False)):
+            code, _out, err = self.host.request(
+                f"restack {SLUG}", stack_parameters(environment=env)
+            )
+            self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+            after = jmap(json.loads(self.compose.read_text()), "services", "ghost-a", "environment")
+            self.assertEqual(self.LOCK in after, kept)
+
+    def test_null_on_any_other_name_is_refused_by_name(self) -> None:
+        env = {**self.env, "hostSettings__settingsOverrides__transistor": None}
+        before = self.compose.read_bytes()
+        code, _out, err = self.host.request(f"restack {SLUG}", stack_parameters(environment=env))
+        self.assertEqual(
+            (code, err),
+            (
+                entry.EXIT_REFUSED,
+                "refused: field-environment\n"
+                "settings: hostSettings__settingsOverrides__transistor\n",
+            ),
+        )
+        self.assertEqual(self.compose.read_bytes(), before)

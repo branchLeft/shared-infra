@@ -37,3 +37,21 @@ argument_specs:
         description: >-
           The most uploads the gateway receives or forwards at once, from 1 to 32. Each spools its body to the
           local disk, up to the tenant's upload ceiling (128 MiB by default).
+      storage_gateway_admin_controller_public_key:
+        type: str
+        default: ''
+        description: >-
+          The provisioning controller's Ed25519 public key, base64 of the raw 32 bytes (44
+          characters). Empty keeps the admin listener off. A public value, not a secret.
+      storage_gateway_admin_erasure_public_key:
+        type: str
+        default: ''
+        description: >-
+          The erasure job's Ed25519 public key, base64 of the raw 32 bytes (44 characters), different
+          from the controller's. Given with the controller key; not with the caller-absent switch.
+      storage_gateway_admin_erasure_caller_absent:
+        type: bool
+        default: false
+        description: >-
+          True when the erasure job is not an admin caller. Needs the controller key and no erasure
+          key; the gateway is then told so by its own setting.

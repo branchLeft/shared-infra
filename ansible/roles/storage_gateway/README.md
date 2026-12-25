@@ -22,25 +22,28 @@ The role:
    it exist and are root's and that no one else can change them. It makes none of them
    (`host_baseline` and `node_exporter` do).
 3. Makes the system account `storage-gateway` (no login, no home) and its group.
-4. Makes the configuration directory (root's, `0755`) and the keys directory and the state
-   directory (the account's alone, `0700`).
+4. Makes the configuration directory (root's, `0755`), the keys directory (root's, `0750` with the
+   account's group) and the state directory (the account's alone, `0700`).
 5. Makes the spool and the anchor inside the state directory (`0700`, the account's), on the host's
    own disk. The host has no extra volume (the owner's decision), so there is no mount to make.
-6. Reads the status of the five files the owner places in the keys directory, never their content.
-   A missing file keeps the gateway off. A file that is there and is a link, or is not the account's,
+6. Makes the TLS pair, from a small certificate authority that it also makes on this host, when
+   the pair is absent (see "The TLS pair and its authority"). A pair placed by hand is left alone.
+7. Reads the status of the five files in the keys directory, never their content. The owner places
+   the master secret and the upstream key; the role made the TLS pair in step 6. A missing file
+   keeps the gateway off. A file that is there and is a link, or is not the account's,
    or (for the four secrets) is readable by group or others, stops the run, because the gateway
    refuses such a file and a unit that can never start is worse than a run that says so.
-7. Installs the tenant port's input rule and its boot unit, before the gateway unit.
-8. Writes the two environment files of paths and public values, and installs the gateway's unit, the
-   probe program, and the probe's service and timer.
-9. Holds the gateway enabled and started when all five files are there, and disabled and stopped
-   otherwise. It holds the probe's timer enabled and started always.
+8. Installs the tenant port's input rule and its boot unit, before the gateway unit.
+9. Writes the two environment files of paths and public values, and installs the gateway's unit, the
+   probe program, and the probe's service and timer. When the admin listener is on, it also writes
+   the admin callers' keys file and its digest; when off, it removes both (see "The admin listener").
+10. Holds the gateway enabled and started when all five files are there, and disabled and stopped
+    otherwise. It holds the probe's timer enabled and started always.
 
 The role does not make the server or the firewall (Pulumi, `hetzner/tenants.ts`, behind
-its enable flag, and a spend that is the owner's), does not place the master secret, the storage key
-or the TLS key (the owner does, and no role handles a value), does not make the TLS certificate, does
-not pull the image ahead of the first start (Docker pulls it by digest when the unit first runs), and
-does not serve the gateway's admin interface (see the named limits).
+its enable flag, and a spend that is the owner's), does not place the master secret or the storage key
+(the owner does, and no role handles a value), does not pull the image ahead of the first start (Docker pulls it by digest when the unit first runs). It
+serves the gateway's admin interface only when its callers' keys are given (see "The admin listener").
 
 ## Private network only, and TLS
 
@@ -69,8 +72,8 @@ them. The container's environment never carries the plaintext-behind-a-proxy swi
 ## Interface
 
 Every input has a default and none is a secret or a path. The five files are at fixed names under
-`/etc/branchleft/storage-gateway-keys` (`vars/main.yml`): `master-secret`, `upstream-key-id`,
-`upstream-secret`, `tls.key` and `tls.crt`.
+`/etc/branchleft/storage-gateway-keys` (`vars/main.yml`): the owner places `master-secret`,
+`upstream-key-id` and `upstream-secret`; the role makes `tls.key` and `tls.crt`.
 
 | Input                                    | Default                               | Meaning                                                                     |
 | ---------------------------------------- | ------------------------------------- | --------------------------------------------------------------------------- |
@@ -85,6 +88,41 @@ the decided per-tenant upload ceiling, 128 MiB
 Decision 1, "Body size"), not to the gateway's code maximum: eight slots of 128 MiB are 1 GiB, on
 the 40 GB local disk of the single CX23 that is this host. Raising a tenant's ceiling above 128 MiB,
 or the slots above 8, is a change that rechecks that figure first (a unit test holds it).
+
+## The admin listener
+
+The gateway's admin interface mints and revokes tenant credentials. The role serves it only when
+both the controller's public key and the erasure job's are given, or the controller's alone with
+the caller-absent switch. Off by default, the role renders today's files and rules exactly.
+
+| Input                                         | Default | Meaning                                                             |
+| --------------------------------------------- | ------- | ------------------------------------------------------------------- |
+| `storage_gateway_admin_controller_public_key` | `''`    | The provisioning controller's Ed25519 public key (base64, 44 chars) |
+| `storage_gateway_admin_erasure_public_key`    | `''`    | The erasure job's public key; different from the controller's       |
+| `storage_gateway_admin_erasure_caller_absent` | `false` | `true` when the erasure job is not a caller (no erasure key)        |
+
+The keys are public values, not secrets. Refused before any change: a key that is not 44 base64
+characters for 32 bytes; a switch that is not a boolean; the controller's key given with neither the
+erasure key nor the switch; the erasure key given with the switch; the erasure key or the switch
+with no controller key; and two equal keys.
+
+When on, the role writes `admin-callers.json` and `admin-callers.json.sha256` into the keys
+directory, root's and `0444`. The JSON holds the callers' keys (`provisioning-controller`, and
+`erasure-job` unless the switch is true), written as JSON with no added line break, and the digest
+is the SHA-256 of those exact bytes. The directory is already mounted read-only, so no mount is
+added. A change restarts the gateway. When off, the role removes both files. The gateway's
+environment names the keys file, the listen host (the private address), the port `8444`, and
+`STORAGE_GATEWAY_ADMIN_ALLOW_NON_LOOPBACK=true`. With the switch true it also names
+`STORAGE_GATEWAY_ADMIN_ERASURE_CALLER_ABSENT=true`; otherwise that name is not written.
+
+The admin port is on the same private address as the tenant port, and the rule admits the
+operations host (`10.20.1.50`, `HOST_IPS.ops1`) and the host itself to it, and drops every other
+source. The gateway serves it over the same TLS as the tenant port.
+
+**Only an image built with `STORAGE_GATEWAY_ADMIN_ERASURE_CALLER_ABSENT` reads it.** An older image
+refuses to start when the admin listener is on without both keys, so turning on the switch needs an
+image that knows it. **Erasure needs its own key before any customer's media is stored:** with the
+switch, no erasure caller is admitted, so an erasure cannot be authorised until its key is given.
 
 ## Requirements
 
@@ -119,14 +157,55 @@ The unit does not start (a condition, not a failure) when its environment files 
 
 ## How the secrets reach the gateway
 
-The master secret, the real upstream key (an id and a secret, in two files) and the TLS key are made
-and placed by the owner, into the keys directory, each owned by the `storage-gateway` account with
-mode `0400` or `0600`. The gateway reads each file itself and refuses one that group or others can
-read. The role reads each file's status only (`stat` with no checksum), so no value or digest of one
-reaches a variable, a log or a diff. Nothing here is in git.
+The master secret and the real upstream key (an id and a secret, in two files) are made and placed
+by the owner, into the keys directory, each owned by the `storage-gateway` account with mode `0400`
+or `0600`. The TLS key is made by the role (see "The TLS pair and its authority"). The gateway reads
+each file itself and refuses one that group or others can read. The role reads each file's status
+only (`stat` with no checksum), so no value or digest of one reaches a variable, a log or a diff.
+Nothing here is in git.
 
 The server's Hetzner backups stay off, so the real key and the master secret exist on this host's
 disk and in the owner's password manager and nowhere else.
+
+## The TLS pair and its authority
+
+The role makes the gateway's TLS pair on this host, with `python3-cryptography`. It first makes a
+small certificate authority.
+
+- The authority is in `/etc/branchleft/storage-gateway-ca`, root's and closed to everyone else
+  (`0700`). Its key `ca.key` is root's and `0400`. Its certificate `ca.crt` is public, `0444`, valid
+  3650 days, and only signs certificates.
+- The authority carries a critical name constraint: it vouches for the host's private address and
+  `127.0.3.202` only. Clients add it to the public authorities, so without the constraint its key
+  could stand in for any host they call. It also permits one DNS name that nothing has,
+  `storage-gateway-ca.invalid`: a constraint on addresses alone leaves every DNS name open. And it
+  excludes every certificate subject, because a client matches a common name, wildcards included, on a
+  certificate that names no host, and a DNS constraint does not reach all of those.
+- The server key is `/etc/branchleft/storage-gateway-keys/tls.key`, owned by the account, `0400`.
+  The server certificate `tls.crt` is signed by the authority, names the host's private address and `127.0.3.202` (for a caller that arrives
+  through a tunnel) in its subject alternative name, has no subject, is not a CA, and is valid 825 days. The directory is root's,
+  `0750` with the account's group, so the account reads its files and can replace none of them.
+- Clients pin `/etc/branchleft/storage-gateway-ca/ca.crt`, not the server certificate, so a new server certificate needs no client
+  change. Each delivery prints `ca.crt` (public, base64) and both end dates.
+- A pair is the role's when its certificate says the role's authority issued it, or when there is no
+  certificate yet. Any other pair was placed by hand: the role makes no authority and touches
+  nothing in it.
+
+Renewal happens only on a delivery run.
+
+- Server certificate: a new one is issued from the same key and authority when under 90 days are
+  left, or when it no longer matches the key, the private address or the authority. The gateway
+  restarts. A run that fails before the restart leaves it owed, and the next run makes it.
+- Authority: when under 365 days are left, `ca.crt` is issued again from the same key. Certificates
+  already signed still verify. Give the clients the new `ca.crt` before the old one ends.
+- A lost or leaked `ca.key`: remove `ca.key`, `ca.crt`, `tls.key` and `tls.crt` and run the delivery.
+  Everything is new, and the clients need the new `ca.crt`. With `ca.crt` there and `ca.key` gone,
+  the run stops with `storage_gateway[ca-key-lost]`.
+- Replacing the authority restarts no client: a site keeps the `ca.crt` it started with, so its
+  uploads fail until that site is restarted.
+- A new private address is not in the constraint, and neither is a changed constraint in an authority
+  already made. The run stops with `storage_gateway[ca-constraint]` and changes no certificate. Remove
+  `ca.crt` and `tls.crt`, run the delivery, give the clients the new `ca.crt` and restart each one.
 
 ## The outside-reachability and health probe
 
@@ -181,7 +260,7 @@ program against a fake netfilter; and run the probe's functions: the sockets, th
 counts, the textfile, and the red-then-green of an opened port.
 
 The Molecule scenario applies the role with the five files missing (the gateway must be off), places
-five made-up files as the owner would, applies it again, and checks owners, modes, the environment
+five made-up files by hand (so the pair is hand-placed, and the role leaves it alone), applies it again, and checks owners, modes, the environment
 files, that the gateway, the rule unit and the probe's timer are on, what the unit ran the stand-in
 `docker` with, the filter table, the real connections, and the probe's three cases. The container
 carries `NET_ADMIN` for the rule and the loopback addresses, and no more.
@@ -207,7 +286,7 @@ nobody reads or carries a key.
 The role is listed in `ansible/checks/host_roles/micros1.yml`, which is what the host's playbook will
 be held to when it is enrolled. Not done yet: the host's playbook, inventory entry and trust file,
 its row in `.claude/delivery-paths.json` (owner-merged), the monitoring scrape route, and the
-owner's placement of the five files.
+owner's placement of the master secret and the upstream key.
 
 ## How to change it safely
 
@@ -223,13 +302,18 @@ owner's placement of the five files.
 
 ## Named limits
 
-- **The admin interface is not served.** The gateway's admin listener, which mints and revokes
-  tenant credentials, stays off. Wiring it, and the provisioning controller's route to it, is a
-  later change; until then no tenant credential can be minted through this host.
+- **The admin interface is served only when its callers' keys are given.** It is off by default, and
+  see "The admin listener" for what turns it on. The provisioning controller's route to it is not
+  built by this role, and the operations host is the only source the rule admits to it.
+- **The admin listener's keys are tested, not proven against a live caller.** The Molecule scenario
+  checks the port's reachability, the two files and their digest, and the gateway's environment; it
+  does not run a signed admin request, which the gateway's own tests cover.
 - **The probe reads sockets and addresses, not firewall rules.** The rule's behaviour is proven by
   the Molecule connections; the probe is the second line.
 - **The probe's up check does not verify the certificate.** It asks the host's own private address
   and sends no credential. A certificate that has expired or does not match is the tenants' concern.
+- **A new private address stops the delivery** when the pair is the role's own, until the authority
+  is replaced (above). A pair placed by hand is not looked at.
 - **The scrape route is not built.** The monitoring host cannot yet reach this host's exporter: the
   rules exist and are silent until it can. See the monitoring document.
 - **The spool shares the host's disk with the system and the anchor.** There is no separate volume,
