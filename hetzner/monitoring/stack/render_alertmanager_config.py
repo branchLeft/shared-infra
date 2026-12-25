@@ -383,11 +383,11 @@ def write_mail_heartbeat_rules(stack_dir: pathlib.Path, env: dict[str, str]) -> 
     path = stack_dir.joinpath(*RULES_DIR_REL_PATH, MAIL_HEARTBEAT_RULES_NAME)
     content = mail_heartbeat_rules_file(mail_heartbeat_address(env) is not None)
     try:
+        path.parent.mkdir(parents=True, exist_ok=True)
         if content is None:
             path.unlink(missing_ok=True)
             print(f"render_alertmanager_config: mail heartbeat rule absent ({path})")
             return None
-        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
     except OSError as exc:
         print(
@@ -396,7 +396,6 @@ def write_mail_heartbeat_rules(stack_dir: pathlib.Path, env: dict[str, str]) -> 
         )
         return None
     print(f"render_alertmanager_config: mail heartbeat rule present in {path}")
-    return path
     return path
 
 
