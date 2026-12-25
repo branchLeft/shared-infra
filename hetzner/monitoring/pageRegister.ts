@@ -185,6 +185,16 @@ export const PAGE_REGISTER: readonly PageRegisterEntry[] = [
       'A newsletter held behind the Sweego account cap is given up at 35 days. At 28 days only ' +
       'the owner can raise the cap or accept the loss, and that takes the week that is left.',
     alertName: 'SweegoNewsletterWaitOver28Days',
+  },
+  {
+    id: 'rollout-stopped',
+    name: 'A Ghost site rollout stopped',
+    reason:
+      'A site rollout the provisioning controller stopped: the sites keep their version and ' +
+      'nothing moves, so nobody else would know. RolloutStoppedNew is severity page and fires ' +
+      'only in the 45 minutes after the stop is first seen, so its own route sends one page per ' +
+      'stop; the stop after that is a daily email from the warning RolloutStopped.',
+    alertName: 'RolloutStoppedNew',
     deliveryPath: 'alertmanager',
     dormant: false,
     tenantScoped: false,
@@ -194,6 +204,12 @@ export const PAGE_REGISTER: readonly PageRegisterEntry[] = [
 /** The receiver Alertmanager route-tree tests and CI's `amtool` step verify
  * against: the self-hosted ntfy instance in this stack. */
 export const PAGE_RECEIVER_NAME = 'ntfy-page';
+
+/** The page alerts that have their own route with the no-resolve receiver, not the generic page route. */
+export const NO_RESOLVE_PAGE_ALERTS: readonly string[] = [
+  'GhostReleaseHeldNew',
+  'RolloutStoppedNew',
+];
 
 /** The receiver for GhostReleaseHeldNew alone: the same phone topic, but no
  * resolved push. Its recovery, 45 minutes on, would be a second page for one
@@ -259,7 +275,7 @@ export function pageAlertNames(register: readonly PageRegisterEntry[]): string[]
 export function renderPageRoute(register: readonly PageRegisterEntry[]): string {
   // The held-release alert has its own route, placed before this one, so this
   // generic route never sees it.
-  const names = pageAlertNames(register).filter((name) => name !== 'GhostReleaseHeldNew');
+  const names = pageAlertNames(register).filter((name) => !NO_RESOLVE_PAGE_ALERTS.includes(name));
   if (names.length === 0) return '';
   return [
     '    - matchers:',

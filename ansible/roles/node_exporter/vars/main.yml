@@ -19,6 +19,9 @@ node_exporter_support_access_textfile_dir: /var/lib/branchleft/support-access-ex
 # The third textfile directory the unit names: the ring controller's hold gauge. The ring_controller_host
 # role owns it; this role makes it without an owner, so the two never change each other's mode.
 node_exporter_hold_textfile_dir: /var/lib/branchleft/ring-controller-exporter
+# The site rollout's textfile directory the unit names. The provisioning_controller_host role owns
+# it; this role makes it without an owner, as it does the hold gauge directory.
+node_exporter_provisioning_textfile_dir: /var/lib/branchleft/provisioning-controller-exporter
 # The fourth textfile directory the unit names: the tenant metrics reader's copies of each paying
 # tenant's scanner file. Made on every host; a host with no Docker reads an empty directory.
 node_exporter_tenant_metrics_textfile_dir: /var/lib/branchleft/tenant-metrics-exporter

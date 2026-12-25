@@ -4760,3 +4760,63 @@ tests:
       - eval_time: 4h10m
         alertname: GhostReleaseHeld
         exp_alerts: []
+
+  # RolloutStopped (warning, daily email) and RolloutStoppedNew (page, the one page).
+  # The provisioning controller writes ghost_platform_rollout_stopped beside the first-stopped
+  # time of that same stop, kept across controller restarts. RolloutStoppedNew fires only in the
+  # 45 minutes after that time (time() is seconds from the start of the test).
+  - interval: 2m
+    input_series:
+      - series: 'ghost_platform_rollout_stopped{job="node", instance="app-1:9100", reason="release-refused", release="abababababab"}'
+        values: '1x120'
+      - series: 'ghost_platform_rollout_stopped_first_timestamp_seconds{job="node", instance="app-1:9100", reason="release-refused", release="abababababab"}'
+        values: '0x130'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: RolloutStoppedNew
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              job: node
+              instance: 'app-1:9100'
+              reason: release-refused
+              release: abababababab
+            exp_annotations:
+              summary: 'A Ghost site rollout just stopped on release abababababab: release-refused.'
+              description: >-
+                The site rollout stopped on release abababababab for: release-refused. This page is sent once, in the first 45 minutes after the stop was first seen. The daily email RolloutStopped carries the stop from then on.
+      - eval_time: 2m
+        alertname: RolloutStopped
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: node
+              instance: 'app-1:9100'
+              reason: release-refused
+              release: abababababab
+            exp_annotations:
+              summary: 'A Ghost site rollout stopped on release abababababab: release-refused.'
+              description: >-
+                The site rollout stopped on release abababababab for: release-refused. Sites keep the version they run and nothing moves until the cause is fixed. The gauge is written by the provisioning controller to its textfile on the app host, and clears when a pass is not stopped. Alertmanager repeats it daily by email until then.
+      # Still inside the window is a page; the 45-minute mark ends it.
+      - eval_time: 46m
+        alertname: RolloutStoppedNew
+        exp_alerts: []
+      # Two hours on: no page, but the warning email is still firing.
+      - eval_time: 2h
+        alertname: RolloutStopped
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: node
+              instance: 'app-1:9100'
+              reason: release-refused
+              release: abababababab
+            exp_annotations:
+              summary: 'A Ghost site rollout stopped on release abababababab: release-refused.'
+              description: >-
+                The site rollout stopped on release abababababab for: release-refused. Sites keep the version they run and nothing moves until the cause is fixed. The gauge is written by the provisioning controller to its textfile on the app host, and clears when a pass is not stopped. Alertmanager repeats it daily by email until then.
+      # Once the stop clears, both alerts clear; no series means no alert.
+      - eval_time: 4h10m
+        alertname: RolloutStopped
+        exp_alerts: []
