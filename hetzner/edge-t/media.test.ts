@@ -11,6 +11,7 @@ import {
   MEDIA_SITES_GLOB,
   assertShards,
   renderMediaInternalBlocks,
+  renderMediaShardsFile,
   renderMediaSnippet,
   type MediaShard,
 } from './media';
@@ -55,6 +56,18 @@ function nginxConfig(): string {
     .join('\n')
     .replaceAll('$$', '$');
 }
+
+describe('the bucket-to-shard file the entry program reads', () => {
+  it('is what media.ts renders for the shard list the edge serves', async () => {
+    await expect(renderMediaShardsFile(MEDIA_SHARDS)).toMatchFileSnapshot('./media-shards.json');
+  });
+
+  it('names each bucket once, with its shard name and nothing else', () => {
+    const text = renderMediaShardsFile(SHARDS);
+    expect(JSON.parse(text)).toEqual({ 'shard-bucket-a': 'a', 'shard-bucket-b': 'b' });
+    expect(text).not.toContain('objects-a.example.test');
+  });
+});
 
 describe('a shard list is checked before it reaches a Caddyfile', () => {
   it('accepts the shards the repository holds', () => {
@@ -111,9 +124,14 @@ describe('the media snippet refuses before it asks the cache', () => {
 
   it('refuses a request with no folder, and one with a folder and no object name', () => {
     expect(snippet).toContain(
-      '@media_object path_regexp media_object ^/([A-Za-z0-9_-]{8,64})/[^/]'
+      '@media_object path_regexp media_object ^/([A-Za-z0-9_-]{16,128})/[^/]'
     );
     expect(at(snippet, 'handle @media_object {')).toBeGreaterThan(at(snippet, '@media_object'));
+  });
+
+  it('bounds a folder by the gateway rule, 16 to 128, the rule the entry program also holds', () => {
+    expect(snippet).not.toContain('{8,64}');
+    expect(snippet).toContain('{16,128}');
   });
 
   it('answers only GET and HEAD, and refuses a dot segment', () => {

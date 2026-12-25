@@ -2,12 +2,14 @@ import { APP_HOST_IPS, HOST_IPS, TENANTS_HOST_IPS } from '@branchleft/hetzner-ho
 
 import type { EdgeSite } from '../../siteTypes';
 import {
+  PAGE_NO_RESOLVE_RECEIVER_NAME,
   PAGE_RECEIVER_NAME,
   PAGE_REGISTER,
   holdEdgeBanOwnerStale,
   renderDiscardReceiverBlock,
   renderEdgeBanOwnerStaleDiscardRoute,
   renderOwnedEdgeBanRoute,
+  renderSafetyHashSourceRoute,
   renderPageReceiverBlock,
   renderPageRoute,
   renderPageTimingLines,
@@ -137,6 +139,14 @@ export const DB_BINLOG_ABSENT_FOR = '1h';
 /** See render.comments.md, block 12. */
 const OPS1_SERIES = 'host="ops1"';
 export const CONTROL_PLANE_BACKUP_STALE_SECONDS = 129600;
+// The erasure count (the erasure_late_textfile role on ops1 writes it every five minutes). A request
+// older than ERASURE_LATE_SECONDS (21 days) is the warning; a read older than the stale bound, or none
+// at all, is the other. Both hold only while the role's switch file reads 1, so a switch off can fire
+// neither. Both are warnings, never pages.
+export const ERASURE_LATE_SECONDS = 1814400;
+export const ERASURE_WAITING_STALE_SECONDS = 1800;
+// A restart of ops1 or of the monitoring makes the series absent at once, although the last read is fresh.
+export const ERASURE_WAITING_STALE_FOR = '10m';
 /** See render.comments.md, block 13. */
 export const BINLOG_PULL_STALE_SECONDS = 3600;
 export const BINLOG_PULL_GAP_FOR = '30m';
@@ -148,6 +158,11 @@ const SCANNER_SELECTOR = 'job="node", expected_up="true"';
 const STORAGE_GATEWAY_HOST = 'micros1';
 const STORAGE_GATEWAY_SELECTOR = `job="node", expected_up="true", host="${STORAGE_GATEWAY_HOST}"`;
 const STORAGE_GATEWAY_SPOOL_MOUNTPOINT = '/';
+/** The content-safety service runs on ops1; its hash-source gauge is a textfile on that host's node target. */
+const SAFETY_HASH_SOURCE_SELECTOR = `job="node", expected_up="true", ${OPS1_SERIES}`;
+/** The service's own unit, on the same node target. Its state is read from the systemd collector. */
+const SAFETY_UNIT_SELECTOR = `${SAFETY_HASH_SOURCE_SELECTOR}, name="content-safety.service", state="active"`;
+const SAFETY_UNIT_FAILED_SELECTOR = `${SAFETY_HASH_SOURCE_SELECTOR}, name="content-safety.service", state="failed"`;
 
 export const NODE_EXPORTER_PORT = 9100;
 export const MYSQLD_EXPORTER_PORT = 9104;
@@ -190,6 +205,9 @@ export const STALWART_METRICS_PASSWORD_FILE = '/etc/prometheus/mx1-metrics-passw
 export const RELEASE_WATCHER_HOST = 'raw.githubusercontent.com';
 export const RELEASE_WATCHER_METRICS_PATH =
   '/branchLeft/ghost-platform/state/release-watcher/release-watcher.prom';
+/** The held-release gauge promote-candidate writes to ghost-platform's state/release-held branch. */
+export const RELEASE_HELD_METRICS_PATH =
+  '/branchLeft/ghost-platform/state/release-held/release-held.prom';
 
 /** The newest attested tenant image, written by the same repository's image push, on its own state branch. */
 export const TENANT_IMAGE_METRICS_PATH =
@@ -456,6 +474,16 @@ export function renderPrometheusConfig(
     '    scrape_interval: 2m',
     '    scheme: https',
     `    metrics_path: ${TENANT_IMAGE_METRICS_PATH}`,
+    '    static_configs:',
+    `      - targets: ['${RELEASE_WATCHER_HOST}:443']`,
+    '        labels: {host: github}',
+    // The held-release gauge, read the same way as release-watcher.prom and
+    // with no expected_up label, for the same reason. It holds no series
+    // while nothing is held, so an empty file is a healthy target.
+    '  - job_name: release_held',
+    '    scrape_interval: 2m',
+    '    scheme: https',
+    `    metrics_path: ${RELEASE_HELD_METRICS_PATH}`,
     '    static_configs:',
     `      - targets: ['${RELEASE_WATCHER_HOST}:443']`,
     '        labels: {host: github}',
@@ -1173,6 +1201,42 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            {{ $labels.state }}, so no new value was installed. An older value may still be in use.',
     '            The delivery can be green all the same. Run the host-look check host-age-key on that host, then',
     "            seal the value again to that server's key, and this clears on the next apply that opens it.",
+
+    // The erasure warnings. Both are gated on the switch metric, which the role writes only while it is
+    // on, so with the switch off nothing here can fire. Warning, never page.
+    '      - alert: ErasureRequestLate',
+    '        expr: >-',
+    `          (time() - branchleft_erasure_oldest_requested_timestamp_seconds{${OPS1_SERIES}} > ${ERASURE_LATE_SECONDS})`,
+    `          and on() (branchleft_erasure_late_switch{${OPS1_SERIES}} == 1)`,
+    '        for: 5m',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "An erasure request has waited more than 21 days."',
+    '          description: >-',
+    '            The oldest erasure request has waited {{ $value | humanizeDuration }}.',
+    '            The number still to be carried out is',
+    '            {{ range query "branchleft_erasure_waiting{host=\'ops1\'}" }}{{ .Value | printf "%.0f" }}{{ end }}.',
+    '            Warning, never page. On ops1, read journalctl -u',
+    '            branchleft-erasure-late-textfile.service for the reason.',
+    '',
+    '      - alert: ErasureWaitingStale',
+    '        expr: >-',
+    `          ((time() - branchleft_erasure_waiting_last_success_timestamp_seconds{${OPS1_SERIES}} > ${ERASURE_WAITING_STALE_SECONDS})`,
+    `          or absent(branchleft_erasure_waiting_last_success_timestamp_seconds{${OPS1_SERIES}}))`,
+    `          and on() (branchleft_erasure_late_switch{${OPS1_SERIES}} == 1)`,
+    `        for: ${ERASURE_WAITING_STALE_FOR}`,
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "The erasure count is missing or stale."',
+    '          description: >-',
+    '            branchleft_erasure_waiting_last_success_timestamp_seconds is written on ops1 by',
+    '            the erasure-late reader after each good read, every five minutes. This rule holds',
+    '            while that time is older than 30 minutes or is absent, for ten minutes. The',
+    '            count of erasures still to carry out is then unknown, not zero. Warning, never',
+    '            page. On ops1, read journalctl -u branchleft-erasure-late-textfile.service and',
+    '            systemctl list-timers branchleft-erasure-late-textfile.timer.',
     '',
     // See render.comments.md, block 39.
     '      - alert: BinlogPullGap',
@@ -1330,6 +1394,73 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            host with no reader writes no heartbeat and this rule reads',
     '            nothing. A warning, never a page.',
     '',
+    '      - alert: TenantMailReaderStopped',
+    '        expr: >-',
+    '          time() - branchleft_tenant_mail_reader_run_timestamp_seconds{job="node", expected_up="true"} > 600',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "The tenant mail reader on {{ $labels.host }} has not run for ten minutes."',
+    '          description: >-',
+    "            The reader writes whether each tenant's installed settings hold its",
+    '            mail, every minute. Its heartbeat is older than ten minutes, so no',
+    '            held-mail gauge on this host is current. A host with no reader',
+    '            writes no heartbeat and this rule reads nothing. A warning, never a page.',
+    '',
+    '      - alert: TenantMailHeldAndOpen',
+    '        expr: >-',
+    '          branchleft_tenant_mail_held{job="node", expected_up="true"} == 1',
+    '          and on(tenant) branchleft_tenant_public_open{job="node", expected_up="true"} == 1',
+    '        for: 1h',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "{{ $labels.tenant }}\'s site is open to the public, but its mail is still held."',
+    '          description: >-',
+    "            The site's name is on the edge's live list, yet its installed mail",
+    '            setting is still the stub, so its newsletter cannot go out. Held and',
+    "            open for an hour. The fix is the owner's mail release for this site.",
+    '            A warning, never a page.',
+    '',
+    '      - alert: TenantMailReadFailed',
+    '        expr: >-',
+    '          branchleft_tenant_mail_reader_read_failed{job="node", expected_up="true"} == 1',
+    '        for: 15m',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "The tenant mail reader on {{ $labels.host }} could not judge a site\'s mail setting for fifteen minutes."',
+    '          description: >-',
+    "            A site's installed settings could not be read, or held a value the",
+    '            reader does not know. Its held-mail gauge is removed, so no held-mail',
+    "            alert can see that site. The reader's own file names the rule. A",
+    '            warning, never a page.',
+    '',
+    '      - alert: TenantPublicReadFailed',
+    '        expr: >-',
+    '          branchleft_tenant_public_reader_read_failed{job="node", expected_up="true"} == 1',
+    '        for: 15m',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "The tenant public reader on {{ $labels.host }} could not read the edge\'s name list for fifteen minutes."',
+    '          description: >-',
+    "            The edge's live list, or a tenant descriptor, could not be read. The",
+    '            open gauges are removed, so no held-and-open alert can see any site.',
+    '            A warning, never a page.',
+    '',
+    '      - alert: TenantPublicReaderStopped',
+    '        expr: >-',
+    '          time() - branchleft_tenant_public_reader_run_timestamp_seconds{job="node", expected_up="true"} > 600',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "The tenant public reader on {{ $labels.host }} has not run for ten minutes."',
+    '          description: >-',
+    "            The reader writes whether each tenant's name is on the edge's live",
+    '            list, every minute. Its heartbeat is older than ten minutes, so the',
+    '            open gauges on this edge are not current. A warning, never a page.',
+    '',
     '      - alert: TenantMetricsFileRefused',
     '        expr: >-',
     `          branchleft_tenant_metrics_file_state{state="refused", ${SCANNER_SELECTOR}} == 1`,
@@ -1382,6 +1513,30 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            requests and so raises none. No threshold is set here: the',
     '            owner sets the targets that would add a rate or an age',
     '            bound. One alert per kind (timeout, error) per tenant.',
+    '',
+    // The content-safety service's hash-source gauge, a node_exporter textfile on ops1
+    // (ansible/roles/safety_service). The service sets it from its own lookups: a run of failures
+    // reads 0, one success reads 1. It is written on a change only, so it holds the last state.
+    '  - name: safety',
+    '    rules:',
+    '      - alert: SafetyHashSourceDown',
+    '        expr: >-',
+    `          (safety_hash_source_up{${SAFETY_HASH_SOURCE_SELECTOR}} == 0 and on(instance) safety_hash_source_expected{${SAFETY_HASH_SOURCE_SELECTOR}} == 1)`,
+    `          or (node_systemd_unit_state{${SAFETY_UNIT_SELECTOR}} == 0 and on(instance) safety_hash_source_up{${SAFETY_HASH_SOURCE_SELECTOR}} and on(instance) safety_hash_source_expected{${SAFETY_HASH_SOURCE_SELECTOR}} == 1)`,
+    `          or ((node_systemd_unit_state{${SAFETY_UNIT_SELECTOR}} == 1 and on(instance) safety_hash_source_expected{${SAFETY_HASH_SOURCE_SELECTOR}} == 1) unless on(instance) safety_hash_source_up{${SAFETY_HASH_SOURCE_SELECTOR}})`,
+    `          or (max_over_time(node_systemd_unit_state{${SAFETY_UNIT_FAILED_SELECTOR}}[10m]) == 1 and on(instance) safety_hash_source_expected{${SAFETY_HASH_SOURCE_SELECTOR}} == 1 unless on(instance) safety_hash_source_up{${SAFETY_HASH_SOURCE_SELECTOR}})`,
+    '        for: 5m',
+    '        labels:',
+    '          severity: page',
+    '        annotations:',
+    '          summary: "The picture-safety service is not judging uploads."',
+    '          description: >-',
+    '            Uploads are refused only while the service does not answer its hash source; then nothing new',
+    '            is published. This alert pages once, and again at most once a day while it stands. It clears',
+    '            with the next upload that is looked up, because the gauge changes only on a lookup, so it can',
+    '            stay up while no uploads come in. Three things set it: the hash source has not answered; the',
+    '            service is stopped after it was set up; or it runs without writing its gauge. On ops1, read',
+    '            journalctl -u content-safety for the hash-lookup-failed lines, which carry only the outcome.',
     '',
     // The storage gateway host's own probe, written as a node_exporter textfile
     // (ansible/roles/storage_gateway). Every rule is scoped to expected_up="true" on the
@@ -1692,6 +1847,57 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            look host-age-key names the refused value and its state, and unit-status shows',
     '            decision off with reason value-not-usable. Seal the value again and deliver it.',
     '            The alert clears after a delivery that accepts both values. Warning, never page.',
+    '',
+    '  - name: sweego-limits',
+    '    rules:',
+    '      - alert: SweegoAccountCapReached',
+    '        expr: mail_collector_sweego_account_cap_reached{job="node", expected_up="true"} == 1',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "The Sweego account has reached its monthly cap, so newsletters now wait."',
+    '          description: >-',
+    '            Newsletters for Sweego customers are held until the cap resets, not dropped. Sign-in',
+    '            mail is not held: log-ins go on. Nothing needs doing while the cap stands. Once it',
+    '            resets, the held newsletters go out. If the reset is later than the owner expects,',
+    '            decide on the Desk whether to raise the plan. The alert clears when the reading shows',
+    '            the cap is no longer reached.',
+    '      - alert: SweegoNewsletterWaitOver7Days',
+    '        expr: mail_collector_sweego_newsletters_oldest_wait_seconds{job="node", expected_up="true"} > 604800',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "A Sweego newsletter has waited more than 7 days behind the cap."',
+    '          description: >-',
+    '            The oldest held newsletter is past seven days. A newsletter is given up at 35 days,',
+    '            so this is the time to act. Check the the cap reset date and whether the waiting count',
+    '            (mail_collector_sweego_newsletters_waiting) is still growing. If the cap will not reset',
+    '            in time, tell the owner on the Desk, with the reset date and the count.',
+    '      - alert: SweegoReadingFailedOrStopped',
+    '        expr: (max_over_time(branchleft_mail_collector_reader_ok{job="node", expected_up="true"}[30m]) == 0) or (time() - branchleft_mail_collector_reader_timestamp_seconds{job="node", expected_up="true"} > 1800)',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "The Sweego limit readings from the mail collector have failed or stopped for 30 minutes."',
+    '          description: >-',
+    '            Without a reading, the cap and the newsletter waits cannot be seen, and the alerts for',
+    '            them stay quiet. On ops1, run `systemctl status branchleft-mail-collector-metrics.timer`',
+    '            and `journalctl -u branchleft-mail-collector-metrics.service` for the refusal reason.',
+    '            A 404 means the collector is older than its /metrics endpoint: deploy a newer collector',
+    '            image. A timeout or a refused connection means the collector is not running on its',
+    '            loopback port: check that the mail-collector container is up. If the timer was',
+    '            switched off on purpose, this alert is expected and the owner says so on the Desk.',
+    '      - alert: SweegoNewsletterWaitOver28Days',
+    '        expr: mail_collector_sweego_newsletters_oldest_wait_seconds{job="node", expected_up="true"} > 2419200',
+    '        labels:',
+    '          severity: page',
+    '        annotations:',
+    '          summary: "A Sweego newsletter has waited 28 days behind the cap, and is given up at 35."',
+    '          description: >-',
+    '            The oldest held newsletter has been behind the cap for 28 days, and it is given up at 35.',
+    '            Only the owner can raise the cap or accept the loss, so this pages now. Check the cap',
+    '            reset date and the waiting count (mail_collector_sweego_newsletters_waiting) first, then',
+    '            decide on the Desk.',
     '  - name: alerting-pipeline',
     // See render.comments.md, block 44.
     '    rules:',
@@ -1898,6 +2104,40 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     // render.md#the-release-watcher-scrape-path. Warning, which Alertmanager
     // routes to the on-host mailbox: a stalled version watcher is an alert,
     // never a page, and its fix is a repository change the agents make.
+    // A held release is a tenant rollout stopped on a refused candidate. The
+    // persistent alert is a warning: email, repeating daily, for as long as the
+    // hold lasts. The phone sees it once, from GhostReleaseHeldNew below, which
+    // fires only in the first 45 minutes after that version was first held
+    // (the timestamp promote-candidate keeps across nightly reruns), so a hold
+    // of weeks pages once and ends by itself.
+    '  - name: release-held',
+    '    rules:',
+    '      - alert: GhostReleaseHeld',
+    '        expr: ghost_platform_release_held_info == 1',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "Ghost release {{ $labels.version }} was held back and is not rolling out."',
+    '          description: >-',
+    '            The release check refused {{ $labels.version }} (from {{ $labels.from_version }})',
+    '            at source {{ $labels.source }}, for: {{ $labels.reason }}. The old version keeps',
+    '            serving. The gauge is written by promote-candidate in ghost-platform to its',
+    '            state/release-held branch; it clears when a release replaces the held candidate.',
+    '            Alertmanager repeats it daily by email until the hold clears.',
+    '      - alert: GhostReleaseHeldNew',
+    '        expr: >-',
+    '          ghost_platform_release_held_info == 1',
+    '          and on(version)',
+    '          ((time() - ghost_platform_release_held_timestamp_seconds) < 2700)',
+    '        labels:',
+    '          severity: page',
+    '        annotations:',
+    '          summary: "Ghost release {{ $labels.version }} was just held back and is not rolling out."',
+    '          description: >-',
+    '            The release check refused {{ $labels.version }} (from {{ $labels.from_version }})',
+    '            at source {{ $labels.source }}, for: {{ $labels.reason }}. This page is sent once,',
+    '            in the first 45 minutes after the hold was first recorded. The daily email',
+    '            GhostReleaseHeld carries the hold from then on.',
     '  - name: release-watcher',
     '    rules:',
     '      - alert: ReleaseWatcherStale',
@@ -2000,6 +2240,7 @@ export function renderAlertmanagerTemplate(
   const routedRegister = edgeBanOwnerEnabled ? register : holdEdgeBanOwnerStale(register);
   const pageRoute = renderPageRoute(routedRegister);
   const ownedEdgeBanRoute = renderOwnedEdgeBanRoute(routedRegister);
+  const safetyHashSourceRoute = renderSafetyHashSourceRoute(routedRegister);
   const discardRoute = edgeBanOwnerEnabled ? '' : renderEdgeBanOwnerStaleDiscardRoute(register);
   return `${[
     ...GENERATED_BANNER,
@@ -2031,6 +2272,24 @@ export function renderAlertmanagerTemplate(
     '      group_wait: 0s',
     '      group_interval: 1m',
     '      repeat_interval: 1m',
+    // A held release groups by version, not by tenant. The daily email is the
+    // reminder for as long as the hold lasts, and it ends the chain. The phone
+    // gets GhostReleaseHeldNew only: it fires for 45 minutes after the hold is
+    // first recorded, and the 1h repeat means it pages once in that window.
+    '    - matchers:',
+    '        - alertname = "GhostReleaseHeld"',
+    '      receiver: email',
+    "      group_by: ['alertname', 'version']",
+    '      group_wait: 30s',
+    '      group_interval: 1h',
+    '      repeat_interval: 24h',
+    '    - matchers:',
+    '        - alertname = "GhostReleaseHeldNew"',
+    `      receiver: ${PAGE_NO_RESOLVE_RECEIVER_NAME}`,
+    "      group_by: ['alertname', 'version']",
+    '      group_wait: 10s',
+    '      group_interval: 1m',
+    '      repeat_interval: 1h',
     // See render.comments.md, block 47.
     '    - matchers:',
     '        - severity = "critical"',
@@ -2077,6 +2336,7 @@ export function renderAlertmanagerTemplate(
     // See render.comments.md, block 52.
     ...(discardRoute ? [discardRoute] : []),
     ...(ownedEdgeBanRoute ? [ownedEdgeBanRoute] : []),
+    ...(safetyHashSourceRoute ? [safetyHashSourceRoute] : []),
     ...(pageRoute ? [pageRoute] : []),
     '',
     // An alert whose cause is already firing adds nothing but another
@@ -2105,6 +2365,8 @@ export function renderAlertmanagerTemplate(
     '',
     'receivers:',
     renderPageReceiverBlock(),
+    // false: GhostReleaseHeldNew's recovery would be a second page for one hold.
+    renderPageReceiverBlock(PAGE_NO_RESOLVE_RECEIVER_NAME, false),
     '',
     '  - name: email',
     '    email_configs:',

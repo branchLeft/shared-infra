@@ -102,6 +102,13 @@
     quiet: true
     fail_msg: Two safety_service_hosts entries have the same id.
 
+- name: Refuse a hash-source gauge switch that is not a boolean
+  ansible.builtin.assert:
+    that:
+      - safety_service_hash_source_gauge is boolean
+    quiet: true
+    fail_msg: safety_service_hash_source_gauge must be true or false.
+
 # The service runs only when it has somewhere to ask and someone to answer. Either empty keeps it
 # off, so a half-set pair is inert and not a service that cannot start.
 - name: Note whether the service is meant to run
@@ -207,6 +214,44 @@
     mode: '0700'
     follow: false
   when: safety_service_account_present
+
+# The hash-source gauge's directory. node_exporter reads it, so the mode lets it list the directory;
+# the account owns it, so the service can replace its one file in it.
+- name: Make the hash-source gauge directory, owned by the service account and readable to the exporter
+  ansible.builtin.file:
+    path: '{{ safety_service_gauge_dir }}'
+    state: directory
+    owner: '{{ safety_service_account }}'
+    group: '{{ safety_service_account }}'
+    mode: '0755'
+    follow: false
+  when: safety_service_account_present
+
+# The expected marker: a textfile beside the gauge that says the gauge should exist. Written only
+# while the switch and the service are both on, so the alert judges a service that should write
+# its gauge. Owned and moded as the gauge is.
+- name: Write the hash-source expected marker when the switch and the service are on
+  ansible.builtin.copy:
+    dest: '{{ safety_service_expected_file }}'
+    content: "safety_hash_source_expected 1\n"
+    owner: '{{ safety_service_account }}'
+    group: '{{ safety_service_account }}'
+    mode: '0644'
+    follow: false
+  when: safety_service_hash_source_gauge | bool and safety_service_run | bool and safety_service_account_present
+
+# When the switch or the service is off, both files go: a leftover gauge must not page for ever.
+- name: Remove the hash-source gauge when the gauge is off
+  ansible.builtin.file:
+    path: '{{ safety_service_gauge_file }}'
+    state: absent
+  when: not (safety_service_hash_source_gauge | bool and safety_service_run | bool)
+
+- name: Remove the hash-source expected marker when the gauge is off
+  ansible.builtin.file:
+    path: '{{ safety_service_expected_file }}'
+    state: absent
+  when: not (safety_service_hash_source_gauge | bool and safety_service_run | bool)
 
 # --- The configuration and the environment. Public values only, written whole.
 - name: Write the configuration when the service is meant to run

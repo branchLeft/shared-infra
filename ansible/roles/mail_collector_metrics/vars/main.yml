@@ -1,0 +1,10 @@
+---
+# Internal to the role, not part of its interface: role variables outrank every value a caller
+# passes. The textfile directory is node_exporter's, the one the slot image writer also uses; the
+# unit file in files/ names the same paths, and tests/unit holds them equal.
+mail_collector_metrics_textfile_dir: /var/lib/branchleft/backup-worker-exporter
+mail_collector_metrics_program: /usr/local/sbin/branchleft-mail-collector-metrics
+mail_collector_metrics_unit_dir: /etc/systemd/system
+mail_collector_metrics_service: branchleft-mail-collector-metrics.service
+mail_collector_metrics_timer: branchleft-mail-collector-metrics.timer
+mail_collector_metrics_output: '{{ mail_collector_metrics_textfile_dir }}/branchleft_mail_collector.prom'
