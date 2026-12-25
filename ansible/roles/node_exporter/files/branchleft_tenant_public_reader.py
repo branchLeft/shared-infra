@@ -51,8 +51,18 @@ FILES = Textfiles(
 )
 
 
+LIVE_UNREADABLE = "the live-colours file cannot be read"
+LIVE_NOT_ASCII = "the live-colours file is not ASCII text"
+LIVE_TOO_MANY_LINES = "the live-colours file has too many lines"
+LIVE_BAD_LINE = "a line of the live-colours file has not the entry program's shape"
+
+
 def read_served_hosts(path: Path, owner_uid: int = 0) -> set[str]:
-    """Return the served host names on the live-colours file, or raise RefusedError."""
+    """Return the served host names on the live-colours file.
+
+    Raises:
+        RefusedError: When the live-colours file cannot be read or breaks a rule.
+    """
     try:
         fd = open_file_nofollow(path)
         try:
@@ -61,12 +71,12 @@ def read_served_hosts(path: Path, owner_uid: int = 0) -> set[str]:
             os.close(fd)
         text = data.decode("ascii")
     except OSError as error:
-        raise RefusedError("the live-colours file cannot be read") from error
+        raise RefusedError(LIVE_UNREADABLE) from error
     except UnicodeDecodeError as error:
-        raise RefusedError("the live-colours file is not ASCII text") from error
+        raise RefusedError(LIVE_NOT_ASCII) from error
     lines = text.split("\n")
     if len(lines) > MAX_LINES:
-        raise RefusedError("the live-colours file has too many lines")
+        raise RefusedError(LIVE_TOO_MANY_LINES)
     hosts: set[str] = set()
     for line in lines:
         if line == "" or line.startswith("#"):
@@ -74,7 +84,7 @@ def read_served_hosts(path: Path, owner_uid: int = 0) -> set[str]:
         # host, live colour (a or b), routed port, live colour's port: four fields.
         fields = line.split(" ")
         if len(fields) != 4 or fields[1] not in ("a", "b") or not fields[2].isdigit():
-            raise RefusedError("a line of the live-colours file has not the entry program's shape")
+            raise RefusedError(LIVE_BAD_LINE)
         hosts.add(fields[0])
     return hosts
 

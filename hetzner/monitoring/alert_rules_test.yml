@@ -4218,21 +4218,27 @@ tests:
   # switch metric reads 1, so a switch off fires neither. The count and the oldest moment come from the
   # erasure_late_textfile reader on ops1, which writes nothing on a failed read.
   #
-  # Oldest request made at 1000s. Twenty-one days is 1814400s, so the rule holds from about 1815400s on, for
-  # five minutes: silent at 1815000s, fires at 1816000s with the count and the age in its text.
+  # The oldest request's timestamp is stamped at -1813400s, so its age at test time t is t + 1813400s.
+  # Twenty-one days is 1814400s, so the age passes 21 days at 1000s, and the rule (for: 5m) holds from
+  # 1000s and fires at 1300s. Silent at 900s (under 21 days), silent at 1200s (held under five minutes),
+  # fires at 1410s with the count and the age in its text (410s over). The shift keeps the 21-day
+  # threshold and the for: exactly as written, while the walk stops at 1410s instead of 21 days.
   - interval: 1m
     input_series:
       - series: 'branchleft_erasure_oldest_requested_timestamp_seconds{host="ops1"}'
-        values: '1000x30300'
+        values: '-1813400x30'
       - series: 'branchleft_erasure_late_switch{host="ops1"}'
-        values: '1x30300'
+        values: '1x30'
       - series: 'branchleft_erasure_waiting{host="ops1"}'
-        values: '3x30300'
+        values: '3x30'
     alert_rule_test:
-      - eval_time: 1815000s
+      - eval_time: 900s
         alertname: ErasureRequestLate
         exp_alerts: []
-      - eval_time: 1816000s
+      - eval_time: 1200s
+        alertname: ErasureRequestLate
+        exp_alerts: []
+      - eval_time: 1410s
         alertname: ErasureRequestLate
         exp_alerts:
           - exp_labels:
@@ -4240,15 +4246,15 @@ tests:
               host: ops1
             exp_annotations:
               summary: 'An erasure request has waited more than 21 days.'
-              description: 'The oldest erasure request has waited 21d 0h 9m 50s. The number still to be carried out is 3. Warning, never page. On ops1, read journalctl -u branchleft-erasure-late-textfile.service for the reason.'
+              description: 'The oldest erasure request has waited 21d 0h 6m 50s. The number still to be carried out is 3. Warning, never page. On ops1, read journalctl -u branchleft-erasure-late-textfile.service for the reason.'
 
   # Switch off (no switch series): the same old request fires nothing.
   - interval: 1m
     input_series:
       - series: 'branchleft_erasure_oldest_requested_timestamp_seconds{host="ops1"}'
-        values: '1000x30300'
+        values: '-1813400x30'
     alert_rule_test:
-      - eval_time: 1816000s
+      - eval_time: 1410s
         alertname: ErasureRequestLate
         exp_alerts: []
 
@@ -4256,11 +4262,11 @@ tests:
   - interval: 1m
     input_series:
       - series: 'branchleft_erasure_late_switch{host="ops1"}'
-        values: '1x30300'
+        values: '1x30'
       - series: 'branchleft_erasure_waiting{host="ops1"}'
-        values: '0x30300'
+        values: '0x30'
     alert_rule_test:
-      - eval_time: 1816000s
+      - eval_time: 1410s
         alertname: ErasureRequestLate
         exp_alerts: []
 

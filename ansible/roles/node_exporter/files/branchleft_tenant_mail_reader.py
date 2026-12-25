@@ -60,10 +60,19 @@ FILES = Textfiles(
 )
 
 OPEN_FAILED = "the path could not be opened without following links"
+STACK_DIR_REFUSED = "the stack directory is not root's, or is writable by another user"
+STACK_FILE_NOT_JSON = "the stack file is not the platform's JSON"
+NO_GHOST_ENVIRONMENT = "the stack file has no ghost-a service with an environment"
+NO_MAIL_TRANSPORT = "the ghost-a environment has no mail__transport value"
+MAIL_TRANSPORT_UNKNOWN = "mail__transport is neither stub nor SMTP"
 
 
 def read_held(opt_fd: int, slug: str, owner_uid: int) -> int | None:
-    """Return 1 for stub, 0 for SMTP, None with no stack file; else raise RefusedError."""
+    """Return 1 for stub, 0 for SMTP, None with no stack file.
+
+    Raises:
+        RefusedError: When the site or its stack file breaks a rule.
+    """
     directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
     try:
         site_fd = os.open(slug, directory_flags, dir_fd=opt_fd)
@@ -73,7 +82,7 @@ def read_held(opt_fd: int, slug: str, owner_uid: int) -> int | None:
         raise RefusedError(OPEN_FAILED) from error
     try:
         if not owned_by_only(os.fstat(site_fd), owner_uid):
-            raise RefusedError("the stack directory is not root's, or is writable by another user")
+            raise RefusedError(STACK_DIR_REFUSED)
         try:
             fd = open_file_nofollow(STACK_FILE, dir_fd=site_fd)
         except FileNotFoundError:
@@ -89,25 +98,29 @@ def read_held(opt_fd: int, slug: str, owner_uid: int) -> int | None:
 
 
 def held_from_file(fd: int, owner_uid: int) -> int:
-    """Return the gauge value of one open stack file, or raise RefusedError."""
+    """Return the gauge value of one open stack file.
+
+    Raises:
+        RefusedError: When the stack file breaks a rule.
+    """
     data = read_trusted(fd, owner_uid, MAX_BYTES, "the stack file")
     try:
         parsed: object = json.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as error:
         # The decoder's own message can quote the file, so it is dropped here.
-        raise RefusedError("the stack file is not the platform's JSON") from error
+        raise RefusedError(STACK_FILE_NOT_JSON) from error
     services = parsed.get("services") if isinstance(parsed, dict) else None
     ghost = services.get(GHOST_SERVICE) if isinstance(services, dict) else None
     environment = ghost.get("environment") if isinstance(ghost, dict) else None
     if not isinstance(environment, dict):
-        raise RefusedError("the stack file has no ghost-a service with an environment")
+        raise RefusedError(NO_GHOST_ENVIRONMENT)
     if MAIL_KEY not in environment:
-        raise RefusedError("the ghost-a environment has no mail__transport value")
+        raise RefusedError(NO_MAIL_TRANSPORT)
     if environment[MAIL_KEY] == MAIL_STUB:
         return 1
     if environment[MAIL_KEY] == MAIL_SMTP:
         return 0
-    raise RefusedError("mail__transport is neither stub nor SMTP")
+    raise RefusedError(MAIL_TRANSPORT_UNKNOWN)
 
 
 def list_sites(opt_fd: int) -> list[str]:

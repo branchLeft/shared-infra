@@ -32,15 +32,24 @@ def owned_by_only(status: os.stat_result, owner_uid: int) -> bool:
     return status.st_uid == owner_uid and status.st_mode & 0o022 == 0
 
 
+def _refusal(what: str, rule: str) -> str:
+    """Name the thing read and the rule it broke, for a RefusedError message."""
+    return f"{what} {rule}"
+
+
 def read_trusted(fd: int, owner_uid: int, max_bytes: int, what: str) -> bytes:
-    """Read an open file, or raise RefusedError naming which rule `what` broke."""
+    """Read an open file, naming in any refusal which rule `what` broke.
+
+    Raises:
+        RefusedError: When the file breaks a rule.
+    """
     status = os.fstat(fd)
     if not stat.S_ISREG(status.st_mode):
-        raise RefusedError(f"{what} is not a regular file")
+        raise RefusedError(_refusal(what, "is not a regular file"))
     if not owned_by_only(status, owner_uid):
-        raise RefusedError(f"{what} is not root's, or is writable by another user")
+        raise RefusedError(_refusal(what, "is not root's, or is writable by another user"))
     if status.st_nlink > 1:
-        raise RefusedError(f"{what} has more than one link")
+        raise RefusedError(_refusal(what, "has more than one link"))
     too_large = f"{what} is larger than {max_bytes // 1024} KiB"
     if status.st_size > max_bytes:
         raise RefusedError(too_large)
