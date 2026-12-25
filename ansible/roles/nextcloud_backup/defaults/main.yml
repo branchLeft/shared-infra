@@ -10,7 +10,8 @@ nextcloud_backup_timer_may_disable: false
 # The one home of the program is branchLeft/ghost-platform. It is downloaded from this
 # commit, never copied here, and held to the checksum below. Bump both together.
 nextcloud_backup_source_sha: eb5a74b3df2af705c275975237cc3255870d1a4e
-nextcloud_backup_source_url: 'https://raw.githubusercontent.com/branchLeft/ghost-platform/{{ nextcloud_backup_source_sha }}/control/provision/nextcloud_backup.py'
+nextcloud_backup_source_url: "https://raw.githubusercontent.com/branchLeft/ghost-platform/\
+  {{ nextcloud_backup_source_sha }}/control/provision/nextcloud_backup.py"
 nextcloud_backup_source_sha256: 2b2a19b94a0e90eca0e7666e8d9595a1ad8b6438d23f0bb8179451952bad0c15
 
 nextcloud_backup_program_dir: /opt/branchleft/nextcloud-backup
