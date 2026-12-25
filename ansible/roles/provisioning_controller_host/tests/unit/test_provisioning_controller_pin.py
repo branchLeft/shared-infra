@@ -11,8 +11,8 @@ from pathlib import Path
 import yaml  # type: ignore[import-untyped]
 
 OWNER_VARS = Path(__file__).resolve().parents[4] / "owner_vars" / "ops1.yml"
-PINNED_VERSION = "0.2.0"
-PINNED_DIGEST = "2808ced0456c8cc3d8bdb07f165d41a93806c4511fe6826c0f0e8fa14b7e9afb"
+PINNED_VERSION = "0.3.0"
+PINNED_DIGEST = "95fac38cd70dfa745f61d7ff409d4af08caa403d2ca86f99bf70298da033f0d1"
 URL = re.compile(
     r"https://github\.com/branchLeft/ghost-platform/releases/download/"
     r"provisioning-controller-v(\d+\.\d+\.\d+)/provisioning-controller-bundle-(\d+\.\d+\.\d+)\.tgz"
