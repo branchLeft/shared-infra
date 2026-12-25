@@ -1390,9 +1390,9 @@ WRITE_INTERPOLATION = (
     "Write the stack's interpolation file from whether the provisioning API is enabled"
 )
 RESTORE_STACK = "Put the kept stack files back on disk, where the stack reads them"
+CLEAR_UNIT = "Clear the stack unit's failed state and its start limit"
 PUT_BACK_VERSION_LIST = "Put the version list back as it was before this run"
 REMOVE_NEW_VERSION_LIST = "Remove the version list, which was not there before this run"
-CLEAR_UNIT = "Clear the stack unit's failed state and its start limit"
 RESTART_STACK = "Start the stack again on the kept stack files"
 DROP_KEPT_STACK = "Remove the kept stack files, now that the delivered ones are in force"
 DROP_RESTORED_STACK = "Remove the kept stack files, now that they are back"
