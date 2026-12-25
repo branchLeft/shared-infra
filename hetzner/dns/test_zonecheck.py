@@ -815,7 +815,17 @@ class CheckedInPublicPressTest(unittest.TestCase):
         # IONOS never held it and the capture shows it absent there.
         zone = zonecheck.load_zone(self.ZONE_FILE)
         self.assertEqual(zone.rrsets[("start", "A")], (3600, frozenset({"46.225.95.167"})))
-        self.assertEqual(zone.hetzner_only(), {("start", "A"), ("*.sites", "A")})
+        self.assertEqual(
+            zone.hetzner_only(),
+            {
+                ("start", "A"),
+                ("*.sites", "A"),
+                ("*.sites", "TXT"),
+                ("sites", "MX"),
+                ("sites", "TXT"),
+                ("edge1", "A"),
+            },
+        )
 
     def test_wildcard_sites_record_is_declared_for_hetzner_only(self):
         # Customer sites resolve through the wildcard once the nameservers move (the owner's

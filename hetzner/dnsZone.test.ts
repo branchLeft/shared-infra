@@ -329,6 +329,15 @@ const PUBLICPRESS_CARRIED: RrsetSpec[] = [
   // Declared for Hetzner only (`hetzner_only` in the zone file): IONOS never held them.
   { name: 'start', type: 'A', ttl: 3600, values: ['46.225.95.167'] },
   { name: '*.sites', type: 'A', ttl: 3600, values: ['94.130.108.53'] },
+  { name: '*.sites', type: 'TXT', ttl: 3600, values: ['"v=DMARC1; p=none; adkim=r; aspf=s"'] },
+  { name: 'sites', type: 'MX', ttl: 3600, values: ['10 mx1.branchleft.co.uk.'] },
+  {
+    name: 'sites',
+    type: 'TXT',
+    ttl: 3600,
+    values: ['"v=spf1 ip4:167.233.252.240 ip6:2a01:4f8:1c18:866::1 -all"'],
+  },
+  { name: 'edge1', type: 'A', ttl: 3600, values: ['46.225.95.167'] },
 ];
 
 describe('the publicpress.co.uk zone holds exactly the records IONOS holds', () => {
