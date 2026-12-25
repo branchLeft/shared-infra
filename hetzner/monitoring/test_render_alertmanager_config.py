@@ -1008,22 +1008,31 @@ class MailHeartbeatTests(unittest.TestCase):
         self.assertEqual(rendered.count(HEARTBEAT_ADDRESS), 1)
         self.assertNotIn("ops@branchleft.co.uk", _receiver_block(rendered, "mail-heartbeat"))
 
-    def test_the_rule_group_is_added_once_and_removed_when_unset(self) -> None:
-        alerts = "# banner\ngroups:\n  - name: watchdog\n    rules: []\n"
-        added = render_alertmanager_config.set_mail_heartbeat_group(alerts, True)
-        self.assertEqual(added.count("alert: MailPathHeartbeat"), 1)
-        self.assertEqual(render_alertmanager_config.set_mail_heartbeat_group(added, True), added)
-        self.assertEqual(render_alertmanager_config.set_mail_heartbeat_group(added, False), alerts)
-        parsed = self.yaml.safe_load(added)
-        self.assertEqual([g["name"] for g in parsed["groups"]], ["mail_path", "watchdog"])
+    def test_the_rule_group_is_written_to_its_own_file_and_removed_when_unset(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            stack = pathlib.Path(tmp)
+            rule = stack / "prometheus" / "rules.d" / "mail-heartbeat.yml"
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                render_alertmanager_config.write_mail_heartbeat_rules(stack, self.set_env)
+                first = rule.read_bytes()
+                render_alertmanager_config.write_mail_heartbeat_rules(stack, self.set_env)
+                self.assertEqual(rule.read_bytes(), first)
+                parsed = self.yaml.safe_load(first)
+                self.assertEqual([g["name"] for g in parsed["groups"]], ["mail_path"])
+                self.assertEqual(parsed["groups"][0]["rules"][0]["alert"], "MailPathHeartbeat")
+                render_alertmanager_config.write_mail_heartbeat_rules(
+                    stack, dict(FULL_ENV, MAIL_HEARTBEAT_ADDRESS="")
+                )
+            self.assertFalse(rule.exists())
 
     def test_the_rule_carries_no_address(self) -> None:
-        added = render_alertmanager_config.set_mail_heartbeat_group("x\ngroups:\n", True)
-        self.assertNotIn(HEARTBEAT_ADDRESS, added)
+        content = render_alertmanager_config.mail_heartbeat_rules_file(True)
+        assert content is not None
+        self.assertNotIn(HEARTBEAT_ADDRESS, content)
 
     def test_unset_leaves_the_committed_rules_file_byte_identical(self) -> None:
-        # Before the address is set, the merged code must change nothing on edge1: the rules file
-        # the stack mounts is written back exactly as committed.
+        # The committed alerts.yml is never written by the renderer, set or unset, so a check-mode
+        # rerun of the role has nothing to report for it.
         committed = (MODULE_PATH.parent / "prometheus" / "alerts.yml").read_bytes()
         with tempfile.TemporaryDirectory() as tmp:
             stack = pathlib.Path(tmp)
@@ -1038,8 +1047,6 @@ class MailHeartbeatTests(unittest.TestCase):
     def test_the_address_is_never_logged(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             stack = pathlib.Path(tmp)
-            (stack / "prometheus").mkdir()
-            (stack / "prometheus" / "alerts.yml").write_text("x\ngroups:\n", encoding="utf-8")
             captured = io.StringIO()
             with contextlib.redirect_stdout(captured), contextlib.redirect_stderr(captured):
                 render_alertmanager_config.write_mail_heartbeat_rules(stack, self.set_env)

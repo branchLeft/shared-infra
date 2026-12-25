@@ -83,8 +83,6 @@ MAIL_HEARTBEAT_ROUTE = (
     "      group_interval: 1m\n"
     "      repeat_interval: 15m\n"
 )
-MAIL_HEARTBEAT_BEGIN = "  # BEGIN mail-heartbeat (render_alertmanager_config.py)\n"
-MAIL_HEARTBEAT_END = "  # END mail-heartbeat\n"
 MAIL_HEARTBEAT_GROUP = (
     "  - name: mail_path\n"
     "    rules:\n"
@@ -99,8 +97,8 @@ MAIL_HEARTBEAT_GROUP = (
     "            Always firing. Alertmanager mails it to the mail-heartbeat receiver, whose\n"
     "            address is a Healthchecks check. A late check means mail is not leaving mx1.\n"
 )
-ALERTS_TOP_LEVEL_ANCHOR = "\ngroups:\n"
-ALERTS_REL_PATH = ("prometheus", "alerts.yml")
+RULES_DIR_REL_PATH = ("prometheus", "rules.d")
+MAIL_HEARTBEAT_RULES_NAME = "mail-heartbeat.yml"
 
 
 def render(template: str, env: dict[str, str]) -> str:
@@ -366,49 +364,39 @@ def render_alertmanager(template: str, env: dict[str, str]) -> str:
     return add_mail_heartbeat_route(rendered, address)
 
 
-def set_mail_heartbeat_group(alerts: str, enabled: bool) -> str:
-    """The rules file with the heartbeat group present or absent, never twice.
+def mail_heartbeat_rules_file(enabled: bool) -> str | None:
+    """The rule file that holds the heartbeat group, or None when the rule is off.
 
-    The group is taken out first, so a second render from the same committed file does not add a
-    second copy.
-
-    Raises:
-        ValueError: when the file has no single top-level `groups:` to add into.
+    It is a file of its own in prometheus/rules.d/, which the role never delivers, so the committed
+    prometheus/alerts.yml stays byte-identical and a check-mode run reports nothing changed.
     """
-    stripped = re.sub(
-        re.escape(MAIL_HEARTBEAT_BEGIN) + r".*?" + re.escape(MAIL_HEARTBEAT_END),
-        "",
-        alerts,
-        flags=re.DOTALL,
-    )
     if not enabled:
-        return stripped
-    if stripped.count(ALERTS_TOP_LEVEL_ANCHOR) != 1:
-        raise ValueError("alerts.yml has no single top-level groups: key")
-    block = MAIL_HEARTBEAT_BEGIN + MAIL_HEARTBEAT_GROUP + MAIL_HEARTBEAT_END
-    return stripped.replace(ALERTS_TOP_LEVEL_ANCHOR, ALERTS_TOP_LEVEL_ANCHOR + block, 1)
+        return None
+    return "groups:\n" + MAIL_HEARTBEAT_GROUP
 
 
 def write_mail_heartbeat_rules(stack_dir: pathlib.Path, env: dict[str, str]) -> pathlib.Path | None:
-    """Adds or removes the heartbeat rule in prometheus/alerts.yml. Never fatal.
+    """Writes or removes prometheus/rules.d/mail-heartbeat.yml. Never fatal.
 
     The rule has no address in it, so the file holds nothing private.
     """
-    path = stack_dir.joinpath(*ALERTS_REL_PATH)
-    enabled = mail_heartbeat_address(env) is not None
+    path = stack_dir.joinpath(*RULES_DIR_REL_PATH, MAIL_HEARTBEAT_RULES_NAME)
+    content = mail_heartbeat_rules_file(mail_heartbeat_address(env) is not None)
     try:
-        original = path.read_text(encoding="utf-8")
-        updated = set_mail_heartbeat_group(original, enabled)
-    except (OSError, ValueError) as exc:
+        if content is None:
+            path.unlink(missing_ok=True)
+            print(f"render_alertmanager_config: mail heartbeat rule absent ({path})")
+            return None
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    except OSError as exc:
         print(
             f"render_alertmanager_config: could not set the mail heartbeat rule in {path}: {exc}",
             file=sys.stderr,
         )
         return None
-    if updated != original:
-        path.write_text(updated, encoding="utf-8")
-    state = "present" if enabled else "absent"
-    print(f"render_alertmanager_config: mail heartbeat rule {state} in {path}")
+    print(f"render_alertmanager_config: mail heartbeat rule present in {path}")
+    return path
     return path
 
 
