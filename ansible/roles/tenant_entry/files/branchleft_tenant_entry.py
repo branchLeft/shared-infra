@@ -2173,7 +2173,7 @@ def step_import_sign(host: Host, slug: str) -> list[str]:
         refuse("record-passed")
     try:
         deadline = datetime.datetime.strptime(expires, "%Y-%m-%dT%H:%M:%SZ").replace(
-            tzinfo=datetime.timezone.utc
+            tzinfo=datetime.UTC
         )
     except ValueError:
         refuse("bad-expiry")

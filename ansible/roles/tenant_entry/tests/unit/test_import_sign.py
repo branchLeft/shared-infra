@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import dataclasses
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -26,6 +27,8 @@ from test_branchleft_tenant_entry import (
 )
 
 NAMESPACE = "branchleft-tenant-import"
+# The real ssh-keygen, by full path, so the test never runs a program found on a search path.
+SSH_KEYGEN = shutil.which("ssh-keygen") or "/usr/bin/ssh-keygen"
 FUTURE = "2099-01-01T00:00:00Z"
 APPROVAL = "approval-88"
 
@@ -38,8 +41,8 @@ class SigningTests(EntryTestCase):
         self.assertEqual(code, 0, err)
         self.host.get_to("enable")
         keys = Path(self._tmp.name) / "signing"
-        subprocess.run(
-            ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", str(keys)],
+        subprocess.run(  # noqa: S603 - the real ssh-keygen, run with fixed arguments
+            [SSH_KEYGEN, "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", str(keys)],
             check=True,
         )
         self.signing_public = Path(str(keys) + ".pub").read_text(encoding="utf-8").strip()
@@ -64,17 +67,16 @@ class SigningTests(EntryTestCase):
 
     def verify(self, armor: bytes, approval: str = APPROVAL, expires: str = FUTURE) -> bool:
         message = (
-            '{"approval_id":"%s","attempt_id":"%s","expires_at":"%s","promotion_id":"%s",'
-            '"recipient":"%s","slug":"%s"}'
-            % (approval, ATTEMPT, expires, PROMOTION, self.public, SLUG)
+            f'{{"approval_id":"{approval}","attempt_id":"{ATTEMPT}","expires_at":"{expires}",'
+            f'"promotion_id":"{PROMOTION}","recipient":"{self.public}","slug":"{SLUG}"}}'
         ).encode("ascii")
         with tempfile.TemporaryDirectory() as directory:
             signers = os.path.join(directory, "signers")
             Path(signers).write_text(f"tenant-host {self.signing_public}\n", encoding="utf-8")
             sig = os.path.join(directory, "sig")
             Path(sig).write_bytes(armor)
-            done = subprocess.run(
-                ["ssh-keygen", "-Y", "verify", "-f", signers, "-I", "tenant-host",
+            done = subprocess.run(  # noqa: S603 - the real ssh-keygen, run with fixed arguments
+                [SSH_KEYGEN, "-Y", "verify", "-f", signers, "-I", "tenant-host",
                  "-n", NAMESPACE, "-s", sig],
                 input=message, capture_output=True, check=False,
             )
