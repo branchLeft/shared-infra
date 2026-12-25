@@ -156,6 +156,19 @@
     quiet: true
     fail_msg: provisioning_controller_host_rollout_controller_uid must be the controller account's uid when the rollout is on.
 
+# The release-records reader is written with the rollout (config.json.j2) and version 0.3.0 refuses a
+# releaseRecord it cannot read, so the rollout on needs each of its five inputs in the shape 0.3.0 reads.
+- name: Refuse a rollout switched on with a release-records reader that is not set or has the wrong shape
+  ansible.builtin.assert:
+    that:
+      - not (provisioning_controller_host_rollout_enabled | bool) or (provisioning_controller_host_release_record_endpoint is match('^https://[a-z0-9.-]{1,253}(:[0-9]{1,5})?$'))
+      - not (provisioning_controller_host_rollout_enabled | bool) or (provisioning_controller_host_release_record_bucket is match('^[a-z0-9][a-z0-9.-]{2,62}$'))
+      - not (provisioning_controller_host_rollout_enabled | bool) or (provisioning_controller_host_release_record_region is match('^[a-z0-9-]{2,32}$'))
+      - not (provisioning_controller_host_rollout_enabled | bool) or (provisioning_controller_host_release_record_credentials_file is match('^/[A-Za-z0-9._@+/-]+$'))
+      - not (provisioning_controller_host_rollout_enabled | bool) or (provisioning_controller_host_release_record_trusted_keys_file is match('^/[A-Za-z0-9._@+/-]+$'))
+    quiet: true
+    fail_msg: the release-records reader inputs (endpoint, bucket, region, credentials file, trusted keys file) must be set in the shape the controller reads when the rollout is on.
+
 # The database switch is a boolean too. Switched on, every connection input must be set, so a half-set
 # switch refuses here, before anything changes, and names the input at fault.
 - name: Refuse a database switch that is not true or false

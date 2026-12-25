@@ -93,6 +93,31 @@ argument_specs:
         default: ''
         description: >-
           The controller account's numeric uid, as text. Required when the switch above is on.
+      provisioning_controller_host_release_record_endpoint:
+        type: str
+        default: ''
+        description: >-
+          The https origin of the object storage the release records sit in. Required when the rollout is on.
+      provisioning_controller_host_release_record_bucket:
+        type: str
+        default: ''
+        description: >-
+          The release-records bucket name. Required when the rollout is on.
+      provisioning_controller_host_release_record_region:
+        type: str
+        default: ''
+        description: >-
+          The region the storage endpoint signs for. Required when the rollout is on.
+      provisioning_controller_host_release_record_credentials_file:
+        type: str
+        default: ''
+        description: >-
+          Absolute path, on the host, of an AWS-format credentials file holding the reader key. Required when the rollout is on.
+      provisioning_controller_host_release_record_trusted_keys_file:
+        type: str
+        default: ''
+        description: >-
+          Absolute path, on the host, of the file of trusted release public keys. Required when the rollout is on.
       provisioning_controller_host_db_t1_host_key:
         type: str
         default: ''
