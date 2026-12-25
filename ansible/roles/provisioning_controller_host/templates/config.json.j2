@@ -72,5 +72,12 @@
     "keyFile": {{ provisioning_controller_host_storage_gateway_key_file | to_json }},
     "uploadCeilingMib": {{ provisioning_controller_host_storage_gateway_upload_ceiling_mib | int }}
   }
+{% endif %}{% if provisioning_controller_host_rollout_enabled | default(false) is sameas true %},
+  "rollout": {
+    "enabled": true,
+    "sites": {{ provisioning_controller_host_rollout_sites | to_json }},
+    "controllerUid": {{ provisioning_controller_host_rollout_controller_uid | int }},
+    "metricsFile": {{ (provisioning_controller_host_metrics_dir ~ '/rollout.prom') | to_json }}
+  }
 {% endif %}
 }
