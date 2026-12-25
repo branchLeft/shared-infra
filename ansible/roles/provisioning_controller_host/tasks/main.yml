@@ -1074,7 +1074,8 @@
   ansible.builtin.systemd_service:
     name: '{{ provisioning_controller_host_rollout_timer_unit }}'
     enabled: '{{ (provisioning_controller_host_rollout_enabled | bool) and (provisioning_controller_host_bundle_sha256 | length > 0) }}'
-    state: "{{ 'started' if ((provisioning_controller_host_rollout_enabled | bool) and (provisioning_controller_host_bundle_sha256 | length > 0)) else 'stopped' }}"
+    state: >-
+      {{ 'started' if ((provisioning_controller_host_rollout_enabled | bool) and (provisioning_controller_host_bundle_sha256 | length > 0)) else 'stopped' }}
   when: provisioning_controller_host_rollout_timer_stat.stat.exists
 
 # The controller reads the owners file only once the key is on. The path unit copies it only when
