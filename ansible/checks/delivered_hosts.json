@@ -8,11 +8,10 @@
     "demo1": "push",
     "edge1": "pull",
     "edget": "pull",
+    "micros1": "pull",
     "mx1": "pull",
     "ops1": "pull"
   },
   "excluded": {},
-  "not_enrolled": {
-    "micros1": "not enrolled for delivery yet; enrolling it adds one line to delivered"
-  }
+  "not_enrolled": {}
 }

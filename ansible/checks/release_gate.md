@@ -35,8 +35,8 @@ reason_a=routine: ...   one line per delivered host, none missing
 A list with no host prints the reserved word `none`, never an empty value: downstream, an empty
 `only-hosts` means every host. A reason is one printable line, so nothing a GitHub answer holds can
 start another output line. A host address is never read or printed. Only the hosts of
-`delivered_hosts.json` `delivered` section can appear; `micros1` never can: a second lock
-(`NEVER_HOSTS`) refuses the run, with no list, if it is among the hosts or the answer.
+`delivered_hosts.json` `delivered` section can appear. `NEVER_HOSTS` is empty: no host is barred
+outright, and `mx1` stays held by `ALWAYS_HELD_HOSTS`.
 
 ## Where a host goes
 
