@@ -42,8 +42,10 @@ control_plane_db_identity_hostnames:
 # The identity reconciler's switch (control_plane role, README "The identity reconciler"). true makes every
 # apply of ops1 bring the sign-in service's organisations, project, roles and applications to the
 # configuration above and write their identifiers for the portal, the console and the front door. It
-# creates what is missing, never overwrites a difference it finds (it names it and the run ends red), and
-# refuses to write identifiers that would drop a tenant. Absent or false keeps the reconciler off.
+# creates what is missing; it never overwrites a difference in an application's addresses or in granted
+# roles (it names the difference and the run ends red). Settings it holds outright, such as whether the
+# service's own registration forms are on, it sets. It refuses to write identifiers that would drop a
+# tenant. Absent or false keeps the reconciler off.
 control_plane_identity_enabled: true
 #
 pull_trigger_steps:
