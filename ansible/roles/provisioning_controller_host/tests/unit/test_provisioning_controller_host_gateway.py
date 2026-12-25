@@ -35,9 +35,13 @@ CERT = (
 
 
 def baseline_values() -> dict[str, object]:
-    """The values the baseline was rendered with: the role's variables and the two route users."""
+    """The values the baseline was rendered with: the role's variables and the two route users.
+
+    The edge entry is held off: its section has its own tests, and this hash is about the gateway.
+    """
     return {
         **units.role_vars(),
+        PREFIX + "edge_entry_enabled": False,
         PREFIX + "edge1_jump_user": "jumpone",
         PREFIX + "edget_jump_user": "jumptwo",
     }
