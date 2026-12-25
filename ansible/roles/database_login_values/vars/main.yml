@@ -1,0 +1,6 @@
+---
+# Constants, not inputs: role variables outrank every value a caller passes, so the root and the
+# names cannot be moved by an inventory value. One login name for ops1; the role refuses any other.
+database_login_values_root: /etc/branchleft/database-logins
+database_login_values_names: [tenants-db-dump]
+database_login_values_name_pattern: '^[a-z][a-z0-9-]{0,30}\Z'

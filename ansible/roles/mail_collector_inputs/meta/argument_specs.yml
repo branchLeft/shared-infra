@@ -1,17 +1,23 @@
 ---
 argument_specs:
   main:
-    short_description: Check the mail collector's input file and that a host is named, changing nothing
+    short_description: Make the mail collector's input file from two sealed files, then check it
     description: >-
-      Reads the root-only file the owner places for the mail collector (its drain token, its
-      dead-man's-switch URL and its submission user and password) and the directory of
-      descriptors the collector drains from, and stops the run with a fixed code if either is
-      wrong. Writes nothing, creates nothing and returns no value. An absent file is not a
-      fault: the role says the collector is not meant to run yet and changes nothing. The
-      paths are constants of the role, not inputs, so no play variable can point the check at
-      another file. The role takes no argument. It reads one variable it never sets, the
-      collector's list of hosts, mail_collector_hosts, only to count it: a listed host counts as
-      named before its descriptor is written, because the collector's role writes it after this
-      check.
+      With a host listed in the owner's list, writes the root-only input file of the mail
+      collector (its dead-man's-switch URL and its submission user and password) from the two
+      sealed files host_age_identity opens, then checks that file and the directory of descriptors
+      the collector drains from, and stops the run with a fixed code if either is wrong. With no
+      host listed it makes nothing and reads neither sealed file. A plan opens no sealed file and
+      writes nothing unless a host is listed. With no host listed it removes the file only when it is
+      exactly the file the sealed files make and no descriptor is in use. A missing or bad sealed
+      file, or a file that is not this role's, is held: nothing is written or removed. A held code by
+      itself stops nothing, and a file that names no host is held in the same way. A file of the
+      wrong owner, mode or shape, or a link, stops the run and names it, never a value. The
+      directories it needs are made first, with the
+      owner and mode the collector's role gives them. The paths and the submission user are
+      constants of the role, not inputs, so no play variable can point the role at another file.
+      The role takes no argument. It reads one variable it never sets, the collector's list of
+      hosts, mail_collector_hosts, only to count it: a listed host counts as named before its
+      descriptor is written, because the collector's role writes it after this check.
     author: branchLeft
     options: {}

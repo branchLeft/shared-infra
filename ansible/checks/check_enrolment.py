@@ -113,7 +113,13 @@ HOST_AGE_IDENTITY_KEY = "host_age_identity_enabled"
 HOST_AGE_IDENTITY_SEALED_KEY = "host_age_identity_sealed"
 HOST_AGE_IDENTITY_KEYS = frozenset((HOST_AGE_IDENTITY_KEY, HOST_AGE_IDENTITY_SEALED_KEY))
 HOST_AGE_IDENTITY_ROLE = "host_age_identity"
-HOST_AGE_IDENTITY_HOSTS = frozenset(("app1", "db1", "edge1", "ops1"))
+HOST_AGE_IDENTITY_HOSTS = frozenset(("app1", "db1", "edge1", "micros1", "ops1"))
+# micros1 only: a bool, optional, that lets the storage_gateway role replace a master secret already
+# in place with a different one. Absent is false, the role's default: a replacement is never by
+# accident.
+STORAGE_GATEWAY_REPLACE_KEY = "storage_gateway_master_secret_replace"
+STORAGE_GATEWAY_REPLACE_HOSTS = frozenset(("micros1",))
+STORAGE_GATEWAY_REPLACE_KEYS = frozenset((STORAGE_GATEWAY_REPLACE_KEY,))
 # The two inputs of the ring_controller_host role. Each is public text that is empty until the
 # owner sets it, and an empty digest keeps the controller's timer off. The role holds the shapes
 # (its vars/main.yml patterns), so only the type is read here, as for APPS_IMAGE_KEY.
@@ -234,8 +240,15 @@ _BASE_OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
 OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
     host: _BASE_OPTIONAL_OWNER_KEYS.get(host, frozenset())
     | (HOST_AGE_IDENTITY_KEYS if host in HOST_AGE_IDENTITY_HOSTS else frozenset())
+    | (STORAGE_GATEWAY_REPLACE_KEYS if host in STORAGE_GATEWAY_REPLACE_HOSTS else frozenset())
     for host in (*_BASE_OPTIONAL_OWNER_KEYS, *HOST_AGE_IDENTITY_HOSTS)
 }
+# micros1's public host key, which the tenants_paths role pins for its tenants-gateway row. Public
+# text, empty until the host look prints it; the role holds the shape and checks an enabled row's.
+TENANTS_PATHS_MICROS1_HOST_KEY_KEY = "tenants_paths_micros1_host_key"
+# The names of the tenants_paths rows whose forward ops1 runs. The role refuses a name that is no
+# row, so only the shape is read here.
+TENANTS_PATHS_ENABLED_KEY = "tenants_paths_enabled"
 # The eight inputs of the provisioning_controller_host role. Each is public text that is empty
 # until the owner sets it; the role holds the shapes (its vars/main.yml patterns), so only the type
 # is read here. The two jump account names are not among them: they are host inputs (the host_inputs
@@ -278,6 +291,8 @@ _BASE_OWNER_KEYS = {
     "ops1": frozenset(
         (
             "pull_trigger_steps",
+            TENANTS_PATHS_MICROS1_HOST_KEY_KEY,
+            TENANTS_PATHS_ENABLED_KEY,
             APPS_IMAGE_KEY,
             CONTROL_PLANE_IMAGE_KEY,
             CONTROL_PLANE_PROVISIONING_KEY,
@@ -307,6 +322,7 @@ OWNER_VARS_KEYS = {
     | (SPOOL_OPS1_KEYS if host == "ops1" else frozenset())
     | (frozenset((HOST_TLS_KEY,)) if host in HOST_TLS_HOSTS else frozenset())
     | (HOST_AGE_IDENTITY_KEYS if host in HOST_AGE_IDENTITY_HOSTS else frozenset())
+    | (STORAGE_GATEWAY_REPLACE_KEYS if host in STORAGE_GATEWAY_REPLACE_HOSTS else frozenset())
     for host in (*_BASE_OWNER_KEYS, *JUMP_HOSTS, *HOST_TLS_HOSTS, *HOST_AGE_IDENTITY_HOSTS)
 }
 STEPS_KEY = "pull_trigger_steps"
@@ -1224,6 +1240,9 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
     """What is wrong with the values of an owner_vars file, by key. A missing key is reported
     by the caller, which compares the key set."""
     problems: list[str] = []
+    replace = STORAGE_GATEWAY_REPLACE_KEY
+    if replace in doc and not isinstance(doc[replace], bool):
+        problems.append(f"{replace} must be a bool")
     if STEPS_KEY in doc:
         problems.extend(_step_shape_problems(doc[STEPS_KEY]))
     # Only that it is text. That it is NAME@sha256: and 64 hex digits is the role's pattern
@@ -1259,6 +1278,7 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
             | PROVISIONING_CONTROLLER_OPTIONAL_TEXT_KEYS
             | BROKER_TUNNEL_CLIENT_KEYS
             | BROKER_TUNNEL_ACCOUNT_KEYS
+            | frozenset((TENANTS_PATHS_MICROS1_HOST_KEY_KEY,))
         )
         if key in doc and not isinstance(doc[key], str)
     )
@@ -1282,6 +1302,10 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
     problems.extend(_age_identity_problems(doc))
     if HEALTH_COLLECTOR_HOSTS_KEY in doc and not isinstance(doc[HEALTH_COLLECTOR_HOSTS_KEY], list):
         problems.append(f"{HEALTH_COLLECTOR_HOSTS_KEY} must be a list")
+    if TENANTS_PATHS_ENABLED_KEY in doc:
+        rows = doc[TENANTS_PATHS_ENABLED_KEY]
+        if not isinstance(rows, list) or not all(isinstance(row, str) for row in rows):
+            problems.append(f"{TENANTS_PATHS_ENABLED_KEY} must be a list of text entries")
     if IDENTITY_HOSTNAMES_KEY in doc:
         hostnames = doc[IDENTITY_HOSTNAMES_KEY]
         if not isinstance(hostnames, dict) or set(hostnames) != IDENTITY_HOSTNAME_NAMES:

@@ -16,7 +16,7 @@ The role:
 
 1. Checks that `docker`, `/etc/branchleft` and `/var/lib/branchleft` exist and are root's and that
    no one else can change them. It makes none of them (`host_inputs` and the roles before it do).
-2. If the owner's credentials file is already on the host, checks that it is a regular file, root's
+2. If the credentials file is already on the host, checks that it is a regular file, root's
    and mode `0600`, and stops the run if it is not. It reads its owner and mode only, never its
    content and never a checksum of it.
    A link, a directory or a pipe at that path is refused, because the look does not follow links
@@ -39,10 +39,11 @@ The role:
 
 The collector is **meant to run** only when `mail_collector_image` is a real digest (the default is
 a placeholder of all zeros, which the role refuses to run) and `mail_collector_smtp_host` is set.
-Either missing keeps it off, so landing the role changes nothing about what the host does until the
-owner sets them.
+Either missing keeps it off. The first apply makes the drain password of each host on the role's own list
+(`mail_collector_drain_token_hosts`, today `appt1`) even while the collector is off, so that its hash can be
+given to that host first.
 
-The role does not place the credentials file (the owner does), does not pull the image ahead of the first start (Docker pulls it by digest when the
+The role does not place the credentials file (`mail_collector_inputs` does), does not pull the image ahead of the first start (Docker pulls it by digest when the
 unit first runs), does not choose the sending target, and does not build the path from `ops1` to
 any host's drain surface. See Named limits.
 
@@ -52,8 +53,8 @@ A collector that cannot start is not a pass. The unit starts only when all three
 a start condition, so an unmet one leaves the unit inactive and not failed:
 
 - `collector.env` exists and is not empty: the image is real and a sending target is set;
-- `credentials.env` exists and is not empty: the owner has placed the sending user and password,
-  the drain token and the heartbeat URL;
+- `credentials.env` exists and is not empty: the sending user and password and the heartbeat URL
+  are in it, made by `mail_collector_inputs` from the sealed files;
 - the descriptor directory holds a file: at least one host is named.
 
 The last one matters. The collector pings its heartbeat only when every named host has completed a
@@ -87,6 +88,11 @@ stops before anything changes. Once a demo host is in `mail_collector_hosts` it 
 run stops (The drain list): a demo host named with its mail silently held would look live and send
 nothing.
 
+The image must be one that reads `identity` of kind `sites` before a `tenant` host goes in the drain
+list. An older image skips such a host and logs `descriptor_tenant_identity_missing`: the host's mail
+waits there unsent, sign-in links included, while the heartbeat stays green if another host is
+drained.
+
 The sending target is an input, not something the role decides. The owner sets these in a later
 change, to the digest the collector's image workflow printed and attested.
 
@@ -101,17 +107,24 @@ host until the owner sets a digest.
 ## The drain list
 
 The collector drains the hosts its descriptor directory names and no others, and nothing else names
-a host. `mail_collector_hosts` is that list. Each entry holds exactly three keys, all public:
+a host. `mail_collector_hosts` is that list. Each entry holds three public keys, and a tenant entry
+also holds `identity`:
 
 | Key           | Meaning                                                                    |
 | ------------- | -------------------------------------------------------------------------- |
 | `slug`        | The host's name: lowercase letters, digits and hyphens, unique in the list |
 | `kind`        | `demo` or `tenant`                                                         |
 | `app_host_ip` | The private IPv4 address the collector dials (10/8, 172.16/12, 192.168/16) |
+| `identity`    | `sites`: required on `tenant`, refused on `demo`                           |
 
 For each entry the role writes `<slug>.json` (root's, `0644`) holding `slug`, `kind`, `appHostIp` and
 `expiresAt`, which is always `null`: a host leaves the drain list by leaving this list, not by a
-date. Then it removes a descriptor of a host that has left the list, but only if the role wrote it.
+date. A tenant host's file also holds `mail`: `{"identity": {"kind": "sites", "parent": ...}}`. The
+parent is a constant in `vars/main.yml`, `sites.publicpress.co.uk`, the same zone the customer sites
+are named from (a unit test holds the two equal). An entry can never state a parent itself. A demo
+host's file is unchanged: four keys and no `mail`.
+
+Then it removes a descriptor of a host that has left the list, but only if the role wrote it.
 The role knows which it wrote from its record: one empty file for each descriptor, named for it, in
 `descriptors.owned` beside the descriptor directory (not in it, because the collector reads every
 `.json` name in that one). A file the record does not name is never removed, whatever it is called.
@@ -125,15 +138,18 @@ The role knows which it wrote from its record: one empty file for each descripto
   and drains only what it finds, so the host is dropped within one refresh period of that apply.
   The collector is not restarted for a descriptor change. Emptying the list empties the directory,
   and a running collector then withholds every heartbeat ping, which is the alarm.
-- **No secret.** The argument spec refuses any key but the three, and the template names the four
+- **No secret.** The argument spec refuses any key but the ones above, and the template names the
   fields it writes and never iterates the entry, so there is nowhere for a token or a password to
-  go. The address is the private one the estate already publishes in `addressPlan.ts`, or an alias
-  on ops1 when the path to the host is a tunnel.
-- **Refused before anything is written.** A key besides the three, a missing key, a slug that is not
-  a plain lowercase name (so a file name cannot climb out of the directory), a kind that is not
-  `demo` or `tenant`, an address that is not private IPv4, two entries with one slug, and a demo
-  host while `mail_collector_demo_mail_domain` is empty each stop the run with the directory as it
-  was. The message names the entry's place in the list, never a value.
+  go. A `parent` or `mail` key in an entry is refused: the parent is never typed by hand. The
+  address is the private one the estate already publishes in `addressPlan.ts`, or an alias on ops1
+  when the path to the host is a tunnel.
+- **Refused before anything is written.** A key the table above does not name, a missing key, a
+  slug that is not a plain lowercase name (so a file name cannot climb out of the directory), a kind
+  that is not `demo` or `tenant`, an address that is not private IPv4, two entries with one slug, a
+  tenant host without `identity: sites` (it would be written and skipped by the collector without a
+  word), a demo host with `identity`, and a demo host while `mail_collector_demo_mail_domain` is
+  empty each stop the run with the directory as it was. The message names the entry's place in the
+  list, never a value.
 - **Hand placement is left alone.** A descriptor put on ops1 by hand stays, and the collector drains
   it, because the collector reads whatever `.json` file it finds. The role neither lists nor removes
   it: put the host in the list, or remove the file yourself. A hand-placed file under a listed host's
@@ -145,39 +161,110 @@ The role knows which it wrote from its record: one empty file for each descripto
   (lowercase letters, digits and hyphens, then `.json`) is never removed on the record's word, and a
   link is unlinked and its target kept.
 
+## Whether the collector may run, and what the look is told
+
+The unit runs only when all three hold: `mail_collector_run` (the settings files and a real image are
+set), at least one host is listed, and either `mail_collector_inputs_state` is `ready` or the unit was
+already active, activating or reloading before this run. A unit in its restart loop (activating,
+auto-restart) does not count: it does not work. The role reads the unit's state before it
+changes anything, so that last case is known.
+
+- may run: the unit is enabled and started.
+- run, but not allowed: the unit is stopped and disabled, and a debug line says why. With no host
+  listed this is the `no-host-listed` reason, and the collector is never left running.
+- run, held, and already running: the unit is left running, not stopped, and a debug line says so. It
+  runs on the value it already has. This is the case the decision names `left-running`.
+- check mode: the unit is not changed, and the state, metrics and stamp files are not written; a debug
+  line says so.
+
+A changed setting restarts the unit through the handler `Restart the mail collector`, on the value it
+already had. The handler's rule is the same may-run flag, so a collector that is held and was already
+running is restarted by a changed setting, and a collector that may not run is never restarted here.
+Its settings files change only when the collector is meant to run.
+
+A changed credentials file restarts a running unit, by a stamp and not by the `changed` flag, so that
+a run which dies between the write and the restart is restarted by the next run. The stamp is
+`/etc/branchleft/mail-collector/credentials.started` (root, 0644). It holds the inode and mtime of the
+credentials file the unit was last started or restarted with, and no value. The role restarts the unit
+when the inputs are ready, the unit was running before this run, and the stamp is missing or differs.
+It writes the stamp only after the start or restart, and only when the inputs are ready. A held
+collector is left as it is and its stamp is not touched. A run that restarts the unit for a settings
+change and for a new credentials file in the same run restarts it twice; that is accepted.
+
+Every apply, after the unit is handled, writes two files:
+
+- `/etc/branchleft/mail-collector/state` (root, 0644): one line, `<decision> <reason>`. The decision is
+  `on`, `off` or `left-running`. The reason is `ready`, `not-configured`, `no-host-listed` or
+  `value-not-usable`. The look reads it as the `mail-collector-state` fact and prints only those words.
+- `/var/lib/branchleft/backup-worker-exporter/mail_collector_state.prom` (root, 0644), in the directory
+  the exporter reads, made the way the control-plane backup role makes it. Two unlabelled gauges:
+  `mail_collector_left_running_on_older_value` is 1 when the decision is `left-running`, and
+  `mail_collector_held_off` is 1 when the decision is `off` for `value-not-usable`. Both are 0 in every
+  other case, including no host listed. The alert rule that reads them is in `hetzner/monitoring`, not
+  this role.
+
 ## State that survives a restart
 
-The collector keeps three things on disk, and with any one unset it keeps that thing in memory only
-and a restart forgets it: the record of submitted messages, the per-message target pins and the
-Sweego usage counters. `collector.env` sets all three, each under `/state`, the container's view of
-the state directory the unit mounts read-write:
+The collector keeps two things on disk, and with either unset it keeps that thing in memory only
+and a restart forgets it: the record of submitted messages and the per-message target pins.
+`collector.env` sets both, each under `/state`, the container's view of the state directory the
+unit mounts read-write:
 
 - `COLLECTOR_DEDUPE_STATE_PATH=/state/dedupe.json`, the record of submitted messages;
-- `COLLECTOR_PIN_STATE_DIR=/state/pins`, the per-message target pins;
-- `COLLECTOR_SWEEGO_USAGE_STATE_PATH=/state/sweego-usage.json`, the Sweego usage counters.
+- `COLLECTOR_PIN_STATE_DIR=/state/pins`, the per-message target pins.
+
+Sweego is not configured by this role. The collector refuses any Sweego setting unless
+`COLLECTOR_SWEEGO_SMTP_HOST` is also set, and this role never sets that host. So the Sweego usage
+file's path, `COLLECTOR_SWEEGO_USAGE_STATE_PATH`, is not written here. It returns together with the
+host when Sweego is connected.
 
 On the host these are under `/var/lib/branchleft/mail-collector`. The state directory and the pin directory are the account's, mode `0700`. A task refuses the run,
-before anything changes, if any of the three is empty or is not under `/state`.
+before anything changes, if either is empty or is not under `/state`.
 
-The collector writes marker files beside these (for the usage counters,
-`sweego-usage.json.initialised`). They record that a file once existed, so that a lost volume is not
+The collector writes a marker file beside the Sweego usage file once Sweego is connected
+(`sweego-usage.json.initialised`). It records that a file once existed, so that a lost volume is not
 read as a fresh allowance. Clearing one is the owner's act, on the host, and this role never does it.
+
+A stop gives the program 45 seconds (`docker stop --time 45`) and the unit 60. An image with the
+program's clean stop ends at once when it has nothing in hand. An older image first waits out its long
+poll, up to 30 seconds, and then sends all that poll returned, so it can run into the limit with no mail
+server being slow: pin an image with the clean stop before a host is listed. The limit covers a send
+that Sweego, once connected, leaves unanswered (the program gives up after 20 seconds of silence) and
+the acknowledgement to the host. It does not cover the main mail server's own limit: the program waits
+up to 10 minutes for that answer, as SMTP asks of a sender, and an apply must not wait that long. A
+program killed in that wait loses no mail. It can send the one message in hand a second time.
 
 ## The owner's credentials file
 
 `/etc/branchleft/mail-collector/credentials.env`, root's, mode `0600`, one `NAME=value` per line, and
-no other name:
+no other name. The role `mail_collector_inputs` makes it from two sealed files, the sending password
+and the heartbeat URL, which `host_age_identity` opens on the host. Nobody places it by hand. It holds
+no drain token:
 
-| Name                      | What it is                                  |
-| ------------------------- | ------------------------------------------- |
-| `COLLECTOR_SMTP_USER`     | The sending account's user                  |
-| `COLLECTOR_SMTP_PASS`     | The sending account's password              |
-| `COLLECTOR_DRAIN_TOKEN`   | The bearer token every spool's drain checks |
-| `COLLECTOR_HEARTBEAT_URL` | The dead-man's switch URL                   |
+| Name                      | What it is                                            |
+| ------------------------- | ----------------------------------------------------- |
+| `COLLECTOR_SMTP_USER`     | The sending account's user (a constant of that role)  |
+| `COLLECTOR_SMTP_PASS`     | The sending account's password (from the sealed file) |
+| `COLLECTOR_HEARTBEAT_URL` | The dead-man's switch URL (from the sealed file)      |
 
-No role handles a value of these. The unit passes the file to the container with `--env-file`, read
-by the Docker client as root; it is never mounted, and its path is the only thing in the unit that
-names it.
+No host is listed before the collector can run on this file. That needs a descriptor directory with
+one token per host, and a collector image pinned to read that directory. A demo host, which is asked
+with the shared token, is not served by it.
+
+## The drain tokens
+
+The role makes them; nobody places one by hand. For each host in `mail_collector_drain_token_hosts`
+(`vars/main.yml`, today `appt1`) it makes `/etc/branchleft/mail-collector/drain-tokens/<slug>` once:
+32 random bytes written as 64 lower-case hex characters with no line end, owned by the collector's
+account, mode `0400`. The folder is root's, `0755`, and is mounted read-only at `/dt` in the
+container, with `COLLECTOR_DRAIN_TOKEN_DIR` naming it. The module `library/drain_token.py` never replaces
+a file it finds: a good file is kept, and a bad one is refused by its path and reason, with no value
+shown. The token is made before the collector may start, whether or not it is on or held. Making one
+starts and restarts nothing; the unit file's change, which this delivery carries, restarts a collector
+that may run, once.
+
+The unit passes the file to the container with `--env-file`, read by the Docker client as root; it is
+never mounted, and its path is the only thing in the unit that names it.
 
 ## Requirements
 
@@ -194,7 +281,7 @@ names it.
 | -------------------------------------------------- | --------- | ------ | ------------------------------------------------------------------------ |
 | `/etc/branchleft/mail-collector`                   | root      | `0755` | The directory of the files below                                         |
 | `/etc/branchleft/mail-collector/descriptors`       | root      | `0755` | One JSON file per host in `mail_collector_hosts`, and any placed by hand |
-| `.../descriptors/<slug>.json`                      | root      | `0644` | A host's descriptor: four public fields                                  |
+| `.../descriptors/<slug>.json`                      | root      | `0644` | A host's descriptor: public fields, and `mail` on a tenant host          |
 | `/etc/branchleft/mail-collector/descriptors.owned` | root      | `0755` | The record: one empty file for each descriptor the role wrote            |
 | `.../descriptors.owned/<slug>.json`                | root      | `0644` | Marks that descriptor as the role's to remove                            |
 | `/etc/branchleft/mail-collector/unit.env`          | root      | `0644` | The image and the account's ids, public values                           |
@@ -203,8 +290,7 @@ names it.
 | `/var/lib/branchleft/mail-collector/pins`          | collector | `0700` | The per-message target pins                                              |
 | `/etc/systemd/system/mail-collector.service`       | root      | `0644` | The unit                                                                 |
 
-It also makes the `mail-collector` account and group. It names, and never writes, the credentials
-file.
+It also makes the `mail-collector` account and group. It names the credentials file; mail_collector_inputs makes it, and this role never writes it.
 
 ## What the unit runs
 
@@ -256,7 +342,7 @@ with nothing written through it. The Molecule `default` scenario
 converges twice with the inputs set, against stand-ins for `docker` and a made-up credentials file,
 with two hosts listed and a hand-placed descriptor and a note already in the directory, and checks
 the files, owners and modes, the two descriptors and the record, that both hand-placed files are
-still there, that the unit runs with the two env files, and that the owner's file is left alone. The
+still there, that the unit runs with the two env files, and that the credentials file is left alone. The
 `inert` scenario converges at the defaults and checks that nothing runs even with the credentials
 file in place, and that the hand-placed descriptors are left alone.
 

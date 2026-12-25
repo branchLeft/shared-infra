@@ -45,9 +45,10 @@ The role:
 
 ## Interface
 
-[`meta/argument_specs.yml`](meta/argument_specs.yml) declares nine inputs, and eight for the customer stack (see [the database switch](#the-database-switch)). Six of the nine are public values
+[`meta/argument_specs.yml`](meta/argument_specs.yml) declares eleven inputs, and eight for the customer stack (see [the database switch](#the-database-switch)). Eight of the eleven are public values
 that the owner sets in `ansible/owner_vars/ops1.yml`, a file only the owner merges: the bundle
-digest and URL, and the four pinned host keys. All six default to empty.
+digest and URL, the four pinned host keys, and the storage gateway's URL and CA certificate. All
+eight default to empty.
 
 The other three, the jump account names (`edge1_jump_user`, `edget_jump_user`) and the demo tenant's owner address (`demo_tenant_owner_email`, see "The controller's input files"), are **host inputs**:
 the account names are held out of this repository and every log, so they reach the role only through
@@ -57,18 +58,19 @@ each only when the owner has seeded it; until then the role reads it as unset (e
 listed in `host_inputs_optional_by_host` for ops1 in `roles/host_inputs/vars/main.yml`, and the
 owner seeds them with `seed_host_inputs.py` (see `ansible/tools/README.md`).
 
-| Variable (prefix `provisioning_controller_host_`)                               | Where it comes from                                | Meaning                                                                                                                                                                                                       |
-| ------------------------------------------------------------------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `bundle_sha256`                                                                 | `owner_vars/ops1.yml`                              | SHA-256 of the controller bundle, 64 lowercase hex. Empty = off                                                                                                                                               |
-| `bundle_url`                                                                    | `owner_vars/ops1.yml`                              | The https URL the bundle is fetched from, with no credential                                                                                                                                                  |
-| `edge1_jump_user`, `edget_jump_user`                                            | host input of ops1 (private inputs file, optional) | The user to log in as on the two jump hosts; never shown                                                                                                                                                      |
-| `demo_tenant_owner_email`                                                       | host input of ops1 (private inputs file, optional) | The address of the demo tenant's Ghost owner; never shown                                                                                                                                                     |
-| `edge1_host_key`, `edget_host_key`                                              | `owner_vars/ops1.yml`                              | Pinned ssh-ed25519 host key of each jump host                                                                                                                                                                 |
-| `app_t1_host_key`, `db_t1_host_key`                                             | `owner_vars/ops1.yml`                              | Pinned ssh-ed25519 host key of the tenant app and database hosts                                                                                                                                              |
-| `customer_size`                                                                 | `defaults/main.yml`                                | Customer stack size: `small`, `standard` or `large`. Switch on only                                                                                                                                           |
-| `customer_database_host`, `customer_database_port`                              | `defaults/main.yml`                                | Tenants' database host (db-t1's address) and port (3306). Switch on only                                                                                                                                      |
-| `customer_s3_region`, `customer_s3_endpoint`                                    | `defaults/main.yml`, empty until set there         | Object storage region and https endpoint, no trailing slash. Required with the switch on. Set in the role's defaults, not in `owner_vars/`: `check_enrolment.py` refuses any other key in a host's owner file |
-| `customer_gateway_address`, `customer_gateway_region`, `customer_media_address` | `defaults/main.yml` (empty)                        | Optional. Written to the configuration only when set                                                                                                                                                          |
+| Variable (prefix `provisioning_controller_host_`)                               | Where it comes from                                | Meaning                                                                                                                                                                                                                                       |
+| ------------------------------------------------------------------------------- | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bundle_sha256`                                                                 | `owner_vars/ops1.yml`                              | SHA-256 of the controller bundle, 64 lowercase hex. Empty = off                                                                                                                                                                               |
+| `bundle_url`                                                                    | `owner_vars/ops1.yml`                              | The https URL the bundle is fetched from, with no credential                                                                                                                                                                                  |
+| `edge1_jump_user`, `edget_jump_user`                                            | host input of ops1 (private inputs file, optional) | The user to log in as on the two jump hosts; never shown                                                                                                                                                                                      |
+| `demo_tenant_owner_email`                                                       | host input of ops1 (private inputs file, optional) | The address of the demo tenant's Ghost owner; never shown                                                                                                                                                                                     |
+| `edge1_host_key`, `edget_host_key`                                              | `owner_vars/ops1.yml`                              | Pinned ssh-ed25519 host key of each jump host                                                                                                                                                                                                 |
+| `app_t1_host_key`, `db_t1_host_key`                                             | `owner_vars/ops1.yml`                              | Pinned ssh-ed25519 host key of the tenant app and database hosts                                                                                                                                                                              |
+| `storage_gateway_url`, `storage_gateway_ca_certificate`                         | `owner_vars/ops1.yml`                              | Gateway admin origin and its public CA certificate. Both or neither                                                                                                                                                                           |
+| `customer_size`                                                                 | `defaults/main.yml`                                | Customer stack size: `small`, `standard` or `large`. Switch on only                                                                                                                                                                           |
+| `customer_database_host`, `customer_database_port`                              | `defaults/main.yml`                                | Tenants' database host (db-t1's address) and port (3306). Switch on only                                                                                                                                                                      |
+| `customer_s3_region`, `customer_s3_endpoint`                                    | `defaults/main.yml`                                | The media buckets' region and https endpoint (`hetzner/mediaBuckets.ts`), no trailing slash. Required with the switch on. Set in the role's defaults, not in `owner_vars/`: `check_enrolment.py` refuses any other key in a host's owner file |
+| `customer_gateway_address`, `customer_gateway_region`, `customer_media_address` | `defaults/main.yml` (empty)                        | Optional. Written to the configuration only when set                                                                                                                                                                                          |
 
 The six route inputs (the four host keys and the two names) are all set or all empty: some but not
 all stops the run, naming the input and never its value. A digest needs all six (a bundle that could
@@ -81,7 +83,25 @@ then app-t1 (`10.20.1.201`) or db-t1 (`10.20.1.200`), which edge-t's controller 
 Each input has its own check, and the patterns are in `vars/main.yml`. The paths, names, modes and
 route addresses (edge1, edge-t, app-t1 and db-t1) are constants in `vars/main.yml`, not inputs.
 The customer stack's own addresses are defaults, which a caller can override: its database host,
-`customer_database_host`, takes db-t1's constant, and the others are empty until set.
+`customer_database_host`, takes db-t1's constant, the storage region and endpoint are the media buckets', and the three
+optional ones are empty until set.
+
+## The storage gateway's admin key
+
+Made on every apply, whether or not `storage_gateway_url` and `storage_gateway_ca_certificate` are set. The
+role makes the controller's Ed25519 admin key on the host (`library/provisioning_controller_host_gateway_key.py`,
+a copy of the ring controller's key module with the owner changed: the key is the controller's account's,
+mode 0400, in `/etc/branchleft/provisioning-controller/storage-gateway`, which root owns and the account
+cannot write). It never leaves the host, and nothing in the role removes it. The public half is the base64
+of its 32 raw bytes, written to `/etc/branchleft/provisioning-controller/storage-gateway.pub` (0444) and
+printed by a debug task. The key waits for the account it names: on a fresh host in check mode, where the
+account does not exist yet, the key, its folder and the public half are skipped and made on the next apply.
+
+Only the configuration waits for the gateway. Set both inputs, and the role writes the CA certificate as the
+account's file (0444) and adds a `storageGateway` section to the controller's configuration
+(`uploadCeilingMib` is 128, a role variable). The section needs the route, so the role refuses it while the
+route inputs are unset. With the inputs empty, the rendered configuration is byte-for-byte what it was
+(`tests/unit/test_provisioning_controller_host_gateway.py` pins it).
 
 ## Requirements
 
@@ -184,8 +204,8 @@ controller then stops at the secrets step for a paying tenant with no entry, nam
 `provisioning_controller_host_owners_key_enabled` is true (`vars/main.yml`, true). The controller
 refuses the whole run configuration on an unknown key in `sshEntry.inputs` (its parser names
 `sshEntry.inputs has unknown keys: ownersFile`), so the key goes on only with a bundle that reads it. The
-bundle pinned in `owner_vars/ops1.yml` is `provisioning-controller-v0.1.4` (sha256 `dafe0e81…`, its
-parser reads `ownersFile`); the previous pin, v0.1.2, predates the key and would refuse every run. The
+bundle pinned in `owner_vars/ops1.yml` is `provisioning-controller-v0.3.0` (sha256 `95fac38c…`, its
+parser reads `ownersFile`, as v0.1.4's did); v0.1.2 predates the key and would refuse every run. The
 flag and the digest move in one change. The role runs the relay service once before the controller is
 pointed at the file, because the path unit copies only when the API changes its file (`no_log`, so the
 one run prints nothing of it). With the key off, the relay still copies the file, which the controller ignores.

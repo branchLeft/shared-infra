@@ -197,6 +197,8 @@ describe('the shard blocks read each bucket and nothing else', () => {
     expect(rest).toContain('respond 502');
     const stored = block.split('\n').filter((line) => line.includes('X-Accel-Expires'));
     expect(stored).toHaveLength(2);
+    expect(block).toContain('header X-Accel-Expires 3600');
+    expect(block).not.toContain('604800');
   });
 
   it('send no cookie or credential to the bucket and pass none of its own back', () => {
@@ -253,10 +255,16 @@ describe('the media cache in the tenant Compose file', () => {
     expect(nginx).not.toContain('proxy_ignore_headers');
   });
 
+  it('revalidates an expired copy with the shard, and never refreshes in the background', () => {
+    expect(nginx).toContain('proxy_cache_revalidate on;');
+    expect(nginx).toContain('proxy_cache_background_update off;');
+    expect(nginx).not.toContain('updating');
+  });
+
   it('collapses concurrent misses, serves stale on an upstream error and fills whole objects', () => {
     expect(nginx).toContain('proxy_cache_lock on;');
     expect(nginx).toContain(
-      'proxy_cache_use_stale error timeout updating http_500 http_502 http_503 http_504;'
+      'proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;'
     );
     expect(nginx).toContain('proxy_set_header Range "";');
     expect(nginx).toContain('proxy_force_ranges on;');

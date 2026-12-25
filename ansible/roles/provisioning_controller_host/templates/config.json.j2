@@ -51,7 +51,16 @@
       "secretsFile": {{ provisioning_controller_host_secrets_file | to_json }},
       "stackFile": {{ provisioning_controller_host_stack_file | to_json }}{% if provisioning_controller_host_owners_key_enabled %},
       "ownersFile": {{ provisioning_controller_host_owners_file | to_json }}{% endif %}
-    }
+    }{% if provisioning_controller_host_rollout_enabled | bool %},
+    "releaseRecord": {
+      "store": {
+        "endpoint": {{ provisioning_controller_host_release_record_endpoint | to_json }},
+        "bucket": {{ provisioning_controller_host_release_record_bucket | to_json }},
+        "region": {{ provisioning_controller_host_release_record_region | to_json }},
+        "credentialsFile": {{ provisioning_controller_host_release_record_credentials_file | to_json }}
+      },
+      "trustedKeysFile": {{ provisioning_controller_host_release_record_trusted_keys_file | to_json }}
+    }{% endif %}
   },
   "dbEntry": {
     "target": {"user": {{ provisioning_controller_host_db_entry_user | to_json }}, "host": {{ provisioning_controller_host_db_t1_address | to_json }}},
@@ -65,5 +74,18 @@
     "platformZone": {{ provisioning_controller_host_platform_zone | to_json }}
   }{% endif %}{% if (tenant_backup_enrol_enabled | default(false)) is sameas true %},
   "backupEnrolDir": "/var/lib/branchleft/backup-enrol"
+{% endif %}{% if provisioning_controller_host_storage_gateway_url | length > 0 %},
+  "storageGateway": {
+    "adminUrl": {{ provisioning_controller_host_storage_gateway_url | to_json }},
+    "caFile": {{ provisioning_controller_host_storage_gateway_ca_file | to_json }},
+    "keyFile": {{ provisioning_controller_host_storage_gateway_key_file | to_json }},
+    "uploadCeilingMib": {{ provisioning_controller_host_storage_gateway_upload_ceiling_mib | int }}
+  }
+{% endif %}{% if provisioning_controller_host_rollout_enabled | bool %},
+  "rollout": {
+    "enabled": true,
+    "sites": {{ provisioning_controller_host_rollout_sites | to_json }},
+    "controllerUid": {{ provisioning_controller_host_rollout_controller_uid | int }}
+  }
 {% endif %}
 }

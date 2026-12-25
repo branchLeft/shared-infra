@@ -25,6 +25,7 @@ SERVICE = ROLE / "files" / "provisioning-controller.service"
 PATH_UNIT = ROLE / "files" / "provisioning-controller.path"
 TIMER = ROLE / "files" / "provisioning-controller.timer"
 REGISTER = ROLE / "files" / "register.json"
+DEFAULTS = ROLE / "defaults" / "main.yml"
 CONFIG_TEMPLATE = ROLE / "templates" / "config.json.j2"
 SSH_CONFIG_TEMPLATE = ROLE / "templates" / "ssh_config.j2"
 KNOWN_HOSTS_TEMPLATE = ROLE / "templates" / "known_hosts.j2"
@@ -156,6 +157,8 @@ def render(template: Path, values: dict[str, object]) -> str:
         undefined=jinja2.StrictUndefined, keep_trailing_newline=True
     )
     env.filters["to_json"] = json.dumps
+    # Ansible's bool filter, as the role's switches read it (see role_vars).
+    env.filters["bool"] = lambda v: str(v).strip().lower() in ("true", "yes", "1")
     return env.from_string(template.read_text(encoding="utf-8")).render(**values)
 
 
@@ -416,14 +419,19 @@ class InterfaceTests(unittest.TestCase):
 
     def test_the_defaults_pass_the_spec_and_only_the_customer_stack_has_a_value(self) -> None:
         defaults = cast(dict[str, object], load_yaml(ROLE / "defaults" / "main.yml"))
-        # The customer stack's size, database host and port are set; every other default is empty.
+        # The customer stack's size, database host and port, and storage region and endpoint are
+        # set; every other default is empty, or off.
         self.assertEqual(
             {
                 PREFIX + "customer_size",
                 PREFIX + "customer_database_host",
                 PREFIX + "customer_database_port",
+                PREFIX + "customer_s3_region",
+                PREFIX + "customer_s3_endpoint",
             },
-            {k for k, v in defaults.items() if v != ""},
+            # The switches (false) and the empty lists are off; the release-records inputs are
+            # empty text.
+            {k for k, v in defaults.items() if not (v == "" or v is False or v == [])},
         )
         result = ArgumentSpecValidator(self.spec()).validate(defaults)
         self.assertFalse(result.error_messages)
@@ -533,6 +541,56 @@ class InterfaceTests(unittest.TestCase):
                     self.assertFalse(pattern.match(text))
 
 
+# The keys version 0.3.0 reads at each level (runConfig.ts TOP_KEYS; sshEntryConfig.ts REQUIRED_KEYS
+# and OPTIONAL_KEYS). A key outside these is refused by name, so a render with one is refused too.
+TOP_LEVEL_KEYS = {
+    "stateFile",
+    "approvalsFile",
+    "registerFile",
+    "source",
+    "database",
+    "hosts",
+    "sshEntry",
+    "dbEntry",
+    "edgeEntry",
+    "backupEnrolDir",
+    "retry",
+    "reportTimeoutMs",
+    "promotion",
+    "rollout",
+    "customerStack",
+    "storageGateway",
+}
+SSH_ENTRY_KEYS = {
+    "keyFile",
+    "knownHostsFile",
+    "jumpHops",
+    "target",
+    "inputs",
+    "sshConfigFile",
+    "sshProgram",
+    "timeoutMs",
+    "connectTimeoutSeconds",
+    "maxOutputBytes",
+    "maxPayloadBytes",
+    "requireImageBeforeDeploy",
+    "offlineAttestation",
+    "releaseRecord",
+}
+# Switched on, the rollout needs the release-records reader and the trusted keys
+# (sshEntry.releaseRecord).
+RELEASE_ON = {
+    PREFIX + "rollout_enabled": True,
+    PREFIX + "rollout_sites": ["alpha-site"],
+    PREFIX + "rollout_controller_uid": "1001",
+    PREFIX + "release_record_endpoint": "https://nbg1.your-objectstorage.com",
+    PREFIX + "release_record_bucket": "branchleft-release-records",
+    PREFIX + "release_record_region": "nbg1",
+    PREFIX + "release_record_credentials_file": "/root/.aws/release-reader",
+    PREFIX + "release_record_trusted_keys_file": "/etc/branchleft/release-keys.pub",
+}
+
+
 class ConfigTests(unittest.TestCase):
     """The controller's configuration, as the role renders it."""
 
@@ -616,6 +674,28 @@ class ConfigTests(unittest.TestCase):
         self.assertNotIn("customerStack", plain)
         self.assertEqual(plain, with_values)
 
+    def test_switched_on_the_rollout_renders_a_release_record_that_version_0_3_0_accepts(
+        self,
+    ) -> None:
+        config = self.rendered(RELEASE_ON)
+        self.assertLessEqual(set(config), TOP_LEVEL_KEYS)
+        self.assertEqual(
+            config["rollout"], {"enabled": True, "sites": ["alpha-site"], "controllerUid": 1001}
+        )
+        ssh = cast(dict[str, object], config["sshEntry"])
+        self.assertLessEqual(set(ssh), SSH_ENTRY_KEYS)
+        record = cast(dict[str, object], ssh["releaseRecord"])
+        self.assertEqual(set(record), {"store", "trustedKeysFile"})
+        store = cast(dict[str, object], record["store"])
+        self.assertEqual(set(store), {"endpoint", "bucket", "region", "credentialsFile"})
+        # The rules of invalidStoreSettings (offlineProof and sshEntryTransport, 0.3.0).
+        self.assertRegex(str(store["endpoint"]), r"^https://[a-z0-9.-]{1,253}(:[0-9]{1,5})?$")
+        self.assertRegex(str(store["bucket"]), r"^[a-z0-9][a-z0-9.-]{2,62}$")
+        self.assertRegex(str(store["region"]), r"^[a-z0-9-]{2,32}$")
+        for path in (store["credentialsFile"], record["trustedKeysFile"]):
+            self.assertRegex(str(path), r"^/[A-Za-z0-9._@+/-]+$")
+            self.assertNotIn("..", str(path).split("/"))
+
     def test_switched_on_the_customer_stack_names_the_required_keys_and_the_db_t1_host(
         self,
     ) -> None:
@@ -654,13 +734,13 @@ class ConfigTests(unittest.TestCase):
             with self.subTest(key=key):
                 self.assertEqual(on[key], off[key])
 
-    def test_the_edge_entry_is_off_and_absent_from_the_config(self) -> None:
-        self.assertIs(False, role_vars()[PREFIX + "edge_entry_enabled"])
-        self.assertNotIn("edgeEntry", self.rendered())
+    def test_switched_off_the_edge_entry_is_absent_from_the_config(self) -> None:
+        self.assertNotIn("edgeEntry", self.rendered({PREFIX + "edge_entry_enabled": False}))
 
-    def test_switched_on_the_edge_entry_is_reached_through_edge1_only(self) -> None:
+    def test_the_edge_entry_is_on_and_reached_through_edge1_only(self) -> None:
         values = role_vars()
-        config = self.rendered({PREFIX + "edge_entry_enabled": True})
+        self.assertIs(True, values[PREFIX + "edge_entry_enabled"])
+        config = self.rendered()
         self.assertEqual(
             config["edgeEntry"],
             {
@@ -1068,6 +1148,21 @@ class CustomerStackRefusalTests(unittest.TestCase):
 
     def test_switched_on_with_every_customer_input_set_nothing_refuses(self) -> None:
         self.assertEqual([], self.refusing(self.scope()))
+
+    def test_the_storage_defaults_are_the_media_buckets_and_are_accepted(self) -> None:
+        defaults = YAML(typ="safe").load(DEFAULTS.read_text(encoding="utf-8"))
+        shipped = {name: defaults[name] for name in CUSTOMER_ON}
+        source = (ROOT.parent / "hetzner" / "mediaBuckets.ts").read_text(encoding="utf-8")
+        location = re.search(r"^export const MEDIA_LOCATION = '([^']+)';$", source, re.MULTILINE)
+        address = re.search(r"^export const MEDIA_ENDPOINT = `([^`]+)`;$", source, re.MULTILINE)
+        self.assertTrue(location and address, "hetzner/mediaBuckets.ts no longer states them")
+        location, address = cast(re.Match[str], location), cast(re.Match[str], address)
+        self.assertEqual(location.group(1), shipped[PREFIX + "customer_s3_region"])
+        self.assertEqual(
+            address.group(1).replace("${MEDIA_LOCATION}", location.group(1)),
+            shipped[PREFIX + "customer_s3_endpoint"],
+        )
+        self.assertEqual([], self.refusing(self.scope(shipped)))
 
     def test_switched_on_with_the_optional_inputs_unset_nothing_refuses(self) -> None:
         unset: dict[str, object] = {

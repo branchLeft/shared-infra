@@ -2,9 +2,26 @@
 # Fixed by the role, not by the inventory: these are not inputs. A path the check reads must
 # not be moved by a play variable (ansible/README.md, variable precedence).
 #
-# The file the owner places, root-only, holding the collector's drain token, its dead-man's-switch
-# URL and its submission user and password. The role never writes it and never returns a line.
+# The file this role makes from the two sealed files when a host is listed, root-only, holding the
+# collector's dead-man's-switch URL, its submission user and its submission password. It never
+# returns a line.
 mail_collector_inputs_credentials_path: /etc/branchleft/mail-collector/credentials.env
+
+# The two sealed files, each root's and mode 0600, opened on the host by host_age_identity before
+# this role runs. Their values are never in a variable, a result or a log.
+mail_collector_inputs_sealed_password_path: /etc/branchleft/sealed/collector-smtp-password
+mail_collector_inputs_sealed_url_path: /etc/branchleft/sealed/collector-heartbeat-url
+
+# The submission user is public. It is the login scripted by
+# mail/provision/provision_collector_submission_credential.py, held equal by a test.
+mail_collector_inputs_smtp_user: collector@trypublicpress.co.uk
+
+# The directory of the input file and the owner and mode the collector's role gives it, so that
+# the first apply can make both before that role runs. Held equal to that role by a test.
+mail_collector_inputs_config_dir: /etc/branchleft/mail-collector
+mail_collector_inputs_dir_owner: root
+mail_collector_inputs_dir_group: root
+mail_collector_inputs_dir_mode: '0755'
 
 # The directory the collector reads descriptors from (COLLECTOR_DESCRIPTOR_DIR). One plain
 # .json file in it names a host. With none, a collector given a real heartbeat URL withholds

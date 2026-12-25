@@ -37,6 +37,20 @@
     - name: Read what the stand-in recorded and what is on the host
       ansible.builtin.include_tasks: tasks/read_state.yml
 
+    # ----- The outcome record the two converge applies left: clean, no kinds, exit 0 -----
+    - name: Read the identity outcome record the two applies left
+      ansible.builtin.include_tasks: tasks/read_outcome.yml
+
+    - name: Assert the record after a clean apply names clean, no kinds and exit 0, and its three keys only
+      ansible.builtin.assert:
+        that:
+          - control_plane_case_record.outcome == 'clean'
+          - control_plane_case_record.kinds == []
+          - control_plane_case_record.exit == 0
+          - control_plane_case_record.keys() | sort | list == ['exit', 'kinds', 'outcome']
+        quiet: true
+        fail_msg: The record after a clean apply is not clean with no kinds and exit 0, or holds more than its three keys.
+
     # ----- The two applies of the harness -----
     - name: Assert the reconciler ran once for each apply, through the one call the role makes
       ansible.builtin.assert:
@@ -137,6 +151,19 @@
         quiet: true
         fail_msg: Drift stopped the role, was not recorded, overwrote the identifiers, restarted the containers or left the scratch directory.
 
+    - name: Read the identity outcome record the drift left
+      ansible.builtin.include_tasks: tasks/read_outcome.yml
+
+    - name: Assert the record after drift names drift, the application kind alone, and no object name
+      ansible.builtin.assert:
+        that:
+          - control_plane_case_record.outcome == 'drift'
+          - control_plane_case_record.kinds == ['application']
+          - "'portal' not in control_plane_case_record_text"
+          - control_plane_case_record.keys() | sort | list == ['exit', 'kinds', 'outcome']
+        quiet: true
+        fail_msg: The record after drift does not name drift with the application kind alone, or names an object.
+
     # ----- A failure shows no text of the reconciler's, and the token is not in it -----
     - name: Put the stand-in in the failing behaviour, where its error text quotes the token
       ansible.builtin.copy:
@@ -165,6 +192,20 @@
         fail_msg: A failed reconciler stopped the role, or was not recorded, or its text reached the problem.
 
     # ----- A clean run that prints the token still shows it nowhere -----
+    - name: Read the identity outcome record the failed run left
+      ansible.builtin.include_tasks: tasks/read_outcome.yml
+
+    - name: Assert the record after a failed run names failed, an exit code, and no text of the reconciler's
+      ansible.builtin.assert:
+        that:
+          - control_plane_case_record.outcome == 'failed'
+          - control_plane_case_record.exit is number
+          - 'control_plane_verify_token not in control_plane_case_record_text'
+          - "'THROWAWAY' not in control_plane_case_record_text"
+          - control_plane_case_record.keys() | sort | list == ['exit', 'kinds', 'outcome']
+        quiet: true
+        fail_msg: The record after a failed run does not name failed with an exit code, or quotes the token.
+
     - name: Put the stand-in in the leaking behaviour, where a clean run prints a line quoting the token
       ansible.builtin.copy:
         content: leak
@@ -227,6 +268,68 @@
         quiet: true
         fail_msg: Identifiers that did not change restarted the containers.
 
+    # ----- A restart that fails is tried again on the next run, and the run after that restarts nothing -----
+    - name: Make the stand-in's restart fail, and put the reconciler back to the identifiers it wrote first
+      ansible.builtin.copy:
+        content: ok
+        dest: '{{ control_plane_verify_mode_file }}'
+        mode: '0644'
+
+    - name: Let the stand-in's restart fail
+      ansible.builtin.copy:
+        content: fail
+        dest: /var/tmp/fake-docker/restart_fail
+        mode: '0644'
+
+    - name: Apply the role when the identifiers change and the restart fails
+      ansible.builtin.include_tasks: tasks/run_role.yml
+
+    - name: Read what the stand-in recorded after the failed restart
+      ansible.builtin.include_tasks: tasks/read_state.yml
+
+    - name: Assert the identifiers were installed, the restart was attempted once and the run ended red
+      ansible.builtin.assert:
+        that:
+          - "'control_plane[identity-step]' in control_plane_case_problem"
+          - control_plane_case_restarts | length == 3
+        quiet: true
+        fail_msg: A failed restart was not recorded, or was not attempted once.
+
+    - name: Let the stand-in's restart succeed again
+      ansible.builtin.file:
+        path: /var/tmp/fake-docker/restart_fail
+        state: absent
+
+    - name: Apply the role again on the same identifiers after the failed restart
+      ansible.builtin.include_tasks: tasks/run_role.yml
+
+    - name: Read what the stand-in recorded after the retry
+      ansible.builtin.include_tasks: tasks/read_state.yml
+
+    - name: Assert the retry restarted both containers and ended clean
+      ansible.builtin.assert:
+        that:
+          - control_plane_case_problem == ''
+          - >-
+            control_plane_case_restarts ==
+            [control_plane_verify_containers, control_plane_verify_containers, control_plane_verify_containers, control_plane_verify_containers]
+        quiet: true
+        fail_msg: The retry after a failed restart did not restart the portal and the console, or did not end clean.
+
+    - name: Apply the role once more on the same identifiers
+      ansible.builtin.include_tasks: tasks/run_role.yml
+
+    - name: Read what the stand-in recorded after the run that follows the retry
+      ansible.builtin.include_tasks: tasks/read_state.yml
+
+    - name: Assert the run after the retry restarted nothing
+      ansible.builtin.assert:
+        that:
+          - control_plane_case_problem == ''
+          - control_plane_case_restarts | length == 4
+        quiet: true
+        fail_msg: The run after a successful restart restarted the containers again.
+
     # ----- An identifiers file that names no tenant is refused when the installed one names one -----
     - name: Put the stand-in in the behaviour that writes identifiers naming no tenant
       ansible.builtin.copy:
@@ -254,8 +357,8 @@
           - "'1 tenant organisations' in control_plane_case_problem"
           - "'demo-tenant' not in control_plane_case_problem"
           - "'org-demo' not in control_plane_case_problem"
-          - control_plane_verify_outputs_after_empty.content | ansible.builtin.b64decode | ansible.builtin.from_json == control_plane_verify_new_outputs
-          - control_plane_case_restarts | length == 2
+          - control_plane_verify_outputs_after_empty.content | ansible.builtin.b64decode | ansible.builtin.from_json == control_plane_verify_expected_outputs
+          - control_plane_case_restarts | length == 4
           - not control_plane_case_stats.results[1].stat.exists
         quiet: true
         fail_msg: Identifiers that name no tenant were written, or restarted the containers, or were not refused by name.
@@ -325,6 +428,14 @@
       ansible.builtin.file:
         path: '{{ control_plane_verify_outputs }}'
         state: absent
+
+    - name: Read the identity outcome record before the plans
+      ansible.builtin.include_tasks: tasks/read_outcome.yml
+
+    - name: Keep the record as the plans find it
+      ansible.builtin.set_fact:
+        control_plane_case_record_before_plan: '{{ control_plane_case_record_text }}'
+      no_log: true
 
     - name: Read what the stand-in recorded before the plan
       ansible.builtin.include_tasks: tasks/read_state.yml
@@ -400,6 +511,16 @@
         fail_msg: A plan with the reconciler off did not list what differs, or failed, or changed something.
 
     # ----- Refusals before anything runs -----
+    - name: Read the identity outcome record after the two plans
+      ansible.builtin.include_tasks: tasks/read_outcome.yml
+
+    - name: Assert the two plans left the outcome record exactly as it was
+      ansible.builtin.assert:
+        that:
+          - control_plane_case_record_text == control_plane_case_record_before_plan
+        quiet: true
+        fail_msg: A plan changed the identity outcome record.
+
     - name: Open the token file to others
       ansible.builtin.file:
         path: '{{ control_plane_verify_pat }}'
@@ -433,6 +554,11 @@
         quiet: true
         fail_msg: A plan with the reconciler off failed on the token file, or read the list with it open to others.
 
+    - name: Open the token file in a way the sign-in service never does
+      ansible.builtin.file:
+        path: '{{ control_plane_verify_pat }}'
+        mode: '0666'
+
     - name: Apply the role with a token file open to others
       ansible.builtin.include_tasks: tasks/run_role.yml
 
@@ -448,6 +574,19 @@
           - control_plane_case_runs | length == control_plane_verify_runs_before_plan | int
         quiet: true
         fail_msg: A token file open to others did not stop the reconciler, or was not recorded, or stopped the role.
+
+    - name: Read the identity outcome record the token refusal left
+      ansible.builtin.include_tasks: tasks/read_outcome.yml
+
+    - name: Assert the record after the token refusal names token, no exit code and no kinds
+      ansible.builtin.assert:
+        that:
+          - control_plane_case_record.outcome == 'token'
+          - control_plane_case_record.exit is none
+          - control_plane_case_record.kinds == []
+          - 'control_plane_verify_token not in control_plane_case_record_text'
+        quiet: true
+        fail_msg: The record after the token refusal does not name token with exit null and no kinds.
 
     - name: Close the token file again
       ansible.builtin.file:
@@ -473,6 +612,28 @@
         quiet: true
         fail_msg: A missing hostname was not recorded by name, or stopped the role.
 
+    - name: Read the identity outcome record the missing hostname left
+      ansible.builtin.include_tasks: tasks/read_outcome.yml
+
+    - name: Assert the record after the missing hostname names hostname, no exit code and no kinds
+      ansible.builtin.assert:
+        that:
+          - control_plane_case_record.outcome == 'hostname'
+          - control_plane_case_record.exit is none
+          - control_plane_case_record.kinds == []
+        quiet: true
+        fail_msg: The record after the missing hostname does not name hostname with exit null and no kinds.
+
+    - name: Keep the record as the switch-off apply finds it
+      ansible.builtin.set_fact:
+        control_plane_case_record_before_off: '{{ control_plane_case_record_text }}'
+      no_log: true
+
+    - name: Leave the token file as the sign-in service makes it
+      ansible.builtin.file:
+        path: '{{ control_plane_verify_pat }}'
+        mode: '0644'
+
     - name: Apply the role with the reconciler switched off
       ansible.builtin.include_tasks: tasks/run_role.yml
       vars:
@@ -481,14 +642,73 @@
     - name: Read what the stand-in recorded with the reconciler off
       ansible.builtin.include_tasks: tasks/read_state.yml
 
-    - name: Assert a host that does not enable it never starts the reconciler
+    - name: Look at the token file and at what the check left with the reconciler off
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        get_checksum: false
+      loop:
+        - '{{ control_plane_verify_pat }}'
+        - /var/lib/branchleft/control-plane/identity-check.json
+      register: control_plane_verify_off_stats
+
+    - name: Read what the check left with the reconciler off
+      ansible.builtin.slurp:
+        src: /var/lib/branchleft/control-plane/identity-check.json
+      register: control_plane_verify_off_record
+
+    - name: Assert a host that does not enable it runs the read-only check, leaves its kinds and never reconciles
       ansible.builtin.assert:
         that:
           - not control_plane_case_failed
+          - control_plane_case_problem == ''
           - control_plane_case_runs | length == control_plane_verify_runs_before_plan | int
+          - control_plane_case_checks | length == 2
+          - control_plane_case_checks[1].token_read_only
+          - control_plane_case_checks[1].token_mount.mode == '0600'
+          - not control_plane_case_checks[1].work_mount.exists
           - not control_plane_case_stats.results[0].stat.exists
+          - not control_plane_case_stats.results[1].stat.exists
+          - control_plane_verify_off_stats.results[0].stat.mode == '0600'
+          - control_plane_verify_off_stats.results[1].stat.mode == '0600'
+          - control_plane_verify_off_stats.results[1].stat.uid == 0
+          - control_plane_verify_off_found.exit == 3
+          - control_plane_verify_off_found.create == ['application', 'organisation', 'project', 'role']
+          - control_plane_verify_off_found.differs == []
+          - control_plane_verify_off_found | length == 3
         quiet: true
-        fail_msg: A host that did not enable the reconciler ran it.
+        fail_msg: >-
+          A host that did not enable the reconciler ran it, did not close the token file, or did not leave what
+          the read-only check found as kinds alone.
+      vars:
+        control_plane_verify_off_found: >-
+          {{ control_plane_verify_off_record.content | ansible.builtin.b64decode | ansible.builtin.from_json }}
+
+    - name: Read the identity outcome record after the switch-off apply
+      ansible.builtin.include_tasks: tasks/read_outcome.yml
+
+    - name: Assert the switch-off apply left the outcome record exactly as it was
+      ansible.builtin.assert:
+        that:
+          - control_plane_case_record_text == control_plane_case_record_before_off
+        quiet: true
+        fail_msg: An apply with the reconciler switched off changed the identity outcome record.
+
+    - name: Apply the role with the reconciler switched on again
+      ansible.builtin.include_tasks: tasks/run_role.yml
+
+    - name: Look for the check's answer after the reconciler ran
+      ansible.builtin.stat:
+        path: /var/lib/branchleft/control-plane/identity-check.json
+        get_checksum: false
+      register: control_plane_verify_stale_record
+
+    - name: Assert the earlier answer of the check is gone
+      ansible.builtin.assert:
+        that:
+          - not control_plane_case_failed
+          - not control_plane_verify_stale_record.stat.exists
+        quiet: true
+        fail_msg: An earlier answer of the identity check outlived the apply that enabled the reconciler.
 
     # ----- A scratch directory a killed run left is removed, and the apply goes on -----
     - name: Leave a scratch directory, as a killed run does
