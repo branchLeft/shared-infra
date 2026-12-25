@@ -92,6 +92,24 @@
     # shows the tail of the log in the run, not an empty step. `creates` makes a
     # second converge skip the proof once it has passed. The wrapper directory comes
     # first on PATH, so every docker call the proof makes goes through the wrapper.
+    - name: DIAG stat the proof marker
+      ansible.builtin.stat:
+        path: '{{ backup_restore_proof_passed }}'
+      register: diag_marker
+
+    - name: DIAG list the marker directory
+      ansible.builtin.command: ls -la '{{ backup_restore_proof_state_dir }}'
+      register: diag_ls
+      changed_when: false
+      failed_when: false
+
+    - name: DIAG print the resolved creates path and marker state
+      ansible.builtin.debug:
+        msg:
+          - 'creates={{ backup_restore_proof_passed }}'
+          - 'exists={{ diag_marker.stat.exists }}'
+          - '{{ diag_ls.stdout_lines }}'
+
     - name: Run the restore proof
       when: not ansible_check_mode
       ansible.builtin.shell: >-
