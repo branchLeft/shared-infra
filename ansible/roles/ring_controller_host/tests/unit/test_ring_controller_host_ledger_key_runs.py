@@ -123,10 +123,18 @@ def key_tasks() -> list[dict[str, object]]:
     """Return the role's tasks that name the writer key, in order."""
     every = cast("list[dict[str, object]]", load(ROLE / "tasks" / "main.yml"))
     # The play has no handlers, so a notify would name a handler that is not there; the restart is
-    # the handler file's to test, and the lab checks the file's mode and owner only.
-    return [
-        {k: v for k, v in task.items() if k != "notify"} for task in every if KEY_NAME in str(task)
+    # the handler file's to test, and the lab checks the file's mode and owner only. The exit-status
+    # read is a systemd call and the flush is a meta task: neither can run in a scratch tree, and
+    # the removal that reads the status is gated on it being defined, so it is left out here too.
+    # Its gate is tested by the key order test and by a direct evaluation of its conditions.
+    lab_free = [
+        task
+        for task in every
+        if KEY_NAME in str(task)
+        and "ansible.builtin.systemd_service" not in task
+        and "ansible.builtin.meta" not in task
     ]
+    return [{k: v for k, v in task.items() if k != "notify"} for task in lab_free]
 
 
 def group_name() -> str:
