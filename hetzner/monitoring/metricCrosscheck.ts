@@ -303,6 +303,11 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
     "the binlog_pull Ansible role's program (branchleft_binlog_pull.py pull), a textfile gauge on ops1",
   binlog_pull_unshipped_logs:
     "the binlog_pull Ansible role's program (branchleft_binlog_pull.py pull), a textfile gauge on ops1",
+  // The sealed-value refusal gauge: the host_age_identity Ansible role writes one line per listed value
+  // (templates/sealed-values.prom.j2) to the exporter's textfile folder on each host that holds sealed
+  // values. The writer is a role template, not a Python collector under this root, so nothing here can scan it.
+  branchleft_sealed_value_refused:
+    'the host_age_identity Ansible role (templates/sealed-values.prom.j2), a textfile gauge on each host that holds sealed values',
   // See metricCrosscheck.comments.md, block 14.
   ghost_release_watcher_last_success_timestamp_seconds:
     'the release watcher, services/release-watcher in branchLeft/ghost-platform, scraped by the release_watcher job from the state/release-watcher branch (no source under this root to check against)',

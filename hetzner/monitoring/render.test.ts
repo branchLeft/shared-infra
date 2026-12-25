@@ -804,6 +804,29 @@ describe('the rendered alert rules', () => {
     );
   });
 
+  it('reports a refused sealed value as one warning that never pages, named by host and value', () => {
+    const block = ruleBlock('SealedValueRefused');
+    expect(block).toContain('expr: >-');
+    expect(block).toContain('branchleft_sealed_value_refused == 1');
+    // One rule for every host: no list of servers, and the host and value come from the labels.
+    expect(block).not.toMatch(/host="/);
+    expect(block).toContain('for: 5m');
+    expect(block).toContain('severity: warning');
+    expect(block).not.toContain('notify: on-host');
+    expect(block).not.toContain('owner_action');
+    expect(block).not.toContain('absent(');
+    expect(block).toContain(
+      'summary: "{{ $labels.host }} refused the sealed value {{ $labels.name }}."'
+    );
+    // The description names the state, the older value that may still be in use, that a green
+    // delivery proves nothing, and the two steps the owner or an agent takes.
+    expect(block).toContain('{{ $labels.state }}');
+    expect(block).toContain('older value');
+    expect(block).toContain('The delivery can be green all the same');
+    expect(block).toContain('host-look check host-age-key');
+    expect(block).toContain('seal the value again to that server');
+  });
+
   it('watches the tenant database host binary-log pull from ops1 as two warnings that never page', () => {
     for (const name of ['BinlogPullGap', 'BinlogPullStale']) {
       const block = ruleBlock(name);

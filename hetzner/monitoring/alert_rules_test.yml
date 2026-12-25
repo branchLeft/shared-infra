@@ -3092,6 +3092,41 @@ tests:
       - expr: ALERTS{alertname="ControlPlaneBackupRunFailed", alertstate="firing"}
         eval_time: 5m
 
+  # SealedValueRefused: a value a host refused (its series is 1) fires once it has held for 5m, and names
+  # the host and the value from the labels. No list of servers is in the rule, so any host's series fires.
+  - interval: 1m
+    input_series:
+      - series: 'branchleft_sealed_value_refused{job="node", instance="10.20.1.50:9100", host="ops1", name="e2e-root", state="wrong-access"}'
+        values: '1x20 0x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: SealedValueRefused
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: node
+              instance: '10.20.1.50:9100'
+              host: ops1
+              name: e2e-root
+              state: wrong-access
+            exp_annotations:
+              summary: 'ops1 refused the sealed value e2e-root.'
+              description: >-
+                The host refused to open the sealed value e2e-root; its state is wrong-access, so no new value was installed. An older value may still be in use. The delivery can be green all the same. Run the host-look check host-age-key on that host, then seal the value again to that server's key, and this clears on the next apply that opens it.
+      - eval_time: 25m
+        alertname: SealedValueRefused
+        exp_alerts: []
+
+  # A value that opens (its series is 0) never fires. The case above clears the rule once the series goes to 0.
+  - interval: 1m
+    input_series:
+      - series: 'branchleft_sealed_value_refused{job="node", instance="10.20.1.50:9100", host="ops1", name="e2e-good", state="ok"}'
+        values: '0x30'
+    promql_expr_test:
+      - expr: ALERTS{alertname="SealedValueRefused", alertstate="firing"}
+        eval_time: 20m
+        exp_samples: []
+
   # The tenant hosts' node_exporters: db-t1, app-t1 and edge-t. The
   # three carry expected_up="false" today (render.ts, MONITORED_NODE_HOSTS), and
   # these series carry it too, to prove the disk and memory rules do not wait on

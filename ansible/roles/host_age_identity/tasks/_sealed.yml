@@ -216,6 +216,51 @@
         group: root
         mode: '0644'
 
+    # The number behind the warning. It may never cost a delivery anything: the values are installed by now,
+    # so a write that fails only prints a line. The exporter's folder is made by node_exporter, which runs
+    # later on a fresh server. When it is not there, or is not root's own folder, nothing is written.
+    - name: Give the monitoring the sealed-value metric, when that is possible
+      block:
+        - name: Look at the exporter's folder, by its metadata only
+          ansible.builtin.stat:
+            path: '{{ host_age_identity_metrics_dir }}'
+            follow: false
+            get_checksum: false
+          register: host_age_identity_metrics_dir_stat
+
+        # Never a change to report: it follows the status file, which reports its own. On a fresh server the
+        # second run is the first that finds the folder, and a second run must report no change.
+        - name: Write the sealed-value metric, atomically, into the exporter's folder
+          ansible.builtin.template:
+            src: sealed-values.prom.j2
+            dest: '{{ host_age_identity_metrics_file }}'
+            owner: root
+            group: root
+            mode: '0644'
+          changed_when: false
+          when:
+            - host_age_identity_metrics_dir_stat.stat.exists
+            - host_age_identity_metrics_dir_stat.stat.isdir
+            - not host_age_identity_metrics_dir_stat.stat.islnk
+            - host_age_identity_metrics_dir_stat.stat.pw_name | default('') == 'root'
+
+        - name: 'Say the sealed-value metric was not written: the folder is not usable'
+          ansible.builtin.debug:
+            msg: >-
+              The sealed-value metric was not written: {{ host_age_identity_metrics_dir }} is missing or is not
+              a root-owned folder that is not a link. This role does not make it.
+          when: >-
+            not (host_age_identity_metrics_dir_stat.stat.exists
+            and host_age_identity_metrics_dir_stat.stat.isdir
+            and not host_age_identity_metrics_dir_stat.stat.islnk
+            and host_age_identity_metrics_dir_stat.stat.pw_name | default('') == 'root')
+      rescue:
+        - name: Say the metric could not be written, and go on
+          ansible.builtin.debug:
+            msg: >-
+              The sealed-value metric could not be written, so the monitoring may show older numbers. The
+              values and their status file are as this run left them.
+
     # One line per refused value, with its name, state and whether an older file was kept. Never a value.
     - name: Say each refused value was not installed, with its state and what is at its path
       ansible.builtin.debug:
