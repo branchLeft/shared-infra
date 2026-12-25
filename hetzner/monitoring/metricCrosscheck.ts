@@ -257,6 +257,15 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
     'the mail_collector Ansible role, a textfile gauge on ops1, written on every apply',
   mail_collector_held_off:
     'the mail_collector Ansible role, a textfile gauge on ops1, written on every apply',
+  // The Sweego limit readings: written on ops1 by the mail_collector_metrics role's timer.
+  mail_collector_sweego_account_cap_reached:
+    'the mail_collector_metrics Ansible role collector on ops1, a textfile gauge written by its timer',
+  mail_collector_sweego_newsletters_oldest_wait_seconds:
+    'the mail_collector_metrics Ansible role collector on ops1, a textfile gauge written by its timer',
+  branchleft_mail_collector_reader_ok:
+    'the mail_collector_metrics Ansible role collector on ops1, a textfile gauge written by its timer',
+  branchleft_mail_collector_reader_timestamp_seconds:
+    'the mail_collector_metrics Ansible role collector on ops1, a textfile gauge written by its timer',
   // See metricCrosscheck.comments.md, block 11.
   branchleft_storage_gateway_up:
     'the storage_gateway Ansible role probe, a textfile gauge on the gateway host',
