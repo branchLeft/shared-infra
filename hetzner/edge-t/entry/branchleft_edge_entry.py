@@ -493,15 +493,19 @@ def is_served(expected: Dict[str, str]) -> bool:
     return bool(tables) and all(table == expected for table in tables)
 
 
-def is_served_folders(expected: Dict[str, str]) -> bool:
-    """True when every place Caddy looks a folder up holds exactly the expected folder lines. With none
-    expected, a configuration that has no folder lookup at all is served as it should be; with any
-    expected, a lookup that is absent is not."""
+def is_served_folders(expected: Dict[str, str], names_media: bool = False) -> bool:
+    """True when the folder lookup is served as expected. A lookup that exists must hold exactly the
+    expected folder lines, in full. A lookup that is absent is accepted, whatever the stored folders are,
+    unless the call itself names media: then Caddy must have the lookup it is asking it to serve."""
     tables = served_tables(MEDIA_PLACEHOLDER)
-    return all(table == expected for table in tables) and (bool(tables) or not expected)
+    if not tables:
+        return not names_media
+    return all(table == expected for table in tables)
 
 
-def reload_caddy(expected: Dict[str, str], expected_folders: Optional[Dict[str, str]] = None) -> None:
+def reload_caddy(
+    expected: Dict[str, str], expected_folders: Optional[Dict[str, str]] = None, names_media: bool = False
+) -> None:
     """Load the Caddyfile (which imports the routes file) and read the configuration back. Caddy adapts
     and starts the new one before it stops the old, so a configuration it refuses leaves the old
     serving; connections in flight finish on the servers they began on."""
@@ -518,7 +522,9 @@ def reload_caddy(expected: Dict[str, str], expected_folders: Optional[Dict[str, 
         with contextlib.suppress(ValueError, AttributeError):
             detail = str(json.loads(data.decode("utf-8")).get("error", ""))[:300]
         raise ServeError(f"Caddy refused the configuration (HTTP {status}) {detail}".rstrip())
-    if not is_served(expected) or (expected_folders is not None and not is_served_folders(expected_folders)):
+    if not is_served(expected) or (
+        expected_folders is not None and not is_served_folders(expected_folders, names_media)
+    ):
         raise ServeError("Caddy took the configuration but is not serving the routes file")
 
 
@@ -563,7 +569,7 @@ def write_routes(directory: str, routes_dir: str, zones: Zones, names_media: boo
     # A host with no media and no folder file is written exactly as before: no file is made for it.
     folder_write = (bool(folders) or before_folders is not None) and before_folders != folder_text.encode("ascii")
     check_folders = names_media or folder_write
-    already = is_served(served) and (not check_folders or is_served_folders(folders))
+    already = is_served(served) and (not check_folders or is_served_folders(folders, names_media))
     try:
         if before != text.encode("ascii"):
             write_atomic(routes_dir, ROUTES_NAME, text.encode("ascii"))
@@ -573,7 +579,7 @@ def write_routes(directory: str, routes_dir: str, zones: Zones, names_media: boo
             write_atomic(folders_dir, FOLDER_MAP_NAME, folder_text.encode("ascii"))
         if already:
             return
-        reload_caddy(served, folders if check_folders else None)
+        reload_caddy(served, folders if check_folders else None, names_media)
     except (OSError, ServeError):
         put_back(routes_dir, ROUTES_NAME, before)
         put_back(routes_dir, LIVE_COLOURS_NAME, before_live)

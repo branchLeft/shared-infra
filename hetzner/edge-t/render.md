@@ -141,8 +141,9 @@ does for any reload; a client opens another. A run that changes nothing Caddy se
 
 A publish that names media is checked first: with no folder lookup in Caddy's running configuration
 it is refused (exit 3, "Caddy serves no media lookup yet") before any file is written or Caddy is
-loaded. A call that names no media and changes no folder line is not checked against the lookup at
-all, so a stored folder never blocks another site. Every write sits inside one `try`: a failed write,
+loaded. A call that names no media accepts an absent lookup whatever folders are stored, so a stored
+folder never blocks a withdraw, a colour switch or another site; a lookup that exists is compared in
+full. Every write sits inside one `try`: a failed write,
 such as a full disk, puts `routes.map`, `live-colours.txt` and `folders/media.map` back as they were.
 
 **Going back.** The program written before the media change does not know `folders/media.map`, so it

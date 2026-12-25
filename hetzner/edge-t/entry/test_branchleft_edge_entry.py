@@ -1253,6 +1253,32 @@ class MediaTests(Base):
         self.assertEqual(self.live_colours(), before_colours)
         self.assertEqual(self.listing(), ["blog.json"])
 
+    def two_folders_stored_then_lookup_removed(self) -> None:
+        self.assertEqual(self.publish("blog", {**descriptor(), "media": self.media()})[0], 0)
+        self.assertEqual(
+            self.publish("shop", {**descriptor("shop", port=40010), "media": self.media(OTHER_FOLDER)})[0], 0
+        )
+        self.caddy.media_site = False  # the lookup is gone, as it is today
+
+    def test_withdrawing_a_site_with_a_stored_folder_succeeds_when_no_lookup_exists(self) -> None:
+        self.two_folders_stored_then_lookup_removed()
+        code, err = self.run_entry(["withdraw", "blog"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.routes(), ["shop.sites.example.test 10.20.1.201:40010"])
+        self.assertEqual(self.folder_lines(), [f"{OTHER_FOLDER} pp1"])
+        self.assertEqual(self.listing(), ["shop.json"])
+
+    def test_a_colour_switch_with_two_folders_stored_and_no_lookup_succeeds(self) -> None:
+        self.two_folders_stored_then_lookup_removed()
+        code, err = self.publish("blog", {**descriptor(), "live": "b"})
+        self.assertEqual(code, 0, err)
+
+    def test_a_publish_without_media_with_two_folders_stored_and_no_lookup_succeeds(self) -> None:
+        self.two_folders_stored_then_lookup_removed()
+        code, err = self.publish("third", descriptor("third", port=40020))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(self.routes()), 3)
+
     def test_a_refused_shards_file_is_read_only_when_media_is_named(self) -> None:
         os.remove(self.shards_file)
         self.assertEqual(self.publish("blog", descriptor())[0], 0, "a descriptor with no media never reads the shards file")
