@@ -1920,7 +1920,7 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '          and on(version)',
     '          ((time() - ghost_platform_release_held_timestamp_seconds) < 2700)',
     '        labels:',
-    '          severity: critical',
+    '          severity: page',
     '        annotations:',
     '          summary: "Ghost release {{ $labels.version }} was just held back and is not rolling out."',
     '          description: >-',

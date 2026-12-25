@@ -681,13 +681,12 @@ describe('the amtool routing cases (OBS-3)', () => {
     // disabled, so it routes to the discard receiver, not the phone, and has
     // no phone case until the role is switched on.
     for (const name of pageAlertNames(holdEdgeBanOwnerStale(PAGE_REGISTER))) {
-      // GhostReleaseHeldNew is critical by design (the page is the first 45 minutes
-      // after a hold, not a page-severity entry), so its case carries that label.
-      const severity = name === 'GhostReleaseHeldNew' ? 'critical' : 'page';
+      // GhostReleaseHeldNew alone goes to the no-resolve receiver: its recovery
+      // would be a second page for one hold.
       const receiver =
         name === 'GhostReleaseHeldNew' ? PAGE_NO_RESOLVE_RECEIVER_NAME : PAGE_RECEIVER_NAME;
       expect(workflow, `no amtool case for ${name}`).toMatch(
-        new RegExp(`route ${receiver} alertname=${name} severity=${severity}`)
+        new RegExp(`route ${receiver} alertname=${name} severity=page`)
       );
     }
   });

@@ -234,7 +234,9 @@ export function pageAlertNames(register: readonly PageRegisterEntry[]): string[]
 
 /** See pageRegister.comments.md, block 10. */
 export function renderPageRoute(register: readonly PageRegisterEntry[]): string {
-  const names = pageAlertNames(register);
+  // The held-release alert has its own route, placed before this one, so this
+  // generic route never sees it.
+  const names = pageAlertNames(register).filter((name) => name !== 'GhostReleaseHeldNew');
   if (names.length === 0) return '';
   return [
     '    - matchers:',

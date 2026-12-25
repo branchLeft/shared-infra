@@ -4115,7 +4115,7 @@ tests:
         eval_time: 15m
         exp_samples: []
 
-  # GhostReleaseHeld (warning, daily email) and GhostReleaseHeldNew (critical,
+  # GhostReleaseHeld (warning, daily email) and GhostReleaseHeldNew (page,
   # the one page). promote-candidate writes ghost_platform_release_held_info and,
   # beside it, the first-held time of that version, kept across nightly reruns.
   # GhostReleaseHeldNew fires only in the 45 minutes after that time (time() is
@@ -4138,7 +4138,7 @@ tests:
         alertname: GhostReleaseHeldNew
         exp_alerts:
           - exp_labels:
-              severity: critical
+              severity: page
               job: release_held
               host: github
               version: '1.4.0'
@@ -4193,7 +4193,7 @@ tests:
         alertname: GhostReleaseHeldNew
         exp_alerts:
           - exp_labels:
-              severity: critical
+              severity: page
               job: release_held
               host: github
               version: '1.5.0'
