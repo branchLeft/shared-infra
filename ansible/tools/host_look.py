@@ -6757,7 +6757,9 @@ _ENTRY_RESULT: Final = re.compile(
 _DB_ENTRY_RESULT: Final = re.compile(r"\]: (created-undelivered|created|refused)(?: |\Z)")
 _RELAY_ADDED: Final = re.compile(r"\brelay: (\d{1,9}) new approval\(s\) added")
 _RELAY_UNCHANGED: Final = re.compile(r"\brelay: ledger up to date")
-_RELAY_HELD_UP_TO_DATE: Final = re.compile(r"\brelay: ledger up to date, (\d{1,9}) approval\(s\) held")
+_RELAY_HELD_UP_TO_DATE: Final = re.compile(
+    r"\brelay: ledger up to date, (\d{1,9}) approval\(s\) held"
+)
 _RELAY_HELD_AFTER_ADD: Final = re.compile(
     r"\brelay: (\d{1,9}) new approval\(s\) added, (\d{1,9}) already held"
 )
