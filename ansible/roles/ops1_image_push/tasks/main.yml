@@ -1,21 +1,66 @@
-# Makes ops1's own request-signing key once, copies the list, and installs the verify wrapper and
-# the timer. The key never leaves the host: its public half is written beside it (push.pub.hex),
-# for the owner to pin on the demo host's broker as the image-only key.
+# Makes ops1's own request-signing key once, installs the push program by checksum, copies the list,
+# and installs the verify wrapper and the timer. The key never leaves the host: its public half is
+# written beside it (push.pub.hex), for the owner to pin on the demo host's broker as the image-only key.
+#
+# The directories, the key and the program are not gated: the key must exist before the owner can pin
+# its public half, whatever the command is. The list, the wrapper and the timer stay behind the switch.
+
+- name: Make the state and config directories
+  ansible.builtin.file:
+    path: '{{ item.path }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '{{ item.mode }}'
+  loop:
+    - { path: '{{ ops1_image_push_dir }}', mode: '0700' }
+    - { path: '{{ ops1_image_push_state_dir }}', mode: '0700' }
+
+- name: Make ops1's request-signing key, once, on the host
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -I
+      - '{{ role_path }}/files/make_push_key.py'
+      - '{{ ops1_image_push_dir }}/push.key'
+      - '{{ ops1_image_push_dir }}/push.pub.hex'
+    creates: '{{ ops1_image_push_dir }}/push.pub.hex'
+
+- name: Install the push program by checksum
+  when: ops1_image_push_program_src | length > 0
+  block:
+    - name: Refuse a program with no sha256 pin
+      ansible.builtin.assert:
+        that:
+          - ops1_image_push_program_sha256 is match('^[0-9a-f]{64}\Z')
+        fail_msg: ops1_image_push_program_sha256 must be the 64-character sha256 of the program.
+        quiet: true
+
+    - name: Copy the program to the host
+      ansible.builtin.copy:
+        src: '{{ ops1_image_push_program_src }}'
+        dest: '{{ ops1_image_push_program_dest }}'
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Read back the sha256 of the installed program
+      ansible.builtin.stat:
+        path: '{{ ops1_image_push_program_dest }}'
+        checksum_algorithm: sha256
+        get_checksum: true
+      register: ops1_image_push_program_stat
+
+    - name: Refuse a program whose bytes are not the pinned sha256
+      ansible.builtin.assert:
+        that:
+          - ops1_image_push_program_stat.stat.checksum == ops1_image_push_program_sha256
+        fail_msg: The installed push program does not match its pinned sha256; the run stops here.
+        quiet: true
 
 - name: Off until switched on
   when: ops1_image_push_command | default([]) | length > 0
   block:
-    - name: Make the state and config directories
-      ansible.builtin.file:
-        path: '{{ item.path }}'
-        state: directory
-        owner: root
-        group: root
-        mode: '{{ item.mode }}'
-      loop:
-        - { path: '{{ ops1_image_push_dir }}', mode: '0700' }
-        - { path: '{{ ops1_image_push_state_dir }}', mode: '0700' }
-
     - name: Copy the image list
       ansible.builtin.copy:
         src: '{{ role_path }}/../../images/carried_images.json'
@@ -23,16 +68,6 @@
         owner: root
         group: root
         mode: '0644'
-
-    - name: Make ops1's request-signing key, once, on the host
-      ansible.builtin.command:
-        argv:
-          - python3
-          - -I
-          - '{{ role_path }}/files/make_push_key.py'
-          - '{{ ops1_image_push_dir }}/push.key'
-          - '{{ ops1_image_push_dir }}/push.pub.hex'
-        creates: '{{ ops1_image_push_dir }}/push.pub.hex'
 
     - name: Install the verify wrapper
       ansible.builtin.copy:

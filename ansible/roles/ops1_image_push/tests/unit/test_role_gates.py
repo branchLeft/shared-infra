@@ -1,0 +1,69 @@
+"""The role's gates: the key is made on every run; the push program is held to its pinned sha256."""
+
+from __future__ import annotations
+
+import unittest
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+TASKS = Path(__file__).resolve().parents[2] / "tasks" / "main.yml"
+KEY_TASK = "Make ops1's request-signing key, once, on the host"
+PROGRAM_BLOCK = "Install the push program by checksum"
+PIN_CHECK = "Refuse a program whose bytes are not the pinned sha256"
+
+
+def _tasks() -> list[dict[str, Any]]:
+    loaded = yaml.safe_load(TASKS.read_text(encoding="utf-8"))
+    assert isinstance(loaded, list)
+    return loaded
+
+
+def _named(tasks: list[dict[str, Any]], name: str) -> dict[str, Any]:
+    matches = [task for task in tasks if task.get("name") == name]
+    assert len(matches) == 1, f"expected one task named {name!r}"
+    return matches[0]
+
+
+class KeyIsNotGated(unittest.TestCase):
+    def test_the_key_task_has_no_when_of_its_own(self) -> None:
+        self.assertNotIn("when", _named(_tasks(), KEY_TASK))
+
+    def test_no_top_level_gate_sits_before_the_key(self) -> None:
+        for task in _tasks():
+            if task.get("name") == KEY_TASK:
+                break
+            self.assertNotIn("when", task, f"{task.get('name')!r} gates the key")
+
+
+class ProgramIsHeldToItsPin(unittest.TestCase):
+    def setUp(self) -> None:
+        self.block = _named(_tasks(), PROGRAM_BLOCK)["block"]
+
+    def test_the_program_is_installed_only_when_a_source_is_set(self) -> None:
+        when = _named(_tasks(), PROGRAM_BLOCK)["when"]
+        self.assertIn("ops1_image_push_program_src", str(when))
+
+    def test_the_installed_bytes_are_compared_with_the_pin_and_a_mismatch_stops_the_run(self) -> None:
+        checks = [task for task in self.block if task.get("name") == PIN_CHECK]
+        self.assertEqual(len(checks), 1, "the read-back pin check is missing")
+        that = checks[0]["ansible.builtin.assert"]["that"]
+        self.assertIn(
+            "ops1_image_push_program_stat.stat.checksum == ops1_image_push_program_sha256",
+            that,
+        )
+
+    def test_the_read_back_hashes_the_installed_file_with_sha256(self) -> None:
+        stat = [task for task in self.block if "ansible.builtin.stat" in task][0]
+        self.assertEqual(stat["ansible.builtin.stat"]["checksum_algorithm"], "sha256")
+        self.assertTrue(stat["ansible.builtin.stat"]["get_checksum"])
+
+    def test_a_pin_that_is_not_64_lower_hex_digits_is_refused_before_any_copy(self) -> None:
+        names = [task.get("name") for task in self.block]
+        self.assertEqual(names[0], "Refuse a program with no sha256 pin")
+        self.assertIn("ops1_image_push_program_sha256 is match", str(self.block[0]))
+
+
+if __name__ == "__main__":
+    unittest.main()
