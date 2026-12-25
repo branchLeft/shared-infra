@@ -78,8 +78,9 @@
 # chain flushed by anything else is rebuilt here: the unit is restarted (the same
 # path as the handler, so the unit's state matches the chain afterwards) and the
 # chains are read back again. A second failure fails the run. A chain that holds
-# the right rules in the wrong order is not reordered by a restart, because the
-# program only adds what is missing; it fails with the module's message.
+# the right rules in the wrong order is put back in order by the restart: the program
+# inserts each misplaced rule in its place before it deletes the old copy, so no drop is
+# ever absent. A second failure still fails the run with the module's message.
 - name: Read the firewall chains back, and repair a flushed chain once
   when: not deploy_tooling_apply_pending
   block:
