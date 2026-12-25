@@ -654,6 +654,7 @@ ENTRY_MESSAGES = (
     f"verb=claim slug={TENANT} result=busy",
     f"verb=restack slug={TENANT} result=refused reason=frozen-setting",
     f"verb=restack slug={TENANT} result=refused reason=slug-in-use",
+    f"verb=rm-rf slug={TENANT} result=refused reason=frozen-setting",
 )
 DB_ENTRY_MESSAGES = (
     f"created database={TENANT}",
@@ -1423,6 +1424,16 @@ class FieldTests(unittest.TestCase):
         self.assertEqual(sum(int(v) for k, v in got.items() if k.startswith("entry_verb_")), 6)
         # Only the refusal for a frozen setting counts here, and never the other restack refusal.
         self.assertEqual(got["entry_restack_frozen_setting_refused"], "1")
+
+    def test_a_failed_entry_journal_read_says_unreadable_not_zero(self) -> None:
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if tuple(argv[1:3]) == ("-t", "branchleft-tenant-entry"):
+                return 1, ""
+            return hostile_runner(argv, timeout)
+
+        text = look.run_check("controller-pass", runner, HostileFiles())
+        got = dict(allowed_lines("controller-pass", text))
+        self.assertEqual(got["entry_restack_frozen_setting_refused"], "unreadable")
         self.assertEqual(got["db_entry_created"], "2")
         self.assertEqual(got["db_entry_created_undelivered"], "1")
         # Only the entry point's own refusal line counts, not a line that merely says "refused".

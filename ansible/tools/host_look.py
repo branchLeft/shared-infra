@@ -3652,7 +3652,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             },
             # The restacks refused for changing a frozen setting (break-glass key, support identity,
             # tenant name): a count of the entry point's own refusal lines.
-            "entry_restack_frozen_setting_refused": _INT,
+            "entry_restack_frozen_setting_refused": _COUNT_OR_UNREADABLE,
             # The owner verb's result lines, one per line by position (the last 20), dated, each
             # with the fixed word that says why it failed or was refused (`none` when it was done).
             "entry_owner_lines": _INT,
@@ -6788,8 +6788,12 @@ def _entry_results(out: Out, raw: Raw) -> None:
             counts[(match[1], match[2])] += 1
     for (verb, result), count in counts.items():
         out.put(f"entry_verb_{verb}_{result}", count)
-    frozen = sum(1 for _, text in _journal_entries(raw) if _ENTRY_FROZEN_RESTACK.search(text))
-    out.put("entry_restack_frozen_setting_refused", frozen)
+    # A failed read says so: a count of 0 would read as a healthy host with no refusals.
+    if raw.code != 0:
+        out.put("entry_restack_frozen_setting_refused", "unreadable")
+    else:
+        frozen = sum(1 for _, text in _journal_entries(raw) if _ENTRY_FROZEN_RESTACK.search(text))
+        out.put("entry_restack_frozen_setting_refused", frozen)
     _owner_order(out, raw)
 
 
