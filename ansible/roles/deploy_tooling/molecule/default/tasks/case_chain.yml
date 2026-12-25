@@ -220,6 +220,23 @@
 - name: Reset the chains and run the program to repair
   ansible.builtin.include_tasks: reapply_policy.yml
 
+- name: Delete the mail range input drop from IPv4 INPUT
+  ansible.builtin.iptables:
+    chain: INPUT
+    source: 10.231.204.0/23
+    jump: DROP
+    state: absent
+
+- name: Read the chains back
+  ansible.builtin.include_tasks: expect_chain_failure.yml
+  vars:
+    expect_label: IPv4 mail range input drop deleted
+    chain_variant: standard
+    expect_msg: 'iptables INPUT: the mail range input drop is missing'
+
+- name: Reset the chains and run the program to repair
+  ansible.builtin.include_tasks: reapply_policy.yml
+
 # ----- A rule above Docker's jump to DOCKER-USER bypasses every drop -----
 
 - name: Put an accept for one address above Docker's jump to DOCKER-USER in FORWARD

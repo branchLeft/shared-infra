@@ -20,6 +20,8 @@ from typing import cast
 
 import jinja2
 from ansible.plugins.filter.core import FilterModule
+from ansible.plugins.filter.mathstuff import FilterModule as MathFilterModule
+from ansible.plugins.test.core import TestModule
 from ruamel.yaml import YAML
 
 ROLE = Path(__file__).resolve().parents[2]
@@ -28,12 +30,22 @@ UNIT = ROLE / "files" / "content-safety.service"
 ENV_TEMPLATE = ROLE / "templates" / "service.env.j2"
 CONFIG_TEMPLATE = ROLE / "templates" / "config.json.j2"
 IMAGE = "ghcr.io/branchleft/content-safety@sha256:" + "a" * 64
-HOST = {"id": "host-one", "kind": "demo", "endpoint": "https://host-one.example"}
+PIN = "b" * 64
+HOST = {
+    "id": "host-one",
+    "kind": "demo",
+    "endpoint": "https://host-one.example",
+    "pin": PIN,
+    "safety": {"near": True, "exact": True},
+}
 
-# The keys the service's own configuration reader accepts, from its src/config.ts. The service
-# refuses a key it does not know, so a rendered key outside these lists would keep it from starting.
+# The keys the service's own configuration reader accepts, from its src/config.ts on main. The
+# service refuses a key it does not know, so a rendered key outside these lists would keep it from
+# starting. pin and next_pin are not in that reader yet: the content-safety change that adds them
+# must be released before any host is listed (the list is empty by default).
 SERVICE_CONFIG_KEYS = {"arachnid", "channel", "cache", "audit", "shutdownGraceMs", "hosts"}
 SERVICE_HOST_KEYS = {"id", "kind", "safety", "endpoint"}
+SERVICE_HOST_KEYS_WITH_PIN = SERVICE_HOST_KEYS | {"pin"}
 ENV_NAMES = ["SAFETY_SERVICE_IMAGE", "SAFETY_SERVICE_USER"]
 ALLOWED_PREFIXES = (
     "/etc/branchleft/safety-service",
@@ -79,6 +91,8 @@ def render(text: str, variables: Mapping[str, object] | None = None) -> str:
     )
     # Ansible's own filters, so a template is judged by what it does on a host.
     environment.filters.update(FilterModule().filters())
+    environment.filters.update(MathFilterModule().filters())
+    environment.tests.update(TestModule().tests())
     for _ in range(5):
         merged = {key: _render_value(environment, value, merged) for key, value in merged.items()}
     return environment.from_string(text).render(**merged)
@@ -271,15 +285,29 @@ class RenderedFilesTests(unittest.TestCase):
         config = self.config()
         self.assertEqual(set(config), SERVICE_CONFIG_KEYS - {"shutdownGraceMs"})
         for host in cast("list[dict[str, object]]", config["hosts"]):
-            self.assertEqual(set(host), SERVICE_HOST_KEYS)
+            self.assertEqual(set(host), SERVICE_HOST_KEYS_WITH_PIN)
 
-    def test_every_host_is_asked_on_both_axes_and_the_origin_is_the_input(self) -> None:
-        config = self.config()
-        for host in cast("list[dict[str, object]]", config["hosts"]):
-            self.assertEqual(host["safety"], {"near": True, "exact": True})
+    def test_every_host_is_judged_by_the_flags_its_own_entry_declares(self) -> None:
+        config = self.config(
+            safety_service_hosts=[
+                HOST,
+                {**HOST, "id": "host-two", "safety": {"near": False, "exact": True}},
+            ]
+        )
+        hosts = cast("list[dict[str, object]]", config["hosts"])
+        self.assertEqual(hosts[0]["safety"], {"near": True, "exact": True})
+        self.assertEqual(hosts[1]["safety"], {"near": False, "exact": True})
         self.assertEqual(
             cast("dict[str, object]", config["arachnid"])["baseUrl"], "https://hash-source.example"
         )
+
+    def test_a_next_pin_is_carried_only_when_the_entry_sets_it(self) -> None:
+        without = cast("list[dict[str, object]]", self.config()["hosts"])
+        self.assertNotIn("next_pin", without[0])
+        with_next = self.config(safety_service_hosts=[{**HOST, "next_pin": "c" * 64}])
+        hosts = cast("list[dict[str, object]]", with_next["hosts"])
+        self.assertEqual(hosts[0]["next_pin"], "c" * 64)
+        self.assertEqual(hosts[0]["pin"], PIN)
 
     def test_the_configuration_names_the_files_and_holds_no_credential(self) -> None:
         config = self.config()
@@ -412,11 +440,119 @@ class InterfaceTests(unittest.TestCase):
         for bad in ("", "x" * 65, "a b", "a/b", "a\n", "a$b", "a'b"):
             self.assertIsNone(pattern.match(bad), bad)
 
-    def test_the_host_kinds_and_keys_are_the_services(self) -> None:
+    def test_a_pin_is_64_lower_case_hex_digits_and_nothing_else(self) -> None:
+        pattern = self.pattern("safety_service_pin_pattern")
+        for good in ("0" * 64, "a" * 64, "0123456789abcdef" * 4):
+            self.assertTrue(pattern.match(good), good)
+        for bad in (
+            "",
+            "A" * 64,
+            "a" * 63,
+            "a" * 65,
+            "g" * 64,
+            "a" * 64 + "\n",
+            "a" * 64 + " ",
+            "sha256:" + "a" * 64,
+        ):
+            self.assertIsNone(pattern.match(bad), bad)
+
+    def test_the_host_kinds_and_keys_are_the_services_plus_the_pin_and_safety(self) -> None:
         self.assertEqual(role_vars()["safety_service_host_kinds"], ["demo", "tenant"])
         self.assertEqual(
-            role_vars()["safety_service_host_keys"], sorted(SERVICE_HOST_KEYS - {"safety"})
+            role_vars()["safety_service_host_keys"], sorted(SERVICE_HOST_KEYS_WITH_PIN)
         )
+        self.assertEqual(role_vars()["safety_service_host_optional_keys"], ["next_pin"])
+        self.assertEqual(role_vars()["safety_service_host_safety_keys"], ["exact", "near"])
+
+
+def refused_by(entry: object) -> list[str]:
+    """Return the name of the first host-entry check that refuses one entry, or nothing.
+
+    The checks run in the order the tasks give, and the first one that refuses ends the play, as a
+    failed assert does on a host. Within a check, conditions stop at the first false one, so a
+    condition that would error on an entry an earlier one refused is never reached.
+    """
+    for task in tasks():
+        if module_of(task) != "assert" or task.get("loop") != "{{ safety_service_hosts }}":
+            continue
+        conditions = cast("list[str]", args_of(task)["that"])
+        held = all(render("{{ " + c + " }}", {"item": entry}) == "True" for c in conditions)
+        if not held:
+            return [str(task["name"])]
+    return []
+
+
+class HostEntryTests(unittest.TestCase):
+    """A host entry is refused by name before anything is written, for a pin or a flag it lacks."""
+
+    PIN_CHECK = "Refuse a host with no pin"
+    NEXT_PIN_CHECK = "Refuse a host whose next pin"
+    KEYS_CHECK = "Refuse a host with a key"
+    SHAPE_CHECK = "Refuse a host whose id"
+
+    def assert_refused_by(self, entry: object, check: str) -> None:
+        refused = refused_by(entry)
+        self.assertTrue(any(name.startswith(check) for name in refused), (entry, refused))
+
+    def test_an_entry_with_a_pin_and_both_flags_is_accepted(self) -> None:
+        self.assertEqual(refused_by(HOST), [])
+        self.assertEqual(refused_by({**HOST, "next_pin": "c" * 64}), [])
+
+    def test_an_entry_without_a_pin_is_refused_by_the_pin_check(self) -> None:
+        entry = {key: value for key, value in HOST.items() if key != "pin"}
+        self.assert_refused_by(entry, self.PIN_CHECK)
+
+    def test_the_pin_check_names_the_entry_by_its_number_and_never_the_value(self) -> None:
+        message = str(args_of(named(self.PIN_CHECK))["fail_msg"])
+        self.assertIn("entry {{ ansible_loop.index }}", message)
+        self.assertNotIn(PIN, message)
+
+    def test_a_pin_that_is_not_64_lower_case_hex_digits_is_refused(self) -> None:
+        for bad in ("A" * 64, "a" * 63, "a" * 65, "g" * 64, "", "a" * 64 + "\n", 1234, None):
+            with self.subTest(pin=bad):
+                self.assert_refused_by({**HOST, "pin": bad}, self.PIN_CHECK)
+
+    def test_next_pin_is_optional_and_when_set_has_the_pin_shape(self) -> None:
+        for bad in ("A" * 64, "a" * 63, "", None, 1234):
+            with self.subTest(next_pin=bad):
+                self.assert_refused_by({**HOST, "next_pin": bad}, self.NEXT_PIN_CHECK)
+
+    def test_a_key_the_service_does_not_read_is_refused(self) -> None:
+        self.assert_refused_by({**HOST, "extra": "x"}, self.KEYS_CHECK)
+
+    def test_a_required_key_missing_is_refused(self) -> None:
+        for key in ("endpoint", "id", "kind", "safety"):
+            with self.subTest(missing=key):
+                entry = {k: v for k, v in HOST.items() if k != key}
+                self.assert_refused_by(entry, self.KEYS_CHECK)
+
+    def test_safety_is_exactly_near_and_exact_and_both_booleans(self) -> None:
+        for bad in (
+            {"near": True},
+            {"exact": True},
+            {"near": True, "exact": True, "other": True},
+            {"near": "yes", "exact": True},
+            {"near": 1, "exact": True},
+            {"near": True, "exact": None},
+            "both",
+            None,
+        ):
+            with self.subTest(safety=bad):
+                self.assert_refused_by({**HOST, "safety": bad}, self.SHAPE_CHECK)
+
+    def test_each_combination_of_the_two_flags_is_accepted(self) -> None:
+        for near, exact in ((True, True), (False, True), (True, False), (False, False)):
+            with self.subTest(near=near, exact=exact):
+                entry = {**HOST, "safety": {"near": near, "exact": exact}}
+                self.assertEqual(refused_by(entry), [])
+
+    def test_the_entry_checks_run_before_anything_changes(self) -> None:
+        first_change = next(i for i, t in enumerate(tasks()) if module_of(t) in CHANGING_MODULES)
+        names = [str(t.get("name", "")) for t in tasks()]
+        for prefix in (self.PIN_CHECK, self.NEXT_PIN_CHECK, self.KEYS_CHECK, self.SHAPE_CHECK):
+            with self.subTest(check=prefix):
+                index = next(i for i, name in enumerate(names) if name.startswith(prefix))
+                self.assertLess(index, first_change)
 
 
 class TaskTests(unittest.TestCase):

@@ -173,3 +173,11 @@ scrape_configs:
     static_configs:
       - targets: ['raw.githubusercontent.com:443']
         labels: {host: github}
+
+  - job_name: tenant_image
+    scrape_interval: 2m
+    scheme: https
+    metrics_path: /branchLeft/ghost-platform/state/tenant-image/tenant-image.prom
+    static_configs:
+      - targets: ['raw.githubusercontent.com:443']
+        labels: {host: github}

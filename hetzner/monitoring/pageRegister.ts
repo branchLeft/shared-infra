@@ -26,16 +26,15 @@ export const PAGE_REGISTER: readonly PageRegisterEntry[] = [
   {
     id: 'tier2-safety-match',
     name: 'A tier-two safety match',
-    reason: 'A tier-two safety match is the class of finding the digest is too slow for -- LLD-7.',
+    reason:
+      'A tier-two safety match is the class of finding the digest is too slow for -- LLD-7. ' +
+      'The rule TierTwoSafetyMatch pages when a match has its reporting clock running for ' +
+      'more than 72000 seconds with no report recorded. A site writes that clock metric once ' +
+      'it runs an upload adapter version that has it.',
     alertName: 'TierTwoSafetyMatch',
     deliveryPath: 'alertmanager',
     dormant: false,
     tenantScoped: true,
-    ruleExemption:
-      'No producer exists yet: nothing raises TierTwoSafetyMatch today. The platform is ' +
-      'planned to raise it when a tier-two safety match is recorded, not through a ' +
-      'Prometheus rule, since nothing this stack scrapes measures one; the rendered ' +
-      'rules carry no rule for it.',
   },
   {
     id: 'tenant-failed-unsafe',

@@ -15,8 +15,7 @@
 #   4  the control: with another address on the second account's list the same connection goes
 #      through, so the refusal in phase 1 is the configuration's doing; then the list is put back
 #      and it is refused again
-#   5  the refusals: the second account named as the first stops the role before either account's
-#      file is touched; the module refuses the jump host's own address on the list, a host name,
+#   5  the refusals: the module refuses the jump host's own address on the list, a host name,
 #      and a loopback address, each with its own code, and accepts the control beside them
 #   6  the report, which names no account and describes both
 #   7  the role applied once more in check mode, then the log of every run read for a key body and
@@ -208,7 +207,6 @@
         paths: /etc/ssh
         patterns:
           - '*{{ scenario_jump_user }}*'
-          - '*{{ scenario_spool_user }}*'
         recurse: true
         hidden: true
         file_type: any
@@ -353,56 +351,10 @@
         attempt_target: '{{ scenario_listed }}:22'
         attempt_expect: refused
 
-    # Phase 5. A second account that is the first stops the role before either file is written:
-    # the first account's key file is the very bytes it was.
-    - name: Take the checksum of the first account's files
-      ansible.builtin.stat:
-        path: '{{ item }}'
-        checksum_algorithm: sha256
-      loop:
-        - /etc/ssh/authorized_keys.d/branchleft-jump
-        - /etc/ssh/sshd_config.d/40-branchleft-jump.conf
-        - /etc/ssh/authorized_keys.d/branchleft-jump-spool
-        - /etc/ssh/sshd_config.d/41-branchleft-jump-spool.conf
-      register: ci_jump_scenario_verify_before
-      no_log: true
-
-    - name: Apply the role with the second account named as the first, with a different list for each
-      block:
-        - name: Apply the role
-          ansible.builtin.include_tasks: tasks/apply_role.yml
-          vars:
-            apply_spool_user: '{{ scenario_jump_user }}'
-            apply_spool_destinations: ['{{ scenario_listed }}']
-        - name: Note that the role was not stopped
-          ansible.builtin.set_fact:
-            ci_jump_scenario_verify_forbidden: ''
-      rescue:
-        - name: Keep the refusal's own message
-          ansible.builtin.set_fact:
-            ci_jump_scenario_verify_forbidden: "{{ ansible_failed_task.name | default('') }}"
-
-    - name: Take the checksum of the files again
-      ansible.builtin.stat:
-        path: '{{ item }}'
-        checksum_algorithm: sha256
-      loop:
-        - /etc/ssh/authorized_keys.d/branchleft-jump
-        - /etc/ssh/sshd_config.d/40-branchleft-jump.conf
-        - /etc/ssh/authorized_keys.d/branchleft-jump-spool
-        - /etc/ssh/sshd_config.d/41-branchleft-jump-spool.conf
-      register: ci_jump_scenario_verify_after
-      no_log: true
-
-    - name: Assert the role stopped at the module's refusal and touched none of the four files
-      ansible.builtin.assert:
-        that:
-          - ci_jump_scenario_verify_forbidden == 'Stop if the module refused the spool account'
-          - >-
-            ci_jump_scenario_verify_before.results | map(attribute='stat') | map(attribute='checksum') | list
-            == ci_jump_scenario_verify_after.results | map(attribute='stat') | map(attribute='checksum') | list
-        quiet: true
-        fail_msg: The role did not refuse the second account named as the first, or it changed a file.
+    # Phase 5. The module refuses the jump host's own address on the list, a host name, and a
+    # loopback address, each with its own code. The second account's name is the role's constant,
+    # not an input, so the role cannot be told to name it as the first account: that refusal
+    # (E-USER-FORBIDDEN) is held by the module's unit tests, test_ci_jump_spool.py.
 
     - name: Read the public key the refusals use
       ansible.builtin.slurp:
@@ -488,14 +440,12 @@
           - "'PLAY RECAP' in before_verify"
           - "'branchleft.ci_jump : ' in before_verify"
           - scenario_jump_user not in before_verify
-          - scenario_spool_user not in before_verify
           - >-
             ci_jump_scenario_verify_pubs.results | map(attribute='content') | map('b64decode')
             | map('split', ' ') | map(attribute='1')
             | select('in', ci_jump_scenario_verify_log.content | b64decode) | list | length == 0
           - (role_segments | length) > 0
           - scenario_jump_user not in (role_segments | join('\n'))
-          - scenario_spool_user not in (role_segments | join('\n'))
         quiet: true
         fail_msg: The log is missing the canary, shows a key body, or shows an account (the name is not shown).
       vars:

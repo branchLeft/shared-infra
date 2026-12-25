@@ -74,6 +74,13 @@ INPUT_DELETIONS: Mapping[str, str] = {
     ),
     "spool bridge input drop": "-A INPUT -i br-mailspool -j DROP",
 }
+# IPv4 only: these two sit above the bridge pair, and the captured IPv6 INPUT has neither.
+MAIL_RANGE_DELETIONS: Mapping[str, str] = {
+    "mail range established accept": (
+        "-A INPUT -s 10.231.204.0/23 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT"
+    ),
+    "mail range input drop": "-A INPUT -s 10.231.204.0/23 -j DROP",
+}
 V6_DOCKER_USER_DELETIONS: Mapping[str, str] = {
     "spool bridge forward drop": "-A DOCKER-USER -i br-mailspool ! -o br-mailspool -j DROP",
 }
@@ -300,18 +307,18 @@ class PassingTests(unittest.TestCase):
 
     def test_the_standard_chain_passes(self) -> None:
         found = check(STANDARD)
-        # Five owned rules in IPv4 DOCKER-USER, two in each INPUT, one in IPv6 DOCKER-USER; the
-        # two foreign rules are Docker's own RETURN in each DOCKER-USER chain.
-        self.assertEqual((found.owned_rules, found.foreign_rules), (5 + 2 + 2 + 1, 2))
+        # Five owned rules in IPv4 DOCKER-USER, four in IPv4 INPUT, two in IPv6 INPUT, one in IPv6
+        # DOCKER-USER; the two foreign rules are Docker's own RETURN in each DOCKER-USER chain.
+        self.assertEqual((found.owned_rules, found.foreign_rules), (5 + 4 + 2 + 1, 2))
 
     def test_the_protected_chain_without_a_database_passes(self) -> None:
         found = check(PROTECTED)
-        self.assertEqual((found.owned_rules, found.foreign_rules), (10 + 2 + 2 + 1, 2))
+        self.assertEqual((found.owned_rules, found.foreign_rules), (10 + 4 + 2 + 1, 2))
 
     def test_a_host_with_no_ipv6_docker_user_chain_passes(self) -> None:
         no_chain = v6_listing(lambda lines: [line for line in lines if "DOCKER-USER" not in line])
         found = check(STANDARD, v6=no_chain)
-        self.assertEqual((found.owned_rules, found.foreign_rules), (5 + 2 + 2, 1))
+        self.assertEqual((found.owned_rules, found.foreign_rules), (5 + 4 + 2, 1))
 
 
 TENANT_DB_HOST = "10.20.1.200"
@@ -333,7 +340,7 @@ class TenantDatabaseHostTests(unittest.TestCase):
 
     def test_the_tenant_chain_passes_when_told_the_tenant_host(self) -> None:
         found = check(STANDARD, v4=tenant_listing(), db_host=TENANT_DB_HOST)
-        self.assertEqual((found.owned_rules, found.foreign_rules), (5 + 2 + 2 + 1, 2))
+        self.assertEqual((found.owned_rules, found.foreign_rules), (5 + 4 + 2 + 1, 2))
 
     def test_the_tenant_chain_is_refused_when_told_nothing(self) -> None:
         # Without the input the read-back expects the program's own literal, the production
@@ -421,7 +428,7 @@ class MissingRuleTests(unittest.TestCase):
             self.assert_red(label, str(caught.exception))
 
     def test_each_ipv4_input_rule(self) -> None:
-        for label, line in INPUT_DELETIONS.items():
+        for label, line in {**MAIL_RANGE_DELETIONS, **INPUT_DELETIONS}.items():
             with self.subTest(rule=label), self.assertRaises(chain.RuleMissingError) as caught:
                 check(STANDARD, v4=listing(STANDARD, without(line)))
             self.assert_red(label, str(caught.exception))
@@ -449,6 +456,72 @@ class MissingRuleTests(unittest.TestCase):
         message = str(caught.exception)
         self.assertIn("-d 169.254.169.254 -j DROP", message)
         self.assertNotIn("RETURN", message)
+
+
+class MailRangeTests(unittest.TestCase):
+    """The mail range's pair is owned and in order; nothing above it may pass a packet."""
+
+    ACCEPT_LINE = MAIL_RANGE_DELETIONS["mail range established accept"]
+    DROP_LINE = MAIL_RANGE_DELETIONS["mail range input drop"]
+
+    def test_the_iptables_input_policy_owns_the_mail_range_pair(self) -> None:
+        literals = chain.read_literals(PROGRAM.read_text(encoding="utf-8"))
+        (policy,) = [
+            one
+            for one in chain.policies(literals, STANDARD)
+            if (one.family, one.chain) == ("iptables", "INPUT")
+        ]
+        self.assertEqual(
+            [owned.label for owned in policy.owned],
+            [
+                "mail range established accept",
+                "mail range input drop",
+                "spool bridge established accept",
+                "spool bridge input drop",
+            ],
+        )
+
+    def test_the_pair_swapped_is_refused_as_misplaced(self) -> None:
+        def swapped(lines: list[str]) -> list[str]:
+            return [
+                self.DROP_LINE
+                if line == self.ACCEPT_LINE
+                else self.ACCEPT_LINE
+                if line == self.DROP_LINE
+                else line
+                for line in lines
+            ]
+
+        with self.assertRaises(chain.RuleMisplacedError) as caught:
+            check(STANDARD, v4=listing(STANDARD, swapped))
+        self.assertIn(
+            "the mail range established accept is in the wrong place", str(caught.exception)
+        )
+
+    def test_an_accept_from_elsewhere_above_the_range_drop_is_a_bypass(self) -> None:
+        text = listing(
+            STANDARD, inserted("-A INPUT -s 10.231.204.9/32 -j ACCEPT", before=self.DROP_LINE)
+        )
+        with self.assertRaises(chain.RuleBypassError):
+            check(STANDARD, v4=text)
+
+    def test_a_mail_range_that_is_not_a_network_clear_of_the_estate_is_refused(self) -> None:
+        text = PROGRAM.read_text(encoding="utf-8")
+        for value in (
+            "10.231.204.0",
+            "10.231.204.1/23",
+            "0.0.0.0/0",
+            "10.20.0.0/16",
+            "10.20.1.0/24",
+        ):
+            with self.subTest(value=value):
+                bad = text.replace(
+                    'DEFAULT_MAIL_RANGE = "10.231.204.0/23"', f'DEFAULT_MAIL_RANGE = "{value}"'
+                )
+                self.assertNotEqual(bad, text)
+                with self.assertRaises(chain.LiteralInvalidError) as caught:
+                    chain.read_literals(bad)
+                self.assertIn("MAIL_RANGE", str(caught.exception))
 
 
 class OrderTests(unittest.TestCase):
@@ -728,7 +801,7 @@ class ForwardChainTests(unittest.TestCase):
         )
         self.assertIn("-A FORWARD -j ACCEPT", accept)
         found = check(STANDARD, v6=accept)
-        self.assertEqual(found.owned_rules, 5 + 2 + 2)
+        self.assertEqual(found.owned_rules, 5 + 4 + 2)
 
 
 class ToolFailureTests(unittest.TestCase):
@@ -786,7 +859,11 @@ def summarise(
 
 def fresh(lines: list[str]) -> list[str]:
     """Return a listing as a host has it before the policy: no rule of the policy in it."""
-    owned = {*V4_STANDARD_DELETIONS.values(), *INPUT_DELETIONS.values()}
+    owned = {
+        *V4_STANDARD_DELETIONS.values(),
+        *INPUT_DELETIONS.values(),
+        *MAIL_RANGE_DELETIONS.values(),
+    }
     return [line for line in lines if line not in owned]
 
 
@@ -1067,7 +1144,7 @@ class SummaryTests(unittest.TestCase):
         runner = runner_for(listing(STANDARD))
         expected = {
             "msg": "the firewall chains carry the policy",
-            "owned_rules": 5 + 2 + 2 + 1,
+            "owned_rules": 5 + 4 + 2 + 1,
             "foreign_rules": 2,
         }
         self.assertEqual(chain.run(values, runner), expected)

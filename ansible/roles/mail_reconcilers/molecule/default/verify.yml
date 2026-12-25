@@ -33,8 +33,95 @@
         Account:
           a1: { id: a1, name: info, domainId: d1 }
           a2: { id: a2, name: blog, domainId: d1 }
+      # The collector's new version refuses unless the sites domain, its key and the shipped
+      # signing rule are already held; the rule is Stalwart's shipped default expression.
       collector:
-        Domain: { d2: { id: d2, name: trypublicpress.co.uk } }
+        Domain:
+          d2: { id: d2, name: trypublicpress.co.uk }
+          d4: { id: d4, name: sites.publicpress.co.uk, dkimManagement: { '@type': Manual } }
+        DkimSignature:
+          k4:
+            {
+              id: k4,
+              '@type': Dkim1RsaSha256,
+              domainId: d4,
+              selector: bl,
+              stage: active,
+              publicKey: THROWAWAYPUBLICHALF0123456789abcdefABCDEF,
+            }
+        SenderAuth:
+          singleton:
+            id: singleton
+            dkimSignDomain:
+              {
+                match:
+                  {
+                    '0':
+                      {
+                        if: 'is_local_domain(sender_domain) && !is_empty(authenticated_as)',
+                        then: sender_domain,
+                      },
+                  },
+                else: 'false',
+              }
+      # The delivery report mailboxes: the two return-path domains, and the outcomes accounts a case holds.
+      return_path:
+        Domain:
+          d2: { id: d2, name: trypublicpress.co.uk }
+          d3: { id: d3, name: sites.publicpress.co.uk, dkimManagement: { '@type': Manual } }
+      return_path_one_domain:
+        Domain:
+          d2: { id: d2, name: trypublicpress.co.uk }
+      return_path_one_made:
+        Domain:
+          d2: { id: d2, name: trypublicpress.co.uk }
+          d3: { id: d3, name: sites.publicpress.co.uk, dkimManagement: { '@type': Manual } }
+        Account:
+          a5:
+            {
+              id: a5,
+              name: outcomes,
+              domainId: d2,
+              quotas: { maxDiskQuota: 209715200, maxEmails: 20000 },
+            }
+      return_path_both_made:
+        Domain:
+          d2: { id: d2, name: trypublicpress.co.uk }
+          d3: { id: d3, name: sites.publicpress.co.uk, dkimManagement: { '@type': Manual } }
+        Account:
+          a5:
+            {
+              id: a5,
+              name: outcomes,
+              domainId: d2,
+              quotas: { maxDiskQuota: 209715200, maxEmails: 20000 },
+            }
+          a6:
+            {
+              id: a6,
+              name: outcomes,
+              domainId: d3,
+              quotas: { maxDiskQuota: 209715200, maxEmails: 20000 },
+            }
+      return_path_no_quota:
+        Domain:
+          d2: { id: d2, name: trypublicpress.co.uk }
+          d3: { id: d3, name: sites.publicpress.co.uk, dkimManagement: { '@type': Manual } }
+        Account:
+          a5: { id: a5, name: outcomes, domainId: d2 }
+      sites:
+        Domain:
+          { d3: { id: d3, name: sites.publicpress.co.uk, dkimManagement: { '@type': Manual } } }
+        DkimSignature:
+          k3:
+            {
+              id: k3,
+              '@type': Dkim1RsaSha256,
+              domainId: d3,
+              selector: bl,
+              stage: active,
+              publicKey: '{{ verify_sites_public }}',
+            }
     verify_labels:
       website: info-website-submission
       blog: blog-ghost-smtp
@@ -50,6 +137,24 @@
       file_list: 'REFUSED: mail_reconcilers_credential_files is not the role'
       bootstrap: 'REFUSED: Stalwart is in bootstrap mode, so configure would finish the bootstrap'
       untold: 'REFUSED: whether Stalwart is in bootstrap mode could not be told'
+      sites_refused: 'REFUSED: the sites_key program did not answer'
+      unreachable: 'provision_sending_domain: could not reach the Stalwart API'
+    # The sites_key key the stand-in answers with, and the one line a run prints for it.
+    verify_sites_public_0: MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyHE2D0GDrHJ/7lX0qIhpjijWRDQW8KCpGCIRzxXcv8UGaXl3YGS6fC0wSa/QZIm+FohDlPyoDUdk
+    verify_sites_public_1: PCq5TQ+cMa0iikQXgwZ0CVDn1mS1x5dc7ESc09HqvLLG1fiRqiqsVtg+R9hKP1kwK72yUpu6s+OzP1yNy7F0dXpfStCpkXEI/MTGpRRcpUeVpZqAcVq4w5s+
+    verify_sites_public_2: 0v+YaRRoKQBJdIFnvApVoEytxTlMkZ1P86v5t5HQVbt4guX4WqT4UX1fLSnVkITS/vkIGhbmkifTsxqOUFjp4Fi3z5yIUgPqpD7ESTRZ6QYPXnx6mHl4/0JF
+    verify_sites_public_3: 0OASHIvtRkeTj1da50MM3av9gwIDAQAB
+    verify_sites_public: '{{ verify_sites_public_0 }}{{ verify_sites_public_1 }}{{ verify_sites_public_2 }}{{ verify_sites_public_3 }}'
+    verify_sites_ssh_0: 'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQDIcTYPQYOscn/uVfSoiGmOKNZENBbwoKkYIhHPFdy/xQZpeXdgZLp8LTBJr9Bkib4WiEOU/KgNR2Q8KrlN'
+    verify_sites_ssh_1: 'D5wxrSKKRBeDBnQJUOfWZLXHl1zsRJzT0eq8ssbV+JGqKqxW2D5H2Eo/WTArvbJSm7qz47M/XI3LsXR1el9K0KmRcQj8xMalFFylR5WlmoBxWrjDmz7S/5hp'
+    verify_sites_ssh_2: 'FGgpAEl0gWe8ClWgTK3FOUyRnU/zq/m3kdBVu3iC5fhapPhRfV8tKdWQhNL++QgaFuaSJ9OzGo5QWOngWLfPnIhSA+qkPsRJNFnpBg9efHqYeXj/QkXQ4BIc'
+    verify_sites_ssh_3: 'i+1GR5OPV1rnQwzdq/2D'
+    verify_sites_ssh: '{{ verify_sites_ssh_0 }}{{ verify_sites_ssh_1 }}{{ verify_sites_ssh_2 }}{{ verify_sites_ssh_3 }}'
+    verify_sites_value: 'v=DKIM1; k=rsa; h=sha256; p={{ verify_sites_public }}'
+    # The whole line, as a run's JSON output shows it: two quoted strings, each quote with its backslash.
+    verify_sites_line: >-
+      bl._domainkey.sites.publicpress.co.uk. 3600 IN TXT {{ (verify_sites_value[:255] | to_json | to_json)[1:-1] }} {{
+      (verify_sites_value[255:] | to_json | to_json)[1:-1] }}
     # Cases: tag (or tags), the step and credential sent with -e, and what to expect.
     verify_guard_cases:
       - { name: no confirmation, tag: collector, text: tripwire }
@@ -312,6 +417,796 @@
             quiet: true
             fail_msg: The real run did not store the scope once, restart once and create one credential after the dry run.
 
+    # 6b. The sites_key switch, through a plain apply. Both switches off makes nothing; on
+    # makes the one domain and key and prints the one DNS line; a second run changes nothing;
+    # check mode calls nothing; a failing API refuses and leaves what was there; a step
+    # request runs none of it; the private key sent is in no output and no log.
+    - name: The sites_key switch
+      when: verify_sections | length == 0 or 'sites' in verify_sections
+      block:
+        - name: Reset with no domain, and run a plain apply with both switches off
+          ansible.builtin.include_tasks: tasks/reset.yml
+          vars:
+            reset_files: '{{ verify_file_sets.admin }}'
+            reset_state: '{{ verify_states.none }}'
+
+        - name: Run a plain apply with both switches off
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: both switches off
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: false,
+                mail_reconcilers_collector_enabled: false,
+              }
+
+        - name: Read the stand-in's calls
+          ansible.builtin.include_tasks: tasks/calls.yml
+
+        - name: Assert both switches off finished clean, made no call and printed no DNS line
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - mail_reconcilers_verify_calls | length == 0
+              - "'DNS LINE TO PUBLISH' not in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)"
+            quiet: true
+            fail_msg: With both switches off a plain apply did not finish clean, made a call, or printed a DNS line.
+
+        - name: Reset with no domain, and run a plain apply with sites_key on
+          ansible.builtin.include_tasks: tasks/reset.yml
+          vars:
+            reset_files: '{{ verify_file_sets.admin }}'
+            reset_state: '{{ verify_states.none }}'
+
+        - name: Run a plain apply with sites_key on
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: sites_key on, no domain
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: true,
+                mail_reconcilers_collector_enabled: false,
+              }
+
+        - name: Read the stand-in's calls
+          ansible.builtin.include_tasks: tasks/calls.yml
+
+        - name: Keep the first run's output and calls, the state it left, and the private key it sent
+          ansible.builtin.set_fact:
+            mail_reconcilers_verify_sites_first_out: '{{ mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr }}'
+            mail_reconcilers_verify_sites_first_calls: '{{ mail_reconcilers_verify_calls }}'
+          no_log: true
+
+        - name: Look at the state the first run left
+          ansible.builtin.slurp:
+            src: /var/tmp/stand-in/state.json
+          register: mail_reconcilers_verify_sites_state
+
+        - name: Look at the private key the stand-in was sent
+          ansible.builtin.slurp:
+            src: /var/tmp/stand-in/sent-key
+          register: mail_reconcilers_verify_sites_sent
+          no_log: true
+
+        - name: Hold one line of that private key as a needle
+          ansible.builtin.set_fact:
+            mail_reconcilers_verify_sites_needle: '{{ (mail_reconcilers_verify_sites_sent.content | ansible.builtin.b64decode).splitlines()[5] }}'
+          no_log: true
+
+        - name: Assert the first run made one domain and one key, and printed the one DNS line
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - "mail_reconcilers_verify_sites_first_out is search('DNS LINE TO PUBLISH: ')"
+              - "mail_reconcilers_verify_sites_first_out | regex_findall('DNS LINE TO PUBLISH: ') | length == 1"
+              - verify_sites_line in mail_reconcilers_verify_sites_first_out
+              - mail_reconcilers_verify_sites_first_calls | map(attribute='jmap') | select('search', '/set$') | list == ['x:Domain/set', 'x:DkimSignature/set']
+              - >-
+                (mail_reconcilers_verify_sites_state.content | ansible.builtin.b64decode | from_json).Domain.values() | selectattr('name', 'eq',
+                'sites.publicpress.co.uk') | list | length == 1
+              - (mail_reconcilers_verify_sites_state.content | ansible.builtin.b64decode | from_json).DkimSignature | length == 1
+            quiet: true
+            fail_msg: The first sites_key run did not make one domain and one key, or did not print the one DNS line.
+          no_log: true
+
+        - name: Assert the private key the program sent is in no output of the run
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_sites_needle not in mail_reconcilers_verify_sites_first_out
+            quiet: true
+            fail_msg: The private key the program sent appeared in the output of the run.
+          no_log: true
+
+        - name: Write the private key's needle to a file on the controller
+          ansible.builtin.copy:
+            content: "{{ mail_reconcilers_verify_sites_needle }}\n"
+            dest: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/sites_needle.txt"
+            mode: '0600'
+          delegate_to: localhost
+          no_log: true
+
+        - name: Search the controller's log of every run for the private key's needle
+          ansible.builtin.command:
+            argv:
+              - grep
+              - -c
+              - -F
+              - -f
+              - "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/sites_needle.txt"
+              - "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/ansible.log"
+          delegate_to: localhost
+          register: mail_reconcilers_verify_sites_log
+          changed_when: false
+          failed_when: mail_reconcilers_verify_sites_log.rc not in [0, 1]
+          no_log: true
+
+        - name: Assert no line of the log holds the private key
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_sites_log.rc == 1
+            quiet: true
+            fail_msg: The private key the program sent is in the log of the run.
+          no_log: true
+
+        - name: Run the plain apply with sites_key on again, with no reset
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: sites_key on, second run
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: true,
+                mail_reconcilers_collector_enabled: false,
+              }
+
+        - name: Read the stand-in's calls, which now include the second run's
+          ansible.builtin.include_tasks: tasks/calls.yml
+
+        - name: Assert the second run changed nothing, wrote nothing and printed the same DNS line
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - "'changed=0' in mail_reconcilers_verify_plain.stdout"
+              - "'failed=0' in mail_reconcilers_verify_plain.stdout"
+              - "(mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr) | regex_findall('DNS LINE TO PUBLISH: ') | length == 1"
+              - verify_sites_line in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)
+              - mail_reconcilers_verify_calls | length == (mail_reconcilers_verify_sites_first_calls | length) + 2
+              - mail_reconcilers_verify_calls | map(attribute='jmap') | select('search', '/set$') | list | length == 2
+            quiet: true
+            fail_msg: The second sites_key run changed something, wrote, or did not print the same DNS line.
+
+        - name: Reset with the sites domain and its key present, and run a plain check-mode apply
+          ansible.builtin.include_tasks: tasks/reset.yml
+          vars:
+            reset_files: '{{ verify_file_sets.admin }}'
+            reset_state: '{{ verify_states.sites }}'
+
+        - name: Run a plain check-mode apply with the key present
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: sites_key on in check mode, key present
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: true,
+                mail_reconcilers_collector_enabled: false,
+              }
+            plain_check: true
+
+        - name: Read the stand-in's calls
+          ansible.builtin.include_tasks: tasks/calls.yml
+
+        - name: Assert the plan with the key present only read, showed the DNS line, and changed nothing
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - mail_reconcilers_verify_calls | length == 2
+              - mail_reconcilers_verify_calls | map(attribute='jmap') | select('search', '/set$') | list | length == 0
+              - "(mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr) | regex_findall('DNS LINE TO PUBLISH: ') | length == 1"
+              - verify_sites_line in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)
+              - "'changed=0' in mail_reconcilers_verify_plain.stdout"
+              # A skipped task still prints its name, so only a change under either name counts.
+              - >-
+                (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)
+                is not search('(?m)^TASK \\[(?:\\S+ : )?The sites signing key [^\n]*\\] \\*+$\n' ~ '(?:(?!TASK )[^\n]*\n)*?changed: \\[')
+            quiet: true
+            fail_msg: The plan with the key present made a write, showed no DNS line, or reported a change.
+
+        - name: Reset with no domain, and run a plain check-mode apply with the key absent
+          ansible.builtin.include_tasks: tasks/reset.yml
+          vars:
+            reset_files: '{{ verify_file_sets.admin }}'
+            reset_state: '{{ verify_states.none }}'
+
+        - name: Run a plain check-mode apply with the key absent
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: sites_key on in check mode, key absent
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: true,
+                mail_reconcilers_collector_enabled: false,
+              }
+            plain_check: true
+
+        - name: Read the stand-in's calls
+          ansible.builtin.include_tasks: tasks/calls.yml
+
+        - name: Look at the state after the plan with the key absent
+          ansible.builtin.slurp:
+            src: /var/tmp/stand-in/state.json
+          register: mail_reconcilers_verify_check_state
+
+        - name: Assert the plan with the key absent only read, left the state empty, and reported a change
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - mail_reconcilers_verify_calls | length == 2
+              - mail_reconcilers_verify_calls | map(attribute='jmap') | select('search', '/set$') | list | length == 0
+              # A read leaves the stand-in an empty list of that kind, so what counts is that no list holds anything.
+              - (mail_reconcilers_verify_check_state.content | ansible.builtin.b64decode | from_json).values() | select | list | length == 0
+              - "'DNS LINE TO PUBLISH' not in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)"
+              - "'sites_key: a real run would make' in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)"
+              - "'changed=0' not in mail_reconcilers_verify_plain.stdout"
+              - >-
+                (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)
+                is search('(?m)^TASK \\[(?:\\S+ : )?The sites signing key is not made yet\\] \\*+$\n' ~ '(?:(?!TASK )[^\n]*\n)*?changed: \\[')
+            quiet: true
+            fail_msg: The plan with the key absent wrote, printed a DNS line, said nothing a real run would make, or reported no change.
+
+        - name: Reset with no domain, and make the stand-in answer every request with a 500
+          ansible.builtin.include_tasks: tasks/reset.yml
+          vars:
+            reset_files: '{{ verify_file_sets.admin }}'
+            reset_state: '{{ verify_states.none }}'
+
+        - name: Make the stand-in answer every request with a 500 for the plan
+          ansible.builtin.copy:
+            content: 'unavailable'
+            dest: /var/tmp/stand-in/fail
+            owner: root
+            group: root
+            mode: '0644'
+
+        - name: Run a plain check-mode apply while the API fails
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: sites_key plan while the API fails
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: true,
+                mail_reconcilers_collector_enabled: false,
+              }
+            plain_check: true
+
+        - name: Read the stand-in's calls
+          ansible.builtin.include_tasks: tasks/calls.yml
+
+        - name: Look for a call to docker
+          ansible.builtin.stat:
+            path: /var/tmp/stand-in/docker.calls
+          register: mail_reconcilers_verify_plan_docker
+
+        - name: Assert the plan does not fail when the API is not reached, shows the line, and writes nothing
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - verify_texts.unreachable in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)
+              - mail_reconcilers_verify_calls | length == 1
+              - mail_reconcilers_verify_calls[0].jmap == 'x:Domain/get'
+              - not mail_reconcilers_verify_plan_docker.stat.exists
+              - >-
+                (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)
+                is search('(?m)^TASK \\[(?:\\S+ : )?The sites signing key could not be read\\] \\*+$\n' ~ '(?:(?!TASK )[^\n]*\n)*?changed: \\[')
+              - "'changed=0' not in mail_reconcilers_verify_plain.stdout"
+            quiet: true
+            fail_msg: A plan whose API was not reached failed, wrote, called docker, did not show the program's line, or read as clean.
+
+        - name: Reset with the sites domain and its key present, and make the stand-in refuse every request
+          ansible.builtin.include_tasks: tasks/reset.yml
+          vars:
+            reset_files: '{{ verify_file_sets.admin }}'
+            reset_state: '{{ verify_states.sites }}'
+
+        - name: Make the stand-in answer every request with a 500
+          ansible.builtin.copy:
+            content: 'unavailable'
+            dest: /var/tmp/stand-in/fail
+            owner: root
+            group: root
+            mode: '0644'
+
+        - name: Run a plain apply with sites_key on while the API fails
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: sites_key on while the API fails
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: true,
+                mail_reconcilers_collector_enabled: false,
+              }
+
+        - name: Read the stand-in's calls
+          ansible.builtin.include_tasks: tasks/calls.yml
+
+        - name: Look for a call to docker
+          ansible.builtin.stat:
+            path: /var/tmp/stand-in/docker.calls
+          register: mail_reconcilers_verify_sites_docker
+
+        - name: Look at the state the failing run left
+          ansible.builtin.slurp:
+            src: /var/tmp/stand-in/state.json
+          register: mail_reconcilers_verify_fail_state
+
+        - name: Assert a failing API refused at the read, wrote nothing, and left the domain and key
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc != 0
+              - verify_texts.sites_refused in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)
+              - verify_texts.unreachable in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)
+              - mail_reconcilers_verify_calls | length == 1
+              - mail_reconcilers_verify_calls[0].jmap == 'x:Domain/get'
+              - not mail_reconcilers_verify_sites_docker.stat.exists
+              - (mail_reconcilers_verify_fail_state.content | ansible.builtin.b64decode | from_json) == verify_states.sites
+            quiet: true
+            fail_msg: A failing API did not refuse at the read, or wrote, called docker, or changed the domain and key.
+
+        - name: Reset with no domain, the API answering, before the step request
+          ansible.builtin.include_tasks: tasks/reset.yml
+          vars:
+            reset_files: '{{ verify_file_sets.admin }}'
+            reset_state: '{{ verify_states.none }}'
+
+        - name: Request a step with sites_key on, so the switch must run nothing
+          ansible.builtin.include_tasks: tasks/ask.yml
+          vars:
+            ask_name: the collector step with sites_key on
+            ask_tags: mail_reconcilers_collector
+            ask_extra:
+              { mail_reconcilers_step: collector, mail_reconcilers_sites_key_enabled: true }
+
+        - name: Read the stand-in's calls
+          ansible.builtin.include_tasks: tasks/calls.yml
+
+        - name: Assert the step request ran no sites_key call and printed no DNS line
+          ansible.builtin.assert:
+            that:
+              - "'DNS LINE TO PUBLISH' not in (mail_reconcilers_verify_ask.stdout ~ mail_reconcilers_verify_ask.stderr)"
+              - mail_reconcilers_verify_calls | map(attribute='jmap') | select('search', 'Domain/set|DkimSignature/set') | list | length == 0
+            quiet: true
+            fail_msg: A step request ran the sites_key switch.
+
+        # Collector on twice: the second run reports nothing changed.
+        - name: Reset with the collector's domain, sites domain and signing rule present
+          ansible.builtin.include_tasks: tasks/reset.yml
+          vars:
+            reset_files: '{{ verify_file_sets.admin }}'
+            reset_state: '{{ verify_states.collector }}'
+
+        - name: Run a plain apply with the collector switch on
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: collector on, first run
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: false,
+                mail_reconcilers_collector_enabled: true,
+              }
+
+        - name: Run a plain apply with the collector switch on, again
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: collector on, second run
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: false,
+                mail_reconcilers_collector_enabled: true,
+              }
+
+        - name: Assert the collector's second run finished clean and changed nothing
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - "'changed=0' in mail_reconcilers_verify_plain.stdout"
+              - "'failed=0' in mail_reconcilers_verify_plain.stdout"
+            quiet: true
+            fail_msg: The collector switch's second run did not finish clean with nothing changed.
+
+        - name: Look for the restart-owed marker the collector leaves only when a restart failed
+          ansible.builtin.stat:
+            path: /root/.stalwart-collector-restart-owed
+          register: mail_reconcilers_verify_owed
+
+        - name: Assert a good collector run left no restart owed
+          ansible.builtin.assert:
+            that:
+              - not mail_reconcilers_verify_owed.stat.exists
+            quiet: true
+            fail_msg: A good collector run left the restart-owed marker behind.
+
+        # Last in the block: the placed program is changed on purpose, so nothing after it may run it.
+        - name: Reset with the key present, for a placed program altered by one byte
+          ansible.builtin.include_tasks: tasks/reset.yml
+          vars:
+            reset_files: '{{ verify_file_sets.admin }}'
+            reset_state: '{{ verify_states.sites }}'
+
+        - name: Alter the placed sites program by one line, which is more than one byte
+          ansible.builtin.lineinfile:
+            path: '{{ verify_dir }}/provision_sending_domain.py'
+            line: '# altered for a test'
+            insertafter: EOF
+
+        - name: Run a plain check-mode apply with the altered program
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: sites_key plan with an altered program
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: true,
+                mail_reconcilers_collector_enabled: false,
+              }
+            plain_check: true
+
+        - name: Read the stand-in's calls
+          ansible.builtin.include_tasks: tasks/calls.yml
+
+        - name: Assert the plan did not read mx1 with an altered program
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - mail_reconcilers_verify_calls | length == 0
+              - >-
+                'sites_key: not read, because the program or the credential file is not in place yet' in (mail_reconcilers_verify_plain.stdout ~
+                mail_reconcilers_verify_plain.stderr)
+              - >-
+                (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)
+                is search('(?m)^TASK \\[(?:\\S+ : )?The sites signing key could not be read\\] \\*+$\n' ~ '(?:(?!TASK )[^\n]*\n)*?changed: \\[')
+              - "'changed=0' not in mail_reconcilers_verify_plain.stdout"
+            quiet: true
+            fail_msg: A plan read mx1 with a program that is not the repository's, did not say it did not read, or read as clean.
+
+    # 6d. The delivery report mailboxes: an outcomes account is made only where its domain is present and the
+    # account is absent, with the quota; a second run reads and writes nothing; a plan names what a run
+    # would make, under a fixed name, and writes nothing. Each new password is a needle for the output and the log.
+    - name: The delivery report mailboxes switch
+      when: verify_sections | length == 0 or 'return_path' in verify_sections
+      block:
+        - name: Reset with both domains and no outcomes account, and run a plain apply with the switch on
+          ansible.builtin.include_tasks: tasks/reset.yml
+          vars:
+            reset_files: '{{ verify_file_sets.admin }}'
+            reset_state: '{{ verify_states.return_path }}'
+
+        - name: Run a plain apply with the delivery report switch on
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: delivery report, both domains, none made
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: false,
+                mail_reconcilers_collector_enabled: false,
+                mail_reconcilers_return_path_enabled: true,
+              }
+
+        - name: Read the stand-in's calls
+          ansible.builtin.include_tasks: tasks/calls.yml
+
+        - name: Look at the stand-in's state, the credential file and its mode after the run
+          ansible.builtin.slurp:
+            src: '{{ item }}'
+          loop:
+            - /var/tmp/stand-in/state.json
+            - '{{ verify_mailbox }}'
+          register: mail_reconcilers_verify_rp_slurp
+          no_log: true
+
+        - name: Look at the mode of the credential file
+          ansible.builtin.stat:
+            path: '{{ verify_mailbox }}'
+            get_checksum: false
+          register: mail_reconcilers_verify_rp_stat
+
+        - name: Hold the state, the credential lines and their new passwords as needles
+          ansible.builtin.set_fact:
+            mail_reconcilers_verify_rp_state: >-
+              {{ mail_reconcilers_verify_rp_slurp.results[0].content | ansible.builtin.b64decode | from_json }}
+            mail_reconcilers_verify_rp_lines: >-
+              {{ (mail_reconcilers_verify_rp_slurp.results[1].content | ansible.builtin.b64decode | trim).splitlines() }}
+            mail_reconcilers_verify_rp_needles: >-
+              {{ (mail_reconcilers_verify_rp_slurp.results[1].content | ansible.builtin.b64decode | trim).splitlines()
+                 | map("regex_replace", "^[^:]*:", "") | list }}
+          no_log: true
+
+        - name: Assert both mailboxes were made, one on each domain with the quota, and no other call was made
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - >-
+                mail_reconcilers_verify_calls | map(attribute='jmap') | list
+                == ['x:Domain/get', 'x:Account/get', 'x:Account/set', 'x:Domain/get', 'x:Account/get', 'x:Account/set']
+              - >-
+                mail_reconcilers_verify_rp_state.Account.values() | selectattr('name', 'eq', 'outcomes')
+                | map(attribute='domainId') | sort | list == ['d2', 'd3']
+              - >-
+                mail_reconcilers_verify_rp_state.Account.values() | selectattr('name', 'eq', 'outcomes')
+                | map(attribute='quotas') | unique | list == [{'maxDiskQuota': 209715200, 'maxEmails': 20000}]
+              - mail_reconcilers_verify_rp_lines | length == 2
+              - >-
+                mail_reconcilers_verify_rp_lines | map('regex_replace', ':.*$', '') | sort | list
+                == ['outcomes@sites.publicpress.co.uk', 'outcomes@trypublicpress.co.uk']
+              - mail_reconcilers_verify_rp_stat.stat.mode == '0600'
+              - mail_reconcilers_verify_rp_stat.stat.pw_name == 'root'
+            quiet: true
+            fail_msg: The delivery report mailboxes were not made one per domain with the quota, or another call or credential line was made.
+          no_log: true
+
+        - name: Assert no new password is in the output of that run
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_rp_needles | length == 2
+              - >-
+                mail_reconcilers_verify_rp_needles
+                | select('in', mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr) | list | length == 0
+            quiet: true
+            fail_msg: A new delivery report password is in the output of the run, so a task that handles it is missing no_log.
+          no_log: true
+
+        - name: Keep the new passwords for the log search at the end
+          ansible.builtin.set_fact:
+            mail_reconcilers_verify_rp_all: '{{ (mail_reconcilers_verify_rp_all | default([])) + mail_reconcilers_verify_rp_needles }}'
+          no_log: true
+
+        - name: Run the plain apply with the switch on again, with no reset
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: delivery report, second run
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: false,
+                mail_reconcilers_collector_enabled: false,
+                mail_reconcilers_return_path_enabled: true,
+              }
+
+        - name: Read the stand-in's calls, which now include the second run's
+          ansible.builtin.include_tasks: tasks/calls.yml
+
+        - name: Assert the second run changed nothing and only read the two domains and their accounts
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - "'changed=0' in mail_reconcilers_verify_plain.stdout"
+              - mail_reconcilers_verify_calls[6:] | map(attribute='jmap') | list == ['x:Domain/get', 'x:Account/get', 'x:Domain/get', 'x:Account/get']
+            quiet: true
+            fail_msg: The second delivery report run reported a change, or made a call that is not a read.
+
+        - name: Reset with the trypublicpress domain only, and run a plain apply with the switch on
+          ansible.builtin.include_tasks: tasks/reset.yml
+          vars:
+            reset_files: '{{ verify_file_sets.admin }}'
+            reset_state: '{{ verify_states.return_path_one_domain }}'
+
+        - name: Run a plain apply with the delivery report switch on, the sites domain absent
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: delivery report, sites domain absent
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: false,
+                mail_reconcilers_collector_enabled: false,
+                mail_reconcilers_return_path_enabled: true,
+              }
+
+        - name: Read the stand-in's calls
+          ansible.builtin.include_tasks: tasks/calls.yml
+
+        - name: Assert the trypublicpress mailbox was made, the sites one was named absent, and no call was made for the sites domain
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - "'domain-absent' in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)"
+              - mail_reconcilers_verify_calls | map(attribute='jmap') | list == ['x:Domain/get', 'x:Account/get', 'x:Account/set', 'x:Domain/get']
+            quiet: true
+            fail_msg: With the sites domain absent the delivery report run did not name it absent, or made a call for it.
+
+        - name: Reset with the trypublicpress domain only, and both switches on, so the sites key makes the sites domain first
+          ansible.builtin.include_tasks: tasks/reset.yml
+          vars:
+            reset_files: '{{ verify_file_sets.admin }}'
+            reset_state: '{{ verify_states.return_path_one_domain }}'
+
+        - name: Run one plain apply with the sites key and the delivery report both on
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: sites key and delivery report on, sites domain absent
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: true,
+                mail_reconcilers_collector_enabled: false,
+                mail_reconcilers_return_path_enabled: true,
+              }
+
+        - name: Read the stand-in's calls
+          ansible.builtin.include_tasks: tasks/calls.yml
+
+        - name: Look at the stand-in's state and the credential file after that one run
+          ansible.builtin.slurp:
+            src: '{{ item }}'
+          loop:
+            - /var/tmp/stand-in/state.json
+            - '{{ verify_mailbox }}'
+          register: mail_reconcilers_verify_both_slurp
+          no_log: true
+
+        - name: Hold the new passwords of that run as needles
+          ansible.builtin.set_fact:
+            mail_reconcilers_verify_both_state: '{{ mail_reconcilers_verify_both_slurp.results[0].content | ansible.builtin.b64decode | from_json }}'
+            mail_reconcilers_verify_both_needles: >-
+              {{ (mail_reconcilers_verify_both_slurp.results[1].content | ansible.builtin.b64decode | trim).splitlines()
+                 | map("regex_replace", "^[^:]*:", "") | list }}
+          no_log: true
+
+        - name: Assert one run made the sites domain, its key, and both outcomes accounts
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - mail_reconcilers_verify_both_state.Domain.values() | selectattr('name', 'eq', 'sites.publicpress.co.uk') | list | length == 1
+              - mail_reconcilers_verify_both_state.DkimSignature | length == 1
+              - mail_reconcilers_verify_both_state.Account.values() | selectattr('name', 'eq', 'outcomes') | list | length == 2
+              - mail_reconcilers_verify_both_needles | length == 2
+              - >-
+                mail_reconcilers_verify_both_needles
+                | select('in', mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr) | list | length == 0
+            quiet: true
+            fail_msg: One run with both switches on did not make the sites domain, its key and both outcomes accounts, or printed a new password.
+          no_log: true
+
+        - name: Keep the passwords of that run for the log search at the end
+          ansible.builtin.set_fact:
+            mail_reconcilers_verify_rp_all: '{{ (mail_reconcilers_verify_rp_all | default([])) + mail_reconcilers_verify_both_needles }}'
+          no_log: true
+
+        - name: Reset with both outcomes accounts made, and run a plan with the switch on
+          ansible.builtin.include_tasks: tasks/reset.yml
+          vars:
+            reset_files: '{{ verify_file_sets.admin }}'
+            reset_state: '{{ verify_states.return_path_both_made }}'
+
+        - name: Run a plan with the delivery report switch on, both mailboxes present
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: delivery report plan, both present
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: false,
+                mail_reconcilers_collector_enabled: false,
+                mail_reconcilers_return_path_enabled: true,
+              }
+            plain_check: true
+
+        - name: Read the stand-in's calls
+          ansible.builtin.include_tasks: tasks/calls.yml
+
+        - name: Assert the plan with both present changed nothing and made only reads
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - "'changed=0' in mail_reconcilers_verify_plain.stdout"
+              - mail_reconcilers_verify_calls | map(attribute='jmap') | select('search', '/set$') | list | length == 0
+            quiet: true
+            fail_msg: The plan with both delivery report mailboxes present reported a change, or made a write call.
+
+        - name: Reset with one outcomes account made, and run a plan with the switch on
+          ansible.builtin.include_tasks: tasks/reset.yml
+          vars:
+            reset_files:
+              - { path: '{{ verify_admin }}', kind: file, mode: '0600' }
+              - { path: '{{ verify_mailbox }}', kind: file, mode: '0600' }
+            reset_state: '{{ verify_states.return_path_one_made }}'
+
+        - name: Run a plan with the delivery report switch on, one mailbox absent
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: delivery report plan, one mailbox absent
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: false,
+                mail_reconcilers_collector_enabled: false,
+                mail_reconcilers_return_path_enabled: true,
+              }
+            plain_check: true
+
+        - name: Read the stand-in's calls
+          ansible.builtin.include_tasks: tasks/calls.yml
+
+        - name: Look at the credential file after the plan
+          ansible.builtin.slurp:
+            src: '{{ verify_mailbox }}'
+          register: mail_reconcilers_verify_plan_mailbox
+          no_log: true
+
+        - name: Assert the plan named the absent mailbox as a change, made no write call, and left the credential file as it was
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - >-
+                (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)
+                is search('(?m)^TASK \\[(?:\\S+ : )?A delivery report mailbox is not made yet\\] \\*+$\n' ~ '(?:(?!TASK )[^\n]*\n)*?changed: \\[')
+              - mail_reconcilers_verify_calls | map(attribute='jmap') | select('search', '/set$') | list | length == 0
+              - (mail_reconcilers_verify_plan_mailbox.content | ansible.builtin.b64decode) == 'old-label:APPSECRET-' ~ scenario_run ~ '\n'
+            quiet: true
+            fail_msg: The plan with one mailbox absent did not name it as a change, or wrote, or touched the credential file.
+          no_log: true
+
+        - name: Reset with the trypublicpress domain only, and run a plan
+          ansible.builtin.include_tasks: tasks/reset.yml
+          vars:
+            reset_files: '{{ verify_file_sets.admin }}'
+            reset_state: '{{ verify_states.return_path_one_domain }}'
+
+        - name: Run a plan with the delivery report switch on, a domain absent
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: delivery report plan, domain absent
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: false,
+                mail_reconcilers_collector_enabled: false,
+                mail_reconcilers_return_path_enabled: true,
+              }
+            plain_check: true
+
+        - name: Read the stand-in's calls
+          ansible.builtin.include_tasks: tasks/calls.yml
+
+        - name: Assert the plan named the mailbox that waits for its domain as a change, and made no write call
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - >-
+                (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)
+                is search('(?m)^TASK \\[(?:\\S+ : )?A delivery report mailbox waits for its domain\\] \\*+$\n' ~ '(?:(?!TASK )[^\n]*\n)*?changed: \\[')
+              - mail_reconcilers_verify_calls | map(attribute='jmap') | select('search', '/set$') | list | length == 0
+            quiet: true
+            fail_msg: The plan with a domain absent did not name the mailbox that waits for its domain as a change, or wrote.
+
+        - name: Reset with an outcomes account that has no quota, and the sites domain present, and run a plain apply
+          ansible.builtin.include_tasks: tasks/reset.yml
+          vars:
+            reset_files: '{{ verify_file_sets.admin }}'
+            reset_state: '{{ verify_states.return_path_no_quota }}'
+
+        - name: Run a plain apply with the delivery report switch on, the account without a quota present
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: delivery report, account without a quota
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: false,
+                mail_reconcilers_collector_enabled: false,
+                mail_reconcilers_return_path_enabled: true,
+              }
+
+        - name: Read the stand-in's calls
+          ansible.builtin.include_tasks: tasks/calls.yml
+
+        - name: Look at the stand-in's state after the run
+          ansible.builtin.slurp:
+            src: /var/tmp/stand-in/state.json
+          register: mail_reconcilers_verify_noq_slurp
+          no_log: true
+
+        - name: Assert the account without a quota got no write, and the sites one was the only write
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - mail_reconcilers_verify_calls | map(attribute='jmap') | select('search', '/set$') | list == ['x:Account/set']
+              - >-
+                (mail_reconcilers_verify_noq_slurp.content | ansible.builtin.b64decode | from_json).Account.a5
+                == {'id': 'a5', 'name': 'outcomes', 'domainId': 'd2'}
+            quiet: true
+            fail_msg: An outcomes account that was already there got a write, or the sites one was not the only write.
+          no_log: true
+
     # 7. A failing call's body, which the programs echo, reaches no output.
     - name: The leak control
       when: verify_sections | length == 0 or 'leak' in verify_sections
@@ -351,7 +1246,7 @@
       block:
         - name: Write the throwaways to a file on the controller
           ansible.builtin.copy:
-            content: "{{ scenario_needles | join('\n') }}\n"
+            content: "{{ (scenario_needles + (mail_reconcilers_verify_rp_all | default([]))) | join('\n') }}\n"
             dest: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/needles.txt"
             mode: '0600'
           delegate_to: localhost
@@ -378,3 +1273,285 @@
               - mail_reconcilers_verify_log_scan.rc == 1
             quiet: true
             fail_msg: A throwaway secret is in the log of the run, so a task that handles it is missing no_log.
+
+    # 6c. The public half of the sites key reaches one file, root 0444, holding only the ssh line; a file
+    # changed by hand is put right; the zone's record is compared last: absent passes, the same passes,
+    # and a different value refuses in words with the record left as it was.
+    - name: The sites public half and the zone check
+      when: verify_sections | length == 0 or 'sites' in verify_sections
+      block:
+        - name: Reset with no domain, and run a plain apply with sites_key on and a zone without the record
+          ansible.builtin.include_tasks: tasks/reset.yml
+          vars:
+            reset_files: '{{ verify_file_sets.admin }}'
+            reset_state: '{{ verify_states.none }}'
+
+        - name: Remove any public half left by an earlier case
+          ansible.builtin.file:
+            path: /etc/branchleft/mail-sending/sites-dkim.pub
+            state: absent
+
+        - name: Run a plain apply with sites_key on, which writes the public half
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: sites_key on, public half written
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: true,
+                mail_reconcilers_collector_enabled: false,
+              }
+
+        - name: Look at the public half the run wrote
+          ansible.builtin.stat:
+            path: /etc/branchleft/mail-sending/sites-dkim.pub
+            get_checksum: false
+          register: mail_reconcilers_verify_public_stat
+
+        - name: Read the public half the run wrote
+          ansible.builtin.slurp:
+            src: /etc/branchleft/mail-sending/sites-dkim.pub
+          register: mail_reconcilers_verify_public_file
+          no_log: true
+
+        - name: Assert the file is root 0444 and holds exactly the one ssh line, and the run printed the DNS line
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - mail_reconcilers_verify_public_stat.stat.exists
+              - mail_reconcilers_verify_public_stat.stat.isreg
+              - mail_reconcilers_verify_public_stat.stat.mode == '0444'
+              - mail_reconcilers_verify_public_stat.stat.pw_name == 'root'
+              - (mail_reconcilers_verify_public_file.content | ansible.builtin.b64decode) == verify_sites_ssh ~ "\n"
+              - "'PRIVATE KEY' not in (mail_reconcilers_verify_public_file.content | ansible.builtin.b64decode)"
+              - verify_sites_line in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)
+            quiet: true
+            fail_msg: The public half of the sites key is not the one ssh line, root 0444, or the run did not print the DNS line.
+          no_log: true
+
+        - name: Change the public half by hand, so it is drift
+          ansible.builtin.copy:
+            content: "ssh-rsa AAAAtampered\n"
+            dest: /etc/branchleft/mail-sending/sites-dkim.pub
+            owner: root
+            group: root
+            mode: '0644'
+
+        - name: Run a plain apply with sites_key on, which puts the public half right
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: sites_key on, public half changed by hand
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: true,
+                mail_reconcilers_collector_enabled: false,
+              }
+
+        - name: Read the public half again, after the run put it right
+          ansible.builtin.slurp:
+            src: /etc/branchleft/mail-sending/sites-dkim.pub
+          register: mail_reconcilers_verify_public_fixed
+          no_log: true
+
+        - name: Look at the mode of the public half after the run put it right
+          ansible.builtin.stat:
+            path: /etc/branchleft/mail-sending/sites-dkim.pub
+            get_checksum: false
+          register: mail_reconcilers_verify_public_fixed_stat
+
+        - name: Assert the run put the one ssh line back at 0444
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - (mail_reconcilers_verify_public_fixed.content | ansible.builtin.b64decode) == verify_sites_ssh ~ "\n"
+              - mail_reconcilers_verify_public_fixed_stat.stat.mode == '0444'
+            quiet: true
+            fail_msg: A file changed by hand was not put right by the next plain apply.
+          no_log: true
+
+        # The key is there but its folder is gone: a plan names the change and writes nothing, and a real run
+        # makes the folder and the file. A second real run changes nothing.
+        - name: Reset with the sites key present, and take the public half's folder away
+          ansible.builtin.include_tasks: tasks/reset.yml
+          vars:
+            reset_files: '{{ verify_file_sets.admin }}'
+            reset_state: '{{ verify_states.sites }}'
+
+        - name: Remove the folder of the public half
+          ansible.builtin.file:
+            path: /etc/branchleft/mail-sending
+            state: absent
+
+        - name: Run a plain check-mode apply with the key present and the folder gone
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: sites_key on in check mode, folder gone
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: true,
+                mail_reconcilers_collector_enabled: false,
+              }
+            plain_check: true
+
+        - name: Look at the folder and the file after the plan
+          ansible.builtin.stat:
+            path: '{{ item }}'
+            get_checksum: false
+          loop:
+            - /etc/branchleft/mail-sending
+            - /etc/branchleft/mail-sending/sites-dkim.pub
+          register: mail_reconcilers_verify_folder_plan
+
+        - name: Assert the plan with the folder gone read and wrote nothing, and named the public half's write
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - mail_reconcilers_verify_folder_plan.results | map(attribute='stat.exists') | select | list | length == 0
+              - >-
+                (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)
+                is search('(?m)^TASK \\[(?:\\S+ : )?Write the public half of the sites key, one ssh line\\] \\*+$\n' ~ '(?:(?!TASK )[^\n]*\n)*?changed: \\[')
+              - "'Destination directory' not in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)"
+              - "'failed=0' in mail_reconcilers_verify_plain.stdout"
+            quiet: true
+            fail_msg: The plan with the folder gone failed, wrote, or did not name the public half's write.
+
+        - name: Run a plain apply with the key present and the folder gone
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: sites_key on, folder gone
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: true,
+                mail_reconcilers_collector_enabled: false,
+              }
+
+        - name: Look at the folder and the public half after the real run
+          ansible.builtin.stat:
+            path: '{{ item }}'
+            get_checksum: false
+          loop:
+            - /etc/branchleft/mail-sending
+            - /etc/branchleft/mail-sending/sites-dkim.pub
+          register: mail_reconcilers_verify_folder_real
+
+        - name: Assert the real run made the folder and a root 0444 file of the one ssh line
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - mail_reconcilers_verify_folder_real.results[0].stat.isdir
+              - mail_reconcilers_verify_folder_real.results[1].stat.isreg
+              - mail_reconcilers_verify_folder_real.results[1].stat.mode == '0444'
+              - mail_reconcilers_verify_folder_real.results[1].stat.pw_name == 'root'
+            quiet: true
+            fail_msg: The real run did not make the folder and a root 0444 public half.
+          no_log: true
+
+        - name: Run the plain apply again, with the folder and the file in place
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: sites_key on, folder gone, second run
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: true,
+                mail_reconcilers_collector_enabled: false,
+              }
+
+        - name: Assert the second run changed nothing
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - "'changed=0' in mail_reconcilers_verify_plain.stdout"
+            quiet: true
+            fail_msg: The second plain apply after the folder was made reported a change.
+
+        # The three cases of the zone's record. Each case runs a plain apply with its own zone file.
+        # The role reads the zone on the controller, so the files are written there.
+        - name: Make the zone file that has no sites record
+          ansible.builtin.copy:
+            content: '{"rrsets": []}'
+            dest: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/zone-absent.json"
+            mode: '0644'
+          delegate_to: localhost
+
+        - name: Run a plain apply with that zone
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: zone with no sites record
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: true,
+                mail_reconcilers_collector_enabled: false,
+                mail_reconcilers_zone_file: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/zone-absent.json",
+              }
+
+        - name: Assert an absent zone record passes and says it is not published yet
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - "'not published yet' in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)"
+            quiet: true
+            fail_msg: An absent sites record in the zone's code did not pass as not published yet.
+
+        - name: Hold the zone document whose sites record is the key on this server, split as the zone form splits it
+          ansible.builtin.set_fact:
+            mail_reconcilers_verify_zone_same:
+              rrsets:
+                - name: bl._domainkey.sites
+                  type: TXT
+                  ttl: 3600
+                  values:
+                    - '"{{ verify_sites_value[:255] }}" "{{ verify_sites_value[255:] }}"'
+
+        - name: Make the zone file whose sites record is the key on this server
+          ansible.builtin.copy:
+            content: '{{ mail_reconcilers_verify_zone_same | to_nice_json }}'
+            dest: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/zone-same.json"
+            mode: '0644'
+          delegate_to: localhost
+
+        - name: Run a plain apply with that zone
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: zone with the same sites record
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: true,
+                mail_reconcilers_collector_enabled: false,
+                mail_reconcilers_zone_file: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/zone-same.json",
+              }
+
+        - name: Assert the same record passes and says the zone publishes the key
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc == 0
+              - "'publishes the key this mail server shows' in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)"
+            quiet: true
+            fail_msg: The same sites record in the zone's code did not pass.
+
+        - name: Make the zone file whose sites record differs from the key on this server
+          ansible.builtin.copy:
+            content: '{"rrsets": [{"name": "bl._domainkey.sites", "type": "TXT", "ttl": 3600, "values": ["\"v=DKIM1; k=rsa; h=sha256; p=OLDKEY\""]}]}'
+            dest: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/zone-different.json"
+            mode: '0644'
+          delegate_to: localhost
+
+        - name: Run a plain apply with that zone
+          ansible.builtin.include_tasks: tasks/plain.yml
+          vars:
+            plain_name: zone with a different sites record
+            plain_extra:
+              {
+                mail_reconcilers_sites_key_enabled: true,
+                mail_reconcilers_collector_enabled: false,
+                mail_reconcilers_zone_file: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/zone-different.json",
+              }
+
+        - name: Assert a different record refuses in words, after the rest of the role ran
+          ansible.builtin.assert:
+            that:
+              - mail_reconcilers_verify_plain.rc != 0
+              - >-
+                'REFUSED: the DNS record for the sites signing key in the zone'
+                in (mail_reconcilers_verify_plain.stdout ~ mail_reconcilers_verify_plain.stderr)
+              - (mail_reconcilers_verify_public_fixed.content | ansible.builtin.b64decode) == verify_sites_ssh ~ "\n"
+            quiet: true
+            fail_msg: A different sites record in the zone's code did not refuse in words, or the refusal changed the public half.

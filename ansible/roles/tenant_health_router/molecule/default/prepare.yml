@@ -22,28 +22,15 @@
         mode: '0600'
         content: '{{ ansible_default_ipv4.address }}'
 
-    # Each router runs as its tenant's claimed uid, so the uid must exist in the container, as it
-    # does on a host where the volume program has created the tenant's user (fixtures, not tenants).
-    - name: Create the fixture tenant groups
-      ansible.builtin.group:
-        name: '{{ item.slug }}'
-        gid: '{{ item.uid }}'
-        system: false
-      loop:
-        - { slug: fixture-one, uid: 30001 }
-        - { slug: fixture-two, uid: 30002 }
-
-    - name: Create the fixture tenant users
-      ansible.builtin.user:
-        name: '{{ item.slug }}'
-        uid: '{{ item.uid }}'
-        group: '{{ item.slug }}'
-        shell: /usr/sbin/nologin
-        create_home: false
-        system: false
-      loop:
-        - { slug: fixture-one, uid: 30001 }
-        - { slug: fixture-two, uid: 30002 }
+    # No account is made for a claim's uid here, because no host has one: the volume program only
+    # gives the uid the tenant's volumes. A router unit that names the uid as its user exits 217/USER
+    # on every start, which is how appt1 failed.
+    - name: Look for an account that holds a claim's uid
+      ansible.builtin.command:
+        argv: [getent, passwd, '30001', '30002', '30003']
+      register: tenant_health_router_prepare_accounts
+      changed_when: false
+      failed_when: tenant_health_router_prepare_accounts.stdout != ''
 
     - name: Write two claim markers
       ansible.builtin.copy:

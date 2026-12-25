@@ -6,7 +6,7 @@
   "main": "index.ts",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "vitest run ${PRE_COMMIT:+--exclude 'edge/{blockedPage,ghostSetup,breakGlassToken,dockerHarness,pathRouteLive,tenantMediaTraversal}.test.ts' --exclude 'edge-t/{tenants,tenants.reload}.live.test.ts'}",
+    "test": "vitest run ${PRE_COMMIT:+--exclude 'edge/{blockedPage,contentApi,ghostSetup,breakGlassToken,dockerHarness,pathRouteLive,tenantMediaTraversal}.test.ts' --exclude 'edge-t/{tenants,tenants.reload}.live.test.ts'}",
     "render": "vitest run -u",
     "postinstall": "cd ../hetzner-host && pnpm install --frozen-lockfile && pnpm run build"
   },

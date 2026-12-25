@@ -223,6 +223,10 @@
   diff: false
   register: broker_deploy_env_result
 
+# The slot wrapper's record directory is listed in the unit, so it is made first (see the file).
+- name: Create the directory of the slot occupancy records, root-only
+  ansible.builtin.include_tasks: _occupancy_dir.yml
+
 # Installed, then loaded by the reload before the role starts it.
 - name: Install the broker unit
   ansible.builtin.copy:

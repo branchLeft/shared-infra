@@ -27,6 +27,14 @@ import {
   type EdgePosture,
 } from './posture';
 import { blockedPageErrorBlock } from './blockedPage';
+import {
+  contentApiMatchers,
+  ghostBodyCapDirectives,
+  ghostBodyCapMatchers,
+  signUpBoxReadsOnly,
+  webmentionsMatcher,
+  webmentionsRefusal,
+} from './ghostRequests';
 import { SHARED_TENANT_FILES, type StaticTextFile } from './sharedTenantFiles';
 
 // Why: renders config from sites.ts & posture.ts; pure strings, committed to
@@ -877,12 +885,33 @@ function assertPublicPath(site: EdgeSite, path: string): void {
   }
 }
 
+/** Whether `path` lies wholly inside the allow-list entry `entry`. */
+function isInsidePublicPath(path: string, entry: string): boolean {
+  const lower = path.toLowerCase();
+  return entry.endsWith('/*') && lower.startsWith(entry.slice(0, -1).toLowerCase());
+}
+
+/** See siteTypes.comments.md, block 19. */
+function assertRefusedPath(site: EdgeSite, publicPaths: string[], path: string): void {
+  assertPublicPath(site, path);
+  if (!publicPaths.some((entry) => isInsidePublicPath(path, entry) && path !== entry)) {
+    throw new Error(`site ${site.name} refused path ${path} is not inside a publicPaths prefix`);
+  }
+  if (publicPaths.some((entry) => entry === path || isInsidePublicPath(entry, path))) {
+    throw new Error(`site ${site.name} refused path ${path} would cover a whole publicPaths entry`);
+  }
+}
+
 /** See render.comments.md, block 46. */
 function publicPathRefusal(site: EdgeSite): { matchers: string[]; responses: string[] } {
   const readOnly = site.publicReadOnlyPaths ?? [];
+  const refused = site.refusedPaths ?? [];
   if (site.publicPaths === undefined) {
     if (readOnly.length > 0) {
       throw new Error(`site ${site.name} sets publicReadOnlyPaths without publicPaths`);
+    }
+    if (refused.length > 0) {
+      throw new Error(`site ${site.name} sets refusedPaths without publicPaths`);
     }
     return { matchers: [], responses: [] };
   }
@@ -892,8 +921,12 @@ function publicPathRefusal(site: EdgeSite): { matchers: string[]; responses: str
   for (const path of [...site.publicPaths, ...readOnly]) {
     assertPublicPath(site, path);
   }
+  for (const path of refused) {
+    assertRefusedPath(site, site.publicPaths, path);
+  }
   return {
     matchers: [
+      ...(refused.length === 0 ? [] : [`@refused_paths path ${refused.join(' ')}`]),
       '@not_public {',
       `\tnot path ${site.publicPaths.join(' ')}`,
       ...(readOnly.length === 0
@@ -907,7 +940,11 @@ function publicPathRefusal(site: EdgeSite): { matchers: string[]; responses: str
     // Dot segments first: Caddy matches `path` with them resolved but proxies
     // the path as sent, so a request is refused outright rather than judged on
     // a path the upstream might read differently.
-    responses: ['respond @public_dot_segments 400', 'respond @not_public 404'],
+    responses: [
+      'respond @public_dot_segments 400',
+      ...(refused.length === 0 ? [] : ['respond @refused_paths 404']),
+      'respond @not_public 404',
+    ],
   };
 }
 
@@ -1062,7 +1099,9 @@ function siteBlock(site: EdgeSite, hostnames: string[], posture: EdgePosture): B
   // silently becoming a webhook site.
   if (
     (site.signedObjectGateway === true || site.inboundWebhookPath !== undefined) &&
-    (site.publicPaths !== undefined || site.publicReadOnlyPaths !== undefined)
+    (site.publicPaths !== undefined ||
+      site.publicReadOnlyPaths !== undefined ||
+      site.refusedPaths !== undefined)
   ) {
     throw new Error(
       `site ${site.name} is a webhook or signed object gateway, which already admits only its own paths, and cannot also declare publicPaths`
@@ -1102,6 +1141,17 @@ function siteBlock(site: EdgeSite, hostnames: string[], posture: EdgePosture): B
   body.push(...ghostThemeInstallMatcher());
   body.push(...breakGlassStripMatcher());
   const isGhost = site.backend === 'ghost';
+  const readsOnly = site.contentApi === 'sign-up-box-only';
+  if (readsOnly && !isGhost) {
+    throw new Error(`site ${site.name} sets contentApi, which only a ghost site has`);
+  }
+  const noWebmentions = site.webmentions === 'refused';
+  if (noWebmentions && !isGhost) {
+    throw new Error(`site ${site.name} sets webmentions, which only a ghost site has`);
+  }
+  body.push(...(isGhost ? ghostBodyCapMatchers() : []));
+  body.push(...(readsOnly ? contentApiMatchers() : []));
+  body.push(...(noWebmentions ? [webmentionsMatcher()] : []));
   body.push(
     'route {',
     // Ahead of everything else, including request_body -- see hstsDirective's
@@ -1113,6 +1163,8 @@ function siteBlock(site: EdgeSite, hostnames: string[], posture: EdgePosture): B
     // Why: does not terminate handler chain; ordering buys tidiness only. AppSec
     // caps at appsec_max_body_bytes anyway. See render.md §"siteBlock: request_body ordering".
     ...requestBodyDirective(site).map((line) => `\t${line}`),
+    // After the site-wide cap: each later request_body wraps the body in a smaller limit.
+    ...(isGhost ? ghostBodyCapDirectives().map((line) => `\t${line}`) : []),
     ...(pathRoute?.bodyCap ?? []).map((line) => `\t${line}`),
     ...protectionChain(posture, `${site.name}_per_ip`, {
       appsec: pathExemption ? 'except-authoring' : 'all',
@@ -1126,6 +1178,8 @@ function siteBlock(site: EdgeSite, hostnames: string[], posture: EdgePosture): B
     }).map((line) => `\t${line}`),
     `\t${ghostSetupRefusal()}`,
     `\t${ghostThemeInstallRefusal()}`,
+    ...(readsOnly ? signUpBoxReadsOnly().map((line) => `\t${line}`) : []),
+    ...(noWebmentions ? [`\t${webmentionsRefusal()}`] : []),
     ...(isGhost ? uploadGuard().map((line) => `\t${line}`) : []),
     ...(isGhost ? widgetAssets().map((line) => `\t${line}`) : []),
     ...(isGhost && site.media !== undefined

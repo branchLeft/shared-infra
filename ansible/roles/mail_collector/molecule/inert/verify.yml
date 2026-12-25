@@ -47,3 +47,20 @@
           - mail_collector_v_unit.status.UnitFileState != 'enabled'
           - mail_collector_v_unit.status.ActiveState != 'active'
         quiet: true
+
+    # The collector is not configured here, so the state is off for that reason and both gauges are 0.
+    - name: Read the collector's state file and its metrics file
+      ansible.builtin.slurp:
+        src: '{{ item }}'
+      loop:
+        - '{{ scenario_decision_file }}'
+        - '{{ scenario_metrics_file }}'
+      register: mail_collector_v_state
+
+    - name: Require the state to be off, not configured, and both gauges 0
+      ansible.builtin.assert:
+        that:
+          - (mail_collector_v_state.results[0].content | b64decode) == 'off not-configured\n'
+          - "'mail_collector_left_running_on_older_value 0' in (mail_collector_v_state.results[1].content | b64decode)"
+          - "'mail_collector_held_off 0' in (mail_collector_v_state.results[1].content | b64decode)"
+        quiet: true

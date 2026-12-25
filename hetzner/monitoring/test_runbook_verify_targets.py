@@ -62,6 +62,7 @@ class RunbookVerifyTargetsTests(unittest.TestCase):
                     "blackbox_object_storage",
                     "stalwart",
                     "release_watcher",
+                    "tenant_image",
                 ]
             ),
             "prometheus.yml's job_name list changed shape -- update the "

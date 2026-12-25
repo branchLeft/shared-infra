@@ -4,6 +4,9 @@
 - name: Converge
   hosts: all
   gather_facts: false
+  vars:
+    # Never the real zone: the key here is a throwaway, so a published record would differ from it.
+    mail_reconcilers_zone_file: '{{ playbook_dir }}/files/zone_without_the_record.json'
   tasks:
     - name: Apply the role as a plain apply
       ansible.builtin.include_role:

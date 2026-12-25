@@ -1,0 +1,50 @@
+# The three checks of a sites_key answer and the one DNS line, shared by the real run and by the
+# plan (_sites_key_plan.yml). The importer's own condition carries the check-mode guard.
+
+# The answer is read only after this check passes: the conditions are in order, and each one is
+# read only once the one before holds, so output that is not JSON is refused here by name.
+- name: Refuse a sites_key answer that is not the one the program gives
+  ansible.builtin.assert:
+    that:
+      - mail_reconcilers_run.rc == 0
+      - mail_reconcilers_run.stdout is match('(?s)\\s*\\{.*\\}\\s*\\Z')
+      - (mail_reconcilers_run.stdout | from_json).keys() | sort | list == ['changed', 'domain', 'records', 'selector', 'ssh_public_key']
+      - (mail_reconcilers_run.stdout | from_json).domain == mail_reconcilers_sites_key_domain
+      - (mail_reconcilers_run.stdout | from_json).selector == mail_reconcilers_sites_key_selector
+      - (mail_reconcilers_run.stdout | from_json).changed is sameas true or (mail_reconcilers_run.stdout | from_json).changed is sameas false
+      - (mail_reconcilers_run.stdout | from_json).records | length == 1
+      - (mail_reconcilers_run.stdout | from_json).records[0].keys() | sort | list == ['name', 'type', 'value']
+    quiet: true
+    fail_msg: >-
+      REFUSED: the sites_key program did not answer with the one record for
+      {{ mail_reconcilers_sites_key_domain }} (exit {{ mail_reconcilers_run.rc }}). The program's
+      output is withheld except its refusal lines: {{ mail_reconcilers_shown_lines }}
+
+# The one record is held whole: its name, its type, and a value that ends where the key ends.
+- name: Refuse a sites_key record that is not the DKIM record for the sites domain
+  ansible.builtin.assert:
+    that:
+      - (mail_reconcilers_run.stdout | from_json).records[0].name == mail_reconcilers_sites_key_record_name
+      - (mail_reconcilers_run.stdout | from_json).records[0].type == 'TXT'
+      - (mail_reconcilers_run.stdout | from_json).records[0].value is match(mail_reconcilers_sites_key_value_pattern)
+    quiet: true
+    fail_msg: >-
+      REFUSED: the DKIM record the program gave is not the one for
+      {{ mail_reconcilers_sites_key_selector }} on {{ mail_reconcilers_sites_key_domain }}. Its
+      value is withheld.
+
+- name: Hold the one DKIM record the program gave
+  ansible.builtin.set_fact:
+    mail_reconcilers_sites_key_record: '{{ (mail_reconcilers_run.stdout | from_json).records[0] }}'
+
+# One line on every run, changed or not, in the zone form format_zone prints: a TXT value is
+# split into quoted strings of at most 255 characters.
+- name: Print the one DNS line to publish
+  ansible.builtin.debug:
+    msg: >-
+      DNS LINE TO PUBLISH: {{ mail_reconcilers_sites_key_record.name }}. 3600 IN TXT
+      "{{ mail_reconcilers_sites_key_record.value | regex_findall('.{1,255}') | join('" "') }}"
+
+# The public half of the key, as one ssh line, written after every check above (_sites_key_public.yml).
+- name: Write the public half of the sites key, when the answer holds it
+  ansible.builtin.import_tasks: _sites_key_public.yml

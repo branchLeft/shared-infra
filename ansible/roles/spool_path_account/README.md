@@ -13,9 +13,11 @@ sets for a role README (ANS-14).
 
 ## What the role does, and what it does not
 
-Inert until the owner has placed both input files (The owner's files). With neither present the role
-removes what it wrote and changes nothing else. With both, in this order, and it stops at the first
-refusal:
+Inert until the owner has given both inputs, either as the two variables `spool_path_account_public_key`
+and `spool_path_account_from_address` (both or neither; one alone is refused), or by placing the two
+input files (The owner's files). Given as variables, the two values are read from the play and no file
+is read; given beside placed files, the role refuses by name. With neither the role removes what it wrote
+and changes nothing else. With both inputs, in this order, and it stops at the first refusal:
 
 1. **Inputs.** Checks the directory above the inputs and the inputs directory (root's, `0700`), that each
    input is a regular file, root's, `0600` and not a link, and the shape of each: one IPv4 address, and

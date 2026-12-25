@@ -1,0 +1,21 @@
+---
+# One step of the controller's own client, and what came of it, in edge_entry_client (rc, stderr).
+# Inputs: client_verb, client_slot, client_port. The run never fails here: the caller judges it.
+- name: Run the controller's client
+  ansible.builtin.command:
+    argv:
+      - timeout
+      - --kill-after=5
+      - '60'
+      - '{{ scenario_client_dir }}/node/bin/node'
+      - '{{ scenario_client_dir }}/controller_client.ts'
+      - '{{ scenario_client_dir }}/bundle/lib'
+      - '{{ edge_entry_client_paths.config }}'
+      - '{{ client_verb }}'
+      - '{{ client_slot }}'
+      - '{{ client_slot }}.sites.example.test'
+      - '{{ client_port | string }}'
+  register: edge_entry_client
+  changed_when: false
+  failed_when: false
+  check_mode: false

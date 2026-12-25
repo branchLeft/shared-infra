@@ -1,154 +1,52 @@
 """Tests for seal_host_value.py.
 
-The log fixtures in fixtures/seal_look/ are cut down from a real run of host-look.yml (run
-50572475815, a look at ops1): the lines, their prefixes and their timestamps are the real ones. Only
-the check name and the output lines were changed to the host-age-key shape, and the key is made up.
-`ops1-host-age-key.runview.txt` has the prefix `gh run view --log` prints (job name, step name, tab,
-timestamp); `ops1-host-age-key.api.txt` has the prefix `gh api .../jobs/ID/logs` prints.
+No test runs `age`, `gh` or anything against a server: subprocess.run is replaced where a tool is
+reached. The real `age` round trip is seal_host_value_bytes.py, which the role's Molecule scenario
+runs.
 """
 
 from __future__ import annotations
 
-import functools
+import contextlib
 import hashlib
-import json
+import io
+import os
+import pty
+import select
 import shutil
+import signal
 import subprocess
+import sys
 import tempfile
 import termios
+import threading
 import unittest
 from collections.abc import Callable
 from pathlib import Path
+from typing import NoReturn
 from unittest import mock
 
 import seal_host_value as seal
 
-FIXTURES = Path(__file__).resolve().parent / "fixtures" / "seal_look"
-RUNVIEW = (FIXTURES / "ops1-host-age-key.runview.txt").read_text(encoding="utf-8")
-API = (FIXTURES / "ops1-host-age-key.api.txt").read_text(encoding="utf-8")
 FIXTURE_KEY = "age1qpzry9x8gf2tvdw0s3jn54khce6muqpzry9x8gf2tvdw0s3jn54khce6mu"
 OTHER_KEY = "age1" + "z" * 58
-THIRD_KEY = "age1" + "q" * 58
 SECRET = b"s3cr3t-value-9f8e7d"
+ARMOR = b"-----BEGIN AGE ENCRYPTED FILE-----\nQ0lQSEVS\n-----END AGE ENCRYPTED FILE-----\n"
 
 
-def look_log(*, host: str = "ops1", key: str | None = FIXTURE_KEY, status: str = "ok") -> str:
-    """The real run-view fixture, with its host, its status line and its key changed."""
-    text = RUNVIEW.replace("host=ops1", f"host={host}").replace("HOST: ops1", f"HOST: {host}")
-    text = text.replace("host_age_public_status: ok", f"host_age_public_status: {status}")
-    lines = text.splitlines()
-    kept = [line for line in lines if "host_age_public_key:" not in line]
-    if key is not None:
-        last = lines[-1]
-        kept.append(last.split("host_age_public_key:")[0] + f"host_age_public_key: {key}")
-    return "\n".join(kept) + "\n"
+def fake_version() -> str:
+    """A stand-in for `age --version` that prints one line."""
+    return "v1.2.1"
 
 
-def runs(*entries: tuple[int, str]) -> str:
-    """A gh run list answer: (run id, created time), newest first as gh prints it."""
-    return json.dumps(
-        [
-            {
-                "databaseId": run_id,
-                "url": f"https://example.invalid/runs/{run_id}",
-                "createdAt": created,
-                "event": "workflow_dispatch",
-                "headBranch": "main",
-                "conclusion": "success",
-            }
-            for run_id, created in entries
-        ]
-    )
+def refuse_on_any_call(*_args: object) -> NoReturn:
+    """A stand-in that fails the test if the program reaches it: a prompt, a read or a tool.
 
-
-def logs(table: dict[int, str]) -> Callable[[int], str]:
-    return lambda run_id: table[run_id]
-
-
-T1 = "2026-12-20T03:00:00Z"
-T2 = "2026-12-20T02:00:00Z"
-T3 = "2026-12-20T01:00:00Z"
-
-
-class RealLogShapeTests(unittest.TestCase):
-    """Written first: red at 47da70ad, where the key line is only found without any prefix."""
-
-    def test_the_key_is_found_in_a_log_with_the_run_view_prefix(self) -> None:
-        found = seal.newest_look(runs((1, T1)), logs({1: RUNVIEW}))
-        self.assertEqual(found[1], FIXTURE_KEY)
-
-    def test_the_key_is_found_in_a_log_with_the_api_prefix_and_a_leading_bom(self) -> None:
-        found = seal.newest_look(runs((1, T1)), logs({1: "\ufeff" + API}))
-        self.assertEqual(found[1], FIXTURE_KEY)
-
-
-class NewestOps1LookTests(unittest.TestCase):
-    """Written first: red at 47da70ad, which takes the first run that holds any one key."""
-
-    def test_another_hosts_newer_key_is_never_taken(self) -> None:
-        table = {1: look_log(host="app1", key=OTHER_KEY), 2: look_log(key=FIXTURE_KEY)}
-        found = seal.newest_look(runs((1, T1), (2, T2)), logs(table))
-        self.assertEqual(found[1], FIXTURE_KEY)
-
-    def test_a_look_of_another_check_is_not_the_run(self) -> None:
-        other_check = look_log().replace("check=host-age-key", "check=backup-status")
-        table = {1: other_check, 2: look_log(key=FIXTURE_KEY)}
-        found = seal.newest_look(runs((1, T1), (2, T2)), logs(table))
-        self.assertEqual(found[1], FIXTURE_KEY)
-
-    def test_a_newest_run_without_a_key_refuses_and_never_falls_back(self) -> None:
-        for status, key in (("absent", None), ("malformed", None), ("ok", "age1short")):
-            table = {1: look_log(status=status, key=key), 2: look_log(key=FIXTURE_KEY)}
-            with self.subTest(status=status), self.assertRaises(seal.RefusalError):
-                seal.newest_look(runs((1, T1), (2, T2)), logs(table))
-
-    def test_a_run_with_two_keys_refuses(self) -> None:
-        two = look_log(key=FIXTURE_KEY) + look_log(key=OTHER_KEY).splitlines()[-1] + "\n"
-        with self.assertRaises(seal.RefusalError):
-            seal.newest_look(runs((1, T1)), logs({1: two}))
-
-    def test_two_header_lines_for_ops1_in_one_log_refuse(self) -> None:
-        with self.assertRaises(seal.RefusalError):
-            seal.newest_look(runs((1, T1)), logs({1: RUNVIEW + RUNVIEW}))
-
-    def test_a_header_with_a_failed_exit_is_not_the_run(self) -> None:
-        failed = look_log().replace("exit=0", "exit=1")
-        found = seal.newest_look(runs((1, T1), (2, T2)), logs({1: failed, 2: look_log()}))
-        self.assertEqual(found[1], FIXTURE_KEY)
-
-    def test_the_newest_by_time_wins_whatever_the_list_order(self) -> None:
-        table = {1: look_log(key=OTHER_KEY), 2: look_log(key=FIXTURE_KEY)}
-        found = seal.newest_look(runs((1, T3), (2, T1)), logs(table))
-        self.assertEqual(found[1], FIXTURE_KEY)
-
-    def test_no_run_for_ops1_at_all_refuses(self) -> None:
-        with self.assertRaises(seal.RefusalError):
-            seal.newest_look(runs((1, T1)), logs({1: look_log(host="app1")}))
-
-    def test_a_run_that_is_not_a_dispatch_on_main_or_not_a_success_is_skipped(self) -> None:
-        listed = json.loads(runs((1, T1), (2, T2)))
-        listed[0]["headBranch"] = "feature"
-        found = seal.newest_look(
-            json.dumps(listed), logs({1: look_log(key=OTHER_KEY), 2: look_log()})
-        )
-        self.assertEqual(found[1], FIXTURE_KEY)
-        listed = json.loads(runs((1, T1), (2, T2)))
-        listed[0]["event"] = "push"
-        found = seal.newest_look(
-            json.dumps(listed), logs({1: look_log(key=OTHER_KEY), 2: look_log()})
-        )
-        self.assertEqual(found[1], FIXTURE_KEY)
-
-    def test_the_run_list_is_asked_for_dispatches_on_main_that_succeeded(self) -> None:
-        argv = seal.runs_argv()
-        for pair in (
-            ("--workflow", "host-look.yml"),
-            ("--branch", "main"),
-            ("--event", "workflow_dispatch"),
-            ("--status", "success"),
-        ):
-            with self.subTest(pair=pair):
-                self.assertEqual(argv[argv.index(pair[0]) + 1], pair[1])
+    Raises:
+        AssertionError: always.
+    """
+    message = "the program reached a prompt, a value read or a tool"
+    raise AssertionError(message)
 
 
 class NameAndAccessTests(unittest.TestCase):
@@ -158,13 +56,24 @@ class NameAndAccessTests(unittest.TestCase):
                 seal.check_name(bad)
 
     def test_access_is_one_of_the_closed_list(self) -> None:
-        self.assertEqual(seal.check_access("root"), ("root", "root", "0600"))
+        self.assertEqual(seal.check_access("ops1", "root"), ("root", "root", "0600"))
         self.assertEqual(
-            seal.check_access("provisioning-controller"),
+            seal.check_access("ops1", "provisioning-controller"),
             ("root", "provisioning-controller", "0640"),
         )
         with self.assertRaises(seal.RefusalError):
-            seal.check_access("world")
+            seal.check_access("ops1", "world")
+
+    def test_provisioning_controller_is_refused_for_any_host_but_ops1(self) -> None:
+        for host in ("db1", "edge1", "app1", "micros1"):
+            with self.subTest(host=host), self.assertRaises(seal.RefusalError) as caught:
+                seal.check_access(host, "provisioning-controller")
+            self.assertIn("ops1 only", str(caught.exception))
+
+    def test_a_pair_without_a_colon_is_refused_and_a_pair_is_split_at_the_first(self) -> None:
+        with self.assertRaises(seal.RefusalError):
+            seal.parse_item("collector-smtp-password")
+        self.assertEqual(seal.parse_item("db-pass:root"), seal.Item("db-pass", "root"))
 
     def test_the_fingerprint_is_the_sha256_of_the_key(self) -> None:
         self.assertEqual(
@@ -172,233 +81,615 @@ class NameAndAccessTests(unittest.TestCase):
         )
 
 
+class RecipientFileTests(unittest.TestCase):
+    """The recipient is exactly one key line and one newline: anything else is refused by name."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.path = self.tmp / "recipient.pub"
+
+    def test_a_missing_file_is_refused_and_named(self) -> None:
+        with self.assertRaises(seal.RefusalError) as caught:
+            seal.read_recipient(self.path)
+        self.assertIn("missing", str(caught.exception))
+        self.assertIn(str(self.path), str(caught.exception))
+
+    def test_a_malformed_file_is_refused_and_named(self) -> None:
+        cases = {
+            "no newline": FIXTURE_KEY.encode(),
+            "two lines": (FIXTURE_KEY + "\n" + OTHER_KEY + "\n").encode(),
+            "two newlines": (FIXTURE_KEY + "\n\n").encode(),
+            "not a key": b"age1short\n",
+            "a space": (FIXTURE_KEY + " \n").encode(),
+            "empty": b"",
+            "crlf": (FIXTURE_KEY + "\r\n").encode(),
+        }
+        for label, data in cases.items():
+            with self.subTest(label):
+                self.path.write_bytes(data)
+                with self.assertRaises(seal.RefusalError) as caught:
+                    seal.read_recipient(self.path)
+                self.assertIn(str(self.path), str(caught.exception))
+
+    def test_a_good_file_gives_its_key(self) -> None:
+        self.path.write_bytes((FIXTURE_KEY + "\n").encode())
+        self.assertEqual(seal.read_recipient(self.path), FIXTURE_KEY)
+
+
+class AgeVersionTests(unittest.TestCase):
+    def test_a_missing_age_is_refused_with_the_install_line(self) -> None:
+        with (
+            mock.patch.object(subprocess, "run", side_effect=FileNotFoundError),
+            self.assertRaises(seal.RefusalError) as caught,
+        ):
+            seal.age_version()
+        self.assertIn("age does not run in this account", str(caught.exception))
+        self.assertIn("brew install age", str(caught.exception))
+
+    def test_an_age_that_exits_non_zero_is_refused(self) -> None:
+        failed = subprocess.CalledProcessError(1, ["age", "--version"])
+        with (
+            mock.patch.object(subprocess, "run", side_effect=failed),
+            self.assertRaises(seal.RefusalError) as caught,
+        ):
+            seal.age_version()
+        self.assertIn("age does not run in this account", str(caught.exception))
+
+    def test_a_working_age_gives_the_first_line_of_its_version(self) -> None:
+        done = subprocess.CompletedProcess(["age"], 0, stdout="v1.2.1\nmore\n", stderr="")
+        with mock.patch.object(subprocess, "run", return_value=done):
+            self.assertEqual(seal.age_version(), "v1.2.1")
+
+
 class Harness(unittest.TestCase):
-    """A sealed folder in a temporary place, a fake age, and a recorder of what the owner saw."""
+    """A sealed folder with a recipient, fake prompts, fake age, and a record of what happened."""
 
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.sealed = self.tmp / "sealed"
+        self.sealed.mkdir()
+        (self.sealed / seal.RECIPIENT_FILE).write_bytes((FIXTURE_KEY + "\n").encode())
         self.said: list[str] = []
         self.plaintexts: list[bytes] = []
         self.keys: list[str] = []
-        self.value_reads = 0
+        self.reads: list[str] = []
+        self.confirms = 0
+        self.values: dict[str, bytes] = {}
 
-    def read_value(self) -> bytes:
-        self.value_reads += 1
-        return SECRET
+    def read(self, item: seal.Item) -> bytes:
+        self.reads.append(item.name)
+        return self.values.get(item.name, SECRET)
+
+    def confirm(self) -> bool:
+        self.confirms += 1
+        return True
 
     def encrypt(self, plain: bytes, key: str) -> bytes:
         self.plaintexts.append(plain)
         self.keys.append(key)
-        return b"CIPHERTEXT-" + hashlib.sha256(plain).hexdigest().encode("ascii")
+        return ARMOR
 
-    def go(
+    def run_items(
         self,
+        pairs: list[tuple[str, str]],
         *,
-        access: str = "root",
-        yes: bool = True,
         replace: bool = False,
-        table: dict[int, str] | None = None,
         encrypt: Callable[[bytes, str], bytes] | None = None,
-    ) -> str:
+        version: Callable[[], str] = fake_version,
+        confirm: Callable[[], bool] | None = None,
+    ) -> list[seal.Sealed]:
+        items = [seal.Item(name, access) for name, access in pairs]
         return seal.run(
-            "db-pass",
-            access,
-            self.read_value,
-            lambda: yes,
+            "ops1",
+            items,
+            self.read,
+            confirm or self.confirm,
             replace=replace,
-            runs_json=lambda: runs((1, T1)),
-            log_of=logs(table or {1: RUNVIEW}),
-            encrypt=encrypt or self.encrypt,
             sealed_dir=self.sealed,
+            version=version,
+            encrypt=encrypt or self.encrypt,
             say=self.said.append,
         )
 
 
-class ConfirmationTests(Harness):
-    def test_the_owner_sees_host_run_time_and_fingerprint_before_the_value_is_read(self) -> None:
-        seen_before_read: list[str] = []
+class RunTests(Harness):
+    def test_two_values_in_one_run_are_sealed_in_order_for_the_recipient(self) -> None:
+        sealed = self.run_items([("db-pass", "root"), ("smtp-pass", "provisioning-controller")])
+        self.assertEqual([entry.item.name for entry in sealed], ["db-pass", "smtp-pass"])
+        self.assertEqual(self.reads, ["db-pass", "smtp-pass"])
+        self.assertEqual(self.keys, [FIXTURE_KEY, FIXTURE_KEY])
+        self.assertEqual(
+            self.plaintexts,
+            [
+                b"branchleft-sealed-v1 access=root\n" + SECRET,
+                b"branchleft-sealed-v1 access=provisioning-controller\n" + SECRET,
+            ],
+        )
 
-        def read_value() -> bytes:
-            seen_before_read.extend(self.said)
+    def test_the_owner_sees_host_key_sha256_age_and_names_before_any_value_is_read(self) -> None:
+        seen: list[str] = []
+
+        def read(item: seal.Item) -> bytes:
+            seen.extend(self.said)
             return SECRET
 
-        self.read_value = read_value  # type: ignore[method-assign]
-        self.go()
-        shown = "\n".join(seen_before_read)
+        self.read = read  # type: ignore[method-assign]
+        self.run_items([("db-pass", "root")])
+        shown = "\n".join(seen)
         for needle in (
             "ops1",
-            "host-age-key",
-            "https://example.invalid/runs/1",
-            T1,
-            seal.fingerprint(FIXTURE_KEY),
             FIXTURE_KEY,
+            seal.fingerprint(FIXTURE_KEY),
+            "v1.2.1",
+            "db-pass (root)",
         ):
             self.assertIn(needle, shown)
 
-    def test_without_a_yes_the_value_is_not_read_and_nothing_is_written(self) -> None:
-        with self.assertRaises(seal.RefusalError):
-            self.go(yes=False)
-        self.assertEqual(self.value_reads, 0)
-        self.assertFalse(self.sealed.exists() and list(self.sealed.iterdir()))
+    def test_one_bad_item_refuses_the_whole_run_before_any_prompt_or_read(self) -> None:
+        (self.sealed / "old-pass.age").write_bytes(b"old")
+        cases = [
+            [("ok-pass", "root"), ("Bad Name", "root")],
+            [("ok-pass", "root"), ("ok-two", "world")],
+            [("ok-pass", "root"), ("old-pass", "root")],
+            [("ok-pass", "root"), ("ok-pass", "root")],
+        ]
+        for pairs in cases:
+            with self.subTest(pairs=pairs):
+                self.confirms = 0
+                self.reads = []
+                with self.assertRaises(seal.RefusalError):
+                    self.run_items(pairs)
+                self.assertEqual(self.confirms, 0)
+                self.assertEqual(self.reads, [])
 
-    def test_a_refused_key_is_never_asked_about(self) -> None:
-        table = {1: look_log(status="absent", key=None)}
-        with self.assertRaises(seal.RefusalError):
-            self.go(table=table)
-        self.assertEqual(self.value_reads, 0)
-        self.assertEqual(self.said, [])
-
-
-class EnvelopeTests(Harness):
-    def test_the_sealed_bytes_state_the_access_word_before_the_value(self) -> None:
-        self.go(access="provisioning-controller")
-        self.assertEqual(
-            self.plaintexts,
-            [b"branchleft-sealed-v1 access=provisioning-controller\n" + SECRET],
-        )
-        self.assertEqual(self.keys, [FIXTURE_KEY])
-
-    def test_the_written_file_is_the_ciphertext_and_the_message_names_no_value(self) -> None:
-        message = self.go()
-        self.assertEqual(
-            (self.sealed / "db-pass.age").read_bytes(), self.encrypt(self.plaintexts[0], "")
-        )
-        self.assertNotIn(SECRET.decode(), message)
-        self.assertNotIn(SECRET.decode(), "\n".join(self.said))
-        self.assertIn(f"{len(SECRET)} bytes", message)
-
-    def test_an_empty_value_is_refused_and_writes_nothing(self) -> None:
-        self.read_value = lambda: b""  # type: ignore[method-assign]
-        with self.assertRaises(seal.RefusalError):
-            self.go()
-        self.assertFalse(self.sealed.exists() and list(self.sealed.iterdir()))
-
-    def test_a_value_of_only_whitespace_is_refused_and_writes_nothing(self) -> None:
-        for blank in (b"\n", b"  \n", b"\r\n\t\n", b" "):
-            with self.subTest(blank=blank):
-                self.read_value = functools.partial(bytes, blank)  # type: ignore[method-assign]
-                with self.assertRaises(seal.RefusalError) as caught:
-                    self.go()
-                self.assertIn("blank", str(caught.exception))
-                self.assertFalse(self.sealed.exists() and list(self.sealed.iterdir()))
-
-
-class ReplaceTests(Harness):
-    def setUp(self) -> None:
-        super().setUp()
-        self.sealed.mkdir()
-        self.old = self.sealed / "db-pass.age"
-        self.old.write_bytes(b"old-ciphertext")
-
-    def test_an_existing_file_is_refused_with_the_hint_and_kept(self) -> None:
+    def test_replace_for_a_file_that_is_not_there_is_refused(self) -> None:
         with self.assertRaises(seal.RefusalError) as caught:
-            self.go()
-        self.assertIn("--replace", str(caught.exception))
-        self.assertEqual(self.old.read_bytes(), b"old-ciphertext")
-        self.assertEqual(self.value_reads, 0)
-
-    def test_replace_says_what_it_replaces(self) -> None:
-        message = self.go(replace=True)
-        self.assertIn("db-pass.age", message)
-        self.assertIn(hashlib.sha256(b"old-ciphertext").hexdigest()[:16], message)
-        self.assertNotEqual(self.old.read_bytes(), b"old-ciphertext")
-
-    def test_replace_of_a_file_that_is_not_there_is_refused(self) -> None:
-        self.old.unlink()
-        with self.assertRaises(seal.RefusalError) as caught:
-            self.go(replace=True)
+            self.run_items([("db-pass", "root")], replace=True)
         self.assertIn("nothing to replace", str(caught.exception))
+        self.assertEqual(self.confirms, 0)
 
-    def test_a_failed_seal_keeps_the_old_value_and_leaves_no_file_behind(self) -> None:
-        def broken(_plain: bytes, _key: str) -> bytes:
-            raise subprocess.CalledProcessError(1, ["age"])
+    def test_an_existing_file_is_refused_with_the_hint_and_no_prompt(self) -> None:
+        (self.sealed / "db-pass.age").write_bytes(b"old")
+        with self.assertRaises(seal.RefusalError) as caught:
+            self.run_items([("db-pass", "root")])
+        self.assertIn("--replace", str(caught.exception))
+        self.assertEqual(self.confirms, 0)
+
+    def test_a_missing_recipient_is_refused_before_any_prompt(self) -> None:
+        (self.sealed / seal.RECIPIENT_FILE).unlink()
+        with self.assertRaises(seal.RefusalError) as caught:
+            self.run_items([("db-pass", "root")])
+        self.assertIn(seal.RECIPIENT_FILE, str(caught.exception))
+        self.assertEqual((self.confirms, self.reads), (0, []))
+
+    def test_an_age_that_does_not_run_is_refused_before_any_prompt_or_read(self) -> None:
+        def broken() -> str:
+            message = "age does not run in this account; nothing was read or sealed"
+            raise seal.RefusalError(message)
+
+        with self.assertRaises(seal.RefusalError):
+            self.run_items([("db-pass", "root")], version=broken)
+        self.assertEqual((self.confirms, self.reads), (0, []))
+
+    def test_no_yes_means_no_value_is_read(self) -> None:
+        def no() -> bool:
+            return False
+
+        with self.assertRaises(seal.RefusalError):
+            self.run_items([("db-pass", "root")], confirm=no)
+        self.assertEqual(self.reads, [])
+
+    def test_an_empty_or_blank_value_refuses_and_nothing_is_returned(self) -> None:
+        for blank in (b"", b"\n", b"  ", b" \t "):
+            with self.subTest(blank=blank):
+                self.values = {"smtp-pass": blank}
+                with self.assertRaises(seal.RefusalError):
+                    self.run_items([("db-pass", "root"), ("smtp-pass", "root")])
+
+    def test_a_failure_on_the_second_value_returns_nothing(self) -> None:
+        calls = {"n": 0}
+
+        def second_fails(plain: bytes, key: str) -> bytes:
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise subprocess.CalledProcessError(1, ["age", "-a", "-r", key])
+            return ARMOR
 
         with self.assertRaises(subprocess.CalledProcessError):
-            self.go(replace=True, encrypt=broken)
-        self.assertEqual(self.old.read_bytes(), b"old-ciphertext")
-        self.assertEqual([p.name for p in self.sealed.iterdir()], ["db-pass.age"])
-
-
-class NothingLeaksTests(Harness):
-    def test_a_failed_new_seal_leaves_the_folder_empty(self) -> None:
-        def broken(_plain: bytes, _key: str) -> bytes:
-            raise subprocess.CalledProcessError(1, ["age"])
-
-        with self.assertRaises(subprocess.CalledProcessError):
-            self.go(encrypt=broken)
-        self.assertEqual(list(self.sealed.iterdir()) if self.sealed.exists() else [], [])
-
-    def test_the_main_program_never_prints_the_value_when_a_tool_fails(self) -> None:
-        def broken(_plain: bytes, _key: str) -> bytes:
-            raise subprocess.CalledProcessError(1, ["age", "-r", FIXTURE_KEY], stderr=SECRET)
-
-        with mock.patch.object(seal, "encrypt", broken):
-            text = seal.explain_failure(subprocess.CalledProcessError(1, ["age"], stderr=SECRET))
-        self.assertNotIn(SECRET.decode(), text)
+            self.run_items([("db-pass", "root"), ("smtp-pass", "root")], encrypt=second_fails)
 
     def test_the_value_is_given_to_age_on_its_input_and_never_in_its_arguments(self) -> None:
-        with mock.patch.object(subprocess, "run") as fake:
-            fake.return_value = subprocess.CompletedProcess([], 0, stdout=b"ct", stderr=b"")
+        done = subprocess.CompletedProcess([], 0, stdout=ARMOR, stderr=b"")
+        with mock.patch.object(subprocess, "run", return_value=done) as fake:
             seal.encrypt(SECRET, FIXTURE_KEY)
         argv = fake.call_args.args[0]
         self.assertNotIn(SECRET.decode(), " ".join(argv))
+        self.assertEqual(argv[:2], ["age", "-a"])
         self.assertEqual(fake.call_args.kwargs["input"], SECRET)
 
+    def test_no_file_is_written_by_the_program(self) -> None:
+        self.run_items([("db-pass", "root"), ("smtp-pass", "root")])
+        self.assertEqual([p.name for p in self.sealed.iterdir()], [seal.RECIPIENT_FILE])
 
-class FakeTerminal:
-    """A terminal stream that records whether echo was off while the value was read."""
+    def test_the_program_source_opens_and_writes_no_file(self) -> None:
+        source = Path(seal.__file__).read_text(encoding="utf-8")
+        for forbidden in (".write_", "open(", ".mkdir(", ".unlink(", '"gh"', "fetch_"):
+            with self.subTest(forbidden=forbidden):
+                self.assertNotIn(forbidden, source)
 
-    def __init__(self, *, fail: bool = False) -> None:
-        self.fail = fail
-        self.echo_during_read: bool | None = None
-        self.state = ["start"]
 
-    def isatty(self) -> bool:
-        return True
+class RenderTests(unittest.TestCase):
+    def test_each_header_has_no_colon_and_no_equals_sign(self) -> None:
+        sealed = [
+            seal.Sealed(seal.Item("collector-smtp-password", "root"), ARMOR),
+            seal.Sealed(seal.Item("db-pass", "provisioning-controller"), ARMOR),
+        ]
+        text = seal.render("ops1", sealed)
+        headers = [line for line in text.splitlines() if line.startswith("SEALED ")]
+        self.assertEqual(
+            headers,
+            [
+                "SEALED ops1 collector-smtp-password root",
+                "SEALED ops1 db-pass provisioning-controller",
+            ],
+        )
+        for header in headers:
+            self.assertNotIn(":", header)
+            self.assertNotIn("=", header)
 
-    def fileno(self) -> int:
-        return 99
+    def test_each_block_is_header_then_the_armor_bytes_exactly(self) -> None:
+        text = seal.render("db1", [seal.Sealed(seal.Item("db-pass", "root"), ARMOR)])
+        self.assertEqual(text, "SEALED db1 db-pass root\n" + ARMOR.decode("ascii"))
 
-    def read(self) -> bytes:
-        self.echo_during_read = self.state[-1] == "echo-on"
-        if self.fail:
-            raise OSError
+
+class MainTests(Harness):
+    """The owner's whole command, with a fake terminal, fake prompts and fake age."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.root = self.tmp / "root"
+        (self.root / "ops1").mkdir(parents=True)
+        (self.root / "ops1" / seal.RECIPIENT_FILE).write_bytes((FIXTURE_KEY + "\n").encode())
+        self.root_patch = mock.patch.object(seal, "SEALED_ROOT", self.root)
+        self.root_patch.start()
+        self.addCleanup(self.root_patch.stop)
+        self.terminal = mock.Mock()
+        self.terminal.isatty.return_value = True
+        self.terminal.fileno.return_value = 0
+        self.terminal.buffer = mock.Mock()
+        self.stdin = mock.patch.object(sys, "stdin", self.terminal)
+        self.stdin.start()
+        self.addCleanup(self.stdin.stop)
+        self.age_calls: list[list[str]] = []
+
+    def fake_run(self, argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        self.age_calls.append(argv)
+        if argv[1:] == ["--version"]:
+            return subprocess.CompletedProcess(argv, 0, stdout=b"v1.2.1\n", stderr=b"")
+        return subprocess.CompletedProcess(argv, 0, stdout=ARMOR, stderr=b"")
+
+    def invoke(self, argv: list[str]) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(seal, "read_line", return_value=b"yes\n"),
+            mock.patch.object(
+                seal, "read_value", side_effect=lambda _s, prompt: self.typed(prompt)
+            ),
+            mock.patch.object(subprocess, "run", side_effect=self.fake_run),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            status = seal.main(argv)
+        return status, out.getvalue(), err.getvalue()
+
+    def typed(self, prompt: Callable[[], None]) -> bytes:
+        prompt()
         return SECRET
+
+    def test_two_values_print_two_blocks_and_only_the_blocks_on_standard_output(self) -> None:
+        status, out, err = self.invoke(
+            ["ops1", "db-pass:root", "smtp-pass:provisioning-controller"]
+        )
+        self.assertEqual(status, 0)
+        self.assertEqual(out.count("SEALED ops1 "), 2)
+        self.assertEqual(out.count("-----BEGIN AGE ENCRYPTED FILE-----"), 2)
+        self.assertTrue(out.startswith("SEALED ops1 db-pass root\n"))
+        self.assertNotIn("host:", out)
+        self.assertIn("Copy the whole text from the first SEALED line to the last END line", err)
+        self.assertEqual(
+            err.splitlines()[-1],
+            "Copy the whole text from the first SEALED line to the last END line into the card.",
+        )
+
+    def test_each_value_is_reported_by_length_and_the_value_is_never_printed(self) -> None:
+        status, out, err = self.invoke(["ops1", "db-pass:root"])
+        self.assertEqual(status, 0)
+        self.assertIn(f"db-pass: {len(SECRET)} characters read", err)
+        self.assertNotIn(SECRET.decode(), out + err)
+
+    def test_the_run_writes_no_file_but_the_recipient(self) -> None:
+        self.invoke(["ops1", "db-pass:root"])
+        self.assertEqual([p.name for p in (self.root / "ops1").iterdir()], [seal.RECIPIENT_FILE])
+
+    def test_a_failure_on_the_second_value_prints_no_block(self) -> None:
+        calls = {"n": 0}
+
+        def second_fails(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+            if argv[1:] == ["--version"]:
+                return self.fake_run(argv)
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise subprocess.CalledProcessError(1, argv)
+            return self.fake_run(argv)
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(seal, "read_line", return_value=b"yes\n"),
+            mock.patch.object(
+                seal, "read_value", side_effect=lambda _s, prompt: self.typed(prompt)
+            ),
+            mock.patch.object(subprocess, "run", side_effect=second_fails),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            status = seal.main(["ops1", "db-pass:root", "smtp-pass:root"])
+        self.assertEqual(status, 3)
+        self.assertEqual(out.getvalue(), "")
+        self.assertNotIn("SEALED", err.getvalue())
+
+    def test_more_than_one_value_without_a_terminal_is_refused_before_any_prompt(self) -> None:
+        pipe = mock.Mock()
+        pipe.isatty.return_value = False
+        with (
+            mock.patch.object(sys, "stdin", pipe),
+            mock.patch.object(seal, "read_value", refuse_on_any_call),
+            mock.patch.object(seal, "read_line", refuse_on_any_call),
+        ):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                status = seal.main(["ops1", "db-pass:root", "smtp-pass:root"])
+        self.assertEqual(status, 2)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("more than one value needs a terminal", err.getvalue())
+
+    def test_a_host_outside_the_list_is_refused_by_the_parser(self) -> None:
+        with (
+            mock.patch("sys.stderr", new_callable=io.StringIO),
+            self.assertRaises(SystemExit),
+        ):
+            seal.main(["ops2", "db-pass:root"])
+
+    def test_provisioning_controller_on_db1_is_refused_before_any_prompt(self) -> None:
+        status, out, err = self.invoke(["db1", "db-pass:provisioning-controller"])
+        self.assertEqual(status, 2)
+        self.assertEqual(out, "")
+        self.assertIn("ops1 only", err)
 
 
 class ReadValueTests(unittest.TestCase):
-    def run_read(self, terminal: FakeTerminal) -> None:
-        attrs: list[object] = [0, 0, 0, 8 | 2, 0, 0, []]
+    """One line from a terminal, echo off before the prompt, and echo back on in every case."""
+
+    def read_terminal(self, data: bytes) -> tuple[list[str], bytes | None, str]:
+        pending = bytearray(data)
+        events: list[str] = []
 
         def get(_fd: int) -> list[object]:
-            return list(attrs)
+            return [0, 0, 0, termios.ECHO | termios.ICANON, 0, 0, [b"\x00"] * 32]
 
-        def put(_fd: int, _when: int, new: list[object]) -> None:
-            terminal.state.append("echo-on" if int(str(new[3])) & termios.ECHO else "echo-off")
+        def put(_fd: int, when: int, attrs: list[object]) -> None:
+            self.assertEqual(when, termios.TCSAFLUSH)
+            flags = int(str(attrs[3])) & (termios.ECHO | termios.ICANON)
+            self.assertIn(flags, (0, termios.ECHO | termios.ICANON))
+            events.append("echo-on" if flags else "echo-off")
 
+        def read_one(_fd: int, size: int) -> bytes:
+            chunk = bytes(pending[:size])
+            del pending[:size]
+            if size > 1:
+                events.append("discard")
+            return chunk
+
+        def waiting(
+            readable: list[int], _w: object, _x: object, _t: float
+        ) -> tuple[list[int], list[int], list[int]]:
+            return (readable if pending else [], [], [])
+
+        terminal = mock.Mock()
+        terminal.isatty.return_value = True
+        terminal.fileno.return_value = 99
+        result: bytes | None = None
+        error = ""
         with (
             mock.patch.object(termios, "tcgetattr", get),
             mock.patch.object(termios, "tcsetattr", put),
+            mock.patch("os.read", read_one),
+            mock.patch("select.select", waiting),
         ):
             try:
-                seal.read_value(terminal)
-            except OSError:
-                pass
+                result = seal.read_value(terminal, lambda: events.append("prompt"))
+            except seal.RefusalError as refusal:
+                error = str(refusal)
+        return events, result, error
 
-    def test_echo_is_off_while_the_value_is_read_and_back_on_after(self) -> None:
-        terminal = FakeTerminal()
-        terminal.state = ["echo-on"]
-        self.run_read(terminal)
-        self.assertEqual(terminal.echo_during_read, False)
-        self.assertEqual(terminal.state[-1], "echo-on")
+    def test_one_line_end_is_dropped_and_a_trailing_space_is_kept(self) -> None:
+        events, value, error = self.read_terminal(b"ab  \n")
+        self.assertEqual(value, b"ab  ")
+        self.assertEqual(error, "")
+        self.assertEqual(events, ["echo-off", "prompt", "echo-on"])
 
-    def test_echo_is_restored_when_the_read_fails(self) -> None:
-        terminal = FakeTerminal(fail=True)
-        terminal.state = ["echo-on"]
-        self.run_read(terminal)
-        self.assertEqual(terminal.state[-1], "echo-on")
+    def test_echo_is_off_before_the_prompt_is_printed(self) -> None:
+        events, _value, _error = self.read_terminal(b"x\n")
+        self.assertLess(events.index("echo-off"), events.index("prompt"))
+
+    def test_a_paste_of_two_lines_is_refused_and_thrown_away_before_echo_comes_back(self) -> None:
+        for paste in (b"one\ntwo\n", b"one\ntwo", b"\nSECRET", b"one\n\n"):
+            with self.subTest(paste=paste):
+                events, value, error = self.read_terminal(paste)
+                self.assertIsNone(value)
+                self.assertIn("more than one line", error)
+                self.assertEqual(events, ["echo-off", "prompt", "discard", "echo-on"])
+
+    def test_a_control_key_among_the_characters_is_refused(self) -> None:
+        for typed in (b"ab\x7fc\n", b"ab\x1b[D\n", b"ab\x04\n", b"ab\rc\n"):
+            with self.subTest(typed=typed):
+                _events, value, error = self.read_terminal(typed)
+                self.assertIsNone(value)
+                self.assertIn("control key", error)
+        _events, value, _error = self.read_terminal("tab\tand \u00a3\n".encode())
+        self.assertEqual(value, "tab\tand \u00a3".encode())
+
+    def test_a_line_that_reaches_the_limit_is_refused_and_never_cut(self) -> None:
+        events, value, error = self.read_terminal(b"x" * seal.LINE_LIMIT + b"\n")
+        self.assertIsNone(value)
+        self.assertIn("bytes or more", error)
+        self.assertEqual(events[-2:], ["discard", "echo-on"])
+
+    def test_a_line_just_under_the_limit_is_kept_whole(self) -> None:
+        events, value, error = self.read_terminal(b"x" * (seal.LINE_LIMIT - 2) + b"\n")
+        self.assertEqual(value, b"x" * (seal.LINE_LIMIT - 2))
+        self.assertEqual(error, "")
+        self.assertEqual(events[-1], "echo-on")
+
+    def test_input_that_ends_without_enter_is_refused_and_echo_is_restored(self) -> None:
+        events, value, error = self.read_terminal(b"abc")
+        self.assertIsNone(value)
+        self.assertIn("end with Enter", error)
+        self.assertEqual(events[-1], "echo-on")
+
+    def test_an_empty_line_gives_an_empty_value_for_the_run_to_refuse(self) -> None:
+        events, value, _error = self.read_terminal(b"\n")
+        self.assertEqual(value, b"")
+        self.assertEqual(events[-1], "echo-on")
+
+    def test_a_pipe_is_read_whole_with_no_terminal_calls(self) -> None:
+        pipe = mock.Mock()
+        pipe.isatty.return_value = False
+        pipe.read.return_value = b"whole\nvalue "
+        prompts: list[str] = []
+        with mock.patch.object(termios, "tcsetattr", refuse_on_any_call):
+            value = seal.read_value(pipe, lambda: prompts.append("prompt"))
+        self.assertEqual(value, b"whole\nvalue ")
+        self.assertEqual(prompts, ["prompt"])
+
+
+class TerminalWindow(threading.Thread):
+    """The other end of a pseudo-terminal: it types, and reads the screen all the while.
+
+    A terminal whose screen nobody reads holds up the program, which then hangs instead of failing.
+    """
+
+    def __init__(self, master: int, typed: bytes) -> None:
+        super().__init__(daemon=True)
+        self.master, self.typed, self.screen = master, typed, b""
+        self.closing = threading.Event()
+        os.set_blocking(master, False)
+
+    def run(self) -> None:
+        while not self.closing.is_set():
+            can_read, can_write, _ = select.select(
+                [self.master], [self.master] if self.typed else [], [], 0.05
+            )
+            if can_read:
+                self.screen += os.read(self.master, 65536)
+            if can_write:
+                with contextlib.suppress(BlockingIOError):
+                    self.typed = self.typed[os.write(self.master, self.typed[:256]) :]
+
+
+class RealTerminalTests(unittest.TestCase):
+    """The same reading on a real pseudo-terminal: nothing typed is shown or left for the shell."""
+
+    def setUp(self) -> None:
+        # A reading that never ends must fail the test, not hold the whole run.
+        def too_long(_signal: int, _frame: object) -> None:
+            self.fail("the program still waits for input after 15 seconds")
+
+        before = signal.signal(signal.SIGALRM, too_long)
+        self.addCleanup(signal.signal, signal.SIGALRM, before)
+        self.addCleanup(signal.alarm, 0)
+
+    def type_and_read(self, typed: bytes) -> tuple[bytes | None, str, bytes, bytes]:
+        """Type at the prompt; return the value, the error, the screen and what is left."""
+        master, slave = pty.openpty()
+        window = TerminalWindow(master, typed)
+        terminal = mock.Mock()
+        terminal.isatty.return_value = True
+        terminal.fileno.return_value = slave
+        value: bytes | None = None
+        error = ""
+        before = termios.tcgetattr(slave)
+        signal.alarm(15)
+        try:
+            value = seal.read_value(terminal, window.start)
+        except seal.RefusalError as refusal:
+            error = str(refusal)
+        finally:
+            signal.alarm(0)
+            self.assertEqual(termios.tcgetattr(slave)[3], before[3])
+            # Look for leftovers key by key: line by line, a part without Enter would not be seen.
+            quiet = list(before)
+            quiet[3] = int(quiet[3]) & ~(termios.ECHO | termios.ICANON)
+            termios.tcsetattr(slave, termios.TCSANOW, quiet)
+            left = b""
+            while select.select([slave], [], [], 0.2)[0]:
+                left += os.read(slave, 65536)
+            window.closing.set()
+            window.join(5)
+            os.close(slave)
+            os.close(master)
+        return value, error, window.screen, left
+
+    def test_a_value_is_kept_whole_and_never_shown(self) -> None:
+        for value in (b'it\'s $HOME \\n "quoted"  ', b"x" * 5000):
+            with self.subTest(length=len(value)):
+                self.assertEqual(self.type_and_read(value + b"\n"), (value, "", b"", b""))
+
+    def test_no_part_of_a_refused_paste_is_shown_or_left_for_the_shell(self) -> None:
+        for paste in (b"one\nSECRET", b"\nSECRET", b"one\nSECRET\nthree\n", b"\n\nSECRET\n"):
+            with self.subTest(paste=paste):
+                value, error, screen, left = self.type_and_read(paste)
+                self.assertIsNone(value)
+                self.assertIn("more than one line", error)
+                self.assertEqual((screen, left), (b"", b""))
+
+
+class HostTests(Harness):
+    def test_a_host_outside_the_list_is_refused_before_any_prompt_or_read(self) -> None:
+        for bad in ("ops2", "app2", "OPS1", ""):
+            with self.subTest(host=bad), self.assertRaises(seal.RefusalError):
+                seal.run(
+                    bad,
+                    [seal.Item("db-pass", "root")],
+                    refuse_on_any_call,
+                    refuse_on_any_call,
+                    sealed_dir=self.sealed,
+                    version=refuse_on_any_call,
+                    say=self.said.append,
+                )
+
+    def test_provisioning_controller_on_db1_is_refused_before_any_prompt(self) -> None:
+        with self.assertRaises(seal.RefusalError) as caught:
+            seal.run(
+                "db1",
+                [seal.Item("db-pass", "provisioning-controller")],
+                refuse_on_any_call,
+                refuse_on_any_call,
+                sealed_dir=self.sealed,
+                version=refuse_on_any_call,
+                say=self.said.append,
+            )
+        self.assertIn("ops1 only", str(caught.exception))
+
+
+class ToolHostsTests(unittest.TestCase):
+    def test_hosts_are_the_ones_the_role_runs_on(self) -> None:
+        self.assertEqual(seal.HOSTS, ("ops1", "db1", "edge1", "app1", "micros1"))
+
+    def test_micros1_is_accepted_with_the_root_word(self) -> None:
+        self.assertEqual(seal.check_host("micros1"), "micros1")
+        self.assertEqual(seal.check_access("micros1", "root"), ("root", "root", "0600"))
 
 
 class ByteTestIsNotQuietlySkippedTests(unittest.TestCase):
@@ -417,7 +708,7 @@ class ByteTestIsNotQuietlySkippedTests(unittest.TestCase):
         self.assertNotIn("skipTest", text)
         self.assertIn("\\xff", text)
 
-    def test_molecule_runs_the_byte_test_and_refuses_a_skip(self) -> None:
+    def test_molecule_runs_the_byte_test_and_the_owner_command_on_a_terminal(self) -> None:
         converge = (
             Path(__file__).resolve().parents[1]
             / "roles"
@@ -427,6 +718,8 @@ class ByteTestIsNotQuietlySkippedTests(unittest.TestCase):
             / "converge.yml"
         ).read_text(encoding="utf-8")
         self.assertIn("seal_host_value_bytes.py", converge)
+        self.assertIn("/root/repo/ansible/tools/seal_host_value.py", converge)
+        self.assertIn("seal_on_terminal.py", converge)
         self.assertIn("OK", converge)
 
 

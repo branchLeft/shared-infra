@@ -19,8 +19,10 @@ the order the standard sets for a role README (ANS-14).
    skipped in check mode (a check-mode run creates no directory), so the file
    reaches the host only after a real apply, and a plan of `db1_grants` refuses
    until then.
-2. It copies the six unit files under `files/units/` to `/etc/systemd/system`, and
-   reloads systemd when one changed.
+2. It copies the six unit files under `files/ghost-platform/db/provision/` to
+   `/etc/systemd/system`, and reloads systemd when one changed. They are copies of
+   the ghost-platform files at the pinned commit, and the vendored-copy check compares
+   each with its source.
 3. It enables and starts the three timers: `branchleft-db-dump.timer` (03:00 UTC,
    random delay of up to five minutes), `branchleft-db-prune.timer` (03:45 UTC) and
    `branchleft-db-binlog-ship.timer` (five minutes after boot, then every 15 minutes).
@@ -45,11 +47,11 @@ that commit. The verify play checks each installed file against the same digest.
 
 ## Where the copies still come from
 
-The units are still copies of the ghost-platform files at the pinned commit. They are
-not Python, so the DB-1 gate does not read them, and the role keeps them as copies
-until they are fetched the same way. A unit copy must be refreshed when the unit
-changes in ghost-platform, and nothing checks for drift. This is a gap a reviewer
-should weigh; see the PR body.
+The units are copies of the ghost-platform files at the pinned commit, kept under
+`files/ghost-platform/db/provision/` at the same paths. They are not Python, so the
+DB-1 gate does not read them. The vendored-copy check in `ansible/checks` finds them
+there and compares each file's bytes with ghost-platform at `db1_backup_timers_source_sha`,
+so drift from the pinned commit fails that check.
 
 ## How it relates to the patterns
 

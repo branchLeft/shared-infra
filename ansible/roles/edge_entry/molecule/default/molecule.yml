@@ -78,6 +78,16 @@ provisioner:
         scenario_routes_dir: /etc/branchleft/edge-tenants
         scenario_zones_file: /etc/branchleft/edge-zones.json
         scenario_ssh_port: 2222
+        # The provisioning controller's own client (tasks/controller_setup.yml).
+        scenario_repo: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}/../../.."
+        scenario_client_dir: /root/controller-client
+        scenario_jump_user: jumpone
+        # The release bundle the controller's host is pinned to: a copy, held equal to that host's own
+        # pin by tests/unit/test_controller_client_pin.py, so moving the pin runs this scenario.
+        scenario_bundle_url:
+          "https://github.com/branchLeft/ghost-platform/releases/download/provisioning-controller-v0.2.0/\
+          provisioning-controller-bundle-0.2.0.tgz"
+        scenario_bundle_sha256: 2808ced0456c8cc3d8bdb07f165d41a93806c4511fe6826c0f0e8fa14b7e9afb
         # Private halves live in the container only, where the ssh client runs.
         scenario_container_key_dir: /root/throwaway-keys
         scenario_marker: /tmp/edge-entry-hostile-marker

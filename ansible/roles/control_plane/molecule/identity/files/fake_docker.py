@@ -7,7 +7,9 @@ through the mounts it is given, prints one status line per object and writes the
 state of what it mounted at the moment of the call, and never the token. It starts no container and
 opens no network connection.
 
-It also answers the one other call the role makes, restart, by recording the names it was given.
+It answers the read-only check (`--check`, the configuration on stdin) with one line per
+object, a line that quotes the token, and exit 3, and it says that the image is on the host. It also
+answers restart, by recording the names it was given.
 
 The mode file picks a behaviour: ok (created on the first run, unchanged after), drift (reports
 drift on the portal application and exits 1, having written changed identifiers as the real
@@ -20,6 +22,7 @@ that name no tenant). The leak and the detail are what the role must keep out of
 import json
 import os
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 STATE = Path("/var/tmp/fake-docker")  # noqa: S108 - the test container's own scratch directory
@@ -154,6 +157,8 @@ def run(args: list[str]) -> int:
         "token_read_only": mounts.get("/state/reconciler.pat", ("", False))[1],
         "work_mount": snapshot(str(work)) if work else {"exists": False},
     }
+    if command == ["node", "dist/cli.js", "--check", "/dev/stdin"] and token_host is not None:
+        return check(entry, token_host)
     if command[:1] != ["node"] or work is None or token_host is None:
         entry["refused"] = "not the reconciler's call"
         log(entry)
@@ -199,12 +204,69 @@ def run(args: list[str]) -> int:
     return 1 if drifted else 0
 
 
+def check(entry: dict[str, object], token_host: Path) -> int:
+    """Answer the read-only check: every object is still to create, and nothing is written."""
+    config = json.loads(sys.stdin.read())
+    found = objects(config)
+    log({**entry, "check": "run", "config": json.dumps(config)})
+    for kind, name in found:
+        print(f"would-create {kind} {name}")
+    print(f"debug: token={token_host.read_text(encoding='utf-8').strip()}")
+    print(f"summary 0 as-wanted, {len(found)} would-create, 0 differs")
+    return 3
+
+
+RESTART_FAIL = STATE / "restart_fail"
+STARTED_FILE = STATE / "started.json"
+# docker's own reading of a container that was never started, before this scenario's first start.
+NEVER_STARTED = "2000-01-01T00:00:00.000000000Z"
+
+
+def now_started() -> str:
+    """Return a start time as docker prints it: UTC, RFC 3339 with nanoseconds."""
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f") + "000Z"
+
+
+def load_started() -> dict[str, str]:
+    """Return the start time the stand-in keeps for each container."""
+    try:
+        return dict(json.loads(STARTED_FILE.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return {}
+
+
+STARTED: dict[str, str] = load_started()
+
+
+def inspect(args: list[str]) -> int:
+    """Answer `inspect --format <StartedAt> <names>` with each container's start time, read only."""
+    names = args[2:] if len(args) > 2 and args[0] == "--format" else args
+    if not names:
+        print("unexpected docker call", file=sys.stderr)
+        return 125
+    for name in names:
+        print(STARTED.get(name, NEVER_STARTED))
+    return 0
+
+
 def main(argv: list[str]) -> int:
     """Run the stand-in."""
+    if argv[:2] == ["image", "inspect"]:
+        log({"argv": ["docker", *argv], "check": "image"})
+        return 0
     if argv[:1] == ["run"]:
         return run(argv[1:])
+    if argv[:1] == ["inspect"]:
+        return inspect(argv[1:])
     if argv[:1] == ["restart"]:
         log({"argv": ["docker", *argv], "restart": argv[1:]})
+        if RESTART_FAIL.exists():
+            print("restart failed: the stand-in is told to fail", file=sys.stderr)
+            return 1
+        started = now_started()
+        for name in argv[1:]:
+            STARTED[name] = started
+        STARTED_FILE.write_text(json.dumps(STARTED), encoding="utf-8")
         return 0
     STATE.mkdir(parents=True, exist_ok=True)
     log({"argv": ["docker", *argv], "other": True})

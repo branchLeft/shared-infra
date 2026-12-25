@@ -23,6 +23,7 @@ NOW = datetime.datetime(2026, 12, 20, 11, 0, tzinfo=datetime.UTC)
 EXPIRES = "2026-12-21T10:00:00Z"
 FINISHED = "2026-12-20T10:30:00Z"
 PAYLOAD = b"age-encryption.org/v1\n" + b"ciphertext" * 90
+HOSTNAME = "slot3.example.test"
 DEMO_ID = "11111111-2222-4333-8444-555555555555"
 
 
@@ -33,11 +34,26 @@ def _at(text: str) -> datetime.datetime:
 class SendFixture(Scratch):
     def setUp(self) -> None:
         super().setUp()
-        self.paths = replace(self.paths, send_enabled=True)
+        # The broker's records directory and uid are the scratch tree's own: on a CI runner there
+        # is no broker account to look up, and the slot record is read from the records directory.
+        records_dir = os.path.join(self.root, "records")
+        os.mkdir(records_dir, 0o755)
+        self.paths = replace(
+            self.paths,
+            send_enabled=True,
+            records_dir=records_dir,
+            broker_uid=os.getuid(),
+        )
         os.makedirs(f"{self.paths.state_dir}/out", mode=0o700)
-        slots = f"{self.paths.state_dir}/{entry.SLOT_RECORDS_NAME}"
+        slots = f"{self.paths.records_dir}/{entry.SLOT_RECORDS_NAME}"
         with open(slots, "w", encoding="utf-8") as handle:
-            json.dump({SLOT: {"demo_id": DEMO_ID, "port": 18123}}, handle)
+            json.dump(
+                {
+                    "version": entry.SLOT_RECORDS_VERSION,
+                    SLOT: {"colour": "a", "hostname": HOSTNAME, "demo_id": DEMO_ID, "port": 18123},
+                },
+                handle,
+            )
         os.chmod(slots, 0o600)
 
     def make_bundle(
@@ -164,10 +180,19 @@ class SendTheBundle(SendFixture):
 
     def test_a_demo_reopened_since_the_export_is_never_sent(self) -> None:
         self.make_bundle()
-        slots = f"{self.paths.state_dir}/{entry.SLOT_RECORDS_NAME}"
+        slots = f"{self.paths.records_dir}/{entry.SLOT_RECORDS_NAME}"
         with open(slots, "w", encoding="utf-8") as handle:
             json.dump(
-                {SLOT: {"demo_id": "99999999-2222-4333-8444-555555555555", "port": 18123}}, handle
+                {
+                    "version": entry.SLOT_RECORDS_VERSION,
+                    SLOT: {
+                        "colour": "a",
+                        "hostname": HOSTNAME,
+                        "demo_id": "99999999-2222-4333-8444-555555555555",
+                        "port": 18123,
+                    },
+                },
+                handle,
             )
         self.refused(self.send_command(), "demo-changed")
 

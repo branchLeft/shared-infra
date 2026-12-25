@@ -181,7 +181,8 @@ class PinLocationTest(unittest.TestCase):
             check.read_pin(self.role_dir, ROLE)
 
 
-SEVEN_CARRIERS = (
+NINE_CARRIERS = (
+    "db1_backup_timers",
     "demo1_build",
     "demo1_egress_spool",
     "demo1_gate",
@@ -189,6 +190,7 @@ SEVEN_CARRIERS = (
     "health_collector_host",
     "provisioning_controller_host",
     "tenant_health_router",
+    "tenant_mail_spool",
 )
 
 
@@ -222,11 +224,11 @@ class DiscoveryTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("new_carrier_role", out.getvalue())
 
-    def test_the_real_tree_has_seven_carriers_and_checks_six(self) -> None:
-        self.assertEqual(check.discover_roles(check.REPO_ROOT), SEVEN_CARRIERS)
+    def test_the_real_tree_has_nine_carriers_and_checks_eight(self) -> None:
+        self.assertEqual(check.discover_roles(check.REPO_ROOT), NINE_CARRIERS)
         self.assertEqual(
             check.checked_roles(check.REPO_ROOT),
-            tuple(role for role in SEVEN_CARRIERS if role != "export_bundler"),
+            tuple(role for role in NINE_CARRIERS if role != "export_bundler"),
         )
 
     def test_an_exemption_for_a_role_that_does_not_exist_is_refused(self) -> None:

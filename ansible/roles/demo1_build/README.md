@@ -586,7 +586,7 @@ it. The image is not run by the role beyond `caddy adapt`, which fails on such a
 
 ### The pin
 
-`demo1_build_source_sha` is `77f07c625538a3306289596a59e2bfbe193d76ac`: the commit every
+`demo1_build_source_sha` is `efa10ce0a60ccb6f27c2ca77b2f63749e21bdff2`: the commit every
 copy under `files/ghost-platform` is of, and the name of the release directory. Every commit named here is at or after
 `0a23634b652a37260d77e656ded3c37ff24d62ec`, the ghost-platform commit that moved the
 drain flags out of the slot directory to
@@ -763,7 +763,10 @@ the same message:
 
 1. The broker's environment file names, once each, the state and lease directories
    the next reads use (`demo1_build_broker_slot_state_dir`, `demo1_build_broker_lease_dir`).
-2. Both directories are plain directories with nothing in them, hidden files included.
+2. Both directories are plain directories with nothing in them, hidden files included, but
+   for one: a directory named `records` in the state directory. A broker makes it as it
+   starts and publishes there only what the slot state files say, so it is no sign of an
+   earlier build. A file or a link of that name, or a `records` in the lease directory, is.
    The broker writes a slot's state file before a colour can start and does not remove it,
    so a slot that was ever used leaves one: that file is the sign that holds. A lease file is
    written when a colour goes live, but the broker removes it when the colour is released, so

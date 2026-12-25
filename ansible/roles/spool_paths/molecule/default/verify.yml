@@ -60,6 +60,40 @@
           - "'StrictHostKeyChecking yes' in (spool_paths_v_conf.content | b64decode)"
         quiet: true
 
+    # The keyed host's pair: regular files, root's, 0600 and 0644. The private half is never read or
+    # printed; only the public half's first words are read back.
+    - name: Look at the key pair the role made for the keyed host
+      ansible.builtin.stat:
+        path: '{{ scenario_dir }}/appt1.key{{ item }}'
+        follow: false
+        get_checksum: false
+        get_mime: false
+        get_attributes: false
+      loop: ['', '.pub']
+      register: spool_paths_v_key
+
+    - name: Require each half to be a regular root file with its mode
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.isreg
+          - item.stat.pw_name == 'root'
+          - item.stat.mode == ('0600' if item.item == '' else '0644')
+        quiet: true
+      loop: '{{ spool_paths_v_key.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+
+    - name: Read back the start of the public half of the keyed host
+      ansible.builtin.slurp:
+        src: '{{ scenario_dir }}/appt1.key.pub'
+      register: spool_paths_v_pub
+
+    - name: Require the public half to be an ed25519 public key
+      ansible.builtin.assert:
+        that: (spool_paths_v_pub.content | b64decode).startswith('ssh-ed25519 ')
+        quiet: true
+
     - name: Ask systemd whether the path is enabled and running
       ansible.builtin.command:
         argv: [systemctl, '{{ item }}', branchleft-spool-path@host-one.service]

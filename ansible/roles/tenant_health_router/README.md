@@ -13,6 +13,12 @@ claim's health port, and the collector's header).
   own, read from `/etc/branchleft/tenant-entry/bind-address`, which `tenant_entry` writes.
 - It reads each claim marker in the tenant register (`<slug>.json`: `uid` and the app port) and
   refuses a marker whose uid is outside 30000 to 30999 or whose port is outside a claim block.
+- It refuses a register that holds any name other than a claim marker or `bind-address` (rule
+  `register-names`), before it writes anything. The entry program's hidden files are not listed. If it
+  fires, the register has a file this role does not know, so the entry program may have changed how it
+  names markers; read `tenant_entry`'s current markers and the file's name, and update
+  `tenant_health_router_marker_name_pattern` with the entry program. The routers already running stay up.
+  The refusal also fires in the plan (check mode), so a stray name in the register stops the delivery of every role to that host until it is dealt with.
 - It installs the program at `/usr/local/lib/branchleft-tenant-health/health_router.py`, held to the
   sha256 in `tenant_health_router_program_sha256`. The copy under `files/` is the ghost-platform bytes
   at that commit.
@@ -24,10 +30,12 @@ claim's health port, and the collector's header).
 - A router that is not active a few seconds after its start stops the play at the end of this role. The
   refusal is the role's last task, so a later role (on appt1, node_exporter) does not run in that release:
   it keeps its installed version and settings and is never left half changed. Restarts notified before the
-  refusal still run, because the refusal first flushes the handlers. The role records the result as facts only: how many routers are not active
-  and one fixed reason word, chosen by plain text tests over the journal lines read for this start, in a fixed order: `address in use`, `address not available`,
-  `bad setting`, or `reason not named by the journal`. The reason comes from the journal lines of this
-  start alone (the unit's invocation id), so an old line cannot name a new failure.
+  refusal still run, because the refusal first flushes the handlers. The role records the result as facts
+  only: how many routers are not active and one fixed reason word, chosen by plain text tests in a fixed
+  order: `no account for its user` (systemd's exit status 217, which ends the start before the router can write
+  a line), `address in use`, `address not available`, `bad setting`, or `reason not named by the journal`.
+  A reason read from the journal comes from the lines of this start alone (the unit's invocation id), so an
+  old line cannot name a new failure.
 - The refusal is raised by `tasks/_refuse.yml`, the role's last include, not by a handler. A handler is
   flushed by any later role's `flush_handlers` (node_exporter does), so a refusal there would not hold the
   play. There is one refusal task per reason word, and each name is static and holds the reason, so the
@@ -40,15 +48,16 @@ claim's health port, and the collector's header).
   before its state is read. The wait only makes a read later, never earlier.
 - In check mode nothing is started and nothing is read after a start. A plan reports each start or
   enable that an apply would make, and does not predict a start that would fail.
-- The unit runs as the claim's own uid (`User=%i`). The register allocated that uid, so no fixed
-  uid is used. The router needs no filesystem access, and the unit adds `NoNewPrivileges`,
-  `PrivateTmp`, `ProtectSystem=strict` and `ProtectHome`.
+- Every router runs as the role's own locked system account, `branchleft-tenant-health`. It does not run
+  as the claim's uid: that uid owns the tenant's volumes and has no account on the host, and systemd
+  refuses a unit whose user has none (exit status 217). The router needs no filesystem access, and the
+  unit adds `NoNewPrivileges`, `PrivateTmp`, `ProtectSystem=strict` and `ProtectHome`.
 
 Every apply also stops and disables the router of each tenant that is no longer claimed, and removes its
-env file. With the switch off, every router is stopped and disabled, and the unit file, the program and the
-env files are removed. So a customer who leaves loses their listener on the next apply, and switching off
-leaves nothing running. The role does not switch itself on; the switch is set by the owner in the playbook
-or an owner-merged vars file.
+env file. With the switch off, every router is stopped and disabled, and the unit file, the program, the
+env files and the routers' account are removed. So a customer who leaves loses their listener on the next
+apply, and switching off leaves nothing running. The role does not switch itself on; the switch is set by
+the owner in the playbook or an owner-merged vars file.
 
 ## How to see it
 

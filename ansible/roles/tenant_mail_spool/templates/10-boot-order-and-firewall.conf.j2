@@ -1,0 +1,26 @@
+# Written by the tenant_mail_spool role. It changes this one instance of branchleft-compose@,
+# and no other: the shared template unit is not touched.
+[Unit]
+# Wants= and After=, not Requires=: a policy unit that fails does not cancel this start, so the
+# five checks below decide whether the spool starts, and ExecStopPost stops the container when a
+# rule is missing. PartOf= keeps what Requires= gave: a stop or restart of the policy unit stops
+# or restarts the spool.
+Wants=branchleft-docker-user-policy.service
+After=branchleft-docker-user-policy.service
+PartOf=branchleft-docker-user-policy.service
+
+[Service]
+# systemd appends these after the shared unit's own ExecStartPre (the pull, which may fail
+# without stopping the start). Each line checks one rule the policy program writes for the
+# spool's bridge and mail range: four in INPUT, and the DOCKER-USER one that stops the spool
+# dialling out. A line that fails stops the unit before ExecStart, so the spool does not start
+# while one of the five rules is missing.
+ExecStartPre=/usr/sbin/iptables -w -C INPUT -i br-mailspool -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+ExecStartPre=/usr/sbin/iptables -w -C INPUT -i br-mailspool -j DROP
+ExecStartPre=/usr/sbin/iptables -w -C INPUT -s 10.231.204.0/23 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+ExecStartPre=/usr/sbin/iptables -w -C INPUT -s 10.231.204.0/23 -j DROP
+ExecStartPre=/usr/sbin/iptables -w -C DOCKER-USER -i br-mailspool ! -o br-mailspool -j DROP
+# ExecStopPost runs after a clean stop and after a start that failed, a failed check included, so
+# a container that dockerd started by itself is stopped when a rule is missing or the policy unit
+# failed. A stopped container stays stopped (restart: unless-stopped).
+ExecStopPost=/usr/bin/docker compose stop
