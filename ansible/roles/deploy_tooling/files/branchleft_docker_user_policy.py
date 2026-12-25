@@ -430,19 +430,38 @@ def reconcile_order(owned: Sequence[tuple[str, ...]]) -> None:
         if here > above:
             previous = key
             continue
-        deleted = run(["iptables", "-t", "filter", "-D", "DOCKER-USER", *words])
+        # Insert the correct copy first, directly under the owned rule above it, so the rule is
+        # never absent. Then delete the misplaced one by its position, which sits above that
+        # rule and so is unaffected by the insert. A spec delete could match the new copy.
+        inserted = run(["iptables", "-t", "filter", "-I", "DOCKER-USER", str(above + 1), *words])
+        if inserted is None or inserted.returncode != 0:
+            if inserted is not None:
+                passthrough(inserted)
+            die(
+                f"{PREFIX}: could not move {' '.join(words)} in DOCKER-USER",
+                status=status_of(inserted),
+            )
+        after_insert = listed_docker_user()
+        if not (
+            rule_key(after_insert[here - 1]) == key
+            and rule_key(after_insert[above - 1]) == previous
+            and rule_key(after_insert[above]) == key
+        ):
+            die(f"{PREFIX}: DOCKER-USER changed while moving {' '.join(words)}")
+        deleted = run(["iptables", "-t", "filter", "-D", "DOCKER-USER", str(here)])
         if deleted is None or deleted.returncode != 0:
             if deleted is not None:
                 passthrough(deleted)
             die(
-                f"{PREFIX}: could not move {' '.join(words)} in DOCKER-USER",
+                f"{PREFIX}: could not delete the misplaced {' '.join(words)} in DOCKER-USER",
                 status=status_of(deleted),
             )
-        after = listed_docker_user()
-        target = position_of(after, previous)
-        if target is None:
-            die(f"{PREFIX}: the owned rule above {' '.join(words)} is no longer in DOCKER-USER")
-        ensure_rule_at("iptables", target + 1, "DOCKER-USER", *words)
+        after_delete = listed_docker_user()
+        if not (
+            rule_key(after_delete[above - 2]) == previous
+            and rule_key(after_delete[above - 1]) == key
+        ):
+            die(f"{PREFIX}: DOCKER-USER changed while moving {' '.join(words)}")
         previous = key
 
 
@@ -527,8 +546,13 @@ def apply(settings: Settings) -> None:
     # the host that holds a tenant's upload path is told it; every other host writes nothing here.
     storage_accepts = 0
     if settings.storage_gateway_ip is not None and settings.storage_gateway_port is not None:
+        # Under the spool's forward drop when that drop is already in the chain, so the new
+        # accept never sits above a drop it must lose to. Top of the chain on a fresh host.
+        bridge = settings.mail_spool_bridge
+        spool_drop = rule_key(("-i", bridge, "!", "-o", bridge, "-j", "DROP"))
+        spool_at = position_of(listed_docker_user(), spool_drop)
         insert(
-            1,
+            1 if spool_at is None else spool_at + 1,
             "-d",
             settings.storage_gateway_ip,
             "-p",

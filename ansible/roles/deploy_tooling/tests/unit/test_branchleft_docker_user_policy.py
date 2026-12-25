@@ -67,26 +67,35 @@ if state_path:
         state = {}
     key = os.path.basename(sys.argv[0]) + " " + words[3]
     rules = state.setdefault(key, [])
+    code = 0
     if " -S " in args:
         print("-N " + words[3])
         for stored in rules:
             print("-A " + words[3] + " " + stored)
-        sys.exit(int(os.environ.get("@DOCKER_USER_EXIT@", "1")))
-    rule = " ".join(words[5:] if " -I " in args else words[4:])
-    if " -C " in args:
-        sys.exit(0 if rule in rules else 1)
-    if " -D " in args:
-        if rule not in rules:
-            sys.exit(1)
-        rules.remove(rule)
-        with open(state_path, "w", encoding="utf-8") as handle:
-            json.dump(state, handle)
-        sys.exit(0)
-    if " -I " in args:
+        code = int(os.environ.get("@DOCKER_USER_EXIT@", "1"))
+    elif " -C " in args:
+        code = 0 if " ".join(words[4:]) in rules else 1
+    elif " -D " in args and words[4].isdigit():
+        position = int(words[4])
+        if 1 <= position <= len(rules):
+            rules.pop(position - 1)
+        else:
+            code = 1
+    elif " -D " in args:
+        rule = " ".join(words[4:])
+        if rule in rules:
+            rules.remove(rule)
+        else:
+            code = 1
+    elif " -I " in args:
         rules.insert(int(words[4]) - 1, " ".join(words[5:]))
-        with open(state_path, "w", encoding="utf-8") as handle:
-            json.dump(state, handle)
-    sys.exit(0)
+    with open(state_path, "w", encoding="utf-8") as handle:
+        json.dump(state, handle)
+    trace = os.environ.get("FAKE_TRACE")
+    if trace:
+        with open(trace, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"call": args, "state": state}) + "\\n")
+    sys.exit(code)
 if "-S DOCKER-USER" in args:
     sys.exit(int(os.environ.get("@DOCKER_USER_EXIT@", "1")))
 if " -C " in args:
@@ -265,6 +274,7 @@ class PolicyCase(unittest.TestCase):
         program: Path = PROGRAM,
         fail_insert: str | None = None,
         seed: Mapping[str, Sequence[str]] | None = None,
+        trace: Path | None = None,
     ) -> subprocess.CompletedProcess[str]:
         """Run the program as a host would, as a separate process.
 
@@ -289,6 +299,8 @@ class PolicyCase(unittest.TestCase):
             extra["FAKE_STATE"] = str(self.state_path)
         if fail_insert is not None:
             extra["FAKE_FAIL_INSERT"] = fail_insert
+        if trace is not None:
+            extra["FAKE_TRACE"] = str(trace)
         env = self.environment(
             addresses,
             docker_user=docker_user,
@@ -1176,6 +1188,88 @@ class ReconcileTests(PolicyCase):
         calls = self.iptables_calls()
         self.assertEqual([call for call in calls if " -D " in call or " -I " in call], [])
         self.assertEqual(self.stored(), STORAGE_ORDER)
+
+
+class ReconcileInvariantTests(PolicyCase):
+    """At every step of a run, no DROP the host had is missing, and no owned pair is inverted.
+
+    The chain is recorded after each fake iptables call. A pair of owned rules is exempt only
+    where the host was left in the wrong order before the run; everything else must hold at
+    every step, not only at the end.
+    """
+
+    def snapshots(self, trace: Path) -> list[list[str]]:
+        """Return the IPv4 DOCKER-USER chain after each call the fake saw."""
+        return [
+            json.loads(line)["state"].get("iptables DOCKER-USER", [])
+            for line in self.calls(trace)
+        ]
+
+    def assert_invariant(
+        self, seed: Sequence[str], owned: Sequence[str], steps: list[list[str]]
+    ) -> None:
+        """Check every step against the seed and the owned order."""
+        seed_at = {rule: number for number, rule in enumerate(seed)}
+        drops = [rule for rule in seed if rule.endswith("-j DROP")]
+        exempt = {
+            (x, y)
+            for i, x in enumerate(owned)
+            for y in owned[i + 1 :]
+            if x in seed_at and y in seed_at and seed_at[y] < seed_at[x]
+        }
+        owned_drops = {rule for rule in owned if rule.endswith("-j DROP")}
+        for step, chain in enumerate(steps):
+            for drop in drops:
+                self.assertIn(drop, chain, f"step {step}: DROP {drop!r} is absent")
+            for i, x in enumerate(owned):
+                for y in owned[i + 1 :]:
+                    if x not in owned_drops and y not in owned_drops:
+                        continue
+                    if (x, y) in exempt or x not in chain or y not in chain:
+                        continue
+                    self.assertLess(
+                        chain.index(x),
+                        chain.index(y),
+                        f"step {step}: {x!r} is not above {y!r}",
+                    )
+        self.assertEqual(steps[-1], list(owned))
+
+    def check_run(
+        self,
+        seed: Sequence[str],
+        owned: Sequence[str],
+        *,
+        policy_env: Mapping[str, str] | None = None,
+        addresses: str = APP_HOST_ADDRESSES,
+    ) -> None:
+        trace = Path(self.tmp.name) / "trace.jsonl"
+        trace.unlink(missing_ok=True)
+        seeded = {"iptables DOCKER-USER": list(seed)} if seed else None
+        result = self.run_program(
+            addresses, policy_env=policy_env, seed=seeded, stateful=True, trace=trace
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        steps = [list(seed), *self.snapshots(trace)]
+        self.assert_invariant(seed, owned, steps)
+
+    def test_fresh_host_keeps_every_step_in_owned_order(self) -> None:
+        self.check_run([], STORAGE_ORDER, policy_env=STORAGE_ENV)
+
+    def test_rerun_adding_storage_accept_keeps_every_drop_at_every_step(self) -> None:
+        self.check_run(SPOOL_RULES, STORAGE_ORDER, policy_env=STORAGE_ENV)
+
+    def test_storage_accept_misplaced_above_conntrack_is_moved_without_losing_a_drop(self) -> None:
+        wrong = [STORAGE_RULE, CONNTRACK_RULE, FORWARD_DROP, DB_RULE, SUBNET_DROP, META_DROP]
+        self.check_run(wrong, STORAGE_ORDER, policy_env=STORAGE_ENV)
+
+    def test_ops1_port_8302_misplaced_is_moved_without_losing_any_drop(self) -> None:
+        # Port 8302's drop sits directly under the reply accept, above the spool drop and the
+        # other port drops it must come after. The reconcile moves it down into its place.
+        wrong = [OPS1_CHAIN[0], PORT_8302, *(r for r in OPS1_CHAIN[1:] if r != PORT_8302)]
+        self.check_run(wrong, OPS1_CHAIN, addresses=OPS1_ADDRESSES)
+
+    def test_correct_chain_is_not_touched_at_any_step(self) -> None:
+        self.check_run(STORAGE_ORDER, STORAGE_ORDER, policy_env=STORAGE_ENV)
 
 
 class ProgramFileTests(unittest.TestCase):
