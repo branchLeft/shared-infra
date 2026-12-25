@@ -1,0 +1,118 @@
+---
+- name: Verify the instance
+  hosts: all
+  gather_facts: false
+  tasks:
+    # The reader program is placed as root, executable, for the service to run.
+    - name: Look at the reader program
+      ansible.builtin.stat:
+        path: /usr/local/sbin/branchleft-mail-collector-metrics
+      register: mail_collector_metrics_verify_program
+
+    - name: Assert the reader program is a root-owned executable file
+      ansible.builtin.assert:
+        that:
+          - mail_collector_metrics_verify_program.stat.isreg
+          - mail_collector_metrics_verify_program.stat.pw_name == 'root'
+          - mail_collector_metrics_verify_program.stat.mode == '0755'
+        quiet: true
+        fail_msg: The reader program is missing, not a file, not root-owned or not 0755.
+
+    # The service and the timer units are placed in systemd's unit directory, mode 0644.
+    - name: Look at the service and timer units
+      ansible.builtin.stat:
+        path: '/etc/systemd/system/{{ item }}'
+      loop:
+        - branchleft-mail-collector-metrics.service
+        - branchleft-mail-collector-metrics.timer
+      register: mail_collector_metrics_verify_units
+
+    - name: Assert both units are placed as root-owned files, mode 0644
+      ansible.builtin.assert:
+        that:
+          - item.stat.isreg
+          - item.stat.pw_name == 'root'
+          - item.stat.mode == '0644'
+        quiet: true
+        fail_msg: 'A unit is missing or not a root-owned 0644 file: {{ item.stat.path | default("unknown") }}'
+      loop: '{{ mail_collector_metrics_verify_units.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+
+    # The timer is off with the switch off: installed, disabled and not running.
+    - name: Ask systemd for the timer
+      ansible.builtin.systemd_service:
+        name: branchleft-mail-collector-metrics.timer
+      register: mail_collector_metrics_verify_timer
+
+    - name: Assert the timer is installed, disabled and not running
+      ansible.builtin.assert:
+        that:
+          - mail_collector_metrics_verify_timer.status.LoadState == 'loaded'
+          - mail_collector_metrics_verify_timer.status.UnitFileState == 'disabled'
+          - mail_collector_metrics_verify_timer.status.ActiveState == 'inactive'
+        quiet: true
+        fail_msg: The metrics timer is not installed and off.
+
+    # The textfile directory is node_exporter's, owned by root and readable.
+    - name: Look at the textfile directory
+      ansible.builtin.stat:
+        path: /var/lib/branchleft/backup-worker-exporter
+      register: mail_collector_metrics_verify_dir
+
+    - name: Assert the textfile directory is a root-owned directory, mode 0755
+      ansible.builtin.assert:
+        that:
+          - mail_collector_metrics_verify_dir.stat.isdir
+          - mail_collector_metrics_verify_dir.stat.pw_name == 'root'
+          - mail_collector_metrics_verify_dir.stat.mode == '0755'
+        quiet: true
+        fail_msg: The textfile directory is missing or not a root-owned 0755 directory.
+
+    # With the switch off no older reading is left to be read as current: the stale textfile
+    # that prepare.yml placed is gone.
+    - name: Look at the textfile the reader writes
+      ansible.builtin.stat:
+        path: /var/lib/branchleft/backup-worker-exporter/branchleft_mail_collector.prom
+      register: mail_collector_metrics_verify_output
+
+    - name: Assert no textfile is left with the switch off
+      ansible.builtin.assert:
+        that:
+          - not mail_collector_metrics_verify_output.stat.exists
+        quiet: true
+        fail_msg: A stale textfile was left while the switch is off.
+
+    # The reader's real read path, as far as a scenario host allows: with no such container it must
+    # fail closed. It writes its failed reading to a scratch file, never to the textfile above.
+    - name: Run the reader against a container that is not there
+      ansible.builtin.command:
+        argv:
+          - /usr/local/sbin/branchleft-mail-collector-metrics
+          - --container
+          - branchleft-molecule-no-such-container
+          - --output
+          - /run/branchleft-mail-collector-verify.prom
+      register: mail_collector_metrics_verify_read
+      changed_when: false
+      failed_when: false
+
+    - name: Read the scratch reading the reader wrote
+      ansible.builtin.slurp:
+        src: /run/branchleft-mail-collector-verify.prom
+      register: mail_collector_metrics_verify_scratch
+
+    - name: Assert the reader fails closed when the container is not there
+      ansible.builtin.assert:
+        that:
+          - mail_collector_metrics_verify_read.rc == 1
+          - "'not running' in mail_collector_metrics_verify_read.stderr"
+          - "'branchleft_mail_collector_reader_ok 0' in (mail_collector_metrics_verify_scratch.content | b64decode)"
+          - "'mail_collector_sweego_account_cap_reached ' not in (mail_collector_metrics_verify_scratch.content | b64decode)"
+        quiet: true
+        fail_msg: The reader did not fail closed when the collector's container was not there.
+
+    - name: Remove the scratch reading
+      ansible.builtin.file:
+        path: /run/branchleft-mail-collector-verify.prom
+        state: absent

@@ -1,0 +1,76 @@
+---
+# The switch is read as a boolean and refused otherwise, before anything changes.
+- name: Refuse a switch that is not a boolean
+  ansible.builtin.assert:
+    that:
+      - mail_collector_metrics_enabled is boolean
+    quiet: true
+    fail_msg: mail_collector_metrics_enabled must be true or false.
+
+- name: Create the textfile directory the exporter reads
+  ansible.builtin.file:
+    path: '{{ mail_collector_metrics_textfile_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install the reader program
+  ansible.builtin.copy:
+    src: branchleft_mail_collector_metrics.py
+    dest: '{{ mail_collector_metrics_program }}'
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install the service and timer units
+  ansible.builtin.copy:
+    src: '{{ item }}'
+    dest: '{{ mail_collector_metrics_unit_dir }}/{{ item }}'
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - '{{ mail_collector_metrics_service }}'
+    - '{{ mail_collector_metrics_timer }}'
+  register: mail_collector_metrics_units
+
+- name: Reload systemd after a unit file was placed
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: mail_collector_metrics_units.results | selectattr('changed') | list | length > 0
+
+# A fresh host in check mode has no unit file yet, because the copy above only reports a change.
+# The timer is then skipped, as the health collector role skips its timer (ANS-10, stated).
+- name: Look for the timer unit file
+  ansible.builtin.stat:
+    path: '{{ mail_collector_metrics_unit_dir }}/{{ mail_collector_metrics_timer }}'
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: mail_collector_metrics_timer_stat
+
+- name: Run the reader on its timer when the switch is on
+  ansible.builtin.systemd_service:
+    name: '{{ mail_collector_metrics_timer }}'
+    enabled: true
+    state: started
+  when:
+    - mail_collector_metrics_enabled | bool
+    - mail_collector_metrics_timer_stat.stat.exists
+
+# With the switch off no reading is taken and no older file is left to read as current.
+- name: Hold the reader off while the switch is off
+  ansible.builtin.systemd_service:
+    name: '{{ mail_collector_metrics_timer }}'
+    enabled: false
+    state: stopped
+  when:
+    - not (mail_collector_metrics_enabled | bool)
+    - mail_collector_metrics_timer_stat.stat.exists
+
+- name: Remove the textfile a reading left while the switch is off
+  ansible.builtin.file:
+    path: '{{ mail_collector_metrics_output }}'
+    state: absent
+  when: not (mail_collector_metrics_enabled | bool)

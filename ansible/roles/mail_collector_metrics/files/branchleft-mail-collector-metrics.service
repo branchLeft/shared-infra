@@ -1,0 +1,13 @@
+[Unit]
+Description=Copy the mail collector's Sweego readings into the node_exporter textfile directory
+After=local-fs.target docker.service
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/local/sbin/branchleft-mail-collector-metrics --port 8080 --output /var/lib/branchleft/backup-worker-exporter/branchleft_mail_collector.prom --timeout 5
+TimeoutStartSec=20
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/branchleft/backup-worker-exporter
+PrivateTmp=true

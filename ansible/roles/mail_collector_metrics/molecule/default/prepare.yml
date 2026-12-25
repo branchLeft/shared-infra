@@ -1,0 +1,23 @@
+---
+# Test scaffolding, not role tasks. The role needs no network and no packages; it only
+# places files and units. This play leaves a stale textfile where the reader writes its
+# output, so that the switch-off run has one to remove, as a host with an old reading would.
+- name: Prepare
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Make the textfile directory the reader writes into
+      ansible.builtin.file:
+        path: /var/lib/branchleft/backup-worker-exporter
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Leave a stale reading in the textfile, as an earlier run would have
+      ansible.builtin.copy:
+        content: "mail_collector_sweego_account_cap_reached 0\n"
+        dest: /var/lib/branchleft/backup-worker-exporter/branchleft_mail_collector.prom
+        owner: root
+        group: root
+        mode: '0644'
