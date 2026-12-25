@@ -212,3 +212,42 @@ describe('the dashboards provider', () => {
     expect(provider).toMatch(/^\s*disableDeletion:\s*true\s*$/m);
   });
 });
+
+/**
+ * The mail queue page, read as the owner sees it. mx1 down, a missing counter,
+ * and the outage time each show a plain reading or none, never a made-up zero
+ * or a date from 1970.
+ */
+describe('the mail queue page reads no reading, not zero, when mx1 or a counter is missing', () => {
+  const mail = readDashboards().get('mail-queue.json');
+  const panels = allPanels(mail as Dashboard);
+  const countPanels = panels.filter((p) => p.id !== undefined && p.id >= 12 && p.id <= 19);
+  const exprOf = (id: number): string => {
+    const panel = panels.find((p) => p.id === id);
+    return panel?.targets?.[0]?.expr ?? '';
+  };
+
+  it('a counter that is missing altogether is no reading, never a zero', () => {
+    for (const panel of countPanels) {
+      expect(exprOf(panel.id as number), panel.title).not.toMatch(/or vector\(0\)/);
+    }
+  });
+
+  it('mx1 down is no reading: each count needs up to be 1, not merely present', () => {
+    for (const panel of countPanels) {
+      expect(exprOf(panel.id as number), panel.title).toMatch(
+        /and on\(\) up\{job="stalwart"\} == 1$/
+      );
+    }
+  });
+
+  it('the outage time is in milliseconds, the unit its panel reads', () => {
+    expect(exprOf(20)).toMatch(/\[7d:1m\]\) \* 1000$/);
+  });
+
+  it('says on each count panel how a restart of mx1 can hide its first refusals', () => {
+    for (const panel of countPanels) {
+      expect(panel.description ?? '', panel.title).toMatch(/restart of mx1 can hide/);
+    }
+  });
+});
