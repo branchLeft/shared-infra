@@ -159,11 +159,13 @@ def _resolved(controller: bool, api: bool, signing: bool) -> dict[str, object]:
     return values
 
 
-def _run(controller: bool, api: bool, signing: bool) -> dict[str, object]:
+def _run(
+    controller: bool, api: bool, signing: bool, initial: dict[str, str] | None = None
+) -> dict[str, object]:
     """Follow the override file through the real task files. Returns the file system at the end."""
     values = _resolved(controller, api, signing)
     override = str(values["control_plane_controller_override_file"])
-    files: dict[str, str] = {}
+    files: dict[str, str] = dict(initial or {})
     main = _tasks(TASKS_MAIN)
     sign = _tasks(TASKS_SIGN)
     start = next(i for i, t in enumerate(main) if t.get("name") == MAIN_NAMES[0])
@@ -223,6 +225,35 @@ def _run_value(values: dict[str, object], task: Task) -> str:
 
 class OverrideTableTests(unittest.TestCase):
     """For each state: the file exists at the end as the table says; every entry is in it."""
+
+    def test_an_earlier_shipped_override_is_removed_when_every_switch_is_off(self) -> None:
+        """A host where an earlier run left the shipped override: all switches off removes it."""
+        values = _resolved(False, False, False)
+        override = str(values["control_plane_controller_override_file"])
+        shipped = (ROLE / "files" / "stack/controller/compose.override.api.yml").read_text(
+            encoding="utf-8"
+        )
+        result = _run(False, False, False, {override: shipped})
+        self.assertNotIn(
+            override,
+            cast("dict[str, str]", result["files"]),
+            "an override the role shipped must be removed once no socket is on",
+        )
+
+    def test_the_removal_takes_only_an_override_the_role_shipped(self) -> None:
+        """With every socket off, the removal's guard takes the shipped file and leaves another."""
+        removal = next(
+            t for t in _tasks(TASKS_MAIN) if str(t.get("name", "")).startswith(MAIN_NAMES[3])
+        )
+        shipped = str(_resolved(False, False, False)["control_plane_override_shipped_checksums"])
+        for checksum, expect, why in (
+            (shipped.split()[0].strip("[],'\""), True, "a file the role shipped is taken off"),
+            ("0" * 64, False, "a file the role did not ship is left alone"),
+        ):
+            values = _resolved(False, False, True)
+            values["control_plane_override_stat"] = {"stat": {"exists": True, "checksum": checksum}}
+            with self.subTest(case=why):
+                self.assertEqual(expect, _holds(values, removal.get("when")), why)
 
     def test_each_state_leaves_the_override_as_the_table_says(self) -> None:
         for name, controller, api, signing, exists, mounts, secrets in TABLE:
