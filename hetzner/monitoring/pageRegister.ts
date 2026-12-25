@@ -152,11 +152,49 @@ export const PAGE_REGISTER: readonly PageRegisterEntry[] = [
     dormant: false,
     tenantScoped: false,
   },
+  {
+    id: 'ghost-release-held',
+    name: 'A Ghost release held back',
+    reason:
+      'A held Ghost release is a tenant rollout stopped on a refused candidate, and the ' +
+      'old version keeps serving, so the first sighting cannot wait for a digest. ' +
+      'GhostReleaseHeldNew is severity page and fires only in the 45 minutes after the hold is ' +
+      'first recorded, so its own route sends one page per held version; the hold after ' +
+      'that is a daily email from the warning GhostReleaseHeld.',
+    alertName: 'GhostReleaseHeldNew',
+    deliveryPath: 'alertmanager',
+    dormant: false,
+    tenantScoped: false,
+  },
+  {
+    id: 'rollout-stopped',
+    name: 'A Ghost site rollout stopped',
+    reason:
+      'A site rollout the provisioning controller stopped: the sites keep their version and ' +
+      'nothing moves, so nobody else would know. RolloutStoppedNew is severity page and fires ' +
+      'only in the 45 minutes after the stop is first seen, so its own route sends one page per ' +
+      'stop; the stop after that is a daily email from the warning RolloutStopped.',
+    alertName: 'RolloutStoppedNew',
+    deliveryPath: 'alertmanager',
+    dormant: false,
+    tenantScoped: false,
+  },
 ] as const;
 
 /** The receiver Alertmanager route-tree tests and CI's `amtool` step verify
  * against: the self-hosted ntfy instance in this stack. */
 export const PAGE_RECEIVER_NAME = 'ntfy-page';
+
+/** The page alerts that have their own route with the no-resolve receiver, not the generic page route. */
+export const NO_RESOLVE_PAGE_ALERTS: readonly string[] = [
+  'GhostReleaseHeldNew',
+  'RolloutStoppedNew',
+];
+
+/** The receiver for GhostReleaseHeldNew alone: the same phone topic, but no
+ * resolved push. Its recovery, 45 minutes on, would be a second page for one
+ * held release. */
+export const PAGE_NO_RESOLVE_RECEIVER_NAME = 'ntfy-page-no-resolve';
 
 /** The one topic pages are published to. Not a secret: the instance denies
  * all access by default, so knowing the name grants nothing -- only the
@@ -215,7 +253,9 @@ export function pageAlertNames(register: readonly PageRegisterEntry[]): string[]
 
 /** See pageRegister.comments.md, block 10. */
 export function renderPageRoute(register: readonly PageRegisterEntry[]): string {
-  const names = pageAlertNames(register);
+  // The held-release alert has its own route, placed before this one, so this
+  // generic route never sees it.
+  const names = pageAlertNames(register).filter((name) => !NO_RESOLVE_PAGE_ALERTS.includes(name));
   if (names.length === 0) return '';
   return [
     '    - matchers:',
@@ -278,12 +318,15 @@ export function renderDiscardReceiverBlock(): string {
 }
 
 /** See pageRegister.comments.md, block 14. */
-export function renderPageReceiverBlock(): string {
+export function renderPageReceiverBlock(
+  name: string = PAGE_RECEIVER_NAME,
+  sendResolved = true
+): string {
   return [
-    `  - name: ${PAGE_RECEIVER_NAME}`,
+    `  - name: ${name}`,
     '    webhook_configs:',
     `      - url: '${NTFY_PAGE_URL}'`,
-    '        send_resolved: true',
+    `        send_resolved: ${sendResolved}`,
     '        http_config:',
     '          authorization:',
     '            type: Bearer',

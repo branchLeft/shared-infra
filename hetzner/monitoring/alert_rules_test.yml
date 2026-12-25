@@ -4114,3 +4114,157 @@ tests:
       - expr: ALERTS{alertname="MailCollectorHeldOff", alertstate="firing"}
         eval_time: 15m
         exp_samples: []
+
+  # GhostReleaseHeld (warning, daily email) and GhostReleaseHeldNew (page,
+  # the one page). promote-candidate writes ghost_platform_release_held_info and,
+  # beside it, the first-held time of that version, kept across nightly reruns.
+  # GhostReleaseHeldNew fires only in the 45 minutes after that time (time() is
+  # seconds from the start of the test). Version 1.4.0 is first held at t=0 and
+  # stays held for four hours; 1.5.0 is first held at two hours and two minutes.
+  - interval: 2m
+    input_series:
+      - series: 'ghost_platform_release_held_info{job="release_held", host="github", version="1.4.0", from_version="1.3.2", source="ghost-release-feed", reason="signature"}'
+        values: '1x120'
+      - series: 'ghost_platform_release_held_timestamp_seconds{job="release_held", host="github", version="1.4.0"}'
+        values: '0x130'
+      - series: 'ghost_platform_release_held_info{job="release_held", host="github", version="1.5.0", from_version="1.4.0", source="ghost-release-feed", reason="signature"}'
+        values: '_x61 1x60'
+      - series: 'ghost_platform_release_held_timestamp_seconds{job="release_held", host="github", version="1.5.0"}'
+        values: '_x61 7200x60'
+    alert_rule_test:
+      # First held: the page fires on the first evaluation inside the window,
+      # and the warning email fires with it.
+      - eval_time: 2m
+        alertname: GhostReleaseHeldNew
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              job: release_held
+              host: github
+              version: '1.4.0'
+              from_version: '1.3.2'
+              source: ghost-release-feed
+              reason: signature
+            exp_annotations:
+              summary: 'Ghost release 1.4.0 was just held back and is not rolling out.'
+              description: >-
+                The release check refused 1.4.0 (from 1.3.2) at source ghost-release-feed, for: signature. This page is sent once, in the first 45 minutes after the hold was first recorded. The daily email GhostReleaseHeld carries the hold from then on.
+      - eval_time: 2m
+        alertname: GhostReleaseHeld
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: release_held
+              host: github
+              version: '1.4.0'
+              from_version: '1.3.2'
+              source: ghost-release-feed
+              reason: signature
+            exp_annotations:
+              summary: 'Ghost release 1.4.0 was held back and is not rolling out.'
+              description: >-
+                The release check refused 1.4.0 (from 1.3.2) at source ghost-release-feed, for: signature. The old version keeps serving. The gauge is written by promote-candidate in ghost-platform to its state/release-held branch; it clears when a release replaces the held candidate. Alertmanager repeats it daily by email until the hold clears.
+      # Still inside the window is a page; the 45-minute mark ends it.
+      - eval_time: 46m
+        alertname: GhostReleaseHeldNew
+        exp_alerts: []
+      # Two hours later: no page, but the warning email is still firing.
+      - eval_time: 2h
+        alertname: GhostReleaseHeldNew
+        exp_alerts: []
+      - eval_time: 2h
+        alertname: GhostReleaseHeld
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: release_held
+              host: github
+              version: '1.4.0'
+              from_version: '1.3.2'
+              source: ghost-release-feed
+              reason: signature
+            exp_annotations:
+              summary: 'Ghost release 1.4.0 was held back and is not rolling out.'
+              description: >-
+                The release check refused 1.4.0 (from 1.3.2) at source ghost-release-feed, for: signature. The old version keeps serving. The gauge is written by promote-candidate in ghost-platform to its state/release-held branch; it clears when a release replaces the held candidate. Alertmanager repeats it daily by email until the hold clears.
+      # A new held version pages again, once, on its own first-held time; the
+      # old 1.4.0 hold, two hours old, does not page a second time.
+      - eval_time: 2h2m
+        alertname: GhostReleaseHeldNew
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              job: release_held
+              host: github
+              version: '1.5.0'
+              from_version: '1.4.0'
+              source: ghost-release-feed
+              reason: signature
+            exp_annotations:
+              summary: 'Ghost release 1.5.0 was just held back and is not rolling out.'
+              description: >-
+                The release check refused 1.5.0 (from 1.4.0) at source ghost-release-feed, for: signature. This page is sent once, in the first 45 minutes after the hold was first recorded. The daily email GhostReleaseHeld carries the hold from then on.
+      # Once the hold is released, the page clears; no series means no alert.
+      - eval_time: 4h10m
+        alertname: GhostReleaseHeld
+        exp_alerts: []
+
+  # RolloutStopped (warning, daily email) and RolloutStoppedNew (page, the one page).
+  # The provisioning controller writes ghost_platform_rollout_stopped beside the first-stopped
+  # time of that same stop, kept across controller restarts. RolloutStoppedNew fires only in the
+  # 45 minutes after that time (time() is seconds from the start of the test).
+  - interval: 2m
+    input_series:
+      - series: 'ghost_platform_rollout_stopped{job="node", instance="app-1:9100", reason="release-refused", release="abababababab"}'
+        values: '1x120'
+      - series: 'ghost_platform_rollout_stopped_first_timestamp_seconds{job="node", instance="app-1:9100", reason="release-refused", release="abababababab"}'
+        values: '0x130'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: RolloutStoppedNew
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              job: node
+              instance: 'app-1:9100'
+              reason: release-refused
+              release: abababababab
+            exp_annotations:
+              summary: 'A Ghost site rollout just stopped on release abababababab: release-refused.'
+              description: >-
+                The site rollout stopped on release abababababab for: release-refused. This page is sent once, in the first 45 minutes after the stop was first seen. The daily email RolloutStopped carries the stop from then on.
+      - eval_time: 2m
+        alertname: RolloutStopped
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: node
+              instance: 'app-1:9100'
+              reason: release-refused
+              release: abababababab
+            exp_annotations:
+              summary: 'A Ghost site rollout stopped on release abababababab: release-refused.'
+              description: >-
+                The site rollout stopped on release abababababab for: release-refused. Sites keep the version they run and nothing moves until the cause is fixed. The gauge is written by the provisioning controller to its textfile on the app host, and clears when a pass is not stopped. Alertmanager repeats it daily by email until then.
+      # Still inside the window is a page; the 45-minute mark ends it.
+      - eval_time: 46m
+        alertname: RolloutStoppedNew
+        exp_alerts: []
+      # Two hours on: no page, but the warning email is still firing.
+      - eval_time: 2h
+        alertname: RolloutStopped
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: node
+              instance: 'app-1:9100'
+              reason: release-refused
+              release: abababababab
+            exp_annotations:
+              summary: 'A Ghost site rollout stopped on release abababababab: release-refused.'
+              description: >-
+                The site rollout stopped on release abababababab for: release-refused. Sites keep the version they run and nothing moves until the cause is fixed. The gauge is written by the provisioning controller to its textfile on the app host, and clears when a pass is not stopped. Alertmanager repeats it daily by email until then.
+      # Once the stop clears, both alerts clear; no series means no alert.
+      - eval_time: 4h10m
+        alertname: RolloutStopped
+        exp_alerts: []

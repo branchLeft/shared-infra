@@ -2,6 +2,7 @@ import { APP_HOST_IPS, HOST_IPS, TENANTS_HOST_IPS } from '@branchleft/hetzner-ho
 
 import type { EdgeSite } from '../../siteTypes';
 import {
+  PAGE_NO_RESOLVE_RECEIVER_NAME,
   PAGE_RECEIVER_NAME,
   PAGE_REGISTER,
   holdEdgeBanOwnerStale,
@@ -190,6 +191,9 @@ export const STALWART_METRICS_PASSWORD_FILE = '/etc/prometheus/mx1-metrics-passw
 export const RELEASE_WATCHER_HOST = 'raw.githubusercontent.com';
 export const RELEASE_WATCHER_METRICS_PATH =
   '/branchLeft/ghost-platform/state/release-watcher/release-watcher.prom';
+/** The held-release gauge promote-candidate writes to ghost-platform's state/release-held branch. */
+export const RELEASE_HELD_METRICS_PATH =
+  '/branchLeft/ghost-platform/state/release-held/release-held.prom';
 
 /** The newest attested tenant image, written by the same repository's image push, on its own state branch. */
 export const TENANT_IMAGE_METRICS_PATH =
@@ -456,6 +460,16 @@ export function renderPrometheusConfig(
     '    scrape_interval: 2m',
     '    scheme: https',
     `    metrics_path: ${TENANT_IMAGE_METRICS_PATH}`,
+    '    static_configs:',
+    `      - targets: ['${RELEASE_WATCHER_HOST}:443']`,
+    '        labels: {host: github}',
+    // The held-release gauge, read the same way as release-watcher.prom and
+    // with no expected_up label, for the same reason. It holds no series
+    // while nothing is held, so an empty file is a healthy target.
+    '  - job_name: release_held',
+    '    scrape_interval: 2m',
+    '    scheme: https',
+    `    metrics_path: ${RELEASE_HELD_METRICS_PATH}`,
     '    static_configs:',
     `      - targets: ['${RELEASE_WATCHER_HOST}:443']`,
     '        labels: {host: github}',
@@ -1880,6 +1894,69 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     // render.md#the-release-watcher-scrape-path. Warning, which Alertmanager
     // routes to the on-host mailbox: a stalled version watcher is an alert,
     // never a page, and its fix is a repository change the agents make.
+    // A held release is a tenant rollout stopped on a refused candidate. The
+    // persistent alert is a warning: email, repeating daily, for as long as the
+    // hold lasts. The phone sees it once, from GhostReleaseHeldNew below, which
+    // fires only in the first 45 minutes after that version was first held
+    // (the timestamp promote-candidate keeps across nightly reruns), so a hold
+    // of weeks pages once and ends by itself.
+    '  - name: release-held',
+    '    rules:',
+    '      - alert: GhostReleaseHeld',
+    '        expr: ghost_platform_release_held_info == 1',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "Ghost release {{ $labels.version }} was held back and is not rolling out."',
+    '          description: >-',
+    '            The release check refused {{ $labels.version }} (from {{ $labels.from_version }})',
+    '            at source {{ $labels.source }}, for: {{ $labels.reason }}. The old version keeps',
+    '            serving. The gauge is written by promote-candidate in ghost-platform to its',
+    '            state/release-held branch; it clears when a release replaces the held candidate.',
+    '            Alertmanager repeats it daily by email until the hold clears.',
+    '      - alert: GhostReleaseHeldNew',
+    '        expr: >-',
+    '          ghost_platform_release_held_info == 1',
+    '          and on(version)',
+    '          ((time() - ghost_platform_release_held_timestamp_seconds) < 2700)',
+    '        labels:',
+    '          severity: page',
+    '        annotations:',
+    '          summary: "Ghost release {{ $labels.version }} was just held back and is not rolling out."',
+    '          description: >-',
+    '            The release check refused {{ $labels.version }} (from {{ $labels.from_version }})',
+    '            at source {{ $labels.source }}, for: {{ $labels.reason }}. This page is sent once,',
+    '            in the first 45 minutes after the hold was first recorded. The daily email',
+    '            GhostReleaseHeld carries the hold from then on.',
+    // A stopped tenant rollout (the provisioning controller's textfile, read by the node job).
+    // Mirrors release-held: a warning email for as long as the stop lasts, and one page in the first
+    // 45 minutes after the stop was first seen (the time the controller keeps across restarts).
+    '  - name: rollout-stopped',
+    '    rules:',
+    '      - alert: RolloutStopped',
+    '        expr: ghost_platform_rollout_stopped == 1',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "A Ghost site rollout stopped on release {{ $labels.release }}: {{ $labels.reason }}."',
+    '          description: >-',
+    '            The site rollout stopped on release {{ $labels.release }} for: {{ $labels.reason }}.',
+    '            Sites keep the version they run and nothing moves until the cause is fixed. The gauge',
+    '            is written by the provisioning controller to its textfile on the app host, and clears',
+    '            when a pass is not stopped. Alertmanager repeats it daily by email until then.',
+    '      - alert: RolloutStoppedNew',
+    '        expr: >-',
+    '          ghost_platform_rollout_stopped == 1',
+    '          and on(instance, reason, release)',
+    '          ((time() - ghost_platform_rollout_stopped_first_timestamp_seconds) < 2700)',
+    '        labels:',
+    '          severity: page',
+    '        annotations:',
+    '          summary: "A Ghost site rollout just stopped on release {{ $labels.release }}: {{ $labels.reason }}."',
+    '          description: >-',
+    '            The site rollout stopped on release {{ $labels.release }} for: {{ $labels.reason }}.',
+    '            This page is sent once, in the first 45 minutes after the stop was first seen. The',
+    '            daily email RolloutStopped carries the stop from then on.',
     '  - name: release-watcher',
     '    rules:',
     '      - alert: ReleaseWatcherStale',
@@ -2013,6 +2090,40 @@ export function renderAlertmanagerTemplate(
     '      group_wait: 0s',
     '      group_interval: 1m',
     '      repeat_interval: 1m',
+    // A held release groups by version, not by tenant. The daily email is the
+    // reminder for as long as the hold lasts, and it ends the chain. The phone
+    // gets GhostReleaseHeldNew only: it fires for 45 minutes after the hold is
+    // first recorded, and the 1h repeat means it pages once in that window.
+    '    - matchers:',
+    '        - alertname = "GhostReleaseHeld"',
+    '      receiver: email',
+    "      group_by: ['alertname', 'version']",
+    '      group_wait: 30s',
+    '      group_interval: 1h',
+    '      repeat_interval: 24h',
+    '    - matchers:',
+    '        - alertname = "GhostReleaseHeldNew"',
+    `      receiver: ${PAGE_NO_RESOLVE_RECEIVER_NAME}`,
+    "      group_by: ['alertname', 'version']",
+    '      group_wait: 10s',
+    '      group_interval: 1m',
+    '      repeat_interval: 1h',
+    // A stopped rollout groups by reason and release: the daily email is the reminder while the
+    // stop lasts; the phone gets RolloutStoppedNew only, once, in its first 45 minutes.
+    '    - matchers:',
+    '        - alertname = "RolloutStopped"',
+    '      receiver: email',
+    "      group_by: ['alertname', 'reason', 'release']",
+    '      group_wait: 30s',
+    '      group_interval: 1h',
+    '      repeat_interval: 24h',
+    '    - matchers:',
+    '        - alertname = "RolloutStoppedNew"',
+    `      receiver: ${PAGE_NO_RESOLVE_RECEIVER_NAME}`,
+    "      group_by: ['alertname', 'reason', 'release']",
+    '      group_wait: 10s',
+    '      group_interval: 1m',
+    '      repeat_interval: 1h',
     // See render.comments.md, block 47.
     '    - matchers:',
     '        - severity = "critical"',
@@ -2087,6 +2198,8 @@ export function renderAlertmanagerTemplate(
     '',
     'receivers:',
     renderPageReceiverBlock(),
+    // false: GhostReleaseHeldNew's recovery would be a second page for one hold.
+    renderPageReceiverBlock(PAGE_NO_RESOLVE_RECEIVER_NAME, false),
     '',
     '  - name: email',
     '    email_configs:',
