@@ -9,6 +9,8 @@ the unit and the program's defaults name the same paths."""
 import argparse
 import importlib.util
 import io
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -79,6 +81,20 @@ class _Collector:
     def __exit__(self, *exc: object) -> None:
         self.server.shutdown()
         self.server.server_close()
+
+
+def _loopback(container: str, port: int, timeout: float) -> str:
+    """Stands in for the container: the same fetch, on the loopback server the test started."""
+    text: str = PROG.fetch(PROG.url_for(port), timeout)
+    return text
+
+
+class _Done:
+    """A finished process as the fake runner returns it."""
+
+    def __init__(self, returncode: int = 0, stdout: bytes = b"") -> None:
+        self.returncode = returncode
+        self.stdout = stdout
 
 
 class ParseRule(unittest.TestCase):
@@ -206,7 +222,8 @@ class MainRule(unittest.TestCase):
                 err = io.StringIO()
                 with redirect_stderr(err):
                     status = PROG.main(
-                        ["--port", str(collector.port), "--output", str(output), "--timeout", "2"]
+                        ["--port", str(collector.port), "--output", str(output), "--timeout", "2"],
+                        read=_loopback,
                     )
             self.assertEqual(status, 1)
             self.assertIn(
@@ -220,7 +237,8 @@ class MainRule(unittest.TestCase):
             output = Path(directory) / "out.prom"
             with _Collector() as collector:
                 status = PROG.main(
-                    ["--port", str(collector.port), "--output", str(output), "--timeout", "2"]
+                    ["--port", str(collector.port), "--output", str(output), "--timeout", "2"],
+                    read=_loopback,
                 )
             self.assertEqual(status, 0)
             self.assertIn(
@@ -234,11 +252,131 @@ class MainRule(unittest.TestCase):
                     PROG.port_number(text)
 
 
+class ContainerReadRule(unittest.TestCase):
+    def test_the_command_enters_the_container_namespace_and_publishes_nothing(self) -> None:
+        argv = PROG.build_read_command(4242, 8080, 5.0)
+        self.assertEqual(argv[:4], [PROG.NSENTER_PROGRAM, "--target=4242", "--net", "--"])
+        self.assertEqual(argv[4], PROG.PYTHON_PROGRAM)
+        self.assertIn("--answer-only", argv)
+        for word in argv:
+            self.assertNotIn(word, ("-p", "--publish", "--network", "--publish-all"))
+
+    def test_the_pid_is_read_from_docker_inspect_with_no_shell(self) -> None:
+        calls: list[list[str]] = []
+
+        def run(argv: list[str], timeout: float) -> _Done:
+            calls.append(argv)
+            return _Done(0, b"4242\n")
+
+        self.assertEqual(PROG.container_pid("mail-collector", run, 5.0), 4242)
+        self.assertEqual(calls[0][:2], [PROG.DOCKER_PROGRAM, "inspect"])
+        self.assertEqual(calls[0][-1], "mail-collector")
+
+    def test_a_pid_that_is_not_a_running_process_is_refused(self) -> None:
+        def answers(returncode: int, stdout: bytes) -> object:
+            return lambda argv, timeout: _Done(returncode, stdout)
+
+        for run in (answers(1, b"4242"), answers(0, b"0\n"), answers(0, b""), answers(0, b"x")):
+            with self.subTest(run=run):
+                with self.assertRaises(PROG.ReadingError) as caught:
+                    PROG.container_pid("mail-collector", run, 5.0)
+                self.assertIs(caught.exception.reason, PROG.Reason.NO_CONTAINER)
+
+    def test_docker_missing_or_hung_fails_closed(self) -> None:
+        def missing(argv: list[str], timeout: float) -> _Done:
+            raise FileNotFoundError(argv[0])
+
+        def hung(argv: list[str], timeout: float) -> _Done:
+            raise subprocess.TimeoutExpired(argv, timeout)
+
+        for run in (missing, hung):
+            with self.subTest(run=run.__name__):
+                with self.assertRaises(PROG.ReadingError) as caught:
+                    PROG.read_collector("mail-collector", 8080, 5.0, run=run)
+                self.assertIs(caught.exception.reason, PROG.Reason.NO_CONTAINER)
+
+    def test_a_failed_namespace_read_is_a_failed_reading(self) -> None:
+        def run(argv: list[str], timeout: float) -> _Done:
+            if argv[0] == PROG.DOCKER_PROGRAM:
+                return _Done(0, b"4242\n")
+            return _Done(1, b"")
+
+        with self.assertRaises(PROG.ReadingError) as caught:
+            PROG.read_collector("mail-collector", 8080, 5.0, run=run)
+        self.assertIs(caught.exception.reason, PROG.Reason.UNREACHABLE)
+
+    def test_a_hung_namespace_read_is_a_failed_reading(self) -> None:
+        def run(argv: list[str], timeout: float) -> _Done:
+            if argv[0] == PROG.DOCKER_PROGRAM:
+                return _Done(0, b"4242\n")
+            raise subprocess.TimeoutExpired(argv, timeout)
+
+        with self.assertRaises(PROG.ReadingError) as caught:
+            PROG.read_collector("mail-collector", 8080, 5.0, run=run)
+        self.assertIs(caught.exception.reason, PROG.Reason.UNREACHABLE)
+
+    def test_an_oversized_or_non_text_namespace_answer_is_refused(self) -> None:
+        for stdout, reason in (
+            (b"x" * (PROG.MAX_ANSWER_BYTES + 1), PROG.Reason.TOO_LARGE),
+            (b"\xff\xfe", PROG.Reason.NOT_TEXT),
+        ):
+            with self.subTest(reason=reason):
+
+                def run(argv: list[str], timeout: float, body: bytes = stdout) -> _Done:
+                    if argv[0] == PROG.DOCKER_PROGRAM:
+                        return _Done(0, b"4242\n")
+                    return _Done(0, body)
+
+                with self.assertRaises(PROG.ReadingError) as caught:
+                    PROG.read_collector("mail-collector", 8080, 5.0, run=run)
+                self.assertIs(caught.exception.reason, reason)
+
+    def test_the_real_child_path_reads_the_loopback_answer(self) -> None:
+        # Only the namespace is not entered here: the argv tail runs for real, under this python.
+        def run(argv: list[str], timeout: float) -> subprocess.CompletedProcess[bytes]:
+            if argv[0] == PROG.DOCKER_PROGRAM:
+                return subprocess.CompletedProcess(argv, 0, b"4242\n", b"")
+            tail = [sys.executable, *argv[argv.index(PROG.PYTHON_PROGRAM) + 1 :]]
+            done: subprocess.CompletedProcess[bytes] = PROG.run_command(tail, timeout)
+            return done
+
+        with _Collector() as collector:
+            collector.set(200, GOOD.encode("utf-8"))
+            text = PROG.read_collector("mail-collector", collector.port, 2.0, run=run)
+        self.assertEqual(PROG.parse(text)["mail_collector_sweego_newsletters_waiting"], "3")
+
+    def test_the_run_writes_the_failure_when_the_container_is_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "out.prom"
+
+            def missing(argv: list[str], timeout: float) -> _Done:
+                raise FileNotFoundError(argv[0])
+
+            def read(container: str, port: int, timeout: float) -> str:
+                text: str = PROG.read_collector(container, port, timeout, run=missing)
+                return text
+
+            err = io.StringIO()
+            with redirect_stderr(err):
+                status = PROG.main(["--output", str(output)], read=read)
+            self.assertEqual(status, 1)
+            text = output.read_text(encoding="utf-8")
+            self.assertIn("branchleft_mail_collector_reader_ok 0", text)
+            self.assertNotIn("mail_collector_sweego_account_cap_reached ", text)
+            self.assertIn("not running", err.getvalue())
+
+
 class UnitAgreesWithProgram(unittest.TestCase):
     def test_the_unit_writes_where_the_program_defaults(self) -> None:
         unit = SERVICE.read_text(encoding="utf-8")
         self.assertIn(f"--output {PROG.DEFAULT_OUTPUT}", unit)
         self.assertIn(f"--port {PROG.DEFAULT_PORT}", unit)
+
+    def test_the_reader_names_the_container_the_collector_unit_runs(self) -> None:
+        collector_unit = ROLE.parent / "mail_collector" / "files" / "mail-collector.service"
+        self.assertIn(
+            f"--name {PROG.DEFAULT_CONTAINER} ", collector_unit.read_text(encoding="utf-8")
+        )
 
     def test_the_role_vars_name_the_same_textfile_directory(self) -> None:
         directory = str(Path(PROG.DEFAULT_OUTPUT).parent)

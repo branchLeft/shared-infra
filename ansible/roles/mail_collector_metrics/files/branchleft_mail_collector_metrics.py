@@ -1,8 +1,10 @@
 #!/usr/bin/python3
 """Copy the mail collector's Sweego readings into a node_exporter textfile, or record the failure.
 
-Reads GET /metrics from the collector on 127.0.0.1 and copies ONLY these four names, each with one
-plain finite number as its value:
+Reads GET /metrics from the collector inside its container and copies ONLY these four names, each
+with one plain finite number as its value. The collector publishes no port, so the reader enters
+the container's network namespace with nsenter (its PID comes from docker inspect) and fetches
+127.0.0.1 there; nothing is published and no program has to exist inside the image:
 
     mail_collector_sweego_account_cap_reached
     mail_collector_sweego_newsletters_waiting
@@ -28,17 +30,26 @@ import enum
 import math
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 from typing import NoReturn
 
 DEFAULT_PORT = 8080
 PORT_RULE = "the port is a whole number from 1 to 65535"
 DEFAULT_TIMEOUT_SECONDS = 5.0
+DEFAULT_CONTAINER = "mail-collector"
+# Fixed absolute paths: the reader never searches PATH for the programs it runs.
+DOCKER_PROGRAM = "/usr/bin/docker"
+NSENTER_PROGRAM = "/usr/bin/nsenter"
+PYTHON_PROGRAM = "/usr/bin/python3"
+# The parent waits this long beyond the fetch's own timeout for the child inside the namespace.
+CHILD_GRACE_SECONDS = 5.0
 DEFAULT_OUTPUT = "/var/lib/branchleft/backup-worker-exporter/branchleft_mail_collector.prom"
 # A reading is four short lines. A larger answer is not the collector's and is refused unread.
 MAX_ANSWER_BYTES = 4096
@@ -89,6 +100,7 @@ class Reason(enum.Enum):
     NOT_A_NUMBER = "a value is not a plain finite number"
     REPEATED = "a name appears more than once"
     NO_TIMESTAMP = "the reading has no timestamp"
+    NO_CONTAINER = "the mail collector's container is not running, or its process could not be read"
 
 
 class ReadingError(ValueError):
@@ -138,6 +150,78 @@ def fetch(url: str, timeout: float) -> str:
         raise ReadingError(Reason.NOT_TEXT) from error
     else:
         return text
+
+
+# A command runner: argv, seconds allowed, the finished process with its output captured.
+Runner = Callable[[list[str], float], subprocess.CompletedProcess[bytes]]
+
+
+def run_command(argv: list[str], timeout: float) -> subprocess.CompletedProcess[bytes]:
+    """Run one fixed program with its arguments, never through a shell, and capture its output."""
+    return subprocess.run(  # noqa: S603 - fixed absolute program, argv list, no shell
+        argv, capture_output=True, timeout=timeout, check=False
+    )
+
+
+def container_pid(container: str, run: Runner, timeout: float) -> int:
+    """Return the PID of the running container's main process, or refuse.
+
+    Raises:
+        ReadingError: docker could not inspect the container, or it is not running.
+    """
+    try:
+        done = run([DOCKER_PROGRAM, "inspect", "--format", "{{.State.Pid}}", container], timeout)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise ReadingError(Reason.NO_CONTAINER) from error
+    text = done.stdout.decode("ascii", errors="replace").strip()
+    if done.returncode != 0 or not text.isdecimal() or int(text) < 1:
+        raise ReadingError(Reason.NO_CONTAINER)
+    return int(text)
+
+
+def build_read_command(pid: int, port: int, timeout: float) -> list[str]:
+    """The argv that runs this program's own fetch inside the container's network namespace.
+
+    The child is this same file, run isolated under the host's python3 with --answer-only: it
+    fetches the collector's loopback /metrics and prints the answer, and writes no file.
+    """
+    return [
+        NSENTER_PROGRAM,
+        f"--target={pid}",
+        "--net",
+        "--",
+        PYTHON_PROGRAM,
+        "-I",
+        str(Path(__file__).resolve()),
+        "--answer-only",
+        "--port",
+        str(port),
+        "--timeout",
+        str(timeout),
+    ]
+
+
+def read_collector(container: str, port: int, timeout: float, run: Runner = run_command) -> str:
+    """Return the collector's /metrics answer as read from inside its container.
+
+    Raises:
+        ReadingError: the container is not running, the namespace read failed or timed out,
+            or the answer is too large or not UTF-8 text. Each case fails closed.
+    """
+    pid = container_pid(container, run, timeout)
+    try:
+        done = run(build_read_command(pid, port, timeout), timeout + CHILD_GRACE_SECONDS)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise ReadingError(Reason.UNREACHABLE) from error
+    if done.returncode != 0:
+        raise ReadingError(Reason.UNREACHABLE)
+    if len(done.stdout) > MAX_ANSWER_BYTES:
+        raise ReadingError(Reason.TOO_LARGE)
+    try:
+        text: str = done.stdout.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise ReadingError(Reason.NOT_TEXT) from error
+    return text
 
 
 def parse(text: str) -> dict[str, str]:
@@ -231,15 +315,30 @@ def _refuse_port() -> NoReturn:
     raise argparse.ArgumentTypeError(PORT_RULE)
 
 
-def main(argv: list[str]) -> int:
+def main(argv: list[str], read: Callable[[str, int, float], str] | None = None) -> int:
+    """Read the collector and write the textfile; return 0 for a copied reading, else 1.
+
+    read is the seam the unit tests use to stand in for the container; the unit never sets it.
+    """
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else "")
     parser.add_argument("--port", type=port_number, default=DEFAULT_PORT)
+    parser.add_argument("--container", default=DEFAULT_CONTAINER)
     parser.add_argument("--output", type=Path, default=Path(DEFAULT_OUTPUT))
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_SECONDS)
+    # The child mode the parent runs inside the namespace: print the answer, write nothing.
+    parser.add_argument("--answer-only", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.answer_only:
+        try:
+            sys.stdout.buffer.write(fetch(url_for(args.port), args.timeout).encode("utf-8"))
+        except ReadingError as error:
+            print(f"mail collector reading refused: {error.reason.value}", file=sys.stderr)
+            return 1
+        return 0
     now = int(time.time())
+    reader = read if read is not None else _read_in_container
     try:
-        values = parse(fetch(url_for(args.port), args.timeout))
+        values = parse(reader(args.container, args.port, args.timeout))
         body = render_ok(values, now)
         status = 0
     except ReadingError as error:
@@ -248,6 +347,10 @@ def main(argv: list[str]) -> int:
         status = 1
     write_atomically(args.output, body)
     return status
+
+
+def _read_in_container(container: str, port: int, timeout: float) -> str:
+    return read_collector(container, port, timeout)
 
 
 if __name__ == "__main__":
