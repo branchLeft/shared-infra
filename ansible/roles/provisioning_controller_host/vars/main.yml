@@ -90,6 +90,9 @@ provisioning_controller_host_database_password_runtime_path: /run/credentials/pr
 # unit it has today, byte for byte.
 provisioning_controller_host_database_dropin_dir: /etc/systemd/system/provisioning-controller.service.d
 provisioning_controller_host_database_dropin: /etc/systemd/system/provisioning-controller.service.d/database.conf
+# The rollout unit's own drop-in, the same one line for its own credential directory.
+provisioning_controller_host_rollout_dropin_dir: /etc/systemd/system/provisioning-controller-rollout.service.d
+provisioning_controller_host_rollout_dropin: /etc/systemd/system/provisioning-controller-rollout.service.d/database.conf
 # A CA file for verified TLS; empty means the system's authorities. Unused for a socket directory.
 provisioning_controller_host_database_tls_ca_file: ''
 # Where the stack passphrase of each tenant waits, one file each, for the escrow bucket's step.

@@ -20,7 +20,7 @@ User=provisioning-controller
 Group=provisioning-controller
 LoadCredential=ssh-key:/etc/branchleft/provisioning-controller/ssh/id_ed25519
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
-ExecStart=/opt/branchleft/provisioning-controller/current/bin/provisioning-controller --config /etc/branchleft/provisioning-controller/config.json --rollout
+ExecStart=/usr/bin/flock --exclusive /var/lib/branchleft/provisioning-controller/run-state.lock /opt/branchleft/provisioning-controller/current/bin/provisioning-controller --config /etc/branchleft/provisioning-controller/config.json --rollout
 TimeoutStartSec=1800
 UMask=0077
 NoNewPrivileges=yes

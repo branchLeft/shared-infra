@@ -958,6 +958,38 @@
   notify: Reload systemd manager
   when: not provisioning_controller_host_database_enabled
 
+# The rollout unit's database drop-in: the same one line as the service unit's, for the rollout unit. Its
+# credential directory is named for the rollout unit, while the controller's config names the service
+# unit's path, so the rollout's read of the password is not yet wired (see the PR's open items).
+- name: Make the directory of the rollout unit's database drop-in
+  ansible.builtin.file:
+    path: '{{ provisioning_controller_host_rollout_dropin_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when: provisioning_controller_host_database_enabled
+
+- name: Install the drop-in that hands the rollout unit its database login's password file
+  ansible.builtin.copy:
+    content: |
+      [Service]
+      LoadCredential={{ provisioning_controller_host_database_credential_id }}:{{ provisioning_controller_host_database_password_file }}
+    dest: '{{ provisioning_controller_host_rollout_dropin }}'
+    owner: root
+    group: root
+    mode: '0644'
+  diff: false
+  notify: Reload systemd manager
+  when: provisioning_controller_host_database_enabled
+
+- name: Remove the rollout unit's drop-in on a host where the database switch is off
+  ansible.builtin.file:
+    path: '{{ provisioning_controller_host_rollout_dropin }}'
+    state: absent
+  notify: Reload systemd manager
+  when: not provisioning_controller_host_database_enabled
+
 # The relay's path unit is copied on its own: a changed watch list is only read when the unit is
 # restarted, so a change restarts it (the handler), after the daemon has reloaded.
 - name: Install the approvals relay's path unit

@@ -226,7 +226,9 @@ class UnitTests(unittest.TestCase):
         self.assertIn(f"User={values['provisioning_controller_host_account']}\n", text)
         self.assertIn(f"Group={values['provisioning_controller_host_account']}\n", text)
         expected = (
-            f"ExecStart={values['provisioning_controller_host_pass_program']}"
+            "ExecStart=/usr/bin/flock --exclusive"
+            " /var/lib/branchleft/provisioning-controller/run-state.lock"
+            f" {values['provisioning_controller_host_pass_program']}"
             f" --program {values['provisioning_controller_host_program']}"
             f" --config {values['provisioning_controller_host_config_file']}"
             f" --approvals {values['provisioning_controller_host_approvals_file']}"
@@ -1423,6 +1425,45 @@ class RolloutTimerTests(unittest.TestCase):
         self.assertIn("provisioning_controller_host_bundle_sha256", enabled)
         self.assertIn("provisioning_controller_host_rollout_enabled", state)
         self.assertIn("stopped", state)
+
+    def test_the_rollout_unit_has_the_database_drop_in_the_service_unit_has(self) -> None:
+        by_name = {str(t["name"]): t for t in tasks()}
+        install = by_name[
+            "Install the drop-in that hands the rollout unit its database login's password file"
+        ]
+        args = cast(dict[str, object], install["ansible.builtin.copy"])
+        self.assertEqual(args["dest"], "{{ provisioning_controller_host_rollout_dropin }}")
+        self.assertEqual(install.get("diff"), False)
+        content = str(args["content"])
+        self.assertEqual(
+            content,
+            "[Service]\nLoadCredential={{ provisioning_controller_host_database_credential_id }}"
+            ":{{ provisioning_controller_host_database_password_file }}\n",
+        )
+        values = role_vars(SWITCH_ON_OUTSIDE)
+        self.assertEqual(
+            values["provisioning_controller_host_rollout_dropin"],
+            f"{values['provisioning_controller_host_unit_dir']}/"
+            f"{values['provisioning_controller_host_rollout_service_unit']}.d/database.conf",
+        )
+        remove = by_name["Remove the rollout unit's drop-in on a host where the database switch is off"]
+        self.assertEqual(remove.get("when"), "not provisioning_controller_host_database_enabled")
+
+    def test_both_passes_take_the_same_run_state_lock_before_they_run(self) -> None:
+        # The approvals pass and the rollout pass both write the run state, so each waits on one lock.
+        lock = "/var/lib/branchleft/provisioning-controller/run-state.lock"
+        for name in (
+            "provisioning-controller.service",
+            "provisioning-controller-rollout.service",
+        ):
+            text = (ROLE / "files" / name).read_text(encoding="utf-8")
+            exec_lines = [line for line in text.splitlines() if line.startswith("ExecStart=")]
+            self.assertEqual(len(exec_lines), 1, name)
+            self.assertTrue(
+                exec_lines[0].startswith(f"ExecStart=/usr/bin/flock --exclusive {lock} /opt/"),
+                name,
+            )
+            self.assertIn(lock.rsplit("/", 1)[0], text)
 
 
 if __name__ == "__main__":
