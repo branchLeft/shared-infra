@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import unittest
 from pathlib import Path
-from typing import Any
 
-import yaml
+import yaml  # type: ignore[import-untyped]
 
 TASKS = Path(__file__).resolve().parents[2] / "tasks" / "main.yml"
 KEY_TASK = "Make ops1's request-signing key, once, on the host"
@@ -14,13 +13,23 @@ PROGRAM_BLOCK = "Install the push program by checksum"
 PIN_CHECK = "Refuse a program whose bytes are not the pinned sha256"
 
 
-def _tasks() -> list[dict[str, Any]]:
-    loaded = yaml.safe_load(TASKS.read_text(encoding="utf-8"))
-    assert isinstance(loaded, list)
-    return loaded
+def _dict(value: object) -> dict[str, object]:
+    """Narrow a parsed value to a mapping, failing the test if it is not one."""
+    assert isinstance(value, dict), f"expected a mapping, got {type(value).__name__}"
+    return {str(key): item for key, item in value.items()}
 
 
-def _named(tasks: list[dict[str, Any]], name: str) -> dict[str, Any]:
+def _list(value: object) -> list[object]:
+    """Narrow a parsed value to a list, failing the test if it is not one."""
+    assert isinstance(value, list), f"expected a list, got {type(value).__name__}"
+    return list(value)
+
+
+def _tasks() -> list[dict[str, object]]:
+    return [_dict(task) for task in _list(yaml.safe_load(TASKS.read_text(encoding="utf-8")))]
+
+
+def _named(tasks: list[dict[str, object]], name: str) -> dict[str, object]:
     matches = [task for task in tasks if task.get("name") == name]
     assert len(matches) == 1, f"expected one task named {name!r}"
     return matches[0]
@@ -39,16 +48,18 @@ class KeyIsNotGated(unittest.TestCase):
 
 class ProgramIsHeldToItsPin(unittest.TestCase):
     def setUp(self) -> None:
-        self.block = _named(_tasks(), PROGRAM_BLOCK)["block"]
+        self.block: list[dict[str, object]] = [
+            _dict(task) for task in _list(_named(_tasks(), PROGRAM_BLOCK)["block"])
+        ]
 
     def test_the_program_is_installed_only_when_a_source_is_set(self) -> None:
         when = _named(_tasks(), PROGRAM_BLOCK)["when"]
         self.assertIn("ops1_image_push_program_src", str(when))
 
-    def test_the_installed_bytes_are_compared_with_the_pin_and_a_mismatch_stops_the_run(self) -> None:
+    def test_the_installed_bytes_are_compared_with_the_pin(self) -> None:
         checks = [task for task in self.block if task.get("name") == PIN_CHECK]
         self.assertEqual(len(checks), 1, "the read-back pin check is missing")
-        that = checks[0]["ansible.builtin.assert"]["that"]
+        that = _list(_dict(_dict(checks[0]["ansible.builtin.assert"]))["that"])
         self.assertIn(
             "ops1_image_push_program_stat.stat.checksum == ops1_image_push_program_sha256",
             that,
@@ -56,8 +67,9 @@ class ProgramIsHeldToItsPin(unittest.TestCase):
 
     def test_the_read_back_hashes_the_installed_file_with_sha256(self) -> None:
         stat = [task for task in self.block if "ansible.builtin.stat" in task][0]
-        self.assertEqual(stat["ansible.builtin.stat"]["checksum_algorithm"], "sha256")
-        self.assertTrue(stat["ansible.builtin.stat"]["get_checksum"])
+        stat_args = _dict(stat["ansible.builtin.stat"])
+        self.assertEqual(stat_args["checksum_algorithm"], "sha256")
+        self.assertTrue(stat_args["get_checksum"])
 
     def test_a_pin_that_is_not_64_lower_hex_digits_is_refused_before_any_copy(self) -> None:
         names = [task.get("name") for task in self.block]
