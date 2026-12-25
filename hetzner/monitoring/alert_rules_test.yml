@@ -4113,4 +4113,90 @@ tests:
     promql_expr_test:
       - expr: ALERTS{alertname="MailCollectorHeldOff", alertstate="firing"}
         eval_time: 15m
+
+  # SweegoAccountCapReached: the collector's account-cap gauge, copied by the mail collector reader
+  # into the ops1 textfile. Fires once the cap reads 1, and clears when it reads 0 again.
+  - interval: 1m
+    input_series:
+      - series: 'mail_collector_sweego_account_cap_reached{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true"}'
+        values: '0x10 1x20 0x10'
+    promql_expr_test:
+      - expr: ALERTS{alertname="SweegoAccountCapReached", alertstate="firing"}
+        eval_time: 5m
+        exp_samples: []
+      - expr: ALERTS{alertname="SweegoAccountCapReached", alertstate="firing"}
+        eval_time: 15m
+        exp_samples:
+          - labels: 'ALERTS{alertname="SweegoAccountCapReached", alertstate="firing", severity="warning", job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true"}'
+            value: 1
+      - expr: ALERTS{alertname="SweegoAccountCapReached", alertstate="firing"}
+        eval_time: 40m
+        exp_samples: []
+
+  # SweegoNewsletterWaitOver7Days: the oldest waiting newsletter, in seconds. 604800 is exactly seven
+  # days and is quiet; one second more fires.
+  - interval: 1m
+    input_series:
+      - series: 'mail_collector_sweego_newsletters_oldest_wait_seconds{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true"}'
+        values: '604800x10 604801x10 0x10'
+    promql_expr_test:
+      - expr: ALERTS{alertname="SweegoNewsletterWaitOver7Days", alertstate="firing"}
+        eval_time: 5m
+        exp_samples: []
+      - expr: ALERTS{alertname="SweegoNewsletterWaitOver7Days", alertstate="firing"}
+        eval_time: 15m
+        exp_samples:
+          - labels: 'ALERTS{alertname="SweegoNewsletterWaitOver7Days", alertstate="firing", severity="warning", job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true"}'
+            value: 1
+      - expr: ALERTS{alertname="SweegoNewsletterWaitOver7Days", alertstate="firing"}
+        eval_time: 30m
+        exp_samples: []
+
+  # SweegoReadingFailedOrStopped, failed: the reader wrote 0 for the whole 30-minute window, so the
+  # newsletter and cap alerts are silent and this one says why. One failure after good readings is
+  # quiet: the window still holds a 1.
+  - interval: 1m
+    input_series:
+      - series: 'branchleft_mail_collector_reader_ok{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true"}'
+        values: '1x30 0x40'
+      - series: 'branchleft_mail_collector_reader_timestamp_seconds{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true"}'
+        values: '0+60x70'
+    promql_expr_test:
+      - expr: ALERTS{alertname="SweegoReadingFailedOrStopped", alertstate="firing"}
+        eval_time: 25m
+        exp_samples: []
+      - expr: ALERTS{alertname="SweegoReadingFailedOrStopped", alertstate="firing"}
+        eval_time: 62m
+        exp_samples:
+          - labels: 'ALERTS{alertname="SweegoReadingFailedOrStopped", alertstate="firing", severity="warning", job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true"}'
+            value: 1
+
+  # SweegoReadingFailedOrStopped, stopped: the reader has not written for more than 30 minutes. The
+  # last attempt was at 600 seconds, so at 40 minutes it is 1800 seconds old, which is not yet over.
+  - interval: 1m
+    input_series:
+      - series: 'branchleft_mail_collector_reader_ok{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true"}'
+        values: '1x100'
+      - series: 'branchleft_mail_collector_reader_timestamp_seconds{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true"}'
+        values: '600x100'
+    promql_expr_test:
+      - expr: ALERTS{alertname="SweegoReadingFailedOrStopped", alertstate="firing"}
+        eval_time: 40m
+        exp_samples: []
+      - expr: ALERTS{alertname="SweegoReadingFailedOrStopped", alertstate="firing"}
+        eval_time: 41m
+        exp_samples:
+          - labels: 'ALERTS{alertname="SweegoReadingFailedOrStopped", alertstate="firing", severity="warning", job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true"}'
+            value: 1
+
+  # A healthy reader: good readings and a fresh attempt. Nothing fires.
+  - interval: 1m
+    input_series:
+      - series: 'branchleft_mail_collector_reader_ok{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true"}'
+        values: '1x100'
+      - series: 'branchleft_mail_collector_reader_timestamp_seconds{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true"}'
+        values: '0+60x100'
+    promql_expr_test:
+      - expr: ALERTS{alertname="SweegoReadingFailedOrStopped", alertstate="firing"}
+        eval_time: 50m
         exp_samples: []

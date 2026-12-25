@@ -1144,6 +1144,46 @@ groups:
             look host-age-key names the refused value and its state, and unit-status shows
             decision off with reason value-not-usable. Seal the value again and deliver it.
             The alert clears after a delivery that accepts both values. Warning, never page.
+
+  - name: sweego-limits
+    rules:
+      - alert: SweegoAccountCapReached
+        expr: mail_collector_sweego_account_cap_reached{job="node", expected_up="true"} == 1
+        labels:
+          severity: warning
+        annotations:
+          summary: "The Sweego account has reached its monthly cap, so newsletters now wait."
+          description: >-
+            Newsletters for Sweego customers are held until the cap resets, not dropped. Sign-in
+            mail is not held: log-ins go on. Nothing needs doing while the cap stands. Once it
+            resets, the held newsletters go out. If the reset is later than the owner expects,
+            decide on the Desk whether to raise the plan. The alert clears when the reading shows
+            the cap is no longer reached.
+      - alert: SweegoNewsletterWaitOver7Days
+        expr: mail_collector_sweego_newsletters_oldest_wait_seconds{job="node", expected_up="true"} > 604800
+        labels:
+          severity: warning
+        annotations:
+          summary: "A Sweego newsletter has waited more than 7 days behind the cap."
+          description: >-
+            The oldest held newsletter is past seven days. A newsletter is given up at 35 days,
+            so this is the time to act. Check the the cap reset date and whether the waiting count
+            (mail_collector_sweego_newsletters_waiting) is still growing. If the cap will not reset
+            in time, tell the owner on the Desk, with the reset date and the count.
+      - alert: SweegoReadingFailedOrStopped
+        expr: (max_over_time(branchleft_mail_collector_reader_ok{job="node", expected_up="true"}[30m]) == 0) or (time() - branchleft_mail_collector_reader_timestamp_seconds{job="node", expected_up="true"} > 1800)
+        labels:
+          severity: warning
+        annotations:
+          summary: "The Sweego limit readings from the mail collector have failed or stopped for 30 minutes."
+          description: >-
+            Without a reading, the cap and the newsletter waits cannot be seen, and the alerts for
+            them stay quiet. On ops1, run `systemctl status branchleft-mail-collector-metrics.timer`
+            and `journalctl -u branchleft-mail-collector-metrics.service` for the refusal reason.
+            A 404 means the collector is older than its /metrics endpoint: deploy a newer collector
+            image. A timeout or a refused connection means the collector is not running on its
+            loopback port: check that the mail-collector container is up. If the timer was
+            switched off on purpose, this alert is expected and the owner says so on the Desk.
   - name: alerting-pipeline
     rules:
       - alert: AlertEmailDeliveryFailing
