@@ -248,7 +248,7 @@ LOOK_FILE_ROOTS: Final = (
     "/usr/local/sbin/",
     "/opt/branchleft/monitoring/",
     # The one place below /etc/branchleft that a file fact may reach: the drain token folder. Only
-    # one exact name in it is readable (LOOK_PUBLIC_FILES), and that comment says why.
+    # the exact names in it are readable (LOOK_PUBLIC_FILES), and that comment says why.
     "/etc/branchleft/mail-collector/drain-tokens/",
 )
 # A root that holds secrets beside public files reads only the exact files named here: the
@@ -265,13 +265,17 @@ LOOK_PUBLIC_FILES: Final = {
             "/opt/branchleft/monitoring/prometheus/prometheus.yml",
         }
     ),
-    # Unlike the names above, this file is a secret: the drain token of app-t1's mail spool. Only
-    # its SHA-256 is printed, and that digest is made to be public: the spool holds the digest in
-    # place of the token. What keeps a short, guessable token from being given away by its digest
-    # is the shape check in LOOK_DIGEST_SHAPES: a digest is printed only for exactly the shape ops1
-    # writes. Nothing else in this folder is readable, so the file's own name is the only one here.
+    # Unlike the names above, these files are secrets: the drain tokens of the mail spool on appt1
+    # and demo1. Only their SHA-256 is printed, and that digest is made to be public: the spool
+    # holds the digest in place of the token. What keeps a short, guessable token from being given
+    # away by its digest is the shape check in LOOK_DIGEST_SHAPES: a digest is printed only for
+    # exactly the shape ops1 writes. Nothing else in this folder is readable, so the two exact
+    # file names are the only ones here.
     "/etc/branchleft/mail-collector/drain-tokens/": frozenset(
-        {"/etc/branchleft/mail-collector/drain-tokens/appt1"}
+        {
+            "/etc/branchleft/mail-collector/drain-tokens/appt1",
+            "/etc/branchleft/mail-collector/drain-tokens/demo1",
+        }
     ),
 }
 # The shape a readable token file must have before its digest is printed, by exact path. The
@@ -280,6 +284,7 @@ LOOK_PUBLIC_FILES: Final = {
 LOOK_SHAPE_REFUSED: Final = "not-token-shape"
 LOOK_DIGEST_SHAPES: Final[dict[str, re.Pattern[str]]] = {
     "/etc/branchleft/mail-collector/drain-tokens/appt1": re.compile(r"[0-9a-f]{64}"),
+    "/etc/branchleft/mail-collector/drain-tokens/demo1": re.compile(r"[0-9a-f]{64}"),
 }
 LOOK_DIGEST_SHAPE_BYTES: Final = 64
 
@@ -311,16 +316,16 @@ LOOK_MAX_ISSUE: Final = 99_999_999
 LOOK_UNIT_STATES: Final = frozenset(
     {"active", "inactive", "failed", "activating", "deactivating", "reloading", "maintenance"}
 )
-# The public key files an ssh_public_key fact may read: exactly these four paths, no glob and no
+# The public key files an ssh_public_key fact may read: exactly these exact paths, no glob and no
 # directory. One is the provisioning controller's public key, which shared-infra delivers (mode
-# 0444). The second is the public half of ops1's broker tunnel key, which ops1 makes on the host.
-# The third is the host's own ed25519 host key, `.pub` only, which is how the delivery's strictly
+# 0444). Another is the public half of ops1's broker tunnel key, which ops1 makes on the host.
+# Another is the host's own ed25519 host key, `.pub` only, which is how the delivery's strictly
 # checked connection brings a host's key into the plan log so it can be committed to
-# ansible/tools/look_known_hosts. The fourth is the public half of the key the mail spool's path
-# account on app-t1 accepts. All are public by design, not secrets, and a private key's path is
-# never on this list; a file beside one of these paths is not readable either. Adding a path is a
-# change to this program, reviewed by the owner. Only the key type and the key of the first line
-# are printed; the comment is dropped.
+# ansible/tools/look_known_hosts. The last two are the public halves of the keys the mail spool's
+# path accounts on app-t1 and demo1 accept. All are public by design, not secrets, and a private
+# key's path is never on this list; a file beside one of these paths is not readable either.
+# Adding a path is a change to this program, reviewed by the owner. Only the key type and the key
+# of the first line are printed; the comment is dropped.
 LOOK_SSH_PUBLIC_KEY_PATHS: Final = frozenset(
     {
         # The public half of a tunnel key made on ops1, for a tunnel to a private host.
@@ -329,6 +334,7 @@ LOOK_SSH_PUBLIC_KEY_PATHS: Final = frozenset(
         "/etc/branchleft/broker-tunnel/id_ed25519.pub",
         "/etc/ssh/ssh_host_ed25519_key.pub",
         "/etc/branchleft/spool-paths/appt1.key.pub",
+        "/etc/branchleft/spool-paths/demo1.key.pub",
     }
 )
 LOOK_SSH_KEY_TYPES: Final = (
