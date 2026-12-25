@@ -31,7 +31,7 @@ the first that fails is the refusal.
    warning. The host in the name is the host asked for.
 2. **The host is delivered.** `delivered_hosts.json` lists the hosts a release reaches, each with
    its route (`pull`, or `push` for the one the trigger serves by bundle), then `excluded` (empty
-   now) and `not_enrolled` (micros1). mx1 is a `pull` host: the gate holds every release decision
+   now) and `not_enrolled` (empty now). micros1 and mx1 are `pull` hosts; mx1 is held: the gate holds every release decision
    for it, and only the owner's approval tags it (`release_steps.py cut-held`). A host in none of
    them, a prefix of a host (`edge`), and a host with a number added (`edge2`) are refused. A test
    fails on any playbook in none of the three sections, and on a section naming a host without a

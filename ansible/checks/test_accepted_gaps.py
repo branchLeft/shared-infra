@@ -145,8 +145,8 @@ class FailClosedTests(unittest.TestCase):
         self.assertIn("nohost", str(caught.exception))
 
     def test_the_real_list_still_answers(self) -> None:
-        # mx1 is a delivered host with no recorded gap, so it is a candidate too.
-        self.assertEqual(len(ag.return_candidates(real_delivered(), real_gaps())), 8)
+        # mx1 and micros1 are delivered hosts with no recorded gap, so both are candidates.
+        self.assertEqual(len(ag.return_candidates(real_delivered(), real_gaps())), 9)
 
     def test_a_schema_that_is_not_exactly_the_integer_is_refused(self) -> None:
         for schema in ("true", "1.0", '"1"', "2"):
