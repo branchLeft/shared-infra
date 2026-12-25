@@ -143,7 +143,7 @@ HOST_NAME = re.compile(r"[a-z0-9]+", re.ASCII)
 HELD_TAGS = re.compile(r"[A-Za-z0-9=@,./_+-]+", re.ASCII)
 # Hosts that can never be named in any list, a second lock beside the gate's own. Its own copy,
 # not the gate's: the two locks do not share an import, so one edit cannot quietly undo both.
-NEVER_HOSTS = frozenset()
+NEVER_HOSTS: frozenset[str] = frozenset()
 # Hosts that may be held and never routine or later, a second copy of the gate's list. Only the
 # owner's approval releases one; the routine cut refuses to tag one.
 ALWAYS_HELD_HOSTS = frozenset({"mx1"})
