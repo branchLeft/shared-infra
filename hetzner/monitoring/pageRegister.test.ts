@@ -570,7 +570,9 @@ function routeTimings(template: string): RouteTiming[] {
 
 describe('the page routes deliver fast and re-page inside the hour', () => {
   const rendered = renderAlertmanagerTemplate(EDGE_BAN_PAGING);
-  const pageNodes = routeTimings(rendered).filter((node) => node.receiver === PAGE_RECEIVER_NAME);
+  // Both phone receivers, so the held-release node is held to the same bounds.
+  const phoneReceivers = [PAGE_RECEIVER_NAME, PAGE_NO_RESOLVE_RECEIVER_NAME];
+  const pageNodes = routeTimings(rendered).filter((node) => phoneReceivers.includes(node.receiver));
 
   // The owned-ban child route (EdgeBanIssued) is its own phone-sending node
   // under the owned-ban model; its timings are main's, checked below.
