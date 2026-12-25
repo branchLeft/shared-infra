@@ -427,7 +427,7 @@ EDGE_BLOCKED_PAGE_EOF 403
 		respond @media_traversal 404
 		@media_active path_regexp (?i)[.](?:js|mjs|cjs|html|htm|shtml|xhtml|xht|xml|xsl|xslt|css|svg|svgz|kml|gpx)/*$
 		respond @media_active 403
-		@media_object path_regexp media_object ^/([A-Za-z0-9_-]{8,64})/[^/]
+		@media_object path_regexp media_object ^/([A-Za-z0-9_-]{16,128})/[^/]
 		handle @media_object {
 			map {http.regexp.media_object.1} {media_shard} {
 				default ""
