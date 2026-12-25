@@ -418,8 +418,9 @@ host's entry point, `entry_verb_<verb>_<done|failed|refused>` for each of its ei
 database host's, `db_entry_created`, `db_entry_created_undelivered` and `db_entry_refused`; for the
 approvals relay, `relay_runs_added`, `relay_approvals_added`, `relay_runs_unchanged` and
 `relay_runs_refused`, plus `relay_runs_removed` (runs that removed at least one approval the source no
-longer lists) and `relay_approvals_removed` (the approvals removed). A line of another verb or result is
-counted nowhere.
+longer lists) and `relay_approvals_removed` (the approvals removed). `relay_ledger_held_last` is how many
+approvals the ledger held after the last relay run that printed a count (`none` if none did). A line of another
+verb or result is counted nowhere.
 
 **The controller's run history.** `controller-pass` also reads one file on ops1, the controller's
 `/var/lib/branchleft/provisioning-controller/run-state.jsonl` (the named read `run-state`), for what
