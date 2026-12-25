@@ -21,12 +21,7 @@
     "compare expect them absent there; the Hetzner side expects them present.",
     "Drop an entry once the registrar serves it and the capture shows it."
   ],
-  "hetzner_only": [
-    {
-      "name": "start",
-      "type": "A"
-    }
-  ],
+  "hetzner_only": [],
   "zone": "publicpress.co.uk",
   "rrsets": [
     {
