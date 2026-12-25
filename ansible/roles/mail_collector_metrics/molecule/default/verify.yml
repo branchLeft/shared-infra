@@ -88,7 +88,7 @@
     - name: Run the reader against a container that is not there
       ansible.builtin.command:
         argv:
-          - '{{ mail_collector_metrics_program }}'
+          - /usr/local/sbin/branchleft-mail-collector-metrics
           - --container
           - branchleft-molecule-no-such-container
           - --output
