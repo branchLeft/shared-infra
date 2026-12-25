@@ -17,13 +17,6 @@ the reverse of the order the rules are evaluated in. That order is load-bearing:
 the conntrack accept must be evaluated before any drop, or the replies of
 allowed flows are dropped. The role's README and the unit tests say why.
 
-An insert on a rerun lands at its position whatever sits in the chain already, so the
-inserts alone do not hold the order: a rule added later (the storage accept, say) can
-land above the conntrack accept. So after the IPv4 inserts the program reconciles the
-DOCKER-USER chain: each owned rule that sits above the owned rule before it is moved
-directly under that rule. A rule already in place is never moved, and a rule the program
-does not own is never touched.
-
 Every external command runs from an argument list, never through a shell, under
 a timeout. A probe that cannot run, does not finish, or exits with a status that is
 not one of its documented answers counts as no answer, and the program stops rather
