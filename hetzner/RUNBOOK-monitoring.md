@@ -654,7 +654,7 @@ matters.
 `state/release-held` branch of `branchLeft/ghost-platform`, with no `expected_up`
 label. It is present only while a Ghost release is held back. `GhostReleaseHeld`
 (warning) is the daily email for as long as the hold lasts. `GhostReleaseHeldNew`
-(critical) is the one page, sent only in the first 45 minutes after that version was
+(page) is the one page, sent only in the first 45 minutes after that version was
 first recorded as held. A `down` on this target is read by `TargetDownUnmarked`, not
 as a held release.
 
