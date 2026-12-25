@@ -172,6 +172,11 @@ export const PAGE_REGISTER: readonly PageRegisterEntry[] = [
  * against: the self-hosted ntfy instance in this stack. */
 export const PAGE_RECEIVER_NAME = 'ntfy-page';
 
+/** The receiver for GhostReleaseHeldNew alone: the same phone topic, but no
+ * resolved push. Its recovery, 45 minutes on, would be a second page for one
+ * held release. */
+export const PAGE_NO_RESOLVE_RECEIVER_NAME = 'ntfy-page-no-resolve';
+
 /** The one topic pages are published to. Not a secret: the instance denies
  * all access by default, so knowing the name grants nothing -- only the
  * publisher token and the owner's login can write or read it. */
@@ -292,12 +297,15 @@ export function renderDiscardReceiverBlock(): string {
 }
 
 /** See pageRegister.comments.md, block 14. */
-export function renderPageReceiverBlock(): string {
+export function renderPageReceiverBlock(
+  name: string = PAGE_RECEIVER_NAME,
+  sendResolved = true
+): string {
   return [
-    `  - name: ${PAGE_RECEIVER_NAME}`,
+    `  - name: ${name}`,
     '    webhook_configs:',
     `      - url: '${NTFY_PAGE_URL}'`,
-    '        send_resolved: true',
+    `        send_resolved: ${sendResolved}`,
     '        http_config:',
     '          authorization:',
     '            type: Bearer',
