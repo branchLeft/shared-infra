@@ -8,6 +8,7 @@
     owner: root
     group: root
     mode: '0755'
+  diff: false
 
 - name: Install the tenant mail reader service and timer
   ansible.builtin.copy:

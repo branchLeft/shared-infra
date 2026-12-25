@@ -9,6 +9,7 @@
     owner: root
     group: root
     mode: '0755'
+  diff: false
 
 - name: Install the tenant public reader service and timer
   ansible.builtin.copy:
