@@ -744,6 +744,15 @@
                 fail_msg: A value that does not open replaced the good one, or the status file does not say so.
               no_log: true
 
+        # The exporter's folder is made here as node_exporter makes it on a fresh server; the role never makes it.
+        - name: Make the exporter's folder, as node_exporter makes it
+          ansible.builtin.file:
+            path: /var/lib/branchleft/backup-worker-exporter
+            state: directory
+            owner: root
+            group: root
+            mode: '0755'
+
         # Each role run here has a status file of its own, because one shared file would change on every run.
         # Case two: five bad values and one good value in ONE role run. The play must pass; only the good value is
         # installed; the status file has the six lines, in list order. Made-up values only.
@@ -813,6 +822,68 @@
             quiet: true
             fail_msg: The status file of the one run does not hold the six right lines.
           no_log: true
+
+        # The metric of the one run: one line per listed value, in list order, 1 for each refused value and 0 for
+        # the opened one. It is a root-owned regular file, mode 0644, in the exporter's folder.
+        - name: Read the sealed-value metric of the one run
+          ansible.builtin.slurp:
+            src: /var/lib/branchleft/backup-worker-exporter/sealed_values.prom
+          register: host_age_identity_one_run_metric
+
+        - name: Look at the sealed-value metric's owner and mode
+          ansible.builtin.stat:
+            path: /var/lib/branchleft/backup-worker-exporter/sealed_values.prom
+            follow: false
+            get_checksum: false
+          register: host_age_identity_one_run_metric_stat
+
+        - name: Hold the six metric lines the one run must write, in list order
+          ansible.builtin.set_fact:
+            host_age_identity_one_run_metric_expected:
+              - branchleft_sealed_value_refused{name="e2e-mismatch",state="wrong-access"} 1
+              - branchleft_sealed_value_refused{name="e2e-other",state="not-opened"} 1
+              - branchleft_sealed_value_refused{name="e2e-cut",state="not-opened"} 1
+              - branchleft_sealed_value_refused{name="e2e-empty",state="empty"} 1
+              - branchleft_sealed_value_refused{name="e2e-blank",state="blank"} 1
+              - branchleft_sealed_value_refused{name="e2e-good",state="ok"} 0
+
+        - name: Hold the metric lines the file holds, without its HELP and TYPE lines
+          ansible.builtin.set_fact:
+            host_age_identity_one_run_metric_lines: >-
+              {{ (host_age_identity_one_run_metric.content | b64decode).splitlines()
+                 | select('match', '^branchleft_') | list }}
+
+        - name: Refuse a metric file that is not the six right lines, or not root's 0644 regular file
+          ansible.builtin.assert:
+            that:
+              - host_age_identity_one_run_metric_lines == host_age_identity_one_run_metric_expected
+              - host_age_identity_one_run_metric_stat.stat.isreg
+              - host_age_identity_one_run_metric_stat.stat.pw_name == 'root'
+              - host_age_identity_one_run_metric_stat.stat.mode == '0644'
+            quiet: true
+            fail_msg: The sealed-value metric of the one run does not hold the six right lines, or is not root's 0644 file.
+          no_log: true
+
+        # With no value listed the role removes the metric file, as it removes the status file.
+        - name: Apply the role with no sealed value listed, which must remove the metric file
+          ansible.builtin.include_role:
+            name: branchleft.host_age_identity
+          vars:
+            host_age_identity_enabled: true
+
+        - name: Look for the sealed-value metric after the empty run
+          ansible.builtin.stat:
+            path: /var/lib/branchleft/backup-worker-exporter/sealed_values.prom
+            follow: false
+            get_checksum: false
+          register: host_age_identity_empty_metric_stat
+
+        - name: Refuse a metric file that is still there after the list is empty
+          ansible.builtin.assert:
+            that:
+              - not host_age_identity_empty_metric_stat.stat.exists
+            quiet: true
+            fail_msg: The sealed-value metric is still there after the list of sealed values is empty.
 
         # Case three: the age program is missing. The identity's first check stops the play before any value is
         # opened. The program is put back in the always section, so the next run has it again.

@@ -648,6 +648,20 @@ groups:
             cannot see. Warning, never page. On ops1, read journalctl -u
             branchleft-control-plane-backup.service and systemctl list-timers.
 
+      - alert: SealedValueRefused
+        expr: >-
+          branchleft_sealed_value_refused == 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.host }} refused the sealed value {{ $labels.name }}."
+          description: >-
+            The host refused to open the sealed value {{ $labels.name }}; its state is
+            {{ $labels.state }}, so no new value was installed. An older value may still be in use,
+            and the delivery itself went on. Run the host-look check host-age-key on that host, then
+            seal the value again to that server's key, and this clears on the next apply that opens it.
+
       - alert: BinlogPullGap
         expr: >-
           binlog_pull_gap_logs{host="ops1"} > 0 or binlog_pull_unshipped_logs{host="ops1"} > 0

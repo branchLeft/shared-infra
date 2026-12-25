@@ -298,6 +298,13 @@ be seen at all. The mark holds while it is strictly newer than the last
 restore that proved a newer copy on the host does not, and a failure that comes
 after a ship (the prune that follows it) is not hidden by that ship.
 
+`SealedValueRefused` reads `branchleft_sealed_value_refused`, the textfile gauge the `host_age_identity`
+role writes on each host that holds sealed values: one series per listed value, 1 when the host refused
+to open it and 0 when it opened it. The expression names no server. The `host` and `name` labels name the
+server and the value. It holds for 5m and is a warning that never pages: the delivery itself went on, and an
+older value may still be in use. The gauge is written only into the exporter's folder when that folder
+exists, so a host without it shows nothing.
+
 `ControlPlaneBackupNoRecentSuccess` covers a timer that has never run. The role writes
 `control_plane_backup_enabled` (1 while the timer is asked on, 0 while off) at every apply,
 into the exporter's directory and its own file. The rule holds only while that switch has been

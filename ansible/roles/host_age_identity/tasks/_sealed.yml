@@ -216,6 +216,39 @@
         group: root
         mode: '0644'
 
+    # The exporter's folder is made by node_exporter, which runs later on a fresh server. When it is not
+    # there, or is not a root-owned folder that is not a link, the metric is not written and the play goes on.
+    - name: Look at the exporter's folder, by its metadata only
+      ansible.builtin.stat:
+        path: '{{ host_age_identity_metrics_dir }}'
+        follow: false
+        get_checksum: false
+      register: host_age_identity_metrics_dir_stat
+
+    - name: Write the sealed-value metric, atomically, when the exporter's folder is a root folder
+      ansible.builtin.template:
+        src: sealed-values.prom.j2
+        dest: '{{ host_age_identity_metrics_file }}'
+        owner: root
+        group: root
+        mode: '0644'
+      when:
+        - host_age_identity_metrics_dir_stat.stat.exists
+        - host_age_identity_metrics_dir_stat.stat.isdir
+        - not host_age_identity_metrics_dir_stat.stat.islnk
+        - host_age_identity_metrics_dir_stat.stat.pw_name == 'root'
+
+    - name: Say the sealed-value metric was not written, since the exporter's folder is not usable
+      ansible.builtin.debug:
+        msg: >-
+          The sealed-value metric was not written: {{ host_age_identity_metrics_dir }} is missing or is not
+          a root-owned folder that is not a link. This role does not make it.
+      when: >-
+        not (host_age_identity_metrics_dir_stat.stat.exists
+        and host_age_identity_metrics_dir_stat.stat.isdir
+        and not host_age_identity_metrics_dir_stat.stat.islnk
+        and host_age_identity_metrics_dir_stat.stat.pw_name == 'root')
+
     # One line per refused value, with its name, state and whether an older file was kept. Never a value.
     - name: Say each refused value was not installed, with its state and what is at its path
       ansible.builtin.debug:

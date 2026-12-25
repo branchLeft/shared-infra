@@ -31,6 +31,16 @@
       when:
         - host_age_identity_sealed | length == 0
         - not ansible_check_mode
+
+    # The metric follows the status file: with no value listed, a file left by an earlier run would count
+    # values that are gone.
+    - name: Remove the sealed-value metric when no sealed value is listed
+      ansible.builtin.file:
+        path: '{{ host_age_identity_metrics_file }}'
+        state: absent
+      when:
+        - host_age_identity_sealed | length == 0
+        - not ansible_check_mode
   rescue:
     - name: Remove the status of an earlier run, since this one stopped
       ansible.builtin.file:
