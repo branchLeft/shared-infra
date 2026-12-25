@@ -652,6 +652,8 @@ ENTRY_MESSAGES = (
     f"verb=secrets slug={TENANT} result=refused reason={SECRET_FILE}",
     f"verb=rm-rf slug={TENANT} result=done",
     f"verb=claim slug={TENANT} result=busy",
+    f"verb=restack slug={TENANT} result=refused reason=frozen-setting",
+    f"verb=restack slug={TENANT} result=refused reason=slug-in-use",
 )
 DB_ENTRY_MESSAGES = (
     f"created database={TENANT}",
@@ -1416,8 +1418,11 @@ class FieldTests(unittest.TestCase):
         self.assertEqual(got["entry_verb_owner_done"], "1")
         self.assertEqual(got["entry_verb_owner_failed"], "1")
         self.assertEqual(got["entry_verb_secrets_refused"], "1")
+        self.assertEqual(got["entry_verb_restack_refused"], "2")
         # A verb outside the closed list and a result outside the three are counted nowhere.
-        self.assertEqual(sum(int(v) for k, v in got.items() if k.startswith("entry_verb_")), 4)
+        self.assertEqual(sum(int(v) for k, v in got.items() if k.startswith("entry_verb_")), 6)
+        # Only the refusal for a frozen setting counts here, and never the other restack refusal.
+        self.assertEqual(got["entry_restack_frozen_setting_refused"], "1")
         self.assertEqual(got["db_entry_created"], "2")
         self.assertEqual(got["db_entry_created_undelivered"], "1")
         # Only the entry point's own refusal line counts, not a line that merely says "refused".
