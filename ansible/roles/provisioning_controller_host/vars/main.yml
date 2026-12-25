@@ -172,8 +172,12 @@ provisioning_controller_host_relay_program: /opt/branchleft/provisioning-control
 provisioning_controller_host_relay_source: provisioning_controller_relay.py
 provisioning_controller_host_relay_path_unit: provisioning-controller-relay.path
 provisioning_controller_host_relay_service_unit: provisioning-controller-relay.service
+provisioning_controller_host_rollout_service_unit: provisioning-controller-rollout.service
+provisioning_controller_host_rollout_timer_unit: provisioning-controller-rollout.timer
 provisioning_controller_host_units:
   - '{{ provisioning_controller_host_service_unit }}'
+  - '{{ provisioning_controller_host_rollout_service_unit }}'
+  - '{{ provisioning_controller_host_rollout_timer_unit }}'
   - '{{ provisioning_controller_host_path_unit }}'
   - '{{ provisioning_controller_host_timer_unit }}'
   - '{{ provisioning_controller_host_relay_path_unit }}'
@@ -189,6 +193,7 @@ provisioning_controller_host_units_own:
 # such line, or if a file left out of it has one.
 provisioning_controller_host_units_hidden:
   - '{{ provisioning_controller_host_service_unit }}'
+  - '{{ provisioning_controller_host_rollout_service_unit }}'
 # The two units the digest turns on: the path unit starts a pass when the API records an approval
 # and the timer starts one to resume a run that stopped. The service is started by neither's role
 # task, only by them.

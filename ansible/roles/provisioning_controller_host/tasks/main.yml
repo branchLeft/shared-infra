@@ -998,6 +998,24 @@
     label: '{{ item.item }}'
   when: item.stat.exists
 
+# The rollout's periodic pass. It runs only with the rollout switch on and the bundle digest set (the
+# bundle holds the `--rollout` mode, and the pass is refused with the switch off). Held disabled and
+# stopped otherwise. A fresh host in check mode has no unit file yet and is skipped.
+- name: Look at the installed rollout unit
+  ansible.builtin.stat:
+    path: '{{ provisioning_controller_host_unit_dir }}/{{ provisioning_controller_host_rollout_timer_unit }}'
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: provisioning_controller_host_rollout_timer_stat
+
+- name: Hold the rollout timer to the rollout switch and the bundle digest
+  ansible.builtin.systemd_service:
+    name: '{{ provisioning_controller_host_rollout_timer_unit }}'
+    enabled: "{{ (provisioning_controller_host_rollout_enabled | bool) and (provisioning_controller_host_bundle_sha256 | length > 0) }}"
+    state: "{{ 'started' if ((provisioning_controller_host_rollout_enabled | bool) and (provisioning_controller_host_bundle_sha256 | length > 0)) else 'stopped' }}"
+  when: provisioning_controller_host_rollout_timer_stat.stat.exists
+
 # The controller reads the owners file only once the key is on. The path unit copies it only when
 # the API changes its file, so a file written before this apply would be missed: the relay's service
 # runs once here first, when the owner has turned the key on. It also copies the approvals, the same
