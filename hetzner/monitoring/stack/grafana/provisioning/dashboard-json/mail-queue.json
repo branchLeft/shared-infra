@@ -386,7 +386,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "((sum(increase(delivery_dsn_perm_fail[6h])) or vector(0)) + (sum(increase(delivery_rcpt_to_rejected[6h])) or vector(0))) / sum(increase(delivery_completed[6h]))",
+          "expr": "((sum(increase(delivery_dsn_perm_fail[6h])) or sum(increase(delivery_completed[6h])) * 0) + (sum(increase(delivery_rcpt_to_rejected[6h])) or sum(increase(delivery_completed[6h])) * 0)) / sum(increase(delivery_completed[6h]))",
           "legendFormat": "failed",
           "instant": true,
           "range": false
@@ -649,6 +649,263 @@
         "colorMode": "none",
         "graphMode": "none",
         "textMode": "value_and_name"
+      }
+    },
+    {
+      "id": 12,
+      "type": "stat",
+      "title": "Delivered, last 24 hours",
+      "description": "Delivery attempts mx1 completed in the last 24 hours. Absent when mx1 cannot be read, shown as no reading. A restart of mx1 can hide its first refusals: counts start from its first scrape after the restart.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 44 },
+      "fieldConfig": {
+        "defaults": { "unit": "short", "noValue": "no reading" },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "sum(increase(delivery_completed[24h])) and on() up{job=\"stalwart\"} == 1",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "values": false },
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 13,
+      "type": "stat",
+      "title": "Put off, last 24 hours",
+      "description": "Temporary failures reported to senders plus messages the queue rescheduled in the last 24 hours. A message retried twice may count twice. A restart of mx1 can hide its first refusals: counts start from its first scrape after the restart.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 44 },
+      "fieldConfig": {
+        "defaults": { "unit": "short", "noValue": "no reading" },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "((sum(increase(delivery_dsn_temp_fail[24h])) or sum(increase(delivery_completed[24h])) * 0) + (sum(increase(queue_rescheduled[24h])) or sum(increase(delivery_completed[24h])) * 0)) and on() up{job=\"stalwart\"} == 1",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "values": false },
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 14,
+      "type": "stat",
+      "title": "Refused, last 24 hours",
+      "description": "Permanent failures reported to senders plus recipients refused, in the last 24 hours. A restart of mx1 can hide its first refusals: counts start from its first scrape after the restart.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 44 },
+      "fieldConfig": {
+        "defaults": { "unit": "short", "noValue": "no reading" },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "((sum(increase(delivery_dsn_perm_fail[24h])) or sum(increase(delivery_completed[24h])) * 0) + (sum(increase(delivery_rcpt_to_rejected[24h])) or sum(increase(delivery_completed[24h])) * 0)) and on() up{job=\"stalwart\"} == 1",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "values": false },
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 15,
+      "type": "stat",
+      "title": "Refused share, last 24 hours",
+      "description": "Refused over completed deliveries in the last 24 hours. No reading when nothing completed in the window. A restart of mx1 can hide its first refusals: counts start from its first scrape after the restart.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 44 },
+      "fieldConfig": {
+        "defaults": { "unit": "percentunit", "noValue": "no reading" },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "((sum(increase(delivery_dsn_perm_fail[24h])) or sum(increase(delivery_completed[24h])) * 0) + (sum(increase(delivery_rcpt_to_rejected[24h])) or sum(increase(delivery_completed[24h])) * 0)) / (sum(increase(delivery_completed[24h])) > 0) and on() up{job=\"stalwart\"} == 1",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "values": false },
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 16,
+      "type": "stat",
+      "title": "Delivered, last 7 days",
+      "description": "Delivery attempts mx1 completed in the last 7 days. Absent when mx1 cannot be read, shown as no reading. A restart of mx1 can hide its first refusals: counts start from its first scrape after the restart.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 48 },
+      "fieldConfig": {
+        "defaults": { "unit": "short", "noValue": "no reading" },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "sum(increase(delivery_completed[7d])) and on() up{job=\"stalwart\"} == 1",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "values": false },
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 17,
+      "type": "stat",
+      "title": "Put off, last 7 days",
+      "description": "Temporary failures reported to senders plus messages the queue rescheduled in the last 7 days. A message retried twice may count twice. A restart of mx1 can hide its first refusals: counts start from its first scrape after the restart.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 48 },
+      "fieldConfig": {
+        "defaults": { "unit": "short", "noValue": "no reading" },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "((sum(increase(delivery_dsn_temp_fail[7d])) or sum(increase(delivery_completed[7d])) * 0) + (sum(increase(queue_rescheduled[7d])) or sum(increase(delivery_completed[7d])) * 0)) and on() up{job=\"stalwart\"} == 1",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "values": false },
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 18,
+      "type": "stat",
+      "title": "Refused, last 7 days",
+      "description": "Permanent failures reported to senders plus recipients refused, in the last 7 days. A restart of mx1 can hide its first refusals: counts start from its first scrape after the restart.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 48 },
+      "fieldConfig": {
+        "defaults": { "unit": "short", "noValue": "no reading" },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "((sum(increase(delivery_dsn_perm_fail[7d])) or sum(increase(delivery_completed[7d])) * 0) + (sum(increase(delivery_rcpt_to_rejected[7d])) or sum(increase(delivery_completed[7d])) * 0)) and on() up{job=\"stalwart\"} == 1",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "values": false },
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 19,
+      "type": "stat",
+      "title": "Refused share, last 7 days",
+      "description": "Refused over completed deliveries in the last 7 days. No reading when nothing completed in the window. A restart of mx1 can hide its first refusals: counts start from its first scrape after the restart.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 48 },
+      "fieldConfig": {
+        "defaults": { "unit": "percentunit", "noValue": "no reading" },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "((sum(increase(delivery_dsn_perm_fail[7d])) or sum(increase(delivery_completed[7d])) * 0) + (sum(increase(delivery_rcpt_to_rejected[7d])) or sum(increase(delivery_completed[7d])) * 0)) / (sum(increase(delivery_completed[7d])) > 0) and on() up{job=\"stalwart\"} == 1",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "values": false },
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 20,
+      "type": "stat",
+      "title": "Last time mx1 did not answer",
+      "description": "The last moment in the past 7 days when mx1's scrape failed, to the minute. If mx1 answers now, mx1 has answered since this time. No reading means no failed scrape in 7 days or no reading of mx1.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 4, "w": 12, "x": 0, "y": 52 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dateTimeAsSystem",
+          "noValue": "no reading, or no failed scrape in 7 days"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "max_over_time((timestamp(up{job=\"stalwart\"} == 0))[7d:1m]) * 1000",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "values": false },
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 21,
+      "type": "text",
+      "title": "Not measured on this page",
+      "description": "What this page cannot show, and why.",
+      "gridPos": { "h": 4, "w": 12, "x": 12, "y": 52 },
+      "options": {
+        "mode": "markdown",
+        "content": "**Not on this page yet.** mx1 has no counter for mail it accepted, for the age of the oldest message still waiting, or for log-in mail apart from newsletters. Those readings are absent, not zero. Nor is a test message through mx1 checked for arrival at an outside mailbox."
       }
     }
   ]
