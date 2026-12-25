@@ -782,6 +782,15 @@
       and the units stay off. This is a stated skip, not a pass.
   when: not provisioning_controller_host_configured
 
+# Whether the controller runs now. A restart after the move is for a controller that was running.
+- name: Look at the controller's service before its configuration moves
+  ansible.builtin.systemd_service:
+    name: '{{ provisioning_controller_host_service_unit }}'
+  register: provisioning_controller_host_service_before
+  failed_when: false
+  check_mode: false
+  when: provisioning_controller_host_account_present
+
 - name: Write the controller's configuration, closed to everyone but the account
   ansible.builtin.template:
     src: config.json.j2
@@ -791,6 +800,7 @@
     mode: '0600'
   no_log: true
   diff: false
+  notify: Restart the provisioning controller
   when:
     - provisioning_controller_host_configured
     - provisioning_controller_host_account_present
