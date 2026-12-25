@@ -11,6 +11,30 @@
 
 # --- Inputs first, refused before any task changes anything. No message names a value (ANS-16).
 # The argument spec coerces a wrong type rather than rejecting it, so these reject it too.
+# The first assertion of the role: the picture check cannot be on with its reader off.
+- name: Refuse the picture check on while the picture reader is off
+  ansible.builtin.assert:
+    that:
+      - storage_gateway_picture_check is boolean
+      - storage_gateway_picture_reader_enabled is boolean
+      - storage_gateway_picture_reader_enabled | bool or not (storage_gateway_picture_check | bool)
+    quiet: true
+    fail_msg: >-
+      storage_gateway_picture_check cannot be on while storage_gateway_picture_reader_enabled is off:
+      the gateway would refuse every picture, because it would have no picture reader to ask.
+
+- name: Refuse the picture check on without the safety service's socket path
+  ansible.builtin.assert:
+    that:
+      - >-
+        not (storage_gateway_picture_check | bool)
+        or (storage_gateway_safety_socket is string
+            and storage_gateway_safety_socket is match('^/[A-Za-z0-9._/-]+\Z'))
+    quiet: true
+    fail_msg: >-
+      storage_gateway_picture_check needs storage_gateway_safety_socket: the absolute path of the
+      safety service's socket. The gateway refuses to start without it.
+
 - name: Refuse an image that is not the gateway's image pinned by digest
   ansible.builtin.assert:
     that:
@@ -325,6 +349,9 @@
   ansible.builtin.set_fact:
     storage_gateway_run: '{{ storage_gateway_files_present | bool }}'
 
+# --- The picture reader: its account, folder, boot file and unit, or their removal when it is off.
+- name: Hold the picture reader to its switch
+  ansible.builtin.include_tasks: _picture_reader.yml
 # The rule below is reloaded without the admin port when the listener is off. A gateway still
 # serving it would be left unguarded, now or at a boot after a run that failed part way. So it is
 # stopped, and the environment file and the keys it would serve with are removed, before the rule
@@ -419,8 +446,8 @@
 
 # --- The units and the probe, static files.
 - name: Install the gateway unit
-  ansible.builtin.copy:
-    src: '{{ storage_gateway_unit }}'
+  ansible.builtin.template:
+    src: '{{ storage_gateway_unit }}.j2'
     dest: '{{ storage_gateway_unit_dir }}/{{ storage_gateway_unit }}'
     owner: root
     group: root

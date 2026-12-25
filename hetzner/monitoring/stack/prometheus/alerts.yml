@@ -933,6 +933,21 @@ groups:
             on the host at all. Close the port or remove the address first, then look for
             how it opened.
 
+      - alert: StoragePictureReaderDown
+        expr: >-
+          branchleft_storage_gateway_picture_reader_up{job="node", expected_up="true", host="micros1"} == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The picture reader of the storage gateway has not answered its health check for 5 minutes."
+          description: >-
+            The gateway asks the picture reader about every picture it checks. With the reader
+            away, the gateway refuses each picture upload rather than store it unchecked, so an
+            upload that carries a picture fails until the reader answers again. The probe on the
+            host asks the reader its health route on its socket every minute; this alert is
+            that answer, not a reading of the reader itself. Absent while the reader is off.
+
   - name: probes
     rules:
       - alert: BlackboxProbeFailed
