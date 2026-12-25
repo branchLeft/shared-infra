@@ -1179,6 +1179,22 @@ class ReconcileTests(PolicyCase):
         self.assertEqual(self.stored(), STORAGE_ORDER)
         self.assertEqual(sorted(self.stored()), sorted(wrong))
 
+    def test_a_repair_that_would_pass_a_foreign_rule_is_refused_before_any_change(self) -> None:
+        # Docker's return sits between the owned drops and the conntrack accept. Moving the
+        # drops under the accept would carry them below that return, so the program refuses
+        # before it inserts or deletes anything: the chain is left exactly as it was.
+        wrong = [FORWARD_DROP, DB_RULE, SUBNET_DROP, META_DROP, "-j RETURN", CONNTRACK_RULE]
+        result = self.run_program(seed={"iptables DOCKER-USER": wrong}, stateful=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("-j RETURN", result.stderr)
+        self.assertEqual(self.stored(), wrong)
+        changes = [
+            call
+            for call in self.iptables_calls()
+            if "DOCKER-USER" in call and (" -I " in call or " -D " in call)
+        ]
+        self.assertEqual(changes, [])
+
     def test_a_reconcile_of_a_correct_chain_issues_no_delete_and_no_insert(self) -> None:
         first = self.run_program(policy_env=STORAGE_ENV, stateful=True)
         self.assertEqual(first.returncode, 0, first.stderr)

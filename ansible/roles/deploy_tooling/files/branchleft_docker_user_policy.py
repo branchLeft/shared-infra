@@ -399,14 +399,64 @@ def position_of(chain: Sequence[Sequence[str]], key: RuleKey) -> int | None:
     return None
 
 
+def position_in(rows: Sequence[tuple[RuleKey, list[str]]], key: RuleKey) -> int | None:
+    """Return the 1-based position of the first row with this key, or None."""
+    for number, (row_key, _) in enumerate(rows, start=1):
+        if row_key == key:
+            return number
+    return None
+
+
+def refuse_foreign_crossings(owned: Sequence[tuple[str, ...]]) -> None:
+    """Refuse, before anything changes, a reorder that carries an owned rule below a foreign one.
+
+    Walks the owned rules as reconcile_order does, over a copy of the chain as it stands. A move
+    that passes a rule this policy does not own (Docker's own return, another tool's accept) would
+    leave the owned rule beneath it, where it no longer comes first. Moves that cross owned rules
+    only are allowed and are carried out as before.
+    """
+    owned_keys = {rule_key(words) for words in owned}
+    rows: list[tuple[RuleKey, list[str]]] = [
+        (rule_key(words), words) for words in listed_docker_user()
+    ]
+    previous: RuleKey | None = None
+    for words in owned:
+        key = rule_key(words)
+        here = position_in(rows, key)
+        if here is None:
+            continue
+        if previous is None:
+            previous = key
+            continue
+        above = position_in(rows, previous)
+        if above is None:
+            die(f"{PREFIX}: the owned rule above {' '.join(words)} is no longer in DOCKER-USER")
+        if here > above:
+            previous = key
+            continue
+        for number in range(here + 1, above + 1):
+            passed_key, passed_words = rows[number - 1]
+            if passed_key not in owned_keys:
+                die(
+                    f"{PREFIX}: refusing to move {' '.join(words)} below "
+                    f"{' '.join(passed_words)} in DOCKER-USER: that rule is not this policy's, "
+                    "and the move would leave the rule under it",
+                    f"{PREFIX}: DOCKER-USER is unchanged",
+                )
+        rows.insert(above - 1, rows.pop(here - 1))
+        previous = key
+
+
 def reconcile_order(owned: Sequence[tuple[str, ...]]) -> None:
     """Hold the DOCKER-USER chain to the owned order, moving only the rules out of place.
 
     Walks the owned rules in order. A rule present in the chain that is not below the owned rule
     before it (the nearest one present) is deleted and inserted directly under that rule. Each
     walk step re-lists the chain, and a rule already in place is never moved. Rules outside
-    the owned list (Docker's own, for one) are never read as a position to move to.
+    the owned list (Docker's own, for one) are never read as a position to move to, and a move
+    that would pass one is refused before the first change (see refuse_foreign_crossings).
     """
+    refuse_foreign_crossings(owned)
     previous: RuleKey | None = None
     for words in owned:
         key = rule_key(words)
@@ -511,6 +561,36 @@ def apply(settings: Settings) -> None:
             "instead of iptables, and there is no safe substitute chain for this policy"
         )
 
+    # The owned order, top to bottom: what a fresh host's inserts leave in the chain, restricted to
+    # the rules this host has. The reconcile holds the chain to it, so a rerun that adds a rule
+    # (the storage accept) cannot leave that rule above the conntrack accept or the spool drop.
+    owned: list[tuple[str, ...]] = [
+        CONNTRACK_REPLIES,
+        ("-i", settings.mail_spool_bridge, "!", "-o", settings.mail_spool_bridge, "-j", "DROP"),
+    ]
+    if holds_protected:
+        owned.extend(port_drop(settings, port) for port in reversed(settings.protected_ports))
+    if settings.storage_gateway_ip is not None and settings.storage_gateway_port is not None:
+        owned.append(
+            (
+                "-d",
+                settings.storage_gateway_ip,
+                "-p",
+                "tcp",
+                "--dport",
+                settings.storage_gateway_port,
+                "-j",
+                "ACCEPT",
+            )
+        )
+    if db_host:
+        owned.append(("-d", db_host, "-p", "tcp", "--dport", settings.db_port, "-j", "ACCEPT"))
+    owned.append(("-d", settings.subnet, "-j", "DROP"))
+    owned.append(("-d", METADATA_ADDRESS, "-j", "DROP"))
+    # Before any change: a chain that needs a reorder across a rule this policy does not own is
+    # refused here, with nothing inserted or deleted.
+    refuse_foreign_crossings(owned)
+
     def insert(position: int, *rule: str) -> None:
         ensure_rule_at("iptables", position, "DOCKER-USER", *rule)
 
@@ -580,32 +660,6 @@ def apply(settings: Settings) -> None:
             insert(2, *port_drop(settings, port))
 
     ensure_spool_rules("iptables", 2, settings.mail_spool_bridge)
-    # The owned order, top to bottom: what a fresh host's inserts leave in the chain, restricted to
-    # the rules this host has. The reconcile holds the chain to it, so a rerun that adds a rule
-    # (the storage accept) cannot leave that rule above the conntrack accept or the spool drop.
-    owned: list[tuple[str, ...]] = [
-        CONNTRACK_REPLIES,
-        ("-i", settings.mail_spool_bridge, "!", "-o", settings.mail_spool_bridge, "-j", "DROP"),
-    ]
-    if holds_protected:
-        owned.extend(port_drop(settings, port) for port in reversed(settings.protected_ports))
-    if settings.storage_gateway_ip is not None and settings.storage_gateway_port is not None:
-        owned.append(
-            (
-                "-d",
-                settings.storage_gateway_ip,
-                "-p",
-                "tcp",
-                "--dport",
-                settings.storage_gateway_port,
-                "-j",
-                "ACCEPT",
-            )
-        )
-    if db_host:
-        owned.append(("-d", db_host, "-p", "tcp", "--dport", settings.db_port, "-j", "ACCEPT"))
-    owned.append(("-d", settings.subnet, "-j", "DROP"))
-    owned.append(("-d", METADATA_ADDRESS, "-j", "DROP"))
     reconcile_order(owned)
     ensure_mail_range_input(settings.mail_range)
     ensure_spool_rules("ip6tables", 1, settings.mail_spool_bridge)
