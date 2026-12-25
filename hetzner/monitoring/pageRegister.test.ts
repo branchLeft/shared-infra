@@ -24,6 +24,7 @@ import {
   renderPageReceiverBlock,
   renderPageRoute,
   renderPageTimingLines,
+  renderSafetyHashSourceRoute,
   type PageRegisterEntry,
 } from './pageRegister';
 import { renderAlertmanagerTemplate, renderAlertRules } from './render';
@@ -388,14 +389,19 @@ describe('renderOwnedEdgeBanRoute', () => {
   });
 
   it('sits in the template immediately before the generic page route, in either mode', () => {
+    // Between the owned-ban route and the generic page route sits only the
+    // SafetyHashSourceDown child route, when the register names it.
     for (const installed of [true, false]) {
       const rendered = renderAlertmanagerTemplate(EDGE_BAN_PAGING, installed);
       const routed = installed ? EDGE_BAN_PAGING : holdEdgeBanOwnerStale(EDGE_BAN_PAGING);
       const owned = rendered.indexOf(renderOwnedEdgeBanRoute(routed));
       const generic = rendered.indexOf(renderPageRoute(routed));
+      const safety = renderSafetyHashSourceRoute(routed);
       expect(owned).toBeGreaterThan(-1);
       expect(generic).toBeGreaterThan(owned);
-      expect(rendered.slice(owned, generic).match(/- matchers:/g)).toHaveLength(1);
+      const between = rendered.slice(owned, generic);
+      expect(between.match(/- matchers:/g)).toHaveLength(safety === '' ? 1 : 2);
+      if (safety !== '') expect(between).toContain(safety);
     }
   });
 
@@ -576,15 +582,28 @@ describe('the page routes deliver fast and re-page inside the hour', () => {
   const ownedNodes = pageNodes.filter((node) =>
     node.matchers.includes('alertname = "EdgeBanIssued"')
   );
-  const fastNodes = pageNodes.filter((node) => !ownedNodes.includes(node));
+  // The SafetyHashSourceDown child route is the deliberate daily-repeat exception
+  // (see pageRegister.ts, SAFETY_HASH_SOURCE_REPEAT_INTERVAL); it is checked on its own below.
+  const safetyNodes = pageNodes.filter((node) =>
+    node.matchers.includes('alertname = "SafetyHashSourceDown"')
+  );
+  const fastNodes = pageNodes.filter(
+    (node) => !ownedNodes.includes(node) && !safetyNodes.includes(node)
+  );
 
-  it('has exactly three route nodes that send to the phone: the critical one, the owned-ban one, and the page one', () => {
+  it('has exactly four route nodes that send to the phone: the critical one, the owned-ban one, the safety-hash one, and the page one', () => {
     expect(pageNodes.map((node) => node.matchers[0])).toEqual([
       'severity = "critical"',
       'severity = "page"',
       'severity = "page"',
+      'severity = "page"',
     ]);
     expect(ownedNodes).toHaveLength(1);
+    expect(safetyNodes).toHaveLength(1);
+  });
+
+  it('repeats the SafetyHashSourceDown page once a day, the one page exempt from the hour', () => {
+    expect(safetyNodes[0].repeatIntervalSeconds).toBe(86400);
   });
 
   it("notifies about a new or resolved alert within about a minute, not the root route's hour", () => {
