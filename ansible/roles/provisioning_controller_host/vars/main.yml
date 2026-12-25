@@ -98,6 +98,11 @@ provisioning_controller_host_escrow_dir: /var/lib/branchleft/provisioning-contro
 # takes it. The controller refuses a directory another user owns or one group-writable or reachable
 # by others (dbHandOver.ts), so the role makes it the account's, mode 0750.
 provisioning_controller_host_handover_dir: /var/lib/branchleft/provisioning-controller/handover
+# The rollout's textfile directory: the controller writes its metrics file here, and node_exporter reads it.
+provisioning_controller_host_metrics_dir: /var/lib/branchleft/provisioning-controller-exporter
+# The rollout switch is off here: the rollout block is written only when this is true, with its sites and
+# controllerUid set beside it. The metrics file it names is the textfile node_exporter collects.
+provisioning_controller_host_rollout_enabled: false
 
 provisioning_controller_host_base_dir: /opt/branchleft/provisioning-controller
 provisioning_controller_host_releases_dir: /opt/branchleft/provisioning-controller/releases

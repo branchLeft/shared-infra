@@ -333,6 +333,10 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
     'promote-candidate in branchLeft/ghost-platform, written to the state/release-held branch and scraped by the release_held job (no source under this root to check against)',
   ghost_platform_release_held_timestamp_seconds:
     'promote-candidate in branchLeft/ghost-platform, written beside the held-release gauge on the state/release-held branch and scraped by the release_held job; the first-held time of the version, kept across nightly reruns (no source under this root to check against)',
+  ghost_platform_rollout_stopped:
+    'the provisioning controller in branchLeft/ghost-platform (services/provisioning-controller, rollout.metricsFile), written as a node_exporter textfile on the app host and read by the node job (no source under this root to check against)',
+  ghost_platform_rollout_stopped_first_timestamp_seconds:
+    'the provisioning controller in branchLeft/ghost-platform, written beside ghost_platform_rollout_stopped as a node_exporter textfile and read by the node job; the first-stopped time of that stop, kept across controller restarts (no source under this root to check against)',
   // The slot gauge is a node_exporter textfile on each app host, read by the node job. The newest-image
   // gauge is written by the image push onto the state/tenant-image branch.
   branchleft_slot_image_info:

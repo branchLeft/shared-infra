@@ -485,6 +485,18 @@
     - '{{ provisioning_controller_host_escrow_dir }}'
   when: provisioning_controller_host_account_present
 
+# The rollout's textfile directory: the account's, so the controller can replace its metrics file.
+# node_exporter reads it and does not write it.
+- name: Make the rollout textfile directory the account writes
+  ansible.builtin.file:
+    path: '{{ provisioning_controller_host_metrics_dir }}'
+    state: directory
+    owner: '{{ provisioning_controller_host_account }}'
+    group: '{{ provisioning_controller_host_account }}'
+    mode: '0755'
+    follow: false
+  when: provisioning_controller_host_account_present
+
 # The hand-over directory the controller reads db-t1's password from: the account's, group-readable
 # by the account's group and closed to others, as dbHandOver.ts requires (no group write, no other access).
 - name: Make the database hand-over directory the account's and closed to others

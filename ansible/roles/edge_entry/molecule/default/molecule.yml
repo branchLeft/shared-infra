@@ -85,9 +85,9 @@ provisioner:
         # The release bundle the controller's host is pinned to: a copy, held equal to that host's own
         # pin by tests/unit/test_controller_client_pin.py, so moving the pin runs this scenario.
         scenario_bundle_url:
-          "https://github.com/branchLeft/ghost-platform/releases/download/provisioning-controller-v0.3.0/\
-          provisioning-controller-bundle-0.3.0.tgz"
-        scenario_bundle_sha256: 95fac38cd70dfa745f61d7ff409d4af08caa403d2ca86f99bf70298da033f0d1
+          "https://github.com/branchLeft/ghost-platform/releases/download/provisioning-controller-v0.4.0/\
+          provisioning-controller-bundle-0.4.0.tgz"
+        scenario_bundle_sha256: fc46c27155f8431e31423b8d3aaf6feb75c0c0a0a41c87d79b1f4a0f78d4d39e
         # Private halves live in the container only, where the ssh client runs.
         scenario_container_key_dir: /root/throwaway-keys
         scenario_marker: /tmp/edge-entry-hostile-marker

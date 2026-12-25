@@ -674,13 +674,19 @@ class ConfigTests(unittest.TestCase):
         self.assertNotIn("customerStack", plain)
         self.assertEqual(plain, with_values)
 
-    def test_switched_on_the_rollout_renders_a_release_record_that_version_0_3_0_accepts(
+    def test_switched_on_the_rollout_renders_a_release_record_that_version_0_4_0_accepts(
         self,
     ) -> None:
         config = self.rendered(RELEASE_ON)
         self.assertLessEqual(set(config), TOP_LEVEL_KEYS)
         self.assertEqual(
-            config["rollout"], {"enabled": True, "sites": ["alpha-site"], "controllerUid": 1001}
+            config["rollout"],
+            {
+                "enabled": True,
+                "sites": ["alpha-site"],
+                "controllerUid": 1001,
+                "metricsFile": "/var/lib/branchleft/provisioning-controller-exporter/rollout.prom",
+            },
         )
         ssh = cast(dict[str, object], config["sshEntry"])
         self.assertLessEqual(set(ssh), SSH_ENTRY_KEYS)
