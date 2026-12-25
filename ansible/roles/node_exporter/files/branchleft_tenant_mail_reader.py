@@ -1,10 +1,8 @@
 #!/usr/bin/python3
 """Export whether each tenant site's mail is held (mail__transport is stub).
 
-<opt root>/<slug>/compose.yml is the platform's JSON; ghost-a's environment carries mail__transport.
-<slug>.mail.prom gets branchleft_tenant_mail_held: 1 for `stub`, 0 for `SMTP`; nothing else is read.
-A site whose read fails writes no gauge and its file is removed. Runs as root from a systemd timer;
-every path component is opened relative to an open directory, without following links.
+Reads <opt root>/<slug>/compose.yml only; writes <slug>.mail.prom: 1 for stub, 0 for SMTP.
+A failed site writes no gauge and its file is removed. Links are never followed.
 """
 
 from __future__ import annotations
@@ -17,9 +15,9 @@ import sys
 import time
 from pathlib import Path
 
-sys.dont_write_bytecode = True  # no __pycache__ under /usr/local/sbin
+sys.dont_write_bytecode = True  # no __pycache__
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from branchleft_tenant_reader_common import (  # noqa: E402 - beside this file, not on the path
+from branchleft_tenant_reader_common import (  # noqa: E402
     RefusedError,
     Textfiles,
     open_file_nofollow,
@@ -38,7 +36,7 @@ MAIL_SMTP = "SMTP"
 MAX_BYTES = 256 * 1024
 MAX_SLUG_LENGTH = 26
 SLUG_PATTERN = re.compile(r"\A[a-z](?:[a-z0-9-]*[a-z0-9])?\Z")
-# mail-reader is this program's heartbeat name; reader is the tenant metrics reader's own.
+# Names the heartbeat and the metrics reader's own.
 RESERVED_SLUGS = frozenset({"reader", "mail-reader"})
 
 OUTPUT_SUFFIX = ".mail.prom"
@@ -59,20 +57,16 @@ FILES = Textfiles(
     "1 when a site's settings could not be judged this run, else 0.",
 )
 
-OPEN_FAILED = "the path could not be opened without following links"
-STACK_DIR_REFUSED = "the stack directory is not root's, or is writable by another user"
-STACK_FILE_NOT_JSON = "the stack file is not the platform's JSON"
-NO_GHOST_ENVIRONMENT = "the stack file has no ghost-a service with an environment"
-NO_MAIL_TRANSPORT = "the ghost-a environment has no mail__transport value"
+OPEN_FAILED = "the path could not be opened safely"
+STACK_DIR_REFUSED = "the stack directory is not root's, or is writable by others"
+STACK_FILE_NOT_JSON = "the stack file is not JSON"
+NO_GHOST_ENVIRONMENT = "the stack file has no ghost-a environment"
+NO_MAIL_TRANSPORT = "the ghost-a environment has no mail__transport"
 MAIL_TRANSPORT_UNKNOWN = "mail__transport is neither stub nor SMTP"
 
 
 def read_held(opt_fd: int, slug: str, owner_uid: int) -> int | None:
-    """Return 1 for stub, 0 for SMTP, None with no stack file.
-
-    Raises:
-        RefusedError: When the site or its stack file breaks a rule.
-    """
+    """Return 1 for stub, 0 for SMTP, None with no stack file."""
     directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
     try:
         site_fd = os.open(slug, directory_flags, dir_fd=opt_fd)
@@ -98,16 +92,12 @@ def read_held(opt_fd: int, slug: str, owner_uid: int) -> int | None:
 
 
 def held_from_file(fd: int, owner_uid: int) -> int:
-    """Return the gauge value of one open stack file.
-
-    Raises:
-        RefusedError: When the stack file breaks a rule.
-    """
+    """Return the gauge value of one open stack file."""
     data = read_trusted(fd, owner_uid, MAX_BYTES, "the stack file")
     try:
         parsed: object = json.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as error:
-        # The decoder's own message can quote the file, so it is dropped here.
+        # The decoder's message can quote the file; drop it.
         raise RefusedError(STACK_FILE_NOT_JSON) from error
     services = parsed.get("services") if isinstance(parsed, dict) else None
     ghost = services.get(GHOST_SERVICE) if isinstance(services, dict) else None
@@ -124,7 +114,7 @@ def held_from_file(fd: int, owner_uid: int) -> int:
 
 
 def list_sites(opt_fd: int) -> list[str]:
-    """The sorted slugs naming an entry under the opt root."""
+    """Sorted slugs under the opt root."""
     names = [
         name
         for name in os.listdir(opt_fd)
@@ -136,14 +126,14 @@ def list_sites(opt_fd: int) -> list[str]:
 
 
 def run(opt_root: Path, output: Path, now: float, owner_uid: int) -> tuple[int, list[str], bool]:
-    """Export every site under the opt root. A missing site is not a failure."""
+    """Export every site under the opt root."""
     notes: list[str] = []
     written: set[str] = set()
     failed = False
     try:
         opt_fd = os.open(opt_root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     except FileNotFoundError:
-        pass  # A host with no platform stacks writes no gauge, and the heartbeat still runs.
+        pass  # No stacks: no gauge, but the heartbeat still runs.
     else:
         try:
             for slug in list_sites(opt_fd):
@@ -156,17 +146,17 @@ def run(opt_root: Path, output: Path, now: float, owner_uid: int) -> tuple[int, 
                     notes.append(f"{slug}: refused ({refusal.rule})")
                     failed = True
                 except Exception:  # noqa: BLE001 - one site's failure must not stop the others
-                    notes.append(f"{slug}: refused (an unexpected error; the rest still ran)")
+                    notes.append(f"{slug}: refused (an unexpected error)")
                     failed = True
         finally:
             os.close(opt_fd)
     for name in FILES.finish(output, written, now, failed):
-        notes.append(f"{name}: removed (its site was refused or missing this run)")
+        notes.append(f"{name}: removed (site refused or missing)")
     return len(written), notes, failed
 
 
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(description="Export held-mail gauges per tenant site.")
+    parser = argparse.ArgumentParser(description="Export held-mail gauges.")
     parser.add_argument("--opt-root", type=Path, default=Path(DEFAULT_OPT_ROOT))
     parser.add_argument("--output", type=Path, default=Path(DEFAULT_OUTPUT))
     args = parser.parse_args(argv)

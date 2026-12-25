@@ -1,8 +1,8 @@
 #!/usr/bin/python3
 """Export whether each tenant's name is published on the edge.
 
-Each descriptor <descriptor dir>/<slug>.json has a siteUrl, https://<served host>; live-colours.txt
-lists served hosts. <slug>.public.prom gets branchleft_tenant_public_open{tenant}: 1 when listed.
+<descriptor dir>/<slug>.json gives siteUrl, https://<served host>; live-colours.txt lists served
+hosts. <slug>.public.prom gets branchleft_tenant_public_open{tenant}: 1 when listed.
 If live-colours cannot be trusted, no gauge is written and earlier files are removed.
 """
 
@@ -16,9 +16,9 @@ import sys
 import time
 from pathlib import Path
 
-sys.dont_write_bytecode = True  # no __pycache__ under /usr/local/sbin
+sys.dont_write_bytecode = True  # no __pycache__
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from branchleft_tenant_reader_common import (  # noqa: E402 - beside this file, not on the path
+from branchleft_tenant_reader_common import (  # noqa: E402
     RefusedError,
     Textfiles,
     open_file_nofollow,
@@ -54,15 +54,11 @@ FILES = Textfiles(
 LIVE_UNREADABLE = "the live-colours file cannot be read"
 LIVE_NOT_ASCII = "the live-colours file is not ASCII text"
 LIVE_TOO_MANY_LINES = "the live-colours file has too many lines"
-LIVE_BAD_LINE = "a line of the live-colours file has not the entry program's shape"
+LIVE_BAD_LINE = "a live-colours line has the wrong shape"
 
 
 def read_served_hosts(path: Path, owner_uid: int = 0) -> set[str]:
-    """Return the served host names on the live-colours file.
-
-    Raises:
-        RefusedError: When the live-colours file cannot be read or breaks a rule.
-    """
+    """Return the served host names in live-colours."""
     try:
         fd = open_file_nofollow(path)
         try:
@@ -81,7 +77,7 @@ def read_served_hosts(path: Path, owner_uid: int = 0) -> set[str]:
     for line in lines:
         if line == "" or line.startswith("#"):
             continue
-        # host, live colour (a or b), routed port, live colour's port: four fields.
+        # host, colour (a or b), routed port, colour's port.
         fields = line.split(" ")
         if len(fields) != 4 or fields[1] not in ("a", "b") or not fields[2].isdigit():
             raise RefusedError(LIVE_BAD_LINE)
@@ -99,7 +95,7 @@ def site_host(descriptor: object) -> str | None:
 
 
 def read_descriptor(path: Path, owner_uid: int) -> object:
-    """Parse a descriptor read with no-follow open and a trusted read; raise on any refusal."""
+    """Parse a descriptor; raise on any refusal."""
     fd = open_file_nofollow(path)
     try:
         data = read_trusted(fd, owner_uid, MAX_BYTES, "the descriptor")
@@ -112,7 +108,7 @@ def read_descriptor(path: Path, owner_uid: int) -> object:
 def open_value(
     descriptor_dir: Path, hosts: set[str], owner_uid: int = 0
 ) -> tuple[dict[str, int], bool]:
-    """Return slug -> 1 or 0 per descriptor, and whether any was unreadable (a failure)."""
+    """Return slug -> 1 or 0 per descriptor, and whether any read failed."""
     values: dict[str, int] = {}
     failed = False
     for path in sorted(descriptor_dir.glob("*.json")):
@@ -135,27 +131,27 @@ def open_value(
 def run(
     descriptor_dir: Path, live_colours: Path, output: Path, now: float, owner_uid: int = 0
 ) -> tuple[int, list[str], bool]:
-    """Export every descriptor's open state. Return the count written, the notes, and failed."""
+    """Export every descriptor's open state."""
     notes: list[str] = []
     written: set[str] = set()
     try:
         hosts = read_served_hosts(live_colours, owner_uid)
     except RefusedError as refusal:
-        notes.append(f"live-colours: refused ({refusal.rule}); no gauge written this run")
+        notes.append(f"live-colours: refused ({refusal.rule}); no gauge written")
         for name in FILES.finish(output, set(), now, failed=True):
-            notes.append(f"{name}: removed (the edge's name list could not be read)")
+            notes.append(f"{name}: removed (edge list unreadable)")
         return 0, notes, True
     values, failed = open_value(descriptor_dir, hosts, owner_uid)
     for slug, value in values.items():
         FILES.write_gauge(output, slug, value)
         written.add(slug)
     for name in FILES.finish(output, written, now, failed):
-        notes.append(f"{name}: removed (its descriptor is gone or unreadable this run)")
+        notes.append(f"{name}: removed (descriptor gone or unreadable)")
     return len(written), notes, failed
 
 
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(description="Export published-name gauges per tenant.")
+    parser = argparse.ArgumentParser(description="Export published-name gauges.")
     parser.add_argument("--descriptor-dir", type=Path, default=Path(DEFAULT_DESCRIPTOR_DIR))
     parser.add_argument("--live-colours", type=Path, default=Path(DEFAULT_LIVE_COLOURS))
     parser.add_argument("--output", type=Path, default=Path(DEFAULT_OUTPUT))
