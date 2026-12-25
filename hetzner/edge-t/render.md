@@ -139,6 +139,18 @@ was reading when a reload happened arrived whole, against stock Caddy; a hard st
 cuts it, and the live test holds that). Connections that are idle at that moment are closed by the old servers, as Caddy
 does for any reload; a client opens another. A run that changes nothing Caddy serves loads nothing.
 
+A publish that names media is checked first: with no folder lookup in Caddy's running configuration
+it is refused (exit 3, "Caddy serves no media lookup yet") before any file is written or Caddy is
+loaded. A call that names no media and changes no folder line is not checked against the lookup at
+all, so a stored folder never blocks another site. Every write sits inside one `try`: a failed write,
+such as a full disk, puts `routes.map`, `live-colours.txt` and `folders/media.map` back as they were.
+
+**Going back.** The program written before the media change does not know `folders/media.map`, so it
+never rewrites that file, and a folder withdrawn after the step back would stay served. A step back is
+therefore its own change, a revert pull request that adds one role task removing
+`/etc/branchleft/edge-media/folders/media.map` and is applied through the pipeline's gated apply like
+any other role change. No command is run on the host by hand.
+
 The admin interface is a unix socket (`admin unix//run/caddy-admin/admin.sock|0600`), in a directory
 mounted from the host's `edge-admin`, which only root can enter. It listens on no address, the Compose
 file publishes no port for it, and no other service mounts the directory, so no tenant, no other
