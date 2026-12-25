@@ -152,6 +152,19 @@ export const PAGE_REGISTER: readonly PageRegisterEntry[] = [
     dormant: false,
     tenantScoped: false,
   },
+  {
+    id: 'ghost-release-held',
+    name: 'A Ghost release held back',
+    reason:
+      'A held Ghost release is a tenant rollout stopped on a refused candidate, and the ' +
+      'old version keeps serving, so it cannot wait for a digest. GhostReleaseHeld is ' +
+      'critical, not page severity: its own route in the Alertmanager template sends it to ' +
+      'the phone, grouped by version, repeating hourly until the hold clears.',
+    alertName: 'GhostReleaseHeld',
+    deliveryPath: 'alertmanager',
+    dormant: false,
+    tenantScoped: false,
+  },
 ] as const;
 
 /** The receiver Alertmanager route-tree tests and CI's `amtool` step verify
