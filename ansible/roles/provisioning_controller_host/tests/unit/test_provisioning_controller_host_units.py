@@ -1388,7 +1388,7 @@ class RolloutTimerTests(unittest.TestCase):
             "/opt/branchleft/provisioning-controller/current/bin/provisioning-controller", exec_line
         )
         self.assertIn(
-            "--config /etc/branchleft/provisioning-controller/config.json --rollout", exec_line
+            "--config /etc/branchleft/provisioning-controller/config-rollout.json --rollout", exec_line
         )
         self.assertNotIn("--approval", exec_line)
         self.assertNotIn("provisioning-controller-pass", exec_line)
@@ -1448,6 +1448,38 @@ class RolloutTimerTests(unittest.TestCase):
         )
         remove = by_name["Remove the rollout unit's drop-in on a host where the database switch is off"]
         self.assertEqual(remove.get("when"), "not provisioning_controller_host_database_enabled")
+
+    def test_the_rollout_unit_reads_a_configuration_that_names_its_own_credentials(self) -> None:
+        values = role_vars()
+        unit = str(values["provisioning_controller_host_rollout_service_unit"])
+        config = str(values["provisioning_controller_host_rollout_config_file"])
+        text = (ROLE / "files" / "provisioning-controller-rollout.service").read_text(encoding="utf-8")
+        self.assertIn(f"--config {config} --rollout", text)
+        self.assertNotIn("/etc/branchleft/provisioning-controller/config.json", text)
+        self.assertEqual(
+            values["provisioning_controller_host_rollout_database_password_runtime_path"],
+            f"/run/credentials/{unit}/{values['provisioning_controller_host_database_credential_id']}",
+        )
+        self.assertEqual(
+            values["provisioning_controller_host_rollout_ssh_key_runtime_path"],
+            f"/run/credentials/{unit}/{values['provisioning_controller_host_ssh_key_id']}",
+        )
+        by_name = {str(t["name"]): t for t in tasks()}
+        write = by_name["Write the rollout pass's configuration, closed to everyone but the account"]
+        self.assertEqual(write["ansible.builtin.template"]["dest"], "{{ provisioning_controller_host_rollout_config_file }}")
+        override = cast(dict[str, object], write["vars"])
+        self.assertEqual(
+            override["provisioning_controller_host_database_password_runtime_path"],
+            "{{ provisioning_controller_host_rollout_database_password_runtime_path }}",
+        )
+        self.assertEqual(
+            override["provisioning_controller_host_ssh_key_runtime_path"],
+            "{{ provisioning_controller_host_rollout_ssh_key_runtime_path }}",
+        )
+        self.assertEqual(
+            override["provisioning_controller_host_ssh_config_file"],
+            "{{ provisioning_controller_host_rollout_ssh_config_file }}",
+        )
 
     def test_both_passes_take_the_same_run_state_lock_before_they_run(self) -> None:
         # The approvals pass and the rollout pass both write the run state, so each waits on one lock.

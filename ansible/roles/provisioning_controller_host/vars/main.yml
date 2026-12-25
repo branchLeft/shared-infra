@@ -93,6 +93,13 @@ provisioning_controller_host_database_dropin: /etc/systemd/system/provisioning-c
 # The rollout unit's own drop-in, the same one line for its own credential directory.
 provisioning_controller_host_rollout_dropin_dir: /etc/systemd/system/provisioning-controller-rollout.service.d
 provisioning_controller_host_rollout_dropin: /etc/systemd/system/provisioning-controller-rollout.service.d/database.conf
+# systemd gives each unit its own credential directory, and the controller reads absolute paths only (no
+# $CREDENTIALS_DIRECTORY expansion). So the rollout unit reads a configuration and an ssh client file that
+# name its own credential paths; the service unit keeps the files above.
+provisioning_controller_host_rollout_config_file: /etc/branchleft/provisioning-controller/config-rollout.json
+provisioning_controller_host_rollout_ssh_config_file: /etc/branchleft/provisioning-controller/ssh_config-rollout
+provisioning_controller_host_rollout_database_password_runtime_path: /run/credentials/provisioning-controller-rollout.service/database-login
+provisioning_controller_host_rollout_ssh_key_runtime_path: /run/credentials/provisioning-controller-rollout.service/ssh-key
 # A CA file for verified TLS; empty means the system's authorities. Unused for a socket directory.
 provisioning_controller_host_database_tls_ca_file: ''
 # Where the stack passphrase of each tenant waits, one file each, for the escrow bucket's step.

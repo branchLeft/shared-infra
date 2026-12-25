@@ -795,6 +795,24 @@
     - provisioning_controller_host_configured
     - provisioning_controller_host_account_present
 
+# The rollout pass reads the same configuration with its own credential paths (see vars/main.yml).
+- name: Write the rollout pass's configuration, closed to everyone but the account
+  ansible.builtin.template:
+    src: config.json.j2
+    dest: '{{ provisioning_controller_host_rollout_config_file }}'
+    owner: '{{ provisioning_controller_host_account }}'
+    group: '{{ provisioning_controller_host_account }}'
+    mode: '0600'
+  vars:
+    provisioning_controller_host_database_password_runtime_path: '{{ provisioning_controller_host_rollout_database_password_runtime_path }}'
+    provisioning_controller_host_ssh_key_runtime_path: '{{ provisioning_controller_host_rollout_ssh_key_runtime_path }}'
+    provisioning_controller_host_ssh_config_file: '{{ provisioning_controller_host_rollout_ssh_config_file }}'
+  no_log: true
+  diff: false
+  when:
+    - provisioning_controller_host_configured
+    - provisioning_controller_host_account_present
+
 - name: Write the tenant register, owned by the account
   ansible.builtin.copy:
     src: register.json
@@ -887,6 +905,18 @@
   no_log: true
   when: provisioning_controller_host_configured
 
+- name: Write the rollout pass's ssh client file
+  ansible.builtin.template:
+    src: ssh_config.j2
+    dest: '{{ provisioning_controller_host_rollout_ssh_config_file }}'
+    owner: root
+    group: root
+    mode: '0644'
+  vars:
+    provisioning_controller_host_ssh_key_runtime_path: '{{ provisioning_controller_host_rollout_ssh_key_runtime_path }}'
+  no_log: true
+  when: provisioning_controller_host_configured
+
 - name: Pin the hosts' keys
   ansible.builtin.template:
     src: known_hosts.j2
@@ -959,8 +989,7 @@
   when: not provisioning_controller_host_database_enabled
 
 # The rollout unit's database drop-in: the same one line as the service unit's, for the rollout unit. Its
-# credential directory is named for the rollout unit, while the controller's config names the service
-# unit's path, so the rollout's read of the password is not yet wired (see the PR's open items).
+# credential directory is named for the rollout unit, and the rollout pass's configuration names that path.
 - name: Make the directory of the rollout unit's database drop-in
   ansible.builtin.file:
     path: '{{ provisioning_controller_host_rollout_dropin_dir }}'
