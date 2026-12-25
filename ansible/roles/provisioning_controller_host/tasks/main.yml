@@ -1073,7 +1073,7 @@
 - name: Hold the rollout timer to the rollout switch and the bundle digest
   ansible.builtin.systemd_service:
     name: '{{ provisioning_controller_host_rollout_timer_unit }}'
-    enabled: "{{ (provisioning_controller_host_rollout_enabled | bool) and (provisioning_controller_host_bundle_sha256 | length > 0) }}"
+    enabled: '{{ (provisioning_controller_host_rollout_enabled | bool) and (provisioning_controller_host_bundle_sha256 | length > 0) }}'
     state: "{{ 'started' if ((provisioning_controller_host_rollout_enabled | bool) and (provisioning_controller_host_bundle_sha256 | length > 0)) else 'stopped' }}"
   when: provisioning_controller_host_rollout_timer_stat.stat.exists
 
