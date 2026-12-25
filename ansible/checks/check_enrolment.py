@@ -435,7 +435,8 @@ HOST_PLAY_VARS: dict[str, dict[str, object]] = {
 }
 PLAY_KEYS = frozenset(("name", "hosts", "gather_facts", "vars", "vars_files", "pre_tasks", "roles"))
 # R2: ops1 alone carries post_tasks, exactly one include of the file that ends its run red on the
-# identity problem. The file holds one fail task, pinned below, so the ending is the same on every run.
+# identity problem. The file holds one fail task, pinned below, so the ending is the same on every
+# run.
 ENDING_HOSTS = frozenset(("ops1",))
 ENDING_PLAY_KEYS = PLAY_KEYS | {"post_tasks"}
 ENDING_FILE = "fail_on_identity_problem.yml"
@@ -694,7 +695,9 @@ def _check_ending(includes: Path, findings: list[str]) -> None:
     task = _mapping(tasks[0])
     module = next((key for key in ENDING_MODULES if key in task), None)
     if module is None or set(task) != {"name", module, "when"}:
-        findings.append(f"{label}: the one task must be a name, its fail and its when, nothing else")
+        findings.append(
+            f"{label}: the one task must be a name, its fail and its when, nothing else"
+        )
         return
     args = _mapping(task[module])
     if set(args) != {"msg"} or args["msg"] != ENDING_MSG:
