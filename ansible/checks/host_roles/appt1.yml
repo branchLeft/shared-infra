@@ -27,4 +27,9 @@
 # tenant_health_router follows tenant_entry: it reads the bind address and the claim markers that
 # tenant_entry writes. Off unless the play's switch is on (HOST_PLAY_VARS).
 - tenant_health_router
+# tenant_mail_spool follows tenant_health_router. The host's owner file holds its switch, false for
+# now, so the host's plan writes and starts nothing for it.
+- tenant_mail_spool
+# spool_path_account follows the spool. It makes nothing until its key and address are set.
+- spool_path_account
 - node_exporter

@@ -7,7 +7,8 @@
 #       into environments). There is no /.github/ blanket: the Dependabot settings and every
 #       other file under .github have no owner. The shared set below adds this file.
 #   (b) Trust roots and the never-list: the pull-signer allowlists and the signer include
-#       (ansible/trust/, require_signers.yml), the image verifier and its trusted root, mail
+#       (ansible/trust/, require_signers.yml), the image verifier and its trusted root, the values
+#       sealed to a host's key (encrypted, so no reviewer can read what one holds), mail
 #       (all of /mail/: live mail is the owner's, with its mx1 playbook and variables), and
 #       Hetzner DNS (hetzner/dns/).
 #   (c) Scan exemptions: .image-scan-exemptions.json, and the standards mode and ignore files and
@@ -66,10 +67,12 @@
 /ansible/roles/deploy_verifier/files/trusted_root.jsonl      @branchLeft/branchleft-admin
 /ansible/roles/edge_firewall/                                @branchLeft/branchleft-admin
 /ansible/roles/egress_nat/                                   @branchLeft/branchleft-admin
+/ansible/roles/host_age_identity/files/sealed/               @branchLeft/branchleft-admin
 /ansible/roles/host_baseline/                                @branchLeft/branchleft-admin
 /ansible/roles/pull_trigger/                                 @branchLeft/branchleft-admin
 /ansible/roles/tunnel_account/                               @branchLeft/branchleft-admin
 /ansible/service_register.yml                                @branchLeft/branchleft-admin
+/ansible/tools/seal_host_value.py                            @branchLeft/branchleft-admin
 /ansible/tools/service_register.py                           @branchLeft/branchleft-admin
 /ansible/trust/                                              @branchLeft/branchleft-admin
 /hetzner-host/LICENSE                                        @branchLeft/branchleft-admin

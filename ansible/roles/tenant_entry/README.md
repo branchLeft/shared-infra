@@ -116,7 +116,11 @@ same three parameters as `stack`, builds the file from the same template and the
 same judge before anything is written, so a judge refusal (`judge-refused`) leaves the file on disk
 byte for byte as it was. It refuses `stack-first` when no compose file is in place, and
 `enable-first` when the unit is not enabled. After the first `stack`, a restack changes only the settings in `RESTACKABLE_SETTINGS` and
-`size`. Every other setting holds its installed value: an omitted one keeps it, an equal one passes,
+`size`. One of those that the request leaves out keeps its installed value. The two caps and the
+federation lock (`hostSettings__limits__limitSocialWeb__disabled`) are removed by the explicit value
+`null`, and nothing else can be removed. The values the site would then run are judged by the rules of a
+new request, so an installed value those rules refuse is refused (`field-environment`) unless the same
+request replaces it. Every other setting holds its installed value: an omitted one keeps it, an equal one passes,
 and a changed, added or dropped one is refused as `frozen-setting`, naming the settings and never a
 value. `mail` is held the same way. `mail__transport` is held the same way, with one exception: it
 may change from `stub` to `SMTP`, and only when this slug's awaiting-import record says `passed`.

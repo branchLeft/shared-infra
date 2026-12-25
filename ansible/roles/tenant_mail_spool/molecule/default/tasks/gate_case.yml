@@ -1,0 +1,79 @@
+---
+# One case of the firewall gate, run from verify.yml with gate_case set to one rule, its chain and its position.
+# The rule is taken out; the unit's restart must fail before ExecStart, so no compose up runs; the
+# rule goes back where it was. The unit's failed state is cleared around each case, so the start
+# limit of the unit is never the reason for a failure.
+- name: Take the rule out
+  ansible.builtin.command:
+    argv: "{{ ['iptables', '-w', '-D', gate_case.chain] + gate_case.args }}"
+  changed_when: true
+
+- name: Empty the stand-in's call log
+  ansible.builtin.copy:
+    content: ''
+    dest: /var/log/docker-standin.calls
+    owner: root
+    group: root
+    mode: '0644'
+
+# Case (a): the container runs, as dockerd would have started it by itself, when the rule is missing.
+- name: Say the container runs before the restart
+  ansible.builtin.copy:
+    content: "true\n"
+    dest: /var/lib/standin-docker/running
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Clear the unit's failed state before the restart
+  ansible.builtin.command:
+    argv: [systemctl, reset-failed, branchleft-compose@mail-spool-for-all-tenant-sites.service]
+  changed_when: false
+  failed_when: false
+
+- name: Restart the unit, which must fail with the rule missing
+  ansible.builtin.command:
+    argv: [systemctl, restart, branchleft-compose@mail-spool-for-all-tenant-sites.service]
+  register: tenant_mail_spool_gate_restart
+  changed_when: true
+  failed_when: false
+
+- name: Read the stand-in's call log
+  ansible.builtin.slurp:
+    src: /var/log/docker-standin.calls
+  register: tenant_mail_spool_gate_log
+
+- name: Read whether the container runs after the failed start
+  ansible.builtin.slurp:
+    src: /var/lib/standin-docker/running
+  register: tenant_mail_spool_gate_running
+
+- name: Assert the restart failed and no compose up ran
+  ansible.builtin.assert:
+    that:
+      - tenant_mail_spool_gate_restart.rc != 0
+      - "'compose up' not in (tenant_mail_spool_gate_log.content | b64decode)"
+      - "'compose stop' in (tenant_mail_spool_gate_log.content | b64decode)"
+      - (tenant_mail_spool_gate_running.content | b64decode | trim) == 'false'
+    quiet: true
+    fail_msg: >-
+      With the rule {{ gate_case.chain }} {{ gate_case.args | join(" ") }} missing, the unit must fail before ExecStart,
+      and ExecStopPost must stop the container that was running.
+
+- name: Put the rule back at its place
+  ansible.builtin.command:
+    argv: "{{ ['iptables', '-w', '-I', gate_case.chain, (gate_case.pos | string)] + gate_case.args }}"
+  changed_when: true
+
+# A failed start leaves the unit in activating (auto-restart) for 30 seconds, which Ansible's
+# state: started takes for running. The stop cancels that restart, so the next start is a real one.
+- name: Stop the unit, which cancels the pending restart of the failed start
+  ansible.builtin.systemd_service:
+    name: branchleft-compose@mail-spool-for-all-tenant-sites.service
+    state: stopped
+
+- name: Clear the unit's failed state after the case
+  ansible.builtin.command:
+    argv: [systemctl, reset-failed, branchleft-compose@mail-spool-for-all-tenant-sites.service]
+  changed_when: false
+  failed_when: false

@@ -1,0 +1,26 @@
+---
+argument_specs:
+  main:
+    short_description: Run the tenant app host's mail spool from its pinned Compose file, or do nothing while the switch is off
+    description: >-
+      With the switch off, the role holds its vendored Compose file to its sha256 and
+      writes nothing, starts nothing. With the switch on, it writes the Compose file, the
+      image pin file and the drain token's hash file, makes the queue volume once, orders
+      its unit after the DOCKER-USER policy unit and checks five firewall rules before each
+      start, enables and starts the unit, and reads the running container back. It never
+      pulls an image itself: the shared Compose unit pulls by the digest in the file, with
+      the registry read key the host holds. It never writes the drain token, which is
+      not on the host, and never edits the shared Compose template unit.
+    author: branchLeft
+    options:
+      tenant_mail_spool_enabled:
+        type: bool
+        description: The switch. Off, the role writes nothing and starts nothing.
+        default: false
+      tenant_mail_spool_drain_token_sha256:
+        type: str
+        description: >-
+          The SHA-256 of the drain token, 64 lower-case hex digits. Required when the
+          switch is on: the role refuses an empty or misshapen value before it writes
+          anything. The token itself is not an input.
+        default: ''

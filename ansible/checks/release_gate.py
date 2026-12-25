@@ -17,7 +17,7 @@ import subprocess
 import sys
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol
 
@@ -44,10 +44,15 @@ NONE = "none"
 # read. release_steps.py reads it back, so that a run finds every host at its target and delivers
 # nothing. A host with commits since its tag never carries this detail.
 AT_TARGET_DETAIL = "already at the target, nothing to read"
-# Hosts that can never be named, whatever a list says: mx1's delivery is approved by the owner
-# alone, and micros1 is not enrolled. delivered_hosts.json already leaves both out; this is the
-# second lock, so one wrong line in that file cannot put either into a list.
-NEVER_HOSTS = frozenset({"mx1", "micros1"})
+# Hosts that can never be named, whatever a list says: a host that is not enrolled. This is the
+# second lock, so one wrong line in delivered_hosts.json cannot put one into a list.
+NEVER_HOSTS = frozenset({"micros1"})
+# Hosts whose every release decision is HELD, whatever the answers say: a change to one of them
+# is the owner's to approve, so it is never routine or later. A host here is in the delivered
+# section, and the gate rewrites its decision to held and refuses any run that leaves it otherwise.
+ALWAYS_HELD_HOSTS = frozenset({"mx1"})
+# The end of every reason of an always-held host: the owner's approval is what releases it.
+OWNER_WAIT_DETAIL = "every change to this host waits for the owner"
 # What a night release may carry: the classes risk_class proves can be put back. `unprovable` is
 # left for the day run. This is the one place the choice is made.
 RETURNABLE = frozenset({risk_class.EMPTY, risk_class.PROOF})
@@ -615,7 +620,9 @@ def _read_host(
             return HostDecision(
                 host, HELD, f"{len(commits)} commits since its tag is too many to read", state
             )
-        for sha in commits:
+        # An always-held host is held whatever its merges say, and its tag moves only on approval,
+        # so its range may grow with every merge: none of them is read (each read costs a call).
+        for sha in commits if host not in ALWAYS_HELD_HOSTS else ():
             problem = reader.commit_problem(sha)
             if problem is not None:
                 return HostDecision(host, HELD, problem, state)
@@ -658,19 +665,51 @@ def _classify(
                     HostDecision(item.host, HELD, f"cannot be read: {reason}", item.state)
                 )
                 continue
+            # An always-held host's place is set by hold_always, and its reason names no merge.
+            always = item.host in ALWAYS_HELD_HOSTS
             place = place_by_window(window, cls)
-            since = (
-                f"{item.commits} commit(s) since its tag, each merged and approved"
-                if item.commits
-                else AT_TARGET_DETAIL
-            )
+            if item.commits and always:
+                since = f"{item.commits} commit(s) since its tag; who merged them was not read"
+            elif item.commits:
+                since = f"{item.commits} commit(s) since its tag, each merged and approved"
+            else:
+                since = AT_TARGET_DETAIL
             detail = f"{since}; class {cls}"
-            if place == LATER:
+            if place == LATER and not always:
                 detail += "; not proven returnable, so it goes with the day run"
-            if place == HELD and go_live.GO_LIVE:
+            if place == HELD and go_live.GO_LIVE and not always:
                 detail += "; held for the owner's approval from go-live"
             decisions.append(HostDecision(item.host, place, detail, item.state))
     return decisions
+
+
+def _owner_reason(reason: str) -> str:
+    if reason.endswith(f"; {OWNER_WAIT_DETAIL}"):
+        return reason
+    return f"{reason}; {OWNER_WAIT_DETAIL}"
+
+
+def hold_always(decisions: Sequence[HostDecision]) -> list[HostDecision]:
+    """Return the decisions with every always-held host's one held, keeping its state and reason.
+
+    An at-target reason keeps AT_TARGET_DETAIL whole: release_steps reads that sentence back.
+    """
+    return [
+        replace(d, place=HELD, reason=_owner_reason(d.reason)) if d.host in ALWAYS_HELD_HOSTS else d
+        for d in decisions
+    ]
+
+
+def refuse_unheld_always(decisions: Sequence[HostDecision]) -> None:
+    """Refuse when an always-held host is anywhere but held: the lock behind hold_always.
+
+    Raises:
+        GateRefused: such a host is routine or later.
+    """
+    for d in decisions:
+        if d.host in ALWAYS_HELD_HOSTS and d.place != HELD:
+            message = f"{d.host} is always held, and this answer has it {d.place}"
+            raise GateRefused(message)
 
 
 def split(  # noqa: PLR0913 - the whole request, each part read from its own place
@@ -702,8 +741,9 @@ def split(  # noqa: PLR0913 - the whole request, each part read from its own pla
     for host in hosts:
         outcome = _read_host(root, host, target, history, reader)
         (pending if isinstance(outcome, _Pending) else held).append(outcome)  # type: ignore[arg-type]
-    decisions = [*held, *_classify(root, pending, target, window, classify)]
+    decisions = hold_always([*held, *_classify(root, pending, target, window, classify)])
     refuse_forbidden_hosts([d.host for d in decisions], delivered)
+    refuse_unheld_always(decisions)
     if Counter(d.host for d in decisions) != Counter(hosts):
         message = "the decisions do not cover each delivered host exactly once"
         raise GateRefused(message)

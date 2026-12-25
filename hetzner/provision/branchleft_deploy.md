@@ -73,7 +73,7 @@ environment where a later reader could find it.
 
 Bounded against what the lock actually wraps, not a round number: the
 guarded sequence runs `systemctl restart` on a `Type=oneshot` unit whose
-`TimeoutStartSec=600` (branchleft-compose@.service) makes that single call
+`TimeoutStartSec=600` (`branchleft-compose@.service`) makes that single call
 block for up to ten minutes on a legitimate slow pull-plus-health-wait, and
 a failed restart's rollback path runs a _second_ such restart under the
 same lock acquisition -- so a single ordinary (non-buggy) deploy that fails
@@ -250,7 +250,8 @@ stack (the register holds `ghcr.io/branchleft/ghost-tenant`,
 `ghcr.io/branchleft/portal-apps`, `ghcr.io/branchleft/percona-server`, the
 database image of `db-t1`, signed by the Percona image workflow, and
 `ghcr.io/branchleft/mysqld-exporter`, the `db` stack's exporter sidecar, signed by
-`mysqld-exporter-image.yml`, `ghcr.io/branchleft/website`, signed by `branchLeft/website`'s `ci.yml`, and
+`mysqld-exporter-image.yml`, `ghcr.io/branchleft/odask`, the tenant edge's certificate check, signed by
+`odask-image.yml`, `ghcr.io/branchleft/website`, signed by `branchLeft/website`'s `ci.yml`, and
 `ghcr.io/branchleft/activitypub` and `ghcr.io/branchleft/activitypub-migrate`, both signed by `activitypub-image.yml`).
 Exempt images skip the verifier; adding an entry is a reviewed diff, and the way to remove one is to register the image
 in `ATTESTED_IMAGES`. A new stack or image is refused until one of the two tables
@@ -338,7 +339,8 @@ stacks. Three are third-party, and each is named for its own stack in
 `ghcr.io/zitadel/zitadel` (control-plane). The fourth, the `db` stack's exporter, is
 `ghcr.io/branchleft/mysqld-exporter`: it is in `ATTESTED_IMAGES`, signed by
 ghost-platform's `mysqld-exporter-image.yml`, and verified like any registered
-sidecar. The tests render every committed stack and prove it verifies with the shipped
+sidecar. The tenant edge runs a fifth, `ghcr.io/branchleft/odask`, added by its Compose override and verified
+the same way. The tests render every committed stack and prove it verifies with the shipped
 lists, and that a sidecar not named for its stack is refused.
 
 **Registry port.** A port is a spelling only on a registry host, a dotted name or

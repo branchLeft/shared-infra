@@ -1,13 +1,13 @@
 ---
-# What the role expects to find on a host that has the collector's inputs. /etc/branchleft is
-# made by the host_inputs role on a real host (it goes first, R11), so the test stands in for
-# that role. The owner places the file and the descriptor on a real host; the test places made-up
-# ones here, the file with every value hidden from the log.
+# What the role expects to find on a host that has the collector's sealed files. /etc/branchleft
+# and its sealed directory are made by host_inputs and host_age_identity on a real host (they go
+# first), so the test stands in for those roles. It places the two sealed files with made-up
+# values; the role makes the input file from them. Every value is hidden from the log.
 - name: Prepare the instance
   hosts: all
   gather_facts: false
   tasks:
-    - name: Make the directories, as the owner does on a real host
+    - name: Make the directories, as host_inputs and host_age_identity do on a real host
       ansible.builtin.file:
         path: '{{ item }}'
         state: directory
@@ -16,25 +16,22 @@
         mode: '0755'
       loop:
         - /etc/branchleft
-        - '{{ scenario_directory }}'
-        - '{{ scenario_descriptors }}'
+        - '{{ scenario_sealed_dir }}'
 
-    - name: Place one descriptor, so a host is named
+    - name: Place the sealed submission password, with a made-up value
       ansible.builtin.copy:
-        content: '{}'
-        dest: '{{ scenario_descriptor }}'
+        content: "{{ scenario_value_pass }}\n"
+        dest: '{{ scenario_sealed_password }}'
         owner: root
         group: root
-        mode: '0644'
+        mode: '0600'
+      no_log: true
+      diff: false
 
-    - name: Place the input file with made-up values
+    - name: Place the sealed heartbeat URL, with a made-up value
       ansible.builtin.copy:
-        content: |
-          COLLECTOR_DRAIN_TOKEN={{ scenario_value_token }}
-          COLLECTOR_HEARTBEAT_URL={{ scenario_value_url }}
-          COLLECTOR_SMTP_USER=example-submission-user
-          COLLECTOR_SMTP_PASS={{ scenario_value_pass }}
-        dest: '{{ scenario_credentials }}'
+        content: "{{ scenario_value_url }}\n"
+        dest: '{{ scenario_sealed_url }}'
         owner: root
         group: root
         mode: '0600'

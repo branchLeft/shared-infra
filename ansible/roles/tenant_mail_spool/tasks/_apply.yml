@@ -1,0 +1,266 @@
+---
+# Internal to the role, run only with the switch on. Order: the host is read and the golden
+# file's posture is held before anything is written; then the files; then the unit's order
+# and checks; then the start; then the read-back of the running container, which decides.
+#
+# Check mode on a fresh host (ANS-10): a directory the apply would create is not there in a plan,
+# so a write into it is skipped, with the reason beside it, and the plan shows the directory alone.
+
+# The shared Compose template unit and the DOCKER-USER policy unit are installed by the deploy
+# tooling role and never written here. Systemd names the file it loaded each from; that file is
+# then looked at, as the demo1 egress spool does.
+- name: Ask systemd for the spool's instance of the shared Compose template
+  ansible.builtin.systemd_service:
+    name: '{{ tenant_mail_spool_compose_unit }}'
+  register: tenant_mail_spool_template_state
+
+- name: Look at the file systemd loaded the Compose template from
+  ansible.builtin.stat:
+    path: '{{ tenant_mail_spool_template_state.status.FragmentPath | default("") }}'
+    follow: false
+  register: tenant_mail_spool_template_stat
+
+- name: Ask systemd for the DOCKER-USER policy unit
+  ansible.builtin.systemd_service:
+    name: '{{ tenant_mail_spool_policy_unit }}'
+  register: tenant_mail_spool_policy_state
+
+- name: Refuse a host whose shared Compose template unit or DOCKER-USER policy unit is not installed, or is not root's
+  ansible.builtin.assert:
+    that:
+      - tenant_mail_spool_template_state.status.LoadState == 'loaded'
+      - tenant_mail_spool_template_state.status.FragmentPath == tenant_mail_spool_compose_template_path
+      - tenant_mail_spool_template_stat.stat.isreg
+      - not tenant_mail_spool_template_stat.stat.islnk
+      - tenant_mail_spool_template_stat.stat.pw_name == 'root'
+      - not tenant_mail_spool_template_stat.stat.wgrp
+      - not tenant_mail_spool_template_stat.stat.woth
+      - tenant_mail_spool_policy_state.status.LoadState == 'loaded'
+    quiet: true
+    fail_msg: >-
+      The shared Compose template unit or the DOCKER-USER policy unit is not installed, or the template
+      is not a regular file owned by root. The deploy tooling role installs both; this role never writes them.
+
+# The golden's posture: the image, the one published port, the networks and the drain token's
+# interpolation. Read from the role's own copy on the controller; nothing is shown from it.
+- name: Read the golden Compose file
+  ansible.builtin.set_fact:
+    tenant_mail_spool_golden: "{{ lookup('ansible.builtin.file', tenant_mail_spool_vendored_root ~ '/' ~ tenant_mail_spool_compose_src) | from_yaml }}"
+
+- name: Refuse a golden Compose file that is not the posture the host depends on
+  ansible.builtin.assert:
+    that:
+      - tenant_mail_spool_golden.services[tenant_mail_spool_service].image is match(tenant_mail_spool_image_pattern)
+      - tenant_mail_spool_golden.services[tenant_mail_spool_service].restart == 'unless-stopped'
+      - >-
+        tenant_mail_spool_golden.services[tenant_mail_spool_service].ports | default([]) | list
+        == ['127.0.0.1:' ~ tenant_mail_spool_drain_port ~ ':' ~ tenant_mail_spool_container_port]
+      - >-
+        tenant_mail_spool_golden.services[tenant_mail_spool_service].environment.SHIM_DRAIN_TOKEN_SHA256
+        | default('') is match(tenant_mail_spool_drain_token_interpolation_pattern)
+      - >-
+        tenant_mail_spool_golden.services[tenant_mail_spool_service].networks | list | sort
+        == ([tenant_mail_spool_drain_network] + tenant_mail_spool_slot_networks) | sort
+      - tenant_mail_spool_golden.services[tenant_mail_spool_service].volumes == [tenant_mail_spool_volume ~ ':/data']
+      - tenant_mail_spool_golden.volumes[tenant_mail_spool_volume].external | default(false) is sameas true
+    quiet: true
+    fail_msg: The golden Compose file does not have the image, port, networks, volume or drain-token interpolation this role expects. Nothing has been written.
+
+- name: Create the spool's project directory
+  ansible.builtin.file:
+    path: '{{ tenant_mail_spool_project_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+# Skipped in check mode on a fresh host: the directory above is not created by a plan (ANS-10).
+- name: Look at the spool's project directory
+  ansible.builtin.stat:
+    path: '{{ tenant_mail_spool_project_dir }}'
+    follow: false
+  register: tenant_mail_spool_project_stat
+  check_mode: false
+
+- name: Place the Compose file, unchanged from the golden
+  ansible.builtin.copy:
+    src: '{{ tenant_mail_spool_vendored_root }}/{{ tenant_mail_spool_compose_src }}'
+    dest: '{{ tenant_mail_spool_compose_dest }}'
+    owner: root
+    group: root
+    mode: '0644'
+  register: tenant_mail_spool_compose
+  when: tenant_mail_spool_project_stat.stat.exists
+  # The file holds an environment name with TOKEN in it; the plan's secret scan would withhold
+  # the plan over it. It holds no secret value (ANS-16).
+  diff: false
+
+# The one source of the image is the golden, so the pin file takes it on every apply. The
+# shared unit asserts the file exists before it starts the stack.
+- name: Write the image pin file from the golden
+  ansible.builtin.copy:
+    content: "IMAGE={{ tenant_mail_spool_golden.services[tenant_mail_spool_service].image }}\n"
+    dest: '{{ tenant_mail_spool_image_env_path }}'
+    owner: root
+    group: root
+    mode: '0600'
+  register: tenant_mail_spool_image_env
+
+# The hash is written, the token never is. The hash is public and is a hash of a random value;
+# the line is written with no_log and no diff, so it does not reach the log.
+- name: Write the drain token's hash file
+  ansible.builtin.copy:
+    content: "SHIM_DRAIN_TOKEN_SHA256={{ tenant_mail_spool_drain_token_sha256 }}\n"
+    dest: '{{ tenant_mail_spool_hash_env_path }}'
+    owner: root
+    group: root
+    mode: '0600'
+  register: tenant_mail_spool_hash_env
+  no_log: true
+  diff: false
+
+- name: Look for the queue volume
+  ansible.builtin.command:
+    argv: ['{{ tenant_mail_spool_docker }}', volume, inspect, '{{ tenant_mail_spool_volume }}']
+  register: tenant_mail_spool_volume_before
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# Skipped in check mode, where a command does not run (ANS-10).
+- name: Create the queue volume only if it is absent
+  ansible.builtin.command:
+    argv: ['{{ tenant_mail_spool_docker }}', volume, create, '{{ tenant_mail_spool_volume }}']
+  changed_when: true
+  when:
+    - tenant_mail_spool_volume_before.rc != 0
+    - not ansible_check_mode
+
+- name: Look for the queue volume again
+  ansible.builtin.command:
+    argv: ['{{ tenant_mail_spool_docker }}', volume, inspect, '{{ tenant_mail_spool_volume }}']
+  register: tenant_mail_spool_volume_after
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: not ansible_check_mode
+
+# Refused by name: a volume whose data directory is not where Docker keeps volumes would otherwise
+# fail the spool later with no clear reason. Skipped in check mode, where the volume is not made (ANS-10).
+- name: Refuse a queue volume whose data directory is not where Docker keeps volumes
+  ansible.builtin.assert:
+    that:
+      - tenant_mail_spool_volume_after.rc == 0
+      - (tenant_mail_spool_volume_after.stdout | from_json)[0].Mountpoint is match(tenant_mail_spool_volume_path_pattern)
+    quiet: true
+    fail_msg: >-
+      The queue volume {{ tenant_mail_spool_volume }} is missing, or its data directory is not
+      /var/lib/docker/volumes/{{ tenant_mail_spool_volume }}/_data. The role will not give another path to the spool's account.
+  when: not ansible_check_mode
+
+# The spool's account owns the queue.
+- name: Give the queue's data directory to the spool's account
+  ansible.builtin.file:
+    path: '{{ (tenant_mail_spool_volume_after.stdout | from_json)[0].Mountpoint }}'
+    state: directory
+    owner: '{{ tenant_mail_spool_uid }}'
+    group: '{{ tenant_mail_spool_gid }}'
+    mode: '0755'
+    follow: false
+  when: not ansible_check_mode
+
+- name: Create the drop-in directory of the spool's unit
+  ansible.builtin.file:
+    path: '{{ tenant_mail_spool_dropin_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+# Skipped in check mode on a fresh host: the directory above is not created by a plan (ANS-10),
+# and the template cannot be written into a directory that is not there.
+- name: Look at the drop-in directory
+  ansible.builtin.stat:
+    path: '{{ tenant_mail_spool_dropin_dir }}'
+    follow: false
+  register: tenant_mail_spool_dropin_dir_stat
+  check_mode: false
+
+# The drop-in orders this instance after the policy unit and checks the five firewall rules
+# before each start, and stops the container on a clean stop. The shared template is untouched.
+- name: Place the drop-in for the spool's unit
+  ansible.builtin.template:
+    src: 10-boot-order-and-firewall.conf.j2
+    dest: '{{ tenant_mail_spool_dropin_dest }}'
+    owner: root
+    group: root
+    mode: '0644'
+  register: tenant_mail_spool_dropin
+  notify: Reload systemd manager
+  when: tenant_mail_spool_dropin_dir_stat.stat.exists
+
+- name: Make systemd read the drop-in before the spool's unit is started
+  ansible.builtin.meta: flush_handlers
+
+# The stamp: one SHA-256 over the content the running spool depends on, worked out from what this
+# run wants, not from what it changed. The hash line takes part, so the stamp is no_log.
+- name: Work out the stamp of the content the spool depends on
+  ansible.builtin.set_fact:
+    tenant_mail_spool_stamp: >-
+      {{ {'compose': lookup('ansible.builtin.file', tenant_mail_spool_vendored_root ~ '/' ~ tenant_mail_spool_compose_src),
+      'image': 'IMAGE=' ~ tenant_mail_spool_golden.services[tenant_mail_spool_service].image,
+      'hash': 'SHIM_DRAIN_TOKEN_SHA256=' ~ tenant_mail_spool_drain_token_sha256,
+      'dropin': lookup('ansible.builtin.template', '10-boot-order-and-firewall.conf.j2')}
+      | to_json(sort_keys=True) | hash('sha256') }}
+  no_log: true
+
+# Read before the start, in check mode too: a plan reads the stamp and says what an apply would do.
+- name: Read the checksum of the recorded stamp
+  ansible.builtin.stat:
+    path: '{{ tenant_mail_spool_stamp_path }}'
+    follow: false
+    checksum_algorithm: sha256
+  register: tenant_mail_spool_recorded_stamp
+  check_mode: false
+
+- name: Work out whether the spool restarts or only starts
+  ansible.builtin.set_fact:
+    tenant_mail_spool_restart_needed: >-
+      {{ not (tenant_mail_spool_recorded_stamp.stat.exists
+      and tenant_mail_spool_recorded_stamp.stat.checksum == (tenant_mail_spool_stamp | hash('sha256'))) }}
+  no_log: true
+
+# The pull is the shared unit's, with the registry read key the host holds. A failed pull does not
+# stop the start; the read-back below fails the apply by name if the container is not there.
+# A missing or different stamp restarts the spool, so a run that stopped before its restart is made
+# good by the next run, whatever this run changed.
+- name: Enable the spool's unit and start it, or restart it when its stamp is missing or differs
+  ansible.builtin.systemd_service:
+    name: '{{ tenant_mail_spool_compose_unit }}'
+    enabled: true
+    state: "{{ 'restarted' if (tenant_mail_spool_restart_needed | bool) else 'started' }}"
+  register: tenant_mail_spool_start
+  failed_when: false
+  when: not ansible_check_mode
+
+- name: Read the running spool back
+  ansible.builtin.include_tasks: _readback.yml
+  when: not ansible_check_mode
+
+# Only after the read-back passed: a run that fails before here leaves the old stamp, so the next run
+# restarts the spool. The stamp holds a digest, not a value, and is written with no_log.
+- name: Record the stamp, now that the read-back has passed
+  ansible.builtin.copy:
+    content: '{{ tenant_mail_spool_stamp }}'
+    dest: '{{ tenant_mail_spool_stamp_path }}'
+    owner: root
+    group: root
+    mode: '0600'
+  no_log: true
+  diff: false
+  when: not ansible_check_mode
+
+- name: Say the spool is not verified in a plan
+  ansible.builtin.debug:
+    msg: 'Running spool NOT verified: a plan cannot read the container; an apply reads it.'
+  when: ansible_check_mode

@@ -6,7 +6,8 @@
 # judged first (_guards.yml), then the root-owned key file and the sshd drop-in are written,
 # checked, reloaded and read back (_write.yml, which includes _readback.yml). Both files are
 # made from the one destination list, ci_jump_destinations. The second account, when its own flag
-# is true, has its own guards, files and list and the same steps (the *_spool.yml files).
+# is true, has its own guards, files and list and the same steps (the *_spool.yml files): judged,
+# then the sweep above, then its account made if it is absent, then its files written.
 #
 # The module (library/ci_jump_authorized_keys.py) is the one home of every rule about the key
 # lines and the Match block. Its results carry fingerprints and option names only, never a key
@@ -45,6 +46,14 @@
 # keys"). Inert on a host where nothing is recorded as delivered and not declared.
 - name: Remove what an earlier release delivered and this one does not, check sshd and reload it
   ansible.builtin.import_tasks: _retire.yml
+
+# The second account is made here, or its settings put back, after the sweep above and before the
+# first write: what an earlier release delivered is taken away first, so a sweep that fails stops the
+# run with nothing new made on the host. It is the one step that makes an account, and it is behind
+# the second account's own flag only.
+- name: Make the spool account, or put its settings back
+  ansible.builtin.import_tasks: _account_spool.yml
+  when: ci_jump_spool_manage_keys | bool
 
 - name: Write the key file and the sshd drop-in, check them, reload sshd and read them back
   ansible.builtin.import_tasks: _write.yml

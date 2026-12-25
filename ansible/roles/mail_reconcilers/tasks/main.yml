@@ -1,5 +1,5 @@
 ---
-# A plain apply places the programs and runs none of them. A step is imported with the
+# A plain apply places the programs; the switches it runs are read below. A step is imported with the
 # never tag plus its own tag, and also needs mail_reconcilers_step to be its id (README,
 # "The guard"). Nothing here carries the always tag.
 
@@ -76,3 +76,42 @@
   ansible.builtin.import_tasks: _collector.yml
   when: mail_reconcilers_step == 'collector'
   tags: [never, mail_reconcilers_collector]
+
+# The switches run on a plain apply only, after the programs are placed. In check mode the sites_key
+# switch plans instead of making its key: it reads mx1 with the program's read-only flag and shows the
+# DNS line (_sites_key_plan.yml), and never makes a call that writes. A dry run may find the programs
+# absent or an old version, so the plan checks them first. The collector switch still runs nothing in
+# check mode. They carry no tag, so a step request (--tags) skips them. A static import hands its when
+# to every task in the file, so each file's own checks run under the same condition.
+- name: Plan the sites_key switch in check mode, when it is on
+  ansible.builtin.import_tasks: _sites_key_plan.yml
+  when: mail_reconcilers_step == '' and ansible_check_mode and mail_reconcilers_sites_key_enabled
+
+- name: Plan the delivery report mailboxes in check mode, when their switch is on
+  ansible.builtin.import_tasks: _return_path_plan.yml
+  when: mail_reconcilers_step == '' and ansible_check_mode and mail_reconcilers_return_path_enabled
+
+- name: Show what the collector switch would do in a real run
+  ansible.builtin.debug:
+    msg: 'collector: a real run would run the collector dry run, then the real run that creates its credential and sender scope.'
+  when: mail_reconcilers_step == '' and ansible_check_mode and mail_reconcilers_collector_enabled
+
+- name: Make the sites sending domain and its DKIM key, when the sites_key switch is on
+  ansible.builtin.import_tasks: _sites_key.yml
+  when: mail_reconcilers_step == '' and not ansible_check_mode and mail_reconcilers_sites_key_enabled
+
+# After the sites_key switch: the sites domain it makes is one of the two return-path domains.
+- name: Make the delivery report mailboxes, when their switch is on
+  ansible.builtin.import_tasks: _return_path.yml
+  when: mail_reconcilers_step == '' and not ansible_check_mode and mail_reconcilers_return_path_enabled
+
+- name: Run the collector, when the collector switch is on
+  ansible.builtin.import_tasks: _collector.yml
+  when: mail_reconcilers_step == '' and not ansible_check_mode and mail_reconcilers_collector_enabled
+
+# The last task of the role, in a plan and in a real run: the zone's record for the sites key against
+# the key on this mail server. It reads the checkout and changes nothing. It comes last so that in a real
+# run a wrong record stops nothing else; in a plan it fails the plan (_sites_key_zone_record.yml).
+- name: Compare the sites DKIM record in the zone's code with the key on this mail server
+  ansible.builtin.import_tasks: _sites_key_zone_record.yml
+  when: mail_reconcilers_step == ''

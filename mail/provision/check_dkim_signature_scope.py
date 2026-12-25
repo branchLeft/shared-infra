@@ -6,10 +6,13 @@ See check_dkim_signature_scope.comments.md, block 1.
 
 from __future__ import annotations
 
+import argparse
 import re
 import sys
 
 PUBLICPRESS_DOMAIN = "publicpress.co.uk"
+# Closed: the only domains whose signing the platform checks.
+DKIM_DOMAINS = (PUBLICPRESS_DOMAIN, "sites.publicpress.co.uk")
 
 # An RFC 5322 field name: printable ASCII other than colon, with no space
 # before the colon. A line that does not start with one is not a header.
@@ -90,18 +93,16 @@ def verdict(raw: bytes, sender_domain: str) -> tuple[bool, str]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = sys.argv[1:] if argv is None else argv
-    if len(args) != 1:
-        print(
-            "usage: check_dkim_signature_scope.py <message-file | ->", file=sys.stderr
-        )
-        return 2
-    if args[0] == "-":
+    parser = argparse.ArgumentParser(description="Checks the DKIM-Signature of one sent message.")
+    parser.add_argument("--domain", choices=DKIM_DOMAINS, default=PUBLICPRESS_DOMAIN)
+    parser.add_argument("message", help="message file, or - for stdin")
+    args = parser.parse_args(argv)
+    if args.message == "-":
         raw = sys.stdin.buffer.read()
     else:
-        with open(args[0], "rb") as handle:
+        with open(args.message, "rb") as handle:
             raw = handle.read()
-    ok, line = verdict(raw, PUBLICPRESS_DOMAIN)
+    ok, line = verdict(raw, args.domain)
     print(line)
     return 0 if ok else 1
 

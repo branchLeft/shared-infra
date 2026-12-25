@@ -100,6 +100,14 @@ def _text(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
+def _regex_search(value: object, pattern: str) -> str | None:
+    """Return what ansible.builtin.regex_search returns: the match, its first group, or None."""
+    match = re.search(pattern, str(value))
+    if match is None:
+        return None
+    return match.group(1) if match.re.groups else match.group()
+
+
 def _environment() -> Environment:
     """Return a Jinja environment with the Ansible names the role's expressions use."""
     # Ansible keeps the final newline of a template, so this does too.
@@ -119,6 +127,7 @@ def _environment() -> Environment:
     environment.filters["ansible.builtin.regex_replace"] = lambda value, pattern, replace: re.sub(
         pattern, replace, str(value)
     )
+    environment.filters["ansible.builtin.regex_search"] = _regex_search
     environment.filters["ansible.builtin.bool"] = lambda value: str(value).lower() in {"true", "1"}
     environment.filters["ansible.builtin.to_nice_json"] = lambda value: json.dumps(
         value, indent=4, sort_keys=True
@@ -146,13 +155,18 @@ def _resolved_vars(text: str | None = None) -> dict[str, object]:
     """
     environment = _environment()
     merged = dict(_mapping(_yaml(text if text is not None else _text(VARS))))
+    # A value is rendered once, when its names resolve: a rendered value may keep braces of its own
+    # (a raw block's output), and rendering it again would read them as a template.
+    rendered: set[str] = set()
     for _ in range(6):
         for key, value in list(merged.items()):
-            if isinstance(value, str) and "{{" in value:
-                try:
-                    merged[key] = environment.from_string(value).render(**merged)
-                except UndefinedError:
-                    continue
+            if key in rendered or not (isinstance(value, str) and "{{" in value):
+                continue
+            try:
+                merged[key] = environment.from_string(value).render(**merged)
+            except UndefinedError:
+                continue
+            rendered.add(key)
     return merged
 
 

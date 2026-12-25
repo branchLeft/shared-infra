@@ -109,6 +109,14 @@ options:
     description: With verify, also require that none of legacy_files exists.
     type: bool
     default: false
+  account_made_by_role:
+    description: >-
+      With plan and profile spool only: the role makes the spool account itself, after its guards
+      pass, so an absent account is not a refusal and the read-backs that need the account are
+      not run. An account that exists is judged as always, and the ci profile ignores this, so its
+      absent account stays E-USER-ABSENT.
+    type: bool
+    default: false
 attributes:
   check_mode:
     support: full
@@ -1135,9 +1143,15 @@ def plan_result(
     owned: Mapping[str, str],
     legacy_files: Sequence[str] = (),
     profile: Profile = CI_PROFILE,
+    account_made: bool = False,
 ) -> tuple[list[str], bool]:
     """Judge the inputs, then the host, and show live against wanted. Also say whether a write
     is owed (is_pending).
+
+    With account_made (the role makes the spool account, after its guards pass) an absent spool
+    account is not a refusal: the sshd read-backs need the account, so none is made, and the
+    plan shows the files as they would be written. An account that is there is judged as always.
+    The first account never takes account_made: its absence is still E-USER-ABSENT.
 
     Raises:
         RefusalError: for the first rule that is broken, inputs before host.
@@ -1145,9 +1159,12 @@ def plan_result(
     name, own_address, dests, parsed_keys, own_lists = _checked_inputs(
         user, own, destinations, keys, owned, profile
     )
-    account = check_account(find_account(host, name))
-    settings = _sshd(host, account.name, own_address)
-    check_unfixable(settings)
+    found = find_account(host, name)
+    settings: dict[str, list[str]] = {}
+    if not (found is None and account_made and profile.kind == "spool"):
+        account = check_account(found)
+        settings = _sshd(host, account.name, own_address)
+        check_unfixable(settings)
     lines = plan_lines(
         host, name, settings, dests, parsed_keys, legacy_files, own_lists, profile=profile
     )
@@ -1540,6 +1557,7 @@ ARGUMENT_SPEC: dict[str, dict[str, object]] = {
     "port": {"type": "int", "default": PINNED_PORT},
     "account_destinations": {"type": "dict", "default": {}, "no_log": True},
     "account_keys": {"type": "dict", "default": {}, "no_log": True},
+    "account_made_by_role": {"type": "bool", "default": False},
 }
 
 
@@ -1595,6 +1613,7 @@ def main() -> None:
                 owned,
                 params["legacy_files"],
                 profile,
+                params["account_made_by_role"],
             )
             module.exit_json(changed=False, lines=lines, pending=pending)
         else:

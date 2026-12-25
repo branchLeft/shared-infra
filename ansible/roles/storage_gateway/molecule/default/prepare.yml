@@ -26,7 +26,7 @@
     # iptables loads the tenant port rule, into the container's own network namespace; iproute2
     # gives the loopback addresses. verify.yml connects from three source addresses to the
     # gateway host's private address, so the loopback carries it, the app host's and one that is
-    # neither, each as a single address, once.
+    # neither, and the operations host's, each as a single address, once.
     - name: Install iptables, which loads the tenant port rule, and iproute2, which gives the loopback addresses
       ansible.builtin.apt:
         name:
@@ -50,6 +50,7 @@
         - '{{ scenario_private_address }}'
         - '{{ scenario_client_address }}'
         - '{{ scenario_other_address }}'
+        - '{{ scenario_admin_address }}'
       when: (item ~ '/32') not in storage_gateway_standin_addresses.stdout
 
     - name: Put a canary where another role's file would be

@@ -43,10 +43,10 @@ replaces the old one by rename, which a single-file bind mount does not follow. 
 that wiring through `hba_wiring()`, which the real-server test uses too.
 
 `pg_hba.conf` is read against one table, `EXPECTED_DATABASES`: the sign-in
-service's login on its own database, the portal's three logins (tenant, owner and
-provisioner) on the portal database, and the administrator on the three databases,
+service's login on its own database, the portal's logins
+(`PORTAL_LOGINS`) on the portal database, and the administrator on the three databases,
 and nothing else. The provisioner is the login the provisioning program connects
-as after its transaction commits, so it needs a rule as much as the other two.
+as after its transaction commits, so it needs a rule as much as the others.
 `test_control_plane_hba_server.py` starts a real server on the file and connects
 against the same table.
 

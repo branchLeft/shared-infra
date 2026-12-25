@@ -21,6 +21,19 @@ right; a threaded variable serves that goal better than a committed literal,
 because it survives `edge1` being rebuilt on a new address and the literal
 does not.
 
+## How a change reaches `edge1`
+
+**The release delivers it. Nobody copies files by hand.** The `edge_stack` role
+is on for `edge1` (`ansible/playbooks/edge1.yml`). A release run places every
+file of `hetzner/edge/stack/`, validates the Caddyfile in the pinned image,
+reloads Caddy, restarts CrowdSec only when one of its files changed, and reads
+the result back (`ansible/roles/edge_stack/README.md`). So a merged change to the
+Caddyfile is live after the next release that delivers `edge1`.
+
+The hand copy and hand reload in steps 4, 10a and 12 are for a host the release
+cannot reach, such as a rebuild before the role has run or an incident with CI
+down. The next release run puts back whatever the repository holds.
+
 ## What has to be true first
 
 `RUNBOOK-provision-host.md` must have been run against `edge1`. This runbook
@@ -201,6 +214,8 @@ Re-running this **rotates** the bouncer key. Both containers read it at start,
 so a rotation is followed by step 6's restart and nothing else.
 
 ## 4. Copy the stack directory onto the host
+
+Only when the release cannot do it: see "How a change reaches `edge1`" above.
 
 `hetzner/edge/stack/` is the deployment: a Compose file, the generated Caddy
 configuration, and the generated CrowdSec acquisition files. It is copied
@@ -620,11 +635,14 @@ Then:
 2. Done: `cd hetzner && pnpm run render` rewrote `hetzner/edge/stack/caddy/Caddyfile`.
 3. Done: both landed in one pull request. `pnpm run test` fails if the rendered
    file and the posture disagree, so they cannot land apart.
-4. After the go decision above and after merge, on an up-to-date checkout of `main`, repeat step 4 (`rsync`) and
+4. After the go decision above and after merge, the next release run places the
+   Caddyfile and reloads Caddy. By hand, only when the release cannot: on an
+   up-to-date checkout of `main`, repeat step 4 (`rsync`) and
    then reload Caddy in place, which needs no new image. The reload hands the
    new configuration to the running process and keeps its listeners, so the blog
-   keeps answering while it happens. Use it for every Caddyfile or snippet
-   change, including the posture flips in this section.
+   keeps answering while it happens. A reload is enough for every Caddyfile or
+   snippet change, including the posture flips in this section; the restart below
+   is only the fallback.
 
    A successful reload prints nothing: it exits `0` and writes no line. Caddy
    the pinned version (`ARG CADDY_VERSION` in `hetzner/edge/Dockerfile`) returns
@@ -749,9 +767,9 @@ a reload resets them, so read §8a's figures after the reload rather than assumi
 a fresh budget for every client. The reason sustained-attack behaviour cannot be
 reasoned about across a deploy still holds.
 
-**Neither the flip nor its verification runs itself:** merging the posture
-change does not deploy it, and does not run the loop. Both are steps 4 and 5
-above, performed by whoever holds `~/.ssh/id_ed25519_hetzner`.
+**The verification does not run itself:** the release places the flip, but it
+does not run the loop. Step 5 above is performed by whoever holds
+`~/.ssh/id_ed25519_hetzner`.
 
 ### 10b. The WAF and IP remediation
 
@@ -913,8 +931,10 @@ set under "What has to be true first" above; re-set it first if you are
 entering here independently — this is the section most likely to be entered
 mid-incident, days after the deploy.
 
-**Configuration** — restore the previous `hetzner/edge/stack/` from git and
-re-copy:
+**Configuration** — revert the change on `main`, and the next release run places
+the earlier files and reloads Caddy. When that is too slow, restore the previous
+`hetzner/edge/stack/` from git and re-copy by hand, then merge the revert before
+the next release run, which would otherwise put the bad files back:
 
 ```bash
 git checkout <PREVIOUS_MERGED_SHA> -- hetzner/edge/stack

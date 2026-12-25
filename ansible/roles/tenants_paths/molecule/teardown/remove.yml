@@ -1,0 +1,41 @@
+---
+# What a data commit that takes a row out of the switch and empties each far row's public key makes the
+# halves do: ops1's half first, so the instance stops before its far end goes, then each far half, one per
+# host name. The rows are the default scenario's, with the public keys emptied in this file alone. Each half
+# runs as a plain role entry, as converge.yml runs it. It is a playbook of its own so that converge.yml can
+# run it for real and, as a second ansible-playbook run with the command-line --check, in check mode.
+- name: Remove the tunnel
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Build the table with each row's public key emptied
+      ansible.builtin.set_fact:
+        tenants_paths_test_table_off:
+          - "{{ tenants_paths_test_row_a | combine({'public_key': ''}) }}"
+          - "{{ tenants_paths_test_row_b | combine({'public_key': ''}) }}"
+
+    - name: Turn off the row the switch no longer names
+      ansible.builtin.include_role:
+        name: branchleft.tenants_paths
+      vars:
+        enrolled_host: ops1
+        tenants_paths_targets: '{{ tenants_paths_test_table_off }}'
+        tenants_paths_enabled: []
+        tenants_paths_hop_source: '{{ tenants_paths_test_hop_source }}'
+        tenants_paths_jump_address: '{{ tenants_paths_test_jump_address }}'
+
+    - name: Take down the first far host's half
+      ansible.builtin.include_role:
+        name: branchleft.tenants_paths
+      vars:
+        enrolled_host: scenario-far-a
+        tenants_paths_targets: '{{ tenants_paths_test_table_off }}'
+        tenants_paths_hop_source: '{{ tenants_paths_test_hop_source }}'
+
+    - name: Take down the second far host's half
+      ansible.builtin.include_role:
+        name: branchleft.tenants_paths
+      vars:
+        enrolled_host: scenario-far-b
+        tenants_paths_targets: '{{ tenants_paths_test_table_off }}'
+        tenants_paths_hop_source: '{{ tenants_paths_test_hop_source }}'

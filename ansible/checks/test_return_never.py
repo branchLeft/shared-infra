@@ -294,6 +294,7 @@ WHOLE_NEVER = (
     "egress_nat",
     "safety_channel_key",
     "host_tls_identity",
+    "tenant_mail_spool",
     "tenant_onboarding",
 )
 PAYLOAD = ("tasks", "handlers", "templates", "files", "defaults", "vars", "meta", "library")

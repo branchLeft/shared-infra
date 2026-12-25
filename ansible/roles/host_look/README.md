@@ -15,7 +15,9 @@ standard sets for a role README (ANS-14).
 - **Account.** `ansible-look`: a system account with a home and the real shell `/bin/bash`, its
   password locked. It is its own account, never the pipeline account `ansible-ci`, so a look key can
   never run a check or an apply, and the pipeline's two key lines and sudoers file are not touched.
-- **Sudoers.** `/etc/sudoers.d/ansible-look`, owner root, mode `0440`, checked by `visudo -csf`
+- **Sudoers.** `/etc/sudoers.d/ansible-look`, owner root, mode `0440`. The look reports its owner, group
+  and mode only, never a digest: its text is rendered from a template, so a digest could be tested
+  against guessed text. Checked by `visudo -csf`
   before it replaces anything, holding exactly two lines: the `env_keep` line that keeps
   `SSH_ORIGINAL_COMMAND` through sudo for this program, and a `NOPASSWD` grant of
   `/usr/local/sbin/host-look ""`. The empty `""` is sudo's way of saying "with no argument", so sudo

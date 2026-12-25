@@ -10,7 +10,10 @@ these tests guard above all is that the tenant port is reachable from one privat
 nowhere else, and that the probe reports it when that stops being true.
 """
 
+import ast
+import base64
 import contextlib
+import hashlib
 import io
 import json
 import re
@@ -22,6 +25,7 @@ from typing import cast
 import jinja2
 import storage_gateway_probe as probe
 from ansible.plugins.filter.core import FilterModule
+from ansible.plugins.test.core import TestModule
 from ruamel.yaml import YAML
 
 ROLE = Path(__file__).resolve().parents[2]
@@ -58,6 +62,11 @@ GATEWAY_ENV_NAMES = {
     "STORAGE_GATEWAY_WRITE_SWITCHES_FILE",
     "STORAGE_GATEWAY_MASTER_SECRET_FILE",
     "STORAGE_GATEWAY_MAX_CONCURRENT_UPLOADS",
+    "STORAGE_GATEWAY_ADMIN_KEYS_FILE",
+    "STORAGE_GATEWAY_ADMIN_LISTEN_HOST",
+    "STORAGE_GATEWAY_ADMIN_LISTEN_PORT",
+    "STORAGE_GATEWAY_ADMIN_ALLOW_NON_LOOPBACK",
+    "STORAGE_GATEWAY_ADMIN_ERASURE_CALLER_ABSENT",
 }
 REQUIRED_GATEWAY_ENV_NAMES = {
     "STORAGE_GATEWAY_REGION",
@@ -123,13 +132,36 @@ def render(text: str, variables: Mapping[str, object] | None = None) -> str:
     """Render a Jinja string with the role's vars, defaults and any extra values."""
     merged: dict[str, object] = {**role_defaults(), **role_vars(), **(variables or {})}
     # Ansible text, unit files and environment files, never HTML, so there is nothing to escape.
-    environment = jinja2.Environment(  # noqa: S701
-        undefined=jinja2.StrictUndefined, keep_trailing_newline=True
-    )
-    environment.filters.update(FilterModule().filters())
+    environment = expression_environment()
     for _ in range(5):
         merged = {key: _render_value(environment, value, merged) for key, value in merged.items()}
     return environment.from_string(text).render(**merged)
+
+
+def expression_environment() -> jinja2.Environment:
+    """A Jinja environment with Ansible's filters and tests, as a play renders templates.
+
+    Ansible renders with trim_blocks on, so a block tag on its own line leaves no blank line.
+    """
+    environment = jinja2.Environment(  # noqa: S701
+        undefined=jinja2.StrictUndefined, keep_trailing_newline=True, trim_blocks=True
+    )
+    environment.filters.update(FilterModule().filters())
+    environment.tests.update(TestModule().tests())
+    return environment
+
+
+def evaluate(text: str, overrides: Mapping[str, object] | None = None) -> str:
+    """Render one Jinja expression or `{{ }}` string against the role's values, unstripped."""
+    scope: dict[str, object] = {**role_defaults(), **role_vars(), **inputs(), **(overrides or {})}
+    return expression_environment().from_string(text).render(**scope)
+
+
+def task_named(name: str) -> dict[str, object]:
+    """Return the one task of the role's main task file with this name."""
+    found = [task for task in tasks() if task["name"] == name]
+    assert len(found) == 1, name  # noqa: S101 - a test helper
+    return found[0]
 
 
 def _render_value(
@@ -149,6 +181,8 @@ def inputs() -> dict[str, object]:
         "storage_gateway_private_address": PRIVATE,
         "storage_gateway_uid": "997",
         "storage_gateway_gid": "996",
+        # vars/main.yml works it out from the admin inputs; off here, as a host with none given.
+        "storage_gateway_admin_on": False,
     }
 
 
@@ -307,32 +341,50 @@ class RuleTest(unittest.TestCase):
         self.assertIn("Before=storage-gateway.service", text)
         self.assertNotIn("ExecStop=", text)
 
-    def test_every_call_of_the_rule_program_in_the_tasks_names_all_three_required_arguments(
+    def test_every_call_of_the_rule_program_in_the_tasks_uses_the_one_argument_list(
         self,
     ) -> None:
-        """A check call without `--self-address` exits 2 and fails the run on a host."""
-        dest = "{{ storage_gateway_rule_program_dest }}"
+        """A check call without `--self-address` exits 2 and fails the run on a host.
+
+        The two calls take one argument list, built once. The list names all three required
+        arguments, and the admin pair only when the admin listener is on.
+        """
         calls = []
         for task in tasks("_listener_rule.yml"):
             command = task.get("ansible.builtin.command")
-            if isinstance(command, dict) and command["argv"][0] == dest:
-                calls.append((str(task["name"]), [str(word) for word in command["argv"]]))
+            if isinstance(command, dict) and "--check" in str(command["argv"]):
+                calls.append((str(task["name"]), command["argv"]))
         self.assertEqual(len(calls), 2, calls)
         for name, argv in calls:
             with self.subTest(name):
-                self.assertEqual(
-                    argv,
-                    [
-                        dest,
-                        "--allow-source",
-                        "{{ storage_gateway_client_address }}",
-                        "--self-address",
-                        "{{ storage_gateway_private_address }}",
-                        "--port",
-                        "{{ storage_gateway_port }}",
-                        "--check",
-                    ],
-                )
+                self.assertEqual(argv, "{{ storage_gateway_rule_args + ['--check'] }}")
+        built = next(
+            task
+            for task in tasks("_listener_rule.yml")
+            if task["name"] == "Build the rule program's arguments"
+        )
+        expression = str(
+            cast("dict[str, object]", built["ansible.builtin.set_fact"])[
+                "storage_gateway_rule_args"
+            ]
+        )
+        dest = str(role_vars()["storage_gateway_rule_program_dest"])
+        off = ast.literal_eval(evaluate(expression, {"storage_gateway_admin_on": False}))
+        self.assertEqual(
+            off,
+            [
+                dest,
+                "--allow-source",
+                "10.20.1.201",
+                "--self-address",
+                PRIVATE,
+                "--port",
+                "8443",
+            ],
+        )
+        on = ast.literal_eval(evaluate(expression, {"storage_gateway_admin_on": True}))
+        self.assertEqual(on[: len(off)], off)
+        self.assertEqual(on[len(off) :], ["--admin-source", "10.20.1.50", "--admin-port", "8444"])
 
     def test_the_client_is_the_app_host_and_is_not_the_gateway_host(self) -> None:
         plan = ADDRESS_PLAN_TS.read_text(encoding="utf-8")
@@ -447,6 +499,9 @@ class InterfaceTest(unittest.TestCase):
                 "storage_gateway_upstream_endpoint",
                 "storage_gateway_region",
                 "storage_gateway_max_concurrent_uploads",
+                "storage_gateway_admin_controller_public_key",
+                "storage_gateway_admin_erasure_public_key",
+                "storage_gateway_admin_erasure_caller_absent",
             },
         )
 
@@ -533,7 +588,7 @@ class TasksTest(unittest.TestCase):
             if self.module(task) == "command":
                 with self.subTest(task["name"]):
                     arguments = cast("dict[str, object]", task["ansible.builtin.command"])
-                    self.assertIsInstance(arguments["argv"], list)
+                    self.assertIsInstance(arguments["argv"], (list, str))
                     self.assertIn("changed_when", task)
 
     def test_every_input_is_refused_before_the_first_task_that_changes_anything(self) -> None:
@@ -621,6 +676,678 @@ class TasksTest(unittest.TestCase):
         self.assertNotIn("ansible.posix.mount", text)
         self.assertFalse((ROLE / "tasks" / "_spool.yml").exists())
         self.assertNotIn("volume", json.dumps(role_vars()).lower())
+
+
+TLS_FILES = ("_tls.yml", "_tls_pair.yml", "_tls_cert.yml", "_tls_show.yml")
+
+
+def tls_tasks() -> list[dict[str, object]]:
+    """Return the tasks of the files that make the role's certificate authority and server pair."""
+    return [task for name in TLS_FILES for task in tasks(name)]
+
+
+def tls_task(name: str) -> dict[str, object]:
+    """Return the one task of the TLS file with this name."""
+    found = [task for task in tls_tasks() if task["name"] == name]
+    assert len(found) == 1, name  # noqa: S101 - a test helper
+    return found[0]
+
+
+def body(task: Mapping[str, object]) -> dict[str, object]:
+    """Return the arguments of a task's module: the one key with a dotted module name."""
+    key = next(k for k in task if "." in str(k))
+    return cast("dict[str, object]", task[key])
+
+
+CHANGING_TLS_MODULES = {"file", "openssl_privatekey", "openssl_csr_pipe", "x509_certificate"}
+KEY_TLS_MODULES = {"openssl_privatekey", "openssl_csr_pipe", "x509_certificate"}
+N_CA_LOST = "Refuse an authority certificate whose key is gone"
+N_OWN = "Note whether this role makes the authority and the server pair"
+N_CA_DIR = "Make the certificate authority's directory, closed to everyone but root"
+N_CA_KEY = "Make the certificate authority's private key, once"
+N_CA_REQ = "Make the certificate authority's request in memory"
+N_CA_CERT = "Issue the certificate authority's self-signed certificate"
+N_CA_ASKED = "Read what the authority's request asks for"
+N_CA_STALE = "Refuse an authority that does not carry the name constraint asked for now"
+N_SERVER_KEY = "Make the server's private key, once"
+N_SERVER_REQ = "Make the server's certificate request in memory"
+N_SERVER_CERT = "Issue the server's certificate from the authority"
+
+
+class TlsTest(unittest.TestCase):
+    """The role's own certificate authority and server pair, and the guards around them."""
+
+    def test_the_file_is_included_just_before_the_five_files_are_looked_at(self) -> None:
+        main = tasks()
+        index = next(
+            i for i, t in enumerate(main) if t.get("ansible.builtin.include_tasks") == "_tls.yml"
+        )
+        looked = next(
+            i
+            for i, t in enumerate(main)
+            if t.get("name") == "Look at the five files the owner places"
+        )
+        self.assertEqual(index + 1, looked)
+        self.assertEqual(main[index].get("when"), "storage_gateway_account_present")
+
+    def test_the_authority_directory_is_root_only_and_closed_to_everyone_else(self) -> None:
+        made = body(tls_task(N_CA_DIR))
+        self.assertEqual(made["state"], "directory")
+        self.assertEqual(made["path"], "{{ storage_gateway_tls_ca_dir }}")
+        self.assertEqual((made["owner"], made["group"], made["mode"]), ("root", "root", "0700"))
+
+    def test_the_authority_key_is_root_only_0400_and_never_regenerated(self) -> None:
+        made = body(tls_task(N_CA_KEY))
+        self.assertEqual(made["path"], "{{ storage_gateway_tls_ca_key_file }}")
+        self.assertEqual(made["type"], "ECC")
+        self.assertEqual(made["curve"], "secp256r1")
+        self.assertEqual((made["owner"], made["group"], made["mode"]), ("root", "root", "0400"))
+        self.assertEqual(made["regenerate"], "never")
+
+    def test_the_authority_certificate_is_a_ca_with_no_path_below_it_and_key_signing_only(
+        self,
+    ) -> None:
+        request = body(tls_task(N_CA_REQ))
+        self.assertEqual(request["basic_constraints"], ["CA:TRUE", "pathlen:0"])
+        self.assertEqual(request["key_usage"], ["keyCertSign"])
+        issued = body(tls_task(N_CA_CERT))
+        self.assertEqual(issued["provider"], "selfsigned")
+        self.assertEqual(
+            issued["selfsigned_not_after"], "+{{ storage_gateway_tls_ca_validity_days }}d"
+        )
+        self.assertEqual(role_vars()["storage_gateway_tls_ca_validity_days"], 3650)
+
+    def test_the_server_key_is_the_accounts_0400_and_never_regenerated(self) -> None:
+        made = body(tls_task(N_SERVER_KEY))
+        self.assertEqual(made["path"], "{{ storage_gateway_tls_key_file }}")
+        self.assertEqual(made["curve"], "secp256r1")
+        self.assertEqual(
+            (made["owner"], made["group"], made["mode"]),
+            ("{{ storage_gateway_account }}", "{{ storage_gateway_account }}", "0400"),
+        )
+        self.assertEqual(made["regenerate"], "never")
+
+    def test_the_server_certificate_names_the_private_address_and_is_not_a_ca(self) -> None:
+        request = body(tls_task(N_SERVER_REQ))
+        self.assertEqual(
+            request["subject_alt_name"],
+            ["IP:{{ storage_gateway_private_address }}", "IP:127.0.3.202"],
+        )
+        self.assertEqual(request["basic_constraints"], ["CA:FALSE"])
+        self.assertEqual(request["key_usage"], ["digitalSignature"])
+        self.assertEqual(request["extended_key_usage"], ["serverAuth"])
+        issued = body(tls_task(N_SERVER_CERT))
+        self.assertEqual(issued["provider"], "ownca")
+        self.assertEqual(issued["ownca_path"], "{{ storage_gateway_tls_ca_cert_file }}")
+        self.assertEqual(issued["ownca_privatekey_path"], "{{ storage_gateway_tls_ca_key_file }}")
+        self.assertEqual(
+            issued["ownca_not_after"], "+{{ storage_gateway_tls_server_validity_days }}d"
+        )
+        self.assertEqual(role_vars()["storage_gateway_tls_server_validity_days"], 825)
+
+    def test_the_renewal_windows_are_90_days_for_the_server_and_365_for_the_authority(self) -> None:
+        self.assertEqual(role_vars()["storage_gateway_tls_server_renew_days"], 90)
+        self.assertEqual(role_vars()["storage_gateway_tls_ca_renew_days"], 365)
+        server = tls_task("Read how long the server's certificate has left")
+        self.assertIn("{{ storage_gateway_tls_server_renew_days }}", json.dumps(server))
+        authority = tls_task("Read how long the authority's certificate has left")
+        self.assertIn("{{ storage_gateway_tls_ca_renew_days }}", json.dumps(authority))
+
+    def test_a_due_server_certificate_is_issued_again_and_restarts_the_gateway(self) -> None:
+        issued = tls_task(N_SERVER_CERT)
+        self.assertEqual(issued["notify"], "Restart the storage gateway")
+        force = str(body(issued)["force"])
+
+        def forced(there: bool, in_time: bool) -> bool:
+            overrides = {
+                "storage_gateway_tls_cert_now": {"stat": {"exists": there}},
+                "storage_gateway_tls_server_info": {"valid_at": {"horizon": in_time}},
+            }
+            return evaluate(force, overrides).strip() == "True"
+
+        self.assertTrue(forced(there=True, in_time=False))
+        self.assertFalse(forced(there=True, in_time=True))
+
+    def test_a_renewal_is_issued_after_every_other_change_and_close_to_the_restart(self) -> None:
+        main = tasks()
+        names = [str(task["name"]) for task in main]
+        renew = names.index("Renew the server's certificate when it is due or no longer matches")
+        flush = names.index("Load the units before they are handled")
+        self.assertEqual(main[renew].get("ansible.builtin.include_tasks"), "_tls_cert.yml")
+        between = {name for name in names[renew + 1 : flush]}
+        self.assertEqual(
+            between,
+            {
+                "Print the authority's public certificate and end dates",
+                "Write the admin callers' keys file",
+                "Write its SHA-256 digest beside the admin callers' keys file",
+            },
+        )
+
+    def test_a_due_authority_certificate_is_issued_again_from_the_same_key(self) -> None:
+        due = str(
+            body(tls_task("Note whether the authority's certificate is due"))[
+                "storage_gateway_tls_ca_due"
+            ]
+        )
+
+        def is_due(there: bool, in_time: bool) -> bool:
+            overrides = {
+                "storage_gateway_tls_ca_cert_stat": {"stat": {"exists": there}},
+                "storage_gateway_tls_ca_info": {"valid_at": {"horizon": in_time}},
+            }
+            return evaluate(due, overrides).strip() == "True"
+
+        self.assertTrue(is_due(there=False, in_time=True))
+        self.assertTrue(is_due(there=True, in_time=False))
+        self.assertFalse(is_due(there=True, in_time=True))
+        self.assertIs(body(tls_task(N_CA_CERT))["force"], True)
+        self.assertEqual(body(tls_task(N_CA_KEY))["regenerate"], "never")
+
+    def test_an_authority_certificate_with_no_key_stops_before_any_change(self) -> None:
+        check = tls_task(N_CA_LOST)
+        self.assertIn("storage_gateway[ca-key-lost]", str(body(check)["fail_msg"]))
+        that = "{{ " + str(body(check)["that"]) + " }}"
+
+        def passes(key: bool, certificate: bool) -> bool:
+            overrides = {
+                "storage_gateway_tls_ca_key_stat": {"stat": {"exists": key}},
+                "storage_gateway_tls_ca_cert_stat": {"stat": {"exists": certificate}},
+            }
+            return evaluate(that, overrides).strip() == "True"
+
+        self.assertFalse(passes(key=False, certificate=True))
+        self.assertTrue(passes(key=True, certificate=False))
+        self.assertTrue(passes(key=False, certificate=False))
+        pair = tasks("_tls_pair.yml")
+        before = pair[: [str(t["name"]) for t in pair].index(N_CA_LOST)]
+        for task in before:
+            self.assertNotIn(TasksTest.module(task), CHANGING_TLS_MODULES)
+
+    def test_a_pair_placed_by_hand_is_left_alone(self) -> None:
+        expression = str(body(tls_task(N_OWN))["storage_gateway_tls_own"])
+
+        def own(ca_key: bool, server_key: bool, server_cert: bool, issuer: str = "") -> bool:
+            found = {"issuer": {"commonName": issuer}} if issuer else {}
+            overrides = {
+                "storage_gateway_tls_ca_key_stat": {"stat": {"exists": ca_key}},
+                "storage_gateway_tls_server_key_stat": {"stat": {"exists": server_key}},
+                "storage_gateway_tls_server_cert_stat": {"stat": {"exists": server_cert}},
+                "storage_gateway_tls_server_found": found,
+                "storage_gateway_tls_ca_common_name": "storage-gateway-ca",
+            }
+            return evaluate(expression, overrides).strip() == "True"
+
+        self.assertTrue(own(False, False, False))  # a fresh host: the role makes all of it
+        self.assertTrue(own(True, True, False))  # a run that died before the first certificate
+        self.assertTrue(own(True, True, True, issuer="storage-gateway-ca"))  # the role's own pair
+        self.assertTrue(
+            own(False, True, True, issuer="storage-gateway-ca")
+        )  # its authority removed
+        self.assertFalse(own(True, True, True, issuer="someone-else"))  # placed over the role's
+        self.assertFalse(own(True, True, True))  # a certificate that cannot be read
+        self.assertFalse(own(False, True, False))  # a key alone: someone placed it
+
+    def test_every_change_in_the_tls_files_is_behind_the_hand_placed_guard(self) -> None:
+        for task in tasks("_tls_pair.yml"):
+            if TasksTest.module(task) in CHANGING_TLS_MODULES:
+                with self.subTest(task["name"]):
+                    self.assertIn("storage_gateway_tls_own", json.dumps(task.get("when", "")))
+        included = [
+            task
+            for name in ("main.yml", "_tls_pair.yml")
+            for task in tasks(name)
+            if task.get("ansible.builtin.include_tasks") == "_tls_cert.yml"
+        ]
+        self.assertEqual(len(included), 2)
+        for task in included:
+            self.assertIn("storage_gateway_tls_own", json.dumps(task["when"]))
+
+    def test_the_library_is_installed_first_and_check_mode_without_it_skips_the_rest(self) -> None:
+        first = tasks("_tls.yml")[0]
+        self.assertEqual(body(first)["name"], "{{ storage_gateway_tls_library_package }}")
+        self.assertEqual(role_vars()["storage_gateway_tls_library_package"], "python3-cryptography")
+        can = str(body(tasks("_tls.yml")[1])["storage_gateway_tls_can_run"])
+
+        def runs(check: bool, changed: bool) -> bool:
+            overrides = {
+                "ansible_check_mode": check,
+                "storage_gateway_tls_library": {"changed": changed},
+            }
+            return evaluate(can.replace("is changed", ".changed"), overrides).strip() == "True"
+
+        self.assertFalse(runs(check=True, changed=True))
+        self.assertTrue(runs(check=True, changed=False))
+        self.assertTrue(runs(check=False, changed=True))
+
+    def test_the_service_account_cannot_write_where_root_writes_the_pair(self) -> None:
+        made = body(task_named("Make the keys directory, root's and readable by the account"))
+        self.assertEqual(
+            (made["owner"], made["group"], made["mode"]),
+            ("root", "{{ storage_gateway_account }}", "0750"),
+        )
+        owned = task_named("Make the directories the account owns, closed to everyone else")
+        self.assertNotIn("{{ storage_gateway_keys_dir }}", cast("list[str]", owned["loop"]))
+
+    def test_what_is_printed_is_the_public_certificate_and_no_key(self) -> None:
+        text = (ROLE / "tasks" / "_tls_show.yml").read_text(encoding="utf-8")
+        self.assertIn("storage_gateway_tls_ca_cert_file", text)
+        self.assertNotIn("_key_file", text)
+
+    def test_every_task_that_handles_a_key_or_a_certificate_hides_it(self) -> None:
+        for task in tls_tasks():
+            module = TasksTest.module(task)
+            key_stat = module == "stat" and "_key_file" in json.dumps(body(task).get("path", ""))
+            if module in KEY_TLS_MODULES or key_stat:
+                with self.subTest(task["name"]):
+                    self.assertIs(task.get("no_log"), True)
+                    self.assertIs(task.get("diff"), False)
+
+    def test_no_stat_task_reads_the_digest_of_a_key(self) -> None:
+        for task in tls_tasks():
+            if TasksTest.module(task) == "stat":
+                with self.subTest(task["name"]):
+                    what = json.dumps([body(task)["path"], task.get("loop", [])])
+                    if "_key_file" in what or "_dir" in what:
+                        self.assertIs(body(task)["get_checksum"], False)
+                    elif body(task).get("get_checksum", True):
+                        self.assertNotIn("_key_file", what)
+
+    def test_a_certificate_the_gateway_was_not_started_with_owes_a_restart_until_recorded(
+        self,
+    ) -> None:
+        owed = tls_task(
+            "Owe a restart when the certificate differs from the one the gateway was started with"
+        )
+        self.assertEqual(owed["notify"], "Restart the storage gateway")
+        self.assertIs(owed["changed_when"], True)
+        names = [str(task["name"]) for task in tasks()]
+        record = names.index("Record the certificate the gateway was started with")
+        self.assertGreater(record, names.index("Load the units before they are handled"))
+        written = body(task_named("Record the certificate the gateway was started with"))
+        self.assertEqual(written["dest"], "{{ storage_gateway_tls_served_stamp }}")
+
+    def test_a_plan_reads_no_date_from_a_certificate_that_is_not_there(self) -> None:
+        dates = tls_task("Read the end date of each certificate that is there")
+        self.assertEqual(dates["when"], "item.stat.exists")
+
+    def test_an_authority_without_the_constraint_asked_for_now_stops_the_run(self) -> None:
+        that = cast("list[str]", body(tls_task(N_CA_STALE))["that"])
+        asked = {"2.5.29.30": {"critical": True, "value": "asked"}}
+
+        def passes(carried: dict[str, object]) -> bool:
+            overrides = {
+                "storage_gateway_tls_ca_info": {"extensions_by_oid": carried},
+                "storage_gateway_tls_ca_asked": {"extensions_by_oid": asked},
+            }
+            return all(evaluate("{{ " + e + " }}", overrides).strip() == "True" for e in that)
+
+        self.assertTrue(passes(dict(asked)))
+        self.assertFalse(passes({}))  # made before the constraint
+        self.assertFalse(passes({"2.5.29.30": {"critical": True, "value": "an old address"}}))
+        self.assertFalse(passes({"2.5.29.30": {"critical": False, "value": "asked"}}))
+
+    def test_the_authority_is_held_to_the_request_whether_or_not_it_is_due(self) -> None:
+        for name in (N_CA_REQ, N_CA_ASKED, N_CA_STALE):
+            with self.subTest(name):
+                self.assertNotIn("storage_gateway_tls_ca_due", json.dumps(tls_task(name)["when"]))
+        names = [str(t["name"]) for t in tasks("_tls_pair.yml")]
+        self.assertLess(names.index(N_CA_STALE), names.index(N_CA_CERT))
+        self.assertLess(names.index(N_CA_STALE), names.index(N_SERVER_KEY))
+
+    def test_the_request_tasks_report_no_change(self) -> None:
+        for name in (N_CA_REQ, N_SERVER_REQ):
+            with self.subTest(name):
+                self.assertIs(tls_task(name)["changed_when"], False)
+
+    def test_no_key_is_replaced_and_the_authority_certificate_only_when_due(self) -> None:
+        for name in (N_CA_KEY, N_SERVER_KEY):
+            with self.subTest(name):
+                self.assertEqual(body(tls_task(name))["regenerate"], "never")
+                self.assertIn("exists", json.dumps(tls_task(name)["when"]))
+        self.assertIn("storage_gateway_tls_ca_due", json.dumps(tls_task(N_CA_CERT)["when"]))
+
+    def test_the_readme_no_longer_says_the_owner_places_the_tls_key_or_makes_no_certificate(
+        self,
+    ) -> None:
+        text = (ROLE / "README.md").read_text(encoding="utf-8")
+        self.assertNotIn("does not make the TLS certificate", text)
+        self.assertNotIn("the TLS key (the owner does", text)
+        self.assertNotIn("and the TLS key are made and placed by the owner", text)
+        self.assertIn("/etc/branchleft/storage-gateway-ca/ca.crt", text)
+        self.assertIn("90 days", text)
+        self.assertIn("365 days", text)
+
+
+CONTROLLER_KEY = base64.b64encode(bytes(range(32))).decode("ascii")
+ERASURE_KEY = base64.b64encode(bytes(range(1, 33))).decode("ascii")
+N_SHAPE = (
+    "Refuse an admin key that is not a base64 Ed25519 public key, or a switch that is not a boolean"
+)
+N_NO_CONTROLLER = "Refuse the erasure key or the caller-absent switch without the controller key"
+N_NEITHER = (
+    "Refuse a controller key given with neither the erasure key nor the caller-absent switch"
+)
+N_BOTH = "Refuse the erasure key given together with the caller-absent switch"
+N_EQUAL = "Refuse the two admin callers' keys being equal"
+
+
+N_IMAGE = "Refuse the caller-absent switch while the pinned image cannot read it"
+
+
+class PinnedImageTest(unittest.TestCase):
+    def holds(self, absent: bool, image_reads_it: bool) -> bool:
+        arguments = cast("dict[str, object]", task_named(N_IMAGE)["ansible.builtin.assert"])
+        that = cast("list[str]", arguments["that"])
+        overrides = {
+            "storage_gateway_admin_erasure_caller_absent": absent,
+            "storage_gateway_image_reads_erasure_absent": image_reads_it,
+        }
+        return all(evaluate("{{ " + c + " }}", overrides).strip() == "True" for c in that)
+
+    def test_the_switch_is_refused_until_the_pinned_image_reads_it(self) -> None:
+        self.assertFalse(self.holds(absent=True, image_reads_it=False))
+        self.assertTrue(self.holds(absent=False, image_reads_it=False))
+        self.assertTrue(self.holds(absent=True, image_reads_it=True))
+        self.assertIs(role_vars()["storage_gateway_image_reads_erasure_absent"], False)
+
+
+STOP_FOR_OFF = "Stop the gateway before the rule stops guarding an admin listener being turned off"
+RULE_INCLUDE = "Install and load the tenant port's input rule"
+KEYS_WRITE = "Write the admin callers' keys file"
+DIGEST_WRITE = "Write its SHA-256 digest beside the admin callers' keys file"
+FLUSH = "Load the units before they are handled"
+
+
+class AdminFailedRunTest(unittest.TestCase):
+    """A run that stops part way leaves no admin port unguarded and no old key trusted."""
+
+    def names(self) -> list[str]:
+        return [str(task.get("name", "")) for task in tasks()]
+
+    def test_turning_off_removes_what_would_serve_the_port_before_the_rule_is_reloaded(
+        self,
+    ) -> None:
+        names = self.names()
+        rule = names.index(RULE_INCLUDE)
+        for name in (
+            STOP_FOR_OFF,
+            "Remove the container environment file so that no boot serves the listener",
+            "Remove the admin callers' keys before the rule stops guarding their port",
+        ):
+            self.assertLess(names.index(STOP_FOR_OFF) - 1, names.index(name), name)
+            self.assertLess(names.index(name), rule, name)
+
+    def test_nothing_that_can_fail_lies_between_a_new_key_and_the_restart(self) -> None:
+        names = self.names()
+        flush = names.index(FLUSH)
+        self.assertEqual(names[flush - 2 : flush], [KEYS_WRITE, DIGEST_WRITE])
+
+    def test_a_key_whose_last_character_was_mistyped_is_refused(self) -> None:
+        pattern = str(role_vars()["storage_gateway_admin_key_pattern"])
+        python = re.compile(pattern)
+        for key in (CONTROLLER_KEY, ERASURE_KEY):
+            self.assertIsNotNone(python.match(key))
+            self.assertIsNone(
+                python.match(key[:42] + "B="), "a last character no 32-byte key ends in"
+            )
+
+
+def admin_overrides(controller: str, erasure: str, absent: object) -> dict[str, object]:
+    """The three admin inputs as a host would be given them."""
+    return {
+        "storage_gateway_admin_controller_public_key": controller,
+        "storage_gateway_admin_erasure_public_key": erasure,
+        "storage_gateway_admin_erasure_caller_absent": absent,
+        # The image guard has its own test; here the pinned image is taken to read the switch.
+        "storage_gateway_image_reads_erasure_absent": True,
+    }
+
+
+def failing_admin_refusals(controller: str, erasure: str, absent: object) -> list[str]:
+    """The names of the admin refusals whose conditions fail for these inputs."""
+    refusals = [
+        task
+        for task in tasks()
+        if str(task["name"]).startswith("Refuse") and "admin" in json.dumps(task)
+    ]
+    failing: list[str] = []
+    for task in refusals:
+        arguments = cast("dict[str, object]", task["ansible.builtin.assert"])
+        for expression in cast("list[str]", arguments["that"]):
+            result = evaluate(
+                "{{ " + expression + " }}", admin_overrides(controller, erasure, absent)
+            )
+            if result.strip() != "True":
+                failing.append(str(task["name"]))
+                break
+    return failing
+
+
+class AdminTest(unittest.TestCase):
+    """The admin listener is off unless the controller's key comes with exactly one more input."""
+
+    def test_the_six_admin_refusals_are_in_the_task_file(self) -> None:
+        refusals = [
+            t for t in tasks() if str(t["name"]).startswith("Refuse") and "admin" in json.dumps(t)
+        ]
+        self.assertEqual(len(refusals), 6)
+        self.assertEqual(
+            {str(t["name"]) for t in refusals},
+            {N_SHAPE, N_NO_CONTROLLER, N_NEITHER, N_BOTH, N_EQUAL, N_IMAGE},
+        )
+
+    def test_the_admin_is_off_with_no_inputs_given(self) -> None:
+        expression = str(role_vars()["storage_gateway_admin_on"])
+        self.assertEqual(evaluate(expression).strip(), "False")
+        self.assertEqual(failing_admin_refusals("", "", False), [])
+
+    def test_the_admin_is_on_with_the_controller_and_exactly_one_more(self) -> None:
+        expression = str(role_vars()["storage_gateway_admin_on"])
+        for controller, erasure, absent, want in (
+            (CONTROLLER_KEY, ERASURE_KEY, False, "True"),
+            (CONTROLLER_KEY, "", True, "True"),
+            (CONTROLLER_KEY, "", False, "False"),
+            ("", "", False, "False"),
+        ):
+            with self.subTest(controller=bool(controller), erasure=bool(erasure), absent=absent):
+                self.assertEqual(
+                    evaluate(expression, admin_overrides(controller, erasure, absent)).strip(), want
+                )
+
+    def test_the_valid_combinations_pass_every_refusal(self) -> None:
+        for controller, erasure, absent in (
+            (CONTROLLER_KEY, ERASURE_KEY, False),
+            (CONTROLLER_KEY, "", True),
+            ("", "", False),
+        ):
+            with self.subTest(erasure=bool(erasure), absent=absent):
+                self.assertEqual(failing_admin_refusals(controller, erasure, absent), [])
+
+    def test_each_refused_combination_is_refused_by_the_named_check(self) -> None:
+        cases = (
+            (CONTROLLER_KEY, "", False, N_NEITHER, "controller key with neither"),
+            ("", ERASURE_KEY, False, N_NO_CONTROLLER, "erasure key without controller"),
+            ("", "", True, N_NO_CONTROLLER, "caller-absent without controller"),
+            (CONTROLLER_KEY, ERASURE_KEY, True, N_BOTH, "erasure key and caller-absent"),
+            (CONTROLLER_KEY, CONTROLLER_KEY, False, N_EQUAL, "equal keys"),
+            ("not-a-key", ERASURE_KEY, False, N_SHAPE, "controller not base64"),
+            (CONTROLLER_KEY[:-1], ERASURE_KEY, False, N_SHAPE, "controller 43 characters"),
+            (CONTROLLER_KEY + "A", ERASURE_KEY, False, N_SHAPE, "controller 45 characters"),
+            (CONTROLLER_KEY[:-1] + "\n", ERASURE_KEY, False, N_SHAPE, "trailing line break"),
+            (CONTROLLER_KEY, ERASURE_KEY, "yes", N_SHAPE, "caller-absent not a boolean"),
+        )
+        for controller, erasure, absent, named, label in cases:
+            with self.subTest(label):
+                self.assertIn(named, failing_admin_refusals(controller, erasure, absent))
+
+    def test_the_key_pattern_takes_44_characters_for_32_bytes_only(self) -> None:
+        pattern = str(role_vars()["storage_gateway_admin_key_pattern"])
+        self.assertIsNotNone(re.match(pattern, CONTROLLER_KEY))
+        for bad in (
+            CONTROLLER_KEY[:-1],
+            CONTROLLER_KEY + "A",
+            CONTROLLER_KEY + "\n",
+            CONTROLLER_KEY[:-1] + "-",
+            "=" * 44,
+        ):
+            with self.subTest(bad):
+                self.assertIsNone(re.match(pattern, bad))
+
+    def test_the_callers_file_holds_exactly_the_keys_given_as_json(self) -> None:
+        expression = str(
+            cast(
+                "dict[str, object]",
+                task_named("Build the admin callers' keys file text from the public keys given")[
+                    "ansible.builtin.set_fact"
+                ],
+            )["storage_gateway_admin_callers_text"]
+        )
+        both = evaluate(expression, admin_overrides(CONTROLLER_KEY, ERASURE_KEY, False))
+        self.assertEqual(
+            json.loads(both),
+            {"provisioning-controller": CONTROLLER_KEY, "erasure-job": ERASURE_KEY},
+        )
+        alone = evaluate(expression, admin_overrides(CONTROLLER_KEY, "", True))
+        self.assertEqual(json.loads(alone), {"provisioning-controller": CONTROLLER_KEY})
+        self.assertNotIn("\n", both)
+
+    def test_the_digest_is_the_sha256_of_the_exact_bytes_written(self) -> None:
+        text_expression = str(
+            cast(
+                "dict[str, object]",
+                task_named("Build the admin callers' keys file text from the public keys given")[
+                    "ansible.builtin.set_fact"
+                ],
+            )["storage_gateway_admin_callers_text"]
+        )
+        text = evaluate(text_expression, admin_overrides(CONTROLLER_KEY, ERASURE_KEY, False))
+        digest_expression = str(
+            cast(
+                "dict[str, object]",
+                task_named("Take the digest of the admin callers' keys file text")[
+                    "ansible.builtin.set_fact"
+                ],
+            )["storage_gateway_admin_callers_digest"]
+        )
+        digest = evaluate(digest_expression, {"storage_gateway_admin_callers_text": text}).strip()
+        self.assertEqual(digest, hashlib.sha256(text.encode("utf-8")).hexdigest())
+        written = evaluate(
+            str(
+                cast(
+                    "dict[str, object]",
+                    task_named("Write the admin callers' keys file")["ansible.builtin.copy"],
+                )["content"]
+            ),
+            {"storage_gateway_admin_callers_text": text},
+        )
+        self.assertEqual(written, text)
+        self.assertEqual(hashlib.sha256(written.encode("utf-8")).hexdigest(), digest)
+
+    def test_the_files_are_root_read_only_and_written_only_when_on(self) -> None:
+        for name, dest in (
+            ("Write the admin callers' keys file", "storage_gateway_admin_keys_file"),
+            (
+                "Write its SHA-256 digest beside the admin callers' keys file",
+                "storage_gateway_admin_digest_file",
+            ),
+        ):
+            with self.subTest(name):
+                task = task_named(name)
+                arguments = cast("dict[str, object]", task["ansible.builtin.copy"])
+                self.assertEqual(arguments["dest"], "{{ " + dest + " }}")
+                self.assertEqual(arguments["mode"], "0444")
+                self.assertEqual(arguments["owner"], "root")
+                self.assertEqual(arguments["group"], "root")
+                self.assertIn("storage_gateway_admin_on | bool", json.dumps(task["when"]))
+                self.assertIn(
+                    "Restart the storage gateway", cast("str | list[str]", task["notify"])
+                )
+
+    def test_both_files_are_removed_when_the_admin_is_off(self) -> None:
+        task = task_named(
+            "Remove the admin callers' keys file and its digest when the admin listener is off"
+        )
+        arguments = cast("dict[str, object]", task["ansible.builtin.file"])
+        self.assertEqual(arguments["state"], "absent")
+        self.assertEqual(
+            task["loop"],
+            ["{{ storage_gateway_admin_keys_file }}", "{{ storage_gateway_admin_digest_file }}"],
+        )
+        self.assertEqual(task["when"], "not (storage_gateway_admin_on | bool)")
+
+    def test_both_files_are_in_the_keys_directory_the_container_already_mounts(self) -> None:
+        vars_ = role_vars()
+        self.assertEqual(str(vars_["storage_gateway_admin_keys_file"]).rsplit("/", 1)[0], KEYS_DIR)
+        self.assertEqual(
+            str(vars_["storage_gateway_admin_digest_file"]).rsplit("/", 1)[0], KEYS_DIR
+        )
+
+    def test_the_admin_source_is_ops1_as_the_address_plan_holds_it(self) -> None:
+        plan = ADDRESS_PLAN_TS.read_text(encoding="utf-8")
+        ops1 = re.search(r"HOST_IPS = \{[^}]*ops1: '([0-9.]+)'", plan)
+        self.assertIsNotNone(ops1)
+        assert ops1 is not None  # noqa: S101 - narrows the type
+        self.assertEqual(role_vars()["storage_gateway_admin_source"], ops1.group(1))
+        self.assertNotEqual(ops1.group(1), PRIVATE)
+
+    def test_the_gateway_environment_is_unchanged_when_the_admin_is_off(self) -> None:
+        text = render(CONTAINER_ENV_TEMPLATE.read_text(encoding="utf-8"), inputs())
+        self.assertNotIn("ADMIN", text)
+        self.assertTrue(text.endswith("STORAGE_GATEWAY_MAX_CONCURRENT_UPLOADS=8\n"))
+        self.assertNotIn("\n\n", text)
+
+    def test_the_gateway_environment_names_the_admin_when_on(self) -> None:
+        text = render(
+            CONTAINER_ENV_TEMPLATE.read_text(encoding="utf-8"),
+            {**inputs(), "storage_gateway_admin_on": True},
+        )
+        values = EnvironmentTest.values(text)
+        self.assertEqual(
+            values["STORAGE_GATEWAY_ADMIN_KEYS_FILE"],
+            role_vars()["storage_gateway_admin_keys_file"],
+        )
+        self.assertEqual(values["STORAGE_GATEWAY_ADMIN_LISTEN_HOST"], PRIVATE)
+        self.assertEqual(values["STORAGE_GATEWAY_ADMIN_LISTEN_PORT"], "8444")
+        self.assertEqual(values["STORAGE_GATEWAY_ADMIN_ALLOW_NON_LOOPBACK"], "true")
+        self.assertNotIn("STORAGE_GATEWAY_ADMIN_ERASURE_CALLER_ABSENT", values)
+        self.assertTrue(set(env_names(text)) <= GATEWAY_ENV_NAMES)
+        self.assertNotIn("\n\n", text)
+
+    def test_the_caller_absent_setting_is_named_only_when_it_is_true(self) -> None:
+        on = render(
+            CONTAINER_ENV_TEMPLATE.read_text(encoding="utf-8"),
+            {
+                **inputs(),
+                "storage_gateway_admin_on": True,
+                "storage_gateway_admin_erasure_caller_absent": True,
+            },
+        )
+        self.assertEqual(
+            EnvironmentTest.values(on)["STORAGE_GATEWAY_ADMIN_ERASURE_CALLER_ABSENT"], "true"
+        )
+        off = render(
+            CONTAINER_ENV_TEMPLATE.read_text(encoding="utf-8"),
+            {
+                **inputs(),
+                "storage_gateway_admin_on": True,
+                "storage_gateway_admin_erasure_caller_absent": False,
+            },
+        )
+        self.assertNotIn("STORAGE_GATEWAY_ADMIN_ERASURE_CALLER_ABSENT", off)
+
+    def test_the_rule_unit_passes_the_admin_pair_only_when_on(self) -> None:
+        want = " --admin-source 10.20.1.50 --admin-port 8444"
+        on = render(
+            RULE_UNIT_TEMPLATE.read_text(encoding="utf-8"),
+            {**inputs(), "storage_gateway_admin_on": True},
+        )
+        execs = [line for line in on.splitlines() if line.startswith(("ExecStart=", "ExecReload="))]
+        self.assertEqual(len(execs), 2)
+        for line in execs:
+            self.assertTrue(line.endswith(want), line)
+        off = render(RULE_UNIT_TEMPLATE.read_text(encoding="utf-8"), inputs())
+        self.assertNotIn("--admin", off)
 
 
 class ProbeTest(unittest.TestCase):

@@ -1,0 +1,9 @@
+---
+# The two inputs. The switch is off by default: with it off the role checks the vendored
+# Compose file and its inputs, and writes nothing and starts nothing.
+tenant_mail_spool_enabled: false
+
+# The SHA-256 of the drain token, as lower-case hex. The token itself is never an input and
+# never on the host: ops1 makes it and keeps it, and this host gets only this hash. Empty is refused
+# when the switch is on (tasks/main.yml).
+tenant_mail_spool_drain_token_sha256: ''
