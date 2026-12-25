@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+import sys
 import unittest
+from pathlib import Path
+
+# The probe lives beside the edge-t Caddyfile it writes for. This file sits in hetzner/edge, the
+# directory the edge config job collects its tests from, so it puts edge-t on the path first.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "edge-t"))
 
 from media_snippet_probe import PROBE_SITE, probe_text
 
