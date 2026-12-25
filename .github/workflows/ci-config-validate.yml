@@ -344,6 +344,9 @@ jobs:
           # page is GhostReleaseHeldNew, in the 45 minutes after the hold.
           route email alertname=GhostReleaseHeld severity=warning
           route ntfy-page-no-resolve alertname=GhostReleaseHeldNew severity=page
+          # A stopped site rollout: the warning is the daily email, and the one page is RolloutStoppedNew.
+          route email alertname=RolloutStopped severity=warning
+          route ntfy-page-no-resolve alertname=RolloutStoppedNew severity=page
           # The edge ban is a warning, never a page (owner ruling 26 Nov): it
           # reaches the on-host mailbox and no ntfy receiver. The page
           # register holds it dormant, and pageRegister.test.ts pins that.
