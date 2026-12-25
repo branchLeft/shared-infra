@@ -122,8 +122,8 @@ it is (see above).
   in `broker_deploy_release_pins`, and the files are in `broker_deploy_release_dir`.
 - The request-signing public key is the text file `files/broker-verify-key.hex` of this role
   (`broker_deploy_verify_key_src`): its 64 lower-case hex digits spell the key's 32 bytes, and
-  those bytes are held to the sha256 in `broker_deploy_verify_key_sha256` (the owner's key,
-  carried). The key is text so that no binary file is tracked in the repository. The role
+  those bytes are held to the sha256 in `broker_deploy_verify_key_sha256` (the key ops1's
+  trial worker signs with). The key is text so that no binary file is tracked in the repository. The role
   builds the 32 raw bytes from the hex where it runs (`vars/main.yml`) and writes those bytes to
   `/etc/branchleft/broker-verify-key.bin`; it never writes the hex. It refuses, before anything
   is written and in a plan too, a digest that is empty or malformed, a file that is missing or a
@@ -131,8 +131,8 @@ it is (see above).
   and bytes that do not have the pinned digest. After the write it reads the host's file back
   and refuses one that is not 32 bytes with that digest. Changing the key is one change that
   replaces the file and the digest, and a test holds the file to the key's hex and to the
-  digest, so a key is chosen by a reviewed change. The private half stays with the owner and
-  never reaches the role. The file's place and the digest are role defaults, so a run-time `-e`
+  digest, so a key is chosen by a reviewed change. The private half is made on ops1 by
+  `control_plane`, stays there and never reaches this role. The file's place and the digest are role defaults, so a run-time `-e`
   could point `broker_deploy_verify_key_src` at another key file and give its digest; the pull
   route passes no `-e` of its own, and a run by hand with one is outside the signed route.
 
@@ -163,8 +163,6 @@ These stay with an owner, as the runbook already says:
 - Adding a release's files to `files/releases/VERSION/` and their pins, after the attestation
   was verified. A version whose files are not carried stops the role; no version at
   all makes it wait.
-- Making the request-signing key pair, and saving the private half in the
-  owner's password manager.
 - Installing the slot wrapper program itself, which the sudoers grant names.
   The grant is installed here; the wrapper comes from the host build.
 
@@ -188,7 +186,7 @@ moved into it: a release with a changed, missing, extra, hidden or linked file, 
 directory, or a version or a pin of the wrong shape is refused before anything is written, a
 plan writes nothing, an apply delivers and links once, the next run and the next plan change
 nothing, and a byte changed on the host shows in a plan and is put back. A contract test holds
-the pins' shape, the stand-in release to its pins, the carried key file to the owner's key (as
+the pins' shape, the stand-in release to its pins, the carried key file to the key it names (as
 hex, with no binary file left in the role), the stand-in key to its pin, the readiness port to
 the environment file's, and both pin checks ahead of any write. The wait test holds the wait's
 condition and its place, first in `_release_pin.yml`, and runs the real pin check in a scratch
