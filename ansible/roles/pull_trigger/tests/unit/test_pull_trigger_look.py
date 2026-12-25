@@ -1469,6 +1469,15 @@ class SshPublicKeyTests(unittest.TestCase):
         facts = trigger.parse_look(
             (ANSIBLE / "tools" / "look" / "facts.json").read_text(encoding="utf-8")
         ).facts
+        # The public half of ops1's key for app-t1's mail spool is checked here, and left out of
+        # the count further down.
+        spool = [f for f in facts if f.name == "ops1-spool-key-pub-appt1"]
+        self.assertEqual(
+            [("ansible/playbooks/ops1.yml", "/etc/branchleft/spool-paths/appt1.key.pub")],
+            [(f.playbook, f.path) for f in spool],
+        )
+        self.assertIs(trigger.LookKind.SSH_PUBLIC_KEY, spool[0].kind)
+        facts = tuple(f for f in facts if f not in spool)
         hosts = ("app1", "appt1", "db1", "dbt1", "demo1", "edge1", "edget", "ops1")
         for host in hosts:
             with self.subTest(host=host):
