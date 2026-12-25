@@ -199,7 +199,7 @@ describe('pageAlertNames', () => {
       'TenantFailedUnsafe',
       'ReadersCannotRead',
       'EdgeBanOwnerStale',
-      'GhostReleaseHeld',
+      'GhostReleaseHeldNew',
     ]);
   });
 
@@ -580,7 +580,7 @@ describe('the page routes deliver fast and re-page inside the hour', () => {
 
   it('has exactly four route nodes that send to the phone: the held-release one, the critical one, the owned-ban one, and the page one', () => {
     expect(pageNodes.map((node) => node.matchers[0])).toEqual([
-      'alertname = "GhostReleaseHeld"',
+      'alertname = "GhostReleaseHeldNew"',
       'severity = "critical"',
       'severity = "page"',
       'severity = "page"',
@@ -669,8 +669,11 @@ describe('the amtool routing cases (OBS-3)', () => {
     // disabled, so it routes to the discard receiver, not the phone, and has
     // no phone case until the role is switched on.
     for (const name of pageAlertNames(holdEdgeBanOwnerStale(PAGE_REGISTER))) {
+      // GhostReleaseHeldNew is critical by design (the page is the first 45 minutes
+      // after a hold, not a page-severity entry), so its case carries that label.
+      const severity = name === 'GhostReleaseHeldNew' ? 'critical' : 'page';
       expect(workflow, `no amtool case for ${name}`).toMatch(
-        new RegExp(`route ${PAGE_RECEIVER_NAME} alertname=${name} severity=page`)
+        new RegExp(`route ${PAGE_RECEIVER_NAME} alertname=${name} severity=${severity}`)
       );
     }
   });
