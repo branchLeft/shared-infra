@@ -19,6 +19,7 @@ import {
   widgetAssets,
   type Block,
 } from '../edge/render';
+import { noSiteAnswerLines } from './noSitePage';
 
 // Why: the tenant edge's names are data, never text in this repository. Pure strings,
 // spliced into the tenant Caddyfile. See render.md, "Tenant names are data".
@@ -80,7 +81,7 @@ export function tenantProxyLines(): string[] {
     `handle @${TENANT_ROUTED} {`,
     `\treverse_proxy {${TENANT_UPSTREAM}}`,
     '}',
-    'respond "No site is served at this name." 503',
+    ...noSiteAnswerLines(),
   ];
 }
 

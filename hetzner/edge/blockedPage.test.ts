@@ -7,12 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { hostRedirects, sites, staticSites } from '../../sites';
 import type { EdgeSite } from '../../siteTypes';
-import {
-  BLOCKED_PAGE_PLACEHOLDERS,
-  BLOCKED_PAGE_STATUS,
-  BLOCKED_PAGE_TIME_PLACEHOLDER,
-  blockedPageHtml,
-} from './blockedPage';
+import { BLOCKED_PAGE_STATUS, BLOCKED_PAGE_TIME_PLACEHOLDER, blockedPageHtml } from './blockedPage';
 import {
   CONTAINER_LIMITS,
   IMAGE_LIMITS,
@@ -180,20 +175,28 @@ describe('the page a refused visitor sees, in the rendered config', () => {
   });
 });
 
+// The one place the page names the estate: whom to write to. Only these words are set aside.
+const CONTACT_WORDS = 'email info@branchleft.co.uk and give the time below.';
+
 describe('the page itself', () => {
   const page = blockedPageHtml();
 
-  it('is words the owner has not supplied yet: only ALL_CAPS placeholders, all of them present', () => {
-    const found = [...new Set(page.match(/BLOCKED_PAGE_[A-Z_]+/g))].sort();
-    expect(found).toEqual([...BLOCKED_PAGE_PLACEHOLDERS].sort());
-    // No other sentence on the page: strip the markup and the placeholders, nothing is left.
-    const text = page
-      .replace(/<[^>]*>/g, ' ')
-      .replace(/BLOCKED_PAGE_[A-Z_]+/g, ' ')
-      .replace(BLOCKED_PAGE_TIME_PLACEHOLDER, ' ')
-      .replace(/[\s:]+/g, ' ')
-      .trim();
-    expect(text).toBe('');
+  it('carries the approved words, and no placeholder name is left in the rendered page', () => {
+    for (const words of [
+      'Request refused',
+      '>That request was refused.</h1>',
+      '<p>This site&#39;s protection stopped it. That happens when a request looks like an attack, or after several such requests from one connection.</p>',
+      '<p>If you were only reading, wait and try again. A block lifts by itself, in four hours at most.</p>',
+      `<p>If it keeps happening, tell the site&#39;s host: ${CONTACT_WORDS}</p>`,
+      'Time of this refusal: ',
+    ]) {
+      expect(page, words).toContain(words);
+    }
+    expect(page).not.toMatch(/BLOCKED_PAGE_[A-Z_]+/);
+    // The heredoc's own marker, EDGE_BLOCKED_PAGE_EOF, is not a placeholder.
+    expect(errorBlockOf(topLevelBlocks(rendered())[0]!.text)).not.toMatch(
+      /(?<!EDGE_)BLOCKED_PAGE_[A-Z_]+/
+    );
   });
 
   it('loads nothing: no script, stylesheet, font, image, frame or URL of any kind', () => {
@@ -261,8 +264,10 @@ describe('the page itself', () => {
     }
     staticSites.forEach((s) => names.add(s.hostname));
     expect(names.size).toBeGreaterThan(5);
+    expect(page.split(CONTACT_WORDS)).toHaveLength(2);
+    const rest = page.replace(CONTACT_WORDS, '');
     for (const name of names) {
-      expect(page, name).not.toContain(name);
+      expect(rest, name).not.toContain(name);
     }
     expect(page).not.toMatch(/\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/);
   });
@@ -424,13 +429,10 @@ describe.skipIf(!dockerUp)(caddyTitle, { timeout: 180_000 }, () => {
     expect(answer.headers['cache-control']).toBe('no-store');
     expect(answer.headers['content-security-policy']).toContain("default-src 'none'");
     expect(answer.headers['x-robots-tag']).toBe('noindex');
-    for (const placeholder of BLOCKED_PAGE_PLACEHOLDERS) {
-      expect(answer.body, placeholder).toContain(placeholder);
-    }
-    // The one placeholder the page fills in is the time, an HTTP date.
-    expect(answer.body).toMatch(
-      /BLOCKED_PAGE_REFERENCE_LABEL: \w{3}, \d{2} \w{3} \d{4} [\d:]{8} GMT/
-    );
+    expect(answer.body).toContain('That request was refused.');
+    expect(answer.body).not.toMatch(/BLOCKED_PAGE_[A-Z_]+/);
+    // The one value the page fills in is the time, an HTTP date.
+    expect(answer.body).toMatch(/Time of this refusal: \w{3}, \d{2} \w{3} \d{4} [\d:]{8} GMT/);
     expect(answer.body).not.toContain('{');
   });
 
@@ -440,7 +442,7 @@ describe.skipIf(!dockerUp)(caddyTitle, { timeout: 180_000 }, () => {
     expect(appsec.status).toBe(403);
     const withoutTime = (body: string) => body.replace(/: \w{3}, [^<]*GMT/, '');
     expect(withoutTime(appsec.body)).toBe(withoutTime(banned.body));
-    expect(appsec.body).toContain('BLOCKED_PAGE_HEADING');
+    expect(appsec.body).toContain('That request was refused.');
   });
 
   it.each(hosts)('shows nothing of the address, the request or why on %s', async (host) => {

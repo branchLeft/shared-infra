@@ -39,8 +39,13 @@ const ESTATE_HOSTNAMES: readonly string[] = [
 /** The estate's own domain, which no tenant file has a reason to name at all. */
 const ESTATE_DOMAIN = 'branchleft.co.uk';
 
-/** What in `text` names the estate: a registered hostname, or its domain. */
-function estateNames(text: string): string[] {
+// The refusal page tells a visitor whom to write to. Those words, whole, are set aside: the
+// address alone is not, because a directive could carry it (`redir https://info@...`).
+const CONTACT_WORDS = 'email info@branchleft.co.uk and give the time below.';
+
+/** What in `whole` names the estate: a registered hostname, or its domain. */
+function estateNames(whole: string): string[] {
+  const text = whole.replaceAll(CONTACT_WORDS, '');
   const found = ESTATE_HOSTNAMES.filter((hostname) => {
     const pattern = new RegExp(
       `(?<![a-z0-9.-])${hostname.replaceAll('.', '[.]')}(?![a-z0-9-])`,
@@ -107,6 +112,20 @@ describe('no hostname of the estate reaches the tenant stack', () => {
     expect(estateNames(renderGhostBruteForceScenario(sites))).toContain('blog.branchleft.co.uk');
   });
 
+  it('control: only the words of the page are set aside, not the address by itself', () => {
+    expect(estateNames(`tell the host: ${CONTACT_WORDS}`)).toEqual([]);
+    for (const text of [
+      'reverse_proxy branchleft.co.uk',
+      'other@branchleft.co.uk',
+      'info@branchleft.co.uk.example',
+      'email info@branchleft.co.uk',
+      'redir https://info@branchleft.co.uk/x',
+      'reverse_proxy https://info@branchleft.co.uk',
+    ]) {
+      expect(estateNames(text), text).toContain(ESTATE_DOMAIN);
+    }
+  });
+
   it('names none in any file the renderer produces', () => {
     for (const [file, rendered] of renderTenantStack()) {
       expect(estateNames(rendered), file).toEqual([]);
@@ -153,7 +172,10 @@ describe('the tenant Caddyfile', () => {
       caddyfile.indexOf(':80 {'),
       caddyfile.indexOf('\n}\n', caddyfile.indexOf(':80 {'))
     );
-    expect(block).toContain(`respond "No site is served at this name." ${UNKNOWN_HOST_STATUS}`);
+    expect(block).toContain('handle {');
+    expect(block).toContain('respond <<EDGE_NO_SITE_PAGE_EOF');
+    expect(block).toContain(`EDGE_NO_SITE_PAGE_EOF ${UNKNOWN_HOST_STATUS}`);
+    expect(block).not.toContain('No site is served at this name.');
     expect(block).toContain('zone unknown_host_per_ip');
     expect(block).toContain('crowdsec');
     expect(block).not.toContain('appsec');
