@@ -506,7 +506,7 @@
         - name: Look for the committed recipients
           ansible.builtin.set_fact:
             host_age_identity_rehearsal_hosts: '{{ host_age_identity_rehearsal_hosts | default([]) + [item] }}'
-          loop: [ops1, db1, edge1, app1]
+          loop: [ops1, db1, edge1, app1, micros1]
           when: (playbook_dir ~ "/../../files/sealed/" ~ item ~ "/recipient.pub") is file
 
         - name: Refuse a look that did not find ops1's committed recipient

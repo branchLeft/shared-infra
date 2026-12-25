@@ -5,10 +5,9 @@
 # Imported by tasks/main.yml after the sink reader's tasks, which make the group and the sink
 # directory it shares with the reader.
 #
-# Nothing here runs a container or makes a secret. The two copies are made from files other work
-# made, and only while the original exists and holds a value. The broker signing key is put in the
-# configuration directory by the work that opens the tunnel to the broker; this file only looks at
-# whether it is there.
+# Nothing here runs a container. The two copies are made from files other work made, and only while
+# the original exists and holds a value. The one secret made here is the worker's request-signing
+# key, while its switch is on.
 
 # ----- The account, at its fixed id -----
 # Looked up by name first, as the reader's is: an account that exists at another id, in another
@@ -80,7 +79,7 @@
     group: root
     mode: '0700'
 
-# ----- The worker's request-signing key, made on this host (switch off by default) -----
+# ----- The worker's request-signing key, made on this host (switch on by default) -----
 # With the switch on, the key is made here once from random bytes and kept: the module never rewrites
 # its bytes, and it corrects only the owner (the worker's uid) and the mode (0400) on each run. Its
 # private half never leaves the host and is never printed. Off, nothing here touches the host.

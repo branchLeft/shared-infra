@@ -1,0 +1,6 @@
+---
+# The owner's values for the roles micros1 applies. host_age_identity_enabled turns on the host's age
+# identity, which publishes its public half and opens the values sealed to it (the role's README,
+# "Sealed values"). No value is sealed to micros1 yet, so host_age_identity_sealed is not set here:
+# the role's default, an empty list, holds.
+host_age_identity_enabled: true

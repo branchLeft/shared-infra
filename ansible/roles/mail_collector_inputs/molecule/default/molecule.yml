@@ -46,9 +46,10 @@ provisioner:
         scenario_directory: /etc/branchleft/mail-collector
         scenario_credentials: /etc/branchleft/mail-collector/credentials.env
         scenario_descriptors: /etc/branchleft/mail-collector/descriptors
-        scenario_descriptor: /etc/branchleft/mail-collector/descriptors/example.json
-        # Three values the log scan looks for. None is a credential.
-        scenario_value_token: EXAMPLEdrainVALUEnotAcredential0123456789abcdef
+        scenario_sealed_dir: /etc/branchleft/sealed
+        scenario_sealed_password: /etc/branchleft/sealed/collector-smtp-password
+        scenario_sealed_url: /etc/branchleft/sealed/collector-heartbeat-url
+        # Two values the log scan looks for. Neither is a credential.
         scenario_value_pass: EXAMPLEsubmissionVALUEnotAcredential
         scenario_value_url: https://hc-ping.com/00000000-0000-4000-8000-000000000000
         scenario_value_url_id: 00000000-0000-4000-8000-000000000000

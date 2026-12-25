@@ -6,7 +6,9 @@
 # the container's environment file names; it publishes nothing, because there is nothing to publish
 # on the host network. Its port is reached through the host's INPUT chain, where the tenant port
 # rule (branchleft-sgw-listener-rule.service, which this unit requires and follows) admits one
-# source and drops every other. The admin port is not served. Only the keys directory (read-only)
+# source and drops every other. When the admin listener is on, its port is on the same private
+# address and the rule admits one further source to it (the operations host), and drops the rest.
+# Only the keys directory (read-only)
 # and the state directory, which holds the spool and the anchor, are mounted; the container's own
 # filesystem is read-only and it holds no capability. A missing environment file means the unit
 # does not start (a condition, not a failure), and the gateway itself refuses to start without its

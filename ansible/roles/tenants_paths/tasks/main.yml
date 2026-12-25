@@ -1,0 +1,22 @@
+---
+# The entry a pulled playbook applies. It checks the table on every host first, then runs the one
+# half the host's name chooses. Any other name stops the run.
+- name: Check the table's rows before any half runs
+  ansible.builtin.include_tasks: _validate.yml
+
+- name: Install ops1's half of the tenants paths
+  ansible.builtin.include_tasks: _ops1.yml
+  when: (enrolled_host | default('')) == tenants_paths_ops_host
+
+- name: Install the far host's half of the tenants paths
+  ansible.builtin.include_tasks: _far.yml
+  when: (enrolled_host | default('')) in (tenants_paths_targets | map(attribute='far_host') | list)
+
+- name: Refuse a host that has no half of the tenants paths
+  ansible.builtin.fail:
+    msg: >-
+      TENANTS_PATHS_HOST_NOT_ENROLLED: this role has a half for {{ tenants_paths_ops_host }} and for the
+      far hosts its table names only.
+  when: >-
+    (enrolled_host | default('')) != tenants_paths_ops_host
+    and (enrolled_host | default('')) not in (tenants_paths_targets | map(attribute='far_host') | list)

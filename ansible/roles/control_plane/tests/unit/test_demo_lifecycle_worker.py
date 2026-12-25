@@ -81,6 +81,7 @@ REQUIRED_PATH_NAMES = (
     "control_plane_lifecycle_database_url_file",
     "control_plane_lifecycle_smtp_password_file",
     "control_plane_lifecycle_estate_file",
+    "control_plane_lifecycle_arrival_list_file",
     "control_plane_sink_dir",
 )
 
@@ -313,6 +314,7 @@ def worker_findings(unit: str, values: Mapping[str, object]) -> list[str]:
     required = [
         *required,
         str(values["control_plane_lifecycle_smtp_password_file"]),
+        str(values["control_plane_lifecycle_arrival_list_file"]),
     ]
     # The originals stay root-only and are never mounted: the worker is given its own copies.
     for copy in _items(values["control_plane_lifecycle_secret_copies"]):
@@ -839,9 +841,9 @@ class InputTests(unittest.TestCase):
                 f"OWNER_DUE_DILIGENCE_EMAIL={OWNER_EMAIL}",
                 "LIFECYCLE_SMTP_HOST=mx1.branchleft.co.uk",
                 "LIFECYCLE_SMTP_PORT=587",
-                "LIFECYCLE_SMTP_USER=sales@branchleft.co.uk",
+                "LIFECYCLE_SMTP_USER=collector@trypublicpress.co.uk",
                 "LIFECYCLE_SMTP_PASSWORD_FILE=/run/lifecycle/smtp-password",
-                "LIFECYCLE_SMTP_SENDER=sales@branchleft.co.uk",
+                "LIFECYCLE_SMTP_SENDER=hello@trypublicpress.co.uk",
             ],
         )
         self.assertIn("{{ demo_lifecycle_broker_url }}", text)
@@ -1208,11 +1210,19 @@ class SecretCopyTests(unittest.TestCase):
                 "/etc/branchleft/control-plane/provisioner-database-url": (
                     "/etc/branchleft/demo-lifecycle/database-url"
                 ),
-                str(_resolved_vars()["control_plane_portal_support_password_file"]): (
+                "/etc/branchleft/sealed/collector-smtp-password": (
                     "/etc/branchleft/demo-lifecycle/smtp-password"
                 ),
             },
         )
+
+    def test_the_worker_takes_nothing_from_the_portals_mail_password_file(self) -> None:
+        values = _resolved_vars()
+        portal = str(values["control_plane_portal_support_password_file"])
+        copies = _items(values["control_plane_lifecycle_secret_copies"])
+        for copy in copies:
+            self.assertNotIn(portal, [str(v) for v in _mapping(copy).values()])
+        self.assertNotIn(portal, _text(WORKER))
 
     def test_a_copy_is_made_only_from_an_original_that_exists_and_holds_a_value(self) -> None:
         task = _worker_task(COPY_TASK)
@@ -1544,16 +1554,16 @@ class WorkerOrderTests(unittest.TestCase):
 
 
 class OwnKeyTaskTests(unittest.TestCase):
-    """The worker's own request-signing key: off by default, made and kept by the module, and its
+    """The worker's own request-signing key: on by default, made and kept by the module, and its
     public half alone published. Neither task may show or log a value."""
 
-    def test_the_switch_is_off_by_default_in_the_defaults_and_the_argument_spec(self) -> None:
-        self.assertIn("control_plane_lifecycle_own_key_enabled: false\n", _text(DEFAULTS))
+    def test_the_switch_is_on_by_default_in_the_defaults_and_the_argument_spec(self) -> None:
+        self.assertIn("control_plane_lifecycle_own_key_enabled: true\n", _text(DEFAULTS))
         spec = _text(SPECS).split("control_plane_lifecycle_own_key_enabled:", 1)
         self.assertEqual(2, len(spec), "the switch must be in meta/argument_specs.yml")
         block = re.split(r"\n {6}\S", spec[1], maxsplit=1)[0]
         self.assertIn("type: bool", block)
-        self.assertIn("default: false", block)
+        self.assertIn("default: true", block)
 
     def test_the_key_task_is_made_by_the_module_for_the_worker_and_only_when_on(self) -> None:
         task = _worker_task(KEY_TASK)

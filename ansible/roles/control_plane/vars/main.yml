@@ -358,10 +358,10 @@ control_plane_lifecycle_principals:
     name: demo-lifecycle
     id: 10102
 
-# The worker's directories and files. The signing key is put in the configuration directory by the
-# work that opens the tunnel to the broker, which makes it owned by the worker's uid; this role only
-# reads whether it is there and never makes or changes it. The estate file and the environment file
-# are this role's, and the two secret copies below are this role's too.
+# The worker's directories and files. The signing key is made in the configuration directory by this
+# role, once, while control_plane_lifecycle_own_key_enabled is on; its bytes are never changed. The
+# estate file and the environment file are this role's, and the two secret copies below are this
+# role's too.
 control_plane_lifecycle_config_dir: /etc/branchleft/demo-lifecycle
 control_plane_lifecycle_env_file: '{{ control_plane_lifecycle_config_dir }}/lifecycle.env'
 control_plane_lifecycle_estate_file: '{{ control_plane_lifecycle_config_dir }}/estate.json'
@@ -371,17 +371,24 @@ control_plane_lifecycle_smtp_password_file: '{{ control_plane_lifecycle_config_d
 # The public half of the worker's request-signing key, published for the demo host. Public by design.
 control_plane_lifecycle_request_public_file: /etc/branchleft/broker-request-key.pub
 # The owner's address may arrive sealed: a root-only, one-line file made by the host_age_identity role
-# earlier in the same play. Read only when the host's inputs give no address (tasks/main.yml).
+# earlier in the same play. It is always read, for the trial mail list; as the worker's copy address it
+# is used only when the host's inputs give none (tasks/main.yml).
 control_plane_lifecycle_sealed_owner_email_file: /etc/branchleft/sealed/demo-lifecycle-owner-email
+# The mail login's password: the mail collector's own, opened from its sealed file by the
+# host_age_identity role earlier in the same play. The mail server lets that account send as any
+# name of the domains it carries mail for, so the reader sees hello@ and never the login, and this
+# password must stay as well guarded as the collector's own copy. The portal's own mail password file
+# is not used here and stays as it is: a value in it turns the portal's support pages on.
+control_plane_lifecycle_sealed_smtp_password_file: /etc/branchleft/sealed/collector-smtp-password
 control_plane_lifecycle_state_dir: /var/lib/branchleft/demo-lifecycle
 control_plane_lifecycle_state_dir_mode: '0755'
 
 # The two secrets the worker reads are copied for it. The originals are root-only and stay so (the
-# database role holds the address file at root:root 0600 and never mounts it, and the mail login is
-# root:1000 0440 for the portal). The worker runs as its own uid, which can read neither, so each
+# database role holds the address file at root:root 0600 and never mounts it, and the sealed value
+# is opened at root:root 0600). The worker runs as its own uid, which can read neither, so each
 # gets a second copy, owned by that uid at mode 0400, in the configuration directory (root:root
 # 0700, so only root can enter it and a new copy is never readable by another account). A deliberate
-# second copy of an insert-only provisioning credential and of the owner-copy mail login, for the one
+# second copy of an insert-only provisioning credential and of the collector's mail login, for the one
 # process that uses each. Copied only while
 # the original exists and holds a value, and refreshed whenever the original's content changes.
 control_plane_lifecycle_secret_copies:
@@ -389,7 +396,7 @@ control_plane_lifecycle_secret_copies:
     source: /etc/branchleft/control-plane/provisioner-database-url
     dest: '{{ control_plane_lifecycle_database_url_file }}'
   - name: mail login
-    source: '{{ control_plane_portal_support_password_file }}'
+    source: '{{ control_plane_lifecycle_sealed_smtp_password_file }}'
     dest: '{{ control_plane_lifecycle_smtp_password_file }}'
 control_plane_lifecycle_secret_copy_owner: demo-lifecycle
 control_plane_lifecycle_secret_copy_group: root
@@ -401,6 +408,7 @@ control_plane_lifecycle_required_paths:
   - '{{ control_plane_lifecycle_database_url_file }}'
   - '{{ control_plane_lifecycle_smtp_password_file }}'
   - '{{ control_plane_lifecycle_estate_file }}'
+  - '{{ control_plane_lifecycle_arrival_list_file }}'
   - '{{ control_plane_sink_dir }}'
 
 # The three inputs are set together, and the demo host is named in the drain list, or the worker
@@ -532,9 +540,9 @@ control_plane_lifecycle_env_text: |
   OWNER_DUE_DILIGENCE_EMAIL={{ control_plane_lifecycle_owner_email }}
   LIFECYCLE_SMTP_HOST=mx1.branchleft.co.uk
   LIFECYCLE_SMTP_PORT=587
-  LIFECYCLE_SMTP_USER=sales@branchleft.co.uk
+  LIFECYCLE_SMTP_USER=collector@trypublicpress.co.uk
   LIFECYCLE_SMTP_PASSWORD_FILE=/run/lifecycle/smtp-password
-  LIFECYCLE_SMTP_SENDER=sales@branchleft.co.uk
+  LIFECYCLE_SMTP_SENDER=hello@trypublicpress.co.uk
 
 # The worker's service and timer, delivered as static files from files/. Neither has a line the
 # plan's secret scan reads as an assignment, so both show their diff; the plan-diff test fails if one

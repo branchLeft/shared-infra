@@ -62,6 +62,23 @@ provisioner:
         scenario_unit_env_file: /etc/branchleft/mail-collector/unit.env
         scenario_credentials_file: /etc/branchleft/mail-collector/credentials.env
         scenario_state_dir: /var/lib/branchleft/mail-collector
+        scenario_decision_file: /etc/branchleft/mail-collector/state
+        scenario_metrics_file: /var/lib/branchleft/backup-worker-exporter/mail_collector_state.prom
+        # The role's inputs for a usable, listed run. Each apply in verify takes these and sets only
+        # the inputs state. The converge play states the same values itself.
+        mail_collector_image: '{{ scenario_image }}'
+        mail_collector_smtp_host: '{{ scenario_smtp_host }}'
+        mail_collector_smtp_port: 465
+        mail_collector_smtp_secure: true
+        mail_collector_demo_mail_domain: demo.example
+        mail_collector_hosts:
+          - slug: host-one
+            kind: tenant
+            app_host_ip: 10.20.1.101
+            identity: sites
+          - slug: host-two
+            kind: demo
+            app_host_ip: 10.20.1.100
         scenario_pin_dir: /var/lib/branchleft/mail-collector/pins
         scenario_unit: /etc/systemd/system/mail-collector.service
         scenario_docker_args_file: /run/standin-docker-args

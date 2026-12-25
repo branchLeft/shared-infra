@@ -352,6 +352,15 @@ EDGE_BLOCKED_PAGE_EOF 403
 			path_regexp (?i)^/+content/+(?:files|images|media)/.*\.(?:js|mjs|cjs|html|htm|shtml|xhtml|xht|xml|xsl|xslt|css|svg|svgz|kml|gpx)/*$
 		}
 		respond @active_upload_by_pattern 403
+		@widget_assets {
+			method GET HEAD
+			path /bl-assets/*
+		}
+		encode @widget_assets zstd gzip
+		header @widget_assets Cache-Control "public, max-age=3600"
+		file_server @widget_assets {
+			root /srv
+		}
 		map {http.request.host} {tenant_upstream} {
 			default ""
 			import /etc/caddy-tenants/*.map

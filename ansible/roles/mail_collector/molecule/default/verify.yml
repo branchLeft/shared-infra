@@ -67,11 +67,12 @@
         unit_lines: '{{ (mail_collector_v_read.results[1].content | b64decode).splitlines() | reject("match", "^#") | list }}'
       ansible.builtin.assert:
         that:
-          - public_lines | length == 9
+          - public_lines | length == 10
           - "'COLLECTOR_DEMO_MAIL_DOMAIN=demo.example' in public_lines"
           - "'COLLECTOR_DESCRIPTOR_DIR=/descriptors' in public_lines"
           - "'COLLECTOR_DEDUPE_STATE_PATH=/state/dedupe.json' in public_lines"
           - "'COLLECTOR_PIN_STATE_DIR=/state/pins' in public_lines"
+          - "'COLLECTOR_DRAIN_TOKEN_DIR=/dt' in public_lines"
           - public_lines | select('match', '^COLLECTOR_SWEEGO_') | list | length == 0
           - "'COLLECTOR_SMTP_HOST=' ~ scenario_smtp_host in public_lines"
           - "'COLLECTOR_SMTP_PORT=465' in public_lines"
@@ -173,4 +174,248 @@
           - 'scenario_env_file in run_args'
           - 'scenario_credentials_file in run_args'
           - run_args[-1] == scenario_image
+        quiet: true
+
+    # The state file the look reads and the metrics file the alert rule reads: a usable run writes
+    # `on ready` and both gauges at 0.
+    - name: Read the collector's state file and its metrics file
+      ansible.builtin.slurp:
+        src: '{{ item }}'
+      loop:
+        - '{{ scenario_decision_file }}'
+        - '{{ scenario_metrics_file }}'
+      register: mail_collector_v_state
+
+    - name: Require the state to be on ready, and both gauges 0
+      ansible.builtin.assert:
+        that:
+          - (mail_collector_v_state.results[0].content | b64decode) == 'on ready\n'
+          - "'mail_collector_left_running_on_older_value 0' in (mail_collector_v_state.results[1].content | b64decode)"
+          - "'mail_collector_held_off 0' in (mail_collector_v_state.results[1].content | b64decode)"
+        quiet: true
+
+    # The held states, proven in this container before any host is listed. Each apply is the role's
+    # own, with its inputs given as the state only; the unit and the two files are read after each.
+    - name: Apply the role with its inputs held while the unit runs
+      ansible.builtin.include_role:
+        name: branchleft.mail_collector
+      vars:
+        mail_collector_inputs_state: held
+
+    - name: Read the unit after the held run with the unit running
+      ansible.builtin.systemd_service:
+        name: mail-collector.service
+      register: mail_collector_v_held_unit
+
+    - name: Read the state file and the metrics file after the held run with the unit running
+      ansible.builtin.slurp:
+        src: '{{ item }}'
+      loop:
+        - '{{ scenario_decision_file }}'
+        - '{{ scenario_metrics_file }}'
+      register: mail_collector_v_held_files
+
+    - name: Require the held run to leave the running unit running, on an older value
+      ansible.builtin.assert:
+        that:
+          - mail_collector_v_held_unit.status.ActiveState == 'active'
+          - (mail_collector_v_held_files.results[0].content | b64decode) == 'left-running value-not-usable\n'
+          - "'mail_collector_left_running_on_older_value 1' in (mail_collector_v_held_files.results[1].content | b64decode)"
+          - "'mail_collector_held_off 0' in (mail_collector_v_held_files.results[1].content | b64decode)"
+        quiet: true
+
+    - name: Stop the collector by hand, so that the next held run finds it stopped
+      ansible.builtin.systemd_service:
+        name: mail-collector.service
+        state: stopped
+
+    - name: Apply the role with its inputs held, the old credentials file still in place
+      ansible.builtin.include_role:
+        name: branchleft.mail_collector
+      vars:
+        mail_collector_inputs_state: held
+
+    - name: Read the unit after the held run with the unit stopped
+      ansible.builtin.systemd_service:
+        name: mail-collector.service
+      register: mail_collector_v_off_unit
+
+    - name: Read the state file and the metrics file after the held run with the unit stopped
+      ansible.builtin.slurp:
+        src: '{{ item }}'
+      loop:
+        - '{{ scenario_decision_file }}'
+        - '{{ scenario_metrics_file }}'
+      register: mail_collector_v_off_files
+
+    - name: Require the held run to keep the unit off and disabled, and to say why, with held_off at 1
+      ansible.builtin.assert:
+        that:
+          - mail_collector_v_off_unit.status.ActiveState != 'active'
+          - mail_collector_v_off_unit.status.UnitFileState != 'enabled'
+          - (mail_collector_v_off_files.results[0].content | b64decode) == 'off value-not-usable\n'
+          - "'mail_collector_held_off 1' in (mail_collector_v_off_files.results[1].content | b64decode)"
+          - "'mail_collector_left_running_on_older_value 0' in (mail_collector_v_off_files.results[1].content | b64decode)"
+        quiet: true
+
+    - name: Apply the role with its inputs ready
+      ansible.builtin.include_role:
+        name: branchleft.mail_collector
+      vars:
+        mail_collector_inputs_state: ready
+
+    - name: Read the unit after the ready run
+      ansible.builtin.systemd_service:
+        name: mail-collector.service
+      register: mail_collector_v_ready_unit
+
+    - name: Read the state file and the metrics file after the ready run
+      ansible.builtin.slurp:
+        src: '{{ item }}'
+      loop:
+        - '{{ scenario_decision_file }}'
+        - '{{ scenario_metrics_file }}'
+      register: mail_collector_v_ready_files
+
+    - name: Require the ready run to start the unit, enable it, and write on ready with both gauges at 0
+      ansible.builtin.assert:
+        that:
+          - mail_collector_v_ready_unit.status.ActiveState == 'active'
+          - mail_collector_v_ready_unit.status.UnitFileState == 'enabled'
+          - (mail_collector_v_ready_files.results[0].content | b64decode) == 'on ready\n'
+          - "'mail_collector_held_off 0' in (mail_collector_v_ready_files.results[1].content | b64decode)"
+          - "'mail_collector_left_running_on_older_value 0' in (mail_collector_v_ready_files.results[1].content | b64decode)"
+        quiet: true
+
+    # The drain token folder and the appt1 file, read by stat only: the content is never read or shown.
+    # The inode is kept by the ready run below, which applies the role a second time.
+    - name: Look at the drain token folder and file before the second ready run
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        follow: false
+        get_checksum: false
+        get_mime: false
+        get_attributes: false
+      loop:
+        - '{{ scenario_config_dir }}/drain-tokens'
+        - '{{ scenario_config_dir }}/drain-tokens/appt1'
+      register: mail_collector_v_drain_before
+
+    - name: Require the drain token folder and file to have the owner, mode and size the role means
+      ansible.builtin.assert:
+        that:
+          - mail_collector_v_drain_before.results[0].stat.isdir
+          - mail_collector_v_drain_before.results[0].stat.mode == '0755'
+          - mail_collector_v_drain_before.results[0].stat.pw_name == 'root'
+          - mail_collector_v_drain_before.results[1].stat.isreg
+          - mail_collector_v_drain_before.results[1].stat.mode == '0400'
+          - mail_collector_v_drain_before.results[1].stat.pw_name == scenario_account
+          - mail_collector_v_drain_before.results[1].stat.size == 64
+        quiet: true
+
+    # A new credentials file, with a new inode, must restart the unit on the ready run. The content
+    # is a stand-in, never a credential; the copy changes it, so the file is a new one.
+    - name: Read the unit before the credentials file is replaced
+      ansible.builtin.systemd_service:
+        name: mail-collector.service
+      register: mail_collector_v_replace_before
+
+    - name: Replace the credentials file with another file, which has a new inode
+      ansible.builtin.copy:
+        content: 'NOT-A-REAL-SECRET replacement, written by the held-state check'
+        dest: '{{ scenario_credentials_file }}'
+        owner: root
+        group: root
+        mode: '0600'
+      no_log: true
+      diff: false
+
+    - name: Apply the role with its inputs ready, on the new credentials file
+      ansible.builtin.include_role:
+        name: branchleft.mail_collector
+      vars:
+        mail_collector_inputs_state: ready
+
+    - name: Read the unit after the new credentials file was applied
+      ansible.builtin.systemd_service:
+        name: mail-collector.service
+      register: mail_collector_v_replace_after
+
+    - name: Look at the drain token folder and file after the second ready run
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        follow: false
+        get_checksum: false
+        get_mime: false
+        get_attributes: false
+      loop:
+        - '{{ scenario_config_dir }}/drain-tokens'
+        - '{{ scenario_config_dir }}/drain-tokens/appt1'
+      register: mail_collector_v_drain_after
+
+    - name: Require the second ready run to keep the drain token folder and file by inode
+      ansible.builtin.assert:
+        that:
+          - mail_collector_v_drain_after.results[0].stat.inode == mail_collector_v_drain_before.results[0].stat.inode
+          - mail_collector_v_drain_after.results[1].stat.inode == mail_collector_v_drain_before.results[1].stat.inode
+          - mail_collector_v_drain_after.results[1].stat.size == 64
+        quiet: true
+
+    - name: Require the unit to have been restarted, and to be active
+      ansible.builtin.assert:
+        that:
+          - mail_collector_v_replace_after.status.ExecMainStartTimestampMonotonic != mail_collector_v_replace_before.status.ExecMainStartTimestampMonotonic
+          - mail_collector_v_replace_after.status.ActiveState == 'active'
+        quiet: true
+
+    # No host listed, and the inputs held: the role holds the collector off, whatever the state of the
+    # unit. The inputs role's result is no reason to start it, and the state file says why.
+    - name: Apply the role with no host listed and the inputs held
+      ansible.builtin.include_role:
+        name: branchleft.mail_collector
+      vars:
+        mail_collector_hosts: []
+        mail_collector_inputs_state: held
+
+    - name: Read the unit after the run with no host listed
+      ansible.builtin.systemd_service:
+        name: mail-collector.service
+      register: mail_collector_v_nohost_unit
+
+    - name: Read the state file and the metrics file after the run with no host listed
+      ansible.builtin.slurp:
+        src: '{{ item }}'
+      loop:
+        - '{{ scenario_decision_file }}'
+        - '{{ scenario_metrics_file }}'
+      register: mail_collector_v_nohost_files
+
+    - name: Require the unit stopped and disabled, and the state off with no host listed
+      ansible.builtin.assert:
+        that:
+          - mail_collector_v_nohost_unit.status.ActiveState != 'active'
+          - mail_collector_v_nohost_unit.status.UnitFileState != 'enabled'
+          - (mail_collector_v_nohost_files.results[0].content | b64decode) == 'off no-host-listed\n'
+          - "'mail_collector_held_off 0' in (mail_collector_v_nohost_files.results[1].content | b64decode)"
+          - "'mail_collector_left_running_on_older_value 0' in (mail_collector_v_nohost_files.results[1].content | b64decode)"
+        quiet: true
+
+    # The harness ends by asking whether the converge play would still change a configured instance, so
+    # the instance is left as that play leaves it: both hosts listed and the collector on.
+    - name: Put the listed hosts and the ready inputs back
+      ansible.builtin.include_role:
+        name: branchleft.mail_collector
+      vars:
+        mail_collector_inputs_state: ready
+
+    - name: Read the unit after the hosts are listed again
+      ansible.builtin.systemd_service:
+        name: mail-collector.service
+      register: mail_collector_v_relisted_unit
+
+    - name: Require a host that is listed again to start the collector
+      ansible.builtin.assert:
+        that:
+          - mail_collector_v_relisted_unit.status.ActiveState == 'active'
+          - mail_collector_v_relisted_unit.status.UnitFileState == 'enabled'
         quiet: true

@@ -1,0 +1,11 @@
+---
+# Removes the path account on a far host, after _account_lookup.yml refused one that has a login shell.
+# Nothing is removed that was not the account: no home directory (it has none) and no file. force lets
+# the removal finish while a connection of the account is still open; _far_teardown.yml ends such a
+# connection first.
+- name: Remove the path account
+  ansible.builtin.user:
+    name: '{{ tenants_paths_user }}'
+    state: absent
+    force: true
+    remove: false
