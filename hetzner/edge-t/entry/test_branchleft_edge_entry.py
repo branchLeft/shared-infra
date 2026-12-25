@@ -78,6 +78,9 @@ class FakeCaddy:
         self.path = path
         self.routes_dir = routes_dir
         self.caddyfile = caddyfile
+        self.media_dir = ""  # set by Base; the folder file Caddy imports
+        self.media_site = False  # whether a site imports the media snippet, so the folder lookup exists
+        self.running_folders: Dict[str, str] = {}
         self.running: Dict[str, str] = {}
         self.loads = 0
         self.active = 0
@@ -108,7 +111,12 @@ class FakeCaddy:
                 maps = {"handler": "map", "destinations": ["{tenant_upstream}"], "source": "{http.request.host}"}
                 if fake.running:
                     maps["mappings"] = [{"input": k, "outputs": [v]} for k, v in sorted(fake.running.items())]
-                config = {"apps": {"http": {"servers": {s: {"routes": [{"handle": [{"handler": "subroute", "routes": [{"handle": [maps]}]}]}]} for s in ("srv0", "tenant_https")}}}}
+                handles = [maps]
+                if fake.media_site:
+                    folders = {"handler": "map", "destinations": ["{media_shard}"], "source": "{http.regexp.media_object.1}"}
+                    folders["mappings"] = [{"input": k, "outputs": [v]} for k, v in sorted(fake.running_folders.items())]
+                    handles.append(folders)
+                config = {"apps": {"http": {"servers": {s: {"routes": [{"handle": [{"handler": "subroute", "routes": [{"handle": handles}]}]}]} for s in ("srv0", "tenant_https")}}}}
                 self.reply(200, json.dumps(config).encode())
 
             def do_POST(self) -> None:
@@ -126,6 +134,8 @@ class FakeCaddy:
                         return self.reply(400, b'{"error":"adapting config: refused"}')
                     if not fake.ignore:
                         fake.running = fake.read_routes()
+                        if fake.media_site:
+                            fake.running_folders = fake.read_folders()
                     self.reply(200)
                 finally:
                     with fake._guard:
@@ -148,6 +158,14 @@ class FakeCaddy:
             pairs = [line.split(" ") for line in handle.read().splitlines() if line and not line.startswith("#")]
         return {host: upstream for host, upstream in pairs}
 
+    def read_folders(self) -> Dict[str, str]:
+        path = os.path.join(self.media_dir, bee.FOLDERS_DIR_NAME, bee.FOLDER_MAP_NAME)
+        if not os.path.exists(path):
+            return {}
+        with open(path, encoding="utf-8") as handle:
+            pairs = [line.split(" ") for line in handle.read().splitlines() if line and not line.startswith("#")]
+        return {folder: shard for folder, shard in pairs}
+
 
 class Base(unittest.TestCase):
     def setUp(self) -> None:
@@ -158,8 +176,13 @@ class Base(unittest.TestCase):
         self.zones_file = os.path.join(root, "zones.json")
         self.targets_file = os.path.join(root, "targets.json")
         self.caddyfile = os.path.join(root, "Caddyfile")
+        self.media_dir = os.path.join(root, "edge-media")
+        self.folders_dir = os.path.join(self.media_dir, bee.FOLDERS_DIR_NAME)
+        self.shards_file = os.path.join(root, "edge-media-shards.json")
         os.mkdir(self.dir)
         os.mkdir(self.routes_dir)
+        os.mkdir(self.media_dir)
+        os.mkdir(self.folders_dir)
         self.write_zones(ZONES)
         self.write_targets([APP_HOST])
         with open(self.caddyfile, "wb") as handle:
@@ -168,12 +191,15 @@ class Base(unittest.TestCase):
         self._sockets = tempfile.mkdtemp(dir="/tmp")
         self.addCleanup(shutil.rmtree, self._sockets, True)
         self.caddy = FakeCaddy(os.path.join(self._sockets, "admin.sock"), self.routes_dir, CADDYFILE_TEXT)
+        self.caddy.media_dir = self.media_dir
         self.caddy.start()
         self.addCleanup(self.caddy.stop)
         for name, value in (
             ("TARGETS_FILE", self.targets_file),
             ("ADMIN_SOCKET", self.caddy.path),
             ("CADDYFILE", self.caddyfile),
+            ("MEDIA_DIR", self.media_dir),
+            ("SHARDS_FILE", self.shards_file),
         ):
             patcher = mock.patch.object(bee, name, value)
             patcher.start()
@@ -1002,6 +1028,260 @@ class UsageTests(Base):
                 code, _ = self.run_entry(argv, encode(descriptor("blog")))
                 self.assertEqual(code, 2)
                 self.assertEqual(self.listing(), [])
+
+
+FOLDER = "Qx7_kLm9pRt2vWzY4bNc8h"  # 22 characters, the shape the portal mints
+OTHER_FOLDER = "Zq3_pLm8rTv5wXyA7cNd2g"
+
+
+class MediaTests(Base):
+    """A descriptor that names media gets one folder line, served only when Caddy shows it; a descriptor
+    that names none leaves the stored line alone; only withdraw removes it."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.caddy.media_site = True
+        self.write_shards({"pp-media-1": "pp1"})
+
+    def write_shards(self, value: Any, mode: int = 0o644) -> None:
+        with open(self.shards_file, "w", encoding="utf-8") as handle:
+            json.dump(value, handle)
+        os.chmod(self.shards_file, mode)
+
+    def media(self, folder: str = FOLDER, bucket: str = "pp-media-1") -> Dict[str, Any]:
+        return {"folder": folder, "bucket": bucket}
+
+    def folder_text(self) -> Optional[str]:
+        path = os.path.join(self.folders_dir, bee.FOLDER_MAP_NAME)
+        if not os.path.exists(path):
+            return None
+        with open(path, encoding="utf-8") as handle:
+            return handle.read()
+
+    def folder_lines(self) -> list:
+        text = self.folder_text() or ""
+        return [line for line in text.splitlines() if line and not line.startswith("#")]
+
+    def test_a_descriptor_without_media_stores_and_routes_exactly_as_before(self) -> None:
+        code, err = self.publish("blog", descriptor())
+        self.assertEqual((code, err), (0, ""))
+        with open(os.path.join(self.dir, "blog.json"), "rb") as handle:
+            stored = handle.read()
+        self.assertEqual(
+            stored,
+            json.dumps(
+                {
+                    "appHostIp": APP_HOST,
+                    "hostname": {"kind": "ours", "sub": "blog"},
+                    "kind": "tenant",
+                    "ports": {"a": 40000},
+                    "siteUrl": "https://blog.sites.example.test",
+                    "slug": "blog",
+                    "version": 1,
+                },
+                separators=(",", ":"),
+                sort_keys=True,
+            ).encode(),
+        )
+        self.assertEqual(self.routes(), ["blog.sites.example.test 10.20.1.201:40000"])
+        self.assertIsNone(self.folder_text(), "no folder file is made for a host with no media")
+
+    def test_the_controllers_descriptor_publishes_unchanged(self) -> None:
+        # The shape edgeEntryHost.ts sends today: no media key, a live colour, a health port.
+        body = {
+            "version": 1,
+            "kind": "tenant",
+            "slug": "blog",
+            "siteUrl": "https://blog.sites.example.test",
+            "appHostIp": APP_HOST,
+            "ports": {"a": 40000, "b": 40001, "health": 40003},
+            "live": "a",
+            "hostname": {"kind": "ours", "sub": "blog", "gated": False},
+        }
+        self.assertEqual(self.publish("blog", body), (0, ""))
+        with open(os.path.join(self.dir, "blog.json"), encoding="utf-8") as handle:
+            self.assertNotIn("media", json.load(handle))
+        self.assertIsNone(self.folder_text())
+
+    def test_media_writes_one_folder_line_and_Caddy_serves_it(self) -> None:
+        code, err = self.publish("blog", {**descriptor(), "media": self.media()})
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(self.folder_text(), f"{HEADER}\n{FOLDER} pp1\n")
+        self.assertEqual(self.caddy.running_folders, {FOLDER: "pp1"})
+        self.assertEqual(self.routes(), ["blog.sites.example.test 10.20.1.201:40000"])
+
+    def test_a_hostile_or_malformed_folder_is_refused_and_nothing_is_written(self) -> None:
+        bad_folders: list = [
+            "Qx7_kLm9",  # too short
+            "x" * 129,  # too long
+            "Qx7_kLm9pRt2vWz",  # 15 characters
+            "Qx7_kLm9pRt2vWzY4b\nNc8h",  # a newline would add a Caddyfile line
+            "Qx7_kLm9pRt2vWzY4b Nc8h",  # a space would split the line
+            "Qx7_kLm9pRt2vWzY4b{Nc8h}",  # a brace is Caddyfile text
+            "../../../../etc/passwd",  # a path
+            "Qx7_kLm9pRt2vWzY4b.Nc8h",  # a dot is not in the gateway's rule
+            5,  # not a string
+        ]
+        for folder in bad_folders:
+            with self.subTest(folder=folder):
+                code, err = self.publish("blog", {**descriptor(), "media": self.media(folder=folder)})
+                self.assertEqual(code, 1)
+                self.assertIn("media", err)
+                self.assertIsNone(self.folder_text())
+                self.assertEqual(self.listing(), [])
+                self.assertEqual(self.caddy.loads, 0)
+
+    def test_a_media_object_with_extra_or_missing_keys_is_refused(self) -> None:
+        for media in ({"folder": FOLDER}, {"folder": FOLDER, "bucket": "pp-media-1", "shard": "pp1"}, None):
+            with self.subTest(media=media):
+                code, _ = self.publish("blog", {**descriptor(), "media": media})
+                self.assertEqual(code, 1)
+                self.assertEqual(self.listing(), [])
+
+    def test_an_unknown_bucket_or_an_empty_shard_list_is_refused_with_its_own_reason(self) -> None:
+        code, err = self.publish("blog", {**descriptor(), "media": self.media(bucket="pp-media-9")})
+        self.assertEqual(code, 1)
+        self.assertIn("not one this edge serves", err)
+        self.write_shards({})
+        code, err = self.publish("blog", {**descriptor(), "media": self.media()})
+        self.assertEqual(code, 1)
+        self.assertIn("no media shard is set up", err)
+        self.assertEqual((self.listing(), self.folder_text()), ([], None))
+
+    def test_a_missing_or_writable_shards_file_is_the_hosts_fault_and_writes_nothing(self) -> None:
+        os.remove(self.shards_file)
+        code, _ = self.publish("blog", {**descriptor(), "media": self.media()})
+        self.assertEqual(code, 3)
+        self.write_shards({"pp-media-1": "pp1"}, mode=0o666)
+        code, _ = self.publish("blog", {**descriptor(), "media": self.media()})
+        self.assertEqual(code, 3)
+        self.assertEqual((self.listing(), self.folder_text()), ([], None))
+
+    def test_two_tenants_sharing_a_folder_are_refused_at_publish(self) -> None:
+        self.assertEqual(self.publish("blog", {**descriptor(), "media": self.media()})[0], 0)
+        code, err = self.publish("shop", {**descriptor("shop", port=40010), "media": self.media()})
+        self.assertEqual(code, 1)
+        self.assertIn("held by another tenant", err)
+        self.assertEqual(self.folder_lines(), [f"{FOLDER} pp1"])
+
+    def test_a_folder_shared_by_a_hand_placed_descriptor_serves_neither_but_routes_both(self) -> None:
+        self.assertEqual(self.publish("blog", {**descriptor(), "media": self.media()})[0], 0)
+        self.assertEqual(self.publish("shop", {**descriptor("shop", port=40010), "media": self.media(OTHER_FOLDER)})[0], 0)
+        path = os.path.join(self.dir, "shop.json")
+        with open(path, encoding="utf-8") as handle:
+            stored = json.load(handle)
+        stored["media"]["folder"] = FOLDER
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(stored, handle)
+        self.assertEqual(self.run_entry(["withdraw", "nobody"])[0], 0)
+        self.assertEqual(self.folder_lines(), [])
+        self.assertEqual(len(self.routes()), 2, "a folder collision takes no site off the routes")
+
+    def test_a_republish_without_media_keeps_the_line_and_only_withdraw_removes_it(self) -> None:
+        self.assertEqual(self.publish("blog", {**descriptor(), "media": self.media()})[0], 0)
+        self.assertEqual(self.publish("blog", descriptor())[0], 0)
+        self.assertEqual(self.folder_lines(), [f"{FOLDER} pp1"])
+        self.assertEqual(self.caddy.running_folders, {FOLDER: "pp1"})
+        self.assertEqual(self.run_entry(["withdraw", "blog"])[0], 0)
+        self.assertEqual(self.folder_lines(), [])
+        self.assertEqual(self.caddy.running_folders, {})
+
+    def test_a_republish_with_a_new_folder_replaces_the_line(self) -> None:
+        self.assertEqual(self.publish("blog", {**descriptor(), "media": self.media()})[0], 0)
+        self.assertEqual(self.publish("blog", {**descriptor(), "media": self.media(OTHER_FOLDER)})[0], 0)
+        self.assertEqual(self.folder_lines(), [f"{OTHER_FOLDER} pp1"])
+
+    def test_a_failed_read_back_puts_the_folder_line_back(self) -> None:
+        self.assertEqual(self.publish("blog", {**descriptor(), "media": self.media()})[0], 0)
+        before = self.folder_text()
+        self.caddy.ignore = True
+        code, _ = self.publish("blog", {**descriptor(), "media": self.media(OTHER_FOLDER)})
+        self.caddy.ignore = False
+        self.assertEqual(code, 3)
+        self.assertEqual(self.folder_text(), before)
+        with open(os.path.join(self.dir, "blog.json"), encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle)["media"], self.media())
+
+    def test_a_configuration_with_no_folder_lookup_is_not_served_so_the_publish_is_refused(self) -> None:
+        self.caddy.media_site = False
+        code, _ = self.publish("blog", {**descriptor(), "media": self.media()})
+        self.assertEqual(code, 3)
+        self.assertEqual((self.listing(), self.folder_text()), ([], None))
+
+    def test_another_sites_publish_is_not_blocked_by_a_stored_folder_when_no_lookup_exists(self) -> None:
+        # Today's state: a folder is stored, but Caddy has no folder lookup (no media site is loaded).
+        self.assertEqual(self.publish("blog", {**descriptor(), "media": self.media()})[0], 0)
+        self.caddy.media_site = False
+        code, err = self.publish("shop", descriptor("shop", port=40010))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(self.routes()), 2)
+
+    def test_a_withdraw_and_a_colour_switch_are_not_blocked_by_a_stored_folder_without_a_lookup(self) -> None:
+        self.assertEqual(self.publish("blog", {**descriptor(), "media": self.media()})[0], 0)
+        self.caddy.media_site = False
+        self.assertEqual(self.run_entry(["withdraw", "nobody"])[0], 0)
+        code, err = self.publish("blog", {**descriptor(), "live": "b"})
+        self.assertEqual(code, 0, err)
+
+    def test_a_media_publish_with_no_lookup_is_refused_with_its_own_reason_and_changes_nothing(self) -> None:
+        self.assertEqual(self.publish("blog", descriptor())[0], 0)
+        self.caddy.media_site = False
+        before_routes = self.routes()
+        before_running = dict(self.caddy.running)
+        code, err = self.publish("shop", {**descriptor("shop", port=40010), "media": self.media()})
+        self.assertEqual(code, 3)
+        self.assertIn("no media lookup", err)
+        self.assertEqual(self.routes(), before_routes)
+        self.assertEqual(self.caddy.running, before_running, "Caddy was not asked to serve the new route")
+        self.assertEqual(self.listing(), ["blog.json"])
+
+    def test_a_failed_folder_write_puts_every_file_back(self) -> None:
+        self.assertEqual(self.publish("blog", descriptor())[0], 0)
+        before_routes = self.routes()
+        before_colours = self.live_colours()
+        real = bee.write_atomic
+
+        def failing(directory: str, name: str, body: bytes) -> str:
+            if name == bee.FOLDER_MAP_NAME:
+                raise OSError(28, "No space left on device")
+            return real(directory, name, body)
+
+        with mock.patch.object(bee, "write_atomic", side_effect=failing):
+            code, _ = self.publish("shop", {**descriptor("shop", port=40010), "media": self.media()})
+        self.assertEqual(code, 3)
+        self.assertEqual(self.routes(), before_routes)
+        self.assertEqual(self.live_colours(), before_colours)
+        self.assertEqual(self.listing(), ["blog.json"])
+
+    def two_folders_stored_then_lookup_removed(self) -> None:
+        self.assertEqual(self.publish("blog", {**descriptor(), "media": self.media()})[0], 0)
+        self.assertEqual(
+            self.publish("shop", {**descriptor("shop", port=40010), "media": self.media(OTHER_FOLDER)})[0], 0
+        )
+        self.caddy.media_site = False  # the lookup is gone, as it is today
+
+    def test_withdrawing_a_site_with_a_stored_folder_succeeds_when_no_lookup_exists(self) -> None:
+        self.two_folders_stored_then_lookup_removed()
+        code, err = self.run_entry(["withdraw", "blog"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.routes(), ["shop.sites.example.test 10.20.1.201:40010"])
+        self.assertEqual(self.folder_lines(), [f"{OTHER_FOLDER} pp1"])
+        self.assertEqual(self.listing(), ["shop.json"])
+
+    def test_a_colour_switch_with_two_folders_stored_and_no_lookup_succeeds(self) -> None:
+        self.two_folders_stored_then_lookup_removed()
+        code, err = self.publish("blog", {**descriptor(), "live": "b"})
+        self.assertEqual(code, 0, err)
+
+    def test_a_publish_without_media_with_two_folders_stored_and_no_lookup_succeeds(self) -> None:
+        self.two_folders_stored_then_lookup_removed()
+        code, err = self.publish("third", descriptor("third", port=40020))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(self.routes()), 3)
+
+    def test_a_refused_shards_file_is_read_only_when_media_is_named(self) -> None:
+        os.remove(self.shards_file)
+        self.assertEqual(self.publish("blog", descriptor())[0], 0, "a descriptor with no media never reads the shards file")
 
 
 class InstalledProgramTests(unittest.TestCase):
