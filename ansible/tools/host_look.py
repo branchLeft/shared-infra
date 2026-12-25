@@ -3649,6 +3649,9 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
                 for verb in ENTRY_VERBS
                 for result in ENTRY_RESULTS
             },
+            # The restacks refused for changing a frozen setting (break-glass key, support identity,
+            # tenant name): a count of the entry point's own refusal lines.
+            "entry_restack_frozen_setting_refused": _INT,
             # The owner verb's result lines, one per line by position (the last 20), dated, each
             # with the fixed word that says why it failed or was refused (`none` when it was done).
             "entry_owner_lines": _INT,
@@ -6752,6 +6755,12 @@ def _controller(out: Out, raw: Raw, run_state: Raw) -> None:
 _ENTRY_RESULT: Final = re.compile(
     r"\bverb=(" + "|".join(ENTRY_VERBS) + r") slug=\S+ result=(" + "|".join(ENTRY_RESULTS) + r")\b"
 )
+# A restack the entry point refused because it would change a frozen setting (the break-glass key,
+# the support identity or the tenant name). The refusal line names the setting list only; it is
+# counted, never printed.
+_ENTRY_FROZEN_RESTACK: Final = re.compile(
+    r"\bverb=restack slug=\S+ result=refused reason=frozen-setting\b"
+)
 _DB_ENTRY_RESULT: Final = re.compile(r"\]: (created-undelivered|created|refused)(?: |\Z)")
 _RELAY_ADDED: Final = re.compile(r"\brelay: (\d{1,9}) new approval\(s\) added")
 _RELAY_UNCHANGED: Final = re.compile(r"\brelay: ledger up to date")
@@ -6771,6 +6780,8 @@ def _entry_results(out: Out, raw: Raw) -> None:
             counts[(match[1], match[2])] += 1
     for (verb, result), count in counts.items():
         out.put(f"entry_verb_{verb}_{result}", count)
+    frozen = sum(1 for _, text in _journal_entries(raw) if _ENTRY_FROZEN_RESTACK.search(text))
+    out.put("entry_restack_frozen_setting_refused", frozen)
     _owner_order(out, raw)
 
 
