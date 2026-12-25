@@ -1201,8 +1201,7 @@ class ReconcileInvariantTests(PolicyCase):
     def snapshots(self, trace: Path) -> list[list[str]]:
         """Return the IPv4 DOCKER-USER chain after each call the fake saw."""
         return [
-            json.loads(line)["state"].get("iptables DOCKER-USER", [])
-            for line in self.calls(trace)
+            json.loads(line)["state"].get("iptables DOCKER-USER", []) for line in self.calls(trace)
         ]
 
     def assert_invariant(

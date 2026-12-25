@@ -56,8 +56,9 @@
   vars:
     expect_label: role expecting the standard variant on a protected host
     # The apply writes the database accept for the host it was told, and the protected drops sit
-    # above it on this host, so the read-back reports the accept in the wrong place.
-    expect_msg: 'database accept is in the wrong place'
+    # above it on this host. Every standard owned rule is then in order, so the read-back reports
+    # the protected drop the standard host must not carry (the unit tests name the same refusal).
+    expect_msg: 'protected-port drop 8305 is present, and a standard host must not carry it'
     expect_task: 'Read the chains back again'
     run_class: app
     run_variant: standard
