@@ -983,6 +983,10 @@ class MailHeartbeatTests(unittest.TestCase):
         self.assertEqual(children[0]["receiver"], "mail-heartbeat")
         self.assertEqual(children[0]["matchers"], ['alertname = "MailPathHeartbeat"'])
         self.assertNotIn("continue", children[0])
+        # Alertmanager repeats a notification only after group_interval has passed the
+        # repeat_interval mark, so a 15m group_interval would repeat every 30 minutes.
+        self.assertEqual(children[0]["group_interval"], "1m")
+        self.assertEqual(children[0]["repeat_interval"], "15m")
         self.assertEqual(
             [c for c in children if c.get("receiver") == "mail-heartbeat"], [children[0]]
         )

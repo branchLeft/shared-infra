@@ -80,7 +80,7 @@ MAIL_HEARTBEAT_ROUTE = (
     f'        - alertname = "{MAIL_HEARTBEAT_ALERT}"\n'
     f"      receiver: {MAIL_HEARTBEAT_RECEIVER}\n"
     "      group_wait: 0s\n"
-    "      group_interval: 15m\n"
+    "      group_interval: 1m\n"
     "      repeat_interval: 15m\n"
 )
 MAIL_HEARTBEAT_BEGIN = "  # BEGIN mail-heartbeat (render_alertmanager_config.py)\n"
